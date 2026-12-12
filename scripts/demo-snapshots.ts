@@ -14,6 +14,8 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     await snapshot(`/api/config-proposals?project_id=${project}`);
     await snapshot(`/api/action-cards?project_id=${project}`);
     const prefix = `/api/projects/${project}`;
+    const schedule = seedMap[prefix + '/triggers'] as { recent?: { id: string }[] } | undefined;
+    for (const fire of schedule?.recent ?? []) await snapshot(prefix + '/wiki-runs/' + fire.id);
     const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
     for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
       const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';
@@ -88,6 +90,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     for (const v of wikiIndex.vaults) {
       const tree = `/api/wiki/vaults/${encodeURIComponent(String(v.id))}/tree`;
       seedMap[tree] = await apiGet(tree, true);
+      await snapshot('/api/wiki/vaults/' + encodeURIComponent(String(v.id)) + '/runs');
       if (v.id === vaultId) {
         v.remote_url = 'https://github.com/acme/eng-wiki.git';
         v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';

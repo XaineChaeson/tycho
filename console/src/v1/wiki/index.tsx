@@ -254,6 +254,7 @@ export default function V1WikiPage() {
 
   async function invalidateWiki(): Promise<void> {
     await Promise.all([
+      client.invalidateQueries({ queryKey: [PAGE, 'wiki-runs'] }),
       client.invalidateQueries({ queryKey: WIKI }),
       selectedVault ? client.invalidateQueries({ queryKey: [PAGE, 'v1-wiki-pages', selectedVault.id] }) : Promise.resolve(),
       selectedVault ? client.invalidateQueries({ queryKey: [PAGE, 'v1-wiki-page', selectedVault.id] }) : Promise.resolve(),
@@ -386,6 +387,7 @@ export default function V1WikiPage() {
         />
       ) : (
         <WikiPatrolPane
+          agentNames={agentNames}
           patrol={wikiPage?.patrol} consolidation={wikiPage?.consolidation}
           key={selectedVault.id}
           onRemoved={async () => {

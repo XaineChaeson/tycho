@@ -32,3 +32,7 @@ Enabled global skills can be projected into a machine’s native skill directory
 ![Startup context for the selected recipient.](/tycho/screens/v1.3/en/context.webp)
 
 The assembled prompt preserves the host’s original text, including native Chinese instructions. The surrounding inspector identifies the recipient and material in your console language.
+
+## Why one run can show several actions
+
+Structural patrol checks the index without a model. Consolidation checks evidence in each room and records a decision per candidate. Projects own their scheduled prompts. Each trigger keeps its rule revision across edits. When multiple inputs share a turn, the recorded actions belong to the batch. Missing calls and verified identical content appear separately.

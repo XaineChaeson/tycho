@@ -57,6 +57,7 @@ import {
   type LedgerDistiller,
   type LedgerRunSourceItem,
 } from './ledger-consolidation-store.ts';
+import { consolidationEvidence } from './wiki-runs.ts';
 import type { WikiService } from './wiki.ts';
 
 export const PRE_ARCHIVE_INTENT_PREFIX = 'consolidation.intent.pre_archive:';
@@ -245,6 +246,12 @@ export function recordWikiRevertForConsolidation(
       }
     }
   };
+
+  // A revert can beat the attempt writeback, especially after a process exit.
+  // Verify the durable pre-Git digest with the same operation-key derivation.
+  scanRows(db.all<{digest:string}>(`SELECT json_extract(detail_json,'$.digest') AS digest
+    FROM change WHERE action='wiki.run.intent' AND json_extract(detail_json,'$.vault_id')=?
+    AND json_extract(detail_json,'$.key')=?`, input.vaultId, opKey));
 
   if (candidatePaths.size > 0) {
     const paths = [...candidatePaths];
@@ -833,7 +840,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
     return row?.commit_sha ?? null;
   }
 
-  function createLiveWikiPort(scope: { readonly projectId: string; readonly leadId: string | null }): WikiCommitPort {
+  function createLiveWikiPort(run: string, scope: { readonly projectId: string; readonly leadId: string | null }): WikiCommitPort {
     return {
       async commit(request: WikiCommitRequest): Promise<WikiCommitOutcome> {
         if (db.sqlite.isTransaction) {
@@ -935,7 +942,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
                 rationale,
                 operation_key: request.operationKey,
                 proposed_by: scope.leadId ? `consolidation:${scope.leadId}` : CONSOLIDATION_ACTOR,
-                source: CONSOLIDATION_ACTOR,
+                source: CONSOLIDATION_ACTOR, consolidation_run: run,
                 ...(pageRow
                   ? {
                       base_commit: pageRow.commit_sha,
@@ -949,6 +956,9 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
               { actor: CONSOLIDATION_ACTOR },
               () => {
                 if (!options.enabled()) throw new InputError('Wiki 自动整理已关闭');
+                write(() => writeChange(db, 'wiki.run.intent', { actor: CONSOLIDATION_ACTOR }, {}, {
+                  run, vault_id: request.vaultId, key: request.operationKey, digest: request.contentDigest,
+                }));
               },
             );
             appliedCommit = applied.commit;
@@ -1008,31 +1018,15 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
   }): Promise<AgentVaultConsolidationRun> {
     const agentId = agentIdForScope(input.projectId, input.leadId);
     const roomPath = `projects/${input.projectId}`;
+    const scope = { agentId, projectId: input.projectId, leadId: input.leadId,
+      vaultId: input.vaultId, mode: input.mode, threadId: input.threadId };
+    let evidence: ReturnType<typeof consolidationEvidence> | undefined;
     try {
-      if (stopped || !db.isOpen) {
-        return {
-          agentId,
-          projectId: input.projectId,
-          leadId: input.leadId,
-          vaultId: input.vaultId,
-          mode: input.mode,
-          threadId: input.threadId,
-          result: null,
-          error: 'service stopping or ledger closed',
-        };
-      }
+      if (stopped || !db.isOpen) return { ...scope, result: null, error: 'service stopping or ledger closed' };
       if (!db.mayWriteProject(input.projectId)) {
-        return {
-          agentId,
-          projectId: input.projectId,
-          leadId: input.leadId,
-          vaultId: input.vaultId,
-          mode: input.mode,
-          threadId: input.threadId,
-          result: null,
-          error: 'project ownership is not writable on this host',
-        };
+        return { ...scope, result: null, error: 'project ownership is not writable on this host' };
       }
+      evidence = consolidationEvidence(db, write, input);
       const { store, reader } = ensureBound();
       const result = await runConsolidation(
         {
@@ -1047,34 +1041,20 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
           clock,
           store,
           reader,
-          wiki: createLiveWikiPort({ projectId: input.projectId, leadId: input.leadId }),
+          wiki: createLiveWikiPort(evidence.run, scope),
         },
       );
-      return {
-        agentId,
-        projectId: input.projectId,
-        leadId: input.leadId,
-        vaultId: input.vaultId,
-        mode: input.mode,
-        threadId: input.threadId,
-        result,
-        error: null,
-      };
+      evidence.finish(result);
+      return { ...scope, result, error: null };
     } catch (err) {
+      if (evidence && db.isOpen && !(err instanceof DegradedError)) {
+        try { evidence.finish(); } catch { log('Wiki 整理结束记录未能写入，结果待核实'); }
+      }
       const message = err instanceof Error ? err.message : String(err);
       if (!(err instanceof DegradedError)) {
         log(`Wiki 整理（${input.mode} ${agentId} @ ${input.vaultId}）失败（已隔离）：${message}`);
       }
-      return {
-        agentId,
-        projectId: input.projectId,
-        leadId: input.leadId,
-        vaultId: input.vaultId,
-        mode: input.mode,
-        threadId: input.threadId,
-        result: null,
-        error: message,
-      };
+      return { ...scope, result: null, error: message };
     }
   }
 

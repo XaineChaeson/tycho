@@ -12,7 +12,7 @@
   "service/db.ts": 3423,
   "service/dispatcher.ts": 1315,
   "service/host-update.ts": 833,
-  "service/http.ts": 6066,
+  "service/http.ts": 6064,
   "service/im-gateway.ts": 809,
   "service/ledger-consolidation-store.ts": 1741,
   "service/ledger-policy-store.ts": 1092,
@@ -27,6 +27,6 @@
   "service/skill-bundles.ts": 835,
   "service/tools.ts": 2130,
   "service/triggers.ts": 1446,
-  "service/wiki-consolidation.ts": 1248,
-  "service/wiki.ts": 2173
+  "service/wiki-consolidation.ts": 1225,
+  "service/wiki.ts": 2168
 }
