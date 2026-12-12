@@ -2,8 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NodePollRequest } from '../shared/node-protocol.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, UNOWNED_RUN, scanRuns, runState, stoppedExit } from './runbox.ts';
-import { machineScope } from './runbox.ts';
+import { aliveOf, boxOf, machineScope, markerOf, runState, scanRuns, stoppedExit, stopRequested, UNOWNED_RUN } from './runbox.ts';
 
 // How many rounds this machine still has something to answer for: alive, or not readable at
 // all. A round whose ending is recorded is over, and does not keep a version swap waiting.
@@ -19,15 +18,30 @@ export async function surveyLocalRuns(dataDir: string, procs: HostProcesses) {
   const machine = machineScope(dataDir);
   for await (const held of scanRuns(dataDir)) {
     const box = boxOf(dataDir, held.relative, machine);
-    try { await lstat(join(box.runDir, 'started')); }
+    let started;
+    try { started = await lstat(join(box.runDir, 'started')); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
     }
     const state = await runState(box, procs);
     if (state.unknown === UNOWNED_RUN) {
-      if (stoppedExit(box)) runs.push({ task_id: held.task_id, run_id: held.run_id, alive: null });
-      unowned++;
+      if (!stopRequested(box)) {
+        unowned++;
+        continue;
+      }
+      const candidate = started.isDirectory() && stoppedExit(box);
+      const tagged = await procs.tagged(markerOf(box.runId));
+      const ref = { task_id: held.task_id, run_id: held.run_id };
+      if (tagged?.length) {
+        workers++;
+        runs.push({ ...ref, alive: true });
+      } else {
+        unowned++;
+        // Recheck the files after the scan: local launch evidence can appear during it.
+        const sharedExitOnly = candidate && tagged?.length === 0 && stoppedExit(box);
+        runs.push({ ...ref, alive: null, ...(sharedExitOnly && { shared_exit_only: true }) });
+      }
       continue;
     }
     const { alive } = aliveOf(state);

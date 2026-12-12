@@ -2,7 +2,7 @@
 
 The **Machine Nodes** version table can queue remote upgrades for installed executor CLIs (such as `codex`, `claude`, `gemini` and `dsh`) on eligible permanent nodes. You can also schedule automatic updates. Tycho Host and node releases use the separate system update process.
 
-The Host checks eligibility before queueing a request and checks again before sending a waiting job. A live node report or an active ledger run with an unknown process state holds upgrades on that machine. Host recovery, an unconfirmed backup restore and an unreadable ledger block sends fleet-wide. After verification, existing queued jobs can resume. Busy machines with confirmed active rounds wait for idle.
+The Host checks eligibility before queueing a request and checks again before sending a waiting job. A live node report or an active ledger run with an unknown process state holds upgrades on that machine. Host recovery, an unconfirmed backup restore and an unreadable ledger block sends fleet-wide. After verification, existing queued jobs can resume. Busy machines with confirmed active rounds wait for idle. For shared records, the Host clears a hold after the node reports only a local stop marker and a successful process scan with no match, and the ledger confirms that the run settled on another registered node.
 
 ## How Built-in Auto-Detection Works
 

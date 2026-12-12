@@ -818,6 +818,9 @@ export interface NodeRunSummary {
   // Whether this Run still has a process on the machine. Null: the machine cannot say, and
   // its history is not the same as nothing running (docs/design/nodes.md §4.3).
   alive: boolean | null;
+  // Shared start and exit, only a local stop record, and a readable scan with no matching
+  // process. The Host still needs a settled Run bound to a different machine and node.
+  shared_exit_only?: true;
 }
 
 export interface NodeFileHash {
