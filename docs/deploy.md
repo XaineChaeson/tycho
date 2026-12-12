@@ -67,6 +67,10 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼容、独立看管进程和 Worker 身份、输出预留及工作区租约后，可保留原任务换版。请保留旧版本目录、Node 解释器和 `watch-pins`。Linux、Windows、由服务管理器托管的节点以及证据不足的轮次仍等空闲。远程负责人、登录及在途命令都要先结束。
 
+## dsh 负责人候选隔离验收
+
+在单独的程序目录和数据目录安装验收版 Tycho，使用预览目录下的独立 CLI 入口。安装、验版及回退按[候选验收说明](spike/dsh-lead-preview/README.md#旁路安装和回退)执行。用 `node scripts/dsh-lead-preview.ts --test` 检查分段安装日志、原生回合和清理结果。先用回环网关和测试凭据验收。真实短测只用获准的独立测试线路，核对地址、协议与两档模型后再发请求。生产负责人资格维持原判定。
+
 ## 节点托管工作树续跑
 
 节点跟版后，已有普通检出留在原处。登记分支上提交并推送 HEAD 到远端 PR 分支无需迁移。自动恢复临时分支需要 Git 支持 `update-ref --stdin` 的 `symref-update`。若取源提示证据不足，先确认原进程已退出、没有活跃租约，对照上轮记录、`git worktree list --porcelain`、`git status --ignored` 和两边的提交。保留原分支和文件，归属不明时不要改引用或删登记。旧版缺证或分叉时，由维护者先备份现场，核实归属后处理。回退程序前先排空节点，已恢复的登记分支可照常使用，未恢复的跨分支现场会被旧版拒绝。详见[节点工作区约定](design/nodes.md)。

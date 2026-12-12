@@ -6,6 +6,7 @@ import type { Adapter, AmbientPolicy, Launch, ModelInfo, NormalizedEvent, Readin
 import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
+import { dshNativeRouterBridge } from './dsh-lead.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { join } from 'node:path';
@@ -480,6 +481,7 @@ export const dshAdapter: Adapter = {
   // SDK has no per-turn cancellation, and headless exits after each task.
   // See tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json.
   canRoute: false,
+  nativeRouterBridge: dshNativeRouterBridge,
   routerSteer: {
     supported: false,
     reason: 'dsh 只接派发任务。ACP 无法区分登录失败、额度用完和临时限流，也不接受同一会话的并发提示；SDK 无法取消单轮。',

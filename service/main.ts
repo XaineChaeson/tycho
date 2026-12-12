@@ -1,4 +1,4 @@
-import { codexRouterCommand, geminiRouterCommand } from './router-commands.ts';
+import { codexRouterCommand, geminiRouterCommand, nativeRouterCommand, savedRouterCommand } from './router-commands.ts';
 import type {OutputCapacity} from '../shared/node-output.ts';
 import type { SseChangedPayload } from '../shared/contracts/sse.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -10,9 +10,7 @@ import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
 import { geminiBaseUrl } from '../adapters/gemini-provider.ts';
-import { launchOf } from '../node/launch.ts';
 import type { Adapter } from '../adapters/types.ts';
 import type { Wecom } from '../channels/wecom.ts';
 import { createWecom } from '../channels/wecom.ts';
@@ -1135,7 +1133,7 @@ export async function startService(options: ServiceOptions) {
 
     async function inspectNow(inUse?: RouterLaunch): Promise<ClaudeInspection> {
       const exec = inUse?.executor ?? binding().executor;
-      if (exec === 'codex' || exec === 'gemini') return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
+      if (exec === 'codex' || exec === 'gemini' || adapters[exec]?.nativeRouterBridge) return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
       if (inUse) {
         // The token the process was started with, if the ledger still names it: the
         // number is what says whether the two are the same one. A number whose file is
@@ -1183,15 +1181,10 @@ export async function startService(options: ServiceOptions) {
     // starting anything: the bound account's login and tier, resolved now.
     const routerSaved = (): RouterSetup => {
       const { account, executor, tier, credentialRef } = binding();
-      let cliPath: string | null = null;
-      if (executor === 'codex') {
-        try { cliPath = launchOf(['codex'], process.env).found ?? null; } catch { /* The Router reports its launch error. */ }
-      } else if (executor === 'gemini') {
-        try { cliPath = launchOf(['agy'], process.env, process.platform, { places: geminiAdapter.installs }).found ?? null; } catch { /* The Router reports its launch error. */ }
-      }
+      const cliPath = savedRouterCommand(executor, adapters[executor]);
       return {
         executor,
-        cli: executor === 'codex' || executor === 'gemini' ? cliPath : options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null,
+        cli: cliPath === undefined ? options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null : cliPath,
         account: account === '' ? '' : shownAccount(account), token: credentialRef !== null, tier,
       };
     };
@@ -1227,13 +1220,16 @@ export async function startService(options: ServiceOptions) {
           ...identity, ...(leasedToken ? { token: leasedToken } : {}), ...(credentialRef === null ? {} : { credentialRef }),
           ...(leaseExpiresAt === undefined ? {} : { leaseExpiresAt }), ...(tier === null ? {} : { tier }) };
       }
-      if (executor === 'gemini') {
-        const found = geminiRouterCommand();
-        const baseUrl = account !== '' ? geminiBaseUrl(accounts.get(account)?.provider) : undefined;
+      const native = adapters[executor]?.nativeRouterBridge;
+      if (executor === 'gemini' || (native && isRouterExecutor(executor))) {
+        const found = native ? nativeRouterCommand(native.command) : geminiRouterCommand();
+        const provider = accounts.get(account)?.provider;
+        const baseUrl = native ? undefined : geminiBaseUrl(provider);
         return {
           claude: [found.command, ...found.args],
           path: found.found,
-          executor: 'gemini',
+          executor,
+          ...(native && provider ? { provider } : {}),
           ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
           account,
           accountName: logins.get(account)?.name,
@@ -1313,10 +1309,12 @@ export async function startService(options: ServiceOptions) {
       if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
       const tier = held && routerModelTier(held, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []);
       if (target.model_view?.selection && !tier) throw new RouterUnavailable('所选模型或强度不可用');
-      const baseUrl = managed && executor === 'gemini' ? geminiBaseUrl(accounts.get(held.id)?.provider) : undefined;
+      const provider = managed ? accounts.get(held.id)?.provider : undefined;
+      const baseUrl = executor === 'gemini' ? geminiBaseUrl(provider) : undefined;
       return {
         claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
         accountName: target.account_name ?? undefined, target, modelSelection: target.model_view?.selection ?? undefined,
+        ...(adapters[executor]?.nativeRouterBridge && provider ? { provider } : {}),
         ...(held ? { account: held.id, loginGeneration: ledger.quotaGeneration(held.id) } : {}),
         ...(credential ? { token: credential.value, credentialRef: credential.ref } : {}), ...(tier ? { tier } : {}), ...(baseUrl ? { baseUrl } : {}),
       };
@@ -1817,7 +1815,7 @@ export async function startService(options: ServiceOptions) {
       hostUpdate,
       configProposals,
       actionCards,
-      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
+      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId, input.leadId), context, input),
       quota: quotaReads,
       machines,
       nodes: {

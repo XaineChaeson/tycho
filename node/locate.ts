@@ -329,7 +329,7 @@ export function locate(name: string, options: LocateOptions): Lookup {
   const searched: string[] = [];
   if (testLookup) {
     const command = windows ? win32.basename(name).replace(/\.(exe|cmd|bat|com)$/i, '').toLowerCase() : posix.basename(name).toLowerCase();
-    if (Object.values(ADAPTERS).some(adapter => adapter.probe?.command === command)) {
+    if (Object.values(ADAPTERS).some(adapter => adapter.probe?.command === command || adapter.nativeRouterBridge?.command === command)) {
       const regular = windows ? isFileOnDisk : isExecutableOnDisk;
       options = {
         ...options,

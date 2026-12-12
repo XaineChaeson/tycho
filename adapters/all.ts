@@ -14,7 +14,7 @@ export type ExecutorId = keyof typeof BUILTIN_ADAPTERS;
 export const EXECUTOR_IDS = Object.keys(BUILTIN_ADAPTERS) as ExecutorId[];
 export const ADAPTERS: Record<string, Adapter> = BUILTIN_ADAPTERS;
 
-export function isRouterExecutor(value: unknown): value is Exclude<ExecutorId, 'dsh'> {
+export function isRouterExecutor(value: unknown): value is ExecutorId {
   return typeof value === 'string' && Object.hasOwn(ADAPTERS, value) && ADAPTERS[value]?.canRoute === true;
 }
 

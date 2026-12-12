@@ -174,6 +174,7 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
           if (crashing) throw new Crash('进程已不在，回滚不到');
         },
         afterCommit(actions, retire) {
+          options.ledgerHooks?.afterCommit?.(actions, retire);
           if (crash?.when !== 'after' || !actions.includes(crash.action)) return;
           crashing = true;
           retire();

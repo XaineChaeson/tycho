@@ -2996,19 +2996,19 @@ export function createHttp(options: HttpOptions) {
     const rawLeadId = typeof body.lead_id === 'string' && body.lead_id.trim() !== '' && body.lead_id !== 'root'
       ? body.lead_id.trim()
       : null;
+    if (rawLeadId) requireProjectLead(projectId, rawLeadId);
     const segment = ledger.currentSegment(projectId, rawLeadId);
     const recentMessages = (segment
       ? ledger.listMessages({ segmentId: segment.id, limit: 12 })
       : ledger.listMessages({ projectId, leadId: rawLeadId, limit: 12 }))
       .map((msg) => ({ direction: msg.direction, text: msg.text, created_at: msg.created_at }));
     const recentTasks = ledger.listTasks({ projectId })
-      .filter((t) => (rawLeadId === null ? true : t.lead_id === rawLeadId))
-      .slice(0, 8)
+      .filter(t => rawLeadId === null || t.lead_id === rawLeadId).slice(0, 8)
       .map((t) => ({ id: t.id, title: t.title, state: t.state, summary: t.reason ?? null }));
     const result = await options.sideAsk(
       projectId,
       { projectName: project.name, recentMessages, recentTasks },
-      { question, quote, history, locale },
+      { question, quote, history, locale, leadId: rawLeadId },
     );
     sendJson(response, 200, result);
   }
