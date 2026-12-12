@@ -1,3 +1,4 @@
+import { ADAPTERS } from '../adapters/all.ts';
 // Ephemeral, strictly read-only Side Ask runner for quick clarifying questions in the console.
 // Never mutates the ledger, never writes project files, and never interrupts active Router or Worker turns.
 import { spawn } from 'node:child_process';
@@ -181,6 +182,7 @@ export async function runSideAsk(
   input: SideAskInput,
   options: { timeoutMs?: number } = {},
 ): Promise<SideAskResult> {
+  if (launch.executor !== undefined && ADAPTERS[launch.executor]?.nativeRouterBridge) throw new Error('这个负责人执行器尚未通过侧问验收');
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? DEFAULT_SIDE_ASK_TIMEOUT_MS;
   const executor: 'claude' | 'codex' | 'gemini' = launch.executor === 'codex' || launch.executor === 'gemini' ? launch.executor : 'claude';

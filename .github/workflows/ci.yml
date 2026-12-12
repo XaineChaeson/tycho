@@ -56,6 +56,9 @@ jobs:
       - name: Test server & CLI
         run: npm test
 
+      - name: Test the pinned native dsh lead candidate
+        run: sh docs/spike/dsh-lead-preview/test.sh
+
       - name: Verify architecture, i18n, OSS hygiene & generated references
         shell: bash
         env:

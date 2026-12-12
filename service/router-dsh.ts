@@ -1,0 +1,225 @@
+// The patched ACP process keeps the native session, model requests and tool execution.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord } from '../adapters/dsh-lead.ts';
+import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
+
+export interface DshLeadConfig {
+  argv: string[];
+  cwd?: string | null;
+  prompt: string;
+  resume?: string;
+  tools: string[];
+  mcp: { command: string; args: string[]; env: Record<string, string> };
+  profile: { provider: string; model: string; effort?: string; patches: string[] };
+}
+
+type Result = ReturnType<typeof dshRecord>;
+const emit = (event: Result) => process.stdout.write(JSON.stringify(event) + '\n');
+
+async function run(config: DshLeadConfig): Promise<void> {
+  const [command, ...prefix] = config.argv;
+  if (!command || !config.profile.model || !config.profile.provider || !config.tools.length) {
+    throw new Error('配置缺少执行器、线路或工具');
+  }
+
+  const scratch = mkdtempSync(join(tmpdir(), 'tycho-dsh-lead-'));
+  const patch = join(scratch, 'lead.patch.yml');
+  // JSON is a YAML subset. Prompt text must be data even if it contains YAML punctuation.
+  writeFileSync(patch, JSON.stringify([
+    { id: 'hmr', disabled: true },
+    { id: 'mcp-resources', disabled: true },
+    { id: 'acp', config: { provider: config.profile.provider, model: config.profile.model } },
+    { id: 'system-prompt', config: { personaPrefix: config.prompt } },
+  ]), { mode: 0o600 });
+  const inputs = createInterface({ input: process.stdin });
+  inputs.pause();
+  const patches = config.profile.patches.map((text, index) => {
+    const path = join(scratch, `profile-${index}.yml`);
+    writeFileSync(path, text, { mode: 0o600 });
+    return path;
+  });
+  const child = spawn(command, [
+    ...prefix, '--profile', 'acp',
+    ...patches.flatMap(path => ['--patch', path]),
+    '--patch', patch,
+  ], { cwd: config.cwd ?? process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+  const stdout = createInterface({ input: child.stdout });
+  child.stderr.resume();
+
+  let done = false;
+  let id = 0;
+  const calls = new Map<number, PromiseWithResolvers<Result>>();
+  const send = (frame: Result) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+  const rpc = async (method: string, params: Result) => {
+    const requestId = ++id;
+    const answer = Promise.withResolvers<Result>();
+    calls.set(requestId, answer);
+    try {
+      send({ id: requestId, method, params });
+      return await answer.promise;
+    } finally {
+      calls.delete(requestId);
+    }
+  };
+  function fail(reason: string) {
+    done = true;
+    for (const call of calls.values()) call.reject(new Error(reason));
+    inputs.close();
+  }
+  child.stdin.on('error', () => fail('进程输入已关闭'));
+  child.once('error', () => fail('进程启动失败'));
+  const closed = new Promise<void>(resolve => child.once('close', () => {
+    fail('进程退出');
+    resolve();
+  }));
+  let sessionId = '';
+  type ActiveTurn = { text: string; interrupted?: string };
+  let turn: ActiveTurn | undefined;
+  stdout.on('line', line => {
+    let frame: Result;
+    try { frame = dshRecord(JSON.parse(line)); } catch { return; }
+    if (typeof frame.method === 'string') {
+      if (frame.id !== undefined) {
+        send(frame.method === 'session/request_permission'
+          ? { id: frame.id, result: { outcome: { outcome: 'cancelled' } } }
+          : { id: frame.id, error: { code: -32601, message: 'Unsupported client request' } });
+        return;
+      }
+      const params = dshRecord(frame.params);
+      if (!turn || frame.method !== 'session/update' || params.sessionId !== sessionId) return;
+      const update = dshRecord(params.update);
+      const content = dshRecord(update.content);
+      if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') {
+        turn.text += content.text;
+        emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: content.text } } });
+      } else if (update.sessionUpdate === 'tool_call') {
+        emit({ type: 'assistant', message: {
+          content: [{ type: 'tool_use', id: update.toolCallId, name: update.title }],
+        } });
+      } else if (update.sessionUpdate === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
+        const receipt = dshRecord(update._meta)[ROUTER_RECEIPT];
+        emit({ type: 'user', message: { content: [{
+          type: 'tool_result', tool_use_id: update.toolCallId, is_error: update.status === 'failed',
+          ...(typeof receipt === 'string' ? { content: { _meta: { [ROUTER_RECEIPT]: receipt } } } : {}),
+        }] } });
+      }
+      return;
+    }
+    const waiter = typeof frame.id === 'number' ? calls.get(frame.id) : undefined;
+    if (frame.error !== undefined) waiter?.reject(dshRecord(frame.error));
+    else waiter?.resolve(dshRecord(frame.result));
+  });
+
+  const stop = () => {
+    inputs.close();
+    child.stdin.end();
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  const startupDeadline = setTimeout(() => fail('启动确认超时'), 15_000);
+  try {
+    const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    if (!dshLeadHandshake(init)) throw new Error('dsh 缺少已核验的负责人协议');
+    const workspace = {
+      cwd: config.cwd ?? process.cwd(),
+      mcpServers: [{
+        name: 'tycho', command: config.mcp.command, args: config.mcp.args,
+        env: Object.entries(config.mcp.env).map(([name, value]) => ({ name, value })),
+      }],
+      _meta: { tychoLead: { version: 1, tools: config.tools.map(name => 'mcp__tycho__' + name) } },
+    };
+    const session = config.resume
+      ? await rpc('session/resume', { ...workspace, sessionId: config.resume })
+      : await rpc('session/new', workspace);
+    sessionId = config.resume ?? (typeof session.sessionId === 'string' ? session.sessionId : '');
+    if (!sessionId || !dshLeadReady(init, session, config.tools)) throw new Error('生效工具清单未通过核对');
+    const model = JSON.stringify([config.profile.provider, config.profile.model]);
+    async function select(configId: string, value: string) {
+      const ack = await rpc('session/set_config_option', { sessionId, configId, value });
+      if (!Array.isArray(ack.configOptions) || !ack.configOptions.some(option => {
+        const item = dshRecord(option);
+        return item.id === configId && item.currentValue === value;
+      })) throw new Error('执行器没有确认所选档位');
+    }
+    await select('model', model);
+    if (config.profile.effort !== undefined) await select('reasoning_effort', config.profile.effort);
+    clearTimeout(startupDeadline);
+    emit({
+      type: 'system', subtype: 'init', session_id: sessionId, tools_verified: true,
+      tools: config.tools.map(name => 'mcp__tycho__' + name),
+    });
+
+    const control = (requestId: unknown, ok: boolean) =>
+      emit({ type: 'control_response', response: { request_id: requestId, subtype: ok ? 'success' : 'error', ...(ok ? {} : { error: 'unsupported' }) } });
+    const prompt = async (parts: unknown[]) => {
+      if (turn) {
+        fail('同一会话不能并行处理请求');
+        return;
+      }
+      const blocks = parts.map(dshRecord);
+      if (!blocks.length || blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) {
+        emit({ type: 'result', is_error: true, result: 'dsh 负责人目前只接收文字' });
+        return;
+      }
+      const current: ActiveTurn = { text: '' };
+      turn = current;
+      try {
+        const end = await rpc('session/prompt', { sessionId, prompt: blocks.map(({ type, text }) => ({ type, text })) });
+        const cancelled = end.stopReason === 'cancelled';
+        if (current.interrupted !== undefined) control(current.interrupted, cancelled);
+        if (end.stopReason === 'end_turn' && current.interrupted === undefined) {
+          emit({ type: 'result', result: current.text, is_error: false });
+        } else {
+          emit({ type: 'result', result: cancelled ? 'dsh 回合已取消' : 'dsh 回合未确认完成', is_error: true });
+        }
+      } catch (error) {
+        if (current.interrupted !== undefined) control(current.interrupted, false);
+        if (!done) emit({ type: 'result', ...dshLeadFailure(error) });
+      } finally {
+        turn = undefined;
+      }
+    };
+    inputs.resume();
+    for await (const line of inputs) {
+      let message: Result;
+      try { message = dshRecord(JSON.parse(line)); } catch { continue; }
+      const request = dshRecord(message.request);
+      if (message.type === 'control_request') {
+        if (request.subtype === 'interrupt' && turn && turn.interrupted === undefined && typeof message.request_id === 'string') {
+          turn.interrupted = message.request_id;
+          send({ method: 'session/cancel', params: { sessionId } });
+        } else {
+          control(message.request_id, false);
+        }
+      } else if (message.type === 'user') {
+        const content = dshRecord(message.message).content;
+        void prompt(Array.isArray(content) ? content : []);
+      }
+    }
+    if (done || turn) throw new Error('未核实的进程终止');
+  } finally {
+    clearTimeout(startupDeadline);
+    process.removeListener('SIGTERM', stop);
+    process.removeListener('SIGINT', stop);
+    stop();
+    const watchdog = setTimeout(() => child.kill('SIGKILL'), 3000);
+    await closed;
+    clearTimeout(watchdog);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  const file = process.argv[process.argv.indexOf('--config') + 1];
+  try {
+    if (!process.argv.includes('--config') || !file) throw new Error('缺少启动配置');
+    await run(JSON.parse(readFileSync(file, 'utf8')) as DshLeadConfig);
+  } catch {
+    process.stderr.write('dsh 负责人启动或运行失败\n');
+    process.exitCode = 1;
+  }
+}

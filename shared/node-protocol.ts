@@ -522,7 +522,7 @@ export interface NodeLeadTurnStart {
   // Null is the Project Router's own turn: since v1.4.0 Wave B4 a Router with
   // `placement_mode = 'machine'` runs through this same reverse channel.
   lead_id: string | null;
-  executor: 'claude' | 'codex' | 'gemini';
+  executor: 'claude' | 'codex' | 'gemini' | 'dsh';
   executor_version?: string | null;
   // Optional on the wire so an older Host's command still reads; a missing value means
   // `readonly`, which is the only safe reading of a command that did not ask for more.
@@ -623,6 +623,7 @@ export interface NodeLeadTurnCredentialAnswer {
   credential_env?: string;
   credential_value?: string;
   base_url?: string;
+  native_router_provider?: Record<string, unknown>;
 }
 
 // Optional v7 wire shapes for node execution isolation self-report and Host-authorized

@@ -359,3 +359,5 @@ Host 为每次投递登记 `delivery_id`，并沿跨项目回合传递 `thread_i
 总控可用执行器由适配器声明；Codex 通过 app-server 接入，主机机器登录使用该机器自己的身份，托管账号必须有密钥。上下文记录执行器，旧记录按 Claude 读取；切换执行器时新建上下文。Windows 的 npm 包装器解析成 Node 和脚本再启动。每个进程的 MCP 配置只写一次并限制文件权限；Claude 档位按 JSON，Codex 档位按键值文本读取。
 
 DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实测中，ACP 可以顺序处理提示、续接会话和取消，却将注入的鉴权失败、硬额度耗尽和临时限流返回为同一个错误。SDK 能订阅会话事件，缺少单轮取消。按轮运行 headless 时，必需的 MCP 启动失败后仍可能请求模型并报告完成。总控和分管在主机、托管机器上共用适配器的资格判定。 [实测与复现](../spike/dsh-lead-protocol.md)
+
+隔离验收的 dsh 候选使用 ACP，先核对生效的 Tycho MCP 清单再发提示。主机与托管节点复用原有授权和同话题恢复材料。候选须通过共用验收后才可改资格。 [补丁与验收方法](../spike/dsh-lead-preview/README.md)

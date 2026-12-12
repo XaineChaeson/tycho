@@ -373,6 +373,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           }
           : {}),
         ...(!isIsolated && args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
+        ...(!isIsolated && args.spec.provider ? { native_router_provider: args.spec.provider } : {}),
       };
       pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
 

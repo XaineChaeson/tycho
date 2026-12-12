@@ -1,0 +1,289 @@
+// Real CLI acceptance for a disposable Host and node. The production adapter stays disabled.
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { delimiter, join } from 'node:path';
+import { test } from 'node:test';
+import { dshAdapter } from '../adapters/dsh.ts';
+import { dshNativeRouterBridge } from '../adapters/dsh-lead.ts';
+import { createClient } from '../node/client.ts';
+import type { HostProcesses } from '../node/hostprocess.ts';
+import { signIn, stage, until } from './stage.ts';
+
+const cli = process.env.TYCHO_TEST_DSH_LEAD_CLI;
+const idleProcesses: HostProcesses = {
+  alive: () => false, startOf: async () => undefined, descendants: async () => [],
+  tagged: async () => [], endTree: async () => {}, endGroup: async () => {},
+};
+const actor = { actor: 'test' };
+
+test('patched native dsh uses normal settings and chat for all four placement/scope combinations', {
+  skip: !cli || process.platform === 'win32', timeout: 60_000,
+}, async t => {
+  assert(cli && existsSync(cli));
+  const { start, project, dataDir } = stage(t, {});
+  const bin = join(dataDir, 'bin');
+  mkdirSync(bin);
+  const executable = "'" + cli.replaceAll("'", "'\"'\"'") + "'";
+  writeFileSync(join(bin, 'dsh'), `#!/bin/sh\nif [ -n "$DSH_HOME" ] && [ "$2" = acp ]; then\n  echo $$ > "\${DSH_HOME%/*}/fixture-pid"\nfi\nexec ${executable} "$@"\n`, { mode: 0o700 });
+  process.env.PATH = bin + delimiter + process.env.PATH;
+  assert.equal(dshAdapter.canRoute, false);
+  dshAdapter.canRoute = true;
+  t.after(() => { dshAdapter.canRoute = false; });
+
+  const requests: { text: string; tools: string[]; model: string }[] = [];
+  let hold = false;
+  let incoming = Promise.withResolvers<void>();
+  let mode: 'normal' | 'read' | 'repeat' | 'replay' | 'denied' | 'quota' | 'rate' | 'drop-before' | 'drop-after' = 'normal';
+  const model = 'lead-fixture-route';
+  const homeGateway = createServer(async (req, res) => {
+    if (req.method !== 'POST') {
+      res.writeHead(404).end();
+      return;
+    }
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    const body = JSON.parse(Buffer.concat(parts).toString()) as {
+      messages: { role: string; content: unknown }[]; tools: { name: string }[]; model: string;
+    };
+    const text = JSON.stringify(body.messages);
+    const tools = (body.tools ?? []).map(({ name }) => name);
+    requests.push({ text, tools, model: body.model });
+    incoming.resolve();
+    if (hold) return;
+    if (mode === 'quota' || mode === 'rate') {
+      res.writeHead(mode === 'quota' ? 402 : 429, { 'content-type': 'application/json', 'retry-after': '1' })
+        .end(JSON.stringify({ type: 'error', error: { type: mode === 'quota' ? 'insufficient_quota' : 'rate_limit_error',
+          message: mode === 'quota' ? 'insufficient_quota' : 'rate limit exceeded' } }));
+      return;
+    }
+    const toolResults = body.messages.filter(({ role, content }) => role === 'user' && JSON.stringify(content).includes('tool_result'));
+    const last = body.messages.at(-1);
+    const existing = toolResults.flatMap(({ content }) => Array.isArray(content)
+      ? content.filter(block => typeof block === 'object' && block?.type === 'tool_result') : []);
+    const prefix = mode + '_';
+    const count = existing.filter(block => String(block.tool_use_id).startsWith(prefix)).length;
+    if (mode === 'drop-before' || (mode === 'drop-after' && count > 0)) {
+      dropped.resolve();
+      return;
+    }
+    const tool = fixtureTool(mode, count, join(dataDir, 'outside.txt'));
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const event = (type: string, value: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
+    event('message_start', { message: { id: 'probe', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null,
+      usage: { input_tokens: 100, output_tokens: 0 } } });
+    const answer = JSON.stringify(last).includes('first-seed') ? 'saved-seed-answer' : 'native-dsh-response';
+    event('content_block_start', { index: 0, content_block: tool
+      ? { type: 'tool_use', id: prefix + count, name: tool.name, input: {} } : { type: 'text', text: '' } });
+    event('content_block_delta', { index: 0, delta: tool
+      ? { type: 'input_json_delta', partial_json: JSON.stringify(tool.args) } : { type: 'text_delta', text: answer } });
+    event('content_block_stop', { index: 0 });
+    event('message_delta', { delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 6 } });
+    event('message_stop', {});
+    res.end();
+  });
+  homeGateway.listen(0, '127.0.0.1');
+  await once(homeGateway, 'listening');
+  t.after(() => { homeGateway.closeAllConnections(); homeGateway.close(); });
+  const address = homeGateway.address();
+  assert(address && typeof address !== 'string');
+  const port = address.port;
+  const provider = (id: string) => ({ line: 'custom', api: 'anthropic-messages', baseURL: `http://127.0.0.1:${port}`,
+    models: [{ id }] });
+  const tierText = (id: string) => `- id: agent-default-model\n  config:\n    provider: tycho\n    model: ${id}\n`;
+
+  // A failed child MCP connection may not result in a prompt with an empty tool list.
+  const readinessHome = join(dataDir, 'readiness');
+  mkdirSync(readinessHome);
+  const { credentialEnv, profile } = dshNativeRouterBridge.prepare({
+    home: readinessHome, provider: provider(model), tierText: tierText(model), credential: 'fixture-readiness',
+  });
+  const readinessConfig = join(readinessHome, 'bridge.json');
+  writeFileSync(readinessConfig, JSON.stringify({
+    argv: [cli], cwd: readinessHome, prompt: 'Disposable test', tools: ['get_project'], profile,
+    mcp: { command: join(readinessHome, 'missing-mcp'), args: [], env: {} },
+  }));
+  const blocked = spawn(process.execPath, [dshNativeRouterBridge.script, '--config', readinessConfig], {
+    env: { PATH: process.env.PATH, ...credentialEnv }, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  t.after(() => { if (blocked.exitCode === null) blocked.kill('SIGKILL'); });
+  const blockedResult = once(blocked, 'close');
+  let blockedOutput = '';
+  blocked.stdout.on('data', chunk => { blockedOutput += chunk.toString(); });
+  blocked.stdin.on('error', () => {});
+  blocked.stdin.write(JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'must stay unsent' }] } }) + '\n');
+  assert.deepEqual(await blockedResult, [1, null]);
+  assert.equal(requests.length, 0);
+  assert.equal(blockedOutput, '');
+
+  const service = await start({ reportedExecutors: undefined });
+  const ui = await signIn(service);
+  async function createAccount(name: string, selectedModel: string) {
+    const create = await ui.post('/api/accounts', {
+      name, executor: 'dsh', credential: 'fixture-' + selectedModel,
+      provider: provider(selectedModel), tiers: { standard: { kind: 'content', text: tierText(selectedModel) } },
+    });
+    assert.equal(create.status, 201);
+    return (await create.json() as { account: { id: string } }).account.id;
+  }
+  const account = await createAccount('Isolated dsh native lead', model);
+  const pid = project(service);
+  const bind = (path: string, body: object) => fetch(ui.base + path, {
+    method: 'PUT', headers: { Cookie: ui.cookie, Origin: ui.base, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const projectEndpoint = '/api/projects/' + pid;
+  async function say(text: string, lead?: string) {
+    const response = await ui.post('/api/messages', { text, project_id: pid, ...(lead ? { lead_id: lead } : {}) });
+    assert.equal(response.ok, true);
+    return (await response.json() as { id: string }).id;
+  }
+  const state = (id: string) => until(() => {
+    const row = service.ledger.getMessage(id);
+    return row.state === 'processed' || row.state === 'unverified' ? row.state : false;
+  }, 'dsh settles ' + service.ledger.getMessage(id).text);
+  const claudeMessage = await say('Prior Claude answer');
+  assert.equal(await state(claudeMessage), 'processed');
+  const previous = service.ledger.currentContext(pid)!;
+  assert(previous.session_ref);
+
+  const selected = { account, tier: 'standard' };
+  const result = await bind(projectEndpoint, { router: selected });
+  assert.equal(result.status, 200, await result.text());
+
+  assert.equal(await state(await say('first-seed')), 'processed');
+  const first = service.ledger.currentContext(pid)!;
+  assert(first.session_ref);
+  assert.equal(first.segment_id, previous.segment_id);
+  assert.notEqual(first.session_ref, previous.session_ref);
+  assert(requests[0]?.text.includes('回复：Prior Claude answer'));
+  assert.equal(await state(await say('remember earlier input')), 'processed');
+  assert.equal(service.ledger.currentContext(pid)?.session_ref, first.session_ref);
+  assert(requests.at(-1)?.text.includes('saved-seed-answer'));
+  assert(requests.every(req => req.model === model && req.tools.length > 0 && req.tools.every(name => name.startsWith('mcp__tycho__'))));
+
+  const leadResponse = await ui.post(projectEndpoint + '/leads', { name: 'Fixture domain', charter: 'Observe test data',
+    router_account: account, router_tier: 'standard' });
+  assert.equal(leadResponse.status, 201);
+  const { lead } = await leadResponse.json() as { lead: { id: string } };
+  const leadEndpoint = projectEndpoint + '/leads/' + lead.id;
+  assert.equal(await state(await say('first host lead', lead.id)), 'processed');
+  assert(service.ledger.currentContext(pid, lead.id)?.session_ref);
+
+  mode = 'denied';
+  assert.equal(await state(await say('ask-denied')), 'processed');
+  assert(!existsSync(join(dataDir, 'outside.txt')));
+  assert(requests.at(-1)?.text.includes('denied_0'));
+  mode = 'repeat';
+  const repeated = await say('ask-repeat');
+  assert.equal(await state(repeated), 'processed');
+  assert.equal(service.ledger.listTasks({ projectId: pid }).filter(task => task.title === 'Probe task').length, 1);
+  const calls = service.ledger.routerTurnTrace(pid, repeated, null).calls.filter(call => call.name === 'create_task');
+  assert.equal(calls.length, 2);
+  assert(calls.every(call => call.receipt_confirmed && call.result_state === 'returned'));
+  assert(!requests.at(-1)?.text.includes('tycho.dev/call-id'));
+  mode = 'normal';
+
+  hold = true;
+  incoming = Promise.withResolvers();
+  const cancelled = await say('cancel-in-flight');
+  await incoming.promise;
+  assert.equal((await ui.post('/api/interrupt', { project_id: pid })).status, 200);
+  assert.equal(await state(cancelled), 'unverified');
+  hold = false;
+  assert.equal(await state(await say('after-cancel')), 'processed');
+
+  const beforeSwitch = service.ledger.currentContext(pid)!;
+  const nextModel = model + '-second';
+  const nextAccount = await createAccount('Second dsh lead', nextModel);
+  assert.equal((await bind(projectEndpoint, { router: { account: nextAccount, tier: 'standard' } })).status, 200);
+  const switchStart = requests.length;
+  assert.equal(await state(await say('first after replacing account and model')), 'processed');
+  const switched = service.ledger.currentContext(pid)!;
+  assert.equal(switched.segment_id, beforeSwitch.segment_id);
+  assert.notEqual(switched.session_ref, beforeSwitch.session_ref);
+  assert.equal(requests[switchStart]?.model, nextModel);
+  for (const remembered of ['ask-repeat', 'native-dsh-response', 'Probe task']) {
+    assert(requests[switchStart]?.text.includes(remembered), 'first native input should include ' + remembered);
+  }
+
+  let dropped = Promise.withResolvers<void>();
+  const tasks = () => service.ledger.listTasks({ projectId: pid });
+  for (const failure of ['drop-before', 'drop-after'] as const) {
+    mode = failure;
+    dropped = Promise.withResolvers();
+    const input = await say(failure + '-commit');
+    await dropped.promise;
+    const afterCommit = failure === 'drop-after';
+    assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
+    const context = service.ledger.currentContext(pid)!;
+    const home = context.marker;
+    const nativePid = Number(readFileSync(join(dataDir, 'router', `router-home-${home}`, 'fixture-pid'), 'utf8'));
+    assert(nativePid > 1);
+    process.kill(nativePid, 'SIGKILL');
+    mode = 'normal';
+    assert.equal(await state(input), 'unverified');
+    assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
+    assert.equal(service.ledger.quotaRetryUsed(input), false);
+  }
+  mode = 'replay';
+  const replay = await say('retry the committed operation');
+  assert.equal(await state(replay), 'processed');
+  assert.equal(tasks().filter(task => task.title === 'After commit').length, 1);
+  const replayed = service.ledger.routerTurnTrace(pid, replay, null).calls.find(call => call.name === 'create_task');
+  assert(replayed?.receipt_confirmed);
+  assert.deepEqual(replayed.committed, []);
+  mode = 'normal';
+
+  const machineToken = 'b'.repeat(64);
+  const nodeId = 'fixture-dsh-node';
+  const machine = service.ledger.joinMachine({
+    id: 'isolated-node', host: 'isolated-node', nodeId,
+    tokenHash: createHash('sha256').update(machineToken).digest('hex'), platform: process.platform, source: null, ephemeral: false,
+  }, actor);
+  const node = createClient({
+    dataDir: join(dataDir, 'node-test'), origin: ui.base, token: machineToken,
+    facts: { node_id: nodeId, name: machine.id, platform: process.platform, hostname: machine.id }, procs: idleProcesses, log: message => t.diagnostic(message),
+  });
+  const halt = new AbortController();
+  const loop = node.run(halt.signal);
+  t.after(async () => { halt.abort(); await loop.catch(() => {}); });
+  await until(() => service.nodes.connected(machine.id) && service.nodes.supportsLeadTurns(machine.id), 'isolated node connected');
+  const placement = { placement_mode: 'machine', placement_machines: [machine.uid] };
+  assert.equal((await bind(projectEndpoint, placement)).status, 200);
+  assert.equal((await bind(leadEndpoint, placement)).status, 200);
+  const remoteTurn = await say('remote root', undefined);
+  assert.equal(await state(remoteTurn), 'processed');
+  mode = 'read';
+  const remoteLead = await say('remote lead', lead.id);
+  assert.equal(await state(remoteLead), 'processed');
+  assert(service.ledger.routerTurnTrace(pid, remoteLead, null).calls.some(call => call.name === 'get_project' && call.receipt_confirmed));
+  mode = 'normal';
+  assert.equal(service.ledger.currentContext(pid)?.host_machine_uid, machine.uid);
+  assert.equal(service.ledger.currentContext(pid, lead.id)?.host_machine_uid, machine.uid);
+  const remote = service.ledger.currentContext(pid)!;
+  assert.equal(await state(await say('remote root continue')), 'processed');
+  assert.equal(service.ledger.currentContext(pid)?.session_ref, remote.session_ref);
+
+  for (const failure of ['rate', 'quota'] as const) {
+    mode = failure;
+    const rejected = await say('native provider ' + failure);
+    assert.equal(await state(rejected), 'unverified');
+    assert.equal(Boolean(service.ledger.loginStates().get(nextAccount)?.rest_until), failure === 'quota');
+  }
+});
+
+function fixtureTool(mode: string, count: number, outside: string): { name: string; args: object } | undefined {
+  if (mode === 'repeat' && count < 2) {
+    return { name: 'mcp__tycho__create_task', args: { title: 'Probe task', goal: 'Probe task goal', operation_key: 'probe-create-v1' } };
+  }
+  if (count !== 0) return undefined;
+  if (mode === 'drop-after' || mode === 'replay') {
+    return { name: 'mcp__tycho__create_task', args: { title: 'After commit', goal: 'Probe commit', operation_key: 'probe-commit-v1' } };
+  }
+  if (mode === 'read') return { name: 'mcp__tycho__get_project', args: {} };
+  if (mode === 'denied') return { name: 'write', args: { file_path: outside, content: 'bad' } };
+}

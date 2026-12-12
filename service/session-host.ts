@@ -1,3 +1,7 @@
+import { RouterUnavailable } from './router-unavailable.ts';
+export { RouterUnavailable } from './router-unavailable.ts';
+import { routerBridgeTierFields } from './router-commands.ts';
+import { nativeRouterLaunch } from './native-router-launch.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
 import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
@@ -14,11 +18,10 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
+import { ADAPTERS, routerSteerCapability, supportsRouterSteer, type ExecutorId } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
-import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
-import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
+import type { ExecutorIsolationCapability, Provider, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
@@ -137,7 +140,8 @@ export interface RouterLaunch {
   target?: import('./router-placement.ts').RouterTarget;
   // The CLI, plus any leading arguments.
   claude: string[];
-  executor?: 'claude' | 'codex' | 'gemini';
+  executor?: ExecutorId;
+  provider?: Provider;
   // Probed CLI/ACP version on the executing machine, when already known before launch.
   executorVersion?: string | null;
   // The file the owner knows that CLI by, where it is not what gets started: npm's shim
@@ -178,12 +182,6 @@ function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs 
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
     knowledge_mcp: { may_use: '负责人保留原生 MCP 能力' },
   };
-}
-
-// Why the Router cannot be started as things stand, in words for the owner: what is
-// missing and where to put it right. Not a failure of the service.
-export class RouterUnavailable extends Error {
-  override name = 'RouterUnavailable';
 }
 
 // §2: what holds a start back without stopping the Host. The start goes ahead by itself
@@ -532,7 +530,7 @@ function turnUsage(line: string): Usage[] {
 
 // What the process was started with, less the account's token: it is needed once, at the
 // spawn, and every reader of a launch afterwards is a page or a self-check.
-const heldLaunch = ({ token: _token, ...rest }: RouterLaunch): RouterLaunch => rest;
+const heldLaunch = ({ token: _token, provider: _provider, ...rest }: RouterLaunch): RouterLaunch => rest;
 
 // A token comes back in what a CLI writes about a failed login, and none of it may reach
 // a log, a page, an Outbox row or the ledger. The process's own token is the only text
@@ -804,6 +802,7 @@ export function createSessionHost(options: SessionHostOptions) {
   // A content tier's settings file, one per process: two projects' Routers start side by side.
   const tierFile = (marker: string): string => join(routerDir, `tier-${marker}.json`);
   const managedHome = (marker: string): string => resolve(routerDir, `codex-home-${marker}`);
+  const nativeManagedHome = (marker: string): string => resolve(routerDir, `router-home-${marker}`);
   const geminiManagedHome = (marker: string): string => resolve(routerDir, `gemini-home-${marker}`);
 
   function removeClosedHome(context: Pick<ContextRow, 'id' | 'marker'>): void {
@@ -811,6 +810,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (row?.state === 'closed' && row.live_at === null && !procs().some(p => p.context.id === context.id)) {
       rmSync(managedHome(context.marker), { recursive: true, force: true });
       rmSync(geminiManagedHome(context.marker), { recursive: true, force: true });
+      rmSync(nativeManagedHome(context.marker), { recursive: true, force: true });
     }
   }
 
@@ -1385,6 +1385,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const settings = tierFile(context.marker);
       const codex = spec.executor === 'codex';
       const gemini = spec.executor === 'gemini';
+      const native = ADAPTERS[routerExecutorOf(spec.executor)]?.nativeRouterBridge;
       const home = codex && loginToken ? managedHome(context.marker) : undefined;
       const geminiHome = gemini && loginToken ? geminiManagedHome(context.marker) : undefined;
       if (home) {
@@ -1395,7 +1396,7 @@ export function createSessionHost(options: SessionHostOptions) {
         mkdirSync(geminiHome, { recursive: true, mode: 0o700 });
         chmodSync(geminiHome, 0o700);
       }
-      if (!codex && !gemini) writeFileSync(settings, routerSettingsText(tier));
+      if (!codex && !gemini && !native) writeFileSync(settings, routerSettingsText(tier));
       // The Router's own command line, built where the executor declares it, so this and a
       // machine's lead turn cannot drift apart (adapters/claude.ts).
       const args = claudeRouterArgs({
@@ -1407,25 +1408,16 @@ export function createSessionHost(options: SessionHostOptions) {
         ...(resume ? { resume: context.session_ref! } : {}),
       });
       const proxy = { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } };
-      const tierValues = codexSettings(tier?.text ?? '');
-      const tierValue = (key: string): string | undefined => {
-        const value = tierValues.find((item) => item.key.trim() === key)?.value.trim();
-        if (!value) return undefined;
-        try { return JSON.parse(value) as string; } catch { return value; }
-      };
-      let geminiTier: Record<string, unknown> = {};
-      if (gemini && tier?.text?.trim()) {
-        try {
-          const parsed: unknown = JSON.parse(tier.text);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) geminiTier = parsed as Record<string, unknown>;
-        } catch { /* validated by checkTier */ }
-      }
-      const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
-      const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
+      const { tierValue, geminiModel, geminiEffort } = routerBridgeTierFields(tier, gemini);
       const routerPrompt = routerPromptForLocale(d.leadId, heldLocalAccess(context));
       const mount = toolMount(d);
       const scopeTools = mount.mountedNames;
-      const config = codex ? {
+      const prepared = native && nativeRouterLaunch(native, {
+        argv: claude, home: nativeManagedHome(context.marker), cwd, localAccess: heldLocalAccess(context),
+        env: routerEnv(context.marker), credential: loginToken, provider: spec.provider, tierText: tier?.text,
+        prompt: routerPrompt, tools: scopeTools, mcp: proxy, resume: resume ? context.session_ref! : undefined,
+      });
+      const config = prepared?.config ?? (codex ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
         tools: scopeTools,
         mcp: proxy,
@@ -1441,7 +1433,7 @@ export function createSessionHost(options: SessionHostOptions) {
         ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
         ...(geminiModel ? { model: geminiModel } : {}),
         ...(geminiEffort ? { effort: geminiEffort } : {}),
-      } : { mcpServers: { [MCP_SERVER]: proxy } };
+      } : { mcpServers: { [MCP_SERVER]: proxy } });
       const configFd = openSync(mcpConfig, 'w', 0o600);
       try { fchmodSync(configFd, 0o600); writeFileSync(configFd, JSON.stringify(config)); } finally { closeSync(configFd); }
       const codexEnv = codexRouterEnv(routerEnv(context.marker), loginToken);
@@ -1450,10 +1442,10 @@ export function createSessionHost(options: SessionHostOptions) {
       );
       if (loginToken) geminiEnv.GEMINI_API_KEY = loginToken;
       if (spec.baseUrl) geminiEnv.GOOGLE_GEMINI_BASE_URL = spec.baseUrl;
-      const bridge = codex ? 'router-codex.ts' : gemini ? 'router-gemini.ts' : undefined;
-      const child = spawn(bridge ? process.execPath : command, bridge ? [join(import.meta.dirname, bridge), '--marker', context.marker, '--config', mcpConfig] : args, {
+      const bridge = native?.script ?? (codex ? join(import.meta.dirname, 'router-codex.ts') : gemini ? join(import.meta.dirname, 'router-gemini.ts') : undefined);
+      const child = spawn(bridge ? process.execPath : command, bridge ? [bridge, '--marker', context.marker, '--config', mcpConfig] : args, {
         cwd,
-        env: codex ? codexEnv : gemini ? geminiEnv : { ...claudeRouterEnv(context.marker, loginToken), ...ROUTER_ENV },
+        env: prepared?.env ?? (codex ? codexEnv : gemini ? geminiEnv : { ...claudeRouterEnv(context.marker, loginToken), ...ROUTER_ENV }),
         ...rootSpawnOptions(process.platform),
       });
       const current: Proc = {
