@@ -208,3 +208,52 @@ test('/api/messages supports before cursor pagination with true total and has_mo
   assert.equal(conv.messages_total, 0);
   assert.equal(conv.messages_truncated, false);
 });
+
+test('top listings probe only warm candidates in batches and never hide work on a failed read', async (t) => {
+  const { f, get } = await consoleApp(t);
+  const { ledger } = f;
+  const finish = (ageHours: number, session = true) => {
+    const { task, run } = f.runningRun();
+    ledger.settleRun(run.id, 0, { status: 'done', summary: '已核对' }, session ? { sessionRef: 'session-' + task.id } : {});
+    ledger.acceptTask(task.id, '通过', USER, { withoutReview: true });
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', new Date(Date.now() - ageHours * 3600_000).toISOString(), task.id);
+    return task.id;
+  };
+  const warm = finish(2);
+  const unavailable = finish(2, false);
+  const cold = finish(96);
+  const pinned = finish(96);
+  ledger.setTaskThreadState(pinned, { pinned: true }, USER);
+  const archived = finish(2);
+  ledger.setTaskThreadState(archived, { archived: true }, USER);
+  const recent = endWorks(f, RECENT_ENDED + 32);
+  for (const [i, id] of recent.entries()) {
+    f.force('UPDATE task SET closed_at = ? WHERE id = ?', new Date(Date.now() - i * 1000).toISOString(), id);
+  }
+
+  const single = t.mock.method(ledger, 'isTaskResumable');
+  const batch = t.mock.method(ledger, 'resumableTaskIds');
+  const full = '/api/tasks?top=1';
+  const summary = full + '&view=summary';
+  for (const path of [full, summary]) {
+    const listing = await json(await get(path));
+    assert.deepEqual(new Set(ids(listing.tasks)), new Set([warm, pinned, ...recent.slice(0, RECENT_ENDED)]));
+    assert.equal(listing.ended_counts[f.projectId], recent.length + 5);
+    assert.equal(single.mock.callCount(), 0);
+    assert.deepEqual(new Set(batch.mock.calls[0]!.arguments[0]), new Set([warm, unavailable]));
+    assert.equal(batch.mock.callCount(), path === full ? 2 : 1);
+    batch.mock.resetCalls();
+  }
+  const history = await json(await get('/api/tasks/ended?limit=100'));
+  for (const id of [archived, cold, unavailable]) assert.ok(ids(history.works).includes(id));
+  const before = ids((await json(await get(summary))).tasks);
+  const logged = t.mock.method(console, 'error', () => {});
+  batch.mock.mockImplementationOnce(() => { throw new Error('synthetic read failure'); });
+  const failed = await get(summary);
+  logged.mock.restore();
+  assert.ok(failed.status >= 500);
+  assert.doesNotMatch(await failed.text(), /synthetic read failure/);
+  assert.deepEqual(ids((await json(await get(summary))).tasks), before);
+  ledger.setTaskThreadState(warm, { archived: true }, USER);
+  assert.deepEqual(ids((await json(await get(summary))).tasks), before.filter(id => id !== warm));
+});

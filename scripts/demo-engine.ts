@@ -389,8 +389,11 @@ export default function activateDemo(INITIAL, locale) {
       if (targetId && !vaults.length) return unsupported();
       const results = vaults.map(v => {
         v.last_patrol_at = nowIso;
-        v.last_patrol_issues = 0;
         const lint = db['/api/wiki/vaults/' + encodeURIComponent(v.id) + '/lint'] || { checked_pages: v.page_count || 0, issues: [] };
+        v.last_patrol_issues = lint.issues.length;
+        const history = db['/api/wiki/vaults/' + encodeURIComponent(v.id) + '/runs'];
+        history?.runs.unshift({ id: 'patrol-' + nowIso, at: nowIso, source: 'manual', rule: 1, status: 'completed',
+          snapshot: v.published_commit, checked: lint.checked_pages, issues: lint.issues.length, sync: false, operations: [] });
         return {
           vault_id: v.id,
           vault_name: v.name,

@@ -1,5 +1,6 @@
 // Shared types and helpers for Multi-Machine CLI Fleet Updates (version matrix,
 // idle-safe remote executor CLI upgrades, and optional scheduled auto-update policy).
+import type { ExecutorInstallPlan } from './node-protocol.ts';
 import { compareVersions, versionOf } from './version.ts';
 export { compareVersions, versionOf };
 
@@ -72,7 +73,7 @@ export function inMaintenanceWindow(policy: Pick<ExecutorAutoUpdatePolicy, 'wind
   return hour >= start || hour < end;
 }
 
-export type ExecutorUpdateState = 'waiting_idle' | 'updating' | 'succeeded' | 'unsupported' | 'failed';
+export type ExecutorUpdateState = 'waiting_idle' | 'updating' | 'reconciling' | 'succeeded' | 'unsupported' | 'failed';
 export type ExecutorUpdateTrigger = 'manual' | 'auto';
 
 // Heuristic for whether an installed CLI is managed by an external desktop bundle rather than
@@ -94,7 +95,27 @@ export function isLikelyManualUpdate(executor: string, installedPath: string | n
   return !npmLike;
 }
 
+export function installationsOverlap(a?: ExecutorInstallPlan, b?: ExecutorInstallPlan): boolean {
+  return !a?.resources?.length || !b?.resources?.length || a.resources.some(key => b.resources!.includes(key));
+}
+
+export function readInstallPlan(raw: unknown): ExecutorInstallPlan | undefined {
+  const plan = raw as Partial<ExecutorInstallPlan> | undefined;
+  const hash = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+  if (!hash(plan?.key) || typeof plan.method !== 'string' || !/^[a-z-]{1,40}$/.test(plan.method)) return;
+  const keys = plan.resources;
+  if (keys !== null && (!Array.isArray(keys) || !keys.length || keys.length > 8 || !keys.every(hash))) return;
+  return { key: plan.key, method: plan.method, resources: keys };
+}
+
 export interface ExecutorUpdateJobView {
+  machine_uid?: string;
+  node_id?: string;
+  plan?: ExecutorInstallPlan;
+  attempt_id?: string;
+  attempt?: number;
+  wait_reason?: 'offline' | 'occupied' | 'unknown' | 'receipt' | 'legacy' | 'changed';
+  blocker?: string;
   id: string;
   machine_id: string;
   executor: string;

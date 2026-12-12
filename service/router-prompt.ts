@@ -2,15 +2,38 @@ import { readFileSync } from 'node:fs';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
 import type { AgentLocalAccess } from '../shared/project-lead.ts';
 
-const ROUTER_PROMPT = readFileSync(new URL('./router-prompt.md', import.meta.url), 'utf8');
-const LEAD_PROMPT = readFileSync(new URL('./lead-prompt.md', import.meta.url), 'utf8');
-
 // The one clause each prompt carries about not touching the machine it runs on. A `controller`
 // turn must not keep reading it: leaving it in place would contradict the owner's grant. Each is
 // replaced by nothing and the grant is appended in so many words; `tests/agent-placement-controller.test.ts`
 // holds the two texts together, so a reworded prompt cannot silently keep the readonly constraint.
 const ROUTER_READONLY_CLAUSE = '改代码改机派有回执线程。';
 const LEAD_READONLY_CLAUSE = '改代码或机器派有回执的 Worker 线程，';
+
+// Cache only raw, validated source, never a particular turn's grant or language.
+function template(file: string, clause: string, label: string) {
+  const url = new URL(file, import.meta.url);
+  let lastGood: string | undefined;
+  return (log: (line: string) => void): string => {
+    try {
+      const bytes = readFileSync(url);
+      // Leave room for the remaining arguments under the Windows command-line limit.
+      if (bytes.length > 16 * 1024) throw new Error();
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      const other = clause === LEAD_READONLY_CLAUSE ? ROUTER_READONLY_CLAUSE : LEAD_READONLY_CLAUSE;
+      if (text.includes('\0') || text.includes(other) || text.split(clause).length !== 2 || !text.includes('ask_user')) {
+        throw new Error();
+      }
+      lastGood = text;
+    } catch {
+      if (!lastGood) throw new Error(label + '启动模板不可用，请修复后重启负责人');
+      log(label + '启动模板读取或校验失败，本次使用上次有效模板');
+    }
+    return lastGood;
+  };
+}
+
+const routerTemplate = template('./router-prompt.md', ROUTER_READONLY_CLAUSE, '总控');
+const leadTemplate = template('./lead-prompt.md', LEAD_READONLY_CLAUSE, '分管');
 
 const CONTROLLER_SECTION = `
 
@@ -31,15 +54,17 @@ function withLocalAccess(base: string, clause: string, localAccess: AgentLocalAc
 export const basePromptForScope = (
   leadId: string | null = null,
   localAccess: AgentLocalAccess = 'readonly',
+  log: (line: string) => void = console.warn,
 ): string => (leadId
-  ? withLocalAccess(LEAD_PROMPT, LEAD_READONLY_CLAUSE, localAccess)
-  : withLocalAccess(ROUTER_PROMPT, ROUTER_READONLY_CLAUSE, localAccess));
+  ? withLocalAccess(leadTemplate(log), LEAD_READONLY_CLAUSE, localAccess)
+  : withLocalAccess(routerTemplate(log), ROUTER_READONLY_CLAUSE, localAccess));
 
 export const routerPromptForLocale = (
   leadId: string | null = null,
   localAccess: AgentLocalAccess = 'readonly',
+  log: (line: string) => void = console.warn,
 ): string => {
-  const base = basePromptForScope(leadId, localAccess);
+  const base = basePromptForScope(leadId, localAccess, log);
   const active = getActiveLocale();
   if (active === DEFAULT_LOCALE) return base;
   const pack = getLocalePack(active);

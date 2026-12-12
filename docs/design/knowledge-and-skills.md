@@ -167,7 +167,7 @@
 
 各项目将值得保留的证据、复核标准和周期写入自己的 Wiki 房间。主人可在项目「定时」中维护提示与周期，也可在对话中明确提出写入。
 
-全局机械整理默认关闭。主人在记忆库「巡检与远端」打开自动整理设置，启用 `wiki.consolidationEnabled` 后，Host 通过 `service/wiki-consolidation.ts` 把 `service/ledger-consolidation-store.ts`（`ConsolidationStore` / `ConsolidationSourceReader`，保留两阶段 SQL 分页下推，绝不退回全表扫描 `run.snapshot_json`）与 `service/consolidation.ts`（`runConsolidation`）接入实时服务；存储与读取器经 `Db` 句柄按需重绑透明兼容降级恢复（`Db.reopen()`）。既有只读巡检 Worker（`patrolVault` / `patrolAll`）保持只报告、零写入行为不变，账本维持 `SCHEMA_VERSION = 67`。
+全局机械整理默认关闭。主人在记忆库「巡检与远端」打开自动整理设置，启用 `wiki.consolidationEnabled` 后，Host 通过 `service/wiki-consolidation.ts` 把 `service/ledger-consolidation-store.ts`（`ConsolidationStore` / `ConsolidationSourceReader`，保留两阶段 SQL 分页下推，绝不退回全表扫描 `run.snapshot_json`）与 `service/consolidation.ts`（`runConsolidation`）接入实时服务；存储与读取器经 `Db` 句柄按需重绑透明兼容降级恢复（`Db.reopen()`）。既有只读巡检 Worker（`patrolVault` / `patrolAll`）保持只报告、零写入行为不变，沿用已有的整理表。
 
 - **首版结构化提取边界。** 只提取具备明确 claim/正文与可复核出处的结构化结论：主人决策（`approval`，含修订覆盖）、已采纳 Run（含回执提交记录、运行报告与独立通过复核印证，自动剔除未采纳/失败轮次、`run.settle_late` 及 `tellRouter` 生命周期通知回声）与显式任务反馈（`task.feedback` 的 `reuse` → `procedure`、`slow`/`incorrect` → `pitfall`，标记 `incorrect` 的轮次不再产出正向事实）。普通聊天消息首版不单独建页，仅作证据与主人确认原件。普通事实须 ≥2 份不同非外部证据，主人决策须主人原件，外部来源污染的结论须同证据集绑定确认过的主人原件才可放行。
 - **三大触发边界与故障隔离。**
@@ -176,6 +176,14 @@
   3. **线程归档前（`pre_archive`）**：`service/ledger.ts` 的 `concludeThread` 在原归档事务内原子落账 `setting['consolidation.intent.pre_archive:<taskId>']` 与 `consolidation.intent` 变更记录，提交后再在事务外异步排空（启动与维护时钟亦会续排未清空意图）。
   单线程 `pre_compact` 与 `pre_archive` 绝不移动 nightly 全局游标；任意整理异常（只读或脏工作区、CAS 冲突、锁定区命中、Git 失败等）只隔离记录并保持游标/意图等待后续重试，绝不阻断或回滚原归档、上下文重建或 Run 结算。
 - **事务外 Git 写、崩溃对账与撤回防复活。** 所有写入经由事务外的 `wiki.submitUpdate` 统一执行四道硬护栏（房间边界、凭据扫描、人类锁定区、`external` 只读）、页级 CAS 与同键幂等；并发同 `(vaultId, operationKey)` 在进程内单飞合流。若在 Git 提交或 `wiki_commit` 落账后、`consolidation_attempt`/游标回写前崩溃，恢复时先按 `operation_key` 核对 `wiki_commit` 与 Git `Tycho-Operation-Key` trailer（`wiki.reconcileOperationKey`）认领既有提交；对已标为 `indeterminate` 且核对不到的尝试拒绝盲重试。主人经 `wiki.revertCommit` 回退某次整理提交时，在同一发布事务内关联被撤回提交的 `operation_key` / `consolidation_attempt` 摘要并记入 `setting['consolidation.reverted:<digest>']`，确保后续任意模式、多库或重启后均不会复活已被撤回的内容。
+
+### 5.2 从一次运行回查
+
+账本 v71 沿用追加式 `change`。巡检在 `wiki.patrol` 或 `wiki.patrol_lagging` 中冻结规则版本、同步选择、索引提交和问题分类。机械整理按每个智能体和库记录 `wiki.run`，含模式、房间、线程和批上限。写 Git 前用 `wiki.run.intent` 固定操作键和摘要，确保尝试表尚未回填时撤回也能防复活。发布事务把运行编号写进 `wiki.commit`，`wiki.run.end` 记录每项判定、独立依据数和提交。仅有开始记录时，已落账的提交仍可见，整批结果待核实。两个内置规则版本分别从 1 开始，变更判定时递增相应版本。无对应记录的早期整理仍可在变更审计查已有提交，不从游标推算批次。
+
+项目自行维护沉淀标准。按同项目 `trigger_fire.revision` 和消息查 `router_call`，覆盖共用输入，按 `change.tool_call_id` 查直写提交、跳过与拒绝。拒绝只记原因类别。无调用证据只说明未记录，不能证明没有副作用。记录不展示提示、参数、工具返回或原始报错。后续独立任务不按时间归入定时回合。
+
+主人登录后经 `GET /api/wiki/vaults/:id/runs` 每次读十条，或经 `GET /api/projects/:id/wiki-runs/:fire` 查单次触发。`GET /api/wiki/vaults/:id/run-diff` 只读登记提交和父提交的单页内容，检查凭据。项目视图另按当前授权、路径及两版页面白名单核验，钉版授权不跨版本比较。撤回沿用原接口，按同库 `reverts_sha` 追查反向提交。完整提交号的回滚被校验拒绝时只记原因类别。只回退程序时旧读者忽略新审计字段，Git 历史保留。
 
 ## 6. 迁移（一次性，显式操作）
 

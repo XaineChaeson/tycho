@@ -1,10 +1,6 @@
-// Host-side Multi-Machine CLI Fleet Update coordinator:
-//   Layer 1: Lightweight in-memory upstream latest-version cache (zero disk cache files).
-//   Layer 2: Idle-safe remote upgrade queue over Host -> Node `update_executor` command,
-//            with double-layered idle checks (Host active runs + Node releaseBusy) and
-//            immediate post-update executor re-probe ingestion.
-//   Layer 3: Optional scheduled auto-update policy (off by default, per-executor opt-in,
-//            maintenance hour window, concise upgrade notifications).
+// Only upstream discovery and timers are ephemeral. The ledger owns approvals and
+// attempts, while the original node owns installer execution and completion evidence.
+import { scrubSecrets } from './run-diagnostics.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 import {
@@ -12,6 +8,8 @@ import {
   EXECUTOR_UPDATE_OUTPUT_MAX_CHARS,
   cliReference,
   inMaintenanceWindow,
+  installationsOverlap,
+  versionOf,
   isLikelyManualUpdate,
   isVersionBehind,
   jobKey,
@@ -57,7 +55,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'dispatchConditions' | 'getRestore'>;
+  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'dispatchConditions' | 'getRestore'>;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -85,8 +83,15 @@ export function createExecutorUpdates({
 }: ExecutorUpdatesOptions) {
   const upstream = new Map<string, UpstreamVersionInfo>();
   const activeByKey = new Map<string, ExecutorUpdateJobView>();
-  const history: ExecutorUpdateJobView[] = [];
-  const inFlightKeys = new Set<string>();
+  const history = ledger.executorUpdateJobs();
+  for (const job of [...history].reverse()) {
+    if (job.state === 'updating') {
+      job.state = 'reconciling';
+      job.wait_reason = job.plan ? 'receipt' : 'legacy';
+    }
+    activeByKey.set(jobKey(job.machine_id, job.executor), job);
+  }
+  const inFlight = new Map<string, Promise<void>>();
   let upstreamInFlight: Promise<void> | null = null;
   let lastAutoCheckAt = 0;
   let idleTimer: NodeJS.Timeout | undefined;
@@ -97,13 +102,13 @@ export function createExecutorUpdates({
   const isoNow = (): string => new Date(now()).toISOString();
 
   function recordJob(job: ExecutorUpdateJobView): void {
-    activeByKey.set(jobKey(job.machine_id, job.executor), job);
-    const idx = history.findIndex((item) => item.id === job.id);
-    if (idx >= 0) history[idx] = job;
-    else history.unshift(job);
-    if (history.length > EXECUTOR_UPDATE_HISTORY_MAX) {
-      history.length = EXECUTOR_UPDATE_HISTORY_MAX;
-    }
+    const next = [job, ...history.filter(item => item.id !== job.id)];
+    let completed = 0;
+    const retained = next.filter(item => !item.finished_at || ++completed <= EXECUTOR_UPDATE_HISTORY_MAX);
+    ledger.saveExecutorUpdateJobs(retained);
+    history.splice(0, history.length, ...retained);
+    activeByKey.clear();
+    for (const item of [...retained].reverse()) activeByKey.set(jobKey(item.machine_id, item.executor), item);
     onChanged?.();
   }
 
@@ -123,7 +128,13 @@ export function createExecutorUpdates({
 
   function updateFacts(targets: ReturnType<typeof permanentMachines>) {
     let block = hostBlock();
-    const busy = new Set<string>();
+    const busy = new Map<string, Set<string>>();
+    const assigned = new Map<string, string>();
+    function occupy(id: string, executor: string) {
+      const held = busy.get(id) ?? new Set<string>();
+      held.add(executor);
+      busy.set(id, held);
+    }
     const unknown = new Map<string, Set<string>>();
     function addUnknown(machineId: string, runId: string) {
       const runs = unknown.get(machineId) ?? new Set<string>();
@@ -132,10 +143,14 @@ export function createExecutorUpdates({
     }
     try {
       if (block !== 'unavailable') {
-        for (const run of ledger.listActiveRunsMeta()) {
+        for (const run of ledger.listActiveRunsMeta(true)) {
           if (!run.machine_id) continue;
           if (run.state === 'unknown') addUnknown(run.machine_id, run.id);
-          else busy.add(run.machine_id);
+          else {
+            const executor = typeof run.executor === 'string' ? run.executor : '';
+            occupy(run.machine_id, executor);
+            assigned.set(jobKey(run.machine_id, run.id), executor);
+          }
         }
       }
     } catch {
@@ -145,7 +160,7 @@ export function createExecutorUpdates({
       if (!nodes.connected(machine.id)) continue;
       for (const run of nodes.reportedRuns(machine.id)) {
         if (run.alive === null) addUnknown(machine.id, run.run_id);
-        if (run.alive === true) busy.add(machine.id);
+        if (run.alive === true) occupy(machine.id, assigned.get(jobKey(machine.id, run.run_id)) ?? '');
       }
     }
     const admission = {
@@ -160,7 +175,7 @@ export function createExecutorUpdates({
 
   function trimOutput(text: string | undefined): string | null {
     if (!text) return null;
-    const trimmed = text.trim();
+    const trimmed = scrubSecrets(text.trim());
     if (!trimmed) return null;
     if (trimmed.length <= EXECUTOR_UPDATE_OUTPUT_MAX_CHARS) return trimmed;
     return `…${trimmed.slice(-EXECUTOR_UPDATE_OUTPUT_MAX_CHARS)}`;
@@ -229,7 +244,7 @@ export function createExecutorUpdates({
 
   function ensureIdleTimer(): void {
     if (idleTimer || stopped) return;
-    const hasWaiting = [...activeByKey.values()].some((job) => job.state === 'waiting_idle');
+    const hasWaiting = [...activeByKey.values()].some(job => !job.finished_at);
     if (!hasWaiting) return;
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
@@ -238,120 +253,130 @@ export function createExecutorUpdates({
     idleTimer.unref();
   }
 
-  async function executeJob(job: ExecutorUpdateJobView, facts: ReturnType<typeof updateFacts>): Promise<void> {
-    const key = jobKey(job.machine_id, job.executor);
-    if (inFlightKeys.has(key) || stopped || facts.admission.host_block) return;
-    if (!nodes.connected(job.machine_id)) {
-      recordJob({
-        ...job,
-        state: 'failed',
-        error: '机器当前离线，无法执行更新',
-        finished_at: isoNow(),
-      });
-      return;
+  type Job = ExecutorUpdateJobView;
+  function wait(job: Job, reason: Job['wait_reason'], blocker?: string) {
+    const state = job.state === 'waiting_idle' ? 'waiting_idle' : 'reconciling';
+    if (state !== job.state || reason !== job.wait_reason || blocker !== job.blocker) {
+      recordJob({ ...job, state, wait_reason: reason, blocker });
     }
-    if (facts.busy.has(job.machine_id) || facts.admission.unverified_by_machine[job.machine_id]) {
-      ensureIdleTimer();
-      return;
-    }
+  }
 
-    if (job.target_version) {
-      const current = nodes.reportedExecutors(job.machine_id)?.executors.find(item => item.executor === job.executor);
-      if (!current?.installed || current.update_supported !== true || !isVersionBehind(current.version, job.target_version)) {
-        recordJob({ ...job, state: 'succeeded', updated: false, after_version: current?.version ?? null, finished_at: isoNow() });
-        return;
+  const currentStatus = (job: Job) => nodes.reportedExecutors(job.machine_id)?.executors.find(item => item.executor === job.executor);
+
+  function occupied(job: Job, facts: ReturnType<typeof updateFacts>): string | undefined {
+    const report = nodes.reportedExecutors(job.machine_id);
+    for (const executor of facts.busy.get(job.machine_id) ?? []) {
+      const plan = report?.executors.find(item => item.executor === executor)?.update_plan;
+      if (executor === job.executor || installationsOverlap(job.plan, plan)) return executor;
+    }
+    for (const other of activeByKey.values()) {
+      if (other.id !== job.id && other.machine_id === job.machine_id && !other.finished_at &&
+          other.state !== 'waiting_idle' && installationsOverlap(job.plan, other.plan)) return other.executor;
+    }
+    return;
+  }
+
+  async function executeJob(job: Job, facts: ReturnType<typeof updateFacts>): Promise<void> {
+    const machine = permanentMachines().find(item => item.id === job.machine_id);
+    const checking = job.state !== 'waiting_idle';
+    const changed = () => {
+      if (checking) return wait(job, 'changed');
+      recordJob({ ...job, state: 'failed', wait_reason: 'changed', error: '机器登记、安装方式或版本已变化，请重新检查', finished_at: isoNow() });
+    };
+    if (!machine || machine.uid !== job.machine_uid || machine.nodeId !== job.node_id) return changed();
+    if (!nodes.connected(machine.id)) return wait(job, 'offline');
+    const current = currentStatus(job);
+    if (checking) {
+      if (!job.plan || !job.attempt_id) return wait(job, 'legacy');
+    } else {
+      if (facts.admission.unverified_by_machine[machine.id]) return wait(job, 'unknown');
+      if (!current) return wait(job, 'unknown');
+      if (current.update_supported === false || current.update_plan?.key !== job.plan?.key) return changed();
+      if (job.target_version) {
+        if (!current.installed || current.update_supported !== true || !current.version || !versionOf(current.version)) return changed();
+        if (!isVersionBehind(current.version, job.target_version)) {
+          recordJob({ ...job, state: 'succeeded', updated: false, after_version: current.version, finished_at: isoNow() });
+          return;
+        }
       }
+      if (current.version !== job.before_version) return changed();
+      if (job.trigger === 'auto') {
+        const policy = ledger.executorAutoUpdatePolicy();
+        if (!policy.enabled || !policy.executors[job.executor]) return changed();
+        if (!inMaintenanceWindow(policy, new Date(now()))) return;
+      }
+      const blocker = occupied(job, facts);
+      if (blocker !== undefined) return wait(job, blocker ? 'occupied' : 'unknown', blocker || undefined);
     }
-    inFlightKeys.add(key);
-    const running: ExecutorUpdateJobView = { ...job, state: 'updating', error: null };
-    recordJob(running);
 
+    // A backup taken just before the send must derive the same attempt on restore.
+    const attempt = (job.attempt ?? 0) + 1;
+    const running: Job = checking ? job : { ...job, state: 'updating', attempt, attempt_id: job.id + '-' + attempt,
+      wait_reason: undefined, blocker: undefined };
+    if (!checking) recordJob(running);
+    const timeoutMs = Math.max(30_000, Math.floor(nodeTimeoutMs()));
+    let raw: NodeUpdateExecutorResult | undefined;
     try {
-      const timeoutMs = Math.max(30_000, Math.floor(nodeTimeoutMs()));
-      const raw = await nodes.send(
-        job.machine_id,
-        { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
-        timeoutMs + UPDATE_COMMAND_TIMEOUT_SLACK_MS,
-      ) as NodeUpdateExecutorResult | undefined;
-
-      if (!raw || typeof raw !== 'object') {
-        recordJob({
-          ...running,
-          state: 'failed',
-          error: '节点未返回有效的更新结果',
-          finished_at: isoNow(),
-        });
+      raw = await nodes.send(machine.id, job.plan ? {
+        kind: checking ? 'executor_update_status' : 'apply_executor_update',
+        executor: job.executor, node_id: machine.nodeId, attempt_id: running.attempt_id!,
+        plan_key: job.plan.key, before_version: job.before_version, target_version: job.target_version, timeout_ms: timeoutMs,
+      } : { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
+      checking ? UPDATE_COMMAND_TIMEOUT_SLACK_MS : timeoutMs + UPDATE_COMMAND_TIMEOUT_SLACK_MS) as NodeUpdateExecutorResult;
+    } catch (error) {
+      if (stopped) return;
+      if (!job.plan && error instanceof Error && error.message.includes('不认识的命令')) {
+        recordJob({ ...running, state: 'unsupported', error: '请等待节点客户端升级', finished_at: isoNow() });
         return;
       }
-      if (raw.busy) {
-        recordJob({
-          ...running,
-          state: 'waiting_idle',
-          method: raw.method || null,
-          before_version: raw.before_version ?? running.before_version,
-          error: null,
-        });
-        ensureIdleTimer();
-        return;
-      }
-      if (raw.report) {
-        nodes.noteExecutors(job.machine_id, raw.report);
-      }
-      if (!raw.ok) {
-        const unsupported = raw.method === 'unsupported' || raw.method === 'disabled';
-        recordJob({
-          ...running,
-          state: unsupported ? 'unsupported' : 'failed',
-          method: raw.method || null,
-          before_version: raw.before_version ?? running.before_version,
-          after_version: raw.after_version ?? running.before_version,
-          updated: false,
-          error: raw.error ?? (unsupported ? '该执行器不支持自动更新' : '更新失败'),
-          output: trimOutput(raw.output),
-          finished_at: isoNow(),
-        });
-        return;
-      }
-      const done: ExecutorUpdateJobView = {
-        ...running,
-        state: 'succeeded',
-        method: raw.method || null,
-        before_version: raw.before_version ?? running.before_version,
-        after_version: raw.after_version ?? raw.before_version ?? null,
-        updated: raw.updated === true,
-        error: null,
-        output: trimOutput(raw.output),
-        finished_at: isoNow(),
-      };
-      recordJob(done);
-      if (done.updated && job.trigger === 'auto') {
-        notify?.executorUpdated(done.machine_id, done.executor, done.before_version, done.after_version);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const friendly = msg.includes('不认识的命令')
-        ? '该机器上的 tycho 节点客户端还是旧版本，等它空闲自动升到新版后即可支持远程 CLI 更新'
-        : msg;
-      recordJob({
-        ...running,
-        state: 'failed',
-        error: friendly,
-        finished_at: isoNow(),
-      });
-    } finally {
-      inFlightKeys.delete(key);
-      ensureIdleTimer();
+      return wait(running, job.plan ? 'receipt' : 'legacy');
     }
+    if (stopped || activeByKey.get(jobKey(machine.id, job.executor))?.attempt_id !== running.attempt_id) return;
+    const original = permanentMachines().find(m => m.id === machine.id);
+    if (!original || original.uid !== job.machine_uid || original.nodeId !== job.node_id) return wait(running, 'changed');
+    if (!raw || raw.executor !== job.executor || typeof raw.ok !== 'boolean' ||
+        (job.plan && (raw.attempt_id !== running.attempt_id || raw.plan_key !== job.plan.key ||
+          raw.before_version !== job.before_version))) return wait(running, job.plan ? 'receipt' : 'legacy');
+    if (raw.pending) return wait(running, raw.manual_check ? 'unknown' : 'receipt');
+    if (raw.busy && !raw.ok && !raw.updated) {
+      recordJob({ ...running, state: 'waiting_idle', wait_reason: 'occupied', blocker: raw.blocker });
+      return;
+    }
+    const after = typeof raw.after_version === 'string' ? raw.after_version : null;
+    if (raw.ok && job.plan && (raw.method !== job.plan.method || !after || !versionOf(after) ||
+        (job.target_version && isVersionBehind(after, job.target_version)))) return wait(running, 'receipt');
+    const unsupported = raw.method === 'unsupported' || raw.method === 'disabled';
+    const done: Job = {
+      ...running, state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
+      wait_reason: undefined, blocker: undefined, method: raw.method, after_version: after,
+      updated: raw.ok && raw.updated === true, error: raw.ok ? null : trimOutput(raw.error) ?? '更新失败',
+      output: trimOutput(raw.output), finished_at: isoNow(),
+    };
+    recordJob(done);
+    if (raw.report) nodes.noteExecutors(machine.id, raw.report);
+    if (done.updated && job.trigger === 'auto') notify?.executorUpdated(machine.id, job.executor, done.before_version, after);
+  }
+
+  function launch(job: Job, facts: ReturnType<typeof updateFacts>) {
+    if (stopped || facts.admission.host_block || inFlight.has(job.id)) return;
+    const pending = executeJob(job, facts).catch((error: unknown) => {
+      log(`无法核对执行器升级：${String(error)}`);
+    }).finally(() => {
+      inFlight.delete(job.id);
+      ensureIdleTimer();
+    });
+    if (activeByKey.get(jobKey(job.machine_id, job.executor))?.state !== 'waiting_idle') inFlight.set(job.id, pending);
   }
 
   async function pumpWaitingJobs(): Promise<void> {
     if (stopped) return;
-    const waiting = [...activeByKey.values()].filter((job) => job.state === 'waiting_idle');
+    const waiting = [...activeByKey.values()].filter(job => !job.finished_at);
     if (waiting.length) {
       const facts = updateFacts(permanentMachines());
-      for (const job of waiting) void executeJob(job, facts);
+      for (const job of waiting) launch(job, facts);
     }
     ensureIdleTimer();
+    await Promise.all(inFlight.values());
   }
 
   function triggerUpdate(input: {
@@ -359,6 +384,8 @@ export function createExecutorUpdates({
     machineIds?: string[];
     trigger?: ExecutorUpdateTrigger;
     outdatedOnly?: boolean;
+    expectedVersion?: unknown;
+    approvals?: unknown;
   }): ExecutorUpdateJobView[] {
     const executor = input.executor.trim();
     if (!executor) return [];
@@ -379,10 +406,16 @@ export function createExecutorUpdates({
     const reference = cliReference(upstream.get(executor)?.latest, allMachines.map(machine =>
       nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor && item.installed)?.version,
     )).ref;
+    if (input.expectedVersion !== undefined && input.expectedVersion !== reference) return [];
     const targetIds = allMachines.filter(machine => {
       if (selected && !selected.has(machine.id)) return false;
       if (!nodes.connected(machine.id) || facts.admission.unverified_by_machine[machine.id]) return false;
       const status = nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor);
+      if (input.approvals !== undefined) {
+        const approved = Array.isArray(input.approvals) && input.approvals[input.machineIds?.indexOf(machine.id) ?? -1];
+        if (!Array.isArray(approved) || approved[0] !== machine.uid || approved[1] !== status?.version ||
+            approved[2] !== (status?.update_plan?.key ?? null)) return false;
+      }
       if (outdatedOnly) {
         return status?.installed && status.update_supported === true
           && isVersionBehind(status.version, reference);
@@ -397,19 +430,21 @@ export function createExecutorUpdates({
     for (const machineId of targetIds) {
       const key = jobKey(machineId, executor);
       const existing = activeByKey.get(key);
-      if (existing && (existing.state === 'waiting_idle' || existing.state === 'updating')) {
+      if (existing && !existing.finished_at) {
         queued.push(existing);
         continue;
       }
       const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
+      const machine = allMachines.find(item => item.id === machineId)!;
       const job: ExecutorUpdateJobView = {
+        machine_uid: machine.uid, node_id: machine.nodeId, plan: status?.update_plan,
         id: ulid(),
         machine_id: machineId,
         executor,
         trigger,
         ...(outdatedOnly && reference ? { target_version: reference } : {}),
         state: 'waiting_idle',
-        method: null,
+        method: status?.update_plan?.method ?? null,
         before_version: status?.version ?? null,
         after_version: null,
         updated: false,
@@ -420,7 +455,7 @@ export function createExecutorUpdates({
       };
       recordJob(job);
       queued.push(job);
-      void executeJob(job, facts);
+      launch(job, facts);
     }
     return queued;
   }
@@ -488,6 +523,7 @@ export function createExecutorUpdates({
     if (started) return;
     started = true;
     stopped = false;
+    ensureIdleTimer();
     // Warm up upstream version cache asynchronously once on startup (best-effort, non-blocking).
     void refreshUpstream(false).catch(() => {});
     const tickMs = Math.max(1, Math.floor(schedulerTickMinutes())) * 60 * 1000;

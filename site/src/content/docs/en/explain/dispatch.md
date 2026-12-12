@@ -17,6 +17,14 @@ The project determines which machines and logins are eligible. A managed login m
 
 Tasks default to standard. Use light for routine work. Each tier has P1, P2 and disabled slots. The host considers P2 when no P1 login is available. Inspect the run’s frozen dispatch input for the tier and login selected at that time.
 
+The Console no longer edits dispatch presets. Old bookmarks open Advanced parameters. A lead can still use `get_dispatch_policy` to look up saved presets. An explicit tier or executor preference takes precedence for that field.
+
+### Why dsh may show two rows
+
+A managed gateway and a machine-local gateway can use different names. The host compares identities derived from the executor, the gateway endpoint including its path, and the credential. Different accounts at one address stay separate. Rows also stay separate if the machine has yet to report its identity or its older identity cannot be compared with the managed one. Check again after the machine reconnects and reports.
+
+The account list shows the route type and gateway balance. Select the account name to view or edit the full address. A verified gateway shows its most recent valid reading. Refresh prefers a readable managed account. If usage is unavailable, the previous reading keeps its original timestamp. Check light and standard separately. A tier using the official route uses that wallet and priority. Sharing a balance grants no additional project access. A local login still runs only on its own machine.
+
 <span id="step-router"></span>
 
 ## What the Router runs on
@@ -24,6 +32,8 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 
 In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
+
+Each new Router or domain lead process reads its own template. Running processes keep the version they received. If a read fails, the Host logs the failure and uses its last valid copy for that scope. Without a valid copy since Host startup, messages stay queued. Repair the template and restart the affected lead.
 
 <span id="step-place"></span>
 

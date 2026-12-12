@@ -336,7 +336,7 @@ export function ComputeAccountsTab({
                     const is401 = (!isMissingCred && acc.needsRelogin) || acc.centralAccount?.credential === 'rejected';
                     const retryTime = readInfo?.limited ? readInfo.retry_at : null;
                     const offline = !acc.onlineMachines.length && !acc.centralAccount;
-                    const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance):/.test(w.window));
+                    const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance|gateway_budget):/.test(w.window));
                     const members = accountMembers(acc);
                     const isMultiMember = members.length > 1;
                     const isExpanded = Boolean(expandedMembers[acc.key]);
@@ -389,12 +389,7 @@ export function ComputeAccountsTab({
                               {acc.centralAccount?.provider && accountsPage?.provider_forms?.[acc.executor] ? (() => {
                                 const prov = acc.centralAccount!.provider!;
                                 const lineLabel = accountsPage.provider_forms![acc.executor]!.lines.find((l) => l.id === prov.line)?.label ?? prov.line;
-                                const baseURL = typeof prov.baseURL === 'string' && prov.baseURL.trim() ? prov.baseURL.trim() : null;
-                                return (
-                                  <span className="truncate text-[10.5px] text-[var(--fg-tertiary)]" title={baseURL ? `${lineLabel} · ${baseURL}` : lineLabel}>
-                                    {baseURL ? `${lineLabel} · ${baseURL}` : lineLabel}
-                                  </span>
-                                );
+                                return <span className="truncate text-[10.5px] text-[var(--fg-tertiary)]">{lineLabel}</span>;
                               })() : null}
                             </div>
                           </td>

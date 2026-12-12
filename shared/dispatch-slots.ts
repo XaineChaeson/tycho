@@ -4,6 +4,7 @@
 // `executor:<executor>:<route>`) so identical multi-machine logins stay collapsed into one row
 // while distinct routes/providers (e.g. office LAN `lan-gw` vs paid `deepseek-official`)
 // naturally split into independent priority slots.
+import { isGatewayOwner } from './logins.ts';
 import { t } from './i18n.ts';
 import { TIER_IDS, type TierId } from './tiers.ts';
 
@@ -66,9 +67,13 @@ export function effectiveRouteOfLogin(
     const trimmed = login.route.trim();
     if (trimmed) return trimmed;
   }
-  if (tier && login.tiers && typeof login.tiers === 'object') {
-    const tierProviders = providersInTierText(login.tiers[tier]?.text);
-    if (tierProviders.length === 1) return tierProviders[0]!;
+  const reported = (login.routeLabel ?? login.route_label)?.trim() || null;
+  if (tier) {
+    // An explicitly blank patch uses the machine default. Only a missing light
+    // patch can inherit another tier's provider.
+    const patch = login.tiers?.[tier] ?? (tier === 'light' ? login.tiers?.standard : undefined);
+    const tierProviders = providersInTierText(patch?.text);
+    return tierProviders.length === 1 ? tierProviders[0]! : reported;
   }
   const providers: string[] = [];
   if (login.tiers && typeof login.tiers === 'object') {
@@ -79,8 +84,7 @@ export function effectiveRouteOfLogin(
     }
   }
   if (providers.length === 1) return providers[0]!;
-  const reported = (login.routeLabel ?? login.route_label)?.trim();
-  return reported || null;
+  return reported;
 }
 
 export interface SlotIdentityLike {
@@ -88,6 +92,13 @@ export interface SlotIdentityLike {
   quotaOwner?: string | null;
   accountLabel?: string | null;
   routeLabel?: string | null;
+}
+
+// A local probe identifies the default provider, not every provider the tier can select.
+export function routeQuotaOwner(executor: string, identity: SlotIdentityLike | undefined, route?: string | null) {
+  const reported = normalizeRouteKey(identity?.routeLabel);
+  if (executor === 'dsh' && reported && reported !== normalizeRouteKey(route)) return null;
+  return identity?.quotaOwner?.trim() || null;
 }
 
 // Resolve every peer login id (centralized accounts first, then peer machine/pool logins)
@@ -102,9 +113,9 @@ export function equivalentSlotKeys(
   if (!login.machine && !login.poolId) return [];
   const ownId = identityOf(login.id);
   const ownOrg = ownId?.organizationId?.trim() || null;
-  const ownOwner = ownId?.quotaOwner?.trim() || null;
-  const ownLabel = ownId?.accountLabel?.trim().toLowerCase() || null;
+  const ownLabel = login.executor === 'dsh' ? null : ownId?.accountLabel?.trim().toLowerCase() || null;
   const ownRoute = effectiveRouteOfLogin({ routeLabel: ownId?.routeLabel, tiers: login.tiers }, tier)?.toLowerCase() || null;
+  const ownOwner = routeQuotaOwner(login.executor, ownId, ownRoute);
   if (!ownOrg && !ownOwner && !ownLabel) return [];
   const centralKeys: string[] = [];
   const peerKeys: string[] = [];
@@ -113,8 +124,9 @@ export function equivalentSlotKeys(
     const candId = identityOf(candidate.id);
     if (!candId) continue;
     const sameOrg = Boolean(ownOrg && candId.organizationId?.trim() === ownOrg);
-    const sameOwner = Boolean(ownOwner && candId.quotaOwner?.trim() === ownOwner);
     const candRoute = effectiveRouteOfLogin({ routeLabel: candId.routeLabel, tiers: candidate.tiers }, tier)?.toLowerCase() || null;
+    const sameOwner = ownOwner && routeQuotaOwner(candidate.executor, candId, candRoute) === ownOwner
+      && (login.executor !== 'dsh' || isGatewayOwner(ownOwner) || ownRoute === candRoute || !ownId?.routeLabel);
     const sameLabel = Boolean(
       !(ownOwner && candId.quotaOwner) && !(ownOrg && candId.organizationId) && ownLabel
       && candId.accountLabel?.trim().toLowerCase() === ownLabel
@@ -366,7 +378,15 @@ export function quotaWindowsForRoute<T extends { window: string }>(windows: read
   const official = provider === 'deepseek-official' || provider === 'official';
   const wallet = /^(?:balance|bonus_balance|api_balance):/;
   const gateway = /^gateway_(?:budget|unlimited):(?:([^:$]+):)?/;
-  const mixed = provider === null && windows.some(w => wallet.test(w.window)) && windows.some(w => gateway.test(w.window));
+  const sources = new Set<string>();
+  if (provider === null) {
+    for (const { window } of windows) {
+      if (wallet.test(window)) sources.add('wallet');
+      const match = gateway.exec(window);
+      if (match) sources.add('gateway:' + (normalizeRouteKey(match[1]) ?? ''));
+    }
+  }
+  const mixed = sources.size > 1;
   return windows.filter(({ window }) => {
     if (wallet.test(window)) return !mixed && (provider === null || official);
     const match = gateway.exec(window);

@@ -603,8 +603,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   const mlDshOff = f.ledger.getMachineLogin(permB.id, 'dsh')!;
   f.ledger.noteIdentity(mlGem.id, { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner });
   f.ledger.noteUsage(mlGem.id, [{ window: 'seven_day', used: 0.2, resetsAt: future7d }], null);
-  // Mirror real production behavior: permanent machine's dsh reports quotaOwner + routeLabel,
-  // while compute pool pods report routeLabel (`lan-gw`) without quotaOwner -> MUST still bridge into ONE group!
+  // Pool membership alone cannot establish a shared gateway. All three report the same owner.
   f.ledger.noteIdentity(mlDshLan.id, { routeLabel: 'lan-gw', quotaOwner: ownerOf('lan-gw-key-1') });
   f.ledger.noteIdentity(mlDshOff.id, { routeLabel: 'deepseek-official', quotaOwner: ownerOf('official-key-1') });
 
@@ -624,7 +623,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     executors: [
       { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner }, quota: { at: new Date().toISOString(), windows: [], error: '旧节点未确认退出' } },
       { executor: 'gemini', installed: true, version: '1.5.21', logged_in: null, identity: { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.2, resets_at: future7d }] } },
-      { executor: 'dsh', installed: true, version: '1.0.0', logged_in: null, identity: { routeLabel: 'lan-gw' } },
+      { executor: 'dsh', installed: true, version: '1.0.0', logged_in: null, identity: { routeLabel: 'lan-gw', quotaOwner: ownerOf('lan-gw-key-1') } },
     ],
   };
   const unsignedPoll = {

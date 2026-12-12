@@ -133,6 +133,27 @@ test('G23 构建产物中零死 Tailwind 断点（xl:/lg:/md:）', () => {
   expect(bundleCss).not.toMatch(/\.md\\:/);
 });
 
+test('retired preset bookmarks lead to searchable settings without a preset editor', async ({ browser }) => {
+  for (const [width, height] of VIEWPORTS) {
+    const page = await browser.newPage({
+      baseURL: stage.url, storageState: signedIn, viewport: { width, height },
+      isMobile: width === 390, hasTouch: width === 390, reducedMotion: 'reduce',
+    });
+    try {
+      await page.goto('/#/settings/dispatch.presets');
+      await expect(page).toHaveURL(/#\/system\/settings$/);
+      await expect(page.locator('[data-setting-row="router.tier"]')).toBeVisible();
+      await page.getByRole('searchbox', { name: '搜索设置' }).fill('dispatch.');
+      await expect(page.locator('[data-setting-row="dispatch.order.light"]')).toBeVisible();
+      await expect(page.locator('[data-setting-row="dispatch.presets"]')).toHaveCount(0);
+      await assertCleanSurface(page, width, 'settings-search');
+      await capture(page, 'settings-' + width + '.png');
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 for (const [width, height] of VIEWPORTS) {
   for (const colorScheme of ['light', 'dark'] as const) {
     test(`Wave 2C ${width}×${height} ${colorScheme} · G20/G21/G18/G23`, async ({ browser }) => {

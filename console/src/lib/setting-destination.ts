@@ -1,5 +1,12 @@
 type SettingOwner = 'settings' | 'security' | 'channels' | 'slots' | 'notifications' | 'maintenance' | 'shell';
 
+const RETIRED_PRESETS = 'dispatch.presets';
+
+// Older Hosts can still return this row as an advanced setting.
+export function visibleSetting(item: { key: string; visibility?: string }): boolean {
+  return item.key !== RETIRED_PRESETS && item.visibility !== 'internal';
+}
+
 export function channelForSetting(key: string) {
   if (key.startsWith('im.wecom.') || ['wecom.botId', 'wecom.owner', 'wecom.url'].includes(key)) return 'wecom';
   if (key.startsWith('im.weixin.')) return 'weixin';
@@ -18,6 +25,10 @@ export function settingOwner(key: string): SettingOwner {
 
 export function settingDestination(key: string, search?: string | URLSearchParams): string {
   const params = new URLSearchParams(search);
+  if (key === RETIRED_PRESETS) {
+    params.delete('setting');
+    return '/system/settings' + (params.size ? '?' + params : '');
+  }
   const owner = settingOwner(key);
   params.set('setting', key);
   if (owner === 'shell') return '/system?' + params;

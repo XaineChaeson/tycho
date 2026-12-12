@@ -126,8 +126,10 @@ export interface ExecutorRouteOption {
   source?: 'account' | 'api-key' | 'custom';
 }
 
-// Facts learned from an executor, never owner configuration. Only the organization
-// identifies matching subscriptions; the optional short label is for display.
+export const isGatewayOwner = (value: unknown): boolean =>
+  typeof value === 'string' && /^gateway-v2:[0-9a-f]{64}$/.test(value);
+
+// Facts learned from an executor. Labels alone do not identify a subscription.
 export interface ExecutorIdentity {
   organizationId?: string | null;
   // Opaque owner of quota on this machine; null means the probe confirmed it cleared.

@@ -433,3 +433,21 @@ test('Compute Accounts tab renders 4 unified logical accounts with zero pool dup
   expect(text).not.toContain('研究集群算力池');
   expect(text).not.toContain('训练算力池');
 });
+
+test('dsh uses confirmed groups across route aliases and keeps unrelated logins on the same route separate', () => {
+  const page = buildRealisticMultiPoolFixture(0);
+  const base = page.accounts[0]!;
+  page.accounts = [{ ...base, id: 'managed', name: 'Gateway', executor: 'dsh', account_label: null,
+    tiers: { standard: { kind: 'content', text: 'provider: tycho' } }, status: { ...base.status!, usage: [] } }];
+  page.pool_logins = [];
+  page.machines = ['office', 'tycho', 'tycho'].map((route, i) => makePermMachine('worker-' + i, true, [
+    makeMachineLogin('worker-' + i, { executor: 'dsh', route_label: route, id: 'machine-' + i,
+      status: { active_runs: 0, max_runs: null, rest: null, usage: i ? [] : [
+        { window: 'gateway_budget:office:$75/$100', used: .25, resets_at: null, at: new Date().toISOString() },
+      ] } }),
+  ]));
+  page.login_groups = [['managed', 'machine-0']];
+  const rows = resolveLogicalAccounts(page);
+  expect(rows.map(r => r.memberLoginIds)).toEqual([['managed', 'machine-0'], ['machine-1'], ['machine-2']]);
+  expect(rows[0]?.usage.map(w => w.used)).toEqual([.25]);
+});

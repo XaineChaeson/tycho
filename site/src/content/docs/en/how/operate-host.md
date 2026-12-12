@@ -67,6 +67,22 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 Use the canonical absolute data directory of a service-managed Host. Include `--allow-ledger-migration` in the authorization if the schema advances. The local GitHub CLI login needs Actions read/dispatch and release write access. The private deployment address, Host credentials and data path stay on the deployment machine.
 
-The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, uses the installer's drain, health and rollback checks, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Managed nodes awaiting a switch finish existing work and report results. Dispatch resumes when they report the target version. Offline, manual-update and failed nodes appear separately.
+The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, uses the installer's drain, health and rollback checks, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Offline, manual-update and failed nodes appear separately.
 
 After an interruption, repeat the same command as the same user on the same workstation. Keep `~/.tycho-release/` with its frozen assets and journal, and the Host attempt record. For a failed candidate job, resolve the cause and rerun failed jobs on that workflow run. After rollback, an asset conflict or an ambiguous launch, inspect the Host's `release.json` and install lock. A release initially authorized for publication alone can later receive a separate deployment authorization on the same workstation.
+
+## Check an interrupted upgrade
+
+Run `tycho status`. Keep `release-intent.json` and `release.json` in the data directory. Compare them with `current`, `install.json` and `install.lock` in the program directory. Match the installation, run and attempt. Approval alone leaves takeover unconfirmed. If the installer PID and start time match the lock, let it continue. A timeout gives no authority to remove the lock, run a second installer or overwrite the ledger.
+
+The Host checks the handoff on startup and during maintenance. It can close an unclaimed attempt after the original Host exits, or record an installer that died before making changes. Once confirmed, you can request a new upgrade. A running candidate that reached the health check can verify its installation record, package, backup and health again to complete the receipt. If switching or rollback stopped partway or ownership is unclear, preserve the files and inspect the manager logs, live service and ledger version. After a schema migration, follow the backup restoration procedure for rollback.
+
+## When nodes accept new work
+
+Managed nodes pause new work while switching. Existing runs and delivered commands can still report. Compatible nodes can accept work during the current retry interval if a package is missing or a download fails. Integrity failures, installation failures, incompatible protocols and missing compatibility evidence keep the pause in place. Normal dispatch resumes when the target version checks in.
+
+On macOS a local supervisor running a resident client directly can keep a Worker running after verifying compatible releases, independent watch and Worker identities, output reservations and applicable workspace leases. Keep the old version directory, Node executable and `watch-pins`. Linux, Windows, service-managed nodes and unverifiable runs still wait for idle. Remote lead turns, sign-ins and outstanding commands must finish first.
+
+## Recover executor upgrades
+
+Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.

@@ -1,14 +1,16 @@
 export { type NodeIdentity, existingIdentity, identityOf, readToken, writeToken, clearToken, readPendingJoin, writePendingJoin, clearPendingJoin, leaveRequested, requestLeave, clearLeave, requestClientStop, clientStopRequestedFor, clearClientStop, factsOf } from './client-identity.ts';
 import { NodeHttpError, joinHost, DEFAULT_REQUEST_MS, createClientTransport } from './client-transport.ts';
 export { NodeHttpError, joinHost } from './client-transport.ts';
+import { canCarryWorkers } from './watch-runtime.ts';
 import { surveyLocalRuns, surveyRuns as readRunSurvey } from './run-survey.ts';
 export { busyRuns } from './run-survey.ts';
 
 import { serializeTaskStorage } from './task-storage-commands.ts';
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
-import { managedWorktreesBases, WORKDIR_ROOT_ENV } from './source.ts';
-import { inspectWorkspace, pruneStaleLeases, safeWorkspaceKey } from './thread-worktree.ts';
+import { WORKDIR_ROOT_ENV } from './source.ts';
+import { recoverManagedWorkspaces } from './workspace-recovery.ts';
+export { recoverManagedWorkspaces, type WorkspaceRecoverySummary } from './workspace-recovery.ts';
 // The machine's client (docs/design/nodes.md §4, §8): join once, then hold a long poll
 // open and do what comes back. Everything it can be asked is in shared/node-protocol.ts;
 // nothing else reaches this machine.
@@ -39,7 +41,8 @@ import {
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
-import { resolveExecutorUpdaterPlan, runExecutorUpdate, verifyExecutorUpdate } from './executor-updater.ts';
+import { executorAttempts } from './executor-attempts.ts';
+import { installation, workerInstall } from './executor-install.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
 import { createMachineSignIns } from './sign-in.ts';
@@ -156,168 +159,12 @@ interface ClientOptions {
   // program directory is this process's own unless a test runs a client of another one.
   release?: {
     identityDir: string;
+    supervised?: boolean;
     appRoot?: string;
     update?: ReleaseFollowOptions['update'];
     fetch?: ReleaseFollowOptions['fetch'];
     now?: ReleaseFollowOptions['now'];
   };
-}
-
-
-export interface WorkspaceRecoverySummary {
-  reposScanned: number;
-  leasesInspected: number;
-  leasesPruned: number;
-  leasesKept: number;
-  unreadableLeases: number;
-  dirtyWorkspacesPreserved: number;
-  unknownDirsPreserved: number;
-}
-
-// Conservative startup/restart recovery for managed thread worktrees: inspects each lease with
-// `inspectWorkspace` (verifying PID liveness and start identity) before calling `pruneStaleLeases`.
-// Never deletes worktree directories, uncommitted/untracked files, unknown directories, unreadable
-// lease files, or active leases.
-export async function recoverManagedWorkspaces(options: {
-  dataDir: string;
-  workdirRoot?: string;
-  procs?: HostProcesses;
-  log?: (line: string) => void;
-  now?: number;
-}): Promise<WorkspaceRecoverySummary> {
-  const summary: WorkspaceRecoverySummary = {
-    reposScanned: 0,
-    leasesInspected: 0,
-    leasesPruned: 0,
-    leasesKept: 0,
-    unreadableLeases: 0,
-    dirtyWorkspacesPreserved: 0,
-    unknownDirsPreserved: 0,
-  };
-  const log = options.log;
-  const now = options.now ?? Date.now();
-  for (const base of managedWorktreesBases(options.dataDir, options.workdirRoot)) {
-    let entries;
-    try {
-      entries = readdirSync(base, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.includes('.incoming.') || entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      const repoRoot = join(base, entry.name);
-      if (!existsSync(join(repoRoot, '.git'))) continue;
-      const worktreesRoot = join(repoRoot, '.git', 'tycho-worktrees');
-      if (!existsSync(worktreesRoot)) continue;
-      summary.reposScanned += 1;
-
-      const inspectedKeys = new Set<string>();
-      const staleKeys = new Set<string>();
-      let unreadableHere = 0;
-      let activeHere = 0;
-
-      const leasesDir = join(worktreesRoot, '.leases');
-      let leaseFiles: string[] = [];
-      try {
-        leaseFiles = readdirSync(leasesDir).filter((name) => name.endsWith('.json'));
-      } catch {
-        leaseFiles = [];
-      }
-      for (const fileName of leaseFiles) {
-        const rawKey = fileName.slice(0, -'.json'.length);
-        let key: string;
-        try {
-          key = safeWorkspaceKey(rawKey);
-        } catch {
-          unreadableHere += 1;
-          log?.(`重启核查：跳过非法工作区租约文件名 ${fileName}（原样保留）`);
-          continue;
-        }
-        inspectedKeys.add(key);
-        summary.leasesInspected += 1;
-        let inspected;
-        try {
-          inspected = await inspectWorkspace({ repoRoot, key });
-        } catch (error) {
-          unreadableHere += 1;
-          log?.(`重启核查：无法检查工作区 ${key}（原样保留）：${(error as Error).message}`);
-          continue;
-        }
-        if (inspected.exists && !inspected.worktreeOfRepo) {
-          summary.unknownDirsPreserved += 1;
-          log?.(`重启核查：受管路径 ${inspected.dir} 不是本仓库 worktree，保留不删`);
-        } else if (inspected.dirty) {
-          summary.dirtyWorkspacesPreserved += 1;
-          log?.(`重启核查：工作区 ${inspected.dir} 含未提交或未跟踪改动，保留目录不删`);
-        }
-        if (inspected.lease === null) {
-          unreadableHere += 1;
-          continue;
-        }
-        let confirmedStale = inspected.lease.stale || inspected.lease.expiresAt <= now;
-        if (confirmedStale && inspected.lease.expiresAt > now && options.procs !== undefined && options.procs.alive(inspected.lease.pid)) {
-          const started = await options.procs.startOf(inspected.lease.pid);
-          if (started === undefined) {
-            confirmedStale = false;
-          }
-        }
-        if (confirmedStale) staleKeys.add(key);
-        else activeHere += 1;
-      }
-
-      let rootEntries: Dirent[];
-      try {
-        rootEntries = readdirSync(worktreesRoot, { withFileTypes: true });
-      } catch {
-        rootEntries = [];
-      }
-      for (const item of rootEntries) {
-        if (item.name === '.meta' || item.name === '.leases') continue;
-        if (inspectedKeys.has(item.name)) continue;
-        if (item.isSymbolicLink() || !item.isDirectory()) {
-          summary.unknownDirsPreserved += 1;
-          continue;
-        }
-        let key: string;
-        try {
-          key = safeWorkspaceKey(item.name);
-        } catch {
-          summary.unknownDirsPreserved += 1;
-          continue;
-        }
-        try {
-          const inspected = await inspectWorkspace({ repoRoot, key });
-          if (inspected.exists && !inspected.worktreeOfRepo) {
-            summary.unknownDirsPreserved += 1;
-          } else if (inspected.dirty) {
-            summary.dirtyWorkspacesPreserved += 1;
-          }
-        } catch {
-          summary.unknownDirsPreserved += 1;
-        }
-      }
-
-      if (staleKeys.size > 0) {
-        try {
-          const result = await pruneStaleLeases(repoRoot, options.now === undefined ? {} : { now: options.now });
-          summary.leasesPruned += result.pruned.length;
-          summary.leasesKept += result.kept;
-          summary.unreadableLeases += result.unreadable.length;
-          if (result.pruned.length > 0 || result.unreadable.length > 0) {
-            log?.(`重启核查：受管仓库 ${repoRoot} 清理失效租约 ${result.pruned.length} 份，保留 ${result.kept} 份（不可读 ${result.unreadable.length} 份）`);
-          }
-        } catch (error) {
-          summary.leasesKept += activeHere + unreadableHere;
-          summary.unreadableLeases += unreadableHere;
-          log?.(`重启核查：清理受管仓库 ${repoRoot} 失效租约失败（原样保留）：${(error as Error).message}`);
-        }
-      } else {
-        summary.leasesKept += activeHere + unreadableHere;
-        summary.unreadableLeases += unreadableHere;
-      }
-    }
-  }
-  return summary;
 }
 
 
@@ -457,7 +304,9 @@ export function createClient(options: ClientOptions) {
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
       for (const item of report.executors) {
-        item.update_supported = item.installed && resolveExecutorUpdaterPlan(item.executor, item.path, read.env).kind === 'run';
+        const plan = item.installed && installation(item, read.env);
+        if (plan) item.update_plan = plan.descriptor;
+        item.update_supported = Boolean(plan);
       }
       executors = report;
       // Beside the report, never in front of it: what a read of a login's own quota learns
@@ -784,7 +633,29 @@ export function createClient(options: ClientOptions) {
     }
   }
 
-  const updatingExecutors = new Set<string>();
+  const updates = executorAttempts({
+    dataDir, nodeId: options.facts.node_id, report: () => executors, env: lookupEnv,
+    runtime: { exclude: roundDirs(dataDir), signal: leaving.signal, run: options.executors?.run },
+    probe: async () => {
+      await looking;
+      const previous = executors;
+      const report = await look();
+      if (previous === report) throw new Error('未取得新的版本读数');
+      return report;
+    },
+    occupants: async () => {
+      const survey = await surveyRuns();
+      const users: (string | ReturnType<typeof workerInstall>)[] = [...leadTurns.activeExecutors(),
+        ...signIns.report().filter(item => !signInEnded(item.state)).map(item => item.executor)];
+      if (survey.unknown > 0) users.push(undefined);
+      for (const run of survey.runs) {
+        if (run.alive !== true) continue;
+        users.push(workerInstall(boxOf(dataDir, `tasks/${run.task_id}/runs/${run.run_id}`).procDir));
+      }
+      return users;
+    },
+  });
+  const workerExecutor = (command: NodeStart) => questions.find(q => q.command === command.argv[0])?.executor ?? '';
 
   async function start(command: NodeStart): Promise<NodeStartResult> {
     if (handingOver) {
@@ -797,13 +668,13 @@ export function createClient(options: ClientOptions) {
         error: '本机正在交回 systemd 托管，暂不启动新轮次',
       };
     }
-    if (updatingExecutors.size > 0) {
+    if (updates.blocking(workerExecutor(command))) {
       return {
         code: 2,
         confirmed: false,
         pid: null,
         started_at: null,
-        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动新轮次`,
+        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动新轮次`,
       };
     }
     const box = boxOf(dataDir, command.run_dir);
@@ -940,7 +811,8 @@ export function createClient(options: ClientOptions) {
       case 'prepare':
         return prepare(command);
       case 'start':
-        return command.source === undefined ? output.duringLegacyStart(command.run_dir, () => start(command)) : start(command);
+        return updates.duringStart(workerExecutor(command), () =>
+          command.source === undefined ? output.duringLegacyStart(command.run_dir, () => start(command)) : start(command));
       case 'stop':
         return options.backend ? options.backend.stop(boxOf(dataDir, command.run_dir)) : stop(command);
       case 'state':
@@ -1030,7 +902,7 @@ export function createClient(options: ClientOptions) {
           const otherCommands = Math.max(0, activePollCommands - 1);
           const busyState = await releaseBusy();
           const activeTotal = busyState.runs + startingLeads.size;
-          if (activeTotal > 0 || busyState.signIns > 0 || updatingExecutors.size > 0 || otherCommands > 0) {
+          if (activeTotal > 0 || busyState.signIns > 0 || updates.locks.size > 0 || otherCommands > 0) {
             handingOver = false;
             return {
               ok: false,
@@ -1041,8 +913,8 @@ export function createClient(options: ClientOptions) {
                 ? `本机当前有 ${activeTotal} 个活跃任务或分管回合正在运行，已拒绝移交（绝不强杀在跑轮次）`
                 : busyState.signIns > 0
                   ? '本机有登录流程正在进行，请等待结束后再移交'
-                  : updatingExecutors.size > 0
-                    ? `本机正在更新执行器（${[...updatingExecutors].join(', ')}），请等待结束后再移交`
+                  : updates.locks.size > 0
+                    ? `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），请等待结束后再移交`
                     : '本机尚有其他控制命令正在执行，请稍后重试',
             } satisfies NodeHandoverServiceResult;
           }
@@ -1061,6 +933,7 @@ export function createClient(options: ClientOptions) {
       // An executor's own sign-in, by name: the command is this machine's adapter's, and of what
       // the host sent only the id, the executor and the limit are read.
       case 'sign_in':
+        if (updates.blocking(command.executor)) throw new Error('正在更新共用的安装位置，请稍后再登录');
         return signIns.start({ sign_in_id: command.sign_in_id, executor: command.executor, timeout_ms: command.timeout_ms });
       case 'sign_in_code':
         return signIns.submitCode(String(command.sign_in_id), String(command.code));
@@ -1072,50 +945,15 @@ export function createClient(options: ClientOptions) {
         return createDir({ parent: command.parent, name: command.name });
       case 'rename_dir':
         return renameDir({ path: command.path, name: command.name });
+      case 'apply_executor_update':
+      case 'executor_update_status':
       case 'update_executor': {
-        const executor = typeof command.executor === 'string' ? command.executor.trim() : '';
-        if (!executor) throw new Error('缺少要更新的执行器名称');
-        const beforeStatus = executors?.executors.find((each) => each.executor === executor) ?? null;
-        const beforeVersion = beforeStatus?.version ?? null;
+        const executor = command.executor;
         if (options.backend) return {
-          ok: false, executor, method: 'unsupported', before_version: beforeVersion, after_version: beforeVersion,
+          ok: false, executor, method: 'unsupported', before_version: null, after_version: null,
           updated: false, error: '远端桥接不支持执行器升级，请在目标机器上更新',
         } satisfies NodeUpdateExecutorResult;
-        // Idle-safe gate: never upgrade an executor CLI while any Worker round, sign-in, or concurrent update is active.
-        const busyState = await releaseBusy();
-        if (busyState.runs > 0 || busyState.signIns > 0 || updatingExecutors.has(executor)) {
-          return {
-            ok: false,
-            executor,
-            method: 'busy',
-            before_version: beforeVersion,
-            after_version: beforeVersion,
-            updated: false,
-            busy: true,
-            error: updatingExecutors.has(executor)
-              ? `执行器 ${executor} 已有正在进行的更新，请等待完成`
-              : busyState.runs > 0
-                ? `本机有 ${busyState.runs} 个任务正在运行，等待空闲后再更新`
-                : '本机有登录流程正在进行，等待结束后再更新',
-          } satisfies NodeUpdateExecutorResult;
-        }
-        updatingExecutors.add(executor);
-        try {
-          const outcome = await runExecutorUpdate({
-            executor,
-            installedPath: beforeStatus?.path,
-            ...(typeof command.timeout_ms === 'number' && Number.isFinite(command.timeout_ms) ? { timeoutMs: command.timeout_ms } : {}),
-            env: (await refreshLookup()).env,
-            exclude: roundDirs(dataDir),
-            signal: leaving.signal,
-            ...(options.executors?.run === undefined ? {} : { run: options.executors.run }),
-          });
-          // A probe started while npm was running may still carry the previous version.
-          if (outcome.verifiedNpmPrefix !== undefined) await looking;
-          return await verifyExecutorUpdate(executor, beforeStatus, outcome, look);
-        } finally {
-          updatingExecutors.delete(executor);
-        }
+        return updates.execute(command);
       }
       case 'lead_turn_start': {
         if (handingOver) {
@@ -1127,28 +965,30 @@ export function createClient(options: ClientOptions) {
             error: '本机正在交回 systemd 托管，暂不启动分管回合',
           };
         }
-        if (updatingExecutors.size > 0) {
+        if (updates.blocking(command.executor)) {
           return {
             started: false,
             turn_id: command.turn_id,
             pid: null,
-            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
+            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`,
           };
         }
-        const starting = new AbortController();
-        startingLeads.set(command.turn_id, starting);
-        try {
-          const secrets = await post<NodeLeadTurnCredentialAnswer>(
-            `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
-          );
-          starting.signal.throwIfAborted();
-          if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
-            throw new Error('主机未返回分管回合的临时编排令牌');
+        return updates.duringStart(command.executor, async () => {
+          const starting = new AbortController();
+          startingLeads.set(command.turn_id, starting);
+          try {
+            const secrets = await post<NodeLeadTurnCredentialAnswer>(
+              `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
+            );
+            starting.signal.throwIfAborted();
+            if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
+              throw new Error('主机未返回分管回合的临时编排令牌');
+            }
+            return await leadTurns.start(command, secrets);
+          } finally {
+            startingLeads.delete(command.turn_id);
           }
-          return await leadTurns.start(command, secrets);
-        } finally {
-          startingLeads.delete(command.turn_id);
-        }
+        });
       }
       case 'lead_turn_status':
         return leadTurns.status(command.turn_id);
@@ -1246,6 +1086,7 @@ export function createClient(options: ClientOptions) {
   // commands, and `run` returning is this client being gone (nodes.md §7 — a replacement
   // client must not work beside one still finishing what it took).
   const inFlight = new Set<Promise<void>>();
+  const reads = new Set<Promise<void>>();
 
   // How often this machine looks at its own executors again (nodes.md §1.2): the host's
   // setting node.executorRefreshMs, told with every poll answer. Before the first answer there
@@ -1283,6 +1124,7 @@ export function createClient(options: ClientOptions) {
     let cursor: string | null = null;
     let attempt = 0;
     let polledOnce = false;
+    let unconfirmed = false;
     // What this machine has running, as of its last look. The host counts this machine as
     // here for only a moment between two polls (service/nodes.ts), and one look at the
     // process table — a PowerShell per round on Windows — can take longer than that moment.
@@ -1325,13 +1167,20 @@ export function createClient(options: ClientOptions) {
           survey = await surveyRuns();
           surveyedGeneration = startedGeneration;
         }
-        // The one moment a version swap is decided: the previous poll is over and the next is
-        // not sent yet, so no command is on its way. Nothing of this machine's is running or
-        // unclear, no command is in flight and no sign-in is under way — only then does the
-        // client leave and the supervisor start the version `current` names (§1.4).
-        if (polledOnce && follower !== null && follower.swapTarget() !== null && releaseIdle(busyNow())) {
-          follower.swapNow(busyNow());
-          return;
+        // Stop accepting further polls at the boundary. Status reads can otherwise
+        // keep one report in flight for the entire lifetime of a Worker.
+        const target = polledOnce && follower?.swapTarget();
+        if (target && follower) {
+          const live = options.release?.supervised && !options.backend && !options.oneShot && !unconfirmed
+            && process.platform === 'darwin' && survey.workers > 0 && !survey.unknown && !survey.unowned;
+          if (live && reads.size && reads.size === inFlight.size) await Promise.allSettled(reads);
+          const busy = busyNow();
+          const carry = live && !unconfirmed && busy.runs === survey.workers && !busy.commands && !busy.signIns
+            && await canCarryWorkers(dataDir, procs, output.pool, target, survey.workers);
+          if ((releaseIdle(busy) || carry) && !signal.aborted && !options.stopped?.() && follower.swapTarget() === target) {
+            follower.swapNow(busy, !!carry);
+            return;
+          }
         }
         refreshLocalSkills();
         const outputPage = output.report();
@@ -1340,7 +1189,7 @@ export function createClient(options: ClientOptions) {
           {
             cursor,
             runs: survey.runs,
-            facts: pollFacts,
+            facts: { ...pollFacts, release_retry: follower?.retryWindow() },
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
@@ -1460,6 +1309,7 @@ export function createClient(options: ClientOptions) {
           }
           try {
             const { accepted } = await post<{ accepted?: boolean }>('/api/node/report', report);
+            if (accepted !== true) unconfirmed = true;
             trace(`report accepted:${accepted ?? 'unknown'}`);
             if (command.kind === 'retire' && report.ok) {
               await post('/api/node/leave', {});
@@ -1467,6 +1317,7 @@ export function createClient(options: ClientOptions) {
               leaving.abort();
             }
           } catch {
+            unconfirmed = true;
             trace('report_unconfirmed');
           } finally {
             // Once the transient systemd unit is accepted, release the lock and exit 0 even if
@@ -1475,6 +1326,7 @@ export function createClient(options: ClientOptions) {
           }
         })().finally(() => {
           activePollCommands = Math.max(0, activePollCommands - 1);
+          reads.delete(job);
           inFlight.delete(job);
           if (handoverPending === job) handoverPending = null;
           // This command's round, if any, began after the look that came with its poll
@@ -1485,6 +1337,7 @@ export function createClient(options: ClientOptions) {
           }
         });
         if (command.kind === 'handover_service') handoverPending = job;
+        if (['state', 'list', 'read_output', 'read_capture', 'read_result'].includes(command.kind)) reads.add(job);
         inFlight.add(job);
       }
       // What it is waiting for, from the rounds and the command this poll carried. Only a

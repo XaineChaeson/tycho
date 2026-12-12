@@ -207,7 +207,7 @@ export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<st
     route: string | null,
     identityMixed = false,
   ): string | undefined => {
-    if (identityMixed) return undefined;
+    if (identityMixed || executor === 'dsh') return undefined;
     const label = normalizeLabel(accountLabel);
     if (label) {
       const matched = (page.accounts ?? []).find((a) =>
@@ -362,6 +362,7 @@ export function resolveLogicalAccounts(
     if (input.identityMixed) return `mixed:${input.id}`;
     const gIdx = serverGroupOf.get(input.id);
     if (gIdx !== undefined) return `grp:${input.executor}:${gIdx}`;
+    if (input.executor === 'dsh') return `single:${input.id}`;
     const labelNorm = normalizeLabel(input.accountLabel);
     const routeNorm = normalizeRouteKey(input.route) ?? '';
     if (labelNorm) return `lbl:${input.executor}:${labelNorm}:${routeNorm}`;
@@ -568,7 +569,9 @@ export function resolveLogicalAccounts(
       const override = options?.usageByAccount?.get(p.id);
       usageSources.push({ usage: override ? [...override] : [...(p.status?.usage ?? [])] });
     }
-    const scopedUsage = usageSources.map(({ usage }) => quotaWindowsForRoute(usage, c.route));
+    // The Host already scoped each verified gateway member to its own local alias.
+    const scopedUsage = usageSources.map(({ usage }) => c.executor === 'dsh' && c.serverGroup !== undefined
+      ? usage : quotaWindowsForRoute(usage, c.route));
     const usage = scopedUsage.length > 0 ? latestQuota(scopedUsage, (figures) => figures) : [];
 
     // Summed telemetry across every absorbed surface (central + machines + pools).

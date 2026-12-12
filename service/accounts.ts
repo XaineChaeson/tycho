@@ -28,8 +28,7 @@ import { credentialRejected, loginRefused } from './ledger.ts';
 import type { Ctx, Ledger, AccountRecord } from './ledger.ts';
 import { accountsSecretDir, accountCredentialFile, putSecret, readSecret } from './secrets.ts';
 import { restingUntil, usageNow } from './ledger.ts';
-import { quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
-import { quotaRouteOf, type MergedQuota } from './quota-group.ts';
+import { quotaRouteOf, routeReadings, type MergedQuota } from './quota-group.ts';
 
 // What a login may set per executor is the executor's own declaration, read here and in
 // the console: this file knows no executor by name. The name's shape is declared in
@@ -250,7 +249,7 @@ export function loginStatus(
     active_runs: activeRuns,
     max_runs: login.maxRuns ?? null,
     rest: rest === undefined ? null : { until: new Date(rest).toISOString(), reason: learned.rest_reason },
-    usage: (merged?.windows ?? quotaWindowsForRoute(usageNow(learned, now), quotaRouteOf(login, learned))).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
+    usage: (merged?.windows ?? routeReadings(usageNow(learned, now), quotaRouteOf(login, learned))).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
     ...(loginRefused(learned, ref) ? { rejected: true } : {}),
   };
 }

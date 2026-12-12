@@ -204,6 +204,7 @@ export interface NodeReleaseAnswer {
   package: { sha256: string; bytes: number } | null;
   why: string | null;
   check_every_ms: number;
+  integrity_failure?: true;
 }
 
 // A machine's last report, as the host keeps it: the report and when it was made. The host
@@ -498,7 +499,31 @@ export interface NodeUpdateExecutor {
   timeout_ms?: number;
 }
 
+// Only opaque identities travel up. The Host cannot supply argv, paths or environment.
+export interface ExecutorInstallPlan {
+  key: string;
+  method: string;
+  resources: string[] | null;
+}
+
+export interface NodeExecutorAttempt {
+  id: string;
+  kind: 'apply_executor_update' | 'executor_update_status';
+  executor: string;
+  node_id: string;
+  attempt_id: string;
+  plan_key: string;
+  before_version: string | null;
+  target_version?: string;
+  timeout_ms?: number;
+}
+
 export interface NodeUpdateExecutorResult {
+  attempt_id?: string;
+  plan_key?: string;
+  pending?: boolean;
+  manual_check?: boolean;
+  blocker?: string;
   ok: boolean;
   executor: string;
   method: string;
@@ -735,6 +760,7 @@ export type NodeCommand =
   | NodeCreateDir
   | NodeRenameDir
   | NodeUpdateExecutor
+  | NodeExecutorAttempt
   | NodeLeadTurnStart
   | NodeLeadTurnStop
   | NodeLeadTurnStatus
@@ -910,6 +936,7 @@ export interface NodeExecutorStatus {
   path?: string;
   // The node resolved a usable local update plan. Older nodes omit this capability.
   update_supported?: boolean;
+  update_plan?: ExecutorInstallPlan;
   // Why nothing could be read, in the owner's words: the command is not there (and every place
   // that was looked in), it did not answer in time, it could not be run.
   error?: string;
@@ -1014,6 +1041,8 @@ export const isEntryPublisherId = (value: unknown): value is string => typeof va
 export interface NodeFacts {
   tycho_version?: string;
   auto_update?: boolean;
+  // Only a successful protocol poll may grant a bounded window before another download.
+  release_retry?: { target: string; reason: 'missing' | 'download'; remaining_ms: number };
   node_id: string;
   name: string;
   platform: string;
