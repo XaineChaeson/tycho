@@ -25,7 +25,7 @@
 - 第一轮：对新开启的可写仓库绑定，主机保持 `NODE_PROTOCOL = 7` 与 `source.json` 原样不变，并在快照里附带可选的 `workspace.json`（`mode: 'thread_worktree'`、授权域 `auth_domain`、以及按 `(thread_id, binding_key, generation)` 经 `safeWorkspaceKey` 生成的工作区键）。节点在同授权域的受管仓库副本下通过 `node/thread-worktree.ts` 分配独立 linked worktree 并由真实看管进程 PID 持有租约，将真实 `cwd` 交给 Worker 与 `node/source-head.ts`（轮前/轮后 HEAD 与有界 `diff.json` 均在同一真实 `cwd` 采集），轮次结束、执行失败或 Worker 启动失败时统一 `releaseWorkspace(keep)` 释放租约并保留现场，后续轮次热复用同一工作区。对已有旧持久 checkout（`tasks/<任务>/<binding_key>/`，含未跟踪或脏改动）的旧线程与不含 `workspace.json` 的旧快照，机器严格沿用原路径绝不迁移或破坏；克隆失败仍把脱敏后的 git 原话带回这一轮。改派来源会形成新的 `binding_key` 并解除旧机器固定（§8 第 7 条）。
 - 续接原生会话前，`service/dispatcher.ts` 核对 `origin`、工作区模式、`workspace_dir` / `binding_key`、工作区键、`auth_domain` 与工作区 `generation`；任一项变化即不复用旧 `session_ref`。
 - 系统独立复核使用本轮专属的仓库副本 `runs/<轮>/repo/`。有已绑定的提交时检出该提交，移除 origin，轮次结束后删除副本。报告、分析、验证等普通任务使用该任务自己的工作目录。
-- 交付：执行器推分支、开 PR，回执报分支、提交、PR（现有回执格式）；合入就是合这个 PR（现有 land 流程）。
+- 交付：受管工作树留在登记分支提交，以 `git push origin HEAD:refs/heads/<远端分支>` 普通推送，明确指定 PR 来源分支。核对远端后，回执报远端分支、完整提交号和 PR。轮末 `source-head` 仍忠实记录本地分支和同名远端，不能据此推断另一条 PR 分支；复核按回执优先，合入核对 PR 头。临时改分支的归属核实和无损恢复见 [节点 §1.7](nodes.md)。
 - 审阅：审阅机器 clone 后检出被审的那个提交（回执里报的）。
 
 工作目录：

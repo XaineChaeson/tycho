@@ -1,12 +1,12 @@
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
-import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 export { withoutSettingsKeys } from '../adapters/gemini-tier-file.ts';
-import { safeWorkspaceKey } from '../node/thread-worktree.ts';
+import { threadWorkspaceKey } from '../node/workspace-continuation.ts';
+export { threadWorkspaceKey } from '../node/workspace-continuation.ts';
 import {
   authorizeExecution,
   parseIsolationCapabilities,
@@ -405,22 +405,6 @@ export interface SnapshotWorkspace {
   origin?: RequestOrigin;
 }
 
-// Deterministically derives a safe directory/branch workspace key from immutable thread identity,
-// source bindingKey and workspace generation, then validates through `safeWorkspaceKey`.
-export function threadWorkspaceKey(threadId: string, bindingKey: string, generation = 0): string {
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new RangeError('工作区代次必须是不小于 0 的整数');
-  }
-  const cleanThread = threadId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '').slice(0, 16) || 'thread';
-  const cleanBinding = bindingKey.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '').slice(0, 12) || 'src';
-  const digest = createHash('sha256')
-    .update(`${threadId}\u0000${bindingKey}\u0000${generation}`)
-    .digest('hex')
-    .slice(0, 16);
-  const raw = `wt-${cleanThread}-${cleanBinding}-g${generation}-${digest}`.replace(/\.{2,}/g, '.');
-  return safeWorkspaceKey(raw);
-}
-
 export function workspaceAuthDomainOf(projectId: string | null, origin: RequestOrigin): string {
   return `project:${projectId ?? 'none'}:${origin}`;
 }
@@ -696,7 +680,8 @@ function sourceSection(source: SnapshotSource | undefined): string {
     return `## 工作目录\n\n当前工作目录为本机目录 \`${source.path}\`（非 tycho 管理）。${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
   }
   const where = `当前工作目录为 \`${source.url}\` 的任务仓库副本（同任务后续轮次复用）。`;
-  return `## 工作目录\n\n${where}${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
+  const push = '若当前在 Tycho 登记的 \`tycho/thread/…\` 分支，留在原分支提交。交付 PR 时用 \`git push origin HEAD:refs/heads/<远端分支>\` 普通推送，开 PR 时指定该远端分支。回执 branch 写实际推送的远端分支，commit 写完整提交号。';
+  return `## 工作目录\n\n${where}${push}${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
 }
 
 export type ReviewArtifactBinding = Pick<ReviewOf, 'task_id' | 'run_id' | 'files' | 'report'>;

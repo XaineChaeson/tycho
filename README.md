@@ -14,6 +14,8 @@ Release maintainers can authorize one exact main commit for publication or publi
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
 
+On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:
