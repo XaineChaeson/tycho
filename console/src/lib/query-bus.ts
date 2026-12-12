@@ -24,6 +24,7 @@ export type QueryDomain =
   | 'overview'
   | 'files'
   | 'projects'
+  | 'projectRuntime'
   | 'approvals'
   | 'accounts'
   | 'machines'
@@ -80,7 +81,9 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'overview':
       return [overviewQuery.queryKey, UNASSIGNED_QUERY_KEY];
     case 'projects':
-      return [projectsQuery.queryKey, conversationKey(scope), ...keysForDomain('files', scope)];
+      return [projectsQuery.queryKey, ...keysForDomain('projectRuntime', scope)];
+    case 'projectRuntime':
+      return [conversationKey(scope), ...keysForDomain('files', scope)];
     case 'approvals':
       // A Worker's Task card also lives in the Task page read: the same decision is a fact
       // of one Task, so a scoped approval invalidation takes that one Task read with it.

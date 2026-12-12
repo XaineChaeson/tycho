@@ -41,7 +41,7 @@
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。Run 冻结有效值。负责人和任务在[原聊天](docs/design/chat-continuity.md)选模，受理冻结、运行复验。回执分请求与确认，见[档位](docs/design/roles-and-tiers.md)。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
-- **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
+- **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；仅候选机器全部确认离线按 `offline_policy` 排队或切回主机。在线能力不足或撤权不能触发回落，启动与领取凭据前复核。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 

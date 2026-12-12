@@ -2,7 +2,7 @@ import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
 import { checkRepairSignIn } from './router-repair.ts';
-import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
+import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
@@ -2442,7 +2442,7 @@ export function createHttp(options: HttpOptions) {
   // `sidebar` answers with the rail's own projection only: its place in the tree, whether it is
   // put away, and the counts. Nothing that costs a look at the tables behind deleting it, its
   // machines or its dispatch slots is read for a rail drawn on every change.
-  function projectView(
+  function shownProject(
     row: ProjectRow,
     context: {
       sidebar?: boolean;
@@ -2488,6 +2488,8 @@ export function createHttp(options: HttpOptions) {
     }
     const sources = ledger.projectSourceViews(id);
     const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
+    const placement = ledger.agentPlacement(id);
+    const router_candidates = projectRouterCandidates(ledger, options.logins, id, placement);
     return {
       id,
       name,
@@ -2511,16 +2513,16 @@ export function createHttp(options: HttpOptions) {
       grants: grantsOf(grants_json),
       router: {
         account: router_account,
-        account_name: routerAccountName(ledger, options.logins, router_account, id),
+        account_name: router_candidates.find(c => c.id === router_account)?.name ?? null,
         tier: router_tier,
       },
       // Where this project's Router runs and what it may do there (v70), read through the one
       // placement model rather than off the row type.
-      ...ledger.agentPlacement(id, null),
+      ...placement,
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
       effective_runtime: effectiveRuntimeOf(id, null),
-      router_candidates: projectRouterCandidates(ledger, options.logins, id),
+      router_candidates,
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -2568,12 +2570,6 @@ export function createHttp(options: HttpOptions) {
     if (typeof ledger.effectiveProjectDispatchOrder === 'function') return ledger.effectiveProjectDispatchOrder(projectId);
     const pool = new Set(ledger.loginPool({ project_id: projectId }).ids);
     return Object.fromEntries(TIER_IDS.map(tier => [tier, ledger.loginOrder(tier).filter(id => pool.has(id))]));
-  }
-
-  // A project as the console's project page shows it. Its code sources are the same list the
-  // Router's get_project answers with; nothing about a checkout is asked of the disk any more.
-  function shownProject(row: ProjectRow): Record<string, unknown> {
-    return projectView(row);
   }
 
   // The console's "新建项目" (project-sessions §5, §8 step 1): a name, and where its code comes
@@ -4423,8 +4419,10 @@ export function createHttp(options: HttpOptions) {
       });
       return;
     }
+    // Fetching redaction material can itself revoke a stale grant.
+    const turnCred = options.remoteLeadTurns?.credentialForTurn(turnSession.turnId, turnSession.machineId);
     const stillValid = options.leadTurnAuth?.authenticate(token);
-    if (!stillValid || stillValid.turnId !== turnSession.turnId) {
+    if (!stillValid || stillValid.turnId !== turnSession.turnId || (options.remoteLeadTurns && !turnCred)) {
       sendJson(response, 200, {
         content: [{ type: 'text', text: '分管托管回合已结束或已吊销，工具不执行' }],
         isError: true,
@@ -4434,7 +4432,6 @@ export function createHttp(options: HttpOptions) {
     const { projectId, leadId, messageId, messageIds, contextId, pauseEpoch } = stillValid;
     const batch = ledger.policy.resolveBatchPolicy(messageIds);
     options.leadTurnAuth?.recordToolCall(stillValid.turnId);
-    const turnCred = options.remoteLeadTurns?.credentialForTurn(stillValid.turnId, stillValid.machineId);
     const redact = hider([token, turnCred?.tools_token, turnCred?.credential_value]);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);
@@ -6240,14 +6237,14 @@ export function createHttp(options: HttpOptions) {
         const identities = ledger.projectIdentities();
         const sidebar_groups = ledger.sidebarGroups();
         if (url.searchParams.get('view') !== 'sidebar') {
-          sendJson(response, 200, { projects: projects.map((project) => projectView(project, { identities })), sidebar_groups });
+          sendJson(response, 200, { projects: projects.map((project) => shownProject(project, { identities })), sidebar_groups });
           return;
         }
         const all = ledger.listTasks();
         const attentionCtx = buildAttentionContext(all);
         const approvals = ledger.listApprovalCards();
         sendJson(response, 200, {
-          projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals, identities })),
+          projects: projects.map((project) => shownProject(project, { sidebar: true, all, attentionCtx, approvals, identities })),
           sidebar_groups,
         });
       },

@@ -983,6 +983,10 @@ export function createSessionHost(options: SessionHostOptions) {
       ));
       log(`项目 ${d.projectId}${d.leadId ? `（分管 ${d.leadId}）` : ''} ${notice}`);
     }
+    waitForPlacement(d, notice);
+  }
+
+  function waitForPlacement(d: Driver, notice: string): void {
     if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== notice) {
       d.remoteNotice = { kind: 'offline', message: notice };
       publish('changed', {});
@@ -1587,6 +1591,14 @@ export function createSessionHost(options: SessionHostOptions) {
     return limit > 0 && context.context_tokens !== null && context.context_tokens >= limit;
   }
 
+  const hostSelected = (d: Driver) => !options.remoteLeadTurn || options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId).mode === 'host';
+
+  // The selected member can lose its grant while credentials or context are loading.
+  function launchCurrent(d: Driver, spec: RouterLaunch): boolean {
+    return mayStart() && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
+      (ledger.quotaGeneration(spec.account) === spec.loginGeneration && ledger.loginPool({ project_id: d.projectId }, true).ids.includes(spec.account)));
+  }
+
   // May return with no process and the Host not stopped: a barrier stood in the way.
   async function ensureProcess(d: Driver): Promise<void> {
     await d.reaping;
@@ -1599,15 +1611,11 @@ export function createSessionHost(options: SessionHostOptions) {
       await clearOrHalt(context);
       if (!mayStart()) return;
       // Never got an init, so there is nothing to resume and the id may be taken.
-      if (context.segment_id !== segment.id) {
-        await runPreCompactBeforeRebuild(d, context, '这一段已经结束');
-        if (stopped || !mayStart()) return;
-        closeContext(context, '这一段已经结束');
-        context = undefined;
-      } else if (context.host_machine_uid != null) {
-        await runPreCompactBeforeRebuild(d, context, '候选机器离线，切回主机重建上下文');
-        if (stopped || !mayStart()) return;
-        closeContext(context, '候选机器离线，切回主机重建上下文');
+      if (context.segment_id !== segment.id || context.host_machine_uid != null) {
+        const reason = context.segment_id !== segment.id ? '这一段已经结束' : '候选机器离线，切回主机重建上下文';
+        await runPreCompactBeforeRebuild(d, context, reason);
+        if (!mayStart() || !hostSelected(d)) return;
+        closeContext(context, reason);
         context = undefined;
       } else if (!context.session_ref) {
         closeContext(context, '上一次没有起来');
@@ -1622,7 +1630,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (workDir.missing !== undefined) log(`项目的代码目录 ${workDir.missing} 不在了或读不了：负责人这次在空目录里起，读不到代码`);
     // The last look: from here to the spawn nothing waits. A new topic may have come while the
     // CLI was asked about: the segment and the context are read again, not taken from before.
-    if (!spec || !mayStart() || d.binding !== bindingOf(d)) return;
+    if (!spec || !launchCurrent(d, spec)) return;
     segment = ledger.ensureSegment(d.projectId, d.leadId);
     let knowledge = knowledgeOf(d.projectId, d.leadId);
     let resident = 'failed' in knowledge ? [] : knowledge.resident;
@@ -1649,7 +1657,7 @@ export function createSessionHost(options: SessionHostOptions) {
         await runPreCompactBeforeRebuild(d, context, rebuildReason);
         closeContext(context, rebuildReason);
         context = undefined;
-        if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+        if (!launchCurrent(d, spec)) return;
         segment = ledger.ensureSegment(d.projectId, d.leadId);
         knowledge = knowledgeOf(d.projectId, d.leadId);
         resident = 'failed' in knowledge ? [] : knowledge.resident;
@@ -1704,11 +1712,13 @@ export function createSessionHost(options: SessionHostOptions) {
       await runPreCompactBeforeRebuild(d, context, WORKDIR_CHANGED);
       closeContext(context, WORKDIR_CHANGED);
       context = undefined;
-      if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+      if (!launchCurrent(d, spec)) return;
       segment = ledger.ensureSegment(d.projectId, d.leadId);
       knowledge = knowledgeOf(d.projectId, d.leadId);
       resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
+    // A node may have reconnected during credential lookup or context preparation.
+    if (!hostSelected(d)) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
       return;
@@ -2367,13 +2377,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // a machine, so `shouldHandle` is asked for every scope that has a remote runner.
       if (options.remoteLeadTurn !== undefined) {
         const placement = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
-        if (placement.mode === 'queue') {
-          if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== placement.reason) {
-            d.remoteNotice = { kind: 'offline', message: placement.reason };
-            publish('changed', {});
-          }
-          return;
-        }
+        if (placement.mode === 'queue') return waitForPlacement(d, placement.reason);
         if (d.remoteNotice?.kind === 'offline') {
           d.remoteNotice = undefined;
           publish('changed', {});
@@ -2398,7 +2402,7 @@ export function createSessionHost(options: SessionHostOptions) {
               return undefined;
             })
             : await launchSpec(d);
-          if (!spec || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+          if (!spec || heldBack() || !launchCurrent(d, spec)) return;
 
           let segment = ledger.ensureSegment(d.projectId, d.leadId);
           let context = ledger.currentContext(d.projectId, d.leadId);
@@ -2432,12 +2436,15 @@ export function createSessionHost(options: SessionHostOptions) {
               }
               closeContext(context, closeReason);
               context = undefined;
-              if (stopped || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+              if (heldBack() || !launchCurrent(d, spec)) return;
               segment = ledger.ensureSegment(d.projectId, d.leadId);
               knowledge = knowledgeOf(d.projectId, d.leadId);
               resident = 'failed' in knowledge ? [] : knowledge.resident;
             }
           }
+          // Recheck the owner's grant and the node report before taking the message.
+          const current = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
+          if (current.mode !== 'machine' || current.machineUid !== placement.machineUid || current.localAccess !== placement.localAccess) return;
           const nextRemoteMsg = ledger.peekNextMessage(d.projectId, d.leadId);
           if (!nextRemoteMsg) return;
           const { request: remoteExecRequest, auth: remoteExecAuth } = authorizeNextMessage(d, nextRemoteMsg, {
@@ -2833,7 +2840,7 @@ export function createSessionHost(options: SessionHostOptions) {
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
         if (!d.proc || heldBack()) return;
-        if (d.binding !== bindingOf(d) || (binding === null && options.globalTierChanged?.((d.proc as Proc).launch))) continue;
+        if (!hostSelected(d) || d.binding !== bindingOf(d) || (binding === null && options.globalTierChanged?.((d.proc as Proc).launch))) continue;
       }
       // The account this process was started under may be gone: none of what it answers
       // belongs to anybody, and the next start has nothing to bind to. The turn under way
@@ -3162,8 +3169,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const error = cleanup.error(d.scope) ?? d.error;
     if (error) return error;
     if (!defaultError || d.binding != null) return null;
-    const placement = options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId);
-    return !placement || placement.mode === 'host' ? defaultError : null;
+    return hostSelected(d) ? defaultError : null;
   }
 
   // `arrived`: the message this kick is for, to say so if it has to wait.

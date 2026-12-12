@@ -20,8 +20,8 @@ export function projectRouterWriter(db: Db, write: <T>(fn: () => T) => T) {
   };
 }
 
-export function projectRouterCandidates(ledger: Ledger, logins: LoginStore, projectId: string) {
-  const placement = ledger.agentPlacement(projectId);
+export function projectRouterCandidates(ledger: Ledger, logins: LoginStore, projectId: string,
+  placement = ledger.agentPlacement(projectId)) {
   const host = ledger.hostMachine();
   const machines = new Map(ledger.listMachines().map(m => [m.id, m.uid]));
   const allowed = new Set(ledger.loginPool({ project_id: projectId }, true).ids);

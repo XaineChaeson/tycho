@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useLayoutEffect, useRef } from 'react';
 import { moveItem } from '@/lib/projects';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, Placement } from '@/lib/types';
@@ -27,25 +27,22 @@ export function SelectField({label, value, options, onChange}: {label:string; va
   </label>;
 }
 
-export function PlacementFields({shown, machines, edit, children}: {
+export function PlacementFields({shown, byRef, machines, edit, children}: {
   children?: React.ReactNode;
+  byRef: ReadonlyMap<string, Machine>;
   shown: Placement; machines: readonly Machine[];
   edit: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
 }) {
   const {t} = useI18n();
-  return <div className="grid min-w-0 gap-3" data-slot="placement-fields">
-          <SelectField label={t('proj.leads.fieldPlacement')} value={shown.placement_mode}
-            options={[{id:'host',name:t('proj.leads.fieldPlacementHost')},{id:'machine',name:t('proj.leads.fieldPlacementMachine')}]}
-            onChange={v=>edit('placement_mode',v as Placement['placement_mode'])}/>
-          {shown.placement_mode==='machine' && <>
-            <MachineList machines={machines} refs={shown.placement_machines} edit={edit}/>
-          </>}
-          {children}
-          {shown.placement_mode==='machine' && <>
-            <SelectField label={t('proj.leads.fieldOfflinePolicy')} value={shown.offline_policy}
-              options={[{id:'queue',name:t('proj.leads.offlineQueue')},{id:'fallback_host',name:t('proj.leads.offlineFallback')}]}
-              onChange={v=>edit('offline_policy',v as Placement['offline_policy'])}/>
-          </>}
+  return <div className="flex min-w-0 flex-col gap-3" data-slot="placement-fields">
+    <SelectField label={t('proj.leads.fieldPlacement')} value={shown.placement_mode}
+      options={[{id:'host',name:t('proj.leads.fieldPlacementHost')},{id:'machine',name:t('proj.leads.fieldPlacementMachine')}]}
+      onChange={v=>edit('placement_mode',v as Placement['placement_mode'])}/>
+    {shown.placement_mode === 'machine' && <MachineList machines={machines} byRef={byRef} refs={shown.placement_machines} edit={edit}/>}
+    {children}
+    {shown.placement_mode === 'machine' && <SelectField label={t('proj.leads.fieldOfflinePolicy')} value={shown.offline_policy}
+      options={[{id:'queue',name:t('proj.leads.offlineQueue')},{id:'fallback_host',name:t('proj.leads.offlineFallback')}]}
+      onChange={v=>edit('offline_policy',v as Placement['offline_policy'])}/>}
     {shown.placement_mode === 'machine' && !shown.placement_machines.length && <p role="status">{t('know.catalog.selectMachineHint')}</p>}
     <SelectField label={t('v1.placement.access')} value={shown.local_access}
       options={[{id:'readonly', name:t('v1.placement.readonly')},{id:'controller', name:t('v1.placement.controller')}]}
@@ -54,20 +51,38 @@ export function PlacementFields({shown, machines, edit, children}: {
   </div>;
 }
 
-const MachineList = memo(function MachineList({refs, machines, edit}: {
+type Toggle = (input: HTMLInputElement, id: string) => void;
+const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {
+  id: string; machine?: Machine; rank: number; toggle: React.RefObject<Toggle>;
+}) {
+  const {t} = useI18n();
+  return <label className="flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
+    <input type="checkbox" checked={rank > 0} onChange={event => toggle.current(event.currentTarget, id)}/>
+    <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
+    {rank > 0 && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{rank}</span>}
+  </label>;
+});
+
+const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
+  byRef: ReadonlyMap<string, Machine>;
   refs: string[];
   machines: readonly Machine[];
   edit: (key: 'placement_machines', value: string[]) => void;
 }) {
   const {t} = useI18n();
-  const byRef = useMemo(() => new Map(machines.flatMap(m => [[m.id,m], [m.uid,m]] as const)), [machines]);
   const moved = useRef<HTMLInputElement | null>(null);
+  function change(input: HTMLInputElement, id: string) {
+    moved.current = input;
+    edit('placement_machines', input.checked ? [...refs, id] : refs.filter(ref => ref !== id));
+  }
+  const toggle = useRef(change);
   useLayoutEffect(() => {
+    toggle.current = change;
     const input = moved.current;
     moved.current = null;
     if (input && input === document.activeElement)
       input.closest('label')?.scrollIntoView({block:'nearest', inline:'nearest'});
-  }, [refs]);
+  });
   const selected = new Set(refs);
   const ordered = refs.concat(machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid));
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
@@ -75,17 +90,10 @@ const MachineList = memo(function MachineList({refs, machines, edit}: {
     <div className={`grid min-w-0 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
       ordered.length > 12 ? 'h-56 [contain:strict]' : 'max-h-56'}`}>
       {ordered.map((ref, index) => {
-        const machine = byRef.get(ref);
         const checked = index < refs.length;
         return <div key={ref} className="flex min-w-0 flex-wrap items-center gap-2">
-          <label className="inline-flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
-            <input type="checkbox" checked={checked} onChange={event => {
-              moved.current = event.currentTarget;
-              edit('placement_machines', checked ? refs.filter(id => id !== ref) : [...refs, ref]);
-            }}/>
-            <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
-            {checked && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{index + 1}</span>}
-          </label>
+          <MachineChoice id={ref} machine={byRef.get(ref)}
+            rank={checked ? index + 1 : 0} toggle={toggle}/>
           {checked && index > 0 && <button type="button" className="min-h-10 px-2 text-[var(--accent)]" onClick={() =>
             edit('placement_machines', moveItem(refs, index, index - 1))}>{t('v1.placement.moveUp')}</button>}
         </div>;

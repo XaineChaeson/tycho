@@ -74,6 +74,8 @@ Pass `tier` to query a particular tier (the default is `standard`). `can_route` 
 
 In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.
 
+Project routers and domain leads check project grants, connectivity and node capabilities first. Among eligible machines with a usable login, they prefer the one holding the current context. Missing registration, revoked access or unknown connectivity cannot trigger Host fallback. External requests always run read-only.
+
 Saving records the choice. Each turn checks project grants, location, route, tier, quota and node reports again. A matching label or quota window alone cannot authorize another login. Chat waits for an eligible member. A pinned local login waits for its original machine even when offline. Existing bindings remain in place and may need new identity evidence. Tasks retain their own login references and frozen inputs.
 
 ## Why some projects resume first

@@ -100,27 +100,19 @@ export function readRouterMachine(
   const explicit = leadId ? ledger.findLead(leadId)?.router_account : ledger.getProject(projectId).router_account;
   const pinned = explicit ? ledger.getMachineLoginById(explicit)?.machine : undefined;
   const machines = ledger.composerMachines(projectId).filter(m => !m.poolId && !m.drainAt && !m.ephemeral);
-  const pool = placement.placement_machines.flatMap((ref) => {
-    const m = machines.find((m) => m.id === ref || m.uid === ref);
-    if (!m || (pinned && m.id !== pinned)) return [];
-    return [
-      {
-        id: m.id,
-        uid: m.uid,
-        connected: nodes?.connected?.(m.id) === true,
-        supportsTurns: nodes?.supportsLeadTurns?.(m.id) === true,
-        controller:
-          placement.local_access === 'controller' && nodes?.reportedCapabilities?.(m.id)?.controller_turns === true,
-      },
-    ];
+  const pool = placement.placement_machines.flatMap(ref => {
+    const machine = machines.find(m => m.id === ref || m.uid === ref);
+    if (!machine || (pinned && machine.id !== pinned)) return [];
+    const { id, uid } = machine;
+    return [{
+      id, uid, connected: nodes?.connected?.(id), supportsTurns: nodes?.supportsLeadTurns?.(id) === true,
+      controller: placement.local_access === 'controller' && nodes?.reportedCapabilities?.(id)?.controller_turns === true,
+    }];
   });
   if (pinned && !pool.length)
     return { mode: 'queue', reason: '负责人显式绑定的机器 ' + pinned + ' 不在候选机器中' } as const;
-  const available = picker && pool.filter(m =>
-    m.connected && m.supportsTurns && (placement.local_access !== 'controller' || m.controller) && picker.at(m.id, true).member,
-  );
-  return chooseRouterMachine(pinned ? { ...placement, offline_policy: 'queue' } : placement,
-    available?.length ? available : pool, ledger.currentContext(projectId, leadId)?.host_machine_uid);
+  return chooseRouterMachine(pinned ? { ...placement, offline_policy: 'queue' } : placement, pool,
+    ledger.currentContext(projectId, leadId)?.host_machine_uid, picker && (id => !!picker.at(id, true).member));
 }
 
 export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: NodeFacts) {

@@ -1,5 +1,5 @@
 import { RouterFields } from './router-account-field';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { post, put, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -66,9 +66,9 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
       onClose();
     } catch(err) {setError(humanizeDisplayPath(messageOf(err)));} finally {setBusy(false);}
   }
-  const machines = (data?.machines ?? []).filter(isPermanentActiveMachine);
+  const machines = useMemo(() => (data?.machines ?? []).filter(isPermanentActiveMachine), [data?.machines]);
   const inherited = {id:'', name:t('w3b.agent.inherit')};
-  const machineChoices = machines.map(m=>({id:m.id, name:machineDisplayLabel(m)}));
+  const machineChoices = useMemo(() => machines.map(m => ({id:m.id, name:machineDisplayLabel(m)})), [machines]);
   return <Inspector
     open
     title={lead ? t('proj.leads.sheetEditTitle') : t('v1b3.agentSettings.leadsAddBtn')}

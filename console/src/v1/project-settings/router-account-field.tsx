@@ -82,56 +82,58 @@ export function RouterFields({agent, lead, placement, machines, host, account, t
     onChange({account:value || null, tier:value ? (account ? tier : tier ?? priorTier.current) : null});
     setExpanded(false);
   }
-  return <fieldset disabled={disabled} className="grid min-w-0 gap-3 wrap-anywhere">
-    <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <div className="grid min-w-0 content-start gap-1.5">
-        <label htmlFor={field} className="font-medium">{t(lead ? 'w3b.agent.targetAccount' : 'v1b3.agentSettings.routerAccountLabel')}</label>
-        <select ref={input} id={field} name="router_account" value={account ?? ''} className={selectClass}
-          aria-describedby={account ? field + '-info' : undefined} onChange={e => choose(e.target.value)}>
-          <option value="">{inherited}</option>
-          {stale && account && <option value={account} disabled>{t('v1.agentSettings.staleAccount', {
-            name:humanizeDisplayPath(saved || selected?.name || (account.startsWith('subscription:') ? t('v1.agentSettings.savedSubscription') : account)),
-          })}</option>}
-          {choices.map(c => stale && c === selected ? null :
-            <option key={c.id} value={c.id} disabled={!!c.blocked_reason}>
-              {label(c)}{c.reason ? ' · ' + c.reason : ''}
-            </option>)}
-        </select>
+  return <fieldset disabled={disabled} className="min-w-0 wrap-anywhere">
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 content-start gap-1.5">
+          <label htmlFor={field} className="font-medium">{t(lead ? 'w3b.agent.targetAccount' : 'v1b3.agentSettings.routerAccountLabel')}</label>
+          <select ref={input} id={field} name="router_account" value={account ?? ''} className={selectClass}
+            aria-describedby={account ? field + '-info' : undefined} onChange={e => choose(e.target.value)}>
+            <option value="">{inherited}</option>
+            {stale && account && <option value={account} disabled>{t('v1.agentSettings.staleAccount', {
+              name:humanizeDisplayPath(saved || selected?.name || (account.startsWith('subscription:') ? t('v1.agentSettings.savedSubscription') : account)),
+            })}</option>}
+            {choices.map(c => stale && c === selected ? null :
+              <option key={c.id} value={c.id} disabled={!!c.blocked_reason}>
+                {label(c)}{c.reason ? ' · ' + c.reason : ''}
+              </option>)}
+          </select>
+        </div>
+        <label className="grid min-w-0 content-start gap-1.5">
+          <span>{t(lead ? 'w3b.agent.targetTier' : 'v1b3.agentSettings.routerTierLabel')}</span>
+          <select id={lead ? undefined : 'v1-agent-router-tier'} name="router_tier" value={tier ?? ''} className={selectClass}
+            onChange={e => onChange({account, tier:e.target.value || null})}>
+            <option value="">{inherited}</option>
+            <option value="standard">{t('v1.dispatch.tierStandard')}</option>
+            <option value="light">{t('v1.dispatch.tierLight')}</option>
+          </select>
+        </label>
       </div>
-      <label className="grid min-w-0 content-start gap-1.5">
-        <span>{t(lead ? 'w3b.agent.targetTier' : 'v1b3.agentSettings.routerTierLabel')}</span>
-        <select id={lead ? undefined : 'v1-agent-router-tier'} name="router_tier" value={tier ?? ''} className={selectClass}
-          onChange={e => onChange({account, tier:e.target.value || null})}>
-          <option value="">{inherited}</option>
-          <option value="standard">{t('v1.dispatch.tierStandard')}</option>
-          <option value="light">{t('v1.dispatch.tierLight')}</option>
-        </select>
-      </label>
+      {account && <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-[var(--fg-secondary)]">
+        <p role="status" id={field + '-info'} className="min-w-0 leading-relaxed">
+          {stale ? selected?.reason ?? t('v1.agentSettings.staleAccountHint')
+            : selected && (selected.subscription ? humanizeDisplayPath(selected.name) + ' · ' + providerLabelOf(selected.executor)
+              : t(group ? 'v1.router.fixed' : 'v1.router.individual', {name:label(selected)}))}
+        </p>
+        {stale && <button type="button" className="min-h-10 font-medium text-[var(--accent)]"
+          onClick={() => {choose(''); input.current?.focus();}}>{t('v1.agentSettings.restoreInheritance')}</button>}
+        {!!group?.member_ids?.length && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          className="min-h-10 text-[var(--accent)]">{t('v1.router.pin')}</button>}
+        {expanded && group && <select aria-label={t('v1.router.pin')} className={selectClass} value={account}
+          onChange={e => {choose(e.target.value); input.current?.focus();}}>
+          <option value={group.id}>{label(group)}</option>
+          {pins?.map(c => <option key={c.id} value={c.id}>{label(c)}</option>)}
+        </select>}
+      </div>}
+      <PlacementFields byRef={byRef} shown={placement} machines={machines} edit={edit}>
+        {selected && !stale && targets.map(ref => {
+          const machine = ref && byRef.get(ref);
+          if (machine && !selected.subscription && selected.machine_refs.length &&
+              !selected.machine_refs.includes(machine.id) && !selected.machine_refs.includes(machine.uid)) return null;
+          return machine ? <Target key={JSON.stringify([agent.id,account,machine.uid])} agent={agent}
+            placement={placement} selected={selected} machine={machine} disabled={disabled}/> : null;
+        })}
+      </PlacementFields>
     </div>
-    {account && <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-[var(--fg-secondary)]">
-      <p role="status" id={field + '-info'} className="min-w-0 leading-relaxed">
-        {stale ? selected?.reason ?? t('v1.agentSettings.staleAccountHint')
-          : selected && (selected.subscription ? humanizeDisplayPath(selected.name) + ' · ' + providerLabelOf(selected.executor)
-            : t(group ? 'v1.router.fixed' : 'v1.router.individual', {name:label(selected)}))}
-      </p>
-      {stale && <button type="button" className="min-h-10 font-medium text-[var(--accent)]"
-        onClick={() => {choose(''); input.current?.focus();}}>{t('v1.agentSettings.restoreInheritance')}</button>}
-      {!!group?.member_ids?.length && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-        className="min-h-10 text-[var(--accent)]">{t('v1.router.pin')}</button>}
-      {expanded && group && <select aria-label={t('v1.router.pin')} className={selectClass} value={account}
-        onChange={e => {choose(e.target.value); input.current?.focus();}}>
-        <option value={group.id}>{label(group)}</option>
-        {pins?.map(c => <option key={c.id} value={c.id}>{label(c)}</option>)}
-      </select>}
-    </div>}
-    <PlacementFields shown={placement} machines={machines} edit={edit}>
-      {selected && !stale && targets.map(ref => {
-        const machine = ref && byRef.get(ref);
-        if (machine && !selected.subscription && selected.machine_refs.length &&
-            !selected.machine_refs.includes(machine.id) && !selected.machine_refs.includes(machine.uid)) return null;
-        return machine ? <Target key={JSON.stringify([agent.id,account,machine.uid])} agent={agent}
-          placement={placement} selected={selected} machine={machine} disabled={disabled}/> : null;
-      })}
-    </PlacementFields>
   </fieldset>;
 }

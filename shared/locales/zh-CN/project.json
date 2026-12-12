@@ -1045,7 +1045,7 @@
   "v1.agentSettings.runtimeDriverTitle": "对话驱动与算力档位",
   "v1.router.scope": "项目未允许这台机器或这份登录。请先核对项目范围。",
   "v1.router.offline": "机器离线，重连后再核实。",
-  "v1.router.upgrade": "节点未声明所需权限，请升级节点后再试。",
+  "v1.router.upgrade": "机器在线，但节点不支持所需的负责人权限。请升级节点，或选择其他获准的机器。",
   "v1.router.pin": "指定一份登录",
   "v1.router.fixed": "已固定登录 · {name}",
   "v1.router.individual": "独立登录 · {name}，尚未核实跨机身份。",

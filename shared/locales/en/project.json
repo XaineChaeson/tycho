@@ -1045,7 +1045,7 @@
   "v1.agentSettings.runtimeDriverTitle": "Conversation Driver & Tier",
   "v1.router.scope": "This project does not allow this machine or login. Check project access first.",
   "v1.router.offline": "Offline. Verification resumes on reconnect.",
-  "v1.router.upgrade": "Update the node to support the requested access.",
+  "v1.router.upgrade": "This machine is online but lacks the required agent capability. Update the node or choose another approved machine.",
   "v1.router.pin": "Pin a login",
   "v1.router.fixed": "Pinned login · {name}",
   "v1.router.individual": "Individual login · {name}. Cross-machine identity is unverified.",

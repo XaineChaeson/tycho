@@ -42,6 +42,7 @@ interface PendingTurnCredential {
   machineUid: string;
   answer: NodeLeadTurnCredentialAnswer;
   valid: () => boolean;
+  admittedBeforeRevocation?: number;
 }
 
 interface ActiveRemoteTurn extends StopTarget {
@@ -92,8 +93,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
   function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
     const entry = pendingCredentials.get(turnId);
-    if (!entry || entry.machineId !== machineId || !sameMachine(entry)) return null;
-    if (!entry.valid()) {
+    if (!entry || entry.machineId !== machineId) return null;
+    if (!sameMachine(entry) || !entry.valid()) {
+      // An earlier pickup may have admitted tools. Revocation must not make the turn retryable.
+      entry.admittedBeforeRevocation = leadTurnAuth.admittedCount(turnId);
+      leadTurnAuth.revokeTurn(turnId);
       pendingCredentials.delete(turnId);
       return null;
     }
@@ -430,17 +434,22 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           : {}),
         ...(!isIsolated && args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
       };
-      // A node can ask again after reconnecting. Never issue the original grant
-      // to a different identity, even if the same login row is still configured.
+      // A start command can outlive its grant. Check the effective access of this
+      // turn even when the node uses its own CLI and asks only for a tools token.
       const { projectId, leadId, machineId, machineUid, spec } = args;
       const valid = () => {
-        if (!spec.target || !spec.account) return true;
-        if (!options.logins || ledger.quotaGeneration(spec.account) !== spec.loginGeneration ||
-            ledger.accountCredentialRef(spec.account) !== (spec.credentialRef ?? null)) return false;
+        const placement = shouldHandle(projectId, leadId);
+        if (placement.mode !== 'machine' || placement.machineUid !== machineUid || placement.machineId !== machineId ||
+            localAccessForTurn(placement.localAccess, resolvedOrigin) !== turnLocalAccess) return false;
+        if (!spec.target && !spec.account) return true;
+        if (!options.logins || (spec.account && (ledger.quotaGeneration(spec.account) !== spec.loginGeneration ||
+            ledger.accountCredentialRef(spec.account) !== (spec.credentialRef ?? null)))) return false;
         const target = routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
-        return !target.problem && target.machineUid === machineUid && target.account_id === spec.account && target.executor === executor;
+        return !target.problem && target.machineUid === machineUid && target.account_id === (spec.account ?? null) && target.executor === executor;
       };
-      pendingCredentials.set(turnId, { machineId, machineUid, answer: credAnswer, valid });
+      const pending: PendingTurnCredential = { machineId, machineUid, answer: credAnswer, valid };
+      pendingCredentials.set(turnId, pending);
+      const admittedCount = () => pending.admittedBeforeRevocation ?? leadTurnAuth.admittedCount(turnId);
 
       const reportedExecVersion = args.spec.executorVersion
         ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version
@@ -527,7 +536,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             replied: false,
             initSeen: false,
             resumed: Boolean(args.context.session_ref),
-            toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+            toolsAdmitted: admittedCount(),
             error: startResult?.error ?? `机器 ${args.machineId} 拒绝启动托管回合`,
           };
         }
@@ -613,7 +622,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               turnId,
               initSeen: status.init_seen ?? true,
               resumed: status.resumed ?? wasResumed,
-              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              toolsAdmitted: admittedCount(),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               confirmed:status.confirmed, version:status.executor_version ?? undefined,
               ...(status.session_ref ? { sessionRef: status.session_ref } : {}),
@@ -629,7 +638,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               turnId,
               initSeen: status.init_seen ?? lastInitSeen,
               resumed: status.resumed ?? wasResumed,
-              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              toolsAdmitted: admittedCount(),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
               error: status.exit_observed ? status.error ?? '托管回合已中断' : '未核实托管执行器已退出，回合结果待核实',
@@ -642,7 +651,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               turnId,
               initSeen: status.init_seen ?? lastInitSeen,
               resumed: status.resumed ?? wasResumed,
-              toolsAdmitted: leadTurnAuth.admittedCount(turnId),
+              toolsAdmitted: admittedCount(),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
               ...(status.result_unknown ? { outcomeUnknown: true } : {}),
@@ -659,7 +668,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           if (wake.aborted) runningReplies = 0;
         }
 
-        const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
+        const toolsAdmitted = admittedCount();
         if (active.cancel.signal.aborted) {
           const status = await stoppedStatus(active, args.projectId, update => {
             confirmNewReceipts(update.confirmed_receipts);

@@ -27,12 +27,7 @@ const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
 
 // Choose the best router-capable local executor on a target node when a Domain Lead does not
 // have an explicit same-machine or usable centralized account binding.
-// Ranking (lexicographic, lowest wins):
-//   1. Healthy (not resting/refused/quota-exhausted) ALWAYS beats exhausted
-//   2. Matches the inherited project/global router executor (e.g. kr/gemini -> node/gemini)
-//   3. Has a configured machine_login on the target node (carries tiers & quota tracking)
-//   4. Effective dispatch slot (P1 < P2 < off)
-//   5. Stable tie-break: claude < codex < gemini
+// Rank healthy executors by inheritance, configured login, slot, then stable default order.
 export function pickRemoteFallbackExecutor(
   candidates: readonly RemoteFallbackCandidate[],
   inheritedExecutor: RemoteRouterExecutor | null,
@@ -40,8 +35,6 @@ export function pickRemoteFallbackExecutor(
   const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
-    const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);
-    if (healthDiff !== 0) return healthDiff;
     const inheritDiff = (a.executor === inheritedExecutor ? 0 : 1) - (b.executor === inheritedExecutor ? 0 : 1);
     if (inheritDiff !== 0) return inheritDiff;
     const cfgDiff = (a.configured ? 0 : 1) - (b.configured ? 0 : 1);
@@ -56,54 +49,39 @@ export function pickRemoteFallbackExecutor(
 interface CandidateMachine {
   id: string;
   uid: string;
-  connected: boolean;
+  connected: boolean | undefined;
   supportsTurns: boolean;
   controller: boolean;
 }
 
-export function chooseRouterMachine(placement: AgentPlacement, pool: CandidateMachine[], stickyUid?: string | null): RemoteLeadPlacement {
+export function chooseRouterMachine(placement: AgentPlacement, pool: CandidateMachine[], stickyUid?: string | null,
+  hasMember?: (machineId: string) => boolean): RemoteLeadPlacement {
   if (placement.placement_mode === 'host') return { mode: 'host' };
-  if (pool.length === 0) {
-    const reason = '未配置有效的候选托管机器';
+  const online = pool.filter(m => m.connected);
+  const names = (machines: CandidateMachine[]) => machines.map(m => m.id).join('、');
+  if (!online.length) {
+    // Missing registrations, revoked access and absent telemetry are not evidence of disconnection.
+    if (!pool.length || pool.length !== placement.placement_machines.length || pool.some(m => m.connected !== false))
+      return { mode: 'queue', reason: '无法确认候选机器全部离线，请核对机器登记、项目授权和连接状态' };
+    const reason = `托管机器（${names(pool)}）当前离线，上线后将自动续接`;
     return placement.offline_policy === 'fallback_host'
       ? { mode: 'host', fallbackReason: reason }
       : { mode: 'queue', reason };
   }
+  const capable = online.filter(m => m.supportsTurns);
+  if (!capable.length)
+    return { mode: 'queue', reason: `托管机器（${names(online)}）已在线，请升级节点客户端以支持负责人托管` };
+  const eligible = placement.local_access === 'controller' ? capable.filter(m => m.controller) : capable;
+  if (!eligible.length)
+    return { mode: 'queue', reason: `托管机器（${names(capable)}）尚未声明支持本机执行权（controller），请升级节点客户端` };
 
-  const connectedPool = pool.filter((m) => m.connected && m.supportsTurns);
-  // A `controller` turn may only run where the client itself declared it hosts one. When the
-  // owner granted it and the candidate machines are online without that declaration, the turn
-  // waits here with the reason said out loud: running it read-only would be a silent downgrade,
-  // and running it on the Host would be a different machine than the owner named.
-  const eligible = placement.local_access === 'controller'
-    ? connectedPool.filter((m) => m.controller)
-    : connectedPool;
-  if (placement.local_access === 'controller' && eligible.length === 0 && connectedPool.length > 0) {
-    return {
-      mode: 'queue',
-      reason: `托管机器（${connectedPool.map((m) => m.id).join('、')}）在线的节点客户端尚未声明支持本机执行权（controller），升级后自动续接；已按主人授权等待，不降级执行`,
-    };
-  }
-  if (eligible.length > 0) {
-    // Prompt Cache affinity: prefer the machine already holding this lead's open context.
-    const sticky = eligible.find(m => m.uid === stickyUid);
-    const chosen = sticky ?? eligible[0]!;
-    return {
-      mode: 'machine',
-      machineId: chosen.id,
-      machineUid: chosen.uid,
-      localAccess: placement.local_access,
-    };
-  }
-
-  const onlineWithoutCap = pool.filter((m) => m.connected);
-  const names = pool.map((m) => m.id).join('、');
-  const reason = onlineWithoutCap.length > 0
-    ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持负责人托管的版本`
-    : `托管机器（${names}）当前离线，上线后将自动续接`;
-  return placement.offline_policy === 'fallback_host'
-    ? { mode: 'host', fallbackReason: reason }
-    : { mode: 'queue', reason };
+  // If no member fits, retain the intended location for the account diagnostic.
+  const sticky = eligible.find(m => m.uid === stickyUid);
+  const preferred = sticky ?? eligible[0]!;
+  const chosen = hasMember && !hasMember(preferred.id)
+    ? eligible.find(m => m !== preferred && hasMember(m.id)) ?? preferred
+    : preferred;
+  return { mode: 'machine', machineId: chosen.id, machineUid: chosen.uid, localAccess: placement.local_access };
 }
 
 export function machineRouterCwd(sources: readonly Source[], machineUid: string, defaultId?: string | null) {

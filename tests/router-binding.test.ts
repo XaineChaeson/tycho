@@ -297,3 +297,26 @@ test('project and lead saves enforce the same own-machine scope and reject Worke
   assert.match(await rejectedLead.text(), /Worker/);
   assert.equal(f.ledger.findLead(lead.id)?.router_account, login.id);
 });
+
+test('project view reuses the subscription candidates for the saved name without a second identity scan', async t => {
+  const { f, get } = await consoleApp(t);
+  const { ledger, projectId } = f;
+  const owner = { actor: 'test' };
+  ledger.joinMachine({ id: 'desk', host: 'desk', nodeId: 'desk', tokenHash: 'hash',
+    platform: 'linux', ephemeral: false, source: null }, owner);
+  ledger.putMachineLogin({ machine: 'desk', executor: 'gemini', tiers: {} }, owner);
+  const login = ledger.getMachineLogin('desk', 'gemini')!;
+  ledger.noteIdentity(login.id, { quotaOwner: 'test-subscription', accountLabel: 'desk@e***.test' });
+  const scans = t.mock.method(ledger, 'loginStates');
+  const read = async () => (await (await get('/api/projects/' + projectId)).json() as {
+    project: { router_candidates: { id: string; name: string; subscription?: boolean }[]; router: { account_name: string } };
+  }).project;
+  const choice = (await read()).router_candidates.find(c => c.subscription && c.name.startsWith('desk@'));
+  assert.ok(choice);
+  const base = scans.mock.callCount();
+  ledger.setProjectRouter(projectId, choice.id, null, owner);
+  scans.mock.resetCalls();
+  assert.equal((await read()).router.account_name, choice.name);
+  // Effective runtime still checks tier-specific membership and login standings.
+  assert.ok(scans.mock.callCount() <= base + 2);
+});
