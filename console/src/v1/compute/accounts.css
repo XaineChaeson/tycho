@@ -535,8 +535,21 @@
   padding: .65rem .75rem;
   vertical-align: top;
   overflow-wrap: anywhere;
+  line-height: 1.35;
   border-block-end: 1px solid var(--border-subtle);
 }
+.fleet-matrix [data-v1-btn] {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  min-block-size: 1.5rem;
+  padding-block: .25em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+  text-align: start;
+}
+.fleet-matrix td [data-v1-btn] { margin-block-start: .2rem; }
 .fleet-matrix thead { background: var(--surface-subtle); }
 .fleet-matrix th:first-child { max-inline-size: 15rem; }
 .fleet-matrix tr:last-child td, .fleet-matrix tbody tr:last-child th { border-block-end: 0; }
@@ -551,7 +564,9 @@
     display: inline-flex;
     align-items: center;
   }
+  .fleet-matrix th, .fleet-matrix td { min-inline-size: 8.5rem; }
   .fleet-matrix th:first-child { position: sticky; inset-inline-start: 0; background: var(--surface-primary); }
+  .fleet-matrix [data-v1-btn] { min-block-size: var(--hit-sm, 40px); }
 }
 
 @media (max-width: 40rem) {

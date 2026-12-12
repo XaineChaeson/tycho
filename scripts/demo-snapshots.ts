@@ -161,7 +161,7 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     ['/api/node/joins', false],
     ['/api/config-proposals', false],
     ['/api/action-cards', true],
-    ['/api/executors/updates', false],
+    ['/api/executors/updates', true],
     ['/api/wiki', true],
     [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/pages`, true],
     [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/lint`, true],

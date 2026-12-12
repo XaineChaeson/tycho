@@ -8,6 +8,7 @@
 // - P1-1: Zero control overlap, zero internal table overflow, and accurate edge elementFromPoint hits at 1060/1100px desktop and 390px minFont=20
 // - P1-2: Unbroken full host/pool names (scrollWidth <= clientWidth) on all 7 merged member cards at 390px dark touch + minimumFontSize=20
 // - P1-3: >= 40x40px coarse-pointer touch targets on every concurrency stepper button (- / +) across account rows and member cards.
+// - Executor upgrades: a node hold cannot disable unrelated machines or let a mobile batch button cover another column.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -38,6 +39,57 @@ const MEMBER_HOSTS = [
 ] as const;
 
 const POOL_NAMES = ['研究集群算力池', '生产工作空间算力池'] as const;
+
+test('mobile Codex upgrades show the node hold and submit only eligible machines', async () => {
+  const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(service, 'exit');
+  const browser = await chromium.launch({ channel: preferEdge ? 'msedge' : undefined, args: ['--blink-settings=minimumFontSize=20'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' });
+    const [line] = await once(createInterface({ input: service.stdout }), 'line');
+    const stage = JSON.parse(line);
+    await denseDirtyData(page);
+    await page.route('**/api/executors/updates', route => route.fulfill({ json: {
+      admission: { host_block: null, unverified_by_machine: { [MEMBER_HOSTS[0]]: 1 } },
+      upstream: { codex: { latest: '0.177.3' } }, policy: { enabled: false }, active_by_key: {}, jobs: [],
+    } }));
+    await page.route('**/api/executors/updates/run', route => route.fulfill({ json: { queued: [{}, {}, {}] } }));
+    await authenticate(page, stage);
+    await page.goto(stage.url + '/#/compute?tab=machines');
+
+    const fleet = page.getByRole('region', { name: '机器与执行器版本' });
+    const batch = fleet.getByRole('button', { name: '升级落后节点（3）' });
+    const held = fleet.getByRole('row', { name: new RegExp(MEMBER_HOSTS[0]) });
+    await expect(held.getByText('1 个轮次待核实')).toBeVisible();
+    await expect(held.getByRole('button', { name: /Codex/ })).toBeDisabled();
+    await expect(fleet.getByRole('button', { name: '升级 ' + MEMBER_HOSTS[1] + ' · Codex' })).toBeEnabled();
+    await expect(fleet.getByRole('button', { name: '升级 ' + MEMBER_HOSTS[3] + ' · Codex' })).toHaveCount(0);
+    await expect(batch).toBeEnabled();
+    const geometry = await batch.evaluate(button => {
+      const cell = button.closest('th')!.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return { fits: box.right <= cell.right && box.bottom <= cell.bottom, target: Math.min(box.width, box.height) };
+    });
+    expect(geometry.fits).toBe(true);
+    expect(geometry.target).toBeGreaterThanOrEqual(40);
+
+    const request = page.waitForRequest(req => req.url().endsWith('/api/executors/updates/run'));
+    await batch.tap();
+    const dialog = page.getByRole('dialog', { name: '升级执行器 Codex？' });
+    await expect(dialog).toContainText(MEMBER_HOSTS[1]);
+    await expect(dialog).not.toContainText(MEMBER_HOSTS[0]);
+    await dialog.getByRole('button', { name: '确认升级' }).tap();
+    expect((await request).postDataJSON()).toEqual({
+      executor: 'codex', machine_ids: [MEMBER_HOSTS[1], MEMBER_HOSTS[2], MEMBER_HOSTS[4]], outdated_only: true,
+    });
+  } finally {
+    await browser.close();
+    service.stdin.end();
+    await exited;
+  }
+});
 
 async function resolveRgb(locator: Locator): Promise<[number, number, number]> {
   return locator.evaluate((el) => {
@@ -323,6 +375,7 @@ async function denseDirtyData(page: Page) {
   await page.route('**/api/executors/updates', route => route.fulfill({ json: {
     policy: { enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: {} },
     upstream: {}, jobs: [], active_by_key: {},
+    admission: { host_block: null, unverified_by_machine: {} },
   } }));
   // The transport, authentication and initial shape come from the running service. Subsequent
   // SSE invalidations reuse the same fixture instead of racing an upstream GET with teardown.

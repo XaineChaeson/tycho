@@ -39,7 +39,7 @@ const recoveryBadge = {
   unknown: ['failed', 'v1b3.compute.recoveryUnknown'],
 } as const;
 
-export function RecoveryBanner({ state }: { state: ReturnType<typeof recoveryOf> }) {
+export function RecoveryBanner({ state, machinePage = false }: { state: ReturnType<typeof recoveryOf>; machinePage?: boolean }) {
   const { t } = useI18n();
   if (state.kind === 'confirmed') return null;
   const badge = recoveryBadge[state.kind];
@@ -71,7 +71,7 @@ export function RecoveryBanner({ state }: { state: ReturnType<typeof recoveryOf>
       {state.kind === 'partial' || state.kind === 'unknown' ? (
         <div role="status" className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2 text-xs text-[var(--state-waiting)]">
           <Lock className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
-          <span>{t('v1b3.compute.recoveryLockedNote')}</span>
+          <span>{t(machinePage ? 'v1b3.compute.recoveryMachineNote' : 'v1b3.compute.recoveryLockedNote')}</span>
         </div>
       ) : null}
     </section>
