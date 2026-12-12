@@ -71,6 +71,7 @@ export function resolveRouterCwd(input: {
 export type EffectiveRuntimeSource = 'project' | 'global' | 'default';
 
 export interface EffectiveRuntime extends RouterTarget, AgentPlacement {
+  model_view?: import('../shared/router-model.ts').RouterModelView;
   source: EffectiveRuntimeSource;
   cwd_mode: RouterTarget['cwd']['mode'];
   cwd_path: string | null;

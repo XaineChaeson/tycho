@@ -10,6 +10,8 @@ Upgrading from v1.4.2? See the account routing, chat continuation and Wiki defau
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 
+Choose a model and reasoning effort for the project lead in **Execution & Models** or edit a domain lead under **Team**. Leads sharing one login can use different choices without changing account tiers or Workers. Changes apply on the next turn. In the same chat, expand the receipt under your message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**.
+
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
 ## Quickstart

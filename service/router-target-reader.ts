@@ -1,3 +1,5 @@
+import type { RouterModel } from '../shared/router-model.ts';
+import { routerModelPlan } from './router-model.ts';
 import { hostExecutorAvailable, quotaTarget } from './router-quota-target.ts';
 import { EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
@@ -23,7 +25,7 @@ export function routerScopeChoice(ledger: Ledger, projectId?: string, leadId?: s
 }
 
 export function usableMember(ledger: Ledger, store: LoginStore, nodes: NodeFacts | undefined, projectId: string | null, group: RouterSubscription | undefined,
-  tier: string, machine: string | null | undefined, remote: boolean) {
+  tier: string, machine: string | null | undefined, remote: boolean, selection?: RouterModel | null) {
   if (!group) return;
   const target = machine ? ledger.getMachine(machine) : undefined;
   if (remote && projectId && !ledger.composerMachines(projectId).some(m => m.id === machine && !m.poolId && !m.drainAt)) return;
@@ -35,7 +37,8 @@ export function usableMember(ledger: Ledger, store: LoginStore, nodes: NodeFacts
   const members = store.list().filter(login => ids.has(login.id) && !login.poolId && (!login.machine || login.machine === machine)
     && (login.machine ? !quotaUsedUp((status?.quota?.windows ?? []).filter(w => !w.resets_at || Date.parse(w.resets_at) > now))
       : status?.credential?.adopted !== false)
-    && subscriptionMemberFits(ledger, login, group.id, tier, status));
+    && subscriptionMemberFits(ledger, login, group.id, selection ? '' : tier, status)
+    && (!selection || (projectId && machine && !routerModelPlan(ledger, projectId, login, tier, selection, machine, nodes?.reportedExecutors?.(machine)).problem)));
   if (!members.length) return;
   const key = isTierId(tier) ? tier : 'standard';
   const standings = loginStandings(ledger, store, members, projectId, now, key, ledger.taskDispatchPolicy(key, projectId).slots);
@@ -43,7 +46,7 @@ export function usableMember(ledger: Ledger, store: LoginStore, nodes: NodeFacts
   return (usable.find(row => row.slot === 1) ?? usable[0])?.login;
 }
 
-export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, projectId: string, leadId: string | null, choice?: RouterBindingChoice, logins?: LoginStore) {
+export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, projectId: string, leadId: string | null, choice?: RouterBindingChoice, logins?: LoginStore, selection = ledger.routerModel(projectId,leadId)) {
   const placement = ledger.agentPlacement(projectId, leadId);
   if (placement.placement_mode === 'host') return { mode: 'host' } as const;
   const explicit = leadId ? ledger.findLead(leadId)?.router_account : ledger.getProject(projectId).router_account;
@@ -61,15 +64,15 @@ export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, 
   if (binding && logins && isSubscription(binding.account)) {
     const group = routerSubscriptions(ledger, projectId, binding.tier).get(binding.account);
     const available = pool.filter(m => m.connected && m.supportsTurns && (placement.local_access !== 'controller' || m.controller)
-      && usableMember(ledger, logins, nodes, projectId, group, binding.tier, m.id, true));
+      && usableMember(ledger, logins, nodes, projectId, group, binding.tier, m.id, true, selection));
     if (available.length) return chooseRouterMachine(placement, available, ledger.currentContext(projectId, leadId)?.host_machine_uid);
   }
   return chooseRouterMachine(placement, pool, ledger.currentContext(projectId, leadId)?.host_machine_uid);
 }
 
 export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: NodeFacts) {
-  return (projectId: string, leadId: string | null, choice: RouterBindingChoice) => {
-    const location = readRouterMachine(ledger, nodes, projectId, leadId, choice, logins);
+  function resolve(projectId: string, leadId: string | null, choice: RouterBindingChoice, selection:RouterModel|null) {
+    const location = readRouterMachine(ledger, nodes, projectId, leadId, choice, logins, selection);
     const login = choice.account ? logins.get(choice.account) : undefined;
     const facts = { location, leadId, choice, login,
       deletedAccountName: choice.account && !login ? ledger.deletedAccountName(choice.account) : null, hostId: ledger.hostMachine(), hostUid: ledger.hostMachineUid(),
@@ -77,16 +80,17 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const machine = location.mode === 'machine' ? location.machineId : facts.hostId;
     if (isSubscription(choice.account)) {
       const group = routerSubscriptions(ledger, projectId, choice.tier).get(choice.account);
-      const member = location.mode === 'queue' ? undefined : usableMember(ledger, logins, nodes, projectId, group, choice.tier, machine, location.mode === 'machine');
+      const member = location.mode === 'queue' ? undefined : usableMember(ledger, logins, nodes, projectId, group, choice.tier, machine, location.mode === 'machine', selection);
       const result = resolveRouterTarget({ ...facts, login: member, exhausted: false });
       return { ...result, account_id: member?.id ?? null, account_name: member?.name ?? group?.name ?? '已选订阅',
-        executor: group?.executor ?? null, problem: location.mode === 'queue' ? location.reason : member ? result.problem : '当前运行位置没有已获授权、身份已核实且支持所选档位的可用订阅成员' };
+        executor: group?.executor ?? null, problem: location.mode === 'queue' ? location.reason : member ? result.problem : selection ? '当前运行位置没有支持所选模型和推理强度的可用订阅成员，请核对授权和模型目录' : '当前运行位置没有已获授权、身份已核实且支持所选档位的可用订阅成员' };
     }
     const report = machine ? nodes?.reportedExecutors?.(machine) : undefined;
     const reportedExhausted = (executor: string) => quotaUsedUp((report?.executors.find(item => item.executor === executor)?.quota?.windows ?? [])
       .filter(window => !window.resets_at || Date.parse(window.resets_at) > Date.now()));
     const compatible = (candidate: Login) => {
       if (candidate.machine && candidate.machine !== machine) return false;
+      if (selection && routerModelPlan(ledger,projectId,candidate,choice.tier,selection,machine,report).problem) return false;
       const status = report?.executors.find(item => item.executor === candidate.executor);
       if ((location.mode === 'machine' || report) && !status?.installed) return false;
       if (!report && location.mode === 'host' && candidate.executor !== (login?.executor ?? 'claude')
@@ -120,7 +124,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       return {
         executor: exec,
         installed: Boolean(st?.installed),
-        usable: !st?.unusable && (local ? allowed.has(local.id) && !loginRefused(ledger.loginState(local.id),
+        usable: !st?.unusable && (!selection || (!!local && compatible(local))) && (local ? allowed.has(local.id) && !loginRefused(ledger.loginState(local.id),
           ledger.accountCredentialRef(local.id)) : allowAmbient),
         loggedIn: st?.logged_in ?? null,
         configured: local !== undefined,
@@ -134,5 +138,17 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const target = resolveRouterTarget({ ...facts, fallback, installationProblem,
       exhausted: !!login && loginRefused(ledger.loginState(login.id), ledger.accountCredentialRef(login.id)) });
     return withQuota(target, target.account_id ? logins.get(target.account_id) : undefined);
+  }
+  return (projectId: string, leadId: string | null, choice: RouterBindingChoice, includeModels = false) => {
+    const selection = ledger.routerModel(projectId,leadId);
+    const target = resolve(projectId,leadId,choice,selection);
+    const machine = target.machineId ?? ledger.hostMachine();
+    const login = target.account_id ? logins.get(target.account_id)
+      : !choice.account && machine && target.mode === 'host' ? ledger.getMachineLogin(machine,'claude') : undefined;
+    const plan = selection || includeModels ? routerModelPlan(ledger,projectId,login,choice.tier,selection,machine,
+      machine ? nodes?.reportedExecutors?.(machine) : null, includeModels) : undefined;
+    const problem = target.problem ?? (selection ? plan?.problem ?? null : null);
+    return { ...target, problem, ...(selection && login && !target.account_id ? {account_id:login.id,executor:login.executor,account_name:login.name} : {}),
+      ...(plan ? {requested:plan.requested, model_view:{...plan,problem:problem ?? plan.problem}} : {}) };
   };
 }

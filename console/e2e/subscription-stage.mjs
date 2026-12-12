@@ -35,8 +35,8 @@ async function run() {
   const abort = new AbortController();
   async function serveNode() {
     const report = {at:new Date().toISOString(), executors:[{executor:'gemini', installed:true, logged_in:true,
-      version:'1.0.0', identity, models:{list:[{id:model, efforts:['high']}]} }]};
-    let cursor, reply;
+      version:'1.6.0', identity, models:{list:[{id:model, efforts:['high']},{id:'fixture-next',efforts:['low','high']}]} }]};
+    let cursor, reply, confirmed;
     while (!abort.signal.aborted) {
       const cmd = await host.nodes.poll(machine, {facts:facts(machine), runs:[], cursor,
         capabilities:{lead_turns:true}, executors:report}, abort.signal);
@@ -46,12 +46,13 @@ async function run() {
         const login = host.ledger.currentContext(project, null)?.login_id;
         const correct = login === host.ledger.getMachineLogin(machine, 'gemini').id;
         const fields = JSON.parse(cmd.tier_text);
+        confirmed = {model:fields.model,effort:fields.effort};
         reply = [correct ? machine : '错误成员', cmd.executor, fields.model, fields.effort,
           cmd.session_ref === 'fixture-conversation' ? '续接' : '新会话'].join(' · ');
         host.nodes.report(machine, cmd.id, true, {turn_id:cmd.turn_id, started:true, pid:null});
       } else if (cmd.kind === 'lead_turn_status') {
         host.nodes.report(machine, cmd.id, true, {turn_id:cmd.turn_id, state:'completed',
-          final_text:reply, session_ref:'fixture-conversation'});
+          confirmed, final_text:reply, session_ref:'fixture-conversation'});
       } else host.nodes.report(machine, cmd.id, false, '夹具只接受负责人回合');
     }
   }

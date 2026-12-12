@@ -14,7 +14,8 @@ import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-id
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
-import { leadFields, projectPlacementPatch } from './placement-form.ts';
+import { routerModelForm } from './router-model-form.ts';
+import { projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
 import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
@@ -2558,8 +2559,9 @@ export function createHttp(options: HttpOptions) {
   // What a project's Router runs as and where, in one read: the same inheritance chain and
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
+  const readRouter = routerTargetReader(ledger, options.logins, options.nodes);
   const effectiveRuntimeOf = createEffectiveRouterReader({
-    target: routerTargetReader(ledger, options.logins, options.nodes),
+    target: (project,lead,choice) => readRouter(project,lead,choice,true),
     project: (projectId) => ledger.getProject(projectId),
     lead: (leadId) => ledger.findLead(leadId),
     globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
@@ -2567,6 +2569,7 @@ export function createHttp(options: HttpOptions) {
     placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
   });
 
+  const modelForm = routerModelForm(ledger,effectiveRuntimeOf,CONSOLE_ACTOR);
   function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
     return ledger.projectDispatchOrder?.(projectId) ?? null;
   }
@@ -2735,7 +2738,7 @@ export function createHttp(options: HttpOptions) {
       : null;
     return {
       ...lead,
-      router_tier: lead.router_tier,
+      model_view: effectiveRuntimeOf(projectId,lead.id).model_view,
       ...(normalized ?? {}),
       ...(opts?.projectPaused ? { pending_messages: 0 } : {}),
       open_tasks: lead.active_tasks,
@@ -2780,24 +2783,16 @@ export function createHttp(options: HttpOptions) {
   async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('新建分管负责人');
     const body = await readJson(request);
-    const lead = ledger.createLead(projectId, {
-      name: String(body.name ?? ''),
-      charter: String(body.charter ?? ''),
-      ...leadFields(body),
-    }, { actor: CONSOLE_ACTOR });
+    const lead = modelForm.saveLead(projectId, null, body);
     stream.publish('changed', {});
     sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
   }
 
   async function updateProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
     requireSteady('修改分管负责人');
-    const current = requireProjectLead(projectId, leadId);
+    requireProjectLead(projectId, leadId);
     const body = await readJson(request);
-    const lead = ledger.updateLead(leadId, {
-      ...(typeof body.name === 'string' ? { name: body.name } : {}),
-      ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
-      ...leadFields(body),
-    }, { actor: CONSOLE_ACTOR });
+    const lead = modelForm.saveLead(projectId, leadId, body);
     stream.publish('changed', {});
     session.kick();
     sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
@@ -3386,8 +3381,9 @@ export function createHttp(options: HttpOptions) {
         validateProjectRouter(ledger, options.logins, id, router ? router.account : ledger.getProject(id).router_account);
         if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
       }
+      modelForm.save(id,null,body);
     });
-    if (router || Object.keys(placement).length > 0) session.kick();
+    if (router || body.router_model !== undefined || Object.keys(placement).length > 0) session.kick();
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 

@@ -64,6 +64,7 @@ export interface ProjectDraft extends Placement {
   // What the Router may do without asking, as the switches show it.
   grants: string[];
   router?: Project["router"];
+  router_model?: import('@shared/router-model.ts').RouterModel | null;
 }
 
 const placementOf = (project: Project): Placement => ({
@@ -91,6 +92,7 @@ export const draftOf = (project: Project): ProjectDraft => ({
   spawnMachines: project.spawn_machines,
   grants: [...(project.grants ?? [])],
   router: project.router,
+  router_model: project.effective_runtime?.model_view?.selection ?? null,
 });
 
 // The grants are a set: the order the switches were flipped in is not a change.
@@ -114,6 +116,11 @@ const sourcesMoved = (project: Project, draft: ProjectDraft): boolean => {
   });
 };
 
+const modelMoved = (project:Project,draft:ProjectDraft) => {
+  const saved = project.effective_runtime?.model_view?.selection;
+  return saved?.model !== draft.router_model?.model || saved?.effort !== draft.router_model?.effort;
+};
+
 const routerMoved = (project: Project, draft: ProjectDraft): boolean =>
   project.router?.account !== draft.router?.account || project.router?.tier !== draft.router?.tier;
 
@@ -132,7 +139,7 @@ export const changed = (project: Project, draft: ProjectDraft): boolean =>
   || Object.keys(placementPatch(project, draft)).length > 0
   || machinesMoved(project, draft)
   || draft.spawnMachines !== project.spawn_machines
-  || !sameSet(draft.grants, project.grants ?? []) || routerMoved(project, draft);
+  || !sameSet(draft.grants, project.grants ?? []) || routerMoved(project, draft) || modelMoved(project,draft);
 
 // One source as the service takes it: an existing item goes with the id it is pinned by,
 // and a new one without, so the service makes its ULID. Only what the shape holds is sent.
@@ -162,6 +169,7 @@ export const projectBody = (project: Project, draft: ProjectDraft): Record<strin
     ...(draft.spawnMachines === project.spawn_machines ? {} : { spawn_machines: draft.spawnMachines }),
     ...(sameSet(draft.grants, project.grants ?? []) ? {} : { grants: draft.grants }),
     ...placementPatch(project, draft),
+    ...(modelMoved(project,draft) ? {router_model:draft.router_model ?? null} : {}),
     ...(routerMoved(project, draft) ? { router: draft.router } : {}),
   };
 };

@@ -8,6 +8,7 @@ import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
+import { requestedModel } from '../service/router-model.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
@@ -295,6 +296,8 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
+    const requested = requestedModel(secondaryLogin.executor, secondaryLogin.tiers.standard);
+    ledger.recordRouterModel(reqMsg.id, p1, { executor: secondaryLogin.executor, requested, confirmed: {} });
     const tc1 = 'demo-call-1';
     ledger.startRouterCall({
       id: tc1, projectId: p1, messageId: reqMsg.id, messageIds: [reqMsg.id], contextId: null,

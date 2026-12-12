@@ -1,3 +1,4 @@
+import { routerMessageEvidence } from './router-model-store.ts';
 import { statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReferences } from '../shared/composer-references.ts';
@@ -89,9 +90,9 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
-export function createFileViews(ledger: Pick<Ledger, 'getProject' | 'listProjectFiles' | 'getProjectFile' | 'confirmedTurnMessageIds' | 'listProjectFilesByIds'>, requireDataDir: () => string) {
+export function createFileViews(ledger: Pick<Ledger, 'getProject' | 'listProjectFiles' | 'getProjectFile' | 'confirmedTurnMessageIds' | 'routerReceipts' | 'listProjectFilesByIds'>, requireDataDir: () => string) {
   function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
-    const turns = ledger.confirmedTurnMessageIds(messages);
+    const evidence = routerMessageEvidence(ledger, messages);
     const byProject = new Map<string, Set<string>>();
     const parsed = messages.map((msg) => {
       const ids = parseAttachmentIds(msg.attachments_json);
@@ -119,7 +120,7 @@ export function createFileViews(ledger: Pick<Ledger, 'getProject' | 'listProject
       if (!isInbound && Object.keys(extra).length === 0) return msg;
       return {
         ...msg,
-        ...(isInbound ? { turn_message_id: turns.get(msg.id) ?? null } : {}),
+        ...(isInbound ? evidence(msg) : {}),
         ...extra,
       };
     });

@@ -26,7 +26,7 @@ import type { ConversationCard } from './conversation-card-rows';
 export type Item =
   | ConversationCard
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; queued?: boolean; receipt?: Message['router_receipt']; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
   // A cross-project message another project's Router sent here (project-sessions §4): a card,
   // not the owner's words; `body` is the wrapper and message with the metadata line taken off,
@@ -199,6 +199,7 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
     return {
       key: `in:${row.id}`,
       kind: 'mine',
+      ...(row.state === 'received' ? { queued: true } : row.router_receipt ? { receipt: row.router_receipt } : {}),
       text: row.text,
       ...attachmentsOf(row.attachments, row.expired_attachment_ids),
       ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined),

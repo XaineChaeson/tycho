@@ -1,3 +1,5 @@
+import { RouterModelFields } from './router-model-fields';
+import type { RouterModel } from '@shared/router-model.ts';
 import { RouterAccountField } from './router-account-field';
 // First-class "Execution & Models" (`runtime`) section in Agent Settings:
 // surfaces the backend-computed `effective_runtime` snapshot (driver, tier, source, cwd_mode,
@@ -29,6 +31,7 @@ function cwdFallbackKey(reason: EffectiveRuntime['cwd_fallback_reason']) {
 export function AgentRuntimeSection({
   agent,
   placement, machines, onPlacementChange,
+  model, onChangeModel, bindingChanged,
   shownRouter,
   routerAccounts,
   hasSlotOverride,
@@ -37,6 +40,9 @@ export function AgentRuntimeSection({
   onChangeRouter,
 }: {
   agent: Project;
+  model?: RouterModel | null;
+  onChangeModel: (value:RouterModel|null) => void;
+  bindingChanged: boolean;
   placement: Placement;
   machines: Machine[];
   onPlacementChange: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
@@ -115,7 +121,10 @@ export function AgentRuntimeSection({
               </dt>
               {runtime.cwd_mode !== 'router_empty' && runtime.cwd_path ? (
                 <dd className="min-w-0 font-mono text-[11.5px] leading-relaxed text-[var(--fg-primary)] wrap-anywhere">
-                  {runtime.cwd_path}
+                  <details>
+                    <summary className="cursor-pointer focus-visible:outline-2">{humanizeDisplayPath(runtime.cwd_path.split(/[\\/]/).filter(Boolean).at(-1) || t('v1.agentSettings.runtimeCwdLabel'))}</summary>
+                    <span>{runtime.cwd_path}</span>
+                  </details>
                 </dd>
               ) : (
                 <dd className="text-[11.5px] leading-relaxed text-[var(--fg-secondary)]">
@@ -192,6 +201,8 @@ export function AgentRuntimeSection({
           </div>
         </div>
 
+        <RouterModelFields value={model} onChange={onChangeModel} view={runtime?.model_view}
+          disabled={disabled} changed={bindingChanged}/>
         <div
           data-slot="v1-runtime-global-links"
           className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--fg-secondary)] sm:gap-y-1.5"

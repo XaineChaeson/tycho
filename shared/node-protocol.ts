@@ -598,6 +598,7 @@ export interface NodeLeadTurnStatusResult {
   draft?: string;
   final_text?: string;
   session_ref?: string | null;
+  confirmed?: import('./router-model.ts').RouterModel;
   executor_version?: string | null;
   context_tokens?: number | null;
   init_seen?: boolean;

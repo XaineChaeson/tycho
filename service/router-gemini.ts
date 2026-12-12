@@ -1,3 +1,4 @@
+import { applyGeminiModel } from './router-gemini-model.ts';
 import { geminiHardQuota } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -329,23 +330,6 @@ function selectTurnOutcome(turn: ActiveTurn): {
     outcome: { kind: 'resolved', stopReason: primary.outcome.stopReason },
     usage,
   };
-}
-
-function configOptionValues(session: Json, configId: string): string[] {
-  const options = Array.isArray(session?.configOptions) ? session.configOptions : [];
-  const match = options.find((item: Json) => item && typeof item === 'object' && item.id === configId);
-  if (!match || !Array.isArray(match.options)) return [];
-  return match.options
-    .map((entry: Json) => (entry && typeof entry === 'object' && typeof entry.value === 'string' ? entry.value : ''))
-    .filter(Boolean);
-}
-
-function availableModelIds(session: Json): string[] {
-  const models = session?.models?.availableModels;
-  if (!Array.isArray(models)) return [];
-  return models
-    .map((entry: Json) => (entry && typeof entry === 'object' && typeof entry.modelId === 'string' ? entry.modelId : ''))
-    .filter(Boolean);
 }
 
 async function main(): Promise<void> {
@@ -844,31 +828,7 @@ async function main(): Promise<void> {
     sessionId = typeof session?.sessionId === 'string' && session.sessionId !== '' ? session.sessionId : (config.resume ?? '');
     if (!sessionId || (config.resume && sessionId !== config.resume)) throw new Error('session verification failed');
 
-    let effortApplied = false;
-    if (config.model) {
-      const optionModels = configOptionValues(session, 'model');
-      const models = availableModelIds(session);
-      const combined = config.effort ? `${config.model}-${config.effort}` : undefined;
-      if (optionModels.includes(config.model)) {
-        await call('session/set_config_option', { sessionId, configId: 'model', value: config.model });
-      } else if (combined && models.includes(combined)) {
-        await call('session/set_model', { sessionId, modelId: combined });
-        effortApplied = true;
-      } else if (models.includes(config.model)) {
-        await call('session/set_model', { sessionId, modelId: config.model });
-      } else {
-        try {
-          await call('session/set_model', { sessionId, modelId: config.model });
-        } catch {
-          await call('session/set_config_option', { sessionId, configId: 'model', value: config.model });
-        }
-      }
-    }
-    if (config.effort && !effortApplied) {
-      const levels = configOptionValues(session, 'thought_level');
-      if (levels.length && !levels.includes(config.effort)) throw new Error('requested effort unavailable');
-      await call('session/set_config_option', { sessionId, configId: 'thought_level', value: config.effort });
-    }
+    const confirmed = await applyGeminiModel(sessionId,session,config,call);
     model = config.model ?? session?.models?.currentModelId ?? model;
 
     const reported = extractReportedTools(initRes, session, config.tools);
@@ -879,7 +839,7 @@ async function main(): Promise<void> {
     initialized = true;
     emit({
       type: 'system',
-      subtype: 'init',
+      subtype: 'init', ...confirmed,
       tools: reported.tools,
       tools_verified: reported.verified,
       session_id: sessionId,
@@ -970,7 +930,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    const allowed = /^(acp authentication required|acp transient network error|session verification failed|requested effort unavailable|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
+    const allowed = /^(acp authentication required|acp transient network error|session verification failed|requested model unavailable|requested effort unavailable|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
     process.stderr.write(`Gemini bridge: ${error instanceof Error && allowed.test(error.message) ? error.message : 'initialization failed'}\n`);
     process.exitCode = 1;
   });

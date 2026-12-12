@@ -13,7 +13,7 @@ import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { geminiBaseUrl } from '../adapters/gemini-provider.ts';
 import { launchOf } from '../node/launch.ts';
-import type { Adapter, Tier } from '../adapters/types.ts';
+import type { Adapter } from '../adapters/types.ts';
 import type { Wecom } from '../channels/wecom.ts';
 import { createWecom } from '../channels/wecom.ts';
 import { createImGateway, downloadWecomMedia } from './im-gateway.ts';
@@ -28,6 +28,7 @@ import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
+import { globalTierChanged, driverModelKey, routerModelTier, type Binding } from './router-model.ts';
 import { routerTierProblem } from './router-quota-target.ts';
 import { routerSubscriptions, isSubscription } from './router-subscriptions.ts';
 import { usableMember, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
@@ -1062,35 +1063,17 @@ export async function startService(options: ServiceOptions) {
     // saved since. Without it the answer is about the settings as they are now, which is
     // what the next start takes. One answer for whoever asks about the same thing.
     let inspection: { at: number; of: string; facts: Promise<ClaudeInspection> } | undefined;
-    // Everything the Router runs as, as the settings and the account stand at this moment:
-    // the account it is bound to, or this machine's own login and the executor's own
-    // default tier. Read at each use, so no page or launch holds a copy. The token is the
-    // account's; it goes to a process environment and nowhere else.
-    interface Binding {
-      account: string;
-      target?: RouterLaunch['target'];
-      executor: string;
-      // The tier the settings name, as the account can run it: a place on the machine, or
-      // the executor's own text. Null when no tier is named, or the account cannot run that
-      // one (light can use the login's standard content).
-      tier: Tier | null;
-      token: string;
-      // The number the ledger gives the token named above, or null for none. A number,
-      // not the token: it is what tells one token from another after the fact.
-      credentialRef: string | null;
-      // Why what is saved cannot be started, in words for the owner; null when it can.
-      problem: string | null;
-    }
     // The name an account reference goes by in the owner's words. A reference the ledger no
     // longer holds is named by what it was called when it was removed (service/ledger.ts
     // deletedAccountName); only when even that cannot be read does the sentence say so, and
     // an internal id never reaches a page, a reason or a check.
     const shownAccount = (id: string): string => logins.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
-    const readTarget = routerTargetReader(ledger, logins, nodes);
+    const routerNodes = {...nodes, reportedExecutors: options.reportedExecutors ?? nodes.reportedExecutors};
+    const readTarget = routerTargetReader(ledger, logins, routerNodes);
     const scopeChoice = (projectId?: string, leadId?: string | null) => routerScopeChoice(ledger, projectId, leadId);
     const scopeQuota = (id: string, leadId: string | null, choice = scopeChoice(id, leadId)) => {
       const target = readTarget(id, leadId, choice);
-      return 'quotaBlocked' in target || isSubscription(choice.account) ? target : undefined;
+      return 'quotaBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
@@ -1098,7 +1081,7 @@ export async function startService(options: ServiceOptions) {
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
       const quota = projectId && scopeQuota(projectId, leadId ?? null, choice);
-      if (quota && isSubscription(choice.account) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
+      if (quota && (quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
       const defaultGroup = !projectId && isSubscription(choice.account) ? routerSubscriptions(ledger, undefined, choice.tier).get(choice.account) : undefined;
       const globalMember = defaultGroup && usableMember(ledger, logins, nodes, null, defaultGroup, choice.tier, ledger.hostMachine(), false);
       const account = quota && !quota.problem && (quota.mode === 'host' || isSubscription(choice.account)) ? quota.account_id ?? choice.account : globalMember?.id ?? choice.account;
@@ -1113,7 +1096,9 @@ export async function startService(options: ServiceOptions) {
       if (quota && isSubscription(choice.account) && quota.mode === 'machine') return { ...none, account, executor: held.executor, tier: resolveTier(tier, held)?.value ?? null, problem: '负责人在所选机器上运行' };
       if (held.machine && held.machine !== ledger.hostMachine()) return { ...none, account, problem: `账号 ${held.name} 是其他机器上的登录，负责人只能使用主机上的登录` };
       // A light router can use the account’s standard content.
-      const named = (tier === '' ? undefined : resolveTier(tier, held)?.value) ?? null;
+      const view = quota ? quota.model_view : undefined;
+      const named = routerModelTier(held, tier, view?.selection ?? null, view?.models ?? []) ?? null;
+      if (view?.selection && !named) return { ...none, account, problem: '所选模型或强度不可用' };
       const token = accounts.credentialOf(account);
       const bound: Binding = { account, ...(quota && !quota.problem && quota.mode === 'host' ? { target: quota } : {}), executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
       if (!held.machine && held.credential === 'missing') return { ...bound, problem: `账号 ${held.name} 的登录凭据缺失。请到账号页重新登录或更换密钥` };
@@ -1220,7 +1205,7 @@ export async function startService(options: ServiceOptions) {
       const { account, executor, tier, token, credentialRef, problem } = selected;
       const leadOverride = projectId !== undefined && Boolean(leadId) && ledger.findLead(leadId!)?.router_account !== null;
       const projectOverride = leadOverride || (projectId !== undefined && ledger.getProject(projectId).router_account !== null);
-      const identity = projectOverride || selected.target ? { loginGeneration: ledger.quotaGeneration(account), target: selected.target } : {};
+      const identity = account ? { loginGeneration: ledger.quotaGeneration(account), target: selected.target } : {};
       const fix = projectOverride
         ? '在项目设置中换一个负责人账号，或到账号页恢复登录'
         : ROUTER_FIX;
@@ -1330,11 +1315,12 @@ export async function startService(options: ServiceOptions) {
       const managed = held && !held.machine;
       const credential = managed ? (executor === 'codex' ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
       if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
-      const tier = target.tier && held ? resolveTier(target.tier, held)?.value : undefined;
+      const tier = held && routerModelTier(held, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []);
+      if (target.model_view?.selection && !tier) throw new RouterUnavailable('所选模型或强度不可用');
       const baseUrl = managed && executor === 'gemini' ? geminiBaseUrl(accounts.get(held.id)?.provider) : undefined;
       return {
         claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
-        accountName: target.account_name ?? undefined, target,
+        accountName: target.account_name ?? undefined, target, modelSelection: target.model_view?.selection ?? undefined,
         ...(held ? { account: held.id, loginGeneration: ledger.quotaGeneration(held.id) } : {}),
         ...(credential ? { token: credential.value, credentialRef: credential.ref } : {}), ...(tier ? { tier } : {}), ...(baseUrl ? { baseUrl } : {}),
       };
@@ -1342,7 +1328,7 @@ export async function startService(options: ServiceOptions) {
 
     const remoteLeadTurns = createRemoteLeadTurns({
       ledger, logins,
-      nodes,
+      nodes: routerNodes,
       leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
@@ -1360,8 +1346,11 @@ export async function startService(options: ServiceOptions) {
       reportedIsolation: nodes.reportedIsolation,
       ...clock,
       quotaTarget: scopeQuota,
+      globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),
       projectBinding: (id, leadId) => {
-        if (scopeChoice(id, leadId).source === 'global' && !scopeQuota(id, leadId ?? null)) return null;
+        const target = scopeQuota(id,leadId ?? null);
+        if (target?.model_view) return driverModelKey(ledger, target.account_id ? logins.get(target.account_id) : undefined, target);
+        if (scopeChoice(id, leadId).source === 'global' && !target) return null;
         const selected = binding(id, leadId);
         return JSON.stringify([bindingKey(selected), selected.executor, ledger.quotaGeneration(selected.account)]);
       },
@@ -1847,7 +1836,7 @@ export async function startService(options: ServiceOptions) {
       quota: quotaReads,
       machines,
       nodes: {
-        ...nodes,
+        ...routerNodes,
         poll(machineId, ...args) {
           const before = outputReady(machineId);
           const beforeIso = JSON.stringify(nodes.reportedIsolation(machineId));

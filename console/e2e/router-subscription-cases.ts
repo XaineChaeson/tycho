@@ -67,5 +67,37 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await expect(page.getByText('workstation-b · gemini · fixture-model · high · ' + state,{exact:true}).first()).toBeVisible();
       await page.reload();
     }
+    await page.goto(settings);
+    await page.locator('select[name="router_model"]').selectOption('fixture-next');
+    await page.locator('select[name="router_effort"]').selectOption('low');
+    await page.locator('[data-slot="agent-settings-save-bar"] button').last().click();
+    await expect(page.locator('[data-slot="agent-settings-save-bar"]')).toHaveCount(0);
+    await page.reload();
+    await expect(field).toHaveValue(ref!);
+    for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
+      await page.setViewportSize({width,height});
+      const effort = page.locator('select[name="router_effort"]');
+      await effort.evaluate(el => el.scrollIntoView({block:'center',behavior:'instant'}));
+      await expect(effort).toBeInViewport();
+      await shot('model-' + width);
+    }
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(url + '/#/agents/' + project + '/chat');
+    const input = page.locator('[data-slot="v1-chat-composer"] textarea');
+    await input.fill('请核对模型和推理强度');
+    await input.press('Enter');
+    await expect(page.getByText('workstation-b · gemini · fixture-next · low · 续接',{exact:true}).first()).toBeVisible();
+    const receipt = page.locator('[data-slot="router-receipt"]').last();
+    await expect(receipt).toContainText('fixture-next');
+    await page.reload();
+    await expect(receipt).toContainText('fixture-next');
+    await receipt.locator('summary').click();
+    await expect(receipt).toContainText('low');
+    for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await receipt.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await shot('chat-' + width);
+    }
   } finally { child.stdin.end(); await closed; }
 });

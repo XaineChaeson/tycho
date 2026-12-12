@@ -1,5 +1,6 @@
 // A task route carries physical grant IDs. Logical-account grouping never confers a grant.
-import type { Executors, ModelInfo } from '../adapters/types.ts';
+import { executorOf } from './review.ts';
+import type { Executors, ModelInfo, Tier } from '../adapters/types.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { compareVersions, versionOf } from '../adapters/version.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
@@ -189,4 +190,14 @@ export function accountMachineCatalog(executor: string, identity: ExecutorIdenti
     if (candidate.atMs > best.atMs) best = candidate;
   }
   return best === null ? null : { models: best.models, at: best.at, verified: best.verified };
+}
+
+// The model a round's tier asked for, read the way its executor writes a tier: what an
+// executor that does not name its model ran is that one, and recorded as the tier's word.
+export function tierModelOf(snapshotJson: string, executors: Executors): string | undefined {
+  const snapshot = JSON.parse(snapshotJson) as { tier_value?: Tier };
+  const executor = executorOf(snapshotJson);
+  if (executor === undefined || snapshot.tier_value?.kind !== 'content') return undefined;
+  const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
+  return model === undefined || model === '' ? undefined : model;
 }

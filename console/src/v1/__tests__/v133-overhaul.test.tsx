@@ -188,7 +188,8 @@ test('Agent Settings exposes Execution & Models with effective_runtime and LeadE
   expect(within(runtimeCard).getByText('主控 Claude')).toBeVisible();
   expect(within(runtimeCard).getByText('项目指定')).toBeVisible();
   expect(within(runtimeCard).getByText('主机目录')).toBeVisible();
-  expect(within(runtimeCard).getByText(/data-eng/)).toBeVisible();
+  await user.click(within(runtimeCard).getByText('data-eng'));
+  expect(within(runtimeCard).getByText('/Users/alice/workspace/data-eng')).toBeVisible();
   expect(within(runtimeCard).getByText('14 项工具')).toBeVisible();
 
   // Switching router tier marks `runtime` section dirty and persists cleanly.

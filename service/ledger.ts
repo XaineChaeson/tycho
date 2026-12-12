@@ -101,6 +101,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
+import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
@@ -176,7 +177,7 @@ import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } 
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
 import { catalogVerifiedForRoute, storeModelCatalog } from './models.ts';
-import { type CatalogFor, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
+import { type CatalogFor, tierModelOf, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
@@ -1828,16 +1829,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   };
   const routeLogins = (task: TaskRow, candidates: Login[]): Login[] =>
     orderedRouteLogins(parseTaskPrefer(task.prefer_json)?.route, candidates, task.tier, executors, routeCatalog);
-  // The model a round's tier asked for, read the way its executor writes a tier: what an
-  // executor that does not name its model ran is that one, and recorded as the tier's word.
-  function tierModelOf(snapshotJson: string): string | undefined {
-    const snapshot = JSON.parse(snapshotJson) as { tier_value?: Tier };
-    const executor = executorOf(snapshotJson);
-    if (executor === undefined || snapshot.tier_value?.kind !== 'content') return undefined;
-    const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
-    return model === undefined || model === '' ? undefined : model;
-  }
-
   // A preference as it is stored (roles-and-tiers.md, shared/tasks.ts): the executor to try
   // first, and the retired Router list with its reason. `held` is the preference the Task
   // carries now, so that naming only one of the two keeps the other. Both fields left empty:
@@ -4161,6 +4152,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
       clearProjectConsolidationBookkeeping(db, projectId, taskIds);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
+      db.run('DELETE FROM setting WHERE key = ?', routerModelKey(projectId));
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
       projectOrg.removeProjectIdentity(projectId);
@@ -4986,6 +4978,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     transaction: write,
     resultDelivery: pushes.resultDelivery,
     ...createRouterCalls(db, write),
+    ...routerModelStore(db, write, readSetting, writeSetting),
     // A settled round's historical knowledge titles used to be read back from the ledger's own
     // entry store. That store is gone with the SQLite library, and a Wiki page is not addressed
     // by an entry id, so each reference now resolves to nothing and the search says so.
@@ -7538,7 +7531,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           // used was used all the same: a result that comes after the round was settled without
           // one (lost, then its machine came back) is the only report of it, kept at its end.
           if (opts.usage && opts.usage.length > 0 && !db.get('SELECT 1 FROM usage WHERE run_id = ?', runId)) {
-            const tierModel = tierModelOf(run.snapshot_json);
+            const tierModel = tierModelOf(run.snapshot_json, executors);
             const normalized = normalizeRunUsage(db, run, opts.usage, tierModel);
             insertUsage(db, { run_id: runId }, run.ended_at ?? nowIso(), normalized, tierModel);
           }
@@ -7780,7 +7773,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const receiptUsed = late === undefined && receiptWasUsed(exitCode, effectiveReceipt, stopIntent, opts);
         if (receiptUsed && opts.finalReply !== undefined && (plainProse || hasFinalMessageReport(effectiveReceipt))) saveRunReport(run, opts.finalReply, 'settlement');
         if (opts.usage && opts.usage.length > 0) {
-          const tierModel = tierModelOf(run.snapshot_json);
+          const tierModel = tierModelOf(run.snapshot_json, executors);
           const normalized = normalizeRunUsage(db, run, opts.usage, tierModel);
           insertUsage(db, { run_id: runId }, endedAt, normalized, tierModel);
         }

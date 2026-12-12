@@ -211,7 +211,7 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
 });
 
 test.each([
-  ['machine', 'machine_folder', '/srv/code', '/srv/code'],
+  ['machine', 'machine_folder', '/srv/code', 'code'],
   ['machine', 'router_empty', null, '该托管机器没有项目目录，本轮使用空目录。'],
   ['queue', 'router_empty', null, '托管机器已离线'],
   ['host', 'router_empty', null, '已回退到主机空会话目录。'],
@@ -220,6 +220,11 @@ test.each([
     executor: 'codex', account_name: 'Build', tool_count: 3, problem: mode === 'queue' ? expected : null } });
   await openSection(user, '执行与模型');
   expect(await screen.findByText(expected!)).toBeVisible();
+  if (cwd_path) {
+    expect(screen.getByText(cwd_path)).not.toBeVisible();
+    await user.click(screen.getByText(expected!));
+    expect(screen.getByText(cwd_path)).toBeVisible();
+  }
 });
 
 test('both account fields expose a saved login missing from the current placement', async () => {
@@ -236,4 +241,18 @@ test('both account fields expose a saved login missing from the current placemen
   await openSection(user, /分管与协作/);
   await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
   await check(await screen.findByRole('dialog'));
+});
+
+test('a model and its advertised effort save without creating an account override', async () => {
+  const {user,calls} = openAgent({runtime:{source:'global', executor:'codex', model_view:{
+    selection:null, inherited:{model:'small'},requested:{model:'small'}, models:[{id:'small'},{id:'wide',efforts:['deep']}],
+  }}});
+  await openSection(user,'执行与模型');
+  const model = await screen.findByRole('combobox',{name:'模型'});
+  const effort = screen.getByRole('combobox',{name:'推理强度'});
+  expect(effort).toBeDisabled();
+  await user.selectOptions(model,'wide');
+  await user.selectOptions(effort,'deep');
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toEqual({router_model:{model:'wide',effort:'deep'}}));
 });

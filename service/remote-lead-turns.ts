@@ -343,6 +343,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         };
       }
       const isIsolated = executionAuth.decision === 'isolated_native_readonly';
+      if (isIsolated && args.spec.modelSelection) {
+        return {ok:false, replied:false, notDelivered:true, executionSuspended:true,
+          error:'外部隔离执行器无法应用指定模型和强度，消息保留在队列中'};
+      }
       const isTypedQueryOnly = executionAuth.decision === 'host_typed_query_only';
 
       const turnId = ulid();
@@ -546,6 +550,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
+              confirmed:status.confirmed, version:status.executor_version ?? undefined,
               ...(status.session_ref ? { sessionRef: status.session_ref } : {}),
               ...(typeof status.context_tokens === 'number' ? { contextTokens: status.context_tokens } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),

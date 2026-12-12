@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ADAPTERS, isRouterExecutor, routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
+import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
@@ -107,6 +108,7 @@ interface ManagedTurn {
   finalText: string;
   sessionRef: string | null;
   contextTokens: number | null;
+  confirmed?: RouterModel;
   initSeen: boolean;
   resumed: boolean;
   exitCode: number | null;
@@ -572,6 +574,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         }
         if (event.type === 'system' && event.subtype === 'init') {
           turn.initSeen = true;
+          turn.confirmed = modelFields(event.model,event.effort);
           if (typeof event.session_id === 'string' && event.session_id !== '') {
             turn.sessionRef = event.session_id;
           }
@@ -700,6 +703,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(turn.draft ? { draft: turn.draft } : {}),
       ...(turn.finalText ? { final_text: turn.finalText } : {}),
       session_ref: turn.sessionRef,
+      ...(turn.confirmed ? {confirmed:turn.confirmed} : {}),
       ...(turn.executorVersion ? { executor_version: turn.executorVersion } : {}),
       context_tokens: turn.contextTokens,
       init_seen: turn.initSeen,

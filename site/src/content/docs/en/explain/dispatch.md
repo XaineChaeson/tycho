@@ -23,7 +23,7 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 
-In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
+In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and shows its full path when you expand the folder name. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
 
 <span id="step-place"></span>
 
@@ -49,3 +49,11 @@ A project lead can call `list_logins({include_models:true})` and supply an order
 Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+
+## Choose a model for each lead
+
+Choose a model and reasoning effort for the project lead in **Execution & Models** or edit a domain lead under **Team**. Leads sharing one login can use different choices without changing account tiers or Workers. Changes apply on the next turn. In the same chat, expand the receipt under your message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**.
+
+Save a new lead or a change of login or machine before selecting from the updated catalog. To change only effort, the inherited tier must already specify a model. Select an effort supported by the new model or choose **Reset model and effort** and save.
+
+Queued messages have yet to reach the executor. If the catalog expires, access is revoked or no eligible quota fallback supports the choice, the message waits. Refresh the login and machine probes or reset the selection. Choosing a model keeps a pinned login pinned.

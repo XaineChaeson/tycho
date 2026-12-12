@@ -1263,6 +1263,10 @@ test('Remote Lead isolation routing: external host_typed_query_only strips repo 
     maxProbeAgeMs: 600_000,
   }), USER);
   adapterSupported = true;
+  const unsupported = await remoteTurnsRef.runner.runTurn({ ...baseArgs, executionRequest: isoReq,
+    spec:{...baseArgs.spec,modelSelection:{model:'fixture-model'}} });
+  assert.equal(unsupported.executionSuspended,true);
+  assert.equal(sentStarts.length,1);
   const resIsolated = await remoteTurnsRef.runner.runTurn({ ...baseArgs, executionRequest: isoReq });
   assert.equal(resIsolated.ok, true);
   assert.equal(sentStarts.length, 2);

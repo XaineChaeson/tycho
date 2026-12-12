@@ -1,0 +1,27 @@
+import type { ModelInfo } from './adapter-types.ts';
+
+export type RouterModel = { model?: string; effort?: string };
+export interface RouterModelView {
+  selection: RouterModel | null;
+  requested: RouterModel;
+  inherited: RouterModel;
+  models: ModelInfo[];
+  version?: string;
+  problem: string | null;
+}
+export interface RouterModelReceipt {
+  requested: RouterModel;
+  confirmed: RouterModel;
+  executor: string;
+  version?: string;
+}
+
+export function modelFields(model: unknown, effort: unknown): RouterModel {
+  const valid = (value: unknown): value is string =>
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    value === value.trim() &&
+    !/[\p{Cc}\p{Cf}]/u.test(value);
+  return { ...(valid(model) ? { model } : {}), ...(valid(effort) ? { effort } : {}) };
+}

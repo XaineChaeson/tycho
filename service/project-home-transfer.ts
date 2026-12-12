@@ -1,3 +1,4 @@
+import { routerModelKey } from './router-model-store.ts';
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
 import { hasSnapshotObjectRefs, readRunSnapshot } from './snapshot-objects.ts';
 import { createHash } from 'node:crypto';
@@ -175,6 +176,7 @@ function requirePortable(db: Db, projectId: string, materials = false): void {
   const project = db.get<Row>('SELECT * FROM project WHERE id = ?', projectId);
   if (!project) throw new InputError('项目不存在');
   if (project.paused_at === null || project.archived_at !== null) throw new InputError('请先暂停项目，移交后在目标服务恢复');
+  if (db.get('SELECT 1 FROM setting WHERE key = ?', routerModelKey(projectId))) throw new InputError('请先清除负责人的独立模型和强度设置再移交');
   if (project.router_account !== null || project.login_mode !== 'all' || project.logins_json !== '[]' || project.machines_json !== '[]' || project.spawn_machines !== 0) {
     throw new InputError('项目还依赖本服务的负责人、执行登录或机器配置，请解除这些绑定后再移交');
   }

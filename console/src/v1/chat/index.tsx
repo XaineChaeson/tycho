@@ -419,6 +419,8 @@ function AgentConversation() {
   const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
     : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
   const tierName = tier === 'light' ? t('v1.dispatch.tierLight') : tier === 'standard' ? t('v1.dispatch.tierStandard') : t('proj.settings.routerDefaultTier');
+  const modelView = activeLeadId ? activeLead?.model_view : agent?.effective_runtime?.model_view;
+  const nextModel = modelView?.selection && (modelView.problem || [modelView.requested.model,modelView.requested.effort].filter(Boolean).join(' · '));
   const speakerName = activeLead?.name ?? agentName;
 
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
@@ -749,8 +751,9 @@ function AgentConversation() {
             ) : null}
 
             <div className="mx-auto flex w-full max-w-[960px] items-center px-5 pt-1.5">
-              <Link to={`/agents/${encodeURIComponent(agentId)}/settings`} className="truncate text-[11px] text-[var(--fg-secondary)] hover:underline">
+              <Link to={`/agents/${encodeURIComponent(agentId)}/settings?section=${activeLeadId ? 'team' : 'runtime'}`} className="wrap-anywhere text-[11px] text-[var(--fg-secondary)] hover:underline">
                 {t('w3a.chat.responding')} · {accountName || fallbackAccount} · {tierName}
+                {nextModel && <> · {t(modelView?.problem ? 'router.choice.wait' : 'router.choice.next')} {humanizeDisplayPath(nextModel)}</>}
               </Link>
             </div>
             <V1ChatComposer
