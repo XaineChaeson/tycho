@@ -217,6 +217,11 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     if (val !== null) seedMap[p] = val;
   }
 
+  const fleet = seedMap['/api/executors/updates'] as { active_by_key: Record<string, unknown>; jobs: unknown[] };
+  const waiting = { machine_id: 'linux-gpu-01', executor: 'codex', state: 'waiting_idle', wait_reason: 'occupied', blocker: 'claude' };
+  fleet.active_by_key['linux-gpu-01/codex'] = waiting;
+  fleet.jobs.unshift(waiting);
+
   // Store canonical aliases for query-parametrized endpoints so ANY date/filter query resolves cleanly
   const usageKey = `/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`;
   if (seedMap[usageKey]) seedMap['/api/usage'] = seedMap[usageKey];

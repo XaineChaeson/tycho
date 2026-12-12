@@ -39,7 +39,8 @@ import {
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
-import { resolveExecutorUpdaterPlan, runExecutorUpdate, verifyExecutorUpdate } from './executor-updater.ts';
+import { executorAttempts } from './executor-attempts.ts';
+import { installation, workerInstall } from './executor-install.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
 import { createMachineSignIns } from './sign-in.ts';
@@ -457,7 +458,9 @@ export function createClient(options: ClientOptions) {
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
       for (const item of report.executors) {
-        item.update_supported = item.installed && resolveExecutorUpdaterPlan(item.executor, item.path, read.env).kind === 'run';
+        const plan = item.installed && installation(item, read.env);
+        if (plan) item.update_plan = plan.descriptor;
+        item.update_supported = Boolean(plan);
       }
       executors = report;
       // Beside the report, never in front of it: what a read of a login's own quota learns
@@ -784,7 +787,29 @@ export function createClient(options: ClientOptions) {
     }
   }
 
-  const updatingExecutors = new Set<string>();
+  const updates = executorAttempts({
+    dataDir, nodeId: options.facts.node_id, report: () => executors, env: lookupEnv,
+    runtime: { exclude: roundDirs(dataDir), signal: leaving.signal, run: options.executors?.run },
+    probe: async () => {
+      await looking;
+      const previous = executors;
+      const report = await look();
+      if (previous === report) throw new Error('未取得新的版本读数');
+      return report;
+    },
+    occupants: async () => {
+      const survey = await surveyRuns();
+      const users: (string | ReturnType<typeof workerInstall>)[] = [...leadTurns.activeExecutors(),
+        ...signIns.report().filter(item => !signInEnded(item.state)).map(item => item.executor)];
+      if (survey.unknown > 0) users.push(undefined);
+      for (const run of survey.runs) {
+        if (run.alive !== true) continue;
+        users.push(workerInstall(boxOf(dataDir, `tasks/${run.task_id}/runs/${run.run_id}`).procDir));
+      }
+      return users;
+    },
+  });
+  const workerExecutor = (command: NodeStart) => questions.find(q => q.command === command.argv[0])?.executor ?? '';
 
   async function start(command: NodeStart): Promise<NodeStartResult> {
     if (handingOver) {
@@ -797,13 +822,13 @@ export function createClient(options: ClientOptions) {
         error: '本机正在交回 systemd 托管，暂不启动新轮次',
       };
     }
-    if (updatingExecutors.size > 0) {
+    if (updates.blocking(workerExecutor(command))) {
       return {
         code: 2,
         confirmed: false,
         pid: null,
         started_at: null,
-        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动新轮次`,
+        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动新轮次`,
       };
     }
     const box = boxOf(dataDir, command.run_dir);
@@ -940,7 +965,8 @@ export function createClient(options: ClientOptions) {
       case 'prepare':
         return prepare(command);
       case 'start':
-        return command.source === undefined ? output.duringLegacyStart(command.run_dir, () => start(command)) : start(command);
+        return updates.duringStart(workerExecutor(command), () =>
+          command.source === undefined ? output.duringLegacyStart(command.run_dir, () => start(command)) : start(command));
       case 'stop':
         return options.backend ? options.backend.stop(boxOf(dataDir, command.run_dir)) : stop(command);
       case 'state':
@@ -1030,7 +1056,7 @@ export function createClient(options: ClientOptions) {
           const otherCommands = Math.max(0, activePollCommands - 1);
           const busyState = await releaseBusy();
           const activeTotal = busyState.runs + startingLeads.size;
-          if (activeTotal > 0 || busyState.signIns > 0 || updatingExecutors.size > 0 || otherCommands > 0) {
+          if (activeTotal > 0 || busyState.signIns > 0 || updates.locks.size > 0 || otherCommands > 0) {
             handingOver = false;
             return {
               ok: false,
@@ -1041,8 +1067,8 @@ export function createClient(options: ClientOptions) {
                 ? `本机当前有 ${activeTotal} 个活跃任务或分管回合正在运行，已拒绝移交（绝不强杀在跑轮次）`
                 : busyState.signIns > 0
                   ? '本机有登录流程正在进行，请等待结束后再移交'
-                  : updatingExecutors.size > 0
-                    ? `本机正在更新执行器（${[...updatingExecutors].join(', ')}），请等待结束后再移交`
+                  : updates.locks.size > 0
+                    ? `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），请等待结束后再移交`
                     : '本机尚有其他控制命令正在执行，请稍后重试',
             } satisfies NodeHandoverServiceResult;
           }
@@ -1061,6 +1087,7 @@ export function createClient(options: ClientOptions) {
       // An executor's own sign-in, by name: the command is this machine's adapter's, and of what
       // the host sent only the id, the executor and the limit are read.
       case 'sign_in':
+        if (updates.blocking(command.executor)) throw new Error('正在更新共用的安装位置，请稍后再登录');
         return signIns.start({ sign_in_id: command.sign_in_id, executor: command.executor, timeout_ms: command.timeout_ms });
       case 'sign_in_code':
         return signIns.submitCode(String(command.sign_in_id), String(command.code));
@@ -1072,50 +1099,15 @@ export function createClient(options: ClientOptions) {
         return createDir({ parent: command.parent, name: command.name });
       case 'rename_dir':
         return renameDir({ path: command.path, name: command.name });
+      case 'apply_executor_update':
+      case 'executor_update_status':
       case 'update_executor': {
-        const executor = typeof command.executor === 'string' ? command.executor.trim() : '';
-        if (!executor) throw new Error('缺少要更新的执行器名称');
-        const beforeStatus = executors?.executors.find((each) => each.executor === executor) ?? null;
-        const beforeVersion = beforeStatus?.version ?? null;
+        const executor = command.executor;
         if (options.backend) return {
-          ok: false, executor, method: 'unsupported', before_version: beforeVersion, after_version: beforeVersion,
+          ok: false, executor, method: 'unsupported', before_version: null, after_version: null,
           updated: false, error: '远端桥接不支持执行器升级，请在目标机器上更新',
         } satisfies NodeUpdateExecutorResult;
-        // Idle-safe gate: never upgrade an executor CLI while any Worker round, sign-in, or concurrent update is active.
-        const busyState = await releaseBusy();
-        if (busyState.runs > 0 || busyState.signIns > 0 || updatingExecutors.has(executor)) {
-          return {
-            ok: false,
-            executor,
-            method: 'busy',
-            before_version: beforeVersion,
-            after_version: beforeVersion,
-            updated: false,
-            busy: true,
-            error: updatingExecutors.has(executor)
-              ? `执行器 ${executor} 已有正在进行的更新，请等待完成`
-              : busyState.runs > 0
-                ? `本机有 ${busyState.runs} 个任务正在运行，等待空闲后再更新`
-                : '本机有登录流程正在进行，等待结束后再更新',
-          } satisfies NodeUpdateExecutorResult;
-        }
-        updatingExecutors.add(executor);
-        try {
-          const outcome = await runExecutorUpdate({
-            executor,
-            installedPath: beforeStatus?.path,
-            ...(typeof command.timeout_ms === 'number' && Number.isFinite(command.timeout_ms) ? { timeoutMs: command.timeout_ms } : {}),
-            env: (await refreshLookup()).env,
-            exclude: roundDirs(dataDir),
-            signal: leaving.signal,
-            ...(options.executors?.run === undefined ? {} : { run: options.executors.run }),
-          });
-          // A probe started while npm was running may still carry the previous version.
-          if (outcome.verifiedNpmPrefix !== undefined) await looking;
-          return await verifyExecutorUpdate(executor, beforeStatus, outcome, look);
-        } finally {
-          updatingExecutors.delete(executor);
-        }
+        return updates.execute(command);
       }
       case 'lead_turn_start': {
         if (handingOver) {
@@ -1127,28 +1119,30 @@ export function createClient(options: ClientOptions) {
             error: '本机正在交回 systemd 托管，暂不启动分管回合',
           };
         }
-        if (updatingExecutors.size > 0) {
+        if (updates.blocking(command.executor)) {
           return {
             started: false,
             turn_id: command.turn_id,
             pid: null,
-            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updatingExecutors].join(', ')}），暂不启动分管回合`,
+            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`,
           };
         }
-        const starting = new AbortController();
-        startingLeads.set(command.turn_id, starting);
-        try {
-          const secrets = await post<NodeLeadTurnCredentialAnswer>(
-            `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
-          );
-          starting.signal.throwIfAborted();
-          if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
-            throw new Error('主机未返回分管回合的临时编排令牌');
+        return updates.duringStart(command.executor, async () => {
+          const starting = new AbortController();
+          startingLeads.set(command.turn_id, starting);
+          try {
+            const secrets = await post<NodeLeadTurnCredentialAnswer>(
+              `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
+            );
+            starting.signal.throwIfAborted();
+            if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
+              throw new Error('主机未返回分管回合的临时编排令牌');
+            }
+            return await leadTurns.start(command, secrets);
+          } finally {
+            startingLeads.delete(command.turn_id);
           }
-          return await leadTurns.start(command, secrets);
-        } finally {
-          startingLeads.delete(command.turn_id);
-        }
+        });
       }
       case 'lead_turn_status':
         return leadTurns.status(command.turn_id);

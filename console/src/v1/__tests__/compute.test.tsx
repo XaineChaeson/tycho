@@ -1060,17 +1060,17 @@ test('executor upgrade controls follow the Host gate and keep eligible machines 
 
   await user.click(single);
   let dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByText('将向 空闲机 派发升级，节点空闲时执行。')).toBeVisible();
+  expect(within(dialog).getByText('将为 空闲机 升级到 0.177.3。安装位置有人使用时会自动排队。')).toBeVisible();
   await user.click(within(dialog).getByRole('button', { name: '确认升级' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(calls).toContainEqual({ method: 'POST', path: '/api/executors/updates/run',
-    body: { executor: 'codex', machine_ids: ['machine-1'], outdated_only: true } });
+    body: { executor: 'codex', machine_ids: ['machine-1'], outdated_only: true, target_version: '0.177.3', approvals: [['uid-1', '0.173.0', null]] } });
 
   const batch = fleet.getByRole('button', { name: '升级落后节点（2）' });
   await waitFor(() => expect(batch).toBeEnabled());
   await user.click(batch);
   dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByText('将向 空闲机, 另一台空闲机 派发升级，节点空闲时执行。')).toBeVisible();
+  expect(within(dialog).getByText('将为 空闲机, 另一台空闲机 升级到 0.177.3。安装位置有人使用时会自动排队。')).toBeVisible();
   readFailed = true;
   act(() => shellStream().emit('changed', { domain: 'machines' }));
   await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认升级' })).toBeDisabled());
@@ -1081,7 +1081,7 @@ test('executor upgrade controls follow the Host gate and keep eligible machines 
   await waitFor(() => expect(confirm).toBeEnabled());
   await user.click(confirm);
   await waitFor(() => expect(calls).toContainEqual({ method: 'POST', path: '/api/executors/updates/run',
-    body: { executor: 'codex', machine_ids: ['machine-1', 'machine-2'], outdated_only: true } }));
+    body: { executor: 'codex', machine_ids: ['machine-1', 'machine-2'], outdated_only: true, target_version: '0.177.3', approvals: [['uid-1', '0.173.0', null], ['uid-2', '0.173.0', null]] } }));
 });
 
 test('a reported zero list price stays distinct from missing pricing in the total and chart', async () => {

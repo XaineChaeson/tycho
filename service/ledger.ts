@@ -96,7 +96,7 @@ import type { LedgerDistiller } from './ledger-consolidation-store.ts';
 import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, dropMachineBinding, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, matchDispatchSlot, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
+import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy, type ExecutorUpdateJobView } from '../shared/executor-updates.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
@@ -6755,6 +6755,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.noteNews();
     }),
 
+    executorUpdateJobs: () => readSetting<ExecutorUpdateJobView[]>('executor_update_jobs_v1', []),
+    saveExecutorUpdateJobs: (jobs: ExecutorUpdateJobView[]) => write(() => {
+      writeSetting('executor_update_jobs_v1', jobs);
+      db.noteNews();
+    }),
+
     executorAutoUpdatePolicy(): ExecutorAutoUpdatePolicy {
       const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', EXECUTOR_AUTO_UPDATE_SETTING_KEY);
       return parseExecutorAutoUpdatePolicy(row?.value_json);
@@ -6793,15 +6799,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     setExecutorAutoUpdatePolicy(policy: ExecutorAutoUpdatePolicy): ExecutorAutoUpdatePolicy {
       return write(() => {
         const normalized = normalizeExecutorAutoUpdatePolicy(policy);
-        const now = nowIso();
-        db.run(
-          `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
-           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-          ulid(),
-          now,
-          EXECUTOR_AUTO_UPDATE_SETTING_KEY,
-          JSON.stringify(normalized),
-        );
+        writeSetting(EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalized);
         db.noteNews();
         return normalized;
       });

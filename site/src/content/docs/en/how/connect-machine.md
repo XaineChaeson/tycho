@@ -45,7 +45,11 @@ Choose **Check remote state** in the pool header. Each observed member shows the
 
 ## Upgrade executors
 
-Check for updates in the **Machine Nodes** version table. Upgrade one machine from its row, or use the executor column to queue updates for eligible machines on older versions. The confirmation lists the targets. Machines with confirmed active work wait for an idle window. Offline machines are excluded.
+Check for updates in the **Machine Nodes** version table. Upgrade one machine from its row, or use the executor column to queue updates for eligible machines on older versions. Confirm the machines and target version. Offline machines are excluded. The queue survives a Host restart.
+
+An independent Codex installation can upgrade while Claude is running and taking new work. If they share an npm prefix, the table shows who is using it. The upgrade continues automatically when the location is free. Older clients, custom commands and unknown locations wait for the whole node.
+
+After a disconnect or timeout, the Host checks the receipt and version on the original node. Leave the request in place. If the client cannot recover a receipt or the installer may still be running, keep the logs and check processes and the CLI version on that node.
 
 If a machine shows runs to verify, check the node, process and receipt in the task's run details. A shared record from a settled run on another node clears once the reporting node confirms it has no matching process. Other eligible machines can still upgrade. Host recovery, an unconfirmed backup restore, or an unreadable ledger temporarily pauses executor upgrades across the fleet. Verify a backup restore in **System**.
 

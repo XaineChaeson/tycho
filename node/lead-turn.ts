@@ -829,7 +829,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
   }
 
-  return { start, status, stop, steer, activeCount, stopAll, maintain };
+  const activeExecutors = () => [...turns.values()].filter(turn => turn.state === 'running').map(turn => turn.executor);
+  return { start, status, stop, steer, activeCount, activeExecutors, stopAll, maintain };
 }
 
 export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;

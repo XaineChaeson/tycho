@@ -53,7 +53,11 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     await denseDirtyData(page);
     await page.route('**/api/executors/updates', route => route.fulfill({ json: {
       admission: { host_block: null, unverified_by_machine: { [MEMBER_HOSTS[0]]: 1 } },
-      upstream: { codex: { latest: '0.177.3' } }, policy: { enabled: false }, active_by_key: {}, jobs: [],
+      upstream: { codex: { latest: '0.177.3' } }, policy: { enabled: false }, jobs: [],
+      active_by_key: {
+        [MEMBER_HOSTS[1] + '/claude']: { state: 'waiting_idle', wait_reason: 'occupied', blocker: 'codex' },
+        [MEMBER_HOSTS[2] + '/claude']: { state: 'reconciling', wait_reason: 'receipt' },
+      },
     } }));
     await page.route('**/api/executors/updates/run', route => route.fulfill({ json: { queued: [{}, {}, {}] } }));
     await authenticate(page, stage);
@@ -75,6 +79,18 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     expect(geometry.fits).toBe(true);
     expect(geometry.target).toBeGreaterThanOrEqual(40);
 
+    const waiting = fleet.getByText('Codex 正在使用共用位置，结束后自动升级。');
+    await expect(waiting).toBeVisible();
+    await expect(fleet.getByText('正在核对原节点的安装回执，不会重复安装。')).toBeVisible();
+    if (process.env.TYCHO_FLEET_SHOTS) {
+      for (const [width, height] of [[1440, 900], [1920, 1080], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        await waiting.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+        await page.evaluate(() => document.fonts.ready);
+        expect(await fleet.innerText()).not.toMatch(bareId);
+        await page.screenshot({ path: join(process.env.TYCHO_FLEET_SHOTS, 'fleet-' + width + '.png') });
+      }
+    }
     const request = page.waitForRequest(req => req.url().endsWith('/api/executors/updates/run'));
     await batch.tap();
     const dialog = page.getByRole('dialog', { name: '升级执行器 Codex？' });
@@ -83,6 +99,7 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     await dialog.getByRole('button', { name: '确认升级' }).tap();
     expect((await request).postDataJSON()).toEqual({
       executor: 'codex', machine_ids: [MEMBER_HOSTS[1], MEMBER_HOSTS[2], MEMBER_HOSTS[4]], outdated_only: true,
+      target_version: '0.177.3', approvals: [1, 2, 4].map(i => [uid(100 + i), 'codex-cli 0.172.0', null]),
     });
   } finally {
     await browser.close();
