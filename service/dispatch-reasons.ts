@@ -1,6 +1,7 @@
 import type { Login, Machine } from '../runner/snapshot.ts';
 import { otherOutText } from '../shared/review.ts';
-import { NODE_PROTOCOL, type ReportedStatus } from '../shared/node-protocol.ts';
+import type { Reported } from './executor-status.ts';
+import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { blockedBy, outReason, type Candidate } from './pick.ts';
 
 type Standing = Candidate & { login: Login };
@@ -16,8 +17,15 @@ export function reviewerReasons(rows: Standing[], at: number) {
   return reasons;
 }
 
+type AdmissionOptions = {
+  connected?: (id: string) => boolean;
+  protocolRefusal?: (id: string) => { version: number | null } | null;
+  releaseDraining?: (id: string) => boolean;
+  outputReady?: (id: string) => boolean;
+};
+
 export function queuedReason(rows: Standing[], at: number, machines: (login: Login) => Machine[],
-  connected: ((id: string) => boolean) | undefined, reported: (machine: Machine, executor: string) => ReportedStatus | null) {
+  fitting: (login: Login) => Machine[], options: AdmissionOptions & { reported?: Reported }) {
   const reasons = rows.map(row => {
     const label = row.login.name;
     switch (blockedBy(row, at)) {
@@ -29,9 +37,11 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
     const pool = machines(row.login);
     const executor = row.login.executor;
     if (!pool.length) return '当前允许的机器范围内没有可运行 ' + executor + ' 的节点';
+    const { outputWaiting } = admissionWait(pool, fitting(row.login), options);
     return pool.map(m => {
-      if (connected?.(m.id) === false) return '机器 ' + m.id + ' 已离线';
-      if (reported(m, executor)?.installed === false) return '机器 ' + m.id + ' 未检测到 ' + executor;
+      if (options.connected?.(m.id) === false) return '机器 ' + m.id + ' 已离线';
+      if (options.reported?.(m.id, executor)?.installed === false) return '机器 ' + m.id + ' 未检测到 ' + executor;
+      if (outputWaiting.includes(m.id)) return '等待机器 ' + m.id + ' 提供可用的待传输出容量';
       return '等待机器 ' + m.id + ' 提供可用的 ' + executor + ' 执行环境';
     }).join('、');
   });
@@ -48,12 +58,7 @@ export function upgradeWait(machines: Machine[], refusal?: (id: string) => { ver
   }) ? ids : [];
 }
 
-export function admissionWait(offered: Machine[], fitting: Machine[], options: {
-  connected?: (id: string) => boolean;
-  protocolRefusal?: (id: string) => { version: number | null } | null;
-  releaseDraining?: (id: string) => boolean;
-  outputReady?: (id: string) => boolean;
-}) {
+export function admissionWait(offered: Machine[], fitting: Machine[], options: AdmissionOptions) {
   const outdated = upgradeWait(offered, options.protocolRefusal, options.releaseDraining);
   const online = fitting.filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id));
   const outputWaiting = !outdated.length && online.length && online.every(m => options.outputReady?.(m.id) !== true)

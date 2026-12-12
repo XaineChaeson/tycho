@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+## Why an online machine can still be busy
+
+Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.
+
+The recorded reason reflects the last dispatch attempt. Current availability can change first. Projects take turns at equal priority. Within a project, tasks are ordered by creation time, so an older task returning to the queue can go first.
+
 <span id="step-tier"></span>
 
 ## Choose a tier and priority
@@ -59,5 +65,9 @@ A project lead can call `list_logins({include_models:true})` and supply an order
 Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+
+## Why some projects resume first
+
+On restart, the host counts unfinished runs and checks machines and pools separately. A run waiting for a start acknowledgement still counts against its login and machine limits. Other authorized work can use available slots. The host checks capacity again before dispatch and when moving a failed upload to another machine. Revoking project access to the login during upload prevents the start.
 
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.

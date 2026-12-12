@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerTurnText } from './router-call-text.ts';
 import { ulid } from './ids.ts';
 import { once } from 'node:events';
-import { constants, mkdirSync, readdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
+import { constants, mkdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -38,6 +38,7 @@ import {
 import type { BatchPolicy } from './ledger-policy.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
 import type { Notify } from './notify.ts';
+import { createRouterCleanup } from './router-cleanup.ts';
 import type { Processes } from './processes.ts';
 import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
@@ -95,8 +96,7 @@ const TRIGGER_PREFIX = '[tycho 触发器]';
 const STDERR_TAIL = 2000;
 const FLUSH_MS = 200;
 const FLUSH_CHARS = 80;
-const CLEAR_ATTEMPTS = 3;
-const CLEAR_RECHECK_MS = 500;
+
 const STOP_GRACE_MS = 3000;
 // The CLI acknowledges a control request at once when it is listening at all; past this it
 // is not, and the turn is given up.
@@ -254,7 +254,7 @@ export interface SessionHostOptions {
   publish?: <K extends SseEventName>(event: K, data: SseEventMap[K]) => void;
   notify?: Pick<Notify, 'finalReply' | 'unverified'>;
   observer?: TurnObserver;
-  onHalt?: (reason: string) => void;
+  onHalt?: (reason: string, scoped?: boolean) => void;
   log?: (line: string) => void;
   processes?: Processes;
   // The settings router.startTimeoutMs, router.interruptGraceMs and router.turnTimeoutMs:
@@ -992,44 +992,25 @@ export function createSessionHost(options: SessionHostOptions) {
     return held !== undefined && held !== dir;
   };
 
-  // Counted where the queries are made, so a start that waited here can say what it waited
-  // for (§5.6): `cleanup` reads and resets them.
-  const cleared = { queries: 0, matches: 0 };
-  async function findMarked(marker: string): Promise<number[]> {
-    cleared.queries += 1;
-    const found = await processes.find(marker);
-    cleared.matches += found.length;
-    return found;
-  }
-
-  // §11: no new driver while an old one may be alive.
-  async function clear(marker: string): Promise<void> {
-    let found: number[] = [];
-    for (let attempt = 0; attempt < CLEAR_ATTEMPTS; attempt += 1) {
-      found = await findMarked(marker);
-      if (found.length === 0) return;
-      for (const pid of found) await processes.kill(pid, marker);
-      await sleep(CLEAR_RECHECK_MS);
-    }
-    found = await findMarked(marker);
-    if (found.length > 0) throw new Error(`残留负责人进程清不掉：标记 ${marker}，pid ${found.join(', ')}`);
-  }
-
-  // Cleared, and said so: from here no process of the context runs.
-  async function clearContext(context: Pick<ContextRow, 'id' | 'marker'>): Promise<void> {
-    await clear(context.marker);
-    quietly('写入负责人进程已清', () => ledger.setContextCleared(context.id));
-    // A file of this Host's own, not the Router's process: one the file system will not
-    // let go of (Windows keeps a file another process still holds) is logged and left,
-    // never a reason to call the process state unknown.
-    quietly('删除负责人的 MCP 配置', () => rmSync(mcpFile(context.marker), { force: true }));
-    quietly('删除负责人的档位文件', () => rmSync(tierFile(context.marker), { force: true }));
-    quietly('删除已关闭上下文的 Codex 目录', () => removeClosedHome(context));
-  }
+  const cleanup = createRouterCleanup({
+    processes, routerDir, contexts: contextsToClear, log, halt,
+    held: reason => quietly('发送负责人残留通知', () => options.onHalt?.(reason, true)),
+    scope: (project, lead) => driverOf(project, lead).scope,
+    changed() { publish('changed', {}); kick(); },
+    cleared(context) {
+      quietly('写入负责人进程已清', () => ledger.setContextCleared(context.id));
+      // A file of this Host's own, not the Router's process: one the file system will not
+      // let go of (Windows keeps a file another process still holds) is logged and left,
+      // never a reason to call the process state unknown.
+      quietly('删除负责人的 MCP 配置', () => rmSync(mcpFile(context.marker), { force: true }));
+      quietly('删除负责人的档位文件', () => rmSync(tierFile(context.marker), { force: true }));
+      quietly('删除已关闭上下文的 Codex 目录', () => removeClosedHome(context));
+    },
+  });
 
   async function clearOrHalt(context: Pick<ContextRow, 'id' | 'marker'>): Promise<void> {
     try {
-      await clearContext(context);
+      await cleanup.clearContext(context);
     } catch (err) {
       halt(String(err));
       throw err;
@@ -1094,7 +1075,7 @@ export function createSessionHost(options: SessionHostOptions) {
     current.reaped ??= (async () => {
       try {
         if (rootRunning(current)) await processes.kill(current.child.pid!, current.context.marker);
-        await clearContext(current.context);
+        await cleanup.clearContext(current.context);
         if (current.resumed && !current.confirmed && !stopped) closeContext(current.context, '续接失败');
       } catch (err) {
         halt(String(err));
@@ -3120,7 +3101,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   function kickScope(projectId: string, leadId: string | null = null): void {
     const d = driverOf(projectId, leadId);
-    if (d.retryTimer) return;
+    if (d.retryTimer || cleanup.blocked(d.scope)) return;
     if (d.draining) {
       void trySteerActiveTurn(d);
       return;
@@ -3184,7 +3165,8 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function scopeError(d: Driver): string | null {
-    if (d.error) return d.error;
+    const error = cleanup.error(d.scope) ?? d.error;
+    if (error) return error;
     if (!defaultError || d.binding != null) return null;
     const placement = options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId);
     return !placement || placement.mode === 'host' ? defaultError : null;
@@ -3312,8 +3294,8 @@ export function createSessionHost(options: SessionHostOptions) {
   // Every context a process of which may still be running, the ledger's and the ones in
   // memory: a stop and a start clear all of them.
   // Not knowing them is not having cleared them: a list the ledger cannot give fails the clearing.
-  function contextsToClear(): Pick<ContextRow, 'id' | 'marker'>[] {
-    const found = new Map<string, Pick<ContextRow, 'id' | 'marker'>>();
+  function contextsToClear(): ContextRow[] {
+    const found = new Map<string, ContextRow>();
     for (const proc of procs()) found.set(proc.context.id, proc.context);
     let listed: ContextRow[];
     try {
@@ -3337,6 +3319,7 @@ export function createSessionHost(options: SessionHostOptions) {
     restarting ??= (async () => {
       try {
         await started.promise;
+        await cleanup.idle();
         // Remote processes stay with their nodes and keep verifying the original turn.
         await Promise.all(everyDriver().filter(d => !d.remoteActive).map(({ draining }) => draining));
         await Promise.all(everyDriver().map(({ reaping }) => reaping));
@@ -3349,6 +3332,7 @@ export function createSessionHost(options: SessionHostOptions) {
           clearRemoteNotice(each);
         }
         await Promise.all(procs().map(reap));
+        if (!stopped && cleanup.needsRetry()) await cleanup.cleanup();
         await barrierOver();
         // What would stop a start, said now rather than at the next message.
         if (!stopped) await launchSpec();
@@ -3394,7 +3378,7 @@ export function createSessionHost(options: SessionHostOptions) {
       remaining = [];
     }
     for (const ctx of remaining) {
-      await clearContext(ctx).catch(() => { /* fallback handled by caller if needed */ });
+      await cleanup.clearContext(ctx).catch(() => { /* fallback handled by caller if needed */ });
     }
     publish('changed', {});
   }
@@ -3489,7 +3473,7 @@ export function createSessionHost(options: SessionHostOptions) {
         // A turn under way, when there is one; `turns` has every project's.
         turn: turn ?? null,
         turns,
-        error: halted ?? defaultError ?? null,
+        error: halted ?? defaultError ?? cleanup.failed() ?? null,
         error_detail: halted ? null : (defaultErrorDetail ?? null),
         host_error: halted ?? null,
         resting_until,
@@ -3503,29 +3487,7 @@ export function createSessionHost(options: SessionHostOptions) {
       };
     },
 
-    // §5.6 step 2, for every context a process of which may still run.
-    async cleanup(): Promise<{ queries: number; matches: number }> {
-      let contexts: Pick<ContextRow, 'id' | 'marker'>[];
-      try {
-        contexts = contextsToClear();
-      } catch (err) {
-        halt((err as Error).message);
-        throw err;
-      }
-      cleared.queries = 0;
-      cleared.matches = 0;
-      for (const context of contexts) await clearOrHalt(context);
-      // Only our UUID-named directories are candidates. Open contexts retain their native
-      // rollout; unknown/deleted contexts are removed only after a marker scan says no process remains.
-      const retained = new Set(ledger.liveContexts().map(context => context.marker));
-      mkdirSync(routerDir, { recursive: true });
-      for (const entry of readdirSync(routerDir, { withFileTypes: true })) {
-        const match = /^(?:codex|gemini)-home-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(entry.name);
-        if (!match || !entry.isDirectory() || retained.has(match[1]!)) continue;
-        if ((await findMarked(match[1]!)).length === 0) quietly('清理遗留负责人托管目录', () => rmSync(join(routerDir, entry.name), { recursive: true, force: true }));
-      }
-      return { ...cleared };
-    },
+    cleanup: cleanup.cleanup,
 
     // The loop runs from here on whether or not a process can come up: a Host stopped at its
     // start is what restart() puts right, and it needs the loop then.
@@ -3559,6 +3521,7 @@ export function createSessionHost(options: SessionHostOptions) {
       interrupt();
       const pending = everyDriver().map(({ draining }) => draining).filter((each) => each !== undefined);
       if (pending.length > 0) await Promise.race([Promise.all(pending), sleep(stopGraceMs())]);
+      await cleanup.idle();
       const failures: unknown[] = [];
       // What the ledger cannot list is not cleared: the stop says so, and clears what it knows.
       let contexts: Pick<ContextRow, 'id' | 'marker'>[] = procs().map(({ context }) => context);
@@ -3573,7 +3536,7 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         // A context whose marker still finds a process keeps its mark: a release deciding
         // whether the version before this one may open the same ledger scans for it.
-        for (const context of contexts) await clearContext(context).catch((err: unknown) => failures.push(err));
+        for (const context of contexts) await cleanup.clearContext(context).catch((err: unknown) => failures.push(err));
       } finally {
         await Promise.all(pending);
         await Promise.all(everyDriver().map(({ reaping }) => reaping));

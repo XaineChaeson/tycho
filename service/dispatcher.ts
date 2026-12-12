@@ -1,6 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { setImmediate as yieldTurn } from 'node:timers/promises';
-import { createDispatchLoop } from './dispatch-loop.ts';
+import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
 import { admissionWait, queuedReason, reviewerReasons } from './dispatch-reasons.ts';
@@ -102,6 +101,7 @@ export interface DispatcherOptions {
   protocolRefusal?: (machineId: string) => { version: number | null } | null;
   intervalMs?: number;
   watchIntervalMs?: number;
+  recoveringRun?: (id: string) => boolean;
   // The same grace period the Runner judges lost Runs by. Read when used.
   lostGraceMs: () => number;
   // How many more Runs a login may hold than the ones after it in the tier's order,
@@ -429,8 +429,7 @@ export function createDispatcher(options: DispatcherOptions) {
     });
     return { request, auth };
   }
-  const lastProject = new Map<number, string | null>();
-  let launchesSinceOldest = 0;
+  const launching = new Set<string>();
   let lastScanAt = now();
   let sweeping: Promise<void> | undefined;
   let lastSweepAt = -Infinity;
@@ -1039,7 +1038,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // candidate still unknown after its turn goes behind the others, so that one Run
   // nothing can be said about does not keep the rest from theirs.
   async function continueLost(): Promise<void> {
-    const candidates = runner.lostCandidates();
+    const candidates = runner.lostCandidates().filter(run => !options.recoveringRun?.(run.id) && !launching.has(run.id));
     for (const id of passed.keys()) if (!candidates.some((run) => run.id === id)) passed.delete(id);
     candidates.sort((a, b) => (passed.get(a.id) ?? 0) - (passed.get(b.id) ?? 0));
     for (const run of candidates) {
@@ -1106,10 +1105,13 @@ export function createDispatcher(options: DispatcherOptions) {
         : 'raced';
     }
     try {
+      launching.add(run.id);
+      queue.admitted(task);
       await runner.launch(run);
     } catch (err) {
       log(`Run ${run.id} 启动出错：${String(err)}`);
     }
+    launching.delete(run.id);
     follow(run);
     // A machine that answers the probe and takes no upload is no machine to work on:
     // the login stays short of them until a start gets past its upload.
@@ -1251,7 +1253,7 @@ export function createDispatcher(options: DispatcherOptions) {
       return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
     }
     if (!place) return wait(queuedReason(standing(task, readers, without), now(),
-      login => offeredMachines(login, task, false), options.connected, reportOf));
+      login => offeredMachines(login, task, false), login => fittingMachines(login, task, false), options));
     const { login, machine, sameExecutor, placedBy } = place;
     if (options.connected?.(machine.id) === false) return wait('机器 ' + machine.id + ' 已离线');
     if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
@@ -1305,6 +1307,10 @@ export function createDispatcher(options: DispatcherOptions) {
     } catch (err) {
       return hold(`派发失败：${(err as Error).message}`);
     }
+    if (!sending() || options.connected?.(machine.id) === false || !options.outputReady?.(machine.id)
+      || options.releaseDraining?.(machine.id) || options.protocolRefusal?.(machine.id)) return 'raced';
+    const latest = authorizeMachineForTask(task, machine, login, source).auth;
+    if (latest.decision !== finalAuth.decision || latest.profile?.bootId !== finalAuth.profile?.bootId) return 'raced';
     return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth);
   }
 
@@ -1312,71 +1318,22 @@ export function createDispatcher(options: DispatcherOptions) {
   // is followed too: its watcher is what settles it as lost.
   function watchActive(): void {
     for (const run of ledger.listActiveRunsMeta()) {
-      if (watchers.has(run.id)) continue;
+      if (watchers.has(run.id) || launching.has(run.id) || options.recoveringRun?.(run.id)) continue;
       follow(ledger.getRun(run.id));
     }
   }
 
-  function fairQueue(queue: TaskRow[]): TaskRow[] {
-    const priorities = new Map<number, Map<string | null, TaskRow[]>>();
-    for (const task of queue) {
-      const projects = priorities.get(task.priority) ?? new Map<string | null, TaskRow[]>();
-      priorities.set(task.priority, projects);
-      const pending = projects.get(task.project_id) ?? [];
-      projects.set(task.project_id, pending);
-      pending.push(task);
-    }
-    const ordered: TaskRow[] = [];
-    for (const [priority, projects] of priorities) {
-      const groups = [...projects.entries()];
-      const previous = groups.findIndex(([projectId]) => lastProject.get(priority) === projectId);
-      let ring = [...groups.slice(previous + 1), ...groups.slice(0, previous + 1)].map(([, tasks]) => tasks);
-      for (let index = 0; ring.length > 0; index += 1) {
-        ring = ring.filter((tasks) => {
-          const task = tasks[index];
-          if (task) ordered.push(task);
-          return index + 1 < tasks.length;
-        });
-      }
-    }
-    return ordered;
-  }
+  const queue = createDispatchQueue({
+    sending, dispatchOne, wake: () => loop.resume(),
+    pinnedMachine(task) {
+      const fix = fixOf(task, pinOf(task));
+      return fix.kind === 'machine' ? fix.machine.id : task.login_id ? logins.get(task.login_id)?.machine : undefined;
+    },
+    onError: err => log(`派发任务出错：${String(err)}`),
+  });
+  let judging: Promise<void> | undefined;
 
-  async function drainQueue(): Promise<void> {
-    const queue = ledger.queuedTasks();
-    const fair = fairQueue(queue);
-    const oldest = [...queue].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-    const scanned = new Set<string>();
-    let nextFair = 0;
-    let nextOldest = 0;
-    let selected = 0;
-    let launched = 0;
-    let startedAt = performance.now();
-    while (scanned.size < queue.length && sending()) {
-      const reserve = launchesSinceOldest >= 7;
-      const candidates = reserve ? oldest : fair;
-      let task: TaskRow;
-      do {
-        task = candidates[reserve ? nextOldest++ : nextFair++]!;
-      } while (scanned.has(task.id));
-      scanned.add(task.id);
-      const result = await dispatchOne(task);
-      if (result === 'launched') {
-        lastProject.set(task.priority, task.project_id);
-        launchesSinceOldest = reserve ? 0 : launchesSinceOldest + 1;
-        launched += 1;
-      }
-      selected += 1;
-      if (scanned.size < queue.length && (launched >= 16 || selected >= 64 || performance.now() - startedAt >= 25)) {
-        await yieldTurn();
-        launched = 0;
-        selected = 0;
-        startedAt = performance.now();
-      }
-    }
-  }
-
-  async function drain(first: boolean, maintain: boolean): Promise<void> {
+  async function drain(first: boolean, maintain: boolean, resumeOnly: boolean): Promise<void> {
     const { degraded, recovering } = ledger.dispatchConditions();
     if (degraded || recovering) return;
     lastScanAt = now();
@@ -1392,9 +1349,10 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!ledger.dispatchConditions().canDispatch) return;
     if (first) {
       retireEphemeral();
-      await continueLost();
+      if (!unlisten) await continueLost();
+      else judging ??= continueLost().catch(err => log(`接续前核实失败：${String(err)}`)).finally(() => { judging = undefined; });
     }
-    if (sending()) await drainQueue();
+    if (sending()) await queue.scan(ledger.queuedTasks(), resumeOnly);
     // A login stays in the record for as long as work waits on it, whether or not this
     // drain got as far as asking about it.
     const wanted = loginsWithWork();
@@ -1481,7 +1439,7 @@ export function createDispatcher(options: DispatcherOptions) {
         registered_runs: runs.map(({ id, task_revision, login_id, machine_id, state }) => ({ id, task_revision, login_id, machine_id, state })),
       };
     },
-    tick: loop.tick,
+    async tick() { await loop.tick(); await Promise.all([queue.idle(), judging]); },
     sourceFailoverAvailable,
     healthyHistoryFallback(task: TaskRow, endingRunId: string, placement?: { loginIds: readonly string[]; poolId: string | null }): boolean {
       const candidates = candidatesOf(task).filter(login => !placement || placement.loginIds.includes(login.id));
@@ -1553,6 +1511,7 @@ export function createDispatcher(options: DispatcherOptions) {
       stopping.abort();
       unlisten?.();
       await loop.stop();
+      await Promise.allSettled([queue.idle(), judging]);
       await Promise.allSettled([...watchers.values(), sweeping]);
     },
   };

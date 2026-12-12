@@ -859,3 +859,37 @@ test('new work waits for bounded-output capability and capacity, then starts cap
  await dispatcher.tick();assert.equal(launched.length,0);assert.equal(f.task(task.id).state,'queued');assert.deepEqual(dispatcher.waitOf(f.task(task.id))?.output_waiting,['h1']);
  ready=true;await dispatcher.tick();assert.equal(launched.length,1);assert.equal(JSON.parse(launched[0]!.snapshot_json).output_capture.version,1);
 });
+
+test('a backlog for one pinned machine leaves room for a different machine on a later wake', { timeout: 5000 }, async t => {
+  const first = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const b = Promise.withResolvers<void>();
+  t.signal.addEventListener('abort', () => release.resolve());
+  const runs: RunRow[] = [];
+  const { f, dispatcher } = setup(t, { t1: LOGIN }, {
+    launch: async run => {
+      runs.push(run);
+      if (run.machine_id === 'h1') {
+        first.resolve();
+        if (runs.length === 4) b.resolve();
+        await release.promise;
+      } else b.resolve();
+    },
+  }, {}, { intervalMs: 60_000 }, ['h1', 'h2']);
+  const make = (projectId: string, machineId: string) => {
+    const task = f.ledger.createTask({ projectId, machineId, loginId: 't1', title: '等待启动', goal: '执行' }, USER);
+    f.ledger.queueTask(task.id, USER);
+  };
+  for (let i = 0; i < 8; i++) make(f.projectId, 'h1');
+  dispatcher.start();
+  try {
+    await first.promise;
+    make(f.ledger.createProject({ name: 'B', loginMode: 'all' }, USER), 'h2');
+    await b.promise;
+    assert.equal(runs.filter(run => run.machine_id === 'h2').length, 1);
+    assert.ok(runs.length <= 4);
+  } finally { release.resolve(); }
+  await dispatcher.tick();
+  assert.equal(new Set(runs.map(run => run.task_id)).size, 9);
+  assert.equal(runs.length, 9);
+});
