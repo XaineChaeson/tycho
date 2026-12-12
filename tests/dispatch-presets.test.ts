@@ -67,19 +67,15 @@ function setup(t: TestContext, initial: DispatchPresets = {}) {
   return { f, settings, tools, call, made, setPresets, refused };
 }
 
-test('dispatch.presets is empty by default, readable through the ordinary settings list, and strictly checked', (t) => {
+test('dispatch.presets is empty by default, hidden from the ordinary settings list, and strictly checked', (t) => {
   const { settings, setPresets, refused } = setup(t);
   assert.deepEqual(SETTINGS[DISPATCH_PRESETS_KEY].default, {}, '零内置预设：谁也没配就一条都没有');
   assert.deepEqual(settings.get(DISPATCH_PRESETS_KEY), {});
-  // The chat page reads the ordinary list to show a dispatch intent, so the key has to be in it:
-  // an internal key is invisible there and a slot saved on the compute page never reaches it
-  // (audit B P1-07). The settings page skips it by name and the slots tab owns its editor.
-  const listed = settings.list().find(({ key }) => key === DISPATCH_PRESETS_KEY);
-  assert.ok(listed, '派发预设要能从常规设置读取路径读回来');
-  assert.equal(listed.visibility, 'advanced');
+  assert.equal(settings.list().some(item => item.key === DISPATCH_PRESETS_KEY), false);
+  const listed = settings.list({ includeInternal: true }).find(item => item.key === DISPATCH_PRESETS_KEY);
+  assert.equal(listed?.visibility, 'internal');
   assert.equal(listed.type, 'presets');
   assert.deepEqual(listed.value, {}, '读了就要与存的一致');
-  assert.equal(settings.list({ includeInternal: true }).some(({ key }) => key === DISPATCH_PRESETS_KEY), true);
 
   // The shapes a tag may not have, and what a bad one is told.
   for (const bad of ['Bad', '-x', 'a'.repeat(33), 'a b', '', 'A-B', 'x/']) {
@@ -101,7 +97,7 @@ test('dispatch.presets is empty by default, readable through the ordinary settin
   setPresets(GOOD);
   // Absent and null are the one stored form: a preset that names no executor carries no field.
   assert.deepEqual(settings.get(DISPATCH_PRESETS_KEY), GOOD);
-  assert.deepEqual(settings.list().find(({ key }) => key === DISPATCH_PRESETS_KEY)?.value, GOOD, '这一槽存了，常规读取路径立刻读得到');
+  assert.deepEqual(settings.list({ includeInternal: true }).find(({ key }) => key === DISPATCH_PRESETS_KEY)?.value, GOOD);
   assert.deepEqual(presetsOf({ x: { tier: 'light', prefer_executor: null } }), { x: { tier: 'light' } });
   assert.deepEqual(presetsOf({ x: { tier: 'light', prefer_executor: 'dsh' } }), { x: { tier: 'light', prefer_executor: 'dsh' } });
   // A value this version would not accept is not in force, and a refused write leaves the
@@ -166,4 +162,13 @@ test('get_dispatch_policy reads the configured presets back', async (t) => {
   const { call: empty } = setup(t);
   const none = JSON.parse((await empty('get_dispatch_policy')).text) as { presets: DispatchPresets };
   assert.deepEqual(none.presets, {}, '没配置时回显空对象，不报错也不兜底');
+});
+
+test('a stored preset survives reopening and stays out of the ordinary list', t => {
+  const { f } = setup(t, GOOD);
+  const ledger = f.open();
+  const settings = serviceSettings({ ledger, dataDir: f.dir, log: () => {} });
+  assert.equal(settings.list().some(item => item.key === DISPATCH_PRESETS_KEY), false);
+  assert.deepEqual(settings.list({ includeInternal: true }).find(item => item.key === DISPATCH_PRESETS_KEY)?.value, GOOD);
+  assert.deepEqual(settings.get(DISPATCH_PRESETS_KEY), GOOD);
 });
