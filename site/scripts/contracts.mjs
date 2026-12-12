@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { sections } from './catalog.mjs';
 
@@ -20,6 +21,14 @@ export function checkTarget(idsByPage, target) {
   const ids = idsByPage.get(path);
   assert.ok(ids, 'Missing page ' + path);
   if (fragment) assert.ok(ids.has(fragment), 'Missing fragment ' + target);
+}
+
+export function checkDemoVersion(seedMap) {
+  const changelog = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
+  const version = /^## \[(\d+\.\d+\.\d+)\]/m.exec(changelog)?.[1];
+  assert.ok(version, 'Missing release heading in CHANGELOG.md');
+  assert.equal(seedMap['/api/state'].version, version);
+  for (const machine of seedMap['/api/machines'].machines) assert.equal(machine.node.release.version, version);
 }
 
 export function checkUnsupported({ status, body }) {
