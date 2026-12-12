@@ -8,7 +8,7 @@ import type { ImChannelPermissions } from '../shared/im.ts';
 import { deviceLoginDecisionText, deviceLoginMissingText, joinDecisionText, joinExpiredText, joinHandledText } from '../shared/labels.ts';
 import type { Ledger } from './ledger.ts';
 import type { JoinDecision } from './nodes.ts';
-import { DeliveryUncertainError, type OutboxRow } from './outbox.ts';
+import { DeliveryUncertainError, NotDeliveredError, type OutboxRow } from './outbox.ts';
 import { DegradedError, InputError } from './errors.ts';
 import { writeOwnerOnly } from './secrets.ts';
 
@@ -339,10 +339,10 @@ export function createWeixin(options: {
       }
     } finally { polling = false; schedule(epoch === generation ? delay : 0); }
   }
-  async function send(chatid: string, text: string, key: string): Promise<void> {
-    if (!data.auth || data.expired || broken || qr || stopped) throw new InputError('微信没有可用登录，请在控制台扫码');
-    if (chatid !== target()) throw new InputError('出站消息属于另一微信账号，已停止发送');
-    if (!data.context) throw new InputError('微信尚无可回复的私聊上下文，请先给机器人发一条消息');
+  async function send(chatid: string, text: string, key: string, attemptId?: string): Promise<void> {
+    if (!data.auth || data.expired || broken || qr || stopped) throw new NotDeliveredError('微信没有可用登录，请在控制台扫码');
+    if (chatid !== target()) throw new NotDeliveredError('出站消息属于另一微信账号，已停止发送');
+    if (!data.context) throw new NotDeliveredError('微信尚无可回复的私聊上下文，请先给机器人发一条消息');
     const epoch = data.auth;
     const pieces = Array.from(text).reduce<string[]>((parts, char, i) => { const n = Math.floor(i / 3500); parts[n] = (parts[n] ?? '') + char; return parts; }, []);
     for (let i = 0; i < pieces.length; i++) {
@@ -354,14 +354,19 @@ export function createWeixin(options: {
       try {
         await api.send(epoch, epoch.userId, pieces[i]!, data.context, id, controller.signal);
         if (data.auth !== epoch) throw new Error('微信账号已切换');
-        data.sends[id] = 'sent'; save();
+        data.sends[id] = 'sent';
+        // A receipt for one part cannot settle a whole Outbox attempt.
+        if (attemptId && i === pieces.length - 1) data.sends['outbox:' + attemptId] = 'sent';
+        save();
       } catch (error) {
         if (data.auth !== epoch) throw new DeliveryUncertainError('微信账号已切换，旧账号外发结果未确认，请在原聊天核对');
         if (error instanceof WeixinApiError && !error.uncertain) {
           delete data.sends[id];
           if (error.code === -14) { data.expired = true; state = 'expired'; problem = '微信登录已失效，请在控制台重新扫码'; }
           else if (error.code === -2) { data.context = ''; }
-          save(); throw error;
+          save();
+          if (i > 0) throw new DeliveryUncertainError('微信只发送了部分内容，请先在原聊天核对');
+          throw new NotDeliveredError(error.message);
         }
         data.sends[id] = 'uncertain';
         try { save(); }
@@ -411,10 +416,11 @@ export function createWeixin(options: {
     },
     start(): void { stopped = false; schedule(); },
     stop(): void { generation++; stopped = true; clearTimeout(timer); controller.abort(); },
-    async sendOutgoing(row: OutboxRow, outgoing: { target: { chatid: string }; body: { msgtype: string; markdown?: { content: string }; template_card?: unknown } }): Promise<void> {
+    confirmed: (attemptId: string) => !broken && data.sends['outbox:' + attemptId] === 'sent',
+    async sendOutgoing(row: OutboxRow, outgoing: { target: { chatid: string }; body: { msgtype: string; markdown?: { content: string }; template_card?: unknown } }, attemptId?: string): Promise<void> {
       const payload = JSON.parse(row.payload_json) as { target?: { chatid: string }; message_id?: string; force_resend_seq?: number };
       const chatid = payload.target?.chatid ?? outgoing.target.chatid;
-      if (!data.auth || chatid !== target()) throw new InputError('出站消息属于另一微信账号，已停止发送');
+      if (!data.auth || chatid !== target()) throw new NotDeliveredError('出站消息属于另一微信账号，已停止发送');
       let text = outgoing.body.markdown?.content;
       if (row.kind === 'assign' && payload.message_id) {
         const key = `assign:${row.id}`;
@@ -428,7 +434,7 @@ export function createWeixin(options: {
       const sendKey = typeof payload.force_resend_seq === 'number' && Number.isInteger(payload.force_resend_seq) && payload.force_resend_seq > 0
         ? `${row.id}:resend:${payload.force_resend_seq}`
         : row.id;
-      await send(chatid, text || '有一项更新，请到控制台查看。', sendKey);
+      await send(chatid, text || '有一项更新，请到控制台查看。', sendKey, attemptId);
     },
   };
 }

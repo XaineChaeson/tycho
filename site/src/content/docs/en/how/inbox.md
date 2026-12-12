@@ -25,6 +25,10 @@ To add a dsh account, ask your agent in chat to open an account card. Start the 
 
 Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect. The bulk selection toolbar stays inside the queue column so it never overlaps the detail actions, and only shows actions that apply to the active lane (E marks the selection as read in AI handled). Snooze defers a row on this browser; read status syncs. Use Undo within five seconds. For bulk receipt confirmation check the exact list in the dialog.
 
+## Check an uncertain notification
+
+Look for the notification in the original chat. For a long message, check the last part too. Choose **Confirm received** if it arrived. Use **Force resend** and confirm only if the entire message is missing. If only part arrived or you are unsure, leave it open. A resend can duplicate content.
+
 <span id="step-history"></span>
 
 ## Find a prior decision
