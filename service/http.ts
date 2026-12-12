@@ -2580,6 +2580,11 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  function projectList(sidebar = false, sidebar_groups = ledger.sidebarGroups()) {
+    const context = projectContext(sidebar);
+    return { projects: ledger.listProjects().map(project => projectView(project, context)), sidebar_groups };
+  }
+
   function shownProject(row: ProjectRow): Record<string, unknown> {
     return projectView(row, projectContext(false, row.id));
   }
@@ -3373,7 +3378,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
-  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, shownProject, ledger });
+  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, projectList, ledger });
   const configHttp = createConfigHttpHandlers({
     actor: CONSOLE_ACTOR,
     readJson,
@@ -6241,14 +6246,7 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/projects', outside: true,
-      handle: ({ response, url }) => {
-        const projects = ledger.listProjects();
-        const context = projectContext(url.searchParams.get('view') === 'sidebar');
-        sendJson(response, 200, {
-          projects: projects.map(project => projectView(project, context)),
-          sidebar_groups: ledger.sidebarGroups(),
-        });
-      },
+      handle: ({ response, url }) => sendJson(response, 200, projectList(url.searchParams.get('view') === 'sidebar')),
     },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
     { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => projectOrgHttp.reorderProjects(request, response) },

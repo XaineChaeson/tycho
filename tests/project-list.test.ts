@@ -77,3 +77,19 @@ test('subscription names, candidates and dispatch order follow each project on e
   assert.ok(!after.router_candidates.some(c => c.id === login.id));
   assert.equal(after.effective_runtime.tool_count, tools.namesFor({ projectId: a, leadId: null }).length);
 });
+
+test('organization replies read the updated list once, after committing the change', async t => {
+  const { f: { ledger, projectId }, send, get } = await consoleApp(t);
+  const other = ledger.createProject({ name: '乙' }, USER);
+  const machines = t.mock.method(ledger, 'listMachines');
+  for (const [method, path, body] of [
+    ['PUT', 'sidebar-groups', { create: '研发' }],
+    ['POST', 'reorder', { project_ids: [projectId, other], move: { id: projectId, category: '研发' } }],
+    ['POST', 'categories/rename', { from: '研发', to: '工程' }],
+  ] as const) {
+    machines.mock.resetCalls();
+    const projects = await list(await send(method, '/api/projects/' + path, body));
+    assert.equal(machines.mock.callCount(), 1, path);
+    assert.deepEqual(projects, await list(await get('/api/projects')));
+  }
+});
