@@ -175,24 +175,34 @@ export function createTaskViews(options: TaskViewOptions) {
     summary: WorkSummary;
   }>(works: T[]): T[] {
     const byProject = new Map<string, T[]>();
-    const keptThreads = new Set<string>();
     const nowMs = Date.now();
     const ttlMs = warmThreadTtlMs();
     for (const work of works) {
       if (!ended(work)) continue;
-      const lifecycle = threadLifecycleOf(work, ledger.isTaskResumable(work.id), nowMs, ttlMs);
-      if (lifecycle === 'pinned' || lifecycle === 'warm') keptThreads.add(work.id);
       const key = work.project_id ?? '';
       const bucket = byProject.get(key);
       if (bucket) bucket.push(work);
       else byProject.set(key, [work]);
     }
-    const recent = new Set<string>();
+    const keep = new Set<string>();
+    const candidates: string[] = [];
     const limit = recentEndedLimit();
     for (const bucket of byProject.values()) {
-      for (const work of bucket.sort(byEnding).slice(0, limit)) recent.add(work.id);
+      for (const [index, work] of bucket.sort(byEnding).entries()) {
+        if (index < limit) {
+          keep.add(work.id);
+          continue;
+        }
+        // Only a potentially warm thread outside the preview depends on its last session.
+        const lifecycle = threadLifecycleOf(work, true, nowMs, ttlMs);
+        if (lifecycle === 'pinned') keep.add(work.id);
+        if (lifecycle === 'warm') candidates.push(work.id);
+      }
     }
-    return works.filter((work) => !ended(work) || keptThreads.has(work.id) || recent.has(work.id));
+    if (candidates.length) {
+      for (const id of ledger.resumableTaskIds(candidates)) keep.add(id);
+    }
+    return works.filter((work) => !ended(work) || keep.has(work.id));
   }
 
   function endedCountsByProject<T extends { project_id: string | null; summary: WorkSummary }>(works: readonly T[]): Record<string, number> {

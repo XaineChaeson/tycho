@@ -446,6 +446,10 @@ test('crash between Git commit and DB writeback reconciles by operation_key with
 
   // Restart fresh: recovery must claim the existing `wiki_commit` with ZERO new Git commits.
   const recoveredLedger = f.open();
+  const interrupted = recoveredLedger.wiki.runs.history(vaultId).runs.find(r => r.source === 'nightly')!;
+  assert.equal(interrupted.status, 'failed');
+  assert.equal(interrupted.operations[0]?.commit, git(repoPath, 'rev-parse', 'HEAD'));
+  assert.doesNotMatch(JSON.stringify(interrupted), /SIMULATED_CRASH|Claim existing/);
   const recRun = await recoveredLedger.consolidation.runNightly({ limit: 10 });
   assert.equal(headCount(repoPath), commitsBeforeA + 1, 'recovery must claim existing commit, never duplicate');
   const recOutcome = recRun.runs.find((r) => r.vaultId === vaultId)?.result?.outcomes.find((o) => o.targetPath.endsWith(`decisions/${apCrashA}.md`));

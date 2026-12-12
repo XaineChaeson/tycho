@@ -107,7 +107,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
+import { dshGroupKey, quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -1959,7 +1959,7 @@ export function createHttp(options: HttpOptions) {
     // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
     //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
     //   2. Identical non-empty accountLabel + identical routeLabel across scoped logins.
-    // Pass 1B (route-only gateway grouping for keyless/route-identified executors such as dsh):
+    // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
     //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
     //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
     // Pass 2 (rolling quota-cycle fingerprint bridge for OSes where local credentials are OS-keyring locked,
@@ -1974,11 +1974,11 @@ export function createHttp(options: HttpOptions) {
       if (row.identityMixed) return undefined;
       const identity = ledger.loginState(row.login_id).identity;
       const route = routeOfRow(row);
+      const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
+      if (gateway !== undefined) return gateway;
       const organization = organizationIdOf(identity.organizationId);
       if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization, route);
-      if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
-        return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
-      }
+      if (identity.quotaOwner) return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
       const label = identity.accountLabel?.trim().toLowerCase();
       if (label) {
         return JSON.stringify([row.executor, 'label', label, route]);
@@ -2026,7 +2026,7 @@ export function createHttp(options: HttpOptions) {
       }
     }
 
-    // Pass 2A (unique-route bridge for keyless/partial-quotaOwner gateway logins such as dsh):
+    // Pass 2A (unique-route bridge for keyless/partial-quotaOwner gateway logins):
     // If a scoped login carries an explicit route (e.g. `lan-gw`) without a quotaOwner/accountLabel,
     // bridge it into the uniquely matching explicit (executor, route) group; if 2+ distinct explicit
     // owners share that route (ambiguous), fail closed; if 0 explicit owners exist, group route peers together.
@@ -5380,13 +5380,8 @@ export function createHttp(options: HttpOptions) {
     const limit = Math.min(asked, WIKI_COMMITS_MAX);
     const path = url.searchParams.get('path');
     const cursor = url.searchParams.get('cursor');
-    const rows = ledger.wiki.listCommits({
-      vaultId: id!,
-      ...(path === null || path === '' ? {} : { path }),
-      limit: limit + 1,
-      ...(cursor === null || cursor === '' ? {} : { cursor }),
-    });
-    const commits = rows.length > limit ? rows.slice(0, limit) : rows;
+    const rows = ledger.wiki.listCommits({ vaultId: id!, path: path || undefined, cursor: cursor || undefined, limit: limit + 1 });
+    const commits = rows.slice(0, limit);
     const last = commits[commits.length - 1];
     sendJson(response, 200, {
       commits,
@@ -6152,6 +6147,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/wiki/vaults/:id/pages', outside: true, handle: wikiPages },
     // The Audit Feed, for the console as well: paged, no bodies, newest first (wiki_commit).
     { method: 'GET', path: '/api/wiki/vaults/:id/commits', outside: true, handle: wikiCommits },
+    { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, ledger.wiki.runs.history(params[0]!, url.searchParams.get('cursor'))) },
+    { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, handle: ({ response, params }) => sendJson(response, 200, ledger.wiki.runs.scheduled(params[0]!, params[1]!)) },
+    { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, handle: async ({ response, params, url }) => sendJson(response, 200, await ledger.wiki.runs.diff(params[0]!, url.searchParams.get('commit') ?? '', url.searchParams.get('project_id'))) },
     {
       method: 'GET', path: '/api/wiki/vaults/:id/page', outside: true,
       handle: async ({ url, response, params: [id] }) => {

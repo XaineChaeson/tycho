@@ -19,6 +19,12 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 
 The Console no longer edits dispatch presets. Old bookmarks open Advanced parameters. A lead can still use `get_dispatch_policy` to look up saved presets. An explicit tier or executor preference takes precedence for that field.
 
+### Why dsh may show two rows
+
+A managed gateway and a machine-local gateway can use different names. The host compares identities derived from the executor, the gateway endpoint including its path, and the credential. Different accounts at one address stay separate. Rows also stay separate if the machine has yet to report its identity or its older identity cannot be compared with the managed one. Check again after the machine reconnects and reports.
+
+The account list shows the route type and gateway balance. Select the account name to view or edit the full address. A verified gateway shows its most recent valid reading. Refresh prefers a readable managed account. If usage is unavailable, the previous reading keeps its original timestamp. Check light and standard separately. A tier using the official route uses that wallet and priority. Sharing a balance grants no additional project access. A local login still runs only on its own machine.
+
 <span id="step-router"></span>
 
 ## What the Router runs on

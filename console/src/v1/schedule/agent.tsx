@@ -5,6 +5,7 @@ import { Link, useLocation, useSearchParams } from 'react-router';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { tasksQuery, triggersQuery } from '@/lib/queries';
+import { ScheduledWikiRun } from '../wiki/run-history.tsx';
 import { buildScheduleTimeline, cloneDraftOf, draftOf, emptyDraft, fireLine, triggerBody, type TriggerDraft } from '@/lib/triggers';
 import type { Trigger, TriggersPage } from '@/lib/types';
 import { V1Badge, V1Button, V1ConfirmDialog, V1Empty } from '../primitives.tsx';
@@ -172,8 +173,9 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
               </article>}
             </div>}
             {page.recent.length>0 && <details className="mt-4 border-t border-[var(--border-subtle)] py-3 text-xs"><summary>{t('schedule.history')} · {page.recent.length}</summary>
-              <ul className="mt-2 divide-y divide-[var(--border-subtle)]">{page.recent.map(fire=><li key={fire.id} className="flex flex-wrap justify-between gap-2 py-1.5">
-                <span>{fire.trigger_name}</span><span>{fireLine(fire)} · {localTime(fire.scheduled_at ?? fire.created_at,locale)}</span></li>)}</ul></details>}
+              <ul className="mt-2 divide-y divide-[var(--border-subtle)]">{page.recent.map(fire=><li key={fire.id} className="min-w-0 py-2">
+                <div className="flex flex-wrap justify-between gap-2"><span>{fire.trigger_name}</span><span>{fireLine(fire)} · {localTime(fire.scheduled_at ?? fire.created_at,locale)}</span></div>
+                {fire.trigger_id && <ScheduledWikiRun project={projectId} fire={fire.id}/>}</li>)}</ul></details>}
         </>}
     </div>
     <V1ConfirmDialog open={remove!==null} destructive busy={busy} error={error}

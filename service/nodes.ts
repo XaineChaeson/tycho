@@ -25,7 +25,7 @@ import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
 import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { QuotaWindow, Tier } from '../adapters/types.ts';
-import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
+import { accountLabelOf, isGatewayOwner, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
 import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
@@ -408,7 +408,7 @@ function asIdentity(value: unknown, executor: string): ExecutorIdentity {
   const route = held.routeLabel;
   if (route !== undefined && route !== null && accountLabelOf(route) === undefined) throw new InputError(`${executor} 的线路显示名不是认得的短名称`);
   const owner = held.quotaOwner;
-  if (owner !== undefined && owner !== null && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
+  if (owner !== undefined && owner !== null && !isGatewayOwner(owner) && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
   let routes: ExecutorIdentity['routes'];
   if (held.routes === null) {
     routes = null;

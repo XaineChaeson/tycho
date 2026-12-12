@@ -3,12 +3,12 @@
 // how their reports of one window combine. The dispatcher's pick, the Router's tools and the
 // usage page all read the figures from here, so a stale report on one machine's login cannot
 // hide a fresh one on another login of the same subscription.
-import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
+import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute, routeQuotaOwner } from '../shared/dispatch-slots.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
 import type { TierId } from '../shared/tiers.ts';
-import type { ExecutorIdentity } from '../shared/logins.ts';
+import { isGatewayOwner, type ExecutorIdentity } from '../shared/logins.ts';
 import { isTransientRestReason, restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
 
 export type QuotaOwnerKind = 'owner' | 'org';
@@ -17,7 +17,7 @@ export type QuotaOwnerKind = 'owner' | 'org';
 // subscription, whichever machine or pool holds them. JSON rather than a separator, so a
 // login id can never be mistaken for one of these.
 export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: string, route?: string | null): string {
-  const provider = kind === 'owner' && /^gateway-v2:[0-9a-f]{64}$/.test(value) ? null : normalizeRouteKey(route);
+  const provider = kind === 'owner' && isGatewayOwner(value) ? null : normalizeRouteKey(route);
   return JSON.stringify(provider === null ? [executor, kind, value] : [executor, kind, value, provider]);
 }
 
@@ -26,11 +26,39 @@ export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: str
 export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undefined | null, route = identity?.routeLabel): string[] {
   if (!identity) return [];
   const keys: string[] = [];
-  const owner = identity.quotaOwner?.trim();
+  const owner = routeQuotaOwner(executor, identity, route);
   if (owner) keys.push(quotaOwnerKey(executor, 'owner', owner, route));
   const organization = identity.organizationId?.trim();
   if (organization) keys.push(quotaOwnerKey(executor, 'org', organization, route));
   return keys;
+}
+
+// Never infer a dsh billing identity from a route, masked label or reset timestamp.
+export function dshGroupKey(executor: string, id: string, identity: ExecutorIdentity, route: string) {
+  if (executor !== 'dsh') return undefined;
+  const owner = routeQuotaOwner(executor, identity, route);
+  return owner ? quotaOwnerKey(executor, 'owner', owner, route) : id;
+}
+
+// Gateway balances are snapshots. The amount and local alias in the label change
+// on each read and cannot identify a rolling subscription window.
+const gatewayBalance = (window: string) => /^gateway_(budget|unlimited):/.test(window);
+const windowKey = (window: string) => gatewayBalance(window) ? 'gateway_budget:' : window;
+
+function mergeReadings(target: Map<string, UsageWindow>, readings: UsageWindow[]) {
+  for (const reading of readings) {
+    const key = windowKey(reading.window);
+    target.set(key, mergeUsageWindow(target.get(key), reading));
+  }
+}
+
+export function routeReadings(windows: UsageWindow[], route?: string | null): UsageWindow[] {
+  const scoped = quotaWindowsForRoute(windows, route);
+  const monetary = (w: UsageWindow) => gatewayBalance(w.window) || /^(balance|bonus_balance|api_balance):/.test(w.window);
+  const balances = scoped.filter(monetary);
+  if (balances.length < 2) return scoped;
+  const latest = balances.reduce((at, w) => Math.max(at, Date.parse(w.at) || 0), 0);
+  return scoped.filter(w => !monetary(w) || Date.parse(w.at) === latest);
 }
 
 // One window as two peers of a subscription report it, kept as the report that says more:
@@ -38,6 +66,7 @@ export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undef
 // peer's exhaustion; across cycles the later cycle is the one that still says anything.
 export function mergeUsageWindow(prev: UsageWindow | undefined, next: UsageWindow): UsageWindow {
   if (!prev) return next;
+  if (gatewayBalance(next.window)) return Date.parse(next.at) > Date.parse(prev.at) ? next : prev;
   const prevReset = prev.resets_at ? Date.parse(prev.resets_at) : NaN;
   const nextReset = next.resets_at ? Date.parse(next.resets_at) : NaN;
   const sameCycle = (Number.isNaN(prevReset) && Number.isNaN(nextReset))
@@ -84,14 +113,14 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
     // that login's own and is not read as a peer's. A used-up quota is the subscription's fact
     // and does spread, which is the whole point of this merge (ledger.ts `restLoginTransient`).
     const rest = isTransientRestReason(peer.state?.rest_reason) ? undefined : restingUntil(peer.state, at);
-    const windows = quotaWindowsForRoute(usageNow(peer.state, at), route);
+    const windows = routeReadings(usageNow(peer.state, at), route);
     if (rest === undefined && windows.length === 0) continue;
     for (const key of keys) {
       const held = byKey.get(key) ?? { windows: [] };
       if (rest !== undefined && (held.restUntil === undefined || rest > held.restUntil)) held.restUntil = rest;
       if (windows.length > 0) {
-        const merged = new Map(held.windows.map((window) => [window.window, window]));
-        for (const window of windows) merged.set(window.window, mergeUsageWindow(merged.get(window.window), window));
+        const merged = new Map(held.windows.map((window) => [windowKey(window.window), window]));
+        mergeReadings(merged, windows);
         held.windows = [...merged.values()];
       }
       byKey.set(key, held);
@@ -99,13 +128,13 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
   }
   return {
     of(executor: string, state: LoginState | undefined, route = state?.identity.routeLabel): MergedQuota {
-      const windows = new Map(quotaWindowsForRoute(usageNow(state, at), route).map((window) => [window.window, window]));
+      const windows = new Map(routeReadings(usageNow(state, at), route).map((window) => [windowKey(window.window), window]));
       let rest = restingUntil(state, at);
       for (const key of ownerKeysOf(executor, state?.identity, route)) {
         const peer = byKey.get(key);
         if (!peer) continue;
         if (peer.restUntil !== undefined && (rest === undefined || peer.restUntil > rest)) rest = peer.restUntil;
-        for (const window of peer.windows) windows.set(window.window, mergeUsageWindow(windows.get(window.window), window));
+        mergeReadings(windows, peer.windows);
       }
       return { windows: [...windows.values()], ...(rest === undefined ? {} : { restUntil: rest }) };
     },

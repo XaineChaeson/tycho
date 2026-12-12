@@ -693,7 +693,12 @@ status: draft
             ]
           : [
               { executor: 'codex', installed: true, version: '0.167.1', logged_in: true },
-              { executor: 'dsh', installed: true, version: '0.2.2', logged_in: true },
+              { executor: 'dsh', installed: true, version: '0.2.2', logged_in: null,
+                identity: { routeLabel: 'demo-gateway', quotaOwner: 'gateway-v2:' + 'b'.repeat(64) },
+                quota: { at: new Date().toISOString(), windows: [
+                  { window: 'balance:CNY:12.00', used: 0, resets_at: null },
+                  { window: 'gateway_budget:demo-gateway:$75.00/$100', used: 0.25, resets_at: null },
+                ] } },
             ];
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
