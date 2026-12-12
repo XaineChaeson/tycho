@@ -17,6 +17,8 @@ Ask the lead to write a project note, remember how you like reports, or arrange 
 
 A thread holds one goal and its revisions. The host records the dispatch intent and chooses an eligible login and node. The native executor runs there. A pinned thread remains available for another turn. The lead can delegate a child task or commission an independent review.
 
+To find an earlier delivery, open Dispatch or Threads, select **All**, and load older entries at the bottom of the list. On refresh the host keeps recent completions and pinned threads per project. It checks other threads still within the resumption window in batches for a usable session. Older entries remain in history.
+
 <span id="step-ledger"></span>
 
 ## Return to the recorded run
