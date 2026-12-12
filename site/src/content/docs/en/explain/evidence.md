@@ -22,6 +22,9 @@ Open the report and registered artifacts. An independent reviewer receives a fro
 ## Read uncertainty after a restart
 
 The host records intent before launch, permits one active run per task and settles a result once. After a disconnect it reconciles the process, ledger and external state. A resumed worker first checks existing changes to avoid duplicating side effects.
+## How upgrade receipts work
+
+Approval, installer takeover, switching, health checks and rollback have separate evidence. Match the attempt ID because a version can be installed more than once. When a node switches clients during a run, its original watch still owns the output and exit record. The Host resumes both logs at their saved offsets and settles that run once.
 
 The host records each notification attempt before sending. Even if it stopped immediately after that write, the record alone cannot show whether the message went out. A saved Weixin receipt for the complete message lets the host record success after restart. Channel acceptance does not prove the recipient read the message. Notices without sufficient evidence wait in [Inbox](/tycho/en/how/inbox/) for you to check.
 

@@ -572,7 +572,7 @@ async function resident(
       ...(opts.backend === undefined ? {} : { backend: opts.backend }),
       // Ephemeral/bridged processes are managed by their caller rather than a local supervisor,
       // so skip auto version swap when skipReleaseFollow is set.
-      ...(opts.skipReleaseFollow ? {} : { release: { identityDir: identity.dir } }),
+      ...(opts.skipReleaseFollow ? {} : { release: { identityDir: identity.dir, supervised: isSupervised() } }),
       // `tycho node leave` or `tycho node service stop` in another terminal is what this
       // sees: the client stops asking for work, and the rounds already running keep running
       // (§9, node/client.ts).
@@ -596,8 +596,7 @@ async function resident(
     } else if (client.handedOver()) {
       cli.out('已将节点客户端交回 systemd 托管：本进程优雅退出，等待 systemd 接管并重连。');
     } else if (swapped) {
-      // The version this installation was told to run is now `current`, and nothing of this
-      // machine is running: the supervisor starts it again from there (docs/design/nodes.md
+      // The version this installation was told to run is now `current`, and client-owned work is drained: the supervisor starts it again from there (docs/design/nodes.md
       // §1.4). Not a failure, and not the host's business: the token stays.
       const prefix = prefixOf(programRoot(cli));
       cli.out(`换到 ${(prefix === null ? null : readCurrent(prefix)) ?? '新版本'}：交给看守进程从新版重新启动。`);

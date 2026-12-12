@@ -470,3 +470,26 @@ test('普通 poll 汇报本机进程、启动窗和归属待核实的历史目�
   assert.ok(Number.isFinite(Date.parse(String(sample.at))));
   assert.deepEqual({ ...sample, at: null }, { at: null, workers: 1, unknown: 1, unowned: 1, leads: 0, rescan: 0, commands: 0, sign_ins: 0 });
 });
+
+test('缺包和下载失败只给当次退避窗口，摘要不符及已交给安装器时不给', async t => {
+  for (const mode of ['missing', 'download', 'digest', 'installer'] as const) {
+    const layout = installed(t);
+    const body = Buffer.from('package');
+    const sha256 = createHash('sha256').update(body).digest('hex');
+    const host = fakeHost({ version: '1.6.1', check_every_ms: 250,
+      package: mode === 'missing' ? null : { sha256: mode === 'digest' ? '0'.repeat(64) : sha256, bytes: body.length },
+    }, mode === 'download' ? undefined : body);
+    let at = 500;
+    const follower = createReleaseFollow({
+      appRoot: layout.appRoot, identityDir: layout.identityDir, origin: 'http://host.invalid', token: 't',
+      log: () => {}, busy: async () => IDLE, stopPolling: () => {}, now: () => at, fetch: host.fetch,
+      update: async () => ({ code: 1, tail: 'failed' }),
+    });
+    t.after(() => follower.stop());
+    await follower.start();
+    assert.deepEqual(follower.retryWindow(), mode === 'missing' || mode === 'download'
+      ? { reason: mode, target: '1.6.1', remaining_ms: 250 } : undefined);
+    at += 250;
+    assert.equal(follower.retryWindow(), undefined);
+  }
+});
