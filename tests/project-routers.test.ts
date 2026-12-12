@@ -346,7 +346,7 @@ test('recovery marks unverified only the messages of projects with no turn under
   // A message of the other project stranded in processing by a failed write.
   const stranded = say(other, '卡住的');
   f.ledger.takeNextTurn(other);
-  assert.deepEqual(f.ledger.markProcessingUnverified(host.busyProjects()), [stranded]);
+  assert.deepEqual(f.ledger.markProcessingUnverified(host.isScopeBusy), [stranded]);
   assert.equal(f.ledger.getMessage(long).state, 'processing', '甲的回合还在进行，由它自己收尾');
   host.interrupt(f.projectId);
 });

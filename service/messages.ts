@@ -1088,12 +1088,11 @@ export function createMessages(
       write(() => lifecycle('message.interrupt', ctx, id));
     },
 
-    // A message being handled when its turn can no longer be: none of a scope whose turn is
-    // still under way (`busy`: accepts either `projectId` or `scopeKey(projectId, leadId)`).
-    markProcessingUnverified(busy: readonly string[] = []): string[] {
+    // A live turn settles its own messages. A null lead identifies only the project's router.
+    markProcessingUnverified(isBusy?: (projectId: string, leadId: string | null) => boolean): string[] {
       return write(() => {
         const open = db.all<{ id: string; project_id: string | null; lead_id: string | null }>(`SELECT id, project_id, lead_id FROM message WHERE state = 'processing' ORDER BY rowid`)
-          .filter(({ project_id, lead_id }) => project_id === null || (!busy.includes(project_id) && !busy.includes(scopeKey(project_id, lead_id))));
+          .filter(({ project_id, lead_id }) => project_id === null || !isBusy?.(project_id, lead_id));
         for (const { id } of open) {
           db.run(`UPDATE message SET state = 'unverified' WHERE id = ?`, id);
           lifecycle('message.finish', { actor: 'service' }, id, { state: 'unverified', restart: true });

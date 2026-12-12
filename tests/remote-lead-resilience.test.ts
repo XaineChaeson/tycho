@@ -463,6 +463,7 @@ test('restart and lead retry leave a remote verification in flight until the nod
   try {
     await host.start(1);
     await inFlight.promise;
+    assert.deepEqual(h.ledger.markProcessingUnverified(host.isScopeBusy), []);
     host.retryLead(h.projectId, leadId);
     const restarted = host.restart();
     await nextTurn();
