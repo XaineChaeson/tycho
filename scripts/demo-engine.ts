@@ -336,7 +336,8 @@ export default function activateDemo(INITIAL, locale) {
       }
       if (!view) return unsupported();
       const choice=body.selection;
-      if(choice&&!view.groups.some(g=>g.executor===choice.executor&&g.models.some(m=>m.id===choice.model&&(!choice.effort||m.efforts.includes(choice.effort)))))return unsupported();
+      if (choice && !view.groups.some(g => g.executor === choice.executor && g.models.some(m =>
+        m.id === choice.model && (choice.effort ? m.efforts.includes(choice.effort) : !m.requiresEffort)))) return unsupported();
       view.selection=choice;
       view.requested=choice||view.inherited;
       return jsonRes(view);

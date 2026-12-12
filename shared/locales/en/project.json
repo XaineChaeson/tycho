@@ -1014,6 +1014,8 @@
   "chat.searchButton": "Search",
   "chat.notFound": "No matching messages",
   "chat.pick": "Choose executor and model",
+  "chat.chooseEffort": "Pick effort",
+  "chat.chooseEffortFor": "Choose a reasoning effort to save {model}",
   "chat.effortReset": "Choose the reasoning effort again after switching models.",
   "chat.apply": "Applies to new messages. Queued messages keep their choices.",
   "chat.empty": "No combination available. Check logins and machine reports.",

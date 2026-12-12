@@ -12,9 +12,7 @@ import {
   authorizeNodeExecution,
   buildSnapshotWorkspace,
   prepareSnapshot,
-  eligibleMachines,
   extractProjectFileIds,
-  machineAllowed,
   runMachineUid,
   workspaceAuthDomainOf,
   workspaceResumeCompatible,
@@ -44,7 +42,7 @@ import { resolveTier } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import { parseTaskPrefer, preferredExecutorOf } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
-import { matchesLabels } from '../shared/node-pools.ts';
+import { workerMachines } from './worker-model.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch } from '../shared/github-remote.ts';
 
@@ -571,55 +569,19 @@ export function createDispatcher(options: DispatcherOptions) {
   // is not offered new work. Both are about where new work goes, never about
   // where a Run already is: the Runner judges a Run on a draining machine by the same rules
   // as any other.
-  function parseTargetLabels(raw: string | null | undefined): string[] {
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function machineFitsTaskPool(machine: Machine, task: TaskRow): boolean {
-    if (machine.poolId !== undefined) {
-      const pool = ledger.nodePools?.getPool(machine.poolId);
-      if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
-    }
-    if (task.pool_id) {
-      if (machine.poolId !== task.pool_id) return false;
-      const requiredLabels = parseTargetLabels(task.target_labels_json);
-      if (!matchesLabels(machine.labels, requiredLabels)) return false;
-    }
-    return true;
-  }
-
   function offeredMachines(login: Login, task: TaskRow,requireOutput=true): Machine[] {
     const range = ledger.machineRange(task);
     if ('conflict' in range) return [];
     const pin = pinOf(task);
     const fix = fixOf(task, pin);
     if (fix.kind === 'gone') return [];
-    // A folder source names its machine outright: the project's allowed machines do not
-    // narrow it (docs/design/code-sources.md §2). A repository source prefers the machine its
-    // first round ran on so its checkout is reused when available, and falls back to any other
-    // eligible machine if the original machine is offline or gone.
-    const candidates = (() => {
-      if (fix.kind === 'machine') {
-        const allowed = fix.from === 'folder' ? [] : range.allowed;
-        const scopeProject = fix.from === 'folder' ? (task.project_id ?? undefined) : range.projectId;
-        return [fix.machine].filter((machine) => machineAllowed(machine, login, allowed, scopeProject));
-      }
-      const all = eligibleMachines(login, range.allowed, machines, range.projectId);
-      if (fix.kind === 'prefer') {
-        const idx = all.findIndex((machine) => machine.id === fix.machine.id && machine.uid === fix.machine.uid);
-        if (idx > 0) return [all[idx]!, ...all.slice(0, idx), ...all.slice(idx + 1)];
-      }
-      return all;
-    })();
-    const failover = ledger.earlyFailoverPlacement(task);
-    const scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task) && ledger.workerFits(task.id,login,machine.id)
-      && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
+    const accepts = workerMachines(ledger, task, pin, range);
+    const candidates = fix.kind === 'machine' ? [fix.machine] : machines.list();
+    const scoped = candidates.filter(machine => accepts(machine, login) && ledger.workerFits(login, machine.id));
+    if (fix.kind === 'prefer') {
+      const idx = scoped.findIndex(machine => machine.id === fix.machine.id && machine.uid === fix.machine.uid);
+      if (idx > 0) scoped.unshift(...scoped.splice(idx, 1));
+    }
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
@@ -883,7 +845,10 @@ export function createDispatcher(options: DispatcherOptions) {
       && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
-    return compatibleWithFix(task, taskCandidates(ledger, logins, task));
+    const route = parseTaskPrefer(task.prefer_json)?.route;
+    const repeated = route && new Set(route.map(entry => entry.account)).size < route.length;
+    const accepts = repeated ? (login: Login) => fittingMachines(login, task, false).length > 0 : undefined;
+    return compatibleWithFix(task, taskCandidates(ledger, logins, task, accepts));
   }
   // A review's fallback: logins of the executors that wrote its product (including a pinned
   // writer login when explicitly requested).

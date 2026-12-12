@@ -20,12 +20,6 @@ export const TASK_ROUTE_SCHEMA: Schema = {
 type RouteModel = ModelInfo & { provider?: string };
 export type CatalogFor = (login: Login, tier?: string | null) => RouteModel[];
 
-export function projectLoginCatalog(login: Login, executors: Executors, learned: ModelInfo[], local: RouteModel[]): RouteModel[] {
-  if (login.machine || login.poolId) return local;
-  const declared = login.provider && executors[login.executor]?.provider?.models(login.provider);
-  return declared ?? learned;
-}
-
 export function machineReporter(read: (machineId: string) => NodeExecutorReport | null): Reported {
   return (machineId, executor) => {
     const report = read(machineId);
@@ -65,34 +59,29 @@ function commonCatalog(lists: RouteModel[][]): RouteModel[] {
 }
 
 export function routedLogin(login: Login, entry: TaskRouteEntry, tier: string | null, executors: Executors, catalog: CatalogFor): Login | undefined {
-  const held = resolveTier(tier, login);
-  if (!held) return undefined;
-  if (entry.model === undefined && entry.effort === undefined) return login;
-  const adapter = executors[login.executor];
-  const form = adapter?.tierForm;
-  const before = form?.parse(held.value.text);
-  if (!form || !before) return undefined;
-  const model = entry.model ?? before.model;
-  const selected = catalog(login, tier).find(item => item.id === model);
-  if (!selected || (entry.effort !== undefined && !selected.efforts?.includes(entry.effort))) return undefined;
-  const inheritedEffort = before.model === model && selected.efforts?.includes(before.effort) ? before.effort : '';
-  const effort = entry.effort ?? inheritedEffort;
-  const provider = login.provider && adapter.provider ? adapter.provider.route(login.provider) : selected.provider ?? before.provider;
-  const value = { ...held.value, text: form.render({ ...before, provider, model, effort }, held.value.text) };
-  if (adapter.checkTier?.(value) || (login.provider && adapter.provider?.tierProblem(login.provider, value))) return undefined;
-  return { ...login, tiers: { ...login.tiers, [held.from]: value } };
+  return prepareRoute(login, tier, executors)(entry, catalog);
 }
 
-export function orderedRouteLogins(route: TaskRouteEntry[] | undefined, candidates: Login[], tier: string | null, executors: Executors, catalog: CatalogFor): Login[] {
-  if (!route) return candidates;
-  const byId = new Map(candidates.map(login => [login.id, login]));
-  return route.flatMap(entry => {
-    const candidate = byId.get(entry.account);
-    const effective = candidate && routedLogin(candidate, entry, tier, executors, catalog);
-    if (!effective) return [];
-    byId.delete(entry.account);
-    return [effective];
-  });
+// Only the source tier is invariant across the choices in one directory read.
+export function prepareRoute(login: Login, tier: string | null, executors: Executors) {
+  const held = resolveTier(tier, login);
+  const adapter = executors[login.executor];
+  const form = adapter?.tierForm;
+  const before = held && form?.parse(held.value.text);
+  return (entry: TaskRouteEntry, catalog: CatalogFor): Login | undefined => {
+    if (!held) return undefined;
+    if (entry.model === undefined && entry.effort === undefined) return login;
+    if (!form || !before) return undefined;
+    const model = entry.model ?? before.model;
+    const selected = catalog(login, tier).find(item => item.id === model);
+    if (!selected || selected.hidden || (entry.effort !== undefined && !selected.efforts?.includes(entry.effort))) return undefined;
+    const inheritedEffort = before.model === model && selected.efforts?.includes(before.effort) ? before.effort : '';
+    const effort = entry.effort ?? inheritedEffort;
+    const provider = login.provider && adapter.provider ? adapter.provider.route(login.provider) : selected.provider ?? before.provider;
+    const value = { ...held.value, text: form.render({ ...before, provider, model, effort }, held.value.text) };
+    if (adapter.checkTier?.(value) || (login.provider && adapter.provider?.tierProblem(login.provider, value))) return undefined;
+    return { ...login, tiers: { ...login.tiers, [held.from]: value } };
+  };
 }
 
 export function withTaskRoute(prefer: TaskPrefer | null, route: TaskRouteEntry[] | undefined, pin: string | null | undefined,

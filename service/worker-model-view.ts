@@ -1,10 +1,11 @@
 import { quotaUsedUp } from '../shared/labels.ts';
 import { ADAPTERS } from '../adapters/all.ts';
-import { machineAllowed, type LoginStore } from '../runner/snapshot.ts';
-import type { RouterModelView } from '../shared/router-model.ts';
+import { parseTaskPrefer } from '../shared/tasks.ts';
+import type { LoginStore } from '../runner/snapshot.ts';
+import type { ModelOption, RouterModelView } from '../shared/router-model.ts';
 import type { Reported } from './executor-status.ts';
 import type { Ledger, TaskRow } from './ledger.ts';
-import { workerLogins, workerMachineFits } from './worker-model.ts';
+import { workerEntry, workerMachineChecks, workerMachines } from './worker-model.ts';
 import { taskCandidates, loginStandings, blockedBy } from './pick.ts';
 export function workerView(
   ledger: Ledger,
@@ -12,27 +13,31 @@ export function workerView(
   task: TaskRow,
   reported: Reported,
   connected: (id: string) => boolean,
+  supportsReview?: (id: string) => boolean,
 ): RouterModelView {
   const selection = ledger.workerModel(task.id);
   const range = ledger.machineRange(task);
-  const source = ledger.taskSource(task.id)?.pinned;
+  const acceptsMachine = workerMachines(ledger, task, ledger.taskSource(task.id), range);
+  const check = workerMachineChecks(ledger, reported);
+  const route = parseTaskPrefer(task.prefer_json)?.route;
   const machines = ledger
     .listMachines()
     .filter(
       (m) =>
-        connected(m.id) &&
+        connected(m.id) && (task.review_of_json === null || supportsReview?.(m.id)) &&
         !m.drainAt &&
-        ledger.computeAcceptsDispatch(m) &&
-        (source?.kind !== 'folder' || source.machine_uid === m.uid),
+        !m.evidenceAt && ledger.computeAcceptsDispatch(m),
     );
   const groups: NonNullable<RouterModelView['groups']> = [];
+  let valid = !selection;
+  const modelsByExecutor = new Map<string, Map<string, ModelOption>>();
   const now = Date.now();
   if (!('conflict' in range) && task.tier) {
     const slots = ledger.taskDispatchPolicy(task.tier, task.project_id).slots;
     for (const row of loginStandings(
       ledger,
       store,
-      taskCandidates(ledger, store, task, true),
+      taskCandidates(ledger, store, task, 'browse'),
       task.project_id,
       now,
       task.tier,
@@ -42,32 +47,37 @@ export function workerView(
       const block = blockedBy(row, now);
       if ((block && block !== 'full') || quotaUsedUp(row.quota.windows) || (!task.login_id && row.match.slot === 'off'))
         continue;
-      const possible = machines.filter((m) =>
-        machineAllowed(m, login, source?.kind === 'folder' ? [] : range.allowed, range.projectId),
-      );
+      const pins = route?.filter(entry => entry.account === login.id) ?? [{ account: login.id }];
+      if (!pins.length) continue;
+      const possible = machines.filter(m => acceptsMachine(m, login)).map(m => check(login, m.id));
+      if (!possible.length) continue;
+      const entry = workerEntry(login, task.tier, ADAPTERS);
       for (const item of ledger.routeCatalog(login, task.tier)) {
         if (item.hidden) continue;
         const accepts = (effort?: string) => {
           const pick = { executor: login.executor, model: item.id, ...(effort ? { effort } : {}) };
-          return (
-            possible.some((m) => workerMachineFits(ledger, login, m.id, pick, reported)) &&
-            workerLogins(task, [login], ADAPTERS, ledger.routeCatalog, pick).length > 0
-          );
+          for (const pin of pins) {
+            const choice = entry(pin, () => [item], pick)?.workerChoice;
+            if (choice && possible.some(fits => fits(choice))) return true;
+          }
+          return false;
         };
         const efforts = (item.efforts ?? []).filter(accepts);
-        if (!accepts() && !efforts.length) continue;
-        let group = groups.find((g) => g.executor === login.executor);
-        if (!group) groups.push((group = { executor: login.executor, models: [] }));
-        const existing = group.models.find((m) => m.id === item.id);
-        if (existing) existing.efforts = [...new Set([...(existing.efforts ?? []), ...efforts])];
-        else group.models.push({ id: item.id, efforts });
+        const selectable = accepts();
+        const selected = selection?.executor === login.executor && selection.model === item.id;
+        if (selected && (selection.effort ? efforts.includes(selection.effort) : selectable)) valid = true;
+        if (!selectable && !efforts.length) continue;
+        let models = modelsByExecutor.get(login.executor);
+        if (!models) modelsByExecutor.set(login.executor, models = new Map());
+        const existing = models.get(item.id);
+        if (existing) {
+          existing.efforts = [...new Set([...(existing.efforts ?? []), ...efforts])];
+          if (selectable) delete existing.requiresEffort;
+        } else models.set(item.id, { id: item.id, efforts, ...(!selectable && { requiresEffort: true }) });
       }
     }
   }
-  const model = groups.find((g) => g.executor === selection?.executor)?.models.find((m) => m.id === selection?.model);
-  const problem =
-    selection && (!model || (selection.effort && !model.efforts?.includes(selection.effort)))
-      ? '所选组合不可用，请重新选择或跟随默认'
-      : null;
+  for (const [executor, models] of modelsByExecutor) groups.push({ executor, models: [...models.values()] });
+  const problem = valid ? null : '所选组合不可用，请重新选择或跟随默认';
   return { selection, requested: selection ?? {}, inherited: {}, models: [], groups, problem };
 }

@@ -1014,6 +1014,8 @@
   "chat.searchButton": "搜索",
   "chat.notFound": "没找到匹配的消息",
   "chat.pick": "选择执行器和模型",
+  "chat.chooseEffort": "选强度",
+  "chat.chooseEffortFor": "选择推理强度后保存 {model}",
   "chat.effortReset": "换模型后请重新选择推理强度。",
   "chat.apply": "从下一条新消息起使用，已排队的消息保持原样。",
   "chat.empty": "当前没有可用组合，请检查登录和机器探测。",
