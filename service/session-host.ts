@@ -61,7 +61,7 @@ import {
   TRANSIENT_RETRY_MS,
   TRANSIENT_RETRY_REASON,
 } from './router-retries.ts';
-import { basePromptForScope, routerPromptForLocale } from './router-prompt.ts';
+import { routerPromptForLocale } from './router-prompt.ts';
 import { localAccessForTurn, type AgentLocalAccess } from './agent-placement.ts';
 import { heldLaunch as heldDir } from './router-context-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
@@ -370,6 +370,7 @@ interface LocalSteerEntry {
 }
 
 interface Proc {
+  prompt: string;
   driver: Driver;
   mountedTools?: ToolDefinition[];
   mountedNames: string[];
@@ -1346,7 +1347,14 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
+  function launchPrompt(d: Driver, access: AgentLocalAccess) {
+    try { return routerPromptForLocale(d.leadId, access, log); }
+    catch (err) { bindingUnavailable(String(err), d); return undefined; }
+  }
+
   async function launch(d: Driver, context: ContextRow, resume: boolean, spec: RouterLaunch, cwd: string): Promise<void> {
+    const routerPrompt = launchPrompt(d, heldLocalAccess(context));
+    if (!routerPrompt) return;
     const { claude, tier, token: loginToken } = spec;
     const loginId = loginOf(spec);
     const quotaGeneration = ledger.quotaGeneration(loginId);
@@ -1383,7 +1391,7 @@ export function createSessionHost(options: SessionHostOptions) {
         prefix,
         settingsPath: settings,
         mcpConfigPath: mcpConfig,
-        systemPrompt: routerPromptForLocale(d.leadId, heldLocalAccess(context)),
+        systemPrompt: routerPrompt,
         sessionId: context.marker,
         ...(resume ? { resume: context.session_ref! } : {}),
       });
@@ -1403,7 +1411,6 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
       const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
-      const routerPrompt = routerPromptForLocale(d.leadId, heldLocalAccess(context));
       const mount = toolMount(d);
       const scopeTools = mount.mountedNames;
       const config = codex ? {
@@ -1438,14 +1445,9 @@ export function createSessionHost(options: SessionHostOptions) {
         ...rootSpawnOptions(process.platform),
       });
       const current: Proc = {
-        driver: d,
-        ...mount,
-        child,
-        context,
+        ...mount, driver: d, child, context, prompt: routerPrompt,
         launch: heldLaunch(spec),
-        executorVersion: typeof spec.executorVersion === 'string' && spec.executorVersion.trim() !== ''
-          ? spec.executorVersion.trim()
-          : null,
+        executorVersion: typeof spec.executorVersion === 'string' ? spec.executorVersion.trim() || null : null,
         loginId, quotaGeneration,
         ...(loginToken === undefined || loginToken === '' ? {} : { secret: loginToken }),
         token,
@@ -1945,7 +1947,7 @@ export function createSessionHost(options: SessionHostOptions) {
     proc.expectedTurnNames = turnTools?.map(tool => tool.name);
     quietly('记录负责人输入', () => ledger.startRouterExchange({
       id, messageId: turn.message.id, contextId: proc.context.id, phase,
-      input: routerTurnText(exchangeAuditText(input), hide), template: basePromptForScope(d.leadId),
+      input: routerTurnText(exchangeAuditText(input), hide), template: hide(proc.prompt),
       tools: turnTools === undefined ? undefined : JSON.parse(JSON.stringify(turnTools),
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
@@ -2471,6 +2473,8 @@ export function createSessionHost(options: SessionHostOptions) {
             closeContext(context, '外部隔离回合禁止复用原生会话');
             context = undefined;
           }
+          const prompt = launchPrompt(d, remoteLocalAccess);
+          if (!prompt) return;
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
@@ -2546,12 +2550,9 @@ export function createSessionHost(options: SessionHostOptions) {
           const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, turnBatchPolicyOf(taken));
           const auditInput = material ? `${material.text}\n\n${inputText}` : inputText;
           quietly('记录远程负责人输入', () => ledger.startRouterExchange({
-            id: exchangeId,
-            messageId: taken.message.id,
-            contextId: context.id,
-            phase: 'request',
+            id: exchangeId, messageId: taken.message.id, contextId: context.id, phase: 'request',
             input: routerTurnText(auditInput, hide),
-            template: basePromptForScope(d.leadId),
+            template: hide(prompt),
             tools: mountedTools === undefined ? undefined : JSON.parse(
               JSON.stringify(mountedTools),
               (_key, value: unknown) => typeof value === 'string' ? hide(value) : value,
@@ -2574,7 +2575,7 @@ export function createSessionHost(options: SessionHostOptions) {
               context,
               message: taken.message,
               attached: taken.attached,
-              prompt: routerPromptForLocale(d.leadId, remoteLocalAccess),
+              prompt,
               material,
               knowledgeCatalog: catalogPrefix,
               mountedTools,

@@ -512,6 +512,8 @@ test('a poisoned Router session is retired and the turn is asked again in a fres
   await waitUntil(() => f.ledger.getMessage(message.id).state === 'processed')
     .catch((err: Error) => { throw new Error(`${err.message} | state=${f.ledger.getMessage(message.id).state} | logs=${JSON.stringify(logs)}`); });
   assert.equal(attempts, 2, 'exactly one retry, in a fresh context');
+  const trace = f.ledger.routerTurnTrace(f.projectId, message.id, null);
+  assert.deepEqual(trace.exchanges.map(exchange => exchange.template), launched.map(each => each.prompt));
   assert.deepEqual(launched.map((each) => each.leadId), [null, null], 'the Router scope travels as no lead');
   assert.deepEqual(launched.map((each) => each.localAccess), ['controller', 'controller']);
   assert.notEqual(launched[0]!.contextId, launched[1]!.contextId, 'the poisoned session is not the one asked again');

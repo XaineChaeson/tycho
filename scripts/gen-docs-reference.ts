@@ -55,7 +55,7 @@ function generateSettingsMarkdown(): string {
     '',
     '# 配置项参考（Settings Reference）',
     '',
-    'Tycho 的全部运行配置均保存在主机账本中，通过控制台 **「系统 → 高级系统参数」** 等对应入口修改，无需手工维护配置文件。',
+    '主机账本保存运行配置。控制台可搜索公开设置，内部项只在完整列表中展示。',
     '本文档由 `node scripts/gen-docs-reference.ts` 直接从 [service/settings.ts](../../service/settings.ts) 生成，确保键名、类型、默认值与重启要求与代码完全一致。',
     '',
     `> 共收录 **${entries.length}** 项配置，分为 **${groups.size}** 个分组。标有「需重启」的配置修改后需重启主机服务才会生效；其余配置保存后立即生效（或在对应组件下一次启动/轮询时生效）。`,

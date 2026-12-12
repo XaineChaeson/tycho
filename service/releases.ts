@@ -325,6 +325,20 @@ export function sweepReleases(
 // One release attempt as the console asked for it. Written when the request is accepted,
 // and read back by the console while the service is up, so a click that started nothing
 // (or an attempt that never reported) does not look like one that did.
+export interface ReleaseHandoff {
+  prefix: string;
+  data_dir: string;
+  from: string;
+  allow_migration: boolean;
+  backup: { file: string; sha256: string } | null;
+  host: { pid: number; start: string; machine?: string };
+  installer?: { pid: number; start: string; machine?: string };
+  phase: 'approved' | 'claimed' | 'switching' | 'switched' | 'checking' | 'rollback' | 'finished';
+  changed_at: string;
+  manifest?: string;
+  result?: ReleaseResult;
+}
+
 export interface ReleaseIntent {
   at: string;
   run_id: string;
@@ -336,16 +350,18 @@ export interface ReleaseIntent {
   // Where that file is on this machine: what the upgrade command is started on.
   file: string;
   attempt_id?: string;
+  handoff?: ReleaseHandoff;
 }
 
 const releaseIntentFile = (dataDir: string): string => join(dataDir, 'release-intent.json');
 
 export function readReleaseIntent(dataDir: string): ReleaseIntent | null {
   try {
-    const { at, run_id, name, version, sha256, bytes, file, attempt_id } = JSON.parse(readFileSync(releaseIntentFile(dataDir), 'utf8')) as Partial<ReleaseIntent>;
+    const { at, run_id, name, version, sha256, bytes, file, attempt_id, handoff } = JSON.parse(readFileSync(releaseIntentFile(dataDir), 'utf8')) as Partial<ReleaseIntent>;
     const texts = [at, run_id, name, version, sha256, file];
     if (texts.some((each) => typeof each !== 'string') || !Number.isInteger(bytes) || !nameIsSafe(name as string)) return null;
     return { at: at as string, run_id: run_id as string, name: name as string, version: version as string, sha256: sha256 as string, bytes: bytes as number, file: file as string,
+      ...(handoff !== undefined ? { handoff } : {}),
       ...(typeof attempt_id === 'string' ? { attempt_id } : {}) };
   } catch {
     return null;
@@ -355,7 +371,7 @@ export function readReleaseIntent(dataDir: string): ReleaseIntent | null {
 export function writeReleaseIntent(dataDir: string, intent: ReleaseIntent): void {
   const file = releaseIntentFile(dataDir);
   const partial = `${file}.${process.pid}.tmp`;
-  writeFileSync(partial, `${JSON.stringify(intent, null, 2)}\n`);
+  writeFileSync(partial, `${JSON.stringify(intent, null, 2)}\n`, { mode: 0o600, flush: true });
   renameSync(partial, file);
 }
 
@@ -397,9 +413,39 @@ export interface ReleaseResult {
 
 const releaseResultFile = (dataDir: string): string => join(dataDir, 'release.json');
 
+export function matchesAttempt(intent: ReleaseIntent, attempt?: TaskReleaseAttempt): boolean {
+  return !!attempt && !!intent.attempt_id && intent.attempt_id === attempt.attempt_id && intent.run_id === attempt.run_id;
+}
+
+// The atomic handoff carries the final receipt before the legacy result projection is refreshed.
 export function readReleaseResult(dataDir: string): ReleaseResult | null {
+  const result = readLastResult(dataDir);
+  const intent = readReleaseIntent(dataDir);
+  if (!intent?.handoff) return result;
+  const receipt = handoffReceipt(intent);
+  if (!receipt) return null;
+  if (result && !result.task_release && result.at > receipt.at) return result;
+  return receipt;
+}
+
+export function handoffReceipt(intent: ReleaseIntent): ReleaseResult | null {
+  const h = intent.handoff;
+  if (!h || h.phase !== 'finished' || !h.result) return null;
+  const r = parseResult(h.result);
+  if (!r || !matchesAttempt(intent, r.task_release) || r.from !== h.from || r.to !== intent.version ||
+      (r.in_use !== h.from && r.in_use !== intent.version) || (r.rolled_back && r.in_use !== h.from) ||
+      (r.ok && (!r.verified || r.rolled_back || r.pending || r.in_use !== intent.version))) return null;
+  return r;
+}
+
+function readLastResult(dataDir: string): ReleaseResult | null {
+  try { return parseResult(JSON.parse(readFileSync(releaseResultFile(dataDir), 'utf8'))); }
+  catch { return null; }
+}
+
+function parseResult(value: Partial<ReleaseResult>): ReleaseResult | null {
   try {
-    const { at, from, to, verified, ok, pending, rolled_back, in_use, lines, task_release } = JSON.parse(readFileSync(releaseResultFile(dataDir), 'utf8')) as Partial<ReleaseResult>;
+    const { at, from, to, verified, ok, pending, rolled_back, in_use, lines, task_release } = value;
     if (typeof at !== 'string' || typeof to !== 'string' || typeof verified !== 'boolean' || typeof ok !== 'boolean' || typeof rolled_back !== 'boolean') return null;
     const attempt = taskReleaseAttempt(task_release);
     return {
@@ -420,8 +466,11 @@ export function readReleaseResult(dataDir: string): ReleaseResult | null {
 }
 
 export function writeReleaseResult(dataDir: string, result: ReleaseResult): void {
+  const intent = readReleaseIntent(dataDir);
+  if (intent?.handoff && (intent.handoff.phase !== 'finished' ||
+      (result.task_release && !matchesAttempt(intent, result.task_release)))) throw new Error('上线回执与当前尝试不符');
   const file = releaseResultFile(dataDir);
   const partial = `${file}.${process.pid}.tmp`;
-  writeFileSync(partial, `${JSON.stringify(result, null, 2)}\n`);
+  writeFileSync(partial, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600, flush: true });
   renameSync(partial, file);
 }

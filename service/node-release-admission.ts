@@ -1,9 +1,19 @@
 import type { NodeCommand, NodeFacts, NodeReleaseReport } from '../shared/node-protocol.ts';
+import { SETTINGS } from './settings.ts';
 import { InputError } from './errors.ts';
 
-export function awaitingRelease(host: string | undefined, facts: NodeFacts | undefined, report?: NodeReleaseReport): boolean {
-  if (!host || !report || host === report.version || facts?.auto_update === false) return false;
-  return facts?.auto_update === true || report.upgrade?.target === host;
+export function awaitingRelease(host: string | undefined, poll: { facts: NodeFacts; at: number; boundedOutput: boolean } | undefined, report: NodeReleaseReport | undefined, now: number, refused: boolean): boolean {
+  const facts = poll?.facts;
+  if (!host || facts?.auto_update === false) return false;
+  if (refused) return true;
+  const version = facts?.tycho_version ?? report?.version;
+  if (!version || host === version) return false;
+  const retry = facts?.release_retry;
+  if (poll?.boundedOutput && facts?.auto_update === true && facts.tycho_version && retry?.target === host
+      && (retry.reason === 'missing' || retry.reason === 'download') && Number.isSafeInteger(retry.remaining_ms)
+      && retry.remaining_ms > 0 && retry.remaining_ms <= SETTINGS['node.releaseCheckMs'].max
+      && now >= poll.at && now - poll.at < retry.remaining_ms) return false;
+  return facts?.auto_update === true || report?.upgrade?.target === host;
 }
 
 export function startsWork(kind: NodeCommand['kind']): boolean {

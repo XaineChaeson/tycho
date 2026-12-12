@@ -35,6 +35,8 @@
     "ledger": 71,
     "project_home": 1,
     "node_run_pool_args": 1,
+    "node_watch_handoff": 1,
+    "release_handoff": 1,
     "basis": "账本 70 → 71 原地增量升级（v1.4.0 Wave B5，弹性算力池生命周期）：为 machine 表新增可空列 last_remote_confirmed_at / last_remote_state（后者带 active/parked/gone/unknown CHECK），在同一 BEGIN IMMEDIATE 事务内先按 (pool_id, external_id) 幂等收敛存量重复的未注销注册（最新者存活，旧者补 left_at 并记 machine.external_superseded 审计，绝不删除行），再建部分唯一索引 idx_machine_pool_external_active（WHERE pool_id IS NOT NULL AND external_id IS NOT NULL AND left_at IS NULL）与辅助索引 idx_machine_pool_external_all，可重跑收敛；上一版 69 → 70 给 project 补齐与 project_lead 对称的 4 列（placement_mode 默认 'host'、placement_machines_json 默认 '[]'、offline_policy 默认 'queue'、local_access 默认 'readonly'）保持不变。保持所有存量表、run 窄列布局与 PRAGMA user_version = 0 不变；tycho wiki migrate-v66 支持 v71 并拒绝 v72+。回退须停服并恢复升级前留存的 ledger.before-v71.db（或跨级升级前的对应备份）。"
   },
   "scripts": {
