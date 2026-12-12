@@ -1,15 +1,18 @@
 import { ADAPTERS } from '../adapters/all.ts';
 import { tooOld, versionOf } from '../adapters/version.ts';
-import { type Login } from '../runner/snapshot.ts';
+import { machineAllowed, type Login, type Machine } from '../runner/snapshot.ts';
 import type { RouterModel } from '../shared/router-model.ts';
 import type { Executors } from '../adapters/types.ts';
-import { parseTaskPrefer } from '../shared/tasks.ts';
+import { resolveTier } from '../shared/tiers.ts';
+import { parseTaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { writeChange, type Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { Reported } from './executor-status.ts';
 import type { Ctx, Ledger, TaskRow } from './ledger.ts';
 import { parseSelection } from './router-model-store.ts';
-import { orderedRouteLogins, routedLogin, type CatalogFor } from './task-route.ts';
+import { prepareRoute, type CatalogFor } from './task-route.ts';
+import { matchesLabels } from '../shared/node-pools.ts';
+import { poolAllowedForProject } from './node-pools.ts';
 import { inForce } from './settings.ts';
 
 export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
@@ -55,69 +58,92 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
   };
 }
 
-export function workerLogins(
-  task: TaskRow,
-  candidates: Login[],
-  executors: Executors,
-  catalog: CatalogFor,
-  selection: RouterModel | null,
-) {
+export type WorkerLogin = Login & { routeIndex?: number; workerChoice?: RouterModel };
+
+// Keep each grant intact until both its constraints and the request have matched.
+// A later entry for the same physical login may be the first usable one.
+export function workerEntry(login: Login, tier: string | null, executors: Executors) {
+  const resolve = prepareRoute(login, tier, executors);
+  return (pin: TaskRouteEntry, catalog: CatalogFor, selection: RouterModel | null): WorkerLogin | undefined => {
+    if (selection && (login.executor !== selection.executor || !selection.model ||
+      (pin.model !== undefined && pin.model !== selection.model) ||
+      (pin.effort !== undefined && selection.effort !== undefined && pin.effort !== selection.effort))) return;
+    const entry = selection ? { ...pin, ...selection } : pin;
+    const effective = resolve(entry, catalog);
+    if (!effective || (!entry.model && !entry.effort)) return effective;
+    const value = resolveTier(tier, effective)?.value;
+    const actual = value && executors[login.executor]?.tierForm?.parse(value.text);
+    if (!actual?.model || (entry.model && actual.model !== entry.model) || (entry.effort && actual.effort !== entry.effort)) return;
+    return { ...effective, workerChoice: { model: actual.model, effort: actual.effort } };
+  };
+}
+
+export function workerLogins(task: TaskRow, candidates: Login[], executors: Executors,
+  catalog: CatalogFor, selection: RouterModel | null, accepts?: (login: WorkerLogin) => boolean): WorkerLogin[] {
   const route = parseTaskPrefer(task.prefer_json)?.route;
-  const base = orderedRouteLogins(route, candidates, task.tier, executors, catalog);
-  if (!selection) return base;
-  return base.flatMap((login) => {
-    if (
-      login.executor !== selection.executor ||
-      !catalog(login, task.tier).some((item) => item.id === selection.model && !item.hidden)
-    )
-      return [];
-    const pin = route?.find((r) => r.account === login.id);
-    if (
-      (pin?.model && pin.model !== selection.model) ||
-      (pin?.effort && selection.effort && pin.effort !== selection.effort)
-    )
-      return [];
-    const selected = routedLogin(
-      login,
-      { account: login.id, effort: pin?.effort, ...selection },
-      task.tier,
-      executors,
-      catalog,
-    );
-    return selected ? [selected] : [];
+  if (!route && !selection) return accepts ? candidates.filter(accepts) : candidates;
+  const byId = new Map(candidates.map(login => [login.id, login]));
+  const entries = route ?? candidates.map(login => ({ account: login.id }));
+  return entries.flatMap((entry, index) => {
+    const login = byId.get(entry.account);
+    const effective = login && workerEntry(login, task.tier, executors)(entry, catalog, selection);
+    if (!effective) return [];
+    const result = route ? { ...effective, routeIndex: index } : effective;
+    if (accepts && !accepts(result)) return [];
+    byId.delete(entry.account);
+    return [result];
   });
 }
 
-export function workerMachineFits(
-  ledger: Ledger,
-  login: Login,
-  machine: string,
-  selection: RouterModel,
-  reported?: Reported,
-) {
-  const status = reported?.(machine, login.executor);
-  const adapter = ADAPTERS[login.executor];
+// Build the machine checks once per read. The next HTTP request, dispatch or
+// pre-start check must observe a new report and a new freshness window.
+export function workerMachineChecks(ledger: Ledger, reported?: Reported) {
+  const now = Date.now();
   const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
-  const fresh = (at?: string | null) => !!at && Math.abs(Date.now() - Date.parse(at)) < maxAge;
-  if (
-    !adapter ||
-    !status?.installed ||
-    status.unusable ||
-    !fresh(status.asked_at) ||
-    !status.version ||
-    !versionOf(status.version) ||
-    (adapter.minVersion && tooOld(adapter.minVersion, status.version))
-  )
-    return false;
-  if (login.machine || login.poolId) return status.logged_in === true;
-  if (status.credential?.adopted === false) return false;
-  const declared = login.provider && adapter.provider?.models(login.provider);
-  if (!declared && !fresh(ledger.loginState(login.id).models_at)) return false;
-  return (
-    !!declared ||
-    adapter.listModels?.({ token: 'present' }).kind !== 'command' ||
-    !!status.models?.list.some(
-      (m) => m.id === selection.model && !m.hidden && (!selection.effort || m.efforts?.includes(selection.effort)),
-    )
-  );
+  const fresh = (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
+  return (login: Login, machine: string): ((selection: RouterModel) => boolean) => {
+    const status = reported?.(machine, login.executor);
+    const adapter = ADAPTERS[login.executor];
+    if (!adapter || !status?.installed || status.unusable || !fresh(status.asked_at) ||
+      !status.version || !versionOf(status.version) || (adapter.minVersion && tooOld(adapter.minVersion, status.version)))
+      return () => false;
+    if (login.machine || login.poolId) return () => status.logged_in === true;
+    if (status.credential?.adopted === false) return () => false;
+    if (login.provider && adapter.provider?.models(login.provider)) return () => true;
+    if (!fresh(ledger.loginState(login.id).models_at)) return () => false;
+    if (adapter.listModels?.({ token: 'present' }).kind !== 'command') return () => true;
+    const models = new Map(status.models?.list.filter(m => !m.hidden).map(m => [m.id, m]));
+    return ({ model, effort }) => {
+      const item = model && models.get(model);
+      return !!item && (!effort || !!item.efforts?.includes(effort));
+    };
+  };
+}
+
+export function parseTaskLabels(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function workerMachines(ledger: Ledger, task: TaskRow, source: ReturnType<Ledger['taskSource']>,
+  range: ReturnType<Ledger['machineRange']>) {
+  const folder = source?.pinned.kind === 'folder' ? source.pinned : undefined;
+  const labels = parseTaskLabels(task.target_labels_json);
+  const failover = ledger.earlyFailoverPlacement(task);
+  return (machine: Machine, login: Login) => {
+    if ('conflict' in range || (folder && folder.machine_uid !== machine.uid) ||
+      (task.machine_id && task.machine_id !== machine.id)) return false;
+    if (machine.poolId !== undefined) {
+      const pool = ledger.nodePools.getPool(machine.poolId);
+      if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
+    }
+    if (task.pool_id && (task.pool_id !== machine.poolId || !matchesLabels(machine.labels, labels))) return false;
+    if (failover && (failover.poolId !== (machine.poolId ?? null) || failover.excludeMachineUids?.includes(machine.uid!))) return false;
+    return machineAllowed(machine, login, folder ? [] : range.allowed, folder ? task.project_id ?? undefined : range.projectId);
+  };
 }

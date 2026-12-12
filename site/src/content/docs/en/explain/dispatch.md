@@ -17,6 +17,12 @@ Switch agents in the sidebar. Check the binding in **Settings → Execution & Mo
 
 The Host reads the machine inventory once per full list request and checks each project separately. Refresh an open page to see revoked access on the next read. [Project list measurements](https://github.com/XaineChaeson/tycho/blob/main/docs/notes/2026-12-13-project-list.md)
 
+## When a login appears more than once
+
+Open the model picker beside the task composer. **Pick effort** means the default effort is unavailable. Open that row and choose an available effort to save the model and effort together. Closing the picker without choosing keeps your previous selection. You can do this inside task details on a phone. If the task specifies a machine, the picker only offers combinations available there. A login local to a different machine stays there.
+
+Suppose the first entry for a login requires low effort and the second requires high effort. Choosing high skips the first entry. Your choice applies to new inputs and leaves the shared login’s defaults intact. The host checks the selected entry again before launch. Revoked access or a stale probe blocks the start. If the launch acknowledgment is missing, the host checks the original run first. In the run history, distinguish your request from what the executor confirmed.
+
 ## Why an online machine can still be busy
 
 Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.

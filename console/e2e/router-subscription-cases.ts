@@ -150,6 +150,35 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     const stored = async () =>
       (await (await page.request.get(url + '/api/tasks/' + stage.task + '/chat-model')).json()).selection;
     await expect.poll(stored).toBeNull();
+    // Escape belongs to the popover, even when the surrounding inspector is not modal.
+    await picker.click();
+    await expect(page.getByRole('button', { name: 'fixture-next', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeFocused();
+    // A portal outside a native modal is inert even when its buttons have layout boxes.
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 });
+      const sheet = page.locator('dialog[data-slot="task-detail-sheet"][open]');
+      await expect(sheet).toBeVisible();
+      await picker.click();
+      const model = sheet.getByRole('button', { name: 'fixture-next', exact: true });
+      await expect(model).toBeVisible();
+      if (width === 390) {
+        const close = sheet.getByRole('dialog').getByRole('button', { name: '关闭', exact: true });
+        const box = await close.boundingBox();
+        expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+        await close.click();
+        await expect(picker).toBeFocused();
+        await picker.click();
+      }
+      await model.click();
+      await expect(picker).toContainText('fixture-next');
+      await picker.click();
+      await expect(model).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(picker).toBeFocused();
+      await expect(sheet).toBeVisible();
+    }
   } finally {
     child.stdin.end();
     await closed;

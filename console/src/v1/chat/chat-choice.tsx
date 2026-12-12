@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import type { RouterModel, RouterModelView } from '@shared/router-model';
+import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
 import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
@@ -32,6 +32,11 @@ function ChoicePanel({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  // Native task sheets make body portals inert, including tablet popovers.
+  const [container, setContainer] = useState<HTMLDialogElement | null>(null);
+  const attach = useCallback((button: HTMLButtonElement | null) => {
+    if (button) setContainer(button.closest('dialog'));
+  }, []);
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 639px)');
@@ -42,8 +47,8 @@ function ChoicePanel({
   if (mobile)
     return (
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
-        <Dialog.Portal>
+        <Dialog.Trigger asChild ref={attach}>{trigger}</Dialog.Trigger>
+        <Dialog.Portal container={container}>
           <Dialog.Overlay className="fixed inset-0 z-[69] bg-overlay" />
           <Dialog.Content
             aria-describedby={undefined}
@@ -54,7 +59,7 @@ function ChoicePanel({
           >
             <div className="flex items-center justify-between pl-2">
               <Dialog.Title className="font-semibold">{title}</Dialog.Title>
-              <Dialog.Close className={option} aria-label={t('common.close')}>
+              <Dialog.Close className={option + ' size-11 shrink-0 justify-center'} aria-label={t('common.close')}>
                 <X size={18} aria-hidden />
               </Dialog.Close>
             </div>
@@ -65,8 +70,8 @@ function ChoicePanel({
     );
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Trigger asChild ref={attach}>{trigger}</Popover.Trigger>
+      <Popover.Portal container={container}>
         <Popover.Content
           side="top"
           align="start"
@@ -82,11 +87,16 @@ function ChoicePanel({
   );
 }
 
+function revealEfforts(el: HTMLDivElement | null) {
+  el?.scrollIntoView({ block: 'nearest' });
+}
+
 export function ChatChoice({ url, topic, initial }: { url: string; topic?: string | null; initial?: RouterModelView }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const [browse, setBrowse] = useState('');
+  const [draft, setDraft] = useState<ModelOption>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const queryKey = ['chat-choice', url, topic];
@@ -104,9 +114,10 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       .filter(Boolean)
       .map((x) => humanizeDisplayPath(x!))
       .join(' · ') || t('router.choice.default');
-  const groups = view?.groups ?? [];
+  const groups = open ? view?.groups ?? [] : [];
   const group = groups.find((g) => g.executor === (browse || current)) ?? groups[0];
   const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
+  const expanded = draft && group?.models.includes(draft) ? draft : undefined;
   const title = t('chat.pick');
   async function select(value: RouterModel | null) {
     if (pending) return;
@@ -122,8 +133,32 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       setError(messageOf(err));
       void query.refetch();
     } finally {
+      setDraft(undefined);
       setPending(false);
     }
+  }
+  const effortTitle = useId();
+  function effortOptions(model: ModelOption) {
+    return (
+      <div ref={expanded ? revealEfforts : undefined} className="border-t border-[var(--border-subtle)] py-2">
+        <p id={effortTitle} className="px-2.5 py-1 text-xs wrap-anywhere text-[var(--fg-secondary)]">
+          {expanded ? t('chat.chooseEffortFor', { model: humanizeDisplayPath(model.id) }) : t('router.choice.effort')}
+        </p>
+        <div role="group" aria-labelledby={effortTitle} className="flex flex-wrap gap-1">
+          {model.efforts?.map((effort) => (
+            <button
+              key={effort}
+              type="button"
+              className={option}
+              aria-pressed={model === chosen && effort === view?.requested.effort}
+              onClick={() => void select({ executor: group!.executor, model: model.id, effort })}
+            >
+              {effort}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   }
   return (
     <ChoicePanel
@@ -131,6 +166,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       title={title}
       onOpenChange={(next) => {
         setOpen(next);
+        setDraft(undefined);
         setBrowse('');
         setError('');
       }}
@@ -156,7 +192,10 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
                 key={g.executor}
                 className={option}
                 aria-pressed={group === g}
-                onClick={() => setBrowse(g.executor)}
+                onClick={() => {
+                  setDraft(undefined);
+                  setBrowse(g.executor);
+                }}
               >
                 {g.executor}
               </button>
@@ -165,36 +204,31 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         )}
         <div className="grid min-w-0 gap-0.5 py-1">
           {group?.models.map((m) => (
-            <button
-              key={m.id}
-              className={option + ' justify-between'}
-              type="button"
-              aria-pressed={m === chosen}
-              onClick={() => void select({ executor: group.executor, model: m.id })}
-            >
-              {humanizeDisplayPath(m.id)}
-              {m === chosen && <Check size={15} aria-hidden />}
-            </button>
+            <Fragment key={m.id}>
+              <button
+                className={option + ' justify-between'}
+                type="button"
+                aria-pressed={m === chosen}
+                aria-expanded={m.requiresEffort && m === expanded}
+                onClick={() => {
+                  if (m.requiresEffort) setDraft(m === expanded ? undefined : m);
+                  else void select({ executor: group.executor, model: m.id });
+                }}
+              >
+                {humanizeDisplayPath(m.id)}
+                {m === chosen && <Check size={15} aria-hidden />}
+                {m.requiresEffort && (
+                  <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
+                    {t('chat.chooseEffort')}
+                    <ChevronDown size={14} className={m === expanded ? 'rotate-180' : ''} aria-hidden />
+                  </span>
+                )}
+              </button>
+              {m === expanded && effortOptions(m)}
+            </Fragment>
           ))}
         </div>
-        {!!chosen?.efforts?.length && (
-          <div className="border-t border-[var(--border-subtle)] py-2">
-            <p className="px-2.5 py-1 text-xs text-[var(--fg-secondary)]">{t('router.choice.effort')}</p>
-            <div className="flex flex-wrap gap-1">
-              {chosen.efforts.map((effort) => (
-                <button
-                  key={effort}
-                  type="button"
-                  className={option}
-                  aria-pressed={effort === view?.requested.effort}
-                  onClick={() => void select({ executor: group!.executor, model: chosen.id, effort })}
-                >
-                  {effort}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        {!expanded && !!chosen?.efforts?.length && effortOptions(chosen)}
         <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">
           {pending || query.isFetching
             ? t('common.loading')
@@ -202,7 +236,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
               ? humanizeDisplayPath(error || view?.problem || messageOf(query.error))
               : !group
                 ? t('chat.empty')
-                : selection?.effort
+                : !expanded && selection?.effort
                   ? t('chat.effortReset')
                   : null}
         </div>
