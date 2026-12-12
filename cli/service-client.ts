@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { localUrl, lockFile, loginTokenFile, serviceFile } from '../service/config.ts';
 import type { DoctorCheck } from '../service/doctor.ts';
 import type { Holder } from '../service/lock.ts';
-import { heldBy, holderAlive, isAlive, lockElsewhere, machineName, readHolder, processStart } from '../service/lock.ts';
+import { heldBy, holderAlive, isAlive, lockElsewhere, machineName, readHolder } from '../service/lock.ts';
 import { SETTINGS } from '../service/settings.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { NodeFacts, NodeJoinAnswer } from '../shared/node-protocol.ts';
@@ -165,7 +165,7 @@ export const consoleUrl = (port: number): string => localUrl(port, '');
 // service.json, or this is not the way. Null whenever it is not: the caller asks the
 // ordinary way, with no token.
 const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
-export async function joinLocally(dataDir: string, asked: string, facts: NodeFacts, startOf: (pid: number) => string | undefined = processStart): Promise<{ answer: Extract<NodeJoinAnswer, { state: 'approved' }>; origin: string } | null> {
+export async function joinLocally(dataDir: string, asked: string, facts: NodeFacts, startOf?: (pid: number) => string | undefined): Promise<{ answer: Extract<NodeJoinAnswer, { state: 'approved' }>; origin: string } | null> {
   const url = new URL(asked);
   if (url.protocol !== 'http:' || !LOOPBACK_NAMES.has(url.hostname)) return null;
   const service = readJson(serviceFile(dataDir));

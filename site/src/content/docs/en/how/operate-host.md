@@ -13,7 +13,7 @@ Search System, or select Overview, Connections & channels, Devices & security, N
 
 ## When a lock is busy
 
-Only one host or restore command can use a data directory at a time. The installer and each node client have separate locks. If a takeover is in progress, check `tycho status` and the processes on the original machine. If startup succeeded, leave it running. If the takeover stopped, confirm the process has exited before retrying once. Preserve incomplete or unidentified locks for investigation. On Linux, missing boot IDs prevent Tycho from confirming that a live PID changed owners. On macOS, use the same time zone for the service and CLI. If local identity cannot be verified, approve the node with its six-digit code.
+Only one host or restore command can use a data directory at a time. The installer and each node client have separate locks. If a takeover is in progress, check `tycho status` and the processes on the original machine. If startup succeeded, leave it running. If the takeover stopped, confirm the process has exited before retrying once. Preserve incomplete or unidentified locks for investigation. On Linux, missing boot IDs prevent Tycho from confirming that a live PID changed owners. Check damaged machine IDs on the original machine. New macOS locks use UTC. Tycho keeps older locks with local timestamps while the PID is in use. Leave the system time zone unchanged. If local identity cannot be verified, approve the node with its six-digit code.
 
 Keep the adjacent `.reclaim` file in place. Use local storage that supports exclusive creation and SQLite file locking. Stop the relevant processes before rolling back so different versions never race to take over.
 

@@ -27,7 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { serviceFile } from '../service/config.ts';
-import { processStart } from '../service/lock.ts';
+import { lockStart } from '../service/lock.ts';
 import { joinLocally } from '../cli/service-client.ts';
 import { nodeCommand } from '../node/cli.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
@@ -84,7 +84,7 @@ async function listen(t: TestContext, address: string, handle: Handle, port = 0)
 
 // A machine's data directory with a host running on it: service.json written by the process
 // that holds the lock (this test's own, which is alive).
-function dataDir(t: TestContext, port: number, writer = process.pid, lock: Record<string, unknown> = { pid: process.pid, process_start: processStart(process.pid) }): string {
+function dataDir(t: TestContext, port: number, writer = process.pid, lock: Record<string, unknown> = { pid: process.pid, process_start: lockStart(process.pid) }): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-join-token-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(serviceFile(dir), JSON.stringify({ pid: writer, port, token: TOKEN }));

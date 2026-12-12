@@ -74,12 +74,15 @@ function linuxStart(pid: number): string | undefined {
 const psQuestion = (pid: number): { file: string; args: string[]; env: NodeJS.ProcessEnv } =>
   ({ file: 'ps', args: ['-o', 'lstart=', '-p', String(pid)], env: { ...process.env, LC_ALL: 'C' } });
 
-function askSystem(pid: number): string | undefined {
+function askSystem(pid: number, utc = false): string | undefined {
   try {
     if (process.platform === 'linux') return linuxStart(pid);
     if (process.platform === 'win32') return defaultProcInfo().starts([pid]).get(pid);
     const { file, args, env } = psQuestion(pid);
-    return say(file, args, env) || undefined;
+    if (utc) env.TZ = 'UTC0';
+    const start = say(file, args, env);
+    if (!start) return undefined;
+    return utc ? 'UTC:' + start : start;
   } catch {
     return undefined;
   }
@@ -139,6 +142,11 @@ const own = startQuestions(askSystem, askSystemLater);
 // gets the same one, and anywhere a pid is handed out again once its process is gone.
 // Undefined when the system cannot say.
 export const processStart = (pid: number): string | undefined => own.start(pid);
+
+// Only lock records carry a zone. Never reuse the Worker's cached local time.
+export function lockStart(pid: number): string | undefined {
+  return process.platform === 'darwin' ? askSystem(pid, true) : processStart(pid);
+}
 
 // The same answer without holding the thread while the system is asked. For the machine's
 // client, which keeps its poll going while it reads its rounds' processes: on Windows that
@@ -204,29 +212,33 @@ export interface Holder {
   // version that did not record them, or from a machine that cannot name itself.
   machine?: string;
   hostname?: string;
+  invalidIdentity?: true;
 }
 
 // Undefined when the file is not there or names no process.
 export function readHolder(file: string): Holder | undefined {
-  return readLock(file, false);
-}
-
-function readLock(file: string, forClaim: boolean): Holder | undefined {
   try {
     const { pid, process_start: start, machine, hostname: host } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
     // Keep a visible live pid for status checks. A malformed identity is never
     // evidence for taking a lock, even if the pid alone would look stale.
-    if (forClaim && [start, machine].some(value => value !== undefined && (typeof value !== 'string' || !value.trim()))) return undefined;
-    return {
-      pid,
-      ...(typeof start === 'string' ? { start } : {}),
-      ...(typeof machine === 'string' && machine !== '' ? { machine } : {}),
-      ...(typeof host === 'string' && host !== '' ? { hostname: host } : {}),
-    };
+    const holder: Holder = { pid };
+    for (const [key, value] of [['start', start], ['machine', machine]] as const) {
+      if (value === undefined) continue;
+      if (typeof value === 'string' && value.trim()) holder[key] = value;
+      else holder.invalidIdentity = true;
+    }
+    if (typeof host === 'string' && host) holder.hostname = host;
+    return holder;
   } catch {
     return undefined;
   }
+}
+
+function readClaim(file: string): Holder | undefined {
+  const holder = readHolder(file);
+  if (holder?.invalidIdentity) throw new Error(`锁文件 ${file} 的身份信息损坏，不能接管`);
+  return holder;
 }
 
 // The machine a lock belongs to, when it is not this one. Pids mean nothing across
@@ -262,8 +274,11 @@ function completeStart(start: string | undefined): boolean {
   }
   // Both Windows providers return UTC FILETIME, 18 decimal digits on current systems.
   if (process.platform === 'win32') return /^[1-9]\d{17}$/.test(start);
-  // C-locale ps lstart has no zone. Round-trip the calendar fields without
-  // applying the observer's local offset or accepting normalized invalid dates.
+  // Old macOS locks have no zone. Even valid local timestamps are incomparable.
+  if (process.platform === 'darwin') {
+    if (!start.startsWith('UTC:')) return false;
+    start = start.slice(4);
+  }
   const date = /^(\w{3}) (\w{3}) ( [1-9]|[12]\d|3[01]) (\d\d:\d\d:\d\d) (\d{4})$/.exec(start);
   if (!date) return false;
   const [, day, month, d, time, year] = date;
@@ -272,7 +287,7 @@ function completeStart(start: string | undefined): boolean {
 }
 
 function ownership(holder: Holder, startOf: typeof processStart): 'same' | 'gone' | 'unknown' {
-  if (lockElsewhere(holder) !== undefined) return 'unknown';
+  if (holder.invalidIdentity || lockElsewhere(holder) !== undefined) return 'unknown';
   const alive = pidAlive(holder.pid);
   if (alive === false) return 'gone';
   if (!alive || !completeStart(holder.start)) return 'unknown';
@@ -287,10 +302,10 @@ function ownership(holder: Holder, startOf: typeof processStart): 'same' | 'gone
 
 // Unknown blocks takeover but cannot authorize local join or release handoff.
 export function holderAlive(holder: Holder): boolean {
-  return ownership(holder, processStart) !== 'gone';
+  return ownership(holder, lockStart) !== 'gone';
 }
 
-export function heldBy(holder: Holder, pid: number, startOf: typeof processStart = processStart): boolean {
+export function heldBy(holder: Holder, pid: number, startOf: typeof processStart = lockStart): boolean {
   return holder.pid === pid && ownership(holder, startOf) === 'same';
 }
 
@@ -322,7 +337,7 @@ function reserveReclaim(file: string) {
 
 export function tryLock(file: string, log: (line: string) => void): Holder | (() => void) {
   const { id: machine, host } = ownMachine();
-  const start = processStart(process.pid);
+  const start = lockStart(process.pid);
   const body = JSON.stringify({
     pid: process.pid,
     ...(start === undefined ? {} : { process_start: start }),
@@ -341,17 +356,17 @@ export function tryLock(file: string, log: (line: string) => void): Holder | (()
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   // Whoever is creating it this instant has made the file and not yet written into it.
-  let holder = readLock(file, true);
+  let holder = readClaim(file);
   for (let attempt = 0; !holder && attempt < 3; attempt += 1) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    holder = readLock(file, true);
+    holder = readClaim(file);
   }
   if (!holder) throw new Error(`锁文件 ${file} 读不出 pid 或身份信息；确认持有它的进程已经不在之后删掉它`);
   if (holderAlive(holder)) return holder;
   const guard = reserveReclaim(file);
   try {
     // The first observation may already be obsolete. Only this one authorizes removal.
-    const current = readLock(file, true);
+    const current = readClaim(file);
     if (!current) throw new Error(`锁文件 ${file} 已变化或读不出 pid，不能接管`);
     if (holderAlive(current)) return current;
     log(`锁文件的进程 ${current.pid} 已不在，覆盖`);
