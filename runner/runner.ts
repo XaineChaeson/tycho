@@ -509,7 +509,7 @@ export function createRunner(options: RunnerOptions) {
     const login = loginOf(run);
     const machine = machineOf(run)!;
     const recorded = snapshotOf(run);
-    if (login.credential === 'missing') return false;
+    if (login.credential === 'missing' || !ledger.launchAuthorized(run.task_id, login.id, machine)) return false;
     if (loginRefused(ledger.loginState(login.id), recorded.credential_ref ?? null)) return false;
     if (!recorded.login || !sameConfig(recorded.login, loginConfig(login))) return false;
     if (!recorded.machine || !sameConfig(recorded.machine, machineConfig(machine))) return false;
@@ -645,7 +645,7 @@ export function createRunner(options: RunnerOptions) {
     const candidates = available.map((machine, index) => ({ machine, index,
       runs: active.filter((run) => runMachineKey(run) === machineKey(machine)),
     })).filter(({ machine, runs }) => {
-      if (tried.has(machine.id)) return false;
+      if (tried.has(machine.id) || !ledger.computeAcceptsDispatch(machine)) return false;
       if (machineCap > 0 && runs.length >= machineCap) return false;
       const contact = contactOf(machine);
       if (contact.up === false && monotonic() - contact.failedAt < options.cooldownMs()) return false;
@@ -1862,10 +1862,10 @@ export function createRunner(options: RunnerOptions) {
     // database is everyone's problem and goes through.
     // A signal that fires ends it between Runs: one call in flight can take minutes. The
     // check is inside the queue, where a Run's turn can come long after the stop.
-    async recover(signal?: AbortSignal): Promise<({ runId: string; verdict: Verdict } | { runId: string; error: string })[]> {
+    async recover(signal?: AbortSignal, batch?: readonly RunRow[]): Promise<({ runId: string; verdict: Verdict } | { runId: string; error: string })[]> {
       const results = [];
-      ledger.continueStranded();
-      for (const run of ledger.listActiveRuns()) {
+      if (!batch) ledger.continueStranded();
+      for (const run of batch ?? ledger.listActiveRuns()) {
         try {
           const verdict = await serial(run.id, async () => (signal?.aborted ? undefined : verifyLocked(run.id)));
           if (!verdict) return results;

@@ -66,7 +66,7 @@ import { startService } from '../service/main.ts';
 import { readSchemaV66Sql } from './v67-store-fixture.ts';
 import { consoleApp } from './console-helpers.ts';
 import { signIn, stage, until } from './stage.ts';
-import { fixture, OUTPUT_AVAILABLE, USER } from './helpers.ts';
+import { DONE, fixture, OUTPUT_AVAILABLE, USER } from './helpers.ts';
 
 const SCHEMA_V67_URL = new URL('./fixtures/ledger/schema-v67.sql', import.meta.url);
 const readSchemaV67Sql = (): string => readFileSync(SCHEMA_V67_URL, 'utf8');
@@ -1358,4 +1358,45 @@ test('Console HTTP API exposes redacted provider diagnostics, read-only compute 
   const unwiredParkText = await unwiredPark.text();
   assert.equal(unwiredParkText.includes(secret), false);
   assert.equal(JSON.parse(unwiredParkText).code, 'PROVIDER_UNCONFIGURED');
+});
+
+test('slow pool inventory holds its instance while a different project starts and settles', async t => {
+  const host = stage(t);
+  const registry = createComputeProviderRegistry();
+  const provider = makeProvider({ capabilities: { authoritativeStatus: true } });
+  registry.register({ kind: provider.kind, create: () => provider });
+  const first = await host.start({ computeProviders: registry });
+  const poolId = 'delayed';
+  const { token } = first.ledger.nodePools.createPool({
+    id: poolId, name: poolId, provider_binding: { kind: provider.kind, config: {} },
+  }, USER);
+  const machine = first.ledger.redeemPoolJoin({
+    poolId, poolToken: token, claimHash: hashOf('claim'), machineId: 'slow',
+    facts: { node_id: '3'.repeat(32), name: 'slow', hostname: 'slow', platform: 'linux' },
+    tokenHash: hashOf('test'), ephemeral: false, externalId: 'slow-instance',
+  }, USER);
+  await host.stop(first);
+  const entered = deferred();
+  const release = deferred();
+  let expired = false;
+  provider.onStatus = async () => { entered.release(); await release.promise; };
+  provider.statusOutcome = { state: 'active', observedAt: iso(Date.now()) };
+  const boot = host.start({ computeProviders: registry });
+  await entered.promise;
+  const at = performance.now();
+  const timer = setTimeout(() => { expired = true; release.release(); }, 5000);
+  try {
+    const service = await boot;
+    const task = host.queued(service);
+    const run = await host.launched(service, task);
+    host.remote.finish(run.id, DONE);
+    await until(() => service.ledger.getTask(task.id).state === 'ready', '池外结算');
+    t.diagnostic(`B finished after ${Math.round(performance.now() - at)} ms, pool still held = ${!expired}`);
+    assert.equal(expired, false);
+    assert.equal(service.ledger.computeAcceptsDispatch(machine), false);
+    release.release();
+    await until(() => service.ledger.computeAcceptsDispatch(machine), '恢复池内派发');
+    assert.deepEqual(provider.calls, []);
+    assert.deepEqual(provider.statusCalls, ['slow-instance']);
+  } finally { clearTimeout(timer); release.release(); }
 });

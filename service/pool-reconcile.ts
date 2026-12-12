@@ -1,15 +1,3 @@
-// The host's slow clock over the elastic pools (docs/design/node-pools.md §7): every pool whose
-// provider is configured is asked, on the retention pass and on the start-up inventory, what became
-// of its instances and of the operations this host issued and never heard back about.
-//
-// One pool's pass answers both halves, because `reconcilePool` runs the open-operation pass and the
-// instance pass together. A pool with no provider configured is not asked at all: there is nobody
-// to answer, and a wrong guess here is a destroy. One pool that fails is said and the next one
-// still runs; the calls themselves are read-only status reads, and every write they lead to is the
-// ledger's own decision (service/pool-lifecycle-reconcile.ts).
-//
-// One pass at a time: the timer and the start-up inventory never overlap, and a caller that asks
-// while a pass is under way gets that same pass's answer.
 import type { Ledger } from './ledger.ts';
 
 export interface PoolReconcileOptions {
@@ -23,21 +11,32 @@ export interface PoolReconcileOptions {
   // timer, and only the timer's interval is the pool's clock. Absent: every call is a pass.
   intervalMs?: () => number;
   now?: () => number;
+  onReady?: (poolId: string) => void;
 }
 
 export interface PoolReconciler {
   // Every configured pool, and every pool that still has an open operation (one in a pool whose
   // provider was removed is reported as held, not silently dropped).
-  runOnce(signal?: AbortSignal): Promise<void>;
+  runOnce(signal?: AbortSignal, inventory?: boolean): Promise<void>;
+  pending(poolId: string): boolean;
+  idle(): Promise<unknown>;
 }
 
 export function createPoolReconciler(options: PoolReconcileOptions): PoolReconciler {
   const { ledger } = options;
   const now = (): number => (options.now ? options.now() : Date.now());
-  let current: Promise<void> | undefined;
-  // When this host last started a pass. The attempt, not a success: a provider that cannot be
-  // reached is asked again on the next tick, not on every retention pass in between.
-  let lastPassAt: number | null = null;
+  const current = new Map<string, Promise<void>>();
+  const pending = new Set<string>();
+  const lastPass = new Map<string, number>();
+  const queue: (() => Promise<void>)[] = [];
+  let running = 0;
+
+  function pump(): void {
+    while (running < 4 && queue.length) {
+      running++;
+      void queue.shift()!().finally(() => { running--; pump(); });
+    }
+  }
 
   // The pools a pass has to ask about, deduplicated and in a stable order.
   function poolIdsToAsk(): string[] {
@@ -54,31 +53,48 @@ export function createPoolReconciler(options: PoolReconcileOptions): PoolReconci
     return [...ids];
   }
 
-  async function pass(signal?: AbortSignal): Promise<void> {
-    // Before the reads: a stopped or degraded ledger must not be read for pool facts either, and
-    // the recovery timer can fire once more while it is being closed.
-    if (options.blocked()) return;
-    const intervalMs = options.intervalMs?.();
-    if (lastPassAt !== null && intervalMs !== undefined && Number.isFinite(intervalMs) && intervalMs > 0
-      && now() - lastPassAt < intervalMs) return;
-    lastPassAt = now();
-    for (const poolId of poolIdsToAsk()) {
-      if (options.blocked()) return;
+  function schedule(poolId: string, signal?: AbortSignal): Promise<void> {
+    const active = current.get(poolId);
+    if (active) return active;
+    const done = Promise.withResolvers<void>();
+    current.set(poolId, done.promise);
+    queue.push(async () => {
       try {
+        if (signal?.aborted || options.blocked()) return;
+        lastPass.set(poolId, now());
         const outcomes = await ledger.computePool.reconcilePool(poolId, signal);
         for (const outcome of outcomes) {
           if (outcome.error) options.log(`算力池 ${poolId} 操作 ${outcome.operationId} 核实失败：${outcome.error.message}`);
         }
+        if (!signal?.aborted && !options.blocked() && pending.delete(poolId)) options.onReady?.(poolId);
       } catch (err) {
         options.log(`算力池 ${poolId} 定期核实异常：${String(err)}`);
+      } finally {
+        current.delete(poolId);
+        done.resolve();
       }
-    }
+    });
+    return done.promise;
   }
 
   return {
-    runOnce(signal?: AbortSignal): Promise<void> {
-      current ??= pass(signal).finally(() => { current = undefined; });
-      return current;
+    pending: id => pending.has(id),
+    idle: () => Promise.all(current.values()),
+    async runOnce(signal, inventory = false) {
+      if (signal?.aborted || options.blocked()) return;
+      const ids = new Set(poolIdsToAsk());
+      const interval = options.intervalMs?.() ?? 0;
+      const work: Promise<void>[] = [];
+      for (const id of lastPass.keys()) if (!ids.has(id)) lastPass.delete(id);
+      for (const id of pending) if (!ids.has(id) && !current.has(id)) pending.delete(id);
+      for (const id of ids) {
+        if (inventory) pending.add(id);
+        const last = lastPass.get(id);
+        if (!inventory && !current.has(id) && last !== undefined && now() - last < interval) continue;
+        work.push(schedule(id, signal));
+      }
+      pump();
+      await Promise.all(work);
     },
   };
 }

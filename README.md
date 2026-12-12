@@ -36,6 +36,7 @@ DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead
 
 | Decision | Where to look |
 | --- | --- |
+| Work still waiting after a restart | The host checks machines, pools and lead processes separately. Other projects can use available capacity. An unconfirmed start still occupies a slot. Check the original task timeline before taking action. |
 | Check runtime and waits | Execution & Models shows the effective login and working directory. Task cards in the chat sidebar show the known dispatch blocker. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
 | Route a task | Ask the project lead to list permitted logins, expand their models and efforts, and pass the chosen account names to the task in fallback order. Tasks without a route keep the global slot order and optional executor preference. |
 | Run the project lead or a lead on a machine | Both carry the same four settings: where it runs (Host, or named machines with a queue-or-fall-back-to-Host rule while they are away) and what it may do there — read-only orchestration, or the owner’s `controller` grant to change files and run commands directly in that machine’s working directory. An agent may propose either, but handing out `controller` is always L2: it waits for your approval, says so in words in the diff, and reverts in one click. A turn that came in from the internet is read-only whatever the grant, and a machine whose client has not declared it hosts such turns makes the turn wait rather than run read-only. |
