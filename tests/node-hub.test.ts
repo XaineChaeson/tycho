@@ -652,3 +652,35 @@ test('managed version drain preserves running surveys and receipts and opens on 
   nodes.report(machine.id, start!.id, true, {});
   await next;
 });
+
+test('兼容节点仅在缺包或下载退避的有效期内接新活，旧回报、换版与协议拒绝仍排空', async t => {
+  let at = 1000;
+  const nodes = createNodes({ ...NODES_TUNED, ledger: fixture(t, {}, false).ledger, hostRelease: '1.6.1', now: () => at });
+  const id = nodes.approve(nodes.register(FACTS).code, USER)!.id;
+  const retry = { target: '1.6.1', reason: 'missing' as const, remaining_ms: 200 };
+  const poll = (release_retry?: typeof retry, bounded_output = 1) => nodes.poll(id, {
+    facts: { ...FACTS, tycho_version: '1.6.0', auto_update: true, release_retry }, runs: [], bounded_output, output_ready: true,
+  });
+  await poll();
+  nodes.noteRelease(id, { version: '1.6.0', upgrade: { state: 'failed', target: '1.6.1', detail: '没有包' } });
+  assert.equal(nodes.releaseDraining(id), true);
+  await poll(retry);
+  assert.equal(nodes.releaseDraining(id), false);
+  const pending = nodes.send(id, { kind: 'prepare', run_dir: 'tasks/new/runs/2' });
+  const cmd = await poll(retry);
+  assert.equal(cmd?.kind, 'prepare');
+  at += 200;
+  assert.equal(nodes.releaseDraining(id), true);
+  nodes.report(id, cmd!.id, true, {});
+  await pending;
+  await poll({ ...retry, target: '1.6.2' });
+  assert.equal(nodes.releaseDraining(id), true);
+  await poll(retry, 0);
+  assert.equal(nodes.releaseDraining(id), true);
+  await poll(retry);
+  nodes.noteProtocol(id, 6);
+  assert.equal(nodes.releaseDraining(id), true);
+  nodes.clearProtocol(id);
+  await poll();
+  assert.equal(nodes.releaseDraining(id), true);
+});
