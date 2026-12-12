@@ -39,6 +39,13 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
 
+**Switching between v1.6.1 and v1.6.2**
+
+1. Stop accepting new tasks and inputs. Let inputs with explicit model, effort or route choices finish, then pause dispatch. If a launch acknowledgment is missing, check the original run. Wait for confirmation before switching versions or dispatching again.
+2. Inspect interrupted messages separately for each project router and domain lead. Check committed operations against their actual results. Preserve the records and avoid bulk retries. Verify a full backup, upgrade the Host first and check node versions. Refresh the Console and compare requested and confirmed settings in the task receipt.
+3. Repeat the checks and backup before returning to v1.6.1. Confirm that the new Host and lead processes have exited. Verify the installation record and ledger schema 71. Switch back to the old program and keep the current ledger and sessions. The old routing and recovery issues may recur. Pause affected routes and inspect each lead’s queue.
+4. If you paused dispatch for this change, verify the running Host, node versions and outstanding work. Choose **Resume dispatch** and reopen intake only when it is safe to proceed.
+
 ## Keep chatting after changing a lead’s login or model
 
 Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.

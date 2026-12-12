@@ -7,6 +7,16 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-13
+
+- **Worker model selection.** Tycho checks the model, effort and target machine before removing duplicate logins. This lets a later matching entry run. The picker saves a required effort together with the model. On phones the close button stays visible as the list scrolls. Before launch, the Host rechecks the original login and the settings frozen for that run. [#197](https://github.com/XaineChaeson/tycho/pull/197)
+- **Domain lead recovery.** After ledger writes recover, a busy project router no longer blocks a lead’s next message. Live turns finish normally. Interrupted messages stay available for inspection without automatic replay. [#199](https://github.com/XaineChaeson/tycho/pull/199)
+- **Test isolation.** Test processes protect default data, program and executor paths under both the initial home and the system account’s home, even when a child starts with an empty environment. [#200](https://github.com/XaineChaeson/tycho/pull/200)
+
+Isolated checks used temporary SQLite ledgers. Six dispatch cases combined inherited or overridden tiers with default, routed or explicitly selected inputs on a simulated node. Recovery tests varied router and lead activity across two projects. These checks cover correctness only.
+
+Before switching versions, drain inputs with explicit choices or routes, reconcile uncertain launches against the original runs and back up. Upgrade the Host first. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.1, verify shutdown and installation compatibility, keep the ledger and sessions, and pause affected routes.
+
 ## [1.6.1] - 2026-12-13
 
 - **Project lists.** The Host reads the machine inventory and login states once per full list response, including replies to grouping, reordering and category renaming. It checks access per project and reads fresh data on the next request. The sidebar summary still skips the machine inventory. [#196](https://github.com/XaineChaeson/tycho/pull/196)
