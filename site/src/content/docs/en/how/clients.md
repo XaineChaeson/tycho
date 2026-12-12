@@ -25,7 +25,9 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 ## Resume your draft after reading history
 
-Use the picker beneath the composer to open **Past chat #1** or the read-only unsegmented history. Choose **Back to current chat** above the messages to return to #2 and continue your draft. Refresh keeps the history view open. Browser Back and Forward retrace the chats you visited.
+Start a draft in **Current chat #2**. Click the picker beneath the composer or press Tab to reach it and open the list with your keyboard. Choose **Past chat #1** or the read-only unsegmented history.
+
+Focus moves to **Back to current chat** above the messages. Press Enter or click the link to return to #2 and continue your draft. Refresh keeps the history view open. Browser Back and Forward retrace the chats you visited.
 
 To start a separate topic, choose **New chat** beside the current composer and confirm. The previous conversation then appears in the history picker.
 

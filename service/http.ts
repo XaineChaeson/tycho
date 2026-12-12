@@ -5939,7 +5939,7 @@ export function createHttp(options: HttpOptions) {
         if (body.machine_ids !== undefined && (!Array.isArray(body.machine_ids) ||
           !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
         const queued = options.executorUpdates.triggerUpdate({
-          executor,
+          executor, expectedVersion: body.target_version, approvals: body.approvals,
           machineIds: body.machine_ids as string[] | undefined,
           outdatedOnly: body.outdated_only === true,
           trigger: 'manual',

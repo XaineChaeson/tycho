@@ -37,7 +37,7 @@ import {
   type OutboxNotificationRecord,
   type QuietHoursWindow,
 } from './notification-routing.ts';
-import { isUncertainOutboxError, type OutboxRow, type OutboxSettlementOutcome } from './outbox.ts';
+import { awaitingReceipt, isUncertainOutboxError, type OutboxRow, type OutboxSettlementOutcome } from './outbox.ts';
 import { SETTINGS } from './settings.ts';
 import { workSummaries } from './work-summary.ts';
 
@@ -728,11 +728,11 @@ export function createPushes(db: Db, deps: CreatePushesDeps) {
 
   function reconcileBatch(batchKey: string, input: BatchReconcileInput, ctx: Ctx = { actor: 'service' }): DigestBatchRecord {
     const current = notificationStore.getBatch(batchKey);
-    if (current !== null && input.outcome === 'not_delivered') {
-      const rows = outboxRowsForBatch(batchKey);
-      if (rows.some((row) => row.state === 'sent' || row.state === 'pending')) {
-        throw new InputError('该汇总批次已有渠道确认送达或仍在发送中，不能按未送达释放整批重发');
-      }
+    const rows = outboxRowsForBatch(batchKey);
+    if (rows.some(awaitingReceipt)) throw new InputError('还有通知正在发送，请稍后核对');
+    if (current !== null && input.outcome === 'not_delivered'
+        && rows.some(row => row.state !== 'given_up')) {
+      throw new InputError('该汇总批次已有渠道确认送达或仍在发送中，不能按未送达释放整批重发');
     }
     const next = router.reconcileBatch(batchKey, input);
     if (input.outcome === 'delivered') {
@@ -838,8 +838,8 @@ export function createPushes(db: Db, deps: CreatePushesDeps) {
         return;
       }
       const rows = outboxRowsForBatch(batch.batchKey);
-      const hasPending = rows.some((r) => r.state === 'pending');
-      const hasUncertain = outcome === 'unknown' || rows.some((r) => r.state === 'given_up' && isUncertainOutboxError(r.error));
+      const hasPending = rows.some((r) => r.state === 'pending' || awaitingReceipt(r));
+      const hasUncertain = outcome === 'unknown' || rows.some((r) => r.state === 'given_up' && !awaitingReceipt(r) && isUncertainOutboxError(r.error));
       const hasSent = rows.some((r) => r.state === 'sent');
       const hasActiveFailure = rows.some((r) => r.state === 'given_up' && !isUncertainOutboxError(r.error) && r.error !== '通道未启用');
 
@@ -879,8 +879,8 @@ export function createPushes(db: Db, deps: CreatePushesDeps) {
     if (record === null || record.batchKey !== null || record.status !== 'pending') return;
 
     const rows = outboxRowsForExternalId(externalId);
-    const hasPending = rows.some((r) => r.state === 'pending');
-    const hasUncertain = outcome === 'unknown' || rows.some((r) => r.state === 'given_up' && isUncertainOutboxError(r.error));
+    const hasPending = rows.some((r) => r.state === 'pending' || awaitingReceipt(r));
+    const hasUncertain = outcome === 'unknown' || rows.some((r) => r.state === 'given_up' && !awaitingReceipt(r) && isUncertainOutboxError(r.error));
     const hasSent = rows.some((r) => r.state === 'sent');
     const hasActiveFailure = rows.some((r) => r.state === 'given_up' && !isUncertainOutboxError(r.error) && r.error !== '通道未启用');
 
@@ -964,8 +964,8 @@ export function createPushes(db: Db, deps: CreatePushesDeps) {
         if (push.route_status === null && push.state === 'open') return 'held';
         if (push.route_status === 'pending' && push.delivery_tier === 'digest') return 'held';
       }
-      const outbox = db.get<{ state: 'pending' | 'sent' | 'given_up' }>(`
-        SELECT state FROM outbox
+      const outbox = db.get<Pick<OutboxRow, 'state' | 'error'>>(`
+        SELECT state, error FROM outbox
         WHERE json_valid(payload_json)
           AND (
             json_extract(payload_json, '$.external_id') = ?
@@ -975,7 +975,7 @@ export function createPushes(db: Db, deps: CreatePushesDeps) {
             ))
           )
         ORDER BY rowid DESC LIMIT 1`, key, key);
-      return outbox?.state ?? 'unknown';
+      return outbox && awaitingReceipt(outbox) ? 'pending' : outbox?.state ?? 'unknown';
     },
 
     // The Router's sentence for a result (§2.1): it takes the place of the service's words while

@@ -26,4 +26,8 @@ The host records intent before launch, permits one active run per task and settl
 
 Approval, installer takeover, switching, health checks and rollback have separate evidence. Match the attempt ID because a version can be installed more than once. When a node switches clients during a run, its original watch still owns the output and exit record. The Host resumes both logs at their saved offsets and settles that run once.
 
+The host records each notification attempt before sending. Even if it stopped immediately after that write, the record alone cannot show whether the message went out. A saved Weixin receipt for the complete message lets the host record success after restart. Channel acceptance does not prove the recipient read the message. Notices without sufficient evidence wait in [Inbox](/tycho/en/how/inbox/) for you to check.
+
+WeCom and Weixin each process their own queue. While one waits for a receipt, the other can send. After a definite refusal, the host backs off and retries according to your settings. Later notifications for that conversation wait their turn.
+
 [Read the graph and timeline](/tycho/en/how/trace-run/) · [Restore from backup](/tycho/en/how/operate-host/)

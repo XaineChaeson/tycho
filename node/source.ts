@@ -31,6 +31,7 @@ import { isAlive } from '../service/lock.ts';
 import { renameSyncWithRetry, renameWithRetry } from '../shared/fs-retry.ts';
 import { githubHttpsUrl } from '../shared/github-remote.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
+import { checkManagedBinding } from './workspace-continuation.ts';
 import type { RunBox } from './runbox.ts';
 import { acquireWorkspace, releaseWorkspace, safeWorkspaceKey, type AcquiredWorkspace } from './thread-worktree.ts';
 
@@ -554,6 +555,8 @@ export interface ManagedRepoWorkspaceSpec {
 
 export interface TaskWorkspaceRecord {
   version: 1;
+  run_id?: string;
+  auth_domain?: string;
   task_id: string;
   binding_key: string;
   key: string;
@@ -566,6 +569,7 @@ export interface TaskWorkspaceRecord {
 }
 
 export interface RunWorkspaceRef {
+  lease_id?: string;
   dir: string;
   repo_root: string;
   worktrees_root: string;
@@ -657,17 +661,19 @@ function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(tmp, path);
 }
 
-function recordTaskWorkspace(box: RunBox, bindingKey: string, acquired: AcquiredWorkspace, generation: number): void {
+function recordTaskWorkspace(box: RunBox, spec: ManagedRepoWorkspaceSpec, acquired: AcquiredWorkspace): void {
   const record: TaskWorkspaceRecord = {
     version: 1,
     task_id: box.taskId,
-    binding_key: bindingKey,
+    binding_key: spec.binding_key,
+    run_id: box.runId,
+    auth_domain: spec.auth_domain,
     key: acquired.key,
     repo_root: acquired.repoRoot,
     worktrees_root: acquired.worktreesRoot,
     dir: acquired.dir,
     branch: acquired.branch,
-    generation,
+    generation: spec.generation,
     recorded_at: new Date().toISOString(),
   };
   writeJsonAtomic(join(box.taskDir, TASK_WORKSPACES_DIR, `${acquired.key}.json`), record);
@@ -675,6 +681,7 @@ function recordTaskWorkspace(box: RunBox, bindingKey: string, acquired: Acquired
 
 function recordRunWorkspaceRef(box: RunBox, acquired: AcquiredWorkspace, generation: number): void {
   const ref: RunWorkspaceRef = {
+    lease_id: acquired.leaseId,
     dir: acquired.dir,
     repo_root: acquired.repoRoot,
     worktrees_root: acquired.worktreesRoot,
@@ -977,6 +984,12 @@ export async function prepareRunSource(
     return WORKSPACE_BROKEN(`工作区绑定键 ${spec.binding_key} 与来源绑定键 ${source.binding_key} 不一致`);
   }
   const repoRoot = managedRepoRootOf(box, spec.auth_domain, fetch, workdirRoot);
+  const managed = { box, spec, url: source.url, fetchUrl: fetch.url };
+  try {
+    checkManagedBinding(managed, repoRoot);
+  } catch (error) {
+    return (error as Error).message;
+  }
   const ensured = await ensureManagedClone(box, repoRoot, spec.key, fetch, source.url, log);
   if (typeof ensured === 'string') return ensured;
   let acquired: AcquiredWorkspace;
@@ -984,6 +997,7 @@ export async function prepareRunSource(
     acquired = await acquireWorkspace(
       {
         repoRoot: ensured.repoRoot,
+        managed,
         key: spec.key,
         generation: spec.generation,
         ...(ensured.baseCommit === undefined ? {} : { baseCommit: ensured.baseCommit }),
@@ -998,7 +1012,7 @@ export async function prepareRunSource(
     return (error as Error).message;
   }
   try {
-    recordTaskWorkspace(box, source.binding_key, acquired, spec.generation);
+    recordTaskWorkspace(box, spec, acquired);
     recordRunWorkspaceRef(box, acquired, spec.generation);
   } catch (error) {
     await releaseWorkspace(acquired, { mode: 'keep' }).catch(() => {});

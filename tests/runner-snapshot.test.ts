@@ -160,7 +160,9 @@ test('the brief says where the code is for each kind of source, and that there i
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   const repo = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, source: { kind: 'repo', url: 'https://example.test/a.git', binding_key: 's-one-1a2b3c4d' } }).brief;
   assert.match(repo, /当前工作目录为 `https:\/\/example\.test\/a\.git` 的任务仓库副本/);
+  assert.match(repo, /留在原分支提交.*git push origin HEAD:refs\/heads.*远端分支/);
   const folder = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS, source: { kind: 'folder', path: '/srv/project', binding_key: 's-two-5e6f7a8b' } }).brief;
+  assert.doesNotMatch(folder, /git push/);
   assert.match(folder, /当前工作目录为本机目录 `\/srv\/project`（非 tycho 管理）/);
   const none = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS }).brief;
   assert.match(none, /当前工作目录为空任务目录/);

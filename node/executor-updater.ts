@@ -452,6 +452,7 @@ export function trimOutputTail(stdout: string, stderr: string, maxChars = EXECUT
 }
 
 export interface RunExecutorUpdateOptions {
+  approved?: { plan: Extract<UpdaterPlan, { kind: 'run' }>; prefix?: string; target?: string };
   executor: string;
   installedPath?: string;
   timeoutMs?: number;
@@ -464,6 +465,7 @@ export interface RunExecutorUpdateOptions {
 }
 
 export interface RunExecutorUpdateOutcome {
+  unconfirmed?: boolean;
   ok: boolean;
   method: string;
   error?: string;
@@ -483,13 +485,17 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const fsDeps = options.fs ?? {};
-  const plan = resolveExecutorUpdaterPlan(options.executor, options.installedPath, env, platform, fsDeps);
+  const plan = options.approved?.plan ?? resolveExecutorUpdaterPlan(options.executor, options.installedPath, env, platform, fsDeps);
   if (plan.kind === 'disabled') return { ok: false, method: 'disabled', error: plan.reason };
   if (plan.kind === 'unsupported') return { ok: false, method: 'unsupported', error: plan.reason };
 
   const timeoutMs = plan.timeoutMs ?? options.timeoutMs ?? DEFAULT_EXECUTOR_UPDATE_TIMEOUT_MS;
   let ephemeralCacheDir: string | undefined;
+  const approved = options.approved;
   let baseArgv = [...plan.argv];
+  if (approved?.target && plan.ephemeralNpmCache && !plan.verifiedNpmPrefix) {
+    baseArgv = baseArgv.map(arg => arg.replace(/@latest$/, '@' + approved.target));
+  }
   let baseExtraEnv: Record<string, string> | undefined = plan.extraEnv ? { ...plan.extraEnv } : undefined;
   if (plan.ephemeralNpmCache) {
     ephemeralCacheDir = mkdtempSync(join(tmpdir(), 'tycho-npm-cache-'));
@@ -516,7 +522,7 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
   }));
 
   const ensureDir = fsDeps.mkdirSync ?? ((dir: string) => mkdirSync(dir, { recursive: true }));
-  const canRelocate = plan.ephemeralNpmCache && plan.verifiedNpmPrefix === undefined;
+  const canRelocate = !approved && plan.ephemeralNpmCache && plan.verifiedNpmPrefix === undefined;
   const managedPrefix = canRelocate ? managedCliPrefix(env, platform) : undefined;
   const inferredPrefix = canRelocate ? inferNpmPrefix(options.installedPath, platform, fsDeps) : undefined;
 
@@ -539,7 +545,14 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
     }
   }
 
-  const canProxyFallback = plan.method !== 'custom'
+  if (approved?.prefix) {
+    if (approved.prefix === managedCliPrefix(env, platform) && !plan.verifiedNpmPrefix) {
+      ensureDir(approved.prefix);
+      activeMethod = 'npm-tycho-local';
+    }
+    argv = [...baseArgv, '--prefix', approved.prefix];
+  }
+  const canProxyFallback = !approved && plan.method !== 'custom'
     && hasProxyEnv(env)
     && (
       plan.ephemeralNpmCache === true
@@ -597,6 +610,7 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
       return {
         ok: false,
         method: activeMethod,
+        ...(answer.owed === undefined ? {} : { unconfirmed: true }),
         error: `${answer.failure ?? `${actionLabel}命令 ${argv[0]} 执行失败`}${claudeDesktopHint}`,
         ...(output ? { output } : {}),
       };

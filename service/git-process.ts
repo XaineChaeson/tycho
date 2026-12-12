@@ -5,16 +5,18 @@ import { selectProcesses } from '../node/hostprocess.ts';
 const exec = promisify(execFile);
 
 export async function runGitProcess(args: readonly string[], options: {
-  cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; maxBuffer?: number;
+  input?: string; cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; maxBuffer?: number;
 }): Promise<{ stdout: string; stderr: string }> {
-  const { timeout, signal, ...rest } = options;
+  const { timeout, signal, input, ...rest } = options;
   const deadline = timeout ? AbortSignal.timeout(timeout) : undefined;
   const stop = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline;
   stop?.throwIfAborted();
   const result = exec('git', args, { ...rest, encoding: 'utf8', windowsHide: true });
   const child = result.child;
-  // Match the noninteractive stdin of the synchronous Git commands.
-  child.stdin?.end();
+  // A Git that rejects an option may close its pipe before the ref transaction
+  // arrives. Report the command failure instead of an unhandled stream error.
+  if (input !== undefined) child.stdin?.on('error', () => child.kill());
+  child.stdin?.end(input);
   let ending: Promise<void> | undefined;
   function endCommand(): void {
     // A transport can hold the pipes beyond Git's exit. Preserve execFile's timeout behavior.

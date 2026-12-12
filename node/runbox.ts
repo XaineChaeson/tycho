@@ -27,6 +27,7 @@ import { InventoryFault } from './output-inventory.ts';
 import { isDesktopMetadata } from './desktop-metadata.ts';
 import { taskCachePaths, verifyTaskHomeOutputs } from './task-home-retention.ts';
 import { readSourceHead } from './source-head.ts';
+import { linkedAdmin, threadWorkspaceKey } from './workspace-continuation.ts';
 import { acquireWorkspace, inspectWorkspace, pruneStaleLeases, releaseWorkspace } from './thread-worktree.ts';
 
 export type LeftBehind = 'none' | 'some' | 'unverified';
@@ -618,6 +619,12 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
     } catch (error) {
       throw new Error(`这个任务的工作区登记读不出来，不能清理：${(error as Error).message}`);
     }
+    if (record.key !== threadWorkspaceKey(taskId, record.binding_key, record.generation)
+        || basename(file) !== record.key + '.json' || record.branch !== 'tycho/thread/' + record.key
+        || record.worktrees_root !== join(record.repo_root, '.git', 'tycho-worktrees')
+        || record.dir !== join(record.worktrees_root, record.key)) {
+      throw new Error('工作区登记身份或路径不符，不能清理');
+    }
     if (!existsSync(record.repo_root)) {
       verified.push({ file, record, needsRemove: false });
       continue;
@@ -648,6 +655,7 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
       }
     }
     if (inspected.exists) {
+      linkedAdmin(join(record.repo_root, '.git'), record.dir, record.key);
       if (!inspected.worktreeOfRepo) {
         throw new Error(`这个任务的工作区 ${record.key}（${inspected.dir}）不是受管仓库的 worktree，身份核验未通过，不能清理`);
       }

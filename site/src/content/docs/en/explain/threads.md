@@ -19,6 +19,14 @@ A thread holds one goal and its revisions. The host records the dispatch intent 
 
 To find an earlier delivery, open Dispatch or Threads, select **All**, and load older entries at the bottom of the list. On refresh the host keeps recent completions and pinned threads per project. It checks other threads still within the resumption window in batches for a usable session. Older entries remain in history.
 
+## Continue after opening a PR
+
+Commit on the managed `tycho/thread/…` branch. For example, run `git push origin HEAD:refs/heads/fix/example` and select `fix/example` as the PR head. Verify the remote tip and report `fix/example` in `branch` and the full commit ID in `commit`. The node automatically queries the remote branch with the local checkout’s name, so both receipt fields matter when names differ.
+
+If a Worker switched branches, the node checks the task, authorization, worktree registration and previous run’s completion. It can restore a clean tree when the Worker created the branch from the starting commit, the commits form a continuous sequence, and the registered branch is free and can fast-forward. Only the registered ref and HEAD change. The temporary branch, index and files stay intact.
+
+For a pre-existing branch, divergent history, uncommitted work, missing evidence from an older node or Git without `symref-update`, check the source preparation message. Preserve both tips and files, wait for the old process to exit and verify ownership before manual recovery. Legacy checkouts and project folders keep their original paths.
+
 <span id="step-ledger"></span>
 
 ## Return to the recorded run

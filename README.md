@@ -16,6 +16,8 @@ Release maintainers can authorize one exact main commit for publication or publi
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
 
+On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:
@@ -56,8 +58,9 @@ DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead
 | Adjust accounts, slots & pools | In **Accounts**, check quota and machine coverage, then edit the light and standard P1/P2/off slots in the same table. In **Machine Nodes**, compare Harness versions and queue updates for eligible nodes. A node with an unverified run shows its own hold. Shared records from settled runs on other nodes clear after the local process check. **Compute Pools** retains instance history and **Usage & Performance** shows consumption. |
 | Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |
 | Read a verified finding later | Inspect a recipient’s startup context in Memory, follow a Wiki link by page title to the cited page or section, or edit a private room page with live Markdown preview. |
+| Check a notification after a restart | The host records each attempt before sending. If delivery is uncertain, that notice waits in Inbox while other channels continue. Check the original chat before forcing a resend. |
 | Triage pending decisions | Open Inbox or chat to answer blocking questions with unified tactile decision cards and sticky detail actions, handle pending proposals and security cards at the end of chat, copy a one-time key before closing its box, and find receipts in their topic by decision time or in Inbox history, snooze or batch-confirm receipts from the dedicated non-occluding queue footer bar, and audit AI-handled items separately. |
-| Read older chat messages | At the top of the current or a past conversation, choose **Load earlier messages**. Choose **Back to current chat** above a read-only history to resume your draft. |
+| Read older chat messages | At the top of the current or a past conversation, choose **Load earlier messages**. To resume your draft, click **Back to current chat** or press Enter when the link has focus. |
 | Ask about part of a reply | Select the passage in chat. Choose **Quote** beside the selection to add it to your draft, or **Side Ask** to ask a separate question about it. |
 | Scan open dispatches & history | Open Dispatch or an agent’s Threads tab to focus on open (non-closed) work across Graph, Swimlanes, and List—with a top-bar **Open \| Last 48h \| All** switcher, a zero-active empty state with one-click recent completions, vertically centered causal trees (short trees center in the canvas), in-place batch expansion for 8+ subtasks, and footer pagination under **All**. The host keeps recent work per project and checks additional threads in batches to see which can resume. |
 | Check machine availability | Open **System → Overview**. Previously connected offline nodes and empty on-demand pools appear in the full self-check. If dispatch is waiting for a machine or a probe failed, follow the link to inspect the affected resource. |
@@ -68,6 +71,8 @@ DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead
 In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Select a security card in Inbox history to read its receipt immediately. Chat and Inbox handle security settings, passphrase changes and API key accounts. On a dsh account card, choose **DeepSeek Official** or enter a custom gateway’s address, protocol and models. Enter the API key in the card. Use **Check remote state** on a compute pool to refresh its member observations.
 
 If a node has no output capacity, the Machines page and `node.log` show which inventory check failed. Desktop metadata such as `.DS_Store` is skipped. After retention expires, a cold, resumable Codex thread keeps its session while the node reclaims disposable caches.
+
+In **Machine Nodes**, confirm the machines and target version. Queued CLI upgrades survive Host restarts. Independent installations can stay busy. Shared locations wait, and a lost response triggers a receipt check on the original node.
 
 Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global installations. Update the bundled CLI from DeepSeek Harness Desktop. [Node guide](https://xainechaeson.github.io/tycho/en/how/connect-machine/#update-dsh)
 
