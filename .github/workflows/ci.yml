@@ -56,9 +56,6 @@ jobs:
       - name: Test server & CLI
         run: npm test
 
-      - name: Test the pinned native dsh lead candidate
-        run: sh docs/spike/dsh-lead-preview/test.sh
-
       - name: Verify architecture, i18n, OSS hygiene & generated references
         shell: bash
         env:
@@ -85,6 +82,21 @@ jobs:
       - name: Run Wave 2 dense-data UI geometry and regression E2E gates
         working-directory: console
         run: npx playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts
+
+  native-dsh-lead:
+    name: Native dsh lead (pinned npm release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - run: npm ci
+      - run: sh docs/spike/dsh-lead-preview/test.sh
 
   desktop-rust:
     name: Desktop Rust Tests

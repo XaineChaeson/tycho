@@ -3226,38 +3226,21 @@ export function createSessionHost(options: SessionHostOptions) {
 
   // One scope's turn, one project's turns, or every turn under way.
   function interrupt(projectId?: string, leadId?: string | null): boolean {
-    if (projectId !== undefined) {
-      if (leadId !== undefined) {
-        const d = drivers.get(scopeKey(projectId, leadId));
-        if (!d) return false;
-        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-          return true;
-        }
-        return interruptDriver(d);
-      }
-      let any = false;
-      for (const d of everyDriver()) {
-        if (d.projectId !== projectId) continue;
-        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-          any = true;
-        } else {
-          any = interruptDriver(d) || any;
-        }
-      }
-      return any;
+    if (projectId !== undefined && leadId !== undefined) {
+      const d = drivers.get(scopeKey(projectId, leadId));
+      return d ? interruptScope(d) : false;
     }
     let any = false;
     for (const d of everyDriver()) {
-      if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-        void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-        any = true;
-      } else {
-        any = interruptDriver(d) || any;
-      }
+      if (projectId === undefined || d.projectId === projectId) any = interruptScope(d) || any;
     }
     return any;
+  }
+
+  function interruptScope(d: Driver): boolean {
+    if (!d.remoteActive || !options.remoteLeadTurn?.stopTurn) return interruptDriver(d);
+    void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
+    return true;
   }
 
   // §4: a call belongs to the process whose token it shows, the turn that process is in, the
@@ -3386,7 +3369,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (opts.interrupt && d.turn) {
         interruptDriver(d);
         if (d.draining) await Promise.race([d.draining, sleep(stopGraceMs())]);
-      } else if (opts.interrupt && d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+      } else if (opts.interrupt && d.remoteActive && options.remoteLeadTurn?.stopTurn) {
         await options.remoteLeadTurn.stopTurn(d.projectId, d.leadId).catch(() => {});
       }
       if (d.proc && (opts.interrupt || !d.turn)) {

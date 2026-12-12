@@ -38,6 +38,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   const requests: { text: string; tools: string[]; model: string }[] = [];
   let hold = false;
   let incoming = Promise.withResolvers<void>();
+  let heldClosed = false;
   let mode: 'normal' | 'read' | 'repeat' | 'replay' | 'denied' | 'quota' | 'rate' | 'drop-before' | 'drop-after' = 'normal';
   const model = 'lead-fixture-route';
   const homeGateway = createServer(async (req, res) => {
@@ -53,6 +54,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     const text = JSON.stringify(body.messages);
     const tools = (body.tools ?? []).map(({ name }) => name);
     requests.push({ text, tools, model: body.model });
+    if (hold) res.once('close', () => { heldClosed = true; });
     incoming.resolve();
     if (hold) return;
     if (mode === 'quota' || mode === 'rate') {
@@ -280,6 +282,21 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   const remote = service.ledger.currentContext(pid)!;
   assert.equal(await state(await say('remote root continue')), 'processed');
   assert.equal(service.ledger.currentContext(pid)?.session_ref, remote.session_ref);
+
+  for (const scope of [null, lead.id]) {
+    hold = true;
+    heldClosed = false;
+    incoming = Promise.withResolvers();
+    const active = await say('cancel a managed dsh turn', scope ?? undefined);
+    await incoming.promise;
+    const stopped = await ui.post('/api/interrupt', { project_id: pid, lead_id: scope });
+    assert.equal(stopped.ok, true);
+    assert.deepEqual(await stopped.json(), { interrupted: true });
+    assert.equal(await state(active), 'unverified');
+    await until(() => heldClosed, 'managed dsh closes the cancelled provider request');
+    hold = false;
+    assert.equal(await state(await say('after managed dsh cancel', scope ?? undefined)), 'processed');
+  }
 
   for (const failure of ['rate', 'quota'] as const) {
     mode = failure;

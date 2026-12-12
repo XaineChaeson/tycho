@@ -23,6 +23,8 @@ description: "机器提供原生执行器，登录提供身份与额度。主机
 
 DeepSeek Harness（dsh）目前只接派发任务。在 `0.2.2-rc.5` 的隔离实测里，模拟登录失败、额度用完和临时限流时，ACP 返回同一条错误。按轮运行 headless 时，必需工具服务启动失败后仍可能回报完成。总控和分管在主机或托管机器上聊天，都请选择支持负责人会话的执行器。 [实测记录与复现](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 
+聊天里的中断可以停止托管总控或分管的当前回合。
+
 原生 dsh 候选用 ACP 保持多轮会话，并在发送聊天前核对工具清单。候选需要一个指定版本的补丁，只在隔离环境验收。 [候选复现步骤](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-preview/README.md)
 
 在「执行与模型」查看总控实际会使用的账号、档位和目录。分管优先使用自己的设置，再沿用项目和全局设置。显式绑定的机器登录只在原机运行；继承的账号发生替换时，页面列出原账号、实际账号和原因。托管机使用本机的项目目录，并显示完整路径；该机没有项目目录时使用空目录。候选机离线时按设置排队或回退主机。
