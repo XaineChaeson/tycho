@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+## Why an online machine can still be busy
+
+Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.
+
+The recorded reason reflects the last dispatch attempt. Current availability can change first. Projects take turns at equal priority. Within a project, tasks are ordered by creation time, so an older task returning to the queue can go first.
+
 <span id="step-tier"></span>
 
 ## Choose a tier and priority
@@ -48,6 +54,14 @@ Either setting may be proposed by an agent (`agent.placement.set`), but a `contr
 
 [Connect a node](/tycho/en/how/connect-machine/) · [Diagnose waiting work](/tycho/en/how/diagnose/)
 
+## Choose a model for each lead
+
+Choose a model and reasoning effort for the project lead in **Execution & Models** or edit a domain lead under **Team**. Leads sharing one login can use different choices without changing account tiers or Workers. Changes apply on the next turn. In the same chat, expand the receipt under your message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**.
+
+Save a new lead or a change of login or machine before selecting from the updated catalog. To change only effort, the inherited tier must already specify a model. Select an effort supported by the new model or choose **Reset model and effort** and save. Expand the folder name in **Execution & Models** to see its full path.
+
+Queued messages have yet to reach the executor. If the catalog expires, access is revoked or no eligible quota fallback supports the choice, the message waits. Refresh the login and machine probes or reset the selection. Choosing a model keeps a pinned login pinned.
+
 ## Quota cooldown
 
 A measured zero, a missing reading and a cooling login mean different things. In Accounts & Nodes check the subscription and route of the reading. Quota exhaustion can wait or move to another available login. An authentication failure needs a new sign-in.
@@ -60,10 +74,6 @@ Pass `tier` to query a particular tier (the default is `standard`). `can_route` 
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 
-## Choose a model for each lead
+## Why some projects resume first
 
-Choose a model and reasoning effort for the project lead in **Execution & Models** or edit a domain lead under **Team**. Leads sharing one login can use different choices without changing account tiers or Workers. Changes apply on the next turn. In the same chat, expand the receipt under your message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**.
-
-Save a new lead or a change of login or machine before selecting from the updated catalog. To change only effort, the inherited tier must already specify a model. Select an effort supported by the new model or choose **Reset model and effort** and save. Expand the folder name in **Execution & Models** to see its full path.
-
-Queued messages have yet to reach the executor. If the catalog expires, access is revoked or no eligible quota fallback supports the choice, the message waits. Refresh the login and machine probes or reset the selection. Choosing a model keeps a pinned login pinned.
+On restart, the host counts unfinished runs and checks machines and pools separately. A run waiting for a start acknowledgement still counts against its login and machine limits. Other authorized work can use available slots. The host checks capacity again before dispatch and when moving a failed upload to another machine. Revoking project access to the login during upload prevents the start.

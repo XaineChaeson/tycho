@@ -92,7 +92,7 @@ test(`${SENTENCE}（绑定 Input 提交前崩溃）`, options, async (t) => {
   await s.stop(first);
 
   const crashed = s.crashAt('run.create', 'before');
-  const second = await s.start();
+  const second = await s.startThroughCrash();
   await crashed;
   await s.wreck(second);
 
@@ -110,7 +110,7 @@ test(`${SENTENCE}（绑定 Input 提交后崩溃：执行不明）`, options, as
   await s.stop(first);
 
   const crashed = s.crashAt('run.create', 'after');
-  const second = await s.start();
+  const second = await s.startThroughCrash();
   await crashed;
   await s.wreck(second);
 

@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { InputError } from '../service/errors.ts';
 import type { Processes } from '../service/session-host.ts';
-import { signIn, stage } from './stage.ts';
+import { signIn, stage, until } from './stage.ts';
 
 const options = { timeout: 90_000 };
 const SENTENCE = '非授权控制被拒绝；残留负责人清理失败时阻止启动新驱动者';
@@ -90,6 +90,7 @@ for (const when of ['before', 'after'] as const) {
     const started = routerStarts();
 
     const service = await start({ processes: stuck });
+    await until(() => service.session.status().error?.includes('清不掉'), '残留核实结论');
     const client = await signIn(service);
     const state = (await (await client.get('/api/state')).json()) as { router: { alive: boolean; error: string | null } };
     assert.match(state.router.error ?? '', /清不掉/, '§11 第七组：停摆没有在 /api/state 上显示');
