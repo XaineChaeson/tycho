@@ -10,6 +10,8 @@ Upgrading from v1.4.2? See the account routing, chat continuation and Wiki defau
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 
+If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
+
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.

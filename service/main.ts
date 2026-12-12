@@ -1343,8 +1343,7 @@ export async function startService(options: ServiceOptions) {
 
     const remoteLeadTurns = createRemoteLeadTurns({
       ledger, logins,
-      nodes,
-      leadTurnAuth,
+      nodes, leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
       commandTimeoutMs: () => settings.get('node.commandTimeoutMs'),
@@ -1842,6 +1841,7 @@ export async function startService(options: ServiceOptions) {
           const before = outputReady(machineId);
           const beforeIso = JSON.stringify(nodes.reportedIsolation(machineId));
           const command = nodes.poll(machineId, ...args);
+          remoteLeadTurns.onNodePoll(machineId);
           if (before !== outputReady(machineId) || beforeIso !== JSON.stringify(nodes.reportedIsolation(machineId))) {
             dispatcher.wake('node_output_admission');
           }
