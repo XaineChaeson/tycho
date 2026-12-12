@@ -1,5 +1,6 @@
 import { clip } from '../runner/display.ts';
 import { HIDDEN_TEXT } from '../runner/redact.ts';
+import { hasWikiSecret } from './wiki-secrets.ts';
 
 const MAX_BYTES = 4096;
 const SECRET_FIELD = /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|password|secret|credentials?|operation_key|(?:.*[-_])?(?:api[-_]?key|token))$/i;
@@ -24,6 +25,14 @@ export function redactDiagnosticText(text: string, hide: (text: string) => strin
 // Workers. The host may forget their values on restart, so mask their spelling.
 export function redactWorkerDiagnosticText(text: string, hide: (text: string) => string): string {
   return redactDiagnosticText(text, hide).replace(JOIN_MATERIAL, HIDDEN_TEXT);
+}
+
+export function redactRecoveryText(text: string, hide: (text: string) => string = (value) => value): string {
+  const masked = redactWorkerDiagnosticText(text, hide)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, HIDDEN_TEXT)
+    .replace(/\b(?:sk|glpat)[-_][\w-]{10,}/gi, HIDDEN_TEXT)
+    .replace(/\b(?:set-cookie|cookie)\s*:\s*[^\r\n]+/gi, HIDDEN_TEXT);
+  return hasWikiSecret(masked) ? HIDDEN_TEXT : masked;
 }
 
 export function routerTurnText(text: string, hide: (text: string) => string): string {

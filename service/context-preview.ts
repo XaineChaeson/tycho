@@ -1,13 +1,13 @@
 // Project a fresh, owner-origin context. Only strings that the real renderers emit enter the budget.
 import { ADAPTERS, EXECUTOR_IDS } from '../adapters/all.ts';
-import { hider, HIDDEN_TEXT } from '../runner/redact.ts';
+import { hider } from '../runner/redact.ts';
 import { instructionsOf, memoryOf, roundPrompt } from '../runner/snapshot.ts';
 import { estimateContextTokens, type ContextPreview, type ContextPreviewBlock } from '../shared/collaboration.ts';
 import { wikiMcpInstructions } from '../shared/wiki.ts';
 import type { HttpOptions } from './http.ts';
 import { HttpError } from './http-response.ts';
 import { skillNativeSync } from './project-knowledge.ts';
-import { redactWorkerDiagnosticText } from './router-call-text.ts';
+import { redactRecoveryText } from './router-call-text.ts';
 import { routerKnowledgeMaterial, routerMaterial } from './router-material.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { isSubscription } from './router-subscriptions.ts';
@@ -18,7 +18,6 @@ import { skillFile } from './skill-catalog.ts';
 import { TOOL_DECLARATIONS } from './tools.ts';
 import { workerMaterial } from './worker-material.ts';
 import type { PreviewPage } from './wiki-brief.ts';
-import { hasWikiSecret } from './wiki-secrets.ts';
 
 const labels = {
   charter: '身份与职责', resident_wiki: '常驻 Wiki 正文', wiki_catalog: '按需 Wiki 目录',
@@ -84,13 +83,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     (!machine?.scope?.executors || machine.scope.executors.includes(s.executor)))?.executor
     : placement?.mode === 'machine' || placement?.mode === 'queue' ? null : routerExecutor) ?? null;
   const hideKnown = hider([options.loginToken, options.shutdownToken, ...options.session.toolTokens()]);
-  const clean = (text: string) => {
-    const masked = redactWorkerDiagnosticText(text, hideKnown)
-      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, HIDDEN_TEXT)
-      .replace(/\b(?:sk|glpat)[-_][\w-]{10,}/gi, HIDDEN_TEXT)
-      .replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi, '$1' + HIDDEN_TEXT);
-    return hasWikiSecret(masked) ? HIDDEN_TEXT : masked;
-  };
+  const clean = (text: string) => redactRecoveryText(text, hideKnown);
   // Metadata such as titles, machine labels and source names can contain pasted credentials too.
   const cleanMetadata = <T>(value: T): T => JSON.parse(JSON.stringify(value, (_key, field: unknown) =>
     typeof field === 'string' ? clean(field) : field)) as T;
@@ -135,7 +128,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     legacyBlock('wiki_catalog', 'Wiki 目录与技能目录', knowledge.catalog);
     append('charter', routerPromptForLocale(leadId) + '\n\n');
     const materialPieces: Piece[] = [];
-    const material = routerMaterial(ledger, projectId, limit, { leadId, knowledge, catalogTriggerMaxChars,
+    const material = routerMaterial(ledger, projectId, limit, { leadId, knowledge, catalogTriggerMaxChars, hide: hideKnown,
       openRequestsPage: settings.get('router.openRequestsPage'), recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
       onPiece: (kind, text) => materialPieces.push({ kind, text }),
     });

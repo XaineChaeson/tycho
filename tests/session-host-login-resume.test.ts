@@ -39,6 +39,7 @@ test('a login changed since the session was opened gets a new session with the o
   assert.equal(f.ledger.currentContext(f.projectId)!.login_id, 'account-b');
   assert.notEqual(f.ledger.currentContext(f.projectId)!.id, old.id);
   assert.match(users().at(-3)!, /从账本重建/);
+  assert.match(users().at(-3)!, /当前话题的近期对话[\s\S]*先来一条/);
   assert.deepEqual(users().slice(-2), ['第一条', '第二条']);
   assert.deepEqual(await hostProcesses.find(old.marker), []);
 });
@@ -61,6 +62,7 @@ test('the same holds when it was the whole service that restarted in between', o
     assert.equal(argv!.includes('--resume'), false, '回到这台电脑的登录：不续接账号的会话');
     assert.notEqual(f.ledger.currentContext(f.projectId)!.id, old.id);
     assert.match(users().at(-3)!, /从账本重建/);
+  assert.match(users().at(-3)!, /当前话题的近期对话[\s\S]*先来一条/);
   } finally {
     await again.stop();
   }

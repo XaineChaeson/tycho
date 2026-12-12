@@ -84,7 +84,7 @@ import { serviceSettings, wikiLimits } from './service-settings.ts';
 import { startGitSyncTimer } from './git-sync-timer.ts';
 import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkDue, watermarkMs } from './host-job-watermarks.ts';
 import { createPoolReconciler } from './pool-reconcile.ts';
-import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
+import { routerKnowledgeMaterial, routerMaterial, routerRecoveryScope, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
 import { backupConfig, DISPATCH_PRESETS_KEY, SETTINGS } from './settings.ts';
@@ -1391,8 +1391,8 @@ export async function startService(options: ServiceOptions) {
         const lead = leadId ? ledger.findLead(leadId) : undefined;
         return routerWikiCitations(ledger.wiki, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
       },
-      material: (projectId, leadId) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
-        leadId,
+      material: (projectId, leadId, turn, hide) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
+        leadId, ...routerRecoveryScope(ledger, turn, hide),
         openRequestsPage: settings.get('router.openRequestsPage'),
         recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
         catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),

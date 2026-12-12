@@ -1,14 +1,17 @@
 // What a project's Router starts a new executor context from (docs/design/project-sessions.md
-// §3): continuity lives in the ledger, not in a conversation's history, so a context that is
-// new is handed the project as the ledger holds it. Facts are given as they are — the owner's
+// §3): continuity comes from the ledger. A new context receives recent exchanges and the
+// project's outstanding work. Facts are given as they are — the owner's
 // words, ids, revisions and registration numbers; a summary is only an index. The owner's limit
 // (router.materialKb) is on the whole material: what does not fit is not dropped silently, the
 // material says which tool reads the rest.
 import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
+import type { ProjectMessageOrigin } from '../shared/triggers.ts';
 import { wikiCitation, wikiPathMatchesPrefixes, wikiPageVisibleToProject } from '../shared/wiki.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
+import { recentRouterChat } from './router-chat-recovery.ts';
+import { redactRecoveryText } from './router-call-text.ts';
 import { parseReviewOf } from './review.ts';
 import { wikiMachineNote, type PreviewPage } from './wiki-brief.ts';
 import { routerSkillsCatalog } from './skill-catalog.ts';
@@ -27,6 +30,7 @@ const CATALOG_CUT = '…（tycho 截断）';
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges' | 'agentPlacement'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
+  | 'recoveryChatRows' | 'confirmedTurnMessageIds'
   | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 
 export interface Material {
@@ -179,7 +183,7 @@ export function routerKnowledgeMaterial(
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
 
-export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text });
+export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text: redactRecoveryText(text) });
 
 // One part of the material: a heading, its items in order, and what reads the ones left out.
 interface Part {
@@ -189,7 +193,23 @@ interface Part {
   rest: string;
 }
 
-export interface RouterMaterialOptions {
+export interface RouterRecoveryScope {
+  origin?: ProjectMessageOrigin;
+  pendingIds?: readonly string[];
+  hide?: (text: string) => string;
+}
+
+export function routerRecoveryScope(
+  ledger: Pick<Ledger, 'policy'>,
+  turn: { message: MessageRow; attached: MessageRow[] },
+  hide: (text: string) => string,
+): RouterRecoveryScope {
+  const rows = [turn.message, ...turn.attached];
+  const pendingIds = rows.map(row => row.id);
+  return { origin: ledger.policy.resolveBatchPolicy(pendingIds, rows).origin, pendingIds, hide };
+}
+
+export interface RouterMaterialOptions extends RouterRecoveryScope {
   knowledge?: RouterMaterial;
   onPiece?: (kind: 'charter' | 'resident_wiki' | 'wiki_catalog' | 'tools_and_runtime', text: string) => void;
   leadId?: string | null;
@@ -214,6 +234,11 @@ export function routerMaterial(
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
   const segment = ledger.currentSegment(projectId, leadId);
+  const ownerHistory = options.origin !== 'external';
+  const clean = (text: string) => redactRecoveryText(text, options.hide);
+  const view = (row: MessageRow) => requestView({ ...row, text: options.hide?.(row.text) ?? row.text });
+  const pendingIds = new Set(options.pendingIds);
+  const chat = ownerHistory && segment ? recentRouterChat(ledger, projectId, segment.id, leadId, limitBytes, clean) : null;
   const loginName = (id: string | null, snapshot: string | null = null): string | null => id === null ? snapshot
     : ledger.getAccount(id)?.name ?? ledger.listMachineLogins().find((login) => login.id === id)?.name ?? snapshot ?? '（已删除的登录）';
 
@@ -244,7 +269,7 @@ export function routerMaterial(
         ...(task.state === 'ready' ? { active_review: ledger.activeReview(task.id)?.id ?? null, accept_blocked: ledger.reviewGate(task.id) } : {}),
         running: runs.filter(({ state }) => state !== 'ended').map(({ id, state, host, login_id, login_name, started_at }) => ({ id, state, host, login_id: loginName(login_id, login_name), started_at })),
         ...(held?.registration ? { registration: { run_id: held.run_id, ...held.registration } } : {}),
-        owner_requests: ledger.taskOwnerRequests(task.id).map(requestView),
+        owner_requests: ledger.taskOwnerRequests(task.id, { leadId, origin: options.origin, pendingIds }).map(view),
         open_questions: ledger.listApprovals(task.id).filter(({ state }) => state === 'open')
           .map(({ id, questions_json }) => ({ id, questions: JSON.parse(questions_json) as unknown })),
         undelivered_inputs: ledger.listInputs(task.id).filter(({ state }) => state === 'queued').map(({ id, text, created_at }) => ({ id, text, at: created_at })),
@@ -262,7 +287,7 @@ export function routerMaterial(
     }
   };
   const committed = (row: MessageRow) => ({
-    ...requestView(row),
+    ...view(row),
     committed: ledger.listChanges({ messageId: row.id }).filter(({ action }) => !action.startsWith('message.')).map(({ action, task_id, at }) => ({ action, task_id, at })),
   });
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
@@ -280,12 +305,14 @@ export function routerMaterial(
     return g.length > 0 ? g.map((id) => GRANTS[id].label).join('、') : '仅编排';
   };
   const scopePlacement = ledger.agentPlacement(projectId, leadId);
+  const localAccess = ownerHistory ? scopePlacement.local_access : 'readonly';
   const placementText = (mode: string, access: string): string =>
     `运行位置：${mode === 'machine' ? '指定机器' : '主机'}（${access === 'controller' ? '主人已授权本机执行权：可在本轮工作目录直接改代码、跑命令' : '只读编排，改代码/跑命令统一派发 Worker'}）`;
   const head = lead !== null
-    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
-    : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
+    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}${placementText(scopePlacement.placement_mode, localAccess)}。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
+    : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${placementText(scopePlacement.placement_mode, localAccess)}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
+    { heading: '', items: chat === null ? [] : [chat.text], rest: '近期对话见控制台当前话题的聊天记录' },
     ...(leadId === null && activeLeads.length > 0
       ? [{
         heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、update_lead 调整职责）',
@@ -351,16 +378,16 @@ export function routerMaterial(
         rest: '其余已完成任务用 list_tasks（states 填 ["done"]）查',
       }]
       : []),
-    {
+    ...(ownerHistory ? [{
       heading: '## 待核实请求（已提交操作见 committed）',
-      items: paged((after) => ledger.unverifiedRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), committed),
+      items: paged((after) => ledger.unverifiedRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, leadId }), committed),
       rest: '其余待核实请求用 list_unverified_requests 续读',
     },
     {
-      heading: '## 未闭合主人要求',
-      items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), requestView),
+      heading: '## 未闭合主人要求（尚无关联操作，按原话和已有答复核实待办范围）',
+      items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, leadId }), view),
       rest: '其余未闭合要求用 list_open_requests 续读',
-    },
+    }] : []),
     { kind: 'wiki_catalog', heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
   ];
 
@@ -394,5 +421,5 @@ export function routerMaterial(
   let text = `${chunks.join('')}${tail}`;
   // The pointers are short, but the room kept for them is a guess: never past the limit.
   if (bytes(text) > limitBytes) text = Buffer.from(text, 'utf8').subarray(0, limitBytes).toString('utf8').replace(/�+$/, '');
-  return { text, knowledge: wiki.resident, more_requests: pointers.length > 0 };
+  return { text, knowledge: wiki.resident, more_requests: pointers.length > 0 || chat?.omitted === true };
 }
