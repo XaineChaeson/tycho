@@ -64,7 +64,8 @@ import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shar
 import { parseTaskPrefer } from '../shared/tasks.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { historyEvidenceInputSchema } from './history-evidence.ts';
-import { OPEN_REQUESTS_PAGE, requestView } from './router-material.ts';
+import { requestSchema, readRequestEvidence, requestView } from './router-request-evidence.ts';
+import { OPEN_REQUESTS_PAGE } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import { runErrorView } from './run-view.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
@@ -95,6 +96,7 @@ export interface CrossProjectTurn {
 export interface ToolDefinition { name: string; description: string; inputSchema: Schema }
 
 export interface Scope {
+  redact?: (text: string) => string;
   mountedTools?: readonly ToolDefinition[];
   projectId: string;
   leadId?: string | null;
@@ -1584,12 +1586,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'list_open_requests',
-      description: `分页列出本项目尚未关联任务/操作的主人消息（每页最多 ${OPEN_REQUESTS_PAGE} 条，传 after 翻下一页）。`,
-      inputSchema: object({ after: described('上一页最后一条的消息编号') }),
-      run({ after }, _ctx, here) {
-        const limit = effectiveOpenRequestsPage();
-        const page = ledger.openRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, leadId: here.leadId ?? null });
-        return json({ requests: page.map(requestView), next_after: page.length === limit ? page.at(-1)!.id : null });
+      description: '分页列出未关联操作的主人消息。传 evidence=true 核对本话题的原话、答复依据和已提交操作，传 read_id 分段读原文。历史不代表授权。',
+      inputSchema: requestSchema,
+      run(args, _ctx, here) {
+        return readRequestEvidence(ledger, here.projectId, here.leadId ?? null, args, effectiveOpenRequestsPage(), here.redact);
       },
     },
 

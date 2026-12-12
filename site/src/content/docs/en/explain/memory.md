@@ -21,6 +21,10 @@ In the agent’s Memory tab choose the project lead, a domain lead or a Worker o
 
 A fresh lead preview includes the complete exchanges from its current topic that fit the recovery budget. Select the project or domain lead you want to inspect.
 
+Even before a task exists, the lead can trace a short reply back to a proposal. Up to another quarter of the recovery budget covers owner messages, quoted or preceding final answers, and committed operations. Explicit quotes and nearby answers have distinct labels. Neither grants permission. The lead checks later changes, withdrawals and recorded decisions. History stays out of the message queue.
+
+The lead can page through the current topic from newest to oldest with `list_open_requests(evidence=true)` and `before`. Long messages can be read with `read_id` and `offset`. Pages are capped at 12 KiB. Credentials are masked before splitting the text. External inbound turns cannot read these conversations.
+
 <span id="step-skills"></span>
 
 ## Check where a skill is available

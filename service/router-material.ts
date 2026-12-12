@@ -10,6 +10,7 @@ import type { ProjectMessageOrigin } from '../shared/triggers.ts';
 import { wikiCitation, wikiPathMatchesPrefixes, wikiPageVisibleToProject } from '../shared/wiki.ts';
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
+import { requestEvidenceMaterial, requestView } from './router-request-evidence.ts';
 import { recentRouterChat } from './router-chat-recovery.ts';
 import { redactRecoveryText } from './router-call-text.ts';
 import { parseReviewOf } from './review.ts';
@@ -28,8 +29,8 @@ const DEFAULT_CATALOG_TRIGGER_CHARS = 120;
 // The cut a compacted catalog line ends with, in the runs' own words (runner/display.ts).
 const CATALOG_CUT = '…（tycho 截断）';
 
-type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges' | 'agentPlacement'
-  | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
+type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'agentPlacement'
+  | 'requestEvidence' | 'evidenceChanges' | 'evidenceText' | 'taskOwnerRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
   | 'recoveryChatRows' | 'confirmedTurnMessageIds'
   | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 
@@ -183,7 +184,7 @@ export function routerKnowledgeMaterial(
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
 
-export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text: redactRecoveryText(text) });
+export { requestView };
 
 // One part of the material: a heading, its items in order, and what reads the ones left out.
 interface Part {
@@ -276,20 +277,9 @@ export function routerMaterial(
       });
     }
   };
-  // Paged straight from the ledger, oldest first: however long ago, none is left out unsaid.
-  const paged = function* (read: (after: string | undefined) => MessageRow[], view: (row: MessageRow) => unknown) {
-    let after: string | undefined;
-    for (;;) {
-      const page = read(after);
-      for (const row of page) yield JSON.stringify(view(row));
-      if (page.length < openRequestsPage) return;
-      after = page.at(-1)!.id;
-    }
-  };
-  const committed = (row: MessageRow) => ({
-    ...view(row),
-    committed: ledger.listChanges({ messageId: row.id }).filter(({ action }) => !action.startsWith('message.')).map(({ action, task_id, at }) => ({ action, task_id, at })),
-  });
+  const evidence = ownerHistory && segment ? requestEvidenceMaterial(
+    ledger, { projectId, leadId, segmentId: segment.id }, openRequestsPage, limitBytes, pendingIds, chat?.included ?? new Set(), options.hide,
+  ) : null;
   const broadcastGroups = ledger.listProjectBroadcastGroups?.(projectId) ?? [];
   const scopeLeadFilter: string | null | undefined = leadId !== null ? leadId : (hasLeads ? null : undefined);
   const openDecisions = ledger.listProjectOpenDecisions?.(projectId, scopeLeadFilter) ?? [];
@@ -311,6 +301,10 @@ export function routerMaterial(
   const head = lead !== null
     ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}${placementText(scopePlacement.placement_mode, localAccess)}。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
     : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${placementText(scopePlacement.placement_mode, localAccess)}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
+  const evidencePart: Part = {
+    heading: evidence?.heading ?? '', items: evidence ? [evidence.text] : [],
+    rest: '主人要求和答复依据用 list_open_requests(evidence=true) 核对',
+  };
   const parts: Part[] = [
     { heading: '', items: chat === null ? [] : [chat.text], rest: '近期对话见控制台当前话题的聊天记录' },
     ...(leadId === null && activeLeads.length > 0
@@ -371,6 +365,7 @@ export function routerMaterial(
       : []),
     { kind: 'resident_wiki', heading: '## 常驻 Wiki', items: wiki.residentText === '' ? [] : [wiki.residentText], rest: '其余 Wiki 页面用 list_wiki 查、read_wiki 读' },
     { heading: lead !== null ? '## 本分管未结束任务' : hasLeads ? '## 总负责人直管未结束任务' : '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
+    evidencePart,
     ...(recentResumable.length > 0
       ? [{
         heading: '## 近期可续接线程（置顶的 ready 或 done，以及近期 done，可用 continue_task 续跑）',
@@ -378,24 +373,16 @@ export function routerMaterial(
         rest: '其余已完成任务用 list_tasks（states 填 ["done"]）查',
       }]
       : []),
-    ...(ownerHistory ? [{
-      heading: '## 待核实请求（已提交操作见 committed）',
-      items: paged((after) => ledger.unverifiedRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, leadId }), committed),
-      rest: '其余待核实请求用 list_unverified_requests 续读',
-    },
-    {
-      heading: '## 未闭合主人要求（尚无关联操作，按原话和已有答复核实待办范围）',
-      items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, leadId }), view),
-      rest: '其余未闭合要求用 list_open_requests 续读',
-    }] : []),
     { kind: 'wiki_catalog', heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
   ];
 
   options.onPiece?.('charter', head);
   const chunks: string[] = [head];
   const pointers: string[] = [];
-  let used = bytes(head) + POINTER_ROOM;
+  const reserved = evidence ? bytes(evidence.heading + evidence.text) + 3 : 0;
+  let used = bytes(head) + POINTER_ROOM + reserved;
   for (const part of parts) {
+    if (part === evidencePart) used -= reserved;
     let shown = 0;
     let lastShown: string | undefined;
     let first = true;
@@ -416,6 +403,7 @@ export function routerMaterial(
     }
     void shown;
   }
+  if (evidence?.omitted) pointers.push('其余未闭合要求用 list_open_requests、待核实请求用 list_unverified_requests 查。');
   const tail = pointers.length === 0 ? '' : `\n\n## 超限未列出部分（按以下工具续读）\n${pointers.map((each) => `- ${each}`).join('\n')}`;
   options.onPiece?.('tools_and_runtime', tail);
   let text = `${chunks.join('')}${tail}`;

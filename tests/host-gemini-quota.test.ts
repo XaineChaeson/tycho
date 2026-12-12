@@ -164,3 +164,37 @@ test('saving Codex during Gemini chat preserves the segment and brings actual pr
   ]);
   assert.equal(service.ledger.currentContext(pid)?.id, next.id);
 });
+
+test('two quota refusals leave the five-item proposal in the actual replacement input, without replay', async t => {
+  const { ui, service, pid, send, chatLog } = await hostConversation(t);
+  await send('列出五项建议' + '资料'.repeat(2300));
+  const first = service.ledger.currentContext(pid)!;
+  const yes = await send('同意这五项');
+  assert.equal(yes.state, 'unverified');
+  assert.equal(service.ledger.quotaRetryUsed(yes.id), true);
+  assert.ok(service.ledger.loginStates().get('backup')?.rest_until);
+  assert.ok(service.ledger.loginStates().get('primary')?.rest_until);
+  const changed = '更正，撤销松柏，其余先等我';
+  const queued = await ui.post('/api/messages', { project_id: pid, text: changed });
+  const id = (await queued.json() as { id: string }).id;
+  const saved = await fetch(ui.base + '/api/projects/' + pid, {
+    method: 'PUT', headers: { Cookie: ui.cookie, Origin: ui.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ router: { account: 'codex-fixture', tier: 'standard' } }),
+  });
+  assert.equal(saved.status, 200);
+  await until(() => service.ledger.getMessage(id).state === 'processed', '更正消息进入新执行器');
+
+  const next = service.ledger.currentContext(pid)!;
+  assert.equal(next.segment_id, first.segment_id);
+  const frames = readFileSync(chatLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(frames.length, 3);
+  assert.equal(frames[1].input, JSON.parse(next.material_json!).text);
+  assert.match(frames[1].input, /月桂.*冬青.*海棠.*松柏.*紫藤/);
+  assert.match(frames[1].input, /同意这五项/);
+  assert.doesNotMatch(frames[1].input, /更正，撤销/);
+  assert.equal(frames[2].input, changed);
+  assert.equal(frames.filter(frame => frame.input === changed).length, 1);
+  assert.equal(frames.filter(frame => frame.input === yes.text).length, 0);
+  assert.equal(service.ledger.getMessage(yes.id).state, 'unverified');
+  assert.deepEqual(service.ledger.listTasks({ projectId: pid }), []);
+});

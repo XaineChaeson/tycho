@@ -926,7 +926,7 @@ export function createHttp(options: HttpOptions) {
           { actor: 'router', messageId, messageIds, toolCallId },
           {
             projectId,
-            leadId, mountedTools,
+            leadId, mountedTools, redact,
             origin,
             ...(eventConstraints === undefined ? {} : { eventConstraints }),
             ...(rootEventId === undefined ? {} : { rootEventId }),
@@ -4488,7 +4488,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin, mountedTools: stillValid.mountedTools,
+          origin: batch.origin, mountedTools: stillValid.mountedTools, redact,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),
