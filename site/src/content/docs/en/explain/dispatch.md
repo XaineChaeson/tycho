@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+## Why an online machine can still be busy
+
+Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.
+
+The recorded reason reflects the last dispatch attempt. Current availability can change first. Projects take turns at equal priority. Within a project, tasks are ordered by creation time, so an older task returning to the queue can go first.
+
 <span id="step-tier"></span>
 
 ## Choose a tier and priority

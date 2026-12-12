@@ -105,3 +105,29 @@ test('a pinned queued thread keeps its identity across managed version drain', a
   await w.dispatcher.tick();
   assert.equal(w.f.run(w.launched[0]!).task_id, w.task.id);
 });
+
+test('the stored dispatch reason reports output admission only for otherwise fitting paths', async t => {
+  let ready = false;
+  const w = alternatives(t, { own: true, fullSecond: true, ready: () => ready });
+  await w.dispatcher.tick();
+  const task = w.f.task(w.task.id);
+  assert.deepEqual(w.dispatcher.waitOf(task)?.output_waiting, ['h1']);
+  assert.match(task.reason ?? '', /h1.*待传输出/);
+  assert.match(task.reason ?? '', /并发上限/);
+  assert.doesNotMatch(task.reason ?? '', /执行环境|h2.*待传输出/);
+  assert.equal(w.f.ledger.listRuns(task.id).length, 0);
+  ready = true;
+  await w.dispatcher.tick();
+  assert.equal(w.launched.length, 1);
+  assert.equal(w.f.run(w.launched[0]!).machine_id, 'h1');
+});
+
+test('missing output reports do not mask an offline machine or a missing executor', async t => {
+  for (const options of [{ connected: false }, { installed: false }]) {
+    const w = alternatives(t, { ...options, ready: () => false });
+    await w.dispatcher.tick();
+    const reason = w.f.task(w.task.id).reason ?? '';
+    assert.match(reason, options.connected === false ? /离线/ : /未检测到/);
+    assert.doesNotMatch(reason, /待传输出/);
+  }
+});

@@ -1253,7 +1253,7 @@ export function createDispatcher(options: DispatcherOptions) {
       return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
     }
     if (!place) return wait(queuedReason(standing(task, readers, without), now(),
-      login => offeredMachines(login, task, false), options.connected, reportOf));
+      login => offeredMachines(login, task, false), login => fittingMachines(login, task, false), options));
     const { login, machine, sameExecutor, placedBy } = place;
     if (options.connected?.(machine.id) === false) return wait('机器 ' + machine.id + ' 已离线');
     if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
