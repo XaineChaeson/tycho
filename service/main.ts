@@ -84,6 +84,7 @@ import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSe
 import { serviceSettings, wikiLimits } from './service-settings.ts';
 import { startGitSyncTimer } from './git-sync-timer.ts';
 import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkDue, watermarkMs } from './host-job-watermarks.ts';
+import { createRunInventory, startupTiming, waitForInventory } from './host-inventory.ts';
 import { createPoolReconciler } from './pool-reconcile.ts';
 import { routerKnowledgeMaterial, routerMaterial, routerRecoveryScope, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
@@ -311,16 +312,7 @@ export function ingestRunDeliverables(
 
 // §5.6's order; anything that fails here leaves no driver running.
 export async function startService(options: ServiceOptions) {
-  const startupAt = performance.now();
-  let phaseAt = startupAt;
-  const phases: string[] = [];
-  const phase = (name: string, detail = ''): void => {
-    const now = performance.now();
-    const elapsed = (now - phaseAt) / 1000;
-    phases.push(`${name} ${elapsed.toFixed(2)} 秒${detail}`);
-    if (elapsed > 5) log(`启动阶段 ${name} 用了 ${elapsed.toFixed(2)} 秒${detail}`);
-    phaseAt = now;
-  };
+  const { phase, summary, reportCleanup } = startupTiming(log);
   const dataDir = prepareDataDir(options.dataDir);
   const lock = lockFile(dataDir);
   acquireLock(lock, log);
@@ -386,6 +378,8 @@ export async function startService(options: ServiceOptions) {
   // §5.6 and §2: true while an inventory runs, at a start and on leaving degraded mode.
   // Whatever could act on the outside world asks this before it does.
   let recovering = true;
+  const runInventory = createRunInventory();
+  let poolPending = (_id: string) => false;
   let orphans: OrphanReport[] = [];
 
   try {
@@ -414,7 +408,7 @@ export async function startService(options: ServiceOptions) {
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
       githubToken: () => github?.readToken() ?? null,
       ...(ownership ? { projectHome: ownership } : {}),
-      recovery: { recovering: () => recovering },
+      recovery: { recovering: () => recovering, pending: m => runInventory.pending(m) || !!m.poolId && poolPending(m.poolId) },
 
       pushPolicy: () => ({
         remindMs: settings.get('push.remindMs'),
@@ -841,16 +835,18 @@ export async function startService(options: ServiceOptions) {
     });
     // Every configured pool, on the same slow clock as the retention pass: the instances the
     // provider should still be holding, and the operations this host issued and never heard back
-    // about (service/pool-reconcile.ts). One pass at a time; the start-up inventory shares it.
+    // about (service/pool-reconcile.ts). One pass per pool, shared with startup.
     const poolReconciler = createPoolReconciler({
       ledger,
       blocked: () => stopping() || ledger.dispatchConditions().degraded,
       log,
+      onReady: () => wakeDispatch('pool_inventory'),
       // The pool's own clock is the retention tick: the start-up inventory and a project-delete
       // pass in between must not ask the providers again.
       intervalMs: () => options.retentionIntervalMs ?? settings.get('service.retentionTickMs'),
       now: nowMs,
     });
+    poolPending = poolReconciler.pending;
     // A pass that fails in a way it did not catch is said and left for the next one: nothing
     // here may take the service down.
     const retentionPass = (): void => {
@@ -1420,6 +1416,7 @@ export async function startService(options: ServiceOptions) {
     kickRouterAfterProposal = () => session.kick();
     publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
+      recoveringRun: runInventory.recoveringRun,
       ledger,
       dataDir,
       runner,
@@ -1908,7 +1905,12 @@ export async function startService(options: ServiceOptions) {
       ...(options.consoleDir === undefined ? {} : { consoleDir: options.consoleDir }),
       log,
     });
-    teardown.unshift(['关闭 HTTP', () => http.close()]);
+    // Closing before the listen callback can strand both the port and the startup promise.
+    let bindingPort: Promise<number> | undefined;
+    teardown.unshift(['关闭 HTTP', async () => {
+      await bindingPort?.catch(() => {});
+      await http.close();
+    }]);
     teardown.unshift(['断开门牌', () => gateway.stop()]);
     // After the Router, which has the last words to queue, and before the ledger.
     teardown.unshift([
@@ -1938,15 +1940,9 @@ export async function startService(options: ServiceOptions) {
     ]);
     // Before anything it writes to closes. One that outlasts this finds the stop request
     // when its call returns, and does nothing further.
-    teardown.splice(1, 0, [
-      '等待恢复任务',
-      async () => {
-        if (!recoveryTask) return;
-        const waitMs = stopWaitMs();
-        const finished = await Promise.race([recoveryTask.then(() => true), sleep(waitMs, false, { ref: false })]);
-        if (!finished) log(`恢复任务 ${waitMs} 毫秒内没有收尾，不再等`);
-      },
-    ]);
+    teardown.splice(1, 0, ['等待恢复任务', () => waitForInventory(
+      [recoveryTask, runInventory.idle(), poolReconciler.idle()], stopWaitMs(), log,
+    )]);
 
     // `busy`: the projects whose turn is still under way; their messages end by themselves.
     function markUnfinished(busy: readonly string[] = []): void {
@@ -1971,28 +1967,23 @@ export async function startService(options: ServiceOptions) {
       });
       if (unfinished.length > 0) log(`${unfinished.length} 条消息处理中断，已置为待核实`);
     }
-    async function inventory(): Promise<void> {
-      for (const result of await runner.recover(stopRequest.signal)) {
-        if ('error' in result) log(`Run ${result.runId} 核实失败：${result.error}`);
-      }
-      // The pools are part of the inventory: an instance may have gone while this host was down,
-      // and an operation left open is asked about even when no instance is configured for it.
-      await poolReconciler.runOnce(stopRequest.signal);
-      if (!stopping() && ledger.getRestore()) orphans = await runner.inventoryOrphans();
+    async function inventory(afterWriteFailure = false): Promise<void> {
+      const restore = ledger.getRestore();
+      await runInventory.start(ledger, runner, stopRequest.signal, wakeDispatch, log,
+        restore ? 'restore' : afterWriteFailure ? 'repair' : 'boot');
+      if (stopping()) return;
+      const pools = poolReconciler.runOnce(stopRequest.signal, true);
+      if (restore) {
+        await pools;
+        if (!stopping()) orphans = await runner.inventoryOrphans();
+      } else void pools.catch(err => log(`算力池清点失败：${String(err)}`));
       if (!stopping()) dispatcher.watchActive();
     }
     // A stop that arrives during a start has taken the service down already: the start
     // adds nothing more and hands back what is stopping, not an error.
     const handle = () => ({ ledger, computePool: ledger.computePool, session, auth, settings, accounts, claudeLogin, codexLogin, codexAuth, machines, nodes, runner, tools, gateway, dataDir, port, stop, stopped: stopped.promise });
 
-    // §11: a Router that cannot be cleared stops the Router. The service stays up to
-    // say so; only what would start a second driver is refused.
-    const unlessHalted = (err: unknown): void => {
-      if (session.status().error === null) throw err;
-    };
     phase('组件初始化');
-    const cleanup = await session.cleanup().catch(unlessHalted);
-    phase('清理旧负责人', cleanup ? `（查询 ${cleanup.queries} 次，匹配 ${cleanup.matches} 个进程）` : '（清理失败）');
     if (stopping()) return handle();
     markUnfinished();
     // §5.1: the node interfaces open before the inventory, or the two wait for each other
@@ -2001,7 +1992,8 @@ export async function startService(options: ServiceOptions) {
     // is `recovering`, which refuses a start and an owner's change alike.
     const wanted = options.port ?? settings.get('http.port');
     try {
-      port = await http.listen(wanted, host);
+      bindingPort = http.listen(wanted, host);
+      port = await bindingPort;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
       throw new Error(
@@ -2013,7 +2005,8 @@ export async function startService(options: ServiceOptions) {
     const publicPort = settings.get('http.reverseProxyPort');
     if (publicPort !== 0) {
       if (publicPort === port) throw new Error('反向代理入口端口不能和服务自己的端口相同');
-      reverseProxyPort = await http.reverseProxy.listen(publicPort);
+      bindingPort = http.reverseProxy.listen(publicPort);
+      reverseProxyPort = await bindingPort;
     }
     if (stopping()) return handle();
     phase('监听');
@@ -2021,6 +2014,8 @@ export async function startService(options: ServiceOptions) {
     // A machine reaches the host through the gateway when one is configured: that has to
     // be up too, and it is the same promise to the outside as before.
     gateway.start();
+    const cleanup = reportCleanup(session.cleanup());
+    if (ledger.getRestore()) await cleanup;
     await inventory();
     phase('恢复清点');
     if (stopping()) return handle();
@@ -2089,13 +2084,13 @@ export async function startService(options: ServiceOptions) {
     });
     // §5.6: what was waiting to go out goes before the Router is back.
     sender.start();
-    await session.start(port).catch(unlessHalted);
+    dispatcher.start();
+    await session.start(port);
     phase('负责人预检');
     if (stopping()) return handle();
-    dispatcher.start();
 
-    // §2: writes working again is not enough to go on. Everything stays held until an
-    // inventory has finished, and one that fails is tried again. Nothing awaits between
+    // §2: writes working again is not enough to go on. Register the pending resources
+    // before lifting the global barrier. Failed inventories are retried. Nothing awaits between
     // recover() clearing the degraded mark and the barrier going up.
     async function leaveDegraded(): Promise<void> {
       if (!recovering && !ledger.dispatchConditions().degraded) return;
@@ -2104,7 +2099,7 @@ export async function startService(options: ServiceOptions) {
       // A failed write can strand a message in processing, which blocks the next one of its
       // project. Each project by its own turn: one still under way is not another's answer.
       markUnfinished(session.busyProjects());
-      await inventory();
+      await inventory(true);
       if (stopping()) return;
       recovering = false;
       dispatcher.wake('recovery_completed');
@@ -2255,7 +2250,7 @@ export async function startService(options: ServiceOptions) {
     executorUpdates.start();
     codexAuth.start();
     phase('后台服务');
-    log(`启动用了 ${((performance.now() - startupAt) / 1000).toFixed(2)} 秒：${phases.join('、')}`);
+    summary();
     hostUpdate.reconcile();
     log(`服务已启动：http://${host}:${port}，数据目录 ${dataDir}`);
 

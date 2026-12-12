@@ -1023,7 +1023,7 @@ export interface LedgerOptions {
   readOnly?: boolean;
   // The service's lifecycle knows this; the ledger reports it with the rest, and keeps
   // the owner's restore controls shut while it lasts.
-  recovery?: { recovering(): boolean };
+  recovery?: { recovering(): boolean; pending?(machine: Machine): boolean };
 
   // Told where the copy kept before an upgrade is. Absent means stderr.
   log?: (line: string) => void;
@@ -1699,7 +1699,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     };
   }
 
+  function requireMachineSlot(machine: MachineRecord, except = ''): void {
+    const cap = tuned('dispatch.maxRunsPerMachine');
+    if (cap > 0 && db.get<{ n: number }>(`SELECT count(*) AS n FROM run WHERE machine_id = ? AND node_id = ? AND id != ?
+      AND state != 'ended' AND COALESCE(json_extract(snapshot_json, '$.machine_uid'), ?) = ?`, machine.id, machine.nodeId, except, machine.uid, machine.uid)!.n >= cap) throw new InputError('机器已满载');
+  }
+
   function computeAcceptsDispatch(machine: Machine): boolean {
+    if (options.recovery?.pending?.(machine)) return false;
     if (!machine.poolId || !machine.uid) return true;
     return !db.get(`SELECT 1 FROM compute_instance i
       WHERE i.pool_id = ? AND i.machine_uid = ? AND (i.state != 'active' OR i.needs_verification = 1 OR EXISTS (
@@ -4319,6 +4326,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     computePool,
     computeGuardFacts,
     computeAcceptsDispatch,
+    launchAuthorized(taskId: string, loginId: string, machine: Machine) {
+      const task = loadTask(taskId);
+      const login = currentConfig(loginId);
+      if (!login || loginRefusal(task, loginId) || !computeAcceptsDispatch(machine)) return false;
+      try {
+        requireMachine(task, login, machine.id);
+        return true;
+      } catch (err) {
+        if (err instanceof InputError) return false;
+        throw err;
+      }
+    },
     describePoolProvider,
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
@@ -5017,25 +5036,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
          WHERE r.state != 'ended' AND r.login_id IN (SELECT value FROM json_each(?)) AND r.id IS NOT ?
          GROUP BY r.login_id`, projectId, JSON.stringify(ids), except ?? null);
       return new Map(rows.map(row => [row.login_id, row]));
-    },
-
-    activeRunsOnLogin(loginId: string): number {
-      return db.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM run WHERE state != 'ended' AND login_id = ?`,
-        loginId,
-      )!.n;
-    },
-
-    activeRunsByLogin(): Map<string, number> {
-      const counts = new Map<string, number>();
-      const rows = db.all<{ login_id: string; n: number }>(
-        `SELECT login_id, COUNT(*) AS n
-         FROM run
-         WHERE state != 'ended' AND login_id IS NOT NULL
-         GROUP BY login_id`,
-      );
-      for (const row of rows) counts.set(row.login_id, row.n);
-      return counts;
     },
 
     // Progress is display data, so it writes no change row.
@@ -7166,11 +7166,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (held.max_runs !== null && db.get<{ n: number }>(
           "SELECT count(*) AS n FROM run WHERE login_id = ? AND state != 'ended'", loginId,
         )!.n >= held.max_runs) throw new InputError('登录已满载');
-        const machineCap = tuned('dispatch.maxRunsPerMachine');
-        if (machineCap > 0 && db.get<{ n: number }>(`SELECT count(*) AS n FROM run WHERE machine_id = ? AND node_id = ?
-          AND state != 'ended' AND COALESCE(json_extract(snapshot_json, '$.machine_uid'), ?) = ?`, machine.id, machine.nodeId, machine.uid!, machine.uid!)!.n >= machineCap) {
-          throw new InputError('机器已满载');
-        }
+        requireMachineSlot(machine);
         if (fields.dispatchVersion !== undefined && fields.dispatchVersion !== api.dispatchConfigVersion(task.project_id)) {
           throw new InputError('派发配置在准备快照期间变更');
         }
@@ -7320,6 +7316,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (current.drainAt !== undefined || current.evidenceAt !== undefined || !computeAcceptsDispatch(current)) throw new InputError('机器已停止接收派发');
         const rehostTask = loadTask(run.task_id);
         requireMachine(rehostTask, held, machine.id);
+        requireLoginAllowed(rehostTask, run.login_id);
+        requireMachineSlot(current, runId);
         if (typeof snapshot.early_failover_of === 'string') {
           const mark = retryHistory(loadRun(snapshot.early_failover_of)).early_failover;
           if ((current.poolId ?? null) !== snapshot.placement_pool_id || mark?.exclude_machine_uids?.includes(current.uid!)) {

@@ -55,6 +55,7 @@ test('第 2 步：残留负责人清不掉时不启动新驱动者，服务进�
   const started = routerStarts();
 
   const service = await start({ processes: stuck });
+  await until(() => service.session.status().error?.includes('清不掉'), '残留核实结论');
   const client = await signIn(service);
   const state = (await (await client.get('/api/state')).json()) as { router: { alive: boolean; error: string | null } };
   assert.match(state.router.error ?? '', /清不掉/, '§11 第七组：停摆没有出现在 /api/state');
@@ -103,6 +104,7 @@ test('第 3 步：每个非终态 Run 都核实，停止中的先完成停止', 
   const ended = await launched(first, queued(first, '跑完的'));
   const stopped = await launched(first, queued(first, '停止中的'));
   first.ledger.markRunStopping(stopped.id, USER);
+  first.ledger.setPause(true, USER);
   // Before the watcher gets to it: the stop has to wait for the restart.
   await stop(first);
   // What the service missed while it was down.
@@ -113,6 +115,7 @@ test('第 3 步：每个非终态 Run 都核实，停止中的先完成停止', 
 
   const service = await start({ dispatchIntervalMs: 60_000, watchIntervalMs: 60_000 });
   const { ledger } = service;
+  await until(() => ledger.getRun(stopped.id).state === 'ended', '停止中轮次清点完成');
   assert.equal(ledger.getRun(going.id).state, 'running');
   assert.equal(ledger.getRun(gone.id).exit_kind, 'lost');
   assert.equal(ledger.getTask(gone.task_id).state, 'queued', '看到进程不在：自动回去排队，不等人');
@@ -487,6 +490,7 @@ test('停服：负责人没起来时停服，启动不再装后台任务，也�
   const asked = (): boolean => existsSync(join(dataDir, 'fake.log')) && readFileSync(join(dataDir, 'fake.log'), 'utf8').includes('"auth":"hang"');
   const starting = start();
   await until(() => existsSync(serviceFile(dataDir)) && asked(), '启动时去问登录状态');
+  await until(() => remote.called('start.sh') === starts + 1, '负责人预检期间独立派发');
   const { port, token } = JSON.parse(readFileSync(serviceFile(dataDir), 'utf8')) as { port: number; token: string };
   const answer = await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
   assert.equal(answer.status, 202);
@@ -495,7 +499,7 @@ test('停服：负责人没起来时停服，启动不再装后台任务，也�
   await sleep(100);
   assert.equal(routerStarts(), started, '§11：停服之后还启动了负责人');
   assert.deepEqual(logs.filter((line) => line.includes('服务已启动')), [], '停服之后启动还在往下走');
-  assert.equal(remote.called('start.sh'), starts, '停服之后还开始派发');
+  assert.equal(remote.called('start.sh'), starts + 1, '停服之后还开始派发');
   assert.equal(existsSync(join(dataDir, 'lock')), false);
   assert.equal(existsSync(serviceFile(dataDir)), false);
 });

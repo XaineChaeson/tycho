@@ -40,6 +40,8 @@ DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead
 
 | Decision | Where to look |
 | --- | --- |
+| Tasks waiting on an online machine | Check the machine’s capacity for pending output. Each run needs a reservation even when the machine and login have no concurrency limit. |
+| Work still waiting after a restart | The host checks machines, pools and lead processes separately. Other projects can use available capacity. An unconfirmed start still occupies a slot. Check the original task timeline before taking action. |
 | Check runtime and waits | Execution & Models shows the effective login and working directory. Task cards in the chat sidebar show the known dispatch blocker. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
 | Route a task | Ask the project lead to list permitted logins, expand their models and efforts, and pass the chosen account names to the task in fallback order. Tasks without a route keep the global slot order and optional executor preference. |
 | Reuse a dispatch preset | The lead can look up saved names with `get_dispatch_policy`. The Console editor has been removed. Old bookmarks open Advanced parameters. |
