@@ -6,7 +6,7 @@ import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { loginChoices } from '@/lib/logins';
 import { accountsQuery, settingsQuery } from '@/lib/queries';
-import { settingOwner } from '@/lib/setting-destination';
+import { settingOwner, visibleSetting } from '@/lib/setting-destination';
 import type { Setting } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { SettingList } from './setting-list';
@@ -37,7 +37,7 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
   const { data, error } = useQuery(settingsQuery);
   const { data: accounts } = useQuery(accountsQuery);
   const term = query.trim().toLocaleLowerCase();
-  const settings = (data?.settings ?? []).filter(s => settingOwner(s.key) === 'settings' && s.visibility !== 'internal'
+  const settings = (data?.settings ?? []).filter(s => settingOwner(s.key) === 'settings' && visibleSetting(s)
     && (!changedOnly || s.overridden || s.stored)
     && [s.key,s.title,s.group,s.help].some(value => value?.toLocaleLowerCase().includes(term)));
   const standardSettings = sortSettingsByPriority(settings.filter((s) => !isAdvancedSetting(s)));

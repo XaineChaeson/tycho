@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { messageOf } from '@/lib/api';
 import { settingsQuery } from '@/lib/queries';
-import { settingDestination, settingOwner } from '@/lib/setting-destination';
+import { settingDestination, settingOwner, visibleSetting } from '@/lib/setting-destination';
 
 export function SettingSearchInput({value, onChange}: {value:string; onChange:(value:string)=>void}) {
   const { t } = useI18n();
@@ -22,7 +22,7 @@ export function SettingSearchResults({query, advanced}: {query:string; advanced:
   if (error) return <p role="alert">{messageOf(error)}</p>;
   if (!data) return <p role="status">{t('common.loading')}</p>;
   const text = query.trim().toLocaleLowerCase();
-  const matches = data.settings.filter(item => item.visibility !== 'internal' &&
+  const matches = data.settings.filter(item => visibleSetting(item) &&
     (!advanced || settingOwner(item.key) !== 'settings') &&
     [item.key,item.title,item.help].some(value=>value?.toLocaleLowerCase().includes(text)));
   if (!matches.length) return advanced ? null : <p role="status">{t('set.searchEmpty',{query})}</p>;

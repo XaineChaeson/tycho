@@ -21,6 +21,8 @@ description: "按要完成的事选择入口。这份文档跟随 v1.3.0 控制�
 
 [放行设备](../how/remote-access/)、[接入节点](../how/connect-machine/)、[接收渠道消息](../how/receive-messages/)或[恢复备份](../how/operate-host/#step-restore)。想核对结果，请[追一轮执行](../how/trace-run/)。
 
+[核对派发偏好和负责人模板](../explain/dispatch/#step-tier)。旧派发预设仍能按名称使用，原编辑书签会打开高级参数列表。
+
 <span id="step-understand"></span>
 
 ## 理解它为什么这样工作

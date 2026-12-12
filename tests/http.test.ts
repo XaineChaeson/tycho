@@ -3,6 +3,7 @@
 // a write in degraded mode), a message acknowledged before it is durable, a tool call
 // charged to whichever message runs when its body arrives, a banner the page cannot
 // reach, a slow reader growing the process, and the stream leaking a shutdown.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
@@ -584,14 +585,16 @@ test('a file catalog answers ephemeral_count over the same rule as its own items
   assert.equal(page.ephemeral_count, catalog.ephemeral_count, '计数与页长无关');
 });
 
-test('a dispatch intent preset is readable through the ordinary settings path', async (t) => {
+test('a saved dispatch preset is returned only by the full settings list', async (t) => {
   const { settings, get } = await setup(t);
   settings.set(DISPATCH_PRESETS_KEY, { quick: { tier: 'light', prefer_executor: 'codex' } } as never, USER);
   const body = (await (await get('/api/settings')).json()) as { settings: { key: string; value: unknown; visibility: string }[] };
-  const entry = body.settings.find(({ key }) => key === DISPATCH_PRESETS_KEY);
-  assert.ok(entry, '常规读取路径要能看到派发预设');
+  assert.ok(!body.settings.some(({ key }) => key === DISPATCH_PRESETS_KEY));
+  const full = await (await get('/api/settings?include_internal=1')).json() as typeof body;
+  const entry = full.settings.find(({ key }) => key === DISPATCH_PRESETS_KEY);
+  assert.ok(entry);
   assert.deepEqual(entry.value, { quick: { tier: 'light', prefer_executor: 'codex' } });
-  assert.equal(entry.visibility, 'advanced');
+  assert.equal(entry.visibility, 'internal');
 });
 
 test('a changed frame the commit narrowed says its domains and scope; anything unknown says everything', async (t) => {
