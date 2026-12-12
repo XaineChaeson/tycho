@@ -43,7 +43,15 @@ In **Accounts**, inspect quota and expand an account to see its machines. Use **
 
 Choose **Check remote state** in the pool header. Each observed member shows the provider’s state and latest confirmation time, including members under **Historical instances**. In System Settings, **Retired pool node history (days)** controls cleanup and defaults to 3 days; the same window clears the pool’s ended compute operations and confirmed-destroyed instances, while runs, tasks, changes and usage are never removed. Set it to zero to retain history indefinitely.
 
-## Update dsh
+## Upgrade executors
+
+Check for updates in the **Machine Nodes** version table. Upgrade one machine from its row, or use the executor column to queue updates for eligible machines on older versions. The confirmation lists the targets. Machines with confirmed active work wait for an idle window. Offline machines are excluded.
+
+If a machine shows runs to verify, check the node, process and receipt in the task's run details. Other eligible machines can still upgrade. Host recovery, an unconfirmed backup restore, or an unreadable ledger temporarily pauses executor upgrades across the fleet. Verify a backup restore in **System**.
+
+Executor upgrades update the CLI installed on a node. Manage the Tycho Host version in **System**. Managed nodes follow the Host release through their own update process.
+
+### Update dsh
 
 Open **Machine Nodes** to see whether Tycho can update the installed dsh. The built-in updater verifies the official npm global installation, updates it in place from `@deepseek-ai/dsh@latest`, and reads back the active CLI version. The publisher may point `latest` to a release candidate. To opt into a separate preview tag, configure a machine-local updater.
 

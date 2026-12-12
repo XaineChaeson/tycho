@@ -1015,7 +1015,6 @@ export async function startService(options: ServiceOptions) {
       nodes,
       notify,
       onChanged: () => publishChanged(),
-      recovering: () => recovering,
       upstreamTtlHours: () => settings.get('updates.upstreamTtlHours'),
       schedulerTickMinutes: () => settings.get('updates.schedulerTickMinutes'),
       nodeTimeoutMs: () => settings.get('updates.nodeTimeoutMs'),

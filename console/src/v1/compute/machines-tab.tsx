@@ -13,7 +13,8 @@ import { RecoveryBanner, recoveryOf, type ReadQuery } from './recovery-banner';
 
 export function ComputeMachinesTab({ accounts }: { accounts: ReadQuery<AccountsAndMachines> }) {
   const state = useQuery(stateQuery);
-  const { data: fleet } = useQuery({ ...executorUpdatesQuery, retry: false });
+  const fleetQuery = useQuery({ ...executorUpdatesQuery, retry: false });
+  const fleet = fleetQuery.data;
   const actions = useMachineActions();
   const { busyKey, error, perform, refreshAll } = actions;
   const [isolationMachine, setIsolationMachine] = useState<Machine | null>(null);
@@ -38,8 +39,9 @@ export function ComputeMachinesTab({ accounts }: { accounts: ReadQuery<AccountsA
           </p>
         ) : null}
 
-        <RecoveryBanner state={recoveryState} />
-        <MachineFleet accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} />
+        <RecoveryBanner state={recoveryState} machinePage />
+        <MachineFleet accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified}
+          readsReady={accounts.status === 'success' && fleetQuery.isSuccess} />
         <MachineJoin accountsPage={accounts.data} actions={actions} unverified={unverified} />
         {accounts.data ? (
           <MachineList

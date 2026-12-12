@@ -6,7 +6,7 @@
 //   Layer 3: Optional scheduled auto-update policy (off by default, per-executor opt-in,
 //            maintenance hour window, concise upgrade notifications).
 import { ADAPTERS } from '../adapters/all.ts';
-import type { NodeExecutorReport, NodeRunSummary, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
+import type { NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 import {
   EXECUTOR_UPDATE_HISTORY_MAX,
   EXECUTOR_UPDATE_OUTPUT_MAX_CHARS,
@@ -23,6 +23,7 @@ import {
   type UpstreamVersionInfo,
 } from '../shared/executor-updates.ts';
 import { ulid } from './ids.ts';
+import { DegradedError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
@@ -56,7 +57,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRuns'>;
+  ledger: Pick<Ledger, 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'dispatchConditions' | 'getRestore'>;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -64,7 +65,6 @@ export interface ExecutorUpdatesOptions {
   fetch?: typeof fetch;
   now?: () => number;
   log?: (line: string) => void;
-  recovering?: () => boolean;
   upstreamTtlHours?: () => number;
   schedulerTickMinutes?: () => number;
   nodeTimeoutMs?: () => number;
@@ -79,7 +79,6 @@ export function createExecutorUpdates({
   fetch: doFetch = fetch,
   now = Date.now,
   log = (line) => console.error(line),
-  recovering = () => false,
   upstreamTtlHours = () => DEFAULT_UPSTREAM_TTL_HOURS,
   schedulerTickMinutes = () => DEFAULT_SCHEDULER_TICK_MINUTES,
   nodeTimeoutMs = () => DEFAULT_UPDATE_NODE_TIMEOUT_MS,
@@ -108,18 +107,55 @@ export function createExecutorUpdates({
     onChanged?.();
   }
 
-  function isMachineBusy(machineId: string): boolean {
-    const reported: NodeRunSummary[] | null = nodes.reportedRuns(machineId);
-    if (reported && reported.some((run) => run.alive !== false)) return true;
+  const permanentMachines = () => machines.list().filter(m => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
+  type HostBlock = ExecutorFleetStatus['admission']['host_block'];
+
+  function hostBlock(): HostBlock {
     try {
-      const runs = ledger.listActiveRuns();
-      return runs.some((run) =>
-        run.machine_id === machineId
-        && (run.state === 'launching' || run.state === 'running' || run.state === 'stopping'),
-      );
+      const dispatch = ledger.dispatchConditions();
+      if (stopped || dispatch.degraded || dispatch.paused === null) return 'unavailable';
+      if (dispatch.recovering) return 'recovering';
+      return ledger.getRestore() ? 'restore_pending' : null;
     } catch {
-      return false;
+      return 'unavailable';
     }
+  }
+
+  function updateFacts(targets: ReturnType<typeof permanentMachines>) {
+    let block = hostBlock();
+    const busy = new Set<string>();
+    const unknown = new Map<string, Set<string>>();
+    function addUnknown(machineId: string, runId: string) {
+      const runs = unknown.get(machineId) ?? new Set<string>();
+      runs.add(runId);
+      unknown.set(machineId, runs);
+    }
+    try {
+      if (block !== 'unavailable') {
+        for (const run of ledger.listActiveRunsMeta()) {
+          if (!run.machine_id) continue;
+          if (run.state === 'unknown') addUnknown(run.machine_id, run.id);
+          else busy.add(run.machine_id);
+        }
+      }
+    } catch {
+      block = 'unavailable';
+    }
+    for (const machine of targets) {
+      if (!nodes.connected(machine.id)) continue;
+      for (const run of nodes.reportedRuns(machine.id)) {
+        if (run.alive === null) addUnknown(machine.id, run.run_id);
+        if (run.alive === true) busy.add(machine.id);
+      }
+    }
+    const admission = {
+      host_block: block,
+      unverified_by_machine: Object.fromEntries(targets.flatMap(({ id }) => {
+        const count = unknown.get(id)?.size;
+        return count ? [[id, count] as const] : [];
+      })),
+    };
+    return { admission, busy };
   }
 
   function trimOutput(text: string | undefined): string | null {
@@ -202,9 +238,9 @@ export function createExecutorUpdates({
     idleTimer.unref();
   }
 
-  async function executeJob(job: ExecutorUpdateJobView): Promise<void> {
+  async function executeJob(job: ExecutorUpdateJobView, facts: ReturnType<typeof updateFacts>): Promise<void> {
     const key = jobKey(job.machine_id, job.executor);
-    if (inFlightKeys.has(key) || stopped) return;
+    if (inFlightKeys.has(key) || stopped || facts.admission.host_block) return;
     if (!nodes.connected(job.machine_id)) {
       recordJob({
         ...job,
@@ -214,10 +250,7 @@ export function createExecutorUpdates({
       });
       return;
     }
-    if (isMachineBusy(job.machine_id)) {
-      if (job.state !== 'waiting_idle') {
-        recordJob({ ...job, state: 'waiting_idle', error: null });
-      }
+    if (facts.busy.has(job.machine_id) || facts.admission.unverified_by_machine[job.machine_id]) {
       ensureIdleTimer();
       return;
     }
@@ -312,22 +345,11 @@ export function createExecutorUpdates({
   }
 
   async function pumpWaitingJobs(): Promise<void> {
-    if (stopped || recovering()) return;
+    if (stopped) return;
     const waiting = [...activeByKey.values()].filter((job) => job.state === 'waiting_idle');
-    for (const job of waiting) {
-      if (stopped) return;
-      if (!nodes.connected(job.machine_id)) {
-        recordJob({
-          ...job,
-          state: 'failed',
-          error: '等待空闲期间机器离线，已中止本次更新',
-          finished_at: isoNow(),
-        });
-        continue;
-      }
-      if (!isMachineBusy(job.machine_id)) {
-        void executeJob(job);
-      }
+    if (waiting.length) {
+      const facts = updateFacts(permanentMachines());
+      for (const job of waiting) void executeJob(job, facts);
     }
     ensureIdleTimer();
   }
@@ -341,7 +363,17 @@ export function createExecutorUpdates({
     const executor = input.executor.trim();
     if (!executor) return [];
     const trigger: ExecutorUpdateTrigger = input.trigger ?? 'manual';
-    const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
+    const allMachines = permanentMachines();
+    const facts = updateFacts(allMachines);
+    const block = facts.admission.host_block;
+    if (block) {
+      if (trigger === 'auto') return [];
+      throw new DegradedError({
+        recovering: '主机正在恢复清点，请稍后再升级。',
+        restore_pending: '备份恢复待确认，请先在系统页完成核对。',
+        unavailable: '主机暂时无法核对轮次，请稍后再试。',
+      }[block]);
+    }
     const selected = input.machineIds === undefined ? null : new Set(input.machineIds);
     const outdatedOnly = input.outdatedOnly === true || (!selected && trigger === 'manual');
     const reference = cliReference(upstream.get(executor)?.latest, allMachines.map(machine =>
@@ -349,12 +381,13 @@ export function createExecutorUpdates({
     )).ref;
     const targetIds = allMachines.filter(machine => {
       if (selected && !selected.has(machine.id)) return false;
+      if (!nodes.connected(machine.id) || facts.admission.unverified_by_machine[machine.id]) return false;
       const status = nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor);
       if (outdatedOnly) {
-        return nodes.connected(machine.id) && status?.installed && status.update_supported === true
+        return status?.installed && status.update_supported === true
           && isVersionBehind(status.version, reference);
       }
-      if (!selected && (!nodes.connected(machine.id) || !status?.installed)) return false;
+      if (!selected && !status?.installed) return false;
       if (status?.update_supported === false) return false;
       if (trigger === 'auto' && status?.update_supported === undefined && isLikelyManualUpdate(executor, status?.path)) return false;
       return selected && trigger === 'manual' || activeByKey.get(jobKey(machine.id, executor))?.state !== 'unsupported';
@@ -387,13 +420,13 @@ export function createExecutorUpdates({
       };
       recordJob(job);
       queued.push(job);
-      void executeJob(job);
+      void executeJob(job, facts);
     }
     return queued;
   }
 
   async function runScheduledPass(): Promise<void> {
-    if (stopped || recovering()) return;
+    if (hostBlock()) return;
     const policy = ledger.executorAutoUpdatePolicy();
     if (!policy.enabled) return;
     if (!inMaintenanceWindow(policy, new Date(now()))) return;
@@ -408,7 +441,7 @@ export function createExecutorUpdates({
 
     await refreshUpstream(true);
 
-    const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
+    const allMachines = permanentMachines();
     for (const executor of enabledExecutors) {
       const installedVersions: (string | null)[] = [];
       for (const m of allMachines) {
@@ -440,6 +473,7 @@ export function createExecutorUpdates({
       upstream: Object.fromEntries(upstream.entries()),
       jobs: [...history],
       active_by_key: Object.fromEntries(activeByKey.entries()),
+      admission: updateFacts(permanentMachines()).admission,
     };
   }
 

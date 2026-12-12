@@ -1,3 +1,5 @@
+// Prevents upgrades during Host recovery or on a machine with an unverified process,
+// while allowing unrelated online machines to upgrade and queued jobs to resume safely.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,8 +14,11 @@ import {
   isLikelyManualUpdate,
   isVersionBehind,
   normalizeExecutorAutoUpdatePolicy,
+  type ExecutorFleetStatus,
+  type ExecutorUpdateJobView,
 } from '../shared/executor-updates.ts';
 import type { NodeExecutorReport, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
+import { consoleApp } from './console-helpers.ts';
 import { fixture } from './helpers.ts';
 
 test('shared version and maintenance window helpers behave accurately', () => {
@@ -434,7 +439,7 @@ test('outdated-only fleet updates select connected, capable, outdated permanent 
   const sent: string[] = [];
   const ids = ['behind', 'current', 'offline', 'manual', 'pool', 'unknown'];
   const manager = createExecutorUpdates({
-    ledger: { listActiveRuns: () => [], executorAutoUpdatePolicy: () => normalizeExecutorAutoUpdatePolicy(null), setExecutorAutoUpdatePolicy: policy => policy },
+    ledger: fixture(t, {}, false).ledger,
     machines: { list: () => ids.map(id => ({ id, ...(id === 'pool' ? { poolId: 'elastic' } : {}) }) as never) },
     nodes: {
       connected: id => id !== 'offline',
@@ -458,4 +463,75 @@ test('outdated-only fleet updates select connected, capable, outdated permanent 
   assert.deepEqual(sent, []);
   assert.equal(manager.status().active_by_key['behind/codex']?.updated, false);
   assert.equal(manager.status().active_by_key['behind/codex']?.state, 'succeeded');
+});
+
+test('Host recovery blocks all sends and machine uncertainty only blocks its own node', async (t) => {
+  let recovering = false;
+  const f = fixture(t, { recovery: { recovering: () => recovering } });
+  const { run } = f.runningRun();
+  f.ledger.markRunUnknown(run.id);
+  const uncertain = run.machine_id!;
+  const ids = [uncertain, 'reported-unknown', 'idle', 'busy', 'offline'];
+  const sent: string[] = [];
+  let reportedUnknown = true;
+  let busy = true;
+  const manager = createExecutorUpdates({
+    ledger: f.ledger,
+    machines: { list: () => ids.map(id => ({ id }) as never) },
+    nodes: {
+      connected: id => id !== 'offline',
+      reportedExecutors: () => ({
+        at: '2026-12-12T04:08:00.000Z',
+        executors: [{ executor: 'codex', version: '1.0.0', installed: true, logged_in: null, update_supported: true }],
+      }),
+      reportedRuns: id => id === uncertain ? [{ task_id: run.task_id, run_id: run.id, alive: null }]
+        : id === 'reported-unknown' || id === 'offline'
+          ? (reportedUnknown ? [{ task_id: 'local-task', run_id: 'local-run', alive: null }] : [])
+          : id === 'busy' && busy ? [{ task_id: 'working', run_id: 'active', alive: true }] : [],
+      send: async id => { sent.push(id); },
+      noteExecutors: (_id, raw) => raw as NodeExecutorReport,
+    },
+    fetch: async () => Response.json({ version: '2.0.0' }),
+  });
+  t.after(() => manager.stop());
+  await manager.refreshUpstream();
+  const batch = { executor: 'codex', machineIds: ids, outdatedOnly: true };
+  const app = await consoleApp(t, { f, executorUpdates: manager });
+  const runRequest = (machineIds: string[]) =>
+    app.post('/api/executors/updates/run', { executor: 'codex', machine_ids: machineIds, outdated_only: true });
+  const fetchAdmission = async () =>
+    (await (await app.get('/api/executors/updates')).json() as ExecutorFleetStatus).admission;
+  recovering = true;
+  assert.equal((await fetchAdmission()).host_block, 'recovering');
+  const blocked = await runRequest(['idle']);
+  assert.equal(blocked.status, 503);
+  assert.match((await blocked.json() as { error: string }).error, /恢复清点/);
+  assert.deepEqual(manager.triggerUpdate({ ...batch, trigger: 'auto' }), []);
+  assert.deepEqual(sent, []);
+
+  recovering = false;
+  f.ledger.sealRestore('fixture backup');
+  assert.equal((await fetchAdmission()).host_block, 'restore_pending');
+  assert.equal((await runRequest(ids)).status, 503);
+  assert.deepEqual(sent, []);
+  assert.equal((await app.post('/api/restore/confirm', {})).status, 200);
+
+  assert.deepEqual((await fetchAdmission()).unverified_by_machine, { [uncertain]: 1, 'reported-unknown': 1 });
+  assert.deepEqual((await (await runRequest([uncertain])).json() as { queued: ExecutorUpdateJobView[] }).queued, []);
+  const { queued } = await (await runRequest(ids)).json() as { queued: ExecutorUpdateJobView[] };
+  assert.deepEqual(queued.map(job => job.machine_id), ['idle', 'busy']);
+  assert.deepEqual(sent, ['idle']);
+
+  busy = false;
+  recovering = true;
+  await manager.pumpWaitingJobs();
+  assert.deepEqual(sent, ['idle']);
+  recovering = false;
+  await manager.pumpWaitingJobs();
+  assert.deepEqual(sent, ['idle', 'busy']);
+
+  reportedUnknown = false;
+  assert.deepEqual(manager.status().admission.unverified_by_machine, { [uncertain]: 1 });
+  assert.equal(manager.triggerUpdate({ ...batch, machineIds: ['reported-unknown'] }).length, 1);
+  assert.deepEqual(sent, ['idle', 'busy', 'reported-unknown']);
 });
