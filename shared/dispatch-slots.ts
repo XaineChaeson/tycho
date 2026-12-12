@@ -67,9 +67,13 @@ export function effectiveRouteOfLogin(
     const trimmed = login.route.trim();
     if (trimmed) return trimmed;
   }
-  if (tier && login.tiers && typeof login.tiers === 'object') {
-    const tierProviders = providersInTierText(login.tiers[tier]?.text);
-    if (tierProviders.length === 1) return tierProviders[0]!;
+  const reported = (login.routeLabel ?? login.route_label)?.trim() || null;
+  if (tier) {
+    // An explicitly blank patch uses the machine default. Only a missing light
+    // patch can inherit another tier's provider.
+    const patch = login.tiers?.[tier] ?? (tier === 'light' ? login.tiers?.standard : undefined);
+    const tierProviders = providersInTierText(patch?.text);
+    return tierProviders.length === 1 ? tierProviders[0]! : reported;
   }
   const providers: string[] = [];
   if (login.tiers && typeof login.tiers === 'object') {
@@ -80,8 +84,7 @@ export function effectiveRouteOfLogin(
     }
   }
   if (providers.length === 1) return providers[0]!;
-  const reported = (login.routeLabel ?? login.route_label)?.trim();
-  return reported || null;
+  return reported;
 }
 
 export interface SlotIdentityLike {
@@ -375,7 +378,15 @@ export function quotaWindowsForRoute<T extends { window: string }>(windows: read
   const official = provider === 'deepseek-official' || provider === 'official';
   const wallet = /^(?:balance|bonus_balance|api_balance):/;
   const gateway = /^gateway_(?:budget|unlimited):(?:([^:$]+):)?/;
-  const mixed = provider === null && windows.some(w => wallet.test(w.window)) && windows.some(w => gateway.test(w.window));
+  const sources = new Set<string>();
+  if (provider === null) {
+    for (const { window } of windows) {
+      if (wallet.test(window)) sources.add('wallet');
+      const match = gateway.exec(window);
+      if (match) sources.add('gateway:' + (normalizeRouteKey(match[1]) ?? ''));
+    }
+  }
+  const mixed = sources.size > 1;
   return windows.filter(({ window }) => {
     if (wallet.test(window)) return !mixed && (provider === null || official);
     const match = gateway.exec(window);

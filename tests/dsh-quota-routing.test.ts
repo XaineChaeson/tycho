@@ -11,6 +11,7 @@ import { createNodes } from '../service/nodes.ts';
 import { loginStandings } from '../service/pick.ts';
 import { createQuotaReads } from '../service/quota-read.ts';
 import { ownLoginHere } from '../service/executor-status.ts';
+import { effectiveRouteOfLogin, quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
 import { consoleApp } from './console-helpers.ts';
 import { fixture, NODES_TUNED, USER } from './helpers.ts';
@@ -147,4 +148,18 @@ test('a provider edit cannot leave the old balance or let an in-flight read refi
   assert.deepEqual(ledger.loginState(managed.id).usage, []);
   await pending;
   assert.deepEqual(ledger.loginState(managed.id).usage, []);
+});
+
+test('a blank light tier uses the reported route while an absent light tier inherits standard', () => {
+  const standard = tier('office');
+  const routeLabel = 'deepseek-official';
+  assert.equal(effectiveRouteOfLogin({ routeLabel, tiers: { standard } }, 'light'), 'office');
+  assert.equal(effectiveRouteOfLogin({ routeLabel, tiers: { standard, light: { text: '' } } }, 'light'), routeLabel);
+  assert.equal(effectiveRouteOfLogin({ routeLabel, tiers: { light: standard } }, 'standard'), routeLabel);
+});
+
+test('a report with multiple gateways needs an effective route', () => {
+  const mixed = [{ window: 'gateway_budget:office:$10/$100' }, { window: 'gateway_unlimited:other:$0' }];
+  assert.deepEqual(quotaWindowsForRoute(mixed, null), []);
+  assert.deepEqual(quotaWindowsForRoute(mixed, 'office'), mixed.slice(0, 1));
 });
