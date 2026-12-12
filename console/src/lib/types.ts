@@ -1236,7 +1236,7 @@ export interface AccountsAndMachines {
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];
-  router_subscriptions?: {id:string; name:string; executor:string}[];
+  router_subscriptions?: {id:string; name:string; executor:string; member_ids?:string[]}[];
   login_aliases?: Record<string, string>;
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];

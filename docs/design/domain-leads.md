@@ -224,6 +224,8 @@ sequenceDiagram
 
 **总控与分管共用同一条反向通道。** `service/remote-lead-turns.ts` 的 `shouldHandle(projectId, leadId)` 对 `leadId === null` 读 `project` 行、对分管读 `project_lead` 行，之后的路由、`queue` / `fallback_host`、机器侧 folder cwd、事件流、插话、取消与结算完全一致。`node/lead-turn.ts` 亦然：`NodeLeadTurnStart.lead_id` 可以是 `null`，`lead_id` 只用来在节点日志与令牌作用域里区分是谁的回合。
 
+只有所有候选机器都确认离线，才会按离线策略切回主机。机器在线却不支持负责人回合或所需权限时，消息会排队。请升级节点，或改选项目允许的机器。固定的本机登录只能在原机使用。 对缺少登记、项目授权或连接报告的候选，保留等待原因。准备登录和上下文后、领取消息前复核放置和登录授权。节点领取凭据时再次核对本轮目标和权限，撤权后旧命令不能取得新凭据。
+
 **本机执行权是主人的授权，不是智能体的开关。** `local_access = 'controller'`：在 `controller` 时，节点能力 `capabilities.controller_turns: true` 是硬前提 —— 目标节点没声明它，这一轮就 Fail-Closed 在账本里排队等待（附明确原因），绝不静默降级为只读，也绝不改跑到主人没点名的机器上。本机执行权在提示词与节点 `--disallowedTools` 两侧对称落实：`readonly` 维持既有只读编排约束零放松，`controller` 去掉自相矛盾的「改代码改机器统一派发」约束并写清授权边界，Tycho 编排工具一个不少。
 
 **外部入站永远强降级。** `localAccessForTurn` 是唯一的判定处：来源为 `external` 的回合一律 `readonly`，无论项目或分管配置了什么。它不靠各调用点自觉 —— 与既有的权限域（`privilege_domain`）规则叠加，外部来件的上下文本来就另建，于是外部回合既不会继承带 `controller` 的上下文，也不会拿到带 `controller` 的启动参数。

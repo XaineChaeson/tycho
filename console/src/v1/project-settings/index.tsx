@@ -9,7 +9,7 @@ import {
   Play,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import { effectiveProjectIdentity, type AgentIdentity } from '@shared/agent-identity.ts';
@@ -20,11 +20,11 @@ import { savedPreferenceDraft } from '@/lib/assistant-preferences';
 import { useI18n } from '@/lib/i18n';
 import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
+import type { Placement, Project } from '@/lib/types';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
-import { draftOf, projectBody, type ProjectDraft } from '@/lib/projects';
+import { draftOf, projectBody, withProject, type ProjectDraft } from '@/lib/projects';
 import { invalidateDomains } from '@/lib/query-bus';
-import { accountsQuery } from '@/lib/queries';
-import type { Project } from '@/lib/types';
+import { accountsQuery, projectsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import {
@@ -61,6 +61,7 @@ function readDraft(key: string): SettingsDraft {
   catch { return {}; }
 }
 
+const runtimeKeys = new Set(['router', 'placement_mode', 'placement_machines', 'offline_policy', 'local_access']);
 const GRANT_SPECS = [
   { id: 'accept', labelKey: 'v1b3.agentSettings.grantAccept', hintKey: 'v1b3.agentSettings.grantAcceptHint' },
   { id: 'integrate', labelKey: 'v1b3.agentSettings.grantIntegrate', hintKey: 'v1b3.agentSettings.grantIntegrateHint' },
@@ -115,26 +116,21 @@ function AgentSettings({ agent }: { agent: Project }) {
   const [identityPreview, setIdentityPreview] = useState<AgentIdentity | null | undefined>(undefined);
   const shownIdentity = identityOpen && identityPreview !== undefined ? identityPreview : agent.identity;
 
+  const needDispatch = activeSection === 'dispatch' || !!draft.slots;
   const logicalAccounts = useMemo(
-    () => (accountsPage ? resolveLogicalAccounts(accountsPage, { projectId: agentId }) : []),
-    [accountsPage, agentId],
+    () => (needDispatch && accountsPage ? resolveLogicalAccounts(accountsPage, { projectId: agentId }) : []),
+    [needDispatch, accountsPage, agentId],
   );
-  const permanentMachines = useMemo(
-    () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({
-      uid: m.uid,
-      name: machineDisplayLabel(m),
-      online: Boolean(m.node?.connected),
-    })),
-    [accountsPage?.machines],
-  );
+  const targets = useMemo(() => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine), [accountsPage?.machines]);
 
-  const saved = draftOf(agent);
+
+  const saved = useMemo(() => draftOf(agent), [agent]);
   const shown = { ...saved, ...draft.fields };
-  const routerAccounts = projectRouterAccounts(agent, shown);
-  const effectiveSlots = useMemo(() => (accountsPage ? {
+
+  const effectiveSlots = useMemo(() => (needDispatch && accountsPage ? {
     standard: effectiveTierSlots(logicalAccounts, accountsPage, 'standard', agent.dispatch_slots, agent.dispatch_order),
     light: effectiveTierSlots(logicalAccounts, accountsPage, 'light', agent.dispatch_slots, agent.dispatch_order),
-  } : undefined), [logicalAccounts, accountsPage, agent.dispatch_slots, agent.dispatch_order]);
+  } : undefined), [needDispatch, logicalAccounts, accountsPage, agent.dispatch_slots, agent.dispatch_order]);
   const hasOverride = agent.dispatch_slots != null || agent.dispatch_order != null;
   const custom = draft.slots !== null && (editingSlots || draft.slots !== undefined || hasOverride);
   const shownSlots = custom && effectiveSlots ? { ...effectiveSlots, ...draft.slots } : null;
@@ -149,29 +145,29 @@ function AgentSettings({ agent }: { agent: Project }) {
   const invalidPlacement = shown.placement_mode === 'machine' && !shown.placement_machines.length;
   const changeCount = activePatchKeys.length + Number(slotsDirty);
 
-  const dirtySections = useMemo(() => {
-    const next = new Set<AgentSettingsSectionId>();
-    if (activePatchKeys.some((k) => ['name', 'category', 'pinned'].includes(k))) next.add('general');
-    if (activePatchKeys.some(key => ['router','placement_mode','placement_machines','offline_policy','local_access'].includes(key))) next.add('runtime');
-    if (prefDirty) next.add('preferences');
-    if (activePatchKeys.some((k) => ['sources', 'machines', 'spawn_machines'].includes(k))) next.add('sources');
-    if (activePatchKeys.some((k) => ['grants', 'logins', 'login_mode'].includes(k)) || slotsDirty) next.add('dispatch');
-    return next;
-  }, [activePatchKeys, prefDirty, slotsDirty]);
+  const dirtySections = new Set<AgentSettingsSectionId>();
+  if (activePatchKeys.some(k => ['name', 'category', 'pinned'].includes(k))) dirtySections.add('general');
+  if (activePatchKeys.some(k => runtimeKeys.has(k))) dirtySections.add('runtime');
+  if (prefDirty) dirtySections.add('preferences');
+  if (activePatchKeys.some(k => ['sources', 'machines', 'spawn_machines'].includes(k))) dirtySections.add('sources');
+  if (activePatchKeys.some(k => ['grants', 'logins', 'login_mode'].includes(k)) || slotsDirty) dirtySections.add('dispatch');
 
   const navBadges = useMemo(() => ({
     sources: agent.sources.length,
     team: leads.filter((l) => l.state !== 'retired').length,
   }), [agent.sources.length, leads]);
 
-  function edit(patch: Partial<ProjectDraft>): void {
-    const fields = { ...draft.fields, ...patch };
-    for (const key of Object.keys(patch) as (keyof ProjectDraft)[]) {
-      if (JSON.stringify(fields[key]) === JSON.stringify(saved[key])) delete fields[key];
-    }
-    setDraft({ ...draft, fields });
+  const edit = useCallback((patch: Partial<ProjectDraft>) => {
+    setDraft(previous => {
+      const fields = { ...previous.fields, ...patch };
+      for (const key of Object.keys(patch) as (keyof ProjectDraft)[]) {
+        if (JSON.stringify(fields[key]) === JSON.stringify(saved[key])) delete fields[key];
+      }
+      return { ...previous, fields };
+    });
     setNotice(null);
-  }
+  }, [saved]);
+  const editPlacement = useCallback(<K extends keyof Placement>(key: K, value: Placement[K]) => edit({[key]:value}), [edit]);
 
   function toggleGrant(grantId: string): void {
     const next = shown.grants.includes(grantId)
@@ -216,11 +212,18 @@ function AgentSettings({ agent }: { agent: Project }) {
           dispatch_config_version: draft.slotVersion ?? agent.dispatch_config_version,
         } : {}),
       };
-      await put(`/api/projects/${encodeURIComponent(agent.id)}`, body);
+      const key = projectsQuery.queryKey;
+      const before = client.getQueryState<Project[]>(key);
+      const { project } = await put<{ project: Project }>(`/api/projects/${encodeURIComponent(agent.id)}`, body);
+      // A concurrent read or invalidation makes the receipt's ordering ambiguous.
+      const confirmed = Object.keys(body).every(k => runtimeKeys.has(k)) &&
+        project?.id === agent.id && before?.fetchStatus === 'idle' && !before.isInvalidated &&
+        before === client.getQueryState(key) && before.data?.includes(agent);
+      if (confirmed && before.data) client.setQueryData(key, withProject(before.data, project));
       setDraft({});
       setEditingSlots(false);
       setNotice(t('v1b3.agentSettings.savedNotice'));
-      await invalidateDomains(client, ['projects', 'overview'], { projectId: agent.id });
+      await invalidateDomains(client, [confirmed ? 'projectRuntime' : 'projects', 'overview'], { projectId: agent.id });
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -445,19 +448,20 @@ function AgentSettings({ agent }: { agent: Project }) {
               <AgentRuntimeSection
                 agent={agent}
                 placement={shown}
-                machines={(accountsPage?.machines ?? []).filter(isPermanentActiveMachine)}
-                onPlacementChange={(key, value) => edit({[key]: value})}
-                shownRouter={shown.router}
-                routerAccounts={routerAccounts}
+                machines={targets}
+                edit={editPlacement}
+                account={shown.router?.account ?? null}
+                tier={shown.router?.tier ?? null}
+                host={accountsPage?.host_machine}
                 hasSlotOverride={hasOverride}
                 disabled={Boolean(busy)}
                 search={location.search}
-                onChangeRouter={(next) => edit({ router: next })}
+                onChange={(next) => edit({ router: next })}
               />
             ) : null}
 
             {activeSection === 'preferences' ? (
-              <PersonalSettings agent={agent} accounts={routerAccounts.filter(a => !a.reason)} onDraftChange={setPrefDirty} />
+              <PersonalSettings agent={agent} accounts={projectRouterAccounts(agent, shown, agent.router?.account).filter(a => !a.reason)} onDraftChange={setPrefDirty} />
             ) : null}
 
             {activeSection === 'sources' ? (
@@ -490,7 +494,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       machines={shown.machines}
                       goneMachines={shown.clearGoneMachines ? 0 : agent.machines_gone ?? 0}
                       onWiden={() => edit({ machines: [], clearGoneMachines: true })}
-                      allMachines={permanentMachines}
+                      allMachines={targets.map(m => ({uid:m.uid, name:machineDisplayLabel(m), online:Boolean(m.node?.connected)}))}
                       spawnMachines={shown.spawnMachines}
                       disabled={Boolean(busy)}
                       onChangeSources={(next) => edit({ sources: next })}

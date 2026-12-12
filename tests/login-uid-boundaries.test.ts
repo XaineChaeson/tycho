@@ -204,3 +204,13 @@ test('native relogin binds an account id while its displayed name follows rename
   login.cancel(fresh.id);
   assert.equal(f.ledger.getAccount('internal')!.name, '新名字', '开始登录不动已有的账号');
 });
+
+test('the global router rejects a Worker and a remote-only physical pin', t => {
+  const { ledger, dir } = fixture(t);
+  const settings = serviceSettings({ ledger, dataDir: dir });
+  ledger.putAccount({ id: 'worker', name: 'worker', executor: 'dsh', tiers: {} }, USER, 'fixture');
+  assert.throws(() => settings.set('router.account', 'worker', USER), /Worker/);
+  ledger.joinMachine({ id: 'remote', nodeId: 'remote', host: 'remote', platform: 'linux', tokenHash: 'test', ephemeral: false, source: null }, USER);
+  ledger.putMachineLogin({ machine: 'remote', executor: 'codex', tiers: {} }, USER);
+  assert.throws(() => settings.set('router.account', ledger.getMachineLogin('remote', 'codex')!.id, USER), /候选机器/);
+});

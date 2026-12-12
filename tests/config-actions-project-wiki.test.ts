@@ -478,3 +478,16 @@ test('the two live-channel operations forward to the injected executors and fail
   s.channel.wecom = false;
   assert.throws(() => s.proposals.proposeAction({ actionId: 'im.wecom.reconnect', params: {}, projectId: s.project, actor: 'router', reason: '未配置' }), /还没有启用企业微信/);
 });
+
+test('project and lead proposals cannot bypass the login allow-list or router capability', async t => {
+  const s = await setup(t);
+  const lead = s.ledger.createLead(s.project, { name: '分管' }, { actor: 'owner' });
+  s.ledger.putAccount({ id: 'worker', name: 'worker', executor: 'dsh', tiers: {} }, { actor: 'owner' }, 'fixture');
+  const proposeRouter = (account: string) => s.propose('project.router.set', { account });
+  const proposeLead = (router_account: string) => s.propose('lead.governance.update', { lead_id: lead.id, router_account });
+  assert.throws(() => proposeRouter('worker'), /Worker/);
+  assert.throws(() => proposeLead('worker'), /Worker/);
+  s.ledger.setProjectLogins(s.project, ['worker'], { actor: 'owner' });
+  assert.throws(() => proposeRouter('acc-codex'), /项目/);
+  assert.throws(() => proposeLead('acc-codex'), /项目/);
+});

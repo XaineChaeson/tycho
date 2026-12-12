@@ -9,7 +9,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -95,7 +95,7 @@ export function agentSettingsSectionTarget(
   return { search: qs ? `?${qs}` : '' };
 }
 
-export function AgentSettingsNav({
+export const AgentSettingsNav = memo(function AgentSettingsNav({
   active,
   search,
   dirtySections,
@@ -177,4 +177,5 @@ export function AgentSettingsNav({
       </ul>
     </nav>
   );
-}
+}, (a,b) => a.active === b.active && a.search === b.search && a.badges === b.badges &&
+  a.dirtySections.size === b.dirtySections.size && [...a.dirtySections].every(key => b.dirtySections.has(key)));

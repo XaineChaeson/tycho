@@ -1,9 +1,12 @@
 // Prevent replay after ambiguous delivery and loss of healthy sessions or queued work before delivery.
 // A busy node must still deliver controls promptly and sample every active turn.
+// Receipt of a start command must not preserve a revoked controller grant.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { routerScopeChoice, routerTargetReader } from '../service/router-target-reader.ts';
+import { projectRouterCandidates } from '../service/router-accounts.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes, NodeCommandTimeout } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
@@ -27,6 +30,7 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { co
   });
   const registration = nodes.register(FACTS);
   const machine = nodes.approve(registration.code, USER)!;
+  f.ledger.setProjectPlacement(f.projectId, { placement_mode: 'machine', placement_machines: [machine.uid] }, USER);
   const leadId = root ? null : f.ledger.createLead(f.projectId, {
     name: '远程分管', charter: '管理项目', placement_mode: 'machine', placement_machines: [machine.uid],
   }, USER).id;
@@ -51,8 +55,8 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { co
     turnTimeoutMs: 4000, onDraft: () => {},
     onStatusUnknown: (value) => { changed.push(value); if (value) unknown.resolve(); },
   };
-  const poll = (cursor?: string, signal?: AbortSignal) => nodes.poll(machine.id, {
-    facts: FACTS, runs: [], cursor, capabilities: { lead_turns: true },
+  const poll = (cursor?: string, signal?: AbortSignal, controller = false) => nodes.poll(machine.id, {
+    facts: FACTS, runs: [], cursor, capabilities: { lead_turns: true, controller_turns: controller },
   }, signal);
   const report = (id: string, result: unknown) => nodes.report(machine.id, id, true, result);
   return {
@@ -786,4 +790,104 @@ test('concurrent router and lead on one machine can stop and complete independen
   h.report(proof.id, { turn_id: a.turn_id, state: 'interrupted', exit_observed: true, exit_code: null });
   assert.equal((await lead).interrupted, true);
   assert.deepEqual(h.ledger.leadStops.list(), []);
+});
+
+for (const change of ['login identity', 'controller access']) {
+  test(`a named account cannot reclaim the turn credential after changing ${change}`, async t => {
+    const h = hostedLead(t);
+    const { ledger, machine, projectId, defaults: { leadId } } = h;
+    const identity = { quotaOwner: 'fixture-owner' };
+    ledger.putMachineLogin({ machine: machine.id, executor: 'gemini', tiers: {} }, USER);
+    const login = ledger.getMachineLogin(machine.id, 'gemini')!;
+    ledger.noteMachineIdentity(login.id, identity);
+    const logins = { list: () => ledger.listMachineLogins(), get: (id: string) => ledger.getMachineLoginById(id) };
+    const group = projectRouterCandidates(ledger, logins, projectId).find(c => c.subscription)!;
+    ledger.updateLead(leadId!, { router_account: group.id, local_access: 'controller' }, USER);
+    const nodes = { ...h.nodes, reportedExecutors: () => ({ at: new Date().toISOString(), executors: [
+      { executor: 'gemini', installed: true, logged_in: true, version: '1.5.9', identity },
+    ] }) };
+    const remote = createRemoteLeadTurns({ ledger, nodes, logins, leadTurnAuth: h.auth, toolNamesFor: () => [] });
+    const firstPoll = h.poll(undefined, undefined, true);
+    const target = routerTargetReader(ledger, logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
+    assert.equal(target.account_id, login.id);
+    assert.equal(target.machineUid, machine.uid);
+    assert.equal(target.problem, null);
+    const spec = { ...h.defaults.spec, executor: 'gemini' as const, target, account: login.id, loginGeneration: ledger.quotaGeneration(login.id) };
+    const running = remote.runner.runTurn({ ...h.defaults, localAccess: 'controller', spec });
+    const start = await firstPoll;
+    assert.equal(start?.kind, 'lead_turn_start');
+    assert.equal(start.local_access, 'controller');
+    if (change === 'login identity') {
+      assert.ok(remote.credentialForTurn(start.turn_id, machine.id));
+      h.auth.recordToolCall(start.turn_id);
+      ledger.noteMachineIdentity(login.id, { quotaOwner: 'different-owner' });
+    } else ledger.updateLead(leadId!, { local_access: 'readonly' }, USER);
+    const stale = remote.credentialForTurn(start.turn_id, machine.id);
+    if (change === 'login identity') ledger.noteMachineIdentity(login.id, identity);
+    else ledger.updateLead(leadId!, { local_access: 'controller' }, USER);
+    const restored = remote.credentialForTurn(start.turn_id, machine.id);
+    h.report(start.id, { turn_id: start.turn_id, started: false, error: 'credential unavailable' });
+    const result = await running;
+    assert.equal(result.toolsAdmitted, change === 'login identity' ? 1 : 0);
+    assert.ok(stale === null);
+    assert.ok(restored === null);
+  });
+}
+
+for (const change of ['project access', 'lead access', 'location', 'machine grant', 'node capability', 'registration', 'external']) {
+  test(`a turn without a named login rechecks ${change} before credential pickup`, async t => {
+    const h = hostedLead(t, 4000, undefined, { root: change === 'project access' });
+    const { ledger, projectId, machine, remote, defaults: { leadId } } = h;
+    const grant = (local_access: 'controller' | 'readonly') => leadId
+      ? ledger.updateLead(leadId, { local_access }, USER)
+      : ledger.setProjectPlacement(projectId, { local_access }, USER);
+    grant('controller');
+    const external = change === 'external';
+    ledger.setWhitelist({ trigger: ['inbound:src'] }, USER);
+    const message = external ? ledger.getMessage(ledger.receiveMessage({
+      projectId, leadId, channel: 'trigger', actor: 'inbound:src', externalId: 'inbound', text: '查状态',
+    }).id) : h.defaults.message;
+    const poll = h.poll(undefined, undefined, true);
+    const running = remote.runner.runTurn({ ...h.defaults, message, localAccess: 'controller' });
+    const start = await poll;
+    assert.equal(start?.kind, 'lead_turn_start');
+    assert.equal(start.local_access, external ? 'readonly' : 'controller');
+    const abort = new AbortController();
+    const replacement = change === 'registration' ? t.mock.method(ledger, 'getMachine', () => ({ ...machine, uid: 'new' })) : null;
+    if (change === 'location') ledger.updateLead(leadId!, { placement_mode: 'host' }, USER);
+    else if (change === 'machine grant') ledger.setProjectMachines(projectId, [ledger.getMachine('h1')!.uid], USER);
+    else if (change === 'node capability') void h.poll(start.id, abort.signal);
+    else if (!replacement) grant('readonly');
+    const received = !!remote.credentialForTurn(start.turn_id, machine.id);
+    const active = h.auth.activeCount();
+    replacement?.mock.restore();
+    grant('controller');
+    const repeated = !!remote.credentialForTurn(start.turn_id, machine.id);
+    h.report(start.id, { turn_id: start.turn_id, started: false, error: 'credential check complete' });
+    abort.abort();
+    await running;
+    assert.equal(received, external);
+    assert.equal(active, external ? 1 : 0);
+    assert.equal(repeated, external);
+  });
+}
+
+test('revocation during remote credential lookup rejects the first tool call before argument capture', async t => {
+  const h = hostedLead(t, 4000, undefined, { root: true });
+  const app = await consoleApp(t, { f: h.f, nodes: h.nodes, leadTurnAuth: h.auth, remoteLeadTurns: h.remote });
+  h.ledger.setProjectPlacement(h.projectId, { local_access: 'controller' }, USER);
+  const poll = h.poll(undefined, undefined, true);
+  const running = h.remote.runner.runTurn({ ...h.defaults, localAccess: 'controller' });
+  const start = await poll;
+  assert.equal(start?.kind, 'lead_turn_start');
+  const { turn_id } = start;
+  const grant = h.remote.credentialForTurn(turn_id, h.machine.id)!;
+  h.ledger.setProjectPlacement(h.projectId, { local_access: 'readonly' }, USER);
+  const result = await app.post(NODE_LEAD_TOOLS_PREFIX + '/call', {
+    name: 'get_project', arguments: { probe: 'never record this' },
+  }, { Authorization: 'Bearer ' + grant.tools_token });
+  h.report(start.id, { turn_id, started: false, error: 'grant revoked' });
+  await running;
+  assert.equal(h.ledger.routerTurnTrace(h.projectId, h.defaults.message.id, null).calls.length, 0);
+  assert.equal((await result.json() as { isError?: boolean }).isError, true);
 });

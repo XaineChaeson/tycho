@@ -1,6 +1,5 @@
-import { RouterAccountField } from './router-account-field';
-import { projectRouterAccounts } from '@/lib/project-router-accounts';
-import { useState } from 'react';
+import { RouterFields } from './router-account-field';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { post, put, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -8,7 +7,7 @@ import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery } from '@/lib/queries';
 import type { Project, ProjectLead, Placement } from '@/lib/types';
 import { Inspector } from '../inspector';
-import { PlacementFields, machineDisplayLabel, SelectField } from './placement-fields';
+import { machineDisplayLabel, SelectField } from './placement-fields';
 export { machineDisplayLabel } from './placement-fields';
 import { humanizeDisplayPath } from '../primitives';
 
@@ -67,16 +66,9 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
       onClose();
     } catch(err) {setError(humanizeDisplayPath(messageOf(err)));} finally {setBusy(false);}
   }
-  const machines = (data?.machines ?? []).filter(isPermanentActiveMachine);
+  const machines = useMemo(() => (data?.machines ?? []).filter(isPermanentActiveMachine), [data?.machines]);
   const inherited = {id:'', name:t('w3b.agent.inherit')};
-  const machineChoices = machines.map(m=>({id:m.id, name:machineDisplayLabel(m)}));
-  const routers = projectRouterAccounts(agent, shown).map(c => {
-    const machine = machines.find(m => c.machine_refs.includes(m.id));
-    const label = humanizeDisplayPath(c.name);
-    const name = c.subscription ? t('v1.agentSettings.followSubscription', {name:label}) : machine ? machineDisplayLabel(machine) + ' · ' + label : label;
-    return { id: c.id, name: c.reason ? name + ' · ' + t(c.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : name,
-      disabled: !!c.reason };
-  });
+  const machineChoices = useMemo(() => machines.map(m => ({id:m.id, name:machineDisplayLabel(m)})), [machines]);
   return <Inspector
     open
     title={lead ? t('proj.leads.sheetEditTitle') : t('v1b3.agentSettings.leadsAddBtn')}
@@ -97,15 +89,15 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsCharterLabel')}</span>
         <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <RouterAccountField label={t('w3b.agent.targetAccount')} inherited={inherited.name} value={shown.router_account}
-          options={routers} onChange={v=>edit('router_account',v)}/>
-        <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
-      </div>
+      <RouterFields lead agent={agent} machines={machines} host={data?.host_machine} placement={shown}
+        account={shown.router_account} tier={shown.router_tier} disabled={busy} edit={edit}
+        onChange={({account,tier}) => {
+          if (shown.router_account !== account) edit('router_account',account);
+          if (shown.router_tier !== tier) edit('router_tier',tier);
+        }}/>
       <details className="border-t border-[var(--border-subtle)] pt-3">
         <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
         <div className="grid gap-3.5 pt-3">
-          <PlacementFields shown={shown} machines={machines} edit={edit}/>
           <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
             <input type="checkbox" className="accent-[var(--cta-bg)]" checked={shown.grants_override!=null}
               onChange={e=>edit('grants_override',e.target.checked ? [...agent.grants ?? []] : null)}/>

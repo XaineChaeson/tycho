@@ -14,6 +14,7 @@ interface RecordOnDisk extends Claim {
   binding: string;
   attempt: string;
   destination?: string;
+  destinations?: string[];
   outcome?: RunExecutorUpdateOutcome;
   result?: Result;
 }
@@ -71,7 +72,9 @@ export function executorAttempts(options: {
     const target = scoped ? command.target_version : undefined;
     if (!executor || !/^[a-zA-Z0-9-]{16,64}$/.test(attempt) || (target !== undefined && versionOf(target) !== target)
         || (scoped && command.node_id !== options.nodeId)) throw new Error('执行器更新的目标或节点身份不符');
-    const binding = digest([options.nodeId, executor, scoped && command.plan_key, scoped && command.before_version, target]);
+    const install = scoped && command.install === true;
+    const binding = digest([options.nodeId, executor, scoped && command.plan_key, scoped && command.before_version, target,
+      ...(install ? ['install'] : [])]);
     const before = scoped ? command.before_version : status(executor)?.version ?? null;
     const base: Result = { executor, before_version: before, after_version: null, ok: false, updated: false,
       method: 'unknown', ...(scoped && { attempt_id: attempt, plan_key: command.plan_key }) };
@@ -80,13 +83,15 @@ export function executorAttempts(options: {
     let durable = existsSync(path(id));
     let record: RecordOnDisk = durable ? read(id) : { executor, binding, attempt };
     processing.add(id);
-    const matches = (item: NodeExecutorStatus) => !scoped || (record.destination
+    const matches = (item: NodeExecutorStatus) => !scoped || (record.destinations
+      ? !!item.path && record.destinations.includes(digest(item.path))
+      : record.destination
       ? record.destination === prefixIdentity(item.path) && item.update_plan?.method === 'npm-tycho-local'
       : item.update_plan?.key === command.plan_key);
     const finish = (result: Result) => {
       const answer = { ...base, ...result };
       const { report: _report, ...receipt } = answer;
-      save(id, { executor, binding, attempt, destination: record.destination, result: receipt });
+      save(id, { executor, binding, attempt, destination: record.destination, destinations: record.destinations, result: receipt });
       locks.delete(id);
       return answer;
     };
@@ -113,13 +118,13 @@ export function executorAttempts(options: {
       if (!durable && command.kind === 'executor_update_status') {
         return finish({ ...base, busy: true, method: 'not-started' });
       }
-      let beforeStatus: NodeExecutorStatus = { executor, version: before, installed: true, logged_in: null };
+      let beforeStatus: NodeExecutorStatus = { executor, version: before, installed: !install, logged_in: null };
       if (!record.outcome) {
         const fresh = await options.probe();
         const current = fresh.executors.find(item => item.executor === executor);
         const env = await options.env();
         const local = current && installation(current, env);
-        if (!current?.installed || !local || (scoped && local.descriptor.key !== command.plan_key)) {
+        if (!current || current.installed === install || !local || (install && (before !== null || target)) || (scoped && local.descriptor.key !== command.plan_key)) {
           return finish({ ...base, method: 'unsupported', error: '安装位置或本机更新方式已变化，请重新检查版本' });
         }
         beforeStatus = current;
@@ -128,6 +133,7 @@ export function executorAttempts(options: {
         }
         if (scoped && before !== current.version) return finish({ ...base, error: '原版本已变化，请重新检查版本' });
         record.plan = scoped ? local.descriptor : undefined;
+        record.destinations = local.destinations;
         if (local.descriptor.method === 'npm-tycho-local') record.destination = digest(local.prefix);
         const busy = (blocker?: string) => finish({ ...base, method: 'busy', busy: true, blocker });
         // Reservation precedes the asynchronous survey. Starts already past their
@@ -162,6 +168,9 @@ export function executorAttempts(options: {
       const after = report.executors.find(item => item.executor === executor);
       const result = await verifyExecutorUpdate(executor, beforeStatus, { ...outcome, ok: true }, async () => report);
       const version = after?.version && versionOf(after.version);
+      if (install && (!outcome.ok || after?.command_missing || after?.unusable)) {
+        return finish({ ...result, ok: false, updated: false, error: outcome.error ?? after?.unusable ?? result.error });
+      }
       if (!after?.installed || !version) return pending;
       const same = matches(after);
       const reached = target ? !isVersionBehind(version, target) : outcome.ok || result.updated;

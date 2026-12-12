@@ -8,7 +8,9 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
-In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.
+
+The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 

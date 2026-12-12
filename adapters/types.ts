@@ -336,6 +336,9 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  // A billing key may span several users or workspaces. Without a refinement
+  // only a probe's opaque quota owner can identify a router subscription.
+  subscriptionIdentity?(identity: ExecutorIdentity): boolean;
   tierFileText?(text: string, managedAccount: boolean): string;
   prepareLocalArgs?(argv: string[], env: NodeJS.ProcessEnv, snapshotDir: string): void;
   // Required explicit declaration of whether this executor's headless Router/Lead transport

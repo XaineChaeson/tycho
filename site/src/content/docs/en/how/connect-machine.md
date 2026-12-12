@@ -1,9 +1,9 @@
 ---
 title: "Connect a machine and choose its login"
-description: "Start on the computer that will do the work. It needs a route to the host and an installed native executor."
+description: "Start on the computer that will do the work. It needs a route to the host. Check its executor and login after it joins."
 ---
 
-Start on the computer that will do the work. It needs a route to the host and an installed native executor.
+Start on the computer that will do the work. It needs a route to the host. Check its executor and login after it joins.
 
 <span id="step-join"></span>
 
@@ -60,3 +60,13 @@ Executor upgrades update the CLI installed on a node. Manage the Tycho Host vers
 Open **Machine Nodes** to see whether Tycho can update the installed dsh. The built-in updater verifies the official npm global installation, updates it in place from `@deepseek-ai/dsh@latest`, and reads back the active CLI version. The publisher may point `latest` to a release candidate. To opt into a separate preview tag, configure a machine-local updater.
 
 On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and user Applications folders. Update that bundled CLI from the desktop app. If Tycho cannot verify the installation source, use its original installer or configure a local updater. [Executor updater settings](/tycho/en/reference/extensions/#step-updater)
+
+## Choose an account and machine for an agent or lead
+
+In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.
+
+After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
+
+1. Check the project allows this machine and login. For a restricted project, include the target login first.
+2. If both are missing, install first and wait for a version before authorizing. If remote installation is unavailable, install the official tool as the node user. Recheck after an offline machine reconnects.
+3. Complete authorization and wait for the machine to report its identity. On mismatch, inspect the local login and authorize with the selected account. Canceling keeps the form selection. Save and check the effective runtime.

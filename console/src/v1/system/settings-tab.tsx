@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { providerLabelOf } from '@/lib/logical-accounts';
 import { loginChoices } from '@/lib/logins';
 import { accountsQuery, settingsQuery } from '@/lib/queries';
 import { settingOwner, visibleSetting } from '@/lib/setting-destination';
@@ -44,12 +45,12 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
   const advancedSettings = sortSettingsByPriority(settings.filter(isAdvancedSetting));
   const forceOpenAdvanced = term !== '' || changedOnly || Boolean(marked && advancedSettings.some((s) => s.key === marked));
   const showAdvanced = forceOpenAdvanced || advancedOpen;
-  const subscriptions = (accounts?.router_subscriptions ?? []).map(row => ({ ...row, name:t('v1.agentSettings.followSubscription', { name:row.name }) }));
+  const subscriptions = (accounts?.router_subscriptions ?? []).map(row => ({ ...row, name:t('v1.agentSettings.followSubscription', { name:providerLabelOf(row.executor) + ' · ' + row.name }) }));
   const routeLogins = new Set([
     ...subscriptions.map(row => row.id),
     ...(accounts?.accounts ?? []).filter(account => account.can_route).map(account => account.id),
     ...(accounts?.machines ?? []).filter(machine => machine.id === accounts?.host_machine).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
-  ].filter(id => id !== null));
+  ].filter((id): id is string => id !== null));
   const allLogins = loginChoices(accounts);
   const groupOf = (s: Setting) => s.group || t('v1b3.system.paramsTitle');
 

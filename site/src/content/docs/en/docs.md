@@ -5,7 +5,9 @@ description: "Choose a starting point by the result you need. These guides follo
 
 Choose a starting point by the result you need. These guides follow the v1.3.0 console and the same persistent agent from its first message to delivery.
 
-In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
+In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Host fallback requires all candidates to be confirmed offline. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
+
+[Choose an account and machine, then install or authorize in place](../how/connect-machine/).
 
 [Read older conversations, organize sidebar groups or repair a saved login](../how/clients/).
 

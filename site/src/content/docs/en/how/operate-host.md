@@ -101,3 +101,11 @@ Use trusted releases with the probe command on both the host and the registered 
 2. After approval run `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"` with the returned version. Keep the check ID.
 3. In the trusted installation on the designated node run `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`. Give the reviewed isolated checker only the returned loopback URL and two words. The project router and delegated lead each get one initialization and two echo turns. Approval expires after six requests or three minutes.
 4. To stop early run `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"` on the host. Stop the relay and remove the isolated environment. A host restart invalidates approval. A reservation without confirmation has an unknown outcome. Do not replay it. Rollback requires no login changes or ledger migration.
+
+## Check bindings and pending installations before changing versions
+
+Online older nodes may lack support for agent turns or local operations. Check the queue reason, update the node and verify its new report. Before rolling back, pause affected projects and verify pinned logins. Set the offline policy to queue for agents that must stay on their assigned machines. Older versions may mistake missing capability for disconnection.
+
+Back up the ledger, configuration and secrets. Keep node data. Review project grants for logins and machines, especially pinned logins. Check the effective location in **Execution & Models** after upgrading. If an older node reports no installation method, update the node or install the official tool as the node user. Sign-in still requires your consent.
+
+Before rollback, pause automatic updates and settle pending installations and authorizations. If delivery is uncertain, check the attempt and version on the original node before taking any further action. Ledger version 71 and node protocol 7 are unchanged. After switching to compatible host and node programs, verify bindings and pending work before resuming dispatch. Changing programs cannot uninstall an executor or restore the previous local login. Protect newer tasks from being overwritten by an older backup.

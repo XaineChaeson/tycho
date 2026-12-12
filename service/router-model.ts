@@ -33,6 +33,11 @@ export function routerModelTier(login: Login, tier: string, selection: RouterMod
   return value;
 }
 
+export function freshRouterFacts(ledger: Ledger, now = Date.now()) {
+  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
+  return (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
+}
+
 export function routerModelPlan(
   ledger: Ledger,
   project: string,
@@ -60,8 +65,7 @@ export function routerModelPlan(
   const state = ledger.loginState(login.id);
   if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('负责人登录已失效，请重新登录');
   const status = report?.executors.find(row => row.executor === login.executor);
-  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
-  const fresh = (at?: string | null) => !!at && Math.abs(Date.now() - Date.parse(at)) < maxAge;
+  const fresh = freshRouterFacts(ledger);
   if (
     !machine ||
     !fresh(report?.at) ||

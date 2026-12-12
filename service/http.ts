@@ -1,7 +1,8 @@
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
-import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
+import { checkRepairSignIn } from './router-repair.ts';
+import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
@@ -73,7 +74,7 @@ import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
-import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
+import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
@@ -111,7 +112,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { dshGroupKey, quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
+import { dshGroupKey, quotaGroupReader, ownerKeysOf, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -1950,8 +1951,7 @@ export function createHttp(options: HttpOptions) {
   const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
     // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
     // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
-    //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
-    //   2. Identical non-empty accountLabel + identical routeLabel across scoped logins.
+    //   Keep owner and tenant together. A masked label is never an identity.
     // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
     //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
     //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
@@ -1969,16 +1969,9 @@ export function createHttp(options: HttpOptions) {
       const route = routeOfRow(row);
       const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
       if (gateway !== undefined) return gateway;
-      const organization = organizationIdOf(identity.organizationId);
-      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization, route);
-      if (identity.quotaOwner) return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
-      const label = identity.accountLabel?.trim().toLowerCase();
-      if (label) {
-        return JSON.stringify([row.executor, 'label', label, route]);
-      }
-      return undefined;
+      const keys = ownerKeysOf(row.executor, identity, route);
+      return keys.length ? JSON.stringify(keys) : undefined;
     };
-    const personal = new Set(rows.filter(isScoped).map(explicitKey));
     const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
     const routeOnlyScoped: T[] = [];
     const unlabeledMachines: T[] = [];
@@ -2007,9 +2000,7 @@ export function createHttp(options: HttpOptions) {
     for (const row of rows) {
       const match = explicitKey(row);
       if (match !== undefined) {
-        const identity = ledger.loginState(row.login_id).identity;
-        const key = personal.has(match) || identity.quotaOwner || identity.organizationId ? match : row.login_id;
-        registerRow(key, row, true);
+        registerRow(match, row, true);
       } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
       } else if (routeOfRow(row)) {
@@ -2513,6 +2504,8 @@ export function createHttp(options: HttpOptions) {
     };
     if (!context.detail) return summary;
     const { facts, logins, runtime } = context.detail;
+    const placement = facts.agentPlacement(id);
+    const router_candidates = projectRouterCandidates(facts, logins, id, placement);
     const pool = facts.loginPool({ project_id: id }).ids;
     const sources = ledger.projectSourceViews(id);
     const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
@@ -2532,16 +2525,16 @@ export function createHttp(options: HttpOptions) {
       grants: grantsOf(grants_json),
       router: {
         account: router_account,
-        account_name: routerAccountName(facts, logins, router_account, id),
+        account_name: router_candidates.find(c => c.id === router_account)?.name ?? null,
         tier: router_tier,
       },
       // Where this project's Router runs and what it may do there (v70), read through the one
       // placement model rather than off the row type.
-      ...ledger.agentPlacement(id, null),
+      ...placement,
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
       effective_runtime: runtime(id, null),
-      router_candidates: projectRouterCandidates(facts, logins, id),
+      router_candidates,
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -3501,8 +3494,9 @@ export function createHttp(options: HttpOptions) {
   }
 
   async function startSignIn(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const { machine, executor, machine_uid } = await readJson(request);
+    const { machine, executor, machine_uid, project_id } = await readJson(request);
     requireSteady('在机器上登录');
+    if (project_id !== undefined) checkRepairSignIn(ledger, project_id, machine, machine_uid, executor);
     sendJson(response, 201, { sign_in: signIns().start(machine, executor, machine_uid) });
   }
 
@@ -4434,8 +4428,10 @@ export function createHttp(options: HttpOptions) {
       });
       return;
     }
+    // Fetching redaction material can itself revoke a stale grant.
+    const turnCred = options.remoteLeadTurns?.credentialForTurn(turnSession.turnId, turnSession.machineId);
     const stillValid = options.leadTurnAuth?.authenticate(token);
-    if (!stillValid || stillValid.turnId !== turnSession.turnId) {
+    if (!stillValid || stillValid.turnId !== turnSession.turnId || (options.remoteLeadTurns && !turnCred)) {
       sendJson(response, 200, {
         content: [{ type: 'text', text: '分管托管回合已结束或已吊销，工具不执行' }],
         isError: true,
@@ -4445,7 +4441,6 @@ export function createHttp(options: HttpOptions) {
     const { projectId, leadId, messageId, messageIds, contextId, pauseEpoch } = stillValid;
     const batch = ledger.policy.resolveBatchPolicy(messageIds);
     options.leadTurnAuth?.recordToolCall(stillValid.turnId);
-    const turnCred = options.remoteLeadTurns?.credentialForTurn(stillValid.turnId, stillValid.machineId);
     const redact = hider([token, turnCred?.tools_token, turnCred?.credential_value]);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);

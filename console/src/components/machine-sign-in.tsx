@@ -8,6 +8,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { SIGN_IN_STATE_TEXT, signInLive, type SignInView } from '@shared/sign-in.ts';
+import { executorAuthState } from '@shared/node-protocol.ts';
 import { Callout, CopyButton, Field, Mono, Note, Problem } from '@/components/bits';
 import { LoginEditor } from '@/components/login-form';
 import { Button } from '@/components/ui/button';
@@ -44,7 +45,7 @@ export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, exec
   page.machines.filter((machine) => isPermanentActiveMachine(machine) && machine.node.connected
     && (machine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined));
 
-export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false }: {
+export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false, repair }: {
   executor: string;
   page: AccountsAndMachines;
   busy: boolean;
@@ -53,6 +54,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   onSession?: (id: string | null) => void;
   fixedMachine?: Machine;
   poolMember?: boolean;
+  repair?: string;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -72,7 +74,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const [saving, setSaving] = useState(false);
   const [tierProblem, setTierProblem] = useState<TierProblem | null>(null);
   const reportAtBefore = useRef<string | undefined>(undefined);
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: [PAGE, 'sign-in', signIn],
     queryFn: () => api<{ sign_in: SignInView }>(`${SIGN_INS}/${encodeURIComponent(signIn!)}`),
     enabled: signIn !== null,
@@ -109,17 +111,35 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const own = machine?.logins?.find((login) => login.executor === executor);
   // Executors with a `loginStatus` probe flip `logged_in` to true; executors without one (`logged_in === null`,
   // e.g. `agy`) are ready once the post-sign-in executor report arrives or models are already listed.
-  const fresh = reported?.logged_in === null
+  const fresh = repair
+    ? machine?.uid === fixedMachine?.uid && executorAuthState(reported) === 'signed_in' && machine?.node.executors?.at !== reportAtBefore.current
+    : reported?.logged_in === null
     ? (machine?.node.executors?.at !== undefined && machine.node.executors.at !== reportAtBefore.current) || (own?.models?.list.length ?? 0) > 0
     : reported?.logged_in === true;
   const [gaveUp, setGaveUp] = useState(false);
   const done = view?.state === 'done';
   useEffect(() => {
-    if (!done || fresh) return;
+    if (!done || fresh || gaveUp) return;
+    if (repair) void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
     const again = setInterval(() => void client.invalidateQueries({ queryKey: accountsQuery.queryKey }), REPORT_POLL_MS);
     const enough = setTimeout(() => setGaveUp(true), REPORT_WAIT_MS);
     return () => { clearInterval(again); clearTimeout(enough); };
-  }, [done, fresh, client]);
+  }, [done, fresh, client, repair, gaveUp]);
+
+  // Only the dedicated action in the parent has already asked for a sign-in.
+  // Keep this one-shot through StrictMode and report changes. Never edit tiers on this path.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!repair || started.current || !fixedMachine || !machines.length || busy) return;
+    started.current = true;
+    void start();
+  }, [repair, fixedMachine, machines.length, busy]);
+  const verified = useRef(false);
+  useEffect(() => {
+    if (!repair || !done || !fresh || verified.current) return;
+    verified.current = true;
+    onDone();
+  }, [repair, done, fresh, onDone]);
   // The machine's login as it stands is where the form starts: a login the host adopted from
   // the machine's report already has its tiers, and the owner edits those. Only a machine
   // that reports no login for this executor starts from a blank form.
@@ -134,7 +154,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   }, [done, own, executor]);
 
   async function start(): Promise<void> {
-    if (machineId === null) return;
+    if (machineId === null || starting || (repair && (busy || !machines.length))) return;
     reportAtBefore.current = page.machines.find((each) => each.id === machineId)?.node.executors?.at;
     setStarting(true);
     if (codeField.current) codeField.current.value = '';
@@ -142,16 +162,16 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     setGaveUp(false);
     setError(null);
     try {
-      const answer = await post<{ sign_in: SignInView }>(SIGN_INS, { machine: machineId, executor, ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
+      const answer = await post<{ sign_in: SignInView }>(SIGN_INS, { machine: machineId, executor, ...(repair ? { project_id: repair } : {}), ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
       if (!active.current) {
         void post(`${SIGN_INS}/${encodeURIComponent(answer.sign_in.id)}/cancel`).catch(() => undefined);
         return;
       }
-      live.current = answer.sign_in;
+      live.current = signInLive(answer.sign_in.state) ? answer.sign_in : undefined;
       client.setQueryData([PAGE, 'sign-in', answer.sign_in.id], answer);
       setSignIn(answer.sign_in.id);
     } catch (refused) {
-      setError(messageOf(refused));
+      setError(humanizeDisplayPath(messageOf(refused)));
     } finally {
       setStarting(false);
     }
@@ -205,6 +225,9 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     }
   }
 
+  if (repair && isError) return <Problem role="alert">{t('mach.repair.lostSession')}</Problem>;
+  if (repair && done) return <p role="status">{t(gaveUp ? 'mach.repair.stale' : 'mach.repair.verifying')}</p>;
+  if (repair && view === undefined && !error) return <p role="status">{t('mach.signIn.starting')}…</p>;
   if (view === undefined) {
     return (
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void start(); }}>
