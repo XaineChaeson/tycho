@@ -14,7 +14,9 @@ export const dshNativeRouterBridge: NativeRouterBridge = {
     if (validated.provider.more) throw new Error('dsh 负责人候选不能加载自定义线路补丁');
     const selected = PATCH_LIST.parse(tierText ?? '');
     const route = dshProvider.route(validated.provider);
-    if (!selected?.model || (selected.provider && selected.provider !== route)) {
+    const models = dshProvider.models(validated.provider);
+    if (!selected?.model || (selected.provider && selected.provider !== route)
+      || (models && !models.some(({ id }) => id === selected.model))) {
       throw new Error('请为 dsh 负责人在该线路上明确选择模型');
     }
     return {

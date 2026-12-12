@@ -39,6 +39,8 @@ Check the release notes and pre-upgrade backup before updating in System. After 
 
 ### Verify the dsh lead preview
 
+To test an authorized custom gateway, select the custom route on the account security card in the isolated installation. Enter its address, protocol and available models. Both tiers start with the first model. Check the route and model for each tier before testing both lead roles. Use only that installation’s test credentials. If the gateway goes offline, check the request log for any unexpected route change.
+
 Use separate program and data directories in an isolated validation install. From the preview source checkout run `node scripts/dsh-lead-preview.ts --install <new-directory>`, then `--verify <preview-directory>` to check the version and files. Add its `bin` directory only to the validation processes' PATH. Run `node scripts/dsh-lead-preview.ts --test` for a disposable installation. The log reports npm downloads and extraction, lifecycle scripts, patching, startup, native turns and cleanup separately. To roll back, let turns finish or verify their exit, then stop the validation processes, remove the PATH entry and restore their original launch settings. Production dsh remains eligible for Worker tasks.
 
 ## Keep chatting after changing a lead’s login or model

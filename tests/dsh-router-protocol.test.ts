@@ -70,3 +70,26 @@ test('official preview uses only the managed environment and the recorded line p
   assert.deepEqual(profile.patches, [fixture('official.line.patch.yml')]);
   assert(!JSON.stringify(profile).includes('synthetic-test-value'));
 });
+
+test('custom leads stay on a declared model and never inherit a wallet or a different provider', () => {
+  const provider = { line: 'custom', api: 'openai-completions', baseURL: 'https://gateway.invalid/v1',
+    models: [{ id: 'fixture-a' }, { id: 'fixture-b' }] };
+  const prepare = (model: string, route = 'tycho') => dshNativeRouterBridge.prepare({
+    home: 'isolated', credential: 'fixture-key', provider,
+    tierText: `- id: agent-default-model\n  config:\n    provider: ${route}\n    model: ${model}\n`,
+  });
+  for (const { id } of provider.models) {
+    const { credentialEnv, profile } = prepare(id);
+    const env = nativeRouterEnv({ DEEPSEEK_API_KEY: 'wallet', DEEPSEEK_BASE_URL: 'wrong', TYCHO_DSH_API_KEY: 'ambient' }, credentialEnv);
+    assert.equal(env.TYCHO_DSH_API_KEY, 'fixture-key');
+    assert.equal(env.DEEPSEEK_API_KEY, undefined);
+    assert.equal(env.DEEPSEEK_BASE_URL, undefined);
+    assert.equal(profile.provider, 'tycho');
+    assert.equal(profile.model, id);
+    assert.match(profile.patches[0]!, /openai-completions/);
+    assert.match(profile.patches[0]!, /https:\/\/gateway\.invalid\/v1/);
+    assert(!JSON.stringify(profile).includes('fixture-key'));
+  }
+  assert.throws(() => prepare('fixture-a', 'deepseek-official'));
+  assert.throws(() => prepare('undeclared'), /模型/);
+});

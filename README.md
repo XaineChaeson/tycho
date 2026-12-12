@@ -38,7 +38,7 @@ Open a fresh terminal and run `tycho version`, then `tycho run --open`. The [fir
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
 
-DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. The native dsh lead preview is for isolated testing only. Side Ask uses the selected lead’s route without tools. Messages sent during a busy turn wait for the next turn. A managed lead’s stop request can be sent again on reconnect. If exit was unverified at timeout, the outcome stays unverified. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
+DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. The native dsh lead preview is for isolated testing only. A custom gateway can supply the model. Each selected tier must name a model on that gateway. Side Ask uses the selected lead’s route without tools. Messages sent during a busy turn wait for the next turn. A managed lead’s stop request can be sent again on reconnect. If exit was unverified at timeout, the outcome stays unverified. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
 
 | Decision | Where to look |
 | --- | --- |
