@@ -150,6 +150,11 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     const stored = async () =>
       (await (await page.request.get(url + '/api/tasks/' + stage.task + '/chat-model')).json()).selection;
     await expect.poll(stored).toBeNull();
+    // Escape belongs to the popover, even when the surrounding inspector is not modal.
+    await picker.click();
+    await expect(page.getByRole('button', { name: 'fixture-next', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeFocused();
     // A portal outside a native modal is inert even when its buttons have layout boxes.
     for (const width of [390, 768]) {
       await page.setViewportSize({ width, height: 844 });
