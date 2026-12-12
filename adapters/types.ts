@@ -278,6 +278,20 @@ export interface MachineSignIn {
 // definition is the executor's own shape, checked and written out by its adapter alone.
 export type Provider = Readonly<Record<string, unknown>>;
 
+export interface NativeRouterBridge {
+  command: string;
+  script: string;
+  prepare(input: {
+    home: string;
+    provider?: Provider;
+    tierText?: string;
+    credential?: string;
+  }): {
+    credentialEnv: Record<string, string>;
+    profile: { provider: string; model: string; effort?: string; patches: string[] };
+  };
+}
+
 export interface ProviderDeclaration {
   identityKey?(provider: Provider, credential: string): string | undefined;
   // What the console's form asks, by line (shared/provider-form.ts).
@@ -336,6 +350,7 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  nativeRouterBridge?: NativeRouterBridge;
   tierFileText?(text: string, managedAccount: boolean): string;
   prepareLocalArgs?(argv: string[], env: NodeJS.ProcessEnv, snapshotDir: string): void;
   // Required explicit declaration of whether this executor's headless Router/Lead transport

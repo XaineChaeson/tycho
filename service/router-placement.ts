@@ -3,9 +3,9 @@ import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
 import { resolveRouterCwd, type RouterBindingChoice } from './router-binding.ts';
-import { isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor, type ExecutorId } from '../adapters/all.ts';
 
-export type RemoteRouterExecutor = 'claude' | 'codex' | 'gemini';
+export type RemoteRouterExecutor = ExecutorId;
 
 export interface RemoteFallbackCandidate {
   executor: RemoteRouterExecutor;
@@ -22,6 +22,7 @@ const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
   claude: 0,
   codex: 1,
   gemini: 2,
+  dsh: 3,
 };
 
 // Choose the best router-capable local executor on a target node when a Domain Lead does not
@@ -36,7 +37,7 @@ export function pickRemoteFallbackExecutor(
   candidates: readonly RemoteFallbackCandidate[],
   inheritedExecutor: RemoteRouterExecutor | null,
 ): RemoteRouterExecutor | null {
-  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
+  const eligible = candidates.filter((c) => !ADAPTERS[c.executor]?.nativeRouterBridge && c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
     const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);

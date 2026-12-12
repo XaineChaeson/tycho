@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ADAPTERS, type ExecutorId } from '../adapters/all.ts';
 import { claudeAmbientEnv } from '../adapters/claude.ts';
 import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
@@ -11,6 +12,8 @@ import { codexSettings } from '../adapters/tier.ts';
 import { hider } from '../runner/redact.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack, type Locale } from '../shared/i18n.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
+import { nativeRouterEnv } from './native-router-launch.ts';
+import { dshSideAsk } from './router-dsh.ts';
 import { rootSpawnOptions } from './processes.ts';
 import type { RouterLaunch } from './session-host.ts';
 
@@ -30,6 +33,7 @@ export interface SideAskContext {
 }
 
 export interface SideAskInput {
+  leadId?: string | null;
   question: string;
   quote?: { source?: string; excerpt: string } | undefined;
   history?: readonly SideAskTurn[] | undefined;
@@ -38,7 +42,7 @@ export interface SideAskInput {
 
 export interface SideAskResult {
   answer: string;
-  executor: 'claude' | 'codex' | 'gemini';
+  executor: ExecutorId;
   duration_ms: number;
 }
 
@@ -181,9 +185,10 @@ export async function runSideAsk(
   input: SideAskInput,
   options: { timeoutMs?: number } = {},
 ): Promise<SideAskResult> {
+  const native = launch.executor && ADAPTERS[launch.executor]?.nativeRouterBridge;
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? DEFAULT_SIDE_ASK_TIMEOUT_MS;
-  const executor: 'claude' | 'codex' | 'gemini' = launch.executor === 'codex' || launch.executor === 'gemini' ? launch.executor : 'claude';
+  const executor = launch.executor ?? 'claude';
   const prompt = buildSideAskPrompt(context, input);
   const workDir = mkdtempSync(join(tmpdir(), 'tycho-side-ask-'));
   const secret = launch.token;
@@ -192,6 +197,20 @@ export async function runSideAsk(
   try {
     const [bin, ...lead] = launch.claude;
     if (!bin) throw new Error('未找到可用的负责人执行器命令');
+
+    if (native) {
+      if (!ADAPTERS[executor]?.canRoute) throw new Error('这个执行器尚未开放负责人会话');
+      const { credentialEnv, profile } = native.prepare({
+        home: workDir, provider: launch.provider, tierText: launch.tier?.text, credential: secret,
+      });
+      const text = await dshSideAsk({
+        argv: launch.claude, cwd: workDir, profile, question: prompt, timeoutMs,
+        env: nativeRouterEnv(process.env, credentialEnv), limit: MAX_OUTPUT_CHARS,
+      });
+      const answer = redact(text.trim());
+      if (!answer) throw new Error('执行器未返回回答内容');
+      return { answer, executor, duration_ms: Date.now() - started };
+    }
 
     if (executor === 'codex') {
       const outPath = join(workDir, 'last-message.txt');

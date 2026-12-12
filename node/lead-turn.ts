@@ -1,5 +1,5 @@
 // Node-side supervised single-turn executor manager for machine-hosted Domain Leads.
-// Each turn runs one bounded turn of Claude / Codex / Gemini locally on the node (gaining direct
+// Each turn runs one bounded turn of a lead-capable harness locally on the node (gaining direct
 // intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
 // the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
 import { rootSpawnOptions } from '../service/processes.ts';
@@ -21,6 +21,7 @@ import { codexSettings } from '../adapters/tier.ts';
 import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
+import { nativeRouterLaunch } from '../service/native-router-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hider } from '../runner/redact.ts';
 import type {
@@ -230,7 +231,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     evictFinished();
     sweeping = (async () => {
       for await (const entry of await opendir(turnsDir)) {
-        const marker = /^(?:codex|gemini)-home-(.+)$/.exec(entry.name)?.[1];
+        const marker = /^(?:codex|gemini|router)-home-(.+)$/.exec(entry.name)?.[1];
         if (!entry.isDirectory() || marker === undefined) continue;
         const full = join(turnsDir, entry.name);
         const stat = await lstat(full).catch(() => undefined);
@@ -478,7 +479,20 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       };
 
 
-      if (executor === 'codex') {
+      const native = ADAPTERS[executor]?.nativeRouterBridge;
+      if (native) {
+        const found = launchOf([native.command], env, process.platform, { exclude: options.exclude && [...options.exclude] });
+        if (found.verbatim) throw new Error('负责人需要可直接启动的 CLI');
+        const prepared = nativeRouterLaunch(native, {
+          argv: [found.command, ...found.args], home: join(turnsDir, `router-home-${markerKey}`), cwd, env,
+          localAccess: command.local_access, credential: secrets.credential_value, provider: secrets.native_router_provider,
+          tierText: command.tier_text, prompt: command.system_prompt, tools: command.tools_names, mcp: proxy, resume: command.session_ref,
+        });
+        writeOwnerOnlyJson(mcpConfigPath, prepared.config);
+        spawnCmd = process.execPath;
+        spawnArgs = [native.script, '--marker', command.marker, '--config', mcpConfigPath];
+        spawnEnv = prepared.env;
+      } else if (executor === 'codex') {
         if (!existsSync(CODEX_BRIDGE_PATH)) throw new Error('节点缺少 Codex 负责人桥接脚本');
         const found = launchOf(['codex'], env, process.platform, { ...(options.exclude ? { exclude: [...options.exclude] } : {}) });
         if (found.verbatim) throw new Error('本机未找到可直接启动的 codex 可执行文件');
