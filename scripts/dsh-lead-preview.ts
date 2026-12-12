@@ -11,6 +11,7 @@ const repo = resolve(import.meta.dirname, '..');
 const version = '0.2.2-rc.5';
 const scope = 'node_modules/@deepseek-ai';
 const packages = ['dsh', 'dsh-acp', 'dsh-mcp-client', 'dsh-scope'];
+const dependencies = { '@deepseek-ai/dsh': version, '@deepseek-ai/dsh-scope': version };
 const patched = ['dsh-acp', 'dsh-mcp-client'];
 const entry = `${scope}/dsh/lib/bin.js`;
 const command = dshNativeRouterBridge.command;
@@ -58,6 +59,11 @@ function verifyVersions(prefix: string): void {
     const read = JSON.parse(readFileSync(join(prefix, file), 'utf8'));
     if (read.version !== version) throw new Error(`${file} 版本不符，预期 ${version}`);
   }
+  const lock = JSON.parse(readFileSync(join(prefix, 'package-lock.json'), 'utf8'));
+  if (Object.entries(dependencies).some(([name, pinned]) => lock.packages?.['']?.dependencies?.[name] !== pinned)
+    || Object.keys(lock.packages ?? {}).some(name => name !== '' && !name.startsWith('node_modules/'))) {
+    throw new Error('npm 锁文件必须使用固定版本和预览目录内的路径');
+  }
   if (run(process.execPath, [join(prefix, entry), '--version'], prefix, isolatedEnv(prefix), true) !== version) {
     throw new Error('dsh 执行文件报告的版本不符');
   }
@@ -65,7 +71,7 @@ function verifyVersions(prefix: string): void {
 
 function fingerprint(prefix: string) {
   const launcher = process.platform === 'win32' ? [driver + '.mjs', driver + '.cmd'] : [driver];
-  const files = ['package-lock.json', ...packageFiles, entry, ...patched.map(name => `${scope}/${name}/lib/index.js`), ...launcher];
+  const files = ['package.json', 'package-lock.json', ...packageFiles, entry, ...patched.map(name => `${scope}/${name}/lib/index.js`), ...launcher];
   return { version, patches: patchDigests(), files: Object.fromEntries(files.map(file => [file, digest(join(prefix, file))])) };
 }
 
@@ -88,10 +94,11 @@ function install(prefix: string): void {
   const npmHome = join(scratch, '.npm-home');
   try {
     mkdirSync(npmHome);
-    run(process.execPath, [npmEntry(), 'install', '--prefix', scratch, '--no-audit', '--no-fund',
+    writeFileSync(join(scratch, 'package.json'), JSON.stringify({ private: true, dependencies }) + '\n');
+    run(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--foreground-scripts',
+      '--fetch-timeout', '60000', '--fetch-retries', '1',
       '--registry', 'https://registry.npmjs.org', '--userconfig', join(npmHome, 'user.npmrc'),
-      '--globalconfig', join(npmHome, 'global.npmrc'), '--cache', join(npmHome, 'cache'),
-      `@deepseek-ai/dsh@${version}`, `@deepseek-ai/dsh-scope@${version}`], npmHome, isolatedEnv(npmHome));
+      '--globalconfig', join(npmHome, 'global.npmrc'), '--cache', join(npmHome, 'cache')], scratch, isolatedEnv(npmHome));
     rmSync(npmHome, { recursive: true, force: true });
     verifyVersions(scratch);
     for (const name of patched) {
