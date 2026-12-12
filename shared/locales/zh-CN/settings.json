@@ -982,7 +982,7 @@
   "v1b3.compute.updateUnknown": "未报告更新能力",
   "v1b3.compute.updateLocally": "需本机维护",
   "v1b3.compute.upgradeOutdated": "升级落后节点（{n}）",
-  "v1b3.compute.upgradeMachine": "升级 {name}",
+  "v1b3.compute.upgradeMachine": "发起升级 {name}",
   "v1b3.compute.upgradeAffected": "将向 {names} 派发升级，节点空闲时执行。",
   "v1b3.compute.fleetHostRecovering": "主机正在恢复清点，请稍后再升级。",
   "v1b3.compute.fleetRestorePending": "备份恢复待确认，请先在系统页完成核对。",

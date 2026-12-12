@@ -1119,7 +1119,7 @@
   "v1b3.compute.poolMarkDestroyedConfirm": "Mark destroyed",
   "v1b3.compute.fleetTitle": "Executor Fleet Upgrades",
   "v1b3.compute.fleetCheckBtn": "Check updates",
-  "v1b3.compute.fleetUpgradeBtn": "Upgrade fleet",
+  "v1b3.compute.fleetUpgradeBtn": "Upgrade",
   "v1b3.compute.fleetUpgradeTitle": "Upgrade executor {executor}?",
   "v1b3.compute.fleetUpgradeDesc": "Dispatches upgrade jobs to online nodes; busy nodes apply when idle.",
   "v1b3.compute.fleetUpgradeConfirm": "Start upgrade",

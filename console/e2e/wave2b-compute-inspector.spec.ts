@@ -64,8 +64,8 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     const held = fleet.getByRole('row', { name: new RegExp(MEMBER_HOSTS[0]) });
     await expect(held.getByText('1 个轮次待核实')).toBeVisible();
     await expect(held.getByRole('button', { name: /Codex/ })).toBeDisabled();
-    await expect(fleet.getByRole('button', { name: '升级 ' + MEMBER_HOSTS[1] + ' · Codex' })).toBeEnabled();
-    await expect(fleet.getByRole('button', { name: '升级 ' + MEMBER_HOSTS[3] + ' · Codex' })).toHaveCount(0);
+    await expect(fleet.getByRole('button', { name: '发起升级 ' + MEMBER_HOSTS[1] + ' · Codex' })).toBeEnabled();
+    await expect(fleet.getByRole('button', { name: '发起升级 ' + MEMBER_HOSTS[3] + ' · Codex' })).toHaveCount(0);
     await expect(batch).toBeEnabled();
     const geometry = await batch.evaluate(button => {
       const cell = button.closest('th')!.getBoundingClientRect();

@@ -1045,7 +1045,7 @@ test('executor upgrade controls follow the Host gate and keep eligible machines 
     if (call.path === '/api/executors/updates/run') return { queued: [{}] };
   });
   const fleet = within((await screen.findByRole('heading', { name: '机器与执行器版本' })).closest('section')!);
-  const single = await fleet.findByRole('button', { name: '升级 空闲机 · Codex' });
+  const single = await fleet.findByRole('button', { name: '发起升级 空闲机 · Codex' });
   expect(single).toBeDisabled();
   expect(fleet.getByText('主机正在恢复清点，请稍后再升级。')).toBeVisible();
 
@@ -1054,8 +1054,9 @@ test('executor upgrade controls follow the Host gate and keep eligible machines 
   await waitFor(() => expect(single).toBeEnabled());
   const blocked = fleet.getByRole('row', { name: /待核实机/ });
   expect(within(blocked).getByText('1 个轮次待核实')).toBeVisible();
-  expect(within(blocked).getByRole('button', { name: '升级 待核实机 · Codex' })).toBeDisabled();
-  expect(fleet.queryByRole('button', { name: '升级 离线机 · Codex' })).toBeNull();
+  expect(within(blocked).getByRole('button', { name: '发起升级 待核实机 · Codex' })).toHaveAccessibleDescription('1 个轮次待核实');
+  expect(within(blocked).getByRole('button', { name: '发起升级 待核实机 · Codex' })).toBeDisabled();
+  expect(fleet.queryByRole('button', { name: '发起升级 离线机 · Codex' })).toBeNull();
 
   await user.click(single);
   let dialog = screen.getByRole('dialog');
