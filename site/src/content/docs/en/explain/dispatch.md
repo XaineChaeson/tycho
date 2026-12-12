@@ -17,6 +17,8 @@ The project determines which machines and logins are eligible. A managed login m
 
 Tasks default to standard. Use light for routine work. Each tier has P1, P2 and disabled slots. The host considers P2 when no P1 login is available. Inspect the run’s frozen dispatch input for the tier and login selected at that time.
 
+The Console no longer edits dispatch presets. Old bookmarks open Advanced parameters. A lead can still use `get_dispatch_policy` to look up saved presets. An explicit tier or executor preference takes precedence for that field.
+
 <span id="step-router"></span>
 
 ## What the Router runs on
@@ -28,6 +30,8 @@ Interrupting a managed project or delegated lead revokes its turn authorization.
 The native dsh candidate keeps a multi-turn ACP session and checks the tool list before sending chat input. Messages sent during a turn wait for the next turn. Side Ask uses the selected lead’s route, recent conversation, task summaries, quote and follow-up history. It opens a temporary session on the host, requires an empty tool list and keeps the exchange out of the main chat. [Candidate reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-preview/README.md)
 
 In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
+
+Each new Router or domain lead process reads its own template. Running processes keep the version they received. If a read fails, the Host logs the failure and uses its last valid copy for that scope. Without a valid copy since Host startup, messages stay queued. Repair the template and restart the affected lead.
 
 <span id="step-place"></span>
 
