@@ -751,7 +751,7 @@ function AgentConversation() {
             ) : null}
 
             <div className="mx-auto flex w-full max-w-[960px] items-center px-5 pt-1.5">
-              <Link to={`/agents/${encodeURIComponent(agentId)}/settings?section=${activeLeadId ? 'team' : 'runtime'}`} className="wrap-anywhere text-[11px] text-[var(--fg-secondary)] hover:underline">
+              <Link to={`/agents/${encodeURIComponent(agentId)}/settings`} className="wrap-anywhere text-[11px] text-[var(--fg-secondary)] hover:underline">
                 {t('w3a.chat.responding')} · {accountName || fallbackAccount} · {tierName}
                 {nextModel && <> · {t(modelView?.problem ? 'router.choice.wait' : 'router.choice.next')} {humanizeDisplayPath(nextModel)}</>}
               </Link>
