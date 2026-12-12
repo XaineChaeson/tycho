@@ -253,7 +253,7 @@ export interface SessionHostOptions {
   publish?: <K extends SseEventName>(event: K, data: SseEventMap[K]) => void;
   notify?: Pick<Notify, 'finalReply' | 'unverified'>;
   observer?: TurnObserver;
-  onHalt?: (reason: string) => void;
+  onHalt?: (reason: string, scoped?: boolean) => void;
   log?: (line: string) => void;
   processes?: Processes;
   // The settings router.startTimeoutMs, router.interruptGraceMs and router.turnTimeoutMs:
@@ -995,6 +995,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   const cleanup = createRouterCleanup({
     processes, routerDir, contexts: contextsToClear, log, halt,
+    held: reason => quietly('发送负责人残留通知', () => options.onHalt?.(reason, true)),
     scope: (project, lead) => driverOf(project, lead).scope,
     changed() { publish('changed', {}); kick(); },
     cleared(context) {

@@ -1349,8 +1349,8 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!ledger.dispatchConditions().canDispatch) return;
     if (first) {
       retireEphemeral();
-      judging ??= continueLost().catch(err => log(`接续前核实失败：${String(err)}`)).finally(() => { judging = undefined; });
-      if (!unlisten) await judging;
+      if (!unlisten) await continueLost();
+      else judging ??= continueLost().catch(err => log(`接续前核实失败：${String(err)}`)).finally(() => { judging = undefined; });
     }
     if (sending()) await queue.scan(ledger.queuedTasks(), resumeOnly);
     // A login stays in the record for as long as work waits on it, whether or not this

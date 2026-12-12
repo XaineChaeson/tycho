@@ -15,6 +15,7 @@ export function createRouterCleanup(options: {
   cleared(context: Pick<ContextRow, 'id' | 'marker'>): void;
   scope(project: string, lead: string | null): string;
   halt(reason: string): void;
+  held(reason: string): void;
   changed(): void;
   log(message: string): void;
 }) {
@@ -77,6 +78,7 @@ export function createRouterCleanup(options: {
         } catch (err) {
           failure ??= err;
           if (err instanceof SurvivingDriver) {
+            if (!survivor) options.held(err.message);
             survivor ??= err.message;
             blocked.set(key!, err.message);
             options.log(err.message);
