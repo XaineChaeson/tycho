@@ -13,15 +13,16 @@
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
-- **知识只有一处：Git Wiki。** 四个 Wiki 工具在 `service/library.ts`。写入只有单轨：`submitUpdate` 过四道硬护栏（写入归属、凭据扫描、人类锁定区、`external` 只读）后直接提交，每次提交写一行 `wiki_commit`，控制台变更记录可一键 `revert`；没有提案队列、没有审批、没有按目录写策略。授权前缀管理默认上下文和写入归属。常规回合可显式读所在库整库。外部入站仍按真实来件来源收窄，连反链一起过滤。范围判定在 `shared/wiki.ts`。项目「上下文」复用派发的材料拟合，预览诊断仅按需返回。写入、Audit Feed、推送补偿及控制台入口见 [知识与技能](docs/design/knowledge-and-skills.md)。
+- **Git Wiki 是唯一知识源。** 四个工具在 `service/library.ts`。`submitUpdate` 核写入归属、凭据、人类锁定区和外部只读后直接提交并写 `wiki_commit`，控制台可 `revert`。授权前缀管理默认上下文和写入归属。常规回合可显式读所在库整库。外部入站仍按真实来件来源收窄，连反链一起过滤。范围判定在 `shared/wiki.ts`。项目「上下文」复用派发的材料拟合，预览诊断仅按需返回。写入、Audit Feed、推送补偿及控制台入口见 [知识与技能](docs/design/knowledge-and-skills.md)。
 - **不确定性如实报告；预期内的事自己处理，不找人。** 任何崩溃后，账本、进程、外部现场三者的关系要么被核实，要么标为未知并如实显示。机器被销毁、失联是预期内的事：按规则判定旧执行已不在，自动接续，只在时间线上留记录。账号的额度用完也是：让账号歇一阵、任务换账号或等着，不打扰主人（`auth` 不是：它不会自己恢复，停下来找主人）。只有规则处理不了的才找主人。不承诺恰好一次：接续的一轮先核对现场。
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
-- **节点与执行器。** 节点发布协议与既有看守入口保持兼容，各模式每次 poll 报版；常驻池跟版保留接入参数。执行器定位、能力、原生权限与只读约束各由其声明或已有入口管理；探针和 Worker 共用启动规则。 [完整约束](docs/design/maintenance-contracts.md#节点与执行器)
-- dsh 内置更新只在已核实的官方 npm 全局前缀跟随 `latest`，回读实际 CLI 版本。负责人候选限隔离。侧问按分管选线路，确认零工具。忙时排队。托管中断按原机原轮补停，核实退出才确认。
-- 执行器升级：恢复或账本不可读拦全局，待核实拦本机，忙等空闲。异机已结算且本机清点无相符进程的共享旧轮次免计。
+- dsh 负责人候选限隔离。按托管线路校验模型，侧问按分管选线路并确认零工具。忙时排队。
+- 节点协议兼容旧看守，每次 poll 报版；常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
+- CLI 升级先入账再发，送达不明只找原节点对账。恢复或账本不可读全停。待核实、旧节点或范围不明等本机，否则只等共用位置。异机已结算且本机无相符进程的共享旧轮次免计。dsh 仅在核实的官方 npm 原前缀跟随 latest 并回读版本。
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
-- 盘点跳过桌面元数据，异常写日志并报容量原因。冷线程按[节点保留规则](docs/design/nodes.md#15-有界待传输出)清缓存、保会话。
+- 盘点跳过桌面元数据，异常写日志并报容量原因。派发排队记录与实时等待共用 admissionWait，按合格路径判断待传输出容量。冷线程按[节点保留规则](docs/design/nodes.md#15-有界待传输出)清缓存、保会话。
+- 常规重启先认领旧轮次和在途消息，按机器、池、负责人作用域隔离核实。未结束轮次占容量，派发和换机都在事务内复查，启动回执不明只核原轮。写库失败、备份恢复和归属不明保留全局保护。见[重启顺序](docs/design/phase1-design.md#56-服务重启)。
 - **九条底线不删：** 启动前持久化意图、旧执行判定不在之前不重派（判定可以靠看到、机器被移除、或失联超过宽限期；之后旧执行的结果不被采用，它自己退出或在重连时被清掉）、单活跃 Run、修订绑定、原子单次结算、答复校验、写库失败停止副作用、总控进程唯一归属（每个项目一个驱动进程）、输入如实记录（tycho 送去的记进快照、确定送达；机器上执行器自己的配置照常生效，只记录可能读到什么，不控制）。
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
@@ -30,25 +31,26 @@
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - 控制台用 React、TypeScript、Vite、shadcn/ui 与 TanStack Query，离线分发构建产物。分离列表扫描和详情阅读，按生命周期决定可见集合。宽屏正文靠左，表格与代码块可使用整栏。石板灰表面、靛蓝交互色与状态色统一归 tokens.css，共用纯函数归 shared。[控制台设计](docs/design/console.md) · [交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- 控制台「派发」与智能体「线程」共用派发图、泳道时间线与列表。关系以账本父子及复核绑定为准。规则与预约唤醒在「定时」管理。聊天草稿按智能体、分管和话题保留；主聊天、侧问与任务现场各自保管阅读位置。历史分段由聊天地址记录，只读历史常显返回当前对话的入口。路由和兼容书签见 [控制台设计](docs/design/console.md)。
+- 派发与线程共用图、泳道、列表，按账本父子与复核绑定连线。已结束工作按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。草稿按智能体、分管和话题保留，主聊、侧问和任务各存阅读位置。历史段入地址，常显返回入口。书签见 [控制台设计](docs/design/console.md)。
 - 快捷额度与机器恢复显示见 [控制台设计](docs/design/console.md)。控制台类型检查同时检查未使用的变量和参数。
 - **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
 - **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
-- **主线只有一条：合 PR。** tycho 不把代码并进主机上的检出（`service/merge.ts`、`/api/tasks/:id/merge`、`/api/tasks/:id/integrate` 都已删）：仓库来源的活由执行器推分支、开 PR，进主线就是把那个 PR 合进去；工作目录来源的改动本来就在原地。PR 网址的形状和“恰好一项”只在 `shared/pull-request.ts` 判定，结算也读它；合入入口、任务页和服务都不再扫 `releases/` 下的 bundle，登记过的历史 bundle 只作为文件保留、可读，不产生新的。
+- **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。模型与强度在「设置 → 执行器默认档位」配置。三类登录逐档按登录覆盖、Host 默认、适配器默认解析；缺轻量档由 `resolveTier` 取该登录标准档。保留旧覆盖，可逐档恢复继承。Run 冻结有效值。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **一个放置模型，不分双模式。** 项目总控与分管共用账本 v70 的对称四列（`placement_mode`/`placement_machines_json`/`offline_policy`/`local_access`），词表、默认值、校验与取值只在一处：`service/agent-placement.ts`。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
+- **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 
 - **配置与登录。** 设置只在控制台改，秘密保存在 secrets。账号保存以主机写入响应为准。登录与机器到派发才组合，本机登录仅在原机使用。用量在产生处记一次，额度和身份代次绑定。 [完整约束](docs/design/maintenance-contracts.md#配置与登录)
 
 - 负责人缺执行器、登录失效、绑定被删或档位文件缺失时停摆，服务和控制台照常，消息入账排队，修复后重启负责人。总控和分管启动时各自重读模板，失败回退本类上次有效原文，无有效副本则停摆。回合记录沿用进程启动版本。
 - **项目与渠道。** 每项目一个总控驱动，企微承载对话。外部副作用按项目 grants 和主人拍板。触发器只投消息，调度与去重入账。 [完整约束](docs/design/maintenance-contracts.md#项目与渠道)
-- **主人当前要求决定默认流程的停止点。** `needs_review` 和 `grants` 不覆盖主人明确要求等待、由他发起或不要执行的安排；后来的明确变更照常生效，硬权限和审阅关不变。任务操作关联的主人原话只由 `messages.taskOwnerRequests` 按现有因果和同项目的主人渠道回读，同话题新原生上下文带有界近期完整问答，主人原话由恢复材料和 `get_task` 共用。
+- **主人最新要求优先。** 等待、自行发起或撤销优先于 `needs_review` 和 `grants`，硬权限和审阅关不变。恢复与 `get_task` 共用 `taskOwnerRequests` 按项目因果回读主人原话。同话题问答与方案依据按分管隔离、有界续读。引用和相邻答复均不授权，不重放。附件按项目核对引用，分开记录任务现状和工具收讫，回执未知先核实。
 
 - **从互联网来的请求碰不到只该本机用的接口。** 登录后的主人经门牌能做控制台里的一切；只该本机用的是靠本机令牌的那几个接口。 内外监听共用路由声明：对内的（`http.port`）有全部接口；同机公网反代专用 `http.reverseProxyPort`、SSH 门牌专用 `gateway.localPort` 都只绑回环，只有页面和登录后的接口。接口都在 `service/http.ts` 的路由表里，一行一个；`outside: true` 是“经门牌可达”的显式标记，新加的接口不标就只在对内监听上，靠本机令牌的接口在类型上就标不了。入站来源的入口是路由表里唯一一种只认签名的路由（`inbound: true`，`POST /inbound/<来源编号>`）：主人登录、本机令牌、总控工具令牌在那里都不看、都代替不了签名。对外监听上的请求一律当作来自互联网，不看对端地址：经门牌进来的请求看起来来自本机。那里的会话和对内的互不通用，Cookie 带 `Secure`，写请求的来源只认 `http.publicUrl`。门牌本身受信任，不为“门牌被攻破”加机制；门牌连不上、对外端口被占是门牌的状态，服务照常。 先经可信通道配置 HTTPS 地址和专用端口，重启后才接 Nginx；新设备在已登录 Web 控制台用六位码放行。[完整步骤](docs/guide/remote-access.md)
 - **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 对旧 Host 的兼容只在 consoleSession 入口，不扩散到服务或原生登录。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
@@ -57,7 +59,7 @@
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
-- Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目沉淀规范由房间页与可见定时承载。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
+- Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
 聊天图片复用附件视觉输入，助手轨迹与回复左对齐。聊天引用可见性、分页和固定提交读取见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
 
@@ -73,13 +75,13 @@
 
 安全卡穷举，建账号与结案同事务。结案审批只读，答复事务核终态，迟答返 409。
 
-收件箱的批量确认使用确认窗冻结的通知 ID 清单。服务端仅在该集合内结算已停止重试的外发通知，缺少范围的请求应拒绝。收件箱可写详情及批量指派的候选项都从当下可见清单推导，未归属指派由主人显式选目标。任务详情的当前修订与所选轮次的冻结输入分开读取，历史输入直接取该轮快照。
+Outbox 先记尝试再发，按尝试核对回执。仅明确未送达才自动重试，渠道内串行、跨渠道并行。收件箱批量确认只结算弹窗冻结清单内已停止重试的通知，缺范围拒绝。可写详情和批量指派取当前可见项，未归属由主人选目标。任务当前修订与轮次冻结输入分读，历史输入取该轮快照。
 
 ## 怎么改
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
-- 额度页按核实的订阅与线路合并，优先由可读的主机托管账号刷新并报告状态，机器读取错误带节点名。钱包和网关读数按线路取用，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
+- 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
 - 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。
 - 测试默认目录只有 `service/home-paths.ts` 一个出口，依据首次捕获的当前进程测试身份防护，不信任调用者可裁剪的 env。所有根测试入口先导入 `tests/guard.ts`，它在测试运行时的子进程创建出口保留身份，`env: {}` 也不能丢失；生产不替换进程 API。安装脚本是尚无 Node 时的 bootstrap，不能调用 TS 出口，必须在计算默认程序目录之前识别相同测试身份并拒绝。
@@ -99,10 +101,10 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `service/` | 账本（含按版本逐步迁移与 v60 → v61 的知识库并轨）、状态机、派发、结算、Outbox、触发器（`triggers.ts`）与时间规则（`schedule.ts`）、企微前台（`front-desk.ts`）、主动推送的分级与提醒（`pushes.ts`）、企微消息的标记与页面链接（`present.ts`）、降级模式、HTTP 接口（对内、对外两个监听）、到门牌的连接、配置项登记处、账号、机器和机器自己的登录（含凭据保管、Codex 主机单点续期与无刷新租约 `codex-auth.ts`、设备码登录会话 `codex-login.ts`、挑选 `pick.ts`）、知识与技能（Git Wiki 库 `wiki.ts`、四个 Wiki 工具 `library.ts`、快照与总控里的渲染 `wiki-brief.ts`、Wiki MCP `knowledge-mcp.ts`、目录技能 `skill-catalog.ts` 与 Git 技能源 `skill-sources.ts`）、自检 |
+| `service/` | 主机入口 `main.ts`、账本 `ledger.ts`、清点 `host-inventory.ts`、负责人 `session-host.ts`、派发 `dispatcher.ts`、结算、Outbox、触发器、渠道前台、登录、节点与知识服务 |
 | `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
-| `node/` | `tycho node` 加入、长轮询、跟版（`follow.ts`）、看守（`cli.ts`，退 75 从 `current` 重起）、看管轮次（`watch.ts`，按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
+| `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
 | `console/` | 控制台的前端工程（源码在 `src/`，基础组件在 `src/components/ui/`，浏览器冒烟在 `e2e/`，构建产物在 `dist/`，不进仓库） |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |

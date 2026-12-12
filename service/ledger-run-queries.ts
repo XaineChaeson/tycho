@@ -44,6 +44,25 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
   }
 
   return {
+    activeRunsOnLogin(loginId: string): number {
+      return db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM run WHERE state != 'ended' AND login_id = ?`,
+        loginId,
+      )!.n;
+    },
+
+    activeRunsByLogin(): Map<string, number> {
+      const counts = new Map<string, number>();
+      const rows = db.all<{ login_id: string; n: number }>(
+        `SELECT login_id, COUNT(*) AS n
+         FROM run
+         WHERE state != 'ended' AND login_id IS NOT NULL
+         GROUP BY login_id`,
+      );
+      for (const row of rows) counts.set(row.login_id, row.n);
+      return counts;
+    },
+
     endedNodeRun(taskId: string, runId: string): boolean {
       return !!db.get("SELECT 1 FROM run WHERE id=? AND task_id=? AND state='ended' AND machine_id IS NOT NULL AND node_id IS NOT NULL", runId, taskId);
     },
@@ -297,8 +316,8 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
       return byTask;
     },
 
-    listActiveRunsMeta(): RunMetaRow[] {
-      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' ORDER BY rowid`);
+    listActiveRunsMeta(includeExecutor = false): (RunMetaRow & { executor?: unknown })[] {
+      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS}${includeExecutor ? ', executor' : ''} FROM run WHERE state != 'ended' ORDER BY rowid`);
     },
   };
 }

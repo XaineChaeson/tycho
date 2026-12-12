@@ -6,9 +6,6 @@ import type { Adapter, Tier } from '../adapters/types.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { RouterUnavailable } from './router-unavailable.ts';
 
-export const routerInterruptLine = (id: string): string =>
-  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
-
 export function codexRouterCommand() {
   if (!existsSync(join(import.meta.dirname, 'router-codex.ts'))) throw new RouterUnavailable('Codex 负责人传输尚未安装');
   const found = launchOf(['codex'], process.env);

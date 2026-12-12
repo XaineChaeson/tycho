@@ -499,7 +499,31 @@ export interface NodeUpdateExecutor {
   timeout_ms?: number;
 }
 
+// Only opaque identities travel up. The Host cannot supply argv, paths or environment.
+export interface ExecutorInstallPlan {
+  key: string;
+  method: string;
+  resources: string[] | null;
+}
+
+export interface NodeExecutorAttempt {
+  id: string;
+  kind: 'apply_executor_update' | 'executor_update_status';
+  executor: string;
+  node_id: string;
+  attempt_id: string;
+  plan_key: string;
+  before_version: string | null;
+  target_version?: string;
+  timeout_ms?: number;
+}
+
 export interface NodeUpdateExecutorResult {
+  attempt_id?: string;
+  plan_key?: string;
+  pending?: boolean;
+  manual_check?: boolean;
+  blocker?: string;
   ok: boolean;
   executor: string;
   method: string;
@@ -592,6 +616,9 @@ export interface NodeLeadTurnStartResult {
 // request itself (a 400 of its own making). The Host reads both off the machine's status as they
 // stand and decides from them whether the session that was asked in is worth resuming.
 export type NodeLeadTurnErrorKind = 'transient_network' | 'request_rejected';
+
+export const routerInterruptLine = (id: string): string =>
+  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
 
 export interface NodeLeadTurnStatusResult {
   turn_id: string;
@@ -740,6 +767,7 @@ export type NodeCommand =
   | NodeCreateDir
   | NodeRenameDir
   | NodeUpdateExecutor
+  | NodeExecutorAttempt
   | NodeLeadTurnStart
   | NodeLeadTurnStop
   | NodeLeadTurnStatus
@@ -915,6 +943,7 @@ export interface NodeExecutorStatus {
   path?: string;
   // The node resolved a usable local update plan. Older nodes omit this capability.
   update_supported?: boolean;
+  update_plan?: ExecutorInstallPlan;
   // Why nothing could be read, in the owner's words: the command is not there (and every place
   // that was looked in), it did not answer in time, it could not be run.
   error?: string;

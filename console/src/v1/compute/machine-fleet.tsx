@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import { cliReference, isVersionBehind, jobKey, versionOf, type ExecutorFleetStatus } from '@shared/executor-updates.ts';
+import { cliReference, isVersionBehind, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { post, put } from '@/lib/api';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { useI18n } from '@/lib/i18n';
@@ -10,6 +10,21 @@ import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { V1Empty, V1Button, V1ConfirmDialog } from '../primitives';
 import { isLiveMachine, machineLabel } from './machine-status';
 import type { MachineActions } from './machine-actions';
+
+function approval(machine: Machine, executor: string) {
+  const item = machine.node.executors?.executors.find(e => e.executor === executor);
+  return [machine.uid, item?.version, item?.update_plan?.key ?? null];
+}
+
+function JobStatus({ job }: { job: ExecutorUpdateJobView }) {
+  const { t } = useI18n();
+  const provider = job.blocker && ['claude', 'codex', 'gemini', 'dsh'].includes(job.blocker) ? providerLabelOf(job.blocker) : null;
+  const reason = job.wait_reason;
+  const message = reason === 'occupied' && provider
+    ? t('v1b3.compute.updateOccupied', { name: provider })
+    : reason ? t('v1b3.compute.updateWait.' + reason) : t('w3b.compute.' + job.state);
+  return <span className="mt-1 block max-w-52 text-xs leading-normal text-[var(--fg-secondary)]">{message}</span>;
+}
 
 export function MachineFleet({ accountsPage, fleet, actions, unverified, readsReady }: {
   accountsPage: AccountsAndMachines | undefined;
@@ -22,7 +37,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
   const client = useQueryClient();
   const { busyKey, perform, refreshAll } = actions;
   const machines = (accountsPage?.machines ?? []).filter(m => !m.pool_id && !m.node.ephemeral && isLiveMachine(m));
-  const [target, setTarget] = useState<{ executor: string; machines: Machine[] } | null>(null);
+  const [target, setTarget] = useState<{ executor: string; machines: Machine[]; version: string } | null>(null);
   const [result, setResult] = useState('');
   const noticeId = useId();
   const admission = fleet?.admission;
@@ -47,12 +62,14 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
       && cells[i]?.update_supported === true && isVersionBehind(cells[i]?.version, reference.ref));
     const eligible = candidates.filter(machine => {
       const active = fleet?.active_by_key[jobKey(machine.id, executor)]?.state;
-      return !unknownCount(machine) && active !== 'waiting_idle' && active !== 'updating';
+      return !unknownCount(machine) && active !== 'waiting_idle' && active !== 'updating' && active !== 'reconciling';
     });
     return { executor, cells, reference, candidates, eligible };
   });
-  const targetEligible = columns.find(column => column.executor === target?.executor)?.eligible;
-  const scopeChanged = target?.machines.some(machine => !targetEligible?.some(eligible => eligible.id === machine.id));
+  const selected = columns.find(column => column.executor === target?.executor);
+  const scopeChanged = target && (selected?.reference.ref !== target.version || target.machines.some(machine =>
+    !selected?.eligible.some(current => current.id === machine.id && approval(machine, target.executor)
+      .every((part, i) => approval(current, target.executor)[i] === part))));
 
   async function confirmUpgrade() {
     if (!target || locked || scopeChanged) return;
@@ -60,7 +77,8 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
       setResult('');
       try {
         const response = await post<{ queued: unknown[] }>('/api/executors/updates/run', {
-          executor: target.executor, machine_ids: target.machines.map(m => m.id), outdated_only: true,
+          executor: target.executor, target_version: target.version, approvals: target.machines.map(m => approval(m, target.executor)),
+          machine_ids: target.machines.map(m => m.id), outdated_only: true,
         });
         setResult(t(response.queued.length < target.machines.length ? 'v1b3.compute.fleetPartialQueued' : 'w3b.compute.requested',
           { n: response.queued.length }));
@@ -103,7 +121,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
               </small>
               {eligible.length > 0 && <V1Button size="xs" disabled={locked}
                 aria-describedby={notice ? noticeId : undefined}
-                onClick={() => setTarget({ executor, machines: eligible })}>{t('v1b3.compute.upgradeOutdated', { n: eligible.length })}</V1Button>}
+                onClick={() => setTarget({ executor, machines: eligible, version: reference.ref! })}>{t('v1b3.compute.upgradeOutdated', { n: eligible.length })}</V1Button>}
             </div>
           </th>)}
         </tr></thead>
@@ -114,7 +132,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
               {t('v1b3.compute.fleetNodeUnverified', { count: unknownCount(machine) })}
             </small>}
           </th>
-          {columns.map(({ executor, cells, candidates, eligible }) => {
+          {columns.map(({ executor, cells, candidates, eligible, reference }) => {
             const cell = cells[i];
             const active = fleet?.active_by_key[jobKey(machine.id, executor)];
             return <td key={executor}>
@@ -123,11 +141,11 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
                 : cell ? t('mach.exec.notInstalled') : '—'}</span>
               {cell?.installed && cell.update_supported !== true && <small className="block text-[var(--fg-secondary)]">
                 {t(cell.update_supported === false ? 'v1b3.compute.updateLocally' : 'v1b3.compute.updateUnknown')}</small>}
-              {active && <small className="block">{t('w3b.compute.' + active.state)}</small>}
+              {active && <JobStatus job={active} />}
               {candidates.includes(machine) && <V1Button size="xs" variant="ghost" disabled={locked || !eligible.includes(machine)}
                 aria-label={t('v1b3.compute.upgradeMachine', { name: machineLabel(machine) + ' · ' + providerLabelOf(executor) })}
                 aria-describedby={notice ? noticeId : unknownCount(machine) ? noticeId + '-' + i : undefined}
-                onClick={() => setTarget({ executor, machines: [machine] })}>{t('v1b3.compute.fleetUpgradeBtn')}</V1Button>}
+                onClick={() => setTarget({ executor, machines: [machine], version: reference.ref! })}>{t('v1b3.compute.fleetUpgradeBtn')}</V1Button>}
             </td>;
           })}
         </tr>)}</tbody>
@@ -147,9 +165,9 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
     </details>}
     {result && <p role="status" className="text-xs">{result}</p>}
     <V1ConfirmDialog open={Boolean(target)} title={t('v1b3.compute.fleetUpgradeTitle', { executor: target ? providerLabelOf(target.executor) : '' })}
-      description={t('v1b3.compute.upgradeAffected', { names: target?.machines.map(machineLabel).join(', ') ?? '' })}
+      description={t('v1b3.compute.upgradeAffected', { names: target?.machines.map(machineLabel).join(', ') ?? '', version: target?.version ?? '' })}
       confirmLabel={t('v1b3.compute.fleetUpgradeConfirm')} busy={busyKey === 'fleet:run'}
-      confirmDisabled={locked || scopeChanged}
+      confirmDisabled={locked || Boolean(scopeChanged)}
       error={target && notice ? t(notice) : scopeChanged ? t('v1b3.compute.fleetScopeChanged') : null}
       onConfirm={confirmUpgrade} onClose={() => setTarget(null)} />
   </section>;

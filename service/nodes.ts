@@ -1,10 +1,14 @@
+import {
+  commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
+} from './node-delivery.ts';
+export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
+import { readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
-import type {NodeOutputReport} from '../shared/node-protocol.ts';
 import {outputReport} from './node-output.ts';
 // The host side of the node channel: who is allowed in, who is connected right now, and
 // the one command each connected machine is carrying (docs/design/nodes.md §5.3, §8.2).
@@ -22,13 +26,12 @@ import {outputReport} from './node-output.ts';
 //     and the first of §6's lines).
 import { compareVersions, versionOf } from '../shared/version.ts';
 import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
-import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { QuotaWindow, Tier } from '../adapters/types.ts';
-import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
+import { accountLabelOf, isGatewayOwner, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
-import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeCapabilities, NodeOutputReport, NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
@@ -97,65 +100,6 @@ export type JoinDecision =
   | { state: 'approved'; machine: MachineRecord; join: PendingJoinView }
   | { state: 'rejected'; join: PendingJoinView }
   | { state: 'expired' | 'handled' | 'missing' };
-
-export class NodeAway extends Error {
-  override name = 'NodeAway';
-  readonly phase: CommandDeliveryPhase;
-
-  constructor(message: string, phase: CommandDeliveryPhase = 'queued') {
-    super(message);
-    this.phase = phase;
-  }
-}
-
-// The machine took the command and answered that it could not do it. Told apart from
-// NodeAway because the two are different facts about the machine: one was here and failed,
-// the other never said anything (runner/host.ts's ListingFailed).
-export class NodeRefused extends Error {
-  override name = 'NodeRefused';
-}
-
-type CommandDeliveryPhase = 'queued' | 'handed_out' | 'received';
-
-export class NodeCommandTimeout extends Error {
-  override name = 'NodeCommandTimeout';
-  readonly phase: CommandDeliveryPhase;
-
-  constructor(message: string, phase: CommandDeliveryPhase) {
-    super(message);
-    this.phase = phase;
-  }
-}
-
-function commandDeliveryPhase(delivery: Delivery): CommandDeliveryPhase {
-  return delivery.received ? 'received' : delivery.everHandedOut ? 'handed_out' : 'queued';
-}
-
-function commandTrace(command: NodeCommand): string {
-  return `command_id=${command.id} kind=${command.kind}${'turn_id' in command ? ` turn_id=${command.turn_id}` : ''}`;
-}
-
-interface Delivery {
-  // Which machine was given the command: an answer is only that machine's to give (§8.2).
-  machineId: string;
-  // What was handed over, kept whole for the one command that may not be handed over twice.
-  command: NodeCommand;
-  // Written into a connection. Not delivered yet: only the machine's own next poll says it
-  // took it, and one it does not name is one it never saw (shared/node-protocol.ts).
-  handedOut: boolean;
-  everHandedOut: boolean;
-  // The machine has named it, or answered it: from here on it is in flight, and the answer
-  // to a command that never comes back is a state question, never a second send.
-  received: boolean;
-  bypasses: number;
-  waiters: Set<CommandWaiter>;
-}
-
-interface CommandWaiter {
-  resolve(value: unknown): void;
-  reject(err: Error): void;
-  timer: NodeJS.Timeout;
-}
 
 interface Waiting {
   resolve(command: NodeCommand | null): void;
@@ -330,6 +274,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       version: held.version == null ? null : line(held.version, '版本'),
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
+      ...(held.update_plan === undefined ? {} : { update_plan: readInstallPlan(held.update_plan) }),
       ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
@@ -408,7 +353,7 @@ function asIdentity(value: unknown, executor: string): ExecutorIdentity {
   const route = held.routeLabel;
   if (route !== undefined && route !== null && accountLabelOf(route) === undefined) throw new InputError(`${executor} 的线路显示名不是认得的短名称`);
   const owner = held.quotaOwner;
-  if (owner !== undefined && owner !== null && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
+  if (owner !== undefined && owner !== null && !isGatewayOwner(owner) && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
   let routes: ExecutorIdentity['routes'];
   if (held.routes === null) {
     routes = null;
@@ -962,7 +907,7 @@ export function createNodes(options: NodeOptions) {
   const draining = (machineId: string) => connected(machineId) &&
     awaitingRelease(options.hostRelease, online.get(machineId), releases.get(machineId)?.report, now(), refused.has(machineId));
 
-  function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
+  function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number, canDeliver?: () => boolean): Promise<unknown> {
     if (!steady()) {
       dropEverything();
       return Promise.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
@@ -974,7 +919,7 @@ export function createNodes(options: NodeOptions) {
       each.kind === 'lead_turn_status' && each.turn_id === command.turn_id && pending.get(each.id)?.everHandedOut === false);
     const existing = match ? pending.get(match.id) : undefined;
     const delivery: Delivery = existing ?? {
-      machineId, command: { ...command, id: randomUUID() }, handedOut: false, everHandedOut: false,
+      machineId, canDeliver, command: { ...command, id: randomUUID() }, handedOut: false, everHandedOut: false,
       received: false, bypasses: 0, waiters: new Set(),
     };
     const full = delivery.command;
@@ -1143,18 +1088,25 @@ export function createNodes(options: NodeOptions) {
 
   function takeQueued(machineId: string): NodeCommand | undefined {
     const queue = queued.get(machineId);
-    if (queue && draining(machineId)) {
+    if (!queue) return;
+    if (draining(machineId)) {
       for (const command of queue.filter(item => startsWork(item.kind))) {
         const delivery = pending.get(command.id);
         if (delivery && !delivery.everHandedOut) settle(delivery, waiter => waiter.reject(new NodeAway('机器正在换版，等待新版本报到')));
       }
     }
-    while (queue && queue.length > 0) {
+    while (queue.length > 0) {
       const head = queue[0]!;
       const delivery = pending.get(head.id);
       // A command the caller gave up on is not delivered, and neither is one the machine
       // has already named: nothing is ever delivered twice.
       if (!delivery || delivery.received) {
+        queue.shift();
+        continue;
+      }
+      // Recheck after queueing, including a lost cursor that put this command back.
+      if (delivery?.canDeliver && !delivery.canDeliver()) {
+        settle(delivery, waiter => waiter.reject(new NodeAway('命令的有效期或机器登记已变化', commandDeliveryPhase(delivery))));
         queue.shift();
         continue;
       }
@@ -1164,7 +1116,8 @@ export function createNodes(options: NodeOptions) {
         const next = queue.findIndex((each) => each.kind !== 'lead_turn_status' && pending.get(each.id)?.received === false);
         if (next > 0) {
           delivery.bypasses++;
-          return queue.splice(next, 1)[0];
+          queue.unshift(...queue.splice(next, 1));
+          continue;
         }
       }
       return queue.shift();
@@ -1209,19 +1162,14 @@ export function createNodes(options: NodeOptions) {
     if (held && cursor !== held.command.id) notDelivered(held, '它下一次连回来时没有提起它');
   }
 
-  // A hand-out the machine never named was never delivered. Everything but a start only
-  // reads, or is safe to do twice, so it goes back to the front of the queue for the next
-  // connection. A start may have been taken — the bytes may have gone out before the socket
-  // went — and is never handed over twice: its caller is told now, rather than waiting out a
-  // timeout for an answer that cannot come, and what became of the round is a state question
-  // (§4.2, §8.2).
+  // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start' || delivery.command.kind === 'handover_service') {
+    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
-      const error = new NodeCommandTimeout(
-        delivery.command.kind === 'handover_service'
-          ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
+      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor'
+          ? '节点未确认收到执行器升级指令，不自动重发'
+          : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
         'handed_out',
       );

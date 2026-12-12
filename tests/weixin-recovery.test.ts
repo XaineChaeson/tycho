@@ -1,3 +1,4 @@
+// Guards against losing inbound context and treating a partial Weixin send as complete across restarts.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -192,4 +193,24 @@ test('a genuinely unknown send reports terminal uncertainty on first attempt and
   await assert.rejects(env.wx.send(env.target(), '通知', 'outbox'), DeliveryUncertainError);
   await assert.rejects(env.wx.send(env.target(), '通知', 'outbox'), DeliveryUncertainError);
   assert.equal(attempts, 1);
+});
+
+test('only the last acknowledged part seals the matching Outbox attempt across restart', async t => {
+  const env = setup(t);
+  await env.connect();
+  await env.wx.receive([msg('hello', '你好')], 'cursor');
+  const target = { chatid: env.target() };
+  const row = env.f.ledger.outbox.enqueue('weixin', 'markdown', { target });
+  const outgoing = { target, body: { msgtype: 'markdown', markdown: { content: '文'.repeat(3600) } } };
+  let calls = 0;
+  const receipts: boolean[] = [];
+  env.api.send = async () => {
+    calls++;
+    receipts.push(env.make().confirmed('attempt'));
+  };
+  await env.wx.sendOutgoing(row, outgoing, 'attempt');
+  assert.equal(calls, 2);
+  assert.deepEqual(receipts, [false, false]);
+  assert.equal(env.make().confirmed('attempt'), true);
+  assert.equal(env.make().confirmed('another'), false);
 });

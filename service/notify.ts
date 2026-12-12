@@ -455,8 +455,8 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       enqueue(content, { channel: message.channel, target: replyTarget(message), projectId: message.project_id, key: `unverified:${message.id}` });
     },
 
-    routerHalted(reason: string): void {
-      enqueue(`负责人已停摆，消息不再处理：${reason}`, { path: '/settings/router.cli' });
+    routerHalted(reason: string, scoped = false): void {
+      enqueue(scoped ? `旧进程仍在，对应负责人的消息继续排队：${reason}` : `负责人已停摆，消息不再处理：${reason}`, { path: '/settings/router.cli' });
     },
 
     started(botId?: string): void {

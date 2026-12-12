@@ -29,16 +29,17 @@
 // following a junction or symbolic link out of a workspace while removing it; and deleting a
 // branch, a commit or an untracked file belonging to a lease that is still valid.
 //
-// A claim is a cooperation, not a promise kept forever: it carries a life (`ttlMs`) and the moment
-// its holder began (a pid alone names another process once the first has died). A round that
-// outlives its `ttlMs` must name a longer one — there is no renewal here — and a claim whose holder
-// is provably gone is taken over at once, keeping every file the holder left behind.
+// A managed watch keeps its claim while its process identity is live, even if a
+// verification outlasts the TTL. Other callers retain their time-limited leases.
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runGitProcess } from '../service/git-process.ts';
 import { isAlive, processStart } from '../service/lock.ts';
+import { WorkspaceError, safeWorkspaceKey, checkManagedTree, linkedAdmin, recoverBranch, type ManagedContext,
+  type RepoLayout, type MetaRecord, type GitAnswer } from './workspace-continuation.ts';
+export { WorkspaceError, safeWorkspaceKey, type WorkspaceErrorCode } from './workspace-continuation.ts';
 import { shownGitWords } from './source.ts';
 
 // A Git command on a cold disk and a worktree of a large repository can take a while; past this
@@ -60,12 +61,6 @@ const RECORD_SUFFIX = '.json';
 // Git configuration says is taken as the branch to work on.
 const BRANCH_PREFIX = 'tycho/thread/';
 
-// A workspace key becomes a directory name and a branch name, so only what is safe in both is
-// accepted: no separator, no `..`, no control character, nothing Windows strips from a name.
-const KEY_MAX = 64;
-const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const WINDOWS_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-
 // The environment variables that would point the child Git at another repository, another index
 // or another object store. An outer Git environment belongs to whatever started this process,
 // never to the workspace commands here, which name their own directory with `cwd`.
@@ -80,28 +75,13 @@ const GIT_REDIRECT_VARIABLES = new Set([
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
 ]);
 
-// How long one claim is good for unless the caller says otherwise. The bound is the claim's own
-// life: a claim that has run out may be taken over, so a round that outlives its `ttlMs` must name
-// a longer one (there is no renewal here). A holder that has died is taken over at once, whatever
-// the bound says (`leaseStaleReason`).
+// The default lifetime for time-limited claims.
 const DEFAULT_LEASE_TTL_MS = 24 * 60 * 60_000;
 
-// One hold of the metadata lock spans a bounded number of Git commands — the create path runs at
-// most eleven of them (the base, the prune, the branch look, the add, one ancestry question, and
-// the four of one identity look) — and each command is bounded by GIT_TIMEOUT_MS. Their product is
-// therefore the longest a hold of this program's can legitimately stand, and the time bound below
-// is derived from it so that a holder that is still alive can never be preempted by the clock.
-const GIT_COMMANDS_PER_HOLD = 12;
-const HOLD_MAX_MS = GIT_COMMANDS_PER_HOLD * GIT_TIMEOUT_MS;
-
-// How long a caller waits for a holder that is still alive before it refuses. The wait is shorter
-// than HOLD_MAX_MS on purpose: a waiter that has run out of patience reports rather than takes the
-// lock. Only a holder that is provably gone, or a lock that has stood past every hold this module
-// can take, is ever taken over — two writers under one `.git` at once is what this lock prevents.
+// Legacy lock records had only a PID and a 12-command timeout. New holders
+// include process birth evidence so a long verification cannot be preempted.
 const LOCK_WAIT_MS = 5 * 60_000;
-// A lock whose holder is provably gone is taken over at once; one whose holder is still alive is
-// only taken over once it has stood past any hold this module can take legitimately.
-const LOCK_STALE_MS = HOLD_MAX_MS + 60_000;
+const LOCK_STALE_MS = 12 * GIT_TIMEOUT_MS + 60_000;
 const LOCK_POLL_MS = 25;
 
 // A workspace about to be claimed is not a moment: the lease is written before the worktree is
@@ -112,47 +92,13 @@ const LEASE_CLAIM_ATTEMPTS = 3;
 // moment waits and tries again rather than failing a caller that did nothing wrong.
 const REMOVE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
 
-export type WorkspaceErrorCode =
-  // The binding named a key that cannot be a directory name or a branch name.
-  | 'INVALID_WORKSPACE_KEY'
-  // The path is not a Git repository (no `.git`): the caller falls back to its single-directory
-  // exclusive lock and its own queue. `git init` is never run here.
-  | 'NOT_GIT_REPO'
-  // Another claim on this workspace is still valid. Deterministic: the same start is refused
-  // every time until the holder releases or its claim is provably gone.
-  | 'WORKSPACE_BUSY'
-  // No claim of this id is held: nothing was released.
-  | 'LEASE_MISMATCH'
-  // The workspace holds uncommitted or untracked work and `remove` was asked for without force.
-  | 'WORKSPACE_DIRTY'
-  // The directory at the managed path is not provably this repository's worktree on the recorded
-  // branch, or the recorded HEAD is no longer an ancestor of it (HEAD drift).
-  | 'WORKSPACE_IDENTITY_MISMATCH'
-  // The existing workspace was cut from another base commit than the one this binding names.
-  | 'WORKSPACE_BASE_MISMATCH'
-  // The repository's metadata lock was not free in time.
-  | 'WORKSPACE_LOCK_TIMEOUT'
-  // Git refused, could not be run, or did not answer in time.
-  | 'GIT_FAILED';
-
-export class WorkspaceError extends Error {
-  override readonly name = 'WorkspaceError';
-  readonly code: WorkspaceErrorCode;
-  readonly detail: Record<string, unknown>;
-
-  constructor(code: WorkspaceErrorCode, message: string, detail: Record<string, unknown> = {}) {
-    super(message);
-    this.code = code;
-    this.detail = detail;
-  }
-}
-
 // What one thread asks for. `repoRoot` is any path in the repository (the top-level is resolved
 // through Git); `key` is the thread's identity, normalized as a directory and branch name;
 // `baseCommit` is what a newly cut branch starts from, `HEAD` of the repository when it is not
 // named. The key is also what a release names back, so `AcquiredWorkspace` is itself a
 // `WorkspaceLeaseRef`.
 export interface WorkspaceBinding {
+  managed?: ManagedContext;
   repoRoot: string;
   key: string;
   baseCommit?: string;
@@ -175,6 +121,7 @@ export interface WorkspaceLease {
 }
 
 export interface AcquiredWorkspace {
+  priorBranches?: ReadonlySet<string>;
   // The normalized key: what the directory and the branch are named after.
   key: string;
   repoRoot: string;
@@ -197,6 +144,7 @@ export interface AcquiredWorkspace {
 // What a release needs to name: the same things the acquire was given, plus the lease id.
 // `AcquiredWorkspace` satisfies this as it is.
 export interface WorkspaceLeaseRef {
+  priorBranches?: ReadonlySet<string>;
   repoRoot: string;
   key: string;
   leaseId: string;
@@ -232,6 +180,7 @@ export interface ReleaseResult {
 // the moment the system says the holding process began, as text that only compares with itself
 // (`service/lock.ts`): a pid alone names another process once the first has died.
 interface LeaseRecord {
+  managed?: boolean;
   workspace_key: string;
   lease_id: string;
   owner: string | null;
@@ -302,45 +251,6 @@ export interface PruneResult {
   unreadable: string[];
 }
 
-interface RepoLayout {
-  repoRoot: string;
-  commonDir: string;
-  worktreesRoot: string;
-  // The one metadata lock of this repository, wherever the workspaces are kept.
-  lockPath: string;
-}
-
-interface MetaRecord {
-  workspace_key: string;
-  repo_root: string;
-  dir: string;
-  branch: string;
-  base_commit: string;
-  head: string;
-  generation: number;
-  created_at: number;
-  updated_at: number;
-}
-
-interface GitAnswer {
-  code: number;
-  out: string;
-  err: string;
-}
-
-// A key as a directory name and a branch name, or a refusal. Nothing is trimmed or replaced: a
-// key that is not already safe is a key this module will not guess at, so that two threads can
-// never be normalized onto one directory.
-export function safeWorkspaceKey(raw: unknown): string {
-  if (typeof raw !== 'string' || raw === '' || raw.length > KEY_MAX) {
-    throw new WorkspaceError('INVALID_WORKSPACE_KEY', `工作区编号不能当目录名和分支名用（${JSON.stringify(raw).slice(0, 60)}）：它必须是 ${KEY_MAX} 个字符以内的非空文字`, { key: raw });
-  }
-  if (!KEY_PATTERN.test(raw) || raw.includes('..') || /[. ]$/.test(raw) || WINDOWS_RESERVED.test(raw)) {
-    throw new WorkspaceError('INVALID_WORKSPACE_KEY', `工作区编号不能当目录名和分支名用（${JSON.stringify(raw).slice(0, 60)}）：只允许字母、数字、点、下划线和短横线，且不能以点开头、不能含「..」、不能是 Windows 保留名`, { key: raw });
-  }
-  return raw;
-}
-
 const branchNameOf = (key: string): string => `${BRANCH_PREFIX}${key}`;
 
 const metaFileOf = (root: string, key: string): string => join(root, META_DIR_NAME, `${key}${RECORD_SUFFIX}`);
@@ -403,6 +313,7 @@ function workspaceGitEnv(): NodeJS.ProcessEnv {
     env[name] = value;
   }
   env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_NO_REPLACE_OBJECTS = '1';
   return env;
 }
 
@@ -410,11 +321,12 @@ function workspaceGitEnv(): NodeJS.ProcessEnv {
 // what a reason may carry and stripped of anything that looks like a credential before it is
 // repeated. A command that cannot be started or that outlives its deadline is a failure of this
 // program, not an answer from Git.
-async function git(args: readonly string[], cwd: string): Promise<GitAnswer> {
+async function git(args: readonly string[], cwd: string, input?: string): Promise<GitAnswer> {
   try {
     const { stdout, stderr } = await runGitProcess(args, {
       cwd,
       env: workspaceGitEnv(),
+      input,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_SAID_MAX,
     });
@@ -473,6 +385,7 @@ async function resolveRepo(repoRoot: string, worktreesRoot?: string): Promise<Re
 }
 
 interface LockRecord {
+  start?: string | null;
   token: string;
   pid: number;
   at: number;
@@ -488,7 +401,8 @@ function parseLock(text: string): LockRecord | null {
     return null;
   }
   if (typeof held.token !== 'string' || typeof held.pid !== 'number' || typeof held.at !== 'number') return null;
-  return { token: held.token, pid: held.pid, at: held.at };
+  if (held.start !== undefined && held.start !== null && typeof held.start !== 'string') return null;
+  return { token: held.token, pid: held.pid, at: held.at, start: held.start };
 }
 
 const readLock = (path: string): LockRecord | null => {
@@ -496,10 +410,13 @@ const readLock = (path: string): LockRecord | null => {
   return text === null ? null : parseLock(text);
 };
 
-// A lock whose holder is gone is taken over at once; one that is still alive is only taken over
-// once it has stood past any hold this module can take legitimately.
-const lockIsStale = (held: LockRecord, now: number): boolean =>
-  now - held.at >= LOCK_STALE_MS || (Number.isSafeInteger(held.pid) && held.pid > 0 && !isAlive(held.pid));
+function lockIsStale(held: LockRecord, now: number): boolean {
+  if (!Number.isSafeInteger(held.pid) || held.pid < 1) return false;
+  if (!isAlive(held.pid)) return true;
+  if (held.start === undefined) return now - held.at >= LOCK_STALE_MS;
+  const start = held.start && processStart(held.pid);
+  return !!start && start !== held.start;
+}
 
 // The metadata lock: one per canonical repository, held across the Git commands of one workspace
 // write. Two that saw the same stale lock may both create one; only the one whose token is in the
@@ -508,10 +425,11 @@ async function withRepoLock<T>(layout: RepoLayout, work: () => Promise<T>): Prom
   const lockPath = layout.lockPath;
   const token = `${process.pid}:${Date.now()}:${randomUUID()}`;
   const started = Date.now();
+  const start = processStart(process.pid) ?? null;
   for (;;) {
     let taken = false;
     try {
-      writeFileSync(lockPath, `${JSON.stringify({ token, pid: process.pid, at: Date.now() })}\n`, { flag: 'wx', mode: 0o600 });
+      writeFileSync(lockPath, `${JSON.stringify({ token, pid: process.pid, start, at: Date.now() })}\n`, { flag: 'wx', mode: 0o600 });
       taken = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -524,16 +442,13 @@ async function withRepoLock<T>(layout: RepoLayout, work: () => Promise<T>): Prom
     const now = Date.now();
     const text = readFileText(lockPath);
     const held = text === null ? null : parseLock(text);
-    // Nothing this module wrote, or a lock that is provably not held any more: and it goes only
-    // while the file still holds what was read, or a holder that took the name in the meantime
-    // would be left running beside us.
-    if (held === null || lockIsStale(held, now)) {
-      if (text === null) await removeFileQuietly(lockPath);
-      else await removeClaimIfUnchanged(lockPath, text);
+    // An exclusive creator may not yet have finished writing its record.
+    if (text !== null && held && lockIsStale(held, now)) {
+      await removeClaimIfUnchanged(lockPath, text);
       continue;
     }
     if (now - started >= LOCK_WAIT_MS) {
-      throw new WorkspaceError('WORKSPACE_LOCK_TIMEOUT', `${layout.repoRoot} 的 worktree 元数据锁等了 ${Math.round((now - started) / 1000)} 秒还没空出来（持有者 pid ${held.pid}）：这一轮的 workspace 没有建`, { repoRoot: layout.repoRoot, lock: lockPath, holder: held });
+      throw new WorkspaceError('WORKSPACE_LOCK_TIMEOUT', `${layout.repoRoot} 的 worktree 元数据锁等了 ${Math.round((now - started) / 1000)} 秒还没空出来（持有者 pid ${held?.pid ?? '未知'}）：这一轮的 workspace 没有建`, { repoRoot: layout.repoRoot, lock: lockPath, holder: held });
     }
     await sleep(LOCK_POLL_MS);
   }
@@ -585,6 +500,7 @@ function parseLease(text: string): LeaseRecord | null {
   if (typeof expires !== 'number' || typeof acquired !== 'number') return null;
   return {
     workspace_key: key,
+    managed: held.managed === true,
     lease_id: leaseId,
     owner: typeof held.owner === 'string' ? held.owner : null,
     pid: pid as number,
@@ -611,7 +527,7 @@ async function removeClaimIfUnchanged(path: string, text: string): Promise<boole
 // the claim has run out, the process that holds it is gone, or the process wearing its pid is a
 // different one (a pid the system handed on after the holder died).
 function leaseStaleReason(record: LeaseRecord, now: number): 'expired' | 'dead-process' | 'reused-pid' | null {
-  if (record.expires_at <= now) return 'expired';
+  if (!record.managed && record.expires_at <= now) return 'expired';
   if (!isAlive(record.pid)) return 'dead-process';
   if (record.pid_start !== null) {
     const started = processStart(record.pid);
@@ -642,9 +558,8 @@ async function claimLease(layout: RepoLayout, key: string, record: LeaseRecord):
     const text = readFileText(path);
     if (text === null) continue;
     const held = parseLease(text);
-    // Nothing this module wrote, or a claim that is provably gone: both are taken away, and only
-    // while the file still holds what was read.
-    if (held === null || leaseStaleReason(held, Date.now()) !== null) {
+    if (held === null || held.workspace_key !== key || !lstatIfAny(path)?.isFile()) throw new WorkspaceError('WORKSPACE_BUSY', `工作区 ${key} 的租约无法核实，保留现场`);
+    if (leaseStaleReason(held, Date.now()) !== null) {
       await removeClaimIfUnchanged(path, text);
       continue;
     }
@@ -654,21 +569,28 @@ async function claimLease(layout: RepoLayout, key: string, record: LeaseRecord):
 }
 
 // Whether the claim this process just wrote is still the one in the file.
-const holdsLease = (layout: RepoLayout, key: string, leaseId: string): boolean =>
-  readLeaseFile(leaseFileOf(layout.worktreesRoot, key))?.lease_id === leaseId;
+function holdsLease(layout: RepoLayout, key: string, leaseId: string): boolean {
+  const record = readLeaseFile(leaseFileOf(layout.worktreesRoot, key));
+  return record?.workspace_key === key && record.lease_id === leaseId;
+}
 
 function readMeta(layout: RepoLayout, key: string): MetaRecord | null {
-  const held = readJson(metaFileOf(layout.worktreesRoot, key));
+  const path = metaFileOf(layout.worktreesRoot, key);
+  if (!lstatIfAny(path)?.isFile()) return null;
+  const held = readJson(path);
   if (held === null) return null;
-  if (typeof held.branch !== 'string' || typeof held.head !== 'string' || typeof held.base_commit !== 'string') return null;
+  if (held.workspace_key !== key || held.repo_root !== layout.repoRoot || held.dir !== join(layout.worktreesRoot, key)
+      || !Number.isSafeInteger(held.generation) || typeof held.branch !== 'string'
+      || typeof held.head !== 'string' || typeof held.base_commit !== 'string') return null;
   return {
-    workspace_key: typeof held.workspace_key === 'string' ? held.workspace_key : key,
-    repo_root: typeof held.repo_root === 'string' ? held.repo_root : layout.repoRoot,
-    dir: typeof held.dir === 'string' ? held.dir : join(layout.worktreesRoot, key),
+    workspace_key: key,
+    switched: held.switched as MetaRecord['switched'],
+    repo_root: layout.repoRoot,
+    dir: join(layout.worktreesRoot, key),
     branch: held.branch,
     base_commit: held.base_commit,
     head: held.head,
-    generation: Number.isSafeInteger(held.generation) ? (held.generation as number) : 0,
+    generation: held.generation as number,
     created_at: typeof held.created_at === 'number' ? held.created_at : Date.now(),
     updated_at: typeof held.updated_at === 'number' ? held.updated_at : Date.now(),
   };
@@ -677,7 +599,9 @@ function readMeta(layout: RepoLayout, key: string): MetaRecord | null {
 function writeMeta(layout: RepoLayout, key: string, meta: MetaRecord): void {
   const path = metaFileOf(layout.worktreesRoot, key);
   mkdirSync(join(layout.worktreesRoot, META_DIR_NAME), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o600 });
+  const tmp = path + '.' + randomUUID();
+  writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`, { flag: 'wx', mode: 0o600, flush: true });
+  renameSync(tmp, path);
 }
 
 interface WorktreeIdentity {
@@ -699,8 +623,8 @@ async function worktreeIdentity(dir: string, layout: RepoLayout): Promise<Worktr
   if (!samePath(commonDir, layout.commonDir)) return null;
   const head = await git(['rev-parse', 'HEAD'], dir);
   if (head.code !== 0) return null;
-  const branch = await git(['symbolic-ref', '--short', '-q', 'HEAD'], dir);
-  return { branch: branch.code === 0 ? branch.out.trim() : null, head: head.out.trim() };
+  const branch = await git(['symbolic-ref', '--no-recurse', '-q', 'HEAD'], dir);
+  return { branch: branch.code === 0 && branch.out.startsWith('refs/heads/') ? branch.out.trim().slice(11) : null, head: head.out.trim() };
 }
 
 interface StatusReport {
@@ -852,21 +776,32 @@ async function takeUpBranch(layout: RepoLayout, binding: WorkspaceBinding, key: 
 
 // The workspace for one key: the existing one when it proves it is this repository's worktree on
 // this key's branch, and a newly cut one otherwise. Called with the metadata lock held.
-async function ensureWorktree(layout: RepoLayout, binding: WorkspaceBinding, key: string): Promise<EnsuredWorktree> {
+async function ensureWorktree(layout: RepoLayout, binding: WorkspaceBinding, key: string, checkLease: () => void): Promise<EnsuredWorktree> {
   const dir = join(layout.worktreesRoot, key);
   const branch = branchNameOf(key);
   const bindingGeneration = binding.generation ?? 0;
   // What the binding names as its base, resolved once to a commit: a base is compared as the commit
   // it stands for, or two spellings of one base (`HEAD` and its hash) would look like two.
+  if (binding.managed) {
+    await checkManagedTree(layout, binding.managed, readMeta(layout, key), git);
+    checkLease();
+  }
   const namedBase = binding.baseCommit === undefined ? undefined : await resolveBase(layout, binding);
 
   const found = lstatIfAny(dir);
+  if (binding.managed && !found && readMeta(layout, key)) {
+    throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `工作区 ${key} 的登记目录不在，保留现场`);
+  }
   if (found !== undefined && found.isDirectory() && !found.isSymbolicLink()) {
-    const identity = await worktreeIdentity(dir, layout);
+    let identity = await worktreeIdentity(dir, layout);
+    if (binding.managed && identity?.branch !== branch) {
+      await recoverBranch(layout, binding.managed, readMeta(layout, key), identity, git, checkLease);
+      identity = await worktreeIdentity(dir, layout);
+    }
     if (identity !== null) return reuseWorktree(layout, binding, key, dir, branch, identity, namedBase);
     // A directory that is not this repository's worktree is not ours to take, and not ours to
     // delete either — unless it is empty, which is all a failed `worktree add` can leave behind.
-    if (!isEmptyDirectory(dir)) {
+    if (binding.managed || !isEmptyDirectory(dir)) {
       throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `受管路径上已经有一个目录，但它不是本仓库的 worktree，也不是空的：${dir}，不敢当成工作区用`, { key, dir });
     }
     await safelyRemoveTree(dir, layout.worktreesRoot);
@@ -880,6 +815,9 @@ async function ensureWorktree(layout: RepoLayout, binding: WorkspaceBinding, key
   const known = await git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], layout.repoRoot);
   // The branch outlives a removed worktree: a thread that comes back to the same key continues
   // its own commits rather than starting over from the base.
+  if (binding.managed && known.code !== 1) {
+    throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `工作区 ${key} 的登记分支已出现或无法核实`);
+  }
   const baseCommit = known.code === 0
     ? await takeUpBranch(layout, binding, key, branch, namedBase)
     : (namedBase ?? (await resolveBase(layout, binding)));
@@ -928,6 +866,9 @@ async function reuseWorktree(
     throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `${dir} 现在在分支 ${identity.branch ?? '（游离 HEAD）'} 上，不是这个工作区的分支 ${branch}：不敢当成同一个工作区复用`, { key, dir, expected: branch, actual: identity.branch });
   }
   const meta = readMeta(layout, key);
+  if (!meta && (binding.managed || lstatIfAny(metaFileOf(layout.worktreesRoot, key)))) {
+    throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `工作区 ${key} 的仓库登记无法核实，保留现场`);
+  }
   if (meta !== null) {
     if (meta.branch !== branch) {
       throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `工作区记录说 ${key} 在分支 ${meta.branch} 上，目录里却是 ${branch}：不敢当成同一个工作区复用`, { key, dir, recorded: meta.branch, expected: branch });
@@ -992,6 +933,7 @@ export async function acquireWorkspace(binding: WorkspaceBinding, lease: Workspa
   const leaseId = randomUUID();
   const now = Date.now();
   const record: LeaseRecord = {
+    managed: !!binding.managed,
     workspace_key: key,
     lease_id: leaseId,
     owner: lease.owner ?? null,
@@ -1006,7 +948,14 @@ export async function acquireWorkspace(binding: WorkspaceBinding, lease: Workspa
     // The claim is taken first, so a second start of this key is refused before any Git command
     // runs for it; the Git commands themselves run under the repository's metadata lock, one
     // writer at a time (`.git/worktrees` and the index are shared by every thread of the repo).
-    const ensured = await withRepoLock(layout, () => ensureWorktree(layout, binding, key));
+    const checkLease = () => {
+      if (!holdsLease(layout, key, leaseId)) throw new WorkspaceError('WORKSPACE_BUSY', `工作区 ${key} 的租约已换手，保留现场`);
+    };
+    const ensured = await withRepoLock(layout, () => {
+      checkLease();
+      return ensureWorktree(layout, binding, key, checkLease);
+    });
+    const branches = binding.managed && await git(['for-each-ref', '--format=%(refname)', 'refs/heads/'], layout.repoRoot);
     // Waiting for that lock can outlast the claim itself: a claim that ran out during the wait may
     // have been taken over by the time the lock is free, and the workspace about to be handed back
     // would then be one this process does not hold. The claim is looked at once more, and one that
@@ -1024,6 +973,7 @@ export async function acquireWorkspace(binding: WorkspaceBinding, lease: Workspa
       head: ensured.head,
       leaseId,
       expiresAt: record.expires_at,
+      ...(branches?.code === 0 ? { priorBranches: new Set(branches.out.split('\n')) } : {}),
       created: ensured.created,
       reused: ensured.reused,
     };
@@ -1051,7 +1001,7 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
   const leasePath = leaseFileOf(layout.worktreesRoot, key);
   const leaseText = readFileText(leasePath);
   const held = leaseText === null ? null : parseLease(leaseText);
-  if (held === null || held.lease_id !== lease.leaseId) {
+  if (held === null || held.workspace_key !== key || held.lease_id !== lease.leaseId) {
     throw new WorkspaceError('LEASE_MISMATCH', `工作区 ${key} 上没有这一份执行租约（${lease.leaseId}）：不释放别人的租约，也不假装释放过`, { key, dir, leaseId: lease.leaseId, held: held?.lease_id ?? null });
   }
 
@@ -1075,15 +1025,16 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
     try {
       if (exists) {
         await withRepoLock(layout, async () => {
+          if (!holdsLease(layout, key, lease.leaseId) || (await worktreeIdentity(dir, layout))?.branch !== branch) {
+            throw new WorkspaceError('WORKSPACE_IDENTITY_MISMATCH', `工作区 ${key} 身份或租约已变化，保留现场`);
+          }
+          linkedAdmin(layout.commonDir, dir, key);
           await safelyRemoveTree(dir, layout.worktreesRoot);
           await mustGit(['worktree', 'prune'], layout.repoRoot, `摘掉 ${key} 的 worktree 记录失败`);
         });
       }
-    } finally {
-      // The workspace is being taken away either way: its record and its claim go, so a Git refusal
-      // part-way does not leave this key taken for a whole lease lifetime with nothing on disk. The
-      // next acquire prunes whatever is left of the record itself.
       await removeFileQuietly(metaFileOf(layout.worktreesRoot, key));
+    } finally {
       if (leaseText === null) await removeFileQuietly(leasePath);
       else await removeClaimIfUnchanged(leasePath, leaseText);
     }
@@ -1093,18 +1044,13 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
   if (exists && identity !== null) {
     await withRepoLock(layout, async () => {
       const meta = readMeta(layout, key);
-      const now = Date.now();
-      writeMeta(layout, key, {
-        workspace_key: key,
-        repo_root: layout.repoRoot,
-        dir,
-        branch,
-        base_commit: meta?.base_commit ?? lease.baseCommit ?? identity.head,
-        head: identity.head,
-        generation: meta?.generation ?? 0,
-        created_at: meta?.created_at ?? now,
-        updated_at: now,
-      });
+      if (!holdsLease(layout, key, lease.leaseId) || !meta || meta.generation !== held.generation || meta.branch !== branch) {
+        throw new WorkspaceError('LEASE_MISMATCH', `工作区 ${key} 登记或租约已变化，保留现场`);
+      }
+      const actual = identity.branch;
+      const switched = actual && actual !== branch && held.owner && lease.priorBranches && !lease.priorBranches.has('refs/heads/' + actual)
+        ? { owner: held.owner, lease: lease.leaseId, branch: actual, start: meta.head } : undefined;
+      writeMeta(layout, key, { ...meta, switched, head: identity.head, updated_at: Date.now() });
     });
   }
   if (leaseText === null) await removeFileQuietly(leasePath);
@@ -1160,8 +1106,7 @@ export async function inspectWorkspace(binding: WorkspaceBinding): Promise<Works
 // gone, or held by a process the system gave that pid after the holder died — and nothing else.
 // Branches, commits, uncommitted work and untracked files are never the subject here: a workspace
 // with a stale claim keeps every byte of its working tree. A file that cannot be read as a claim is
-// left alone and reported, because what cannot be read cannot be proven stale; the claim path takes
-// such a file over when the workspace is next acquired.
+// left alone and reported, because what cannot be read cannot be proven stale.
 export async function pruneStaleLeases(repoRoot: string, options: PruneOptions = {}): Promise<PruneResult> {
   const now = options.now ?? Date.now();
   let root: string;
@@ -1188,7 +1133,7 @@ export async function pruneStaleLeases(repoRoot: string, options: PruneOptions =
     const text = readFileText(path);
     if (text === null) continue;
     const record = parseLease(text);
-    if (record === null) {
+    if (record === null || record.workspace_key !== key) {
       unreadable.push(key);
       kept += 1;
       continue;

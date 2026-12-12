@@ -27,6 +27,8 @@ In Updates & backups check the last successful backup and its location. Copy the
 
 ## Restore and reconcile
 
+After a normal restart, check the original task timeline in the console. Messages for a lead whose old process is still present stay queued. Once the process is gone, restart the lead to verify it again. All local leads wait if the process table cannot be read.
+
 Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, then `tycho service start`. If an object or bundle fails verification, supply the matching complete backup. After startup examine every queued item, continue or abandon it, then resume dispatch when the inventory matches reality.
 
 <span id="step-upgrade"></span>
@@ -44,6 +46,8 @@ Use separate program and data directories in an isolated validation install. Fro
 Save an eligible login and tier in the agent’s **Execution & Models** settings, then send a message in the current chat. A turn already in progress finishes with its original configuration. The next turn uses the new configuration and resumes the native session when supported.
 
 If Tycho needs a fresh native session, it brings up to 12 messages in complete exchanges from the current topic, usually the last six exchanges. This uses at most 12 KiB and a quarter of the recovery budget. Active tasks, their linked requests and pending decisions remain available in the ledger. Load earlier messages at the top of the chat. Open the context inspector in **Memory** to see what a fresh session would receive. **Usage & Performance** shows models reported by executors.
+
+If the lead proposed five items and your “yes” hit a quota error, stay in that topic. Ask the lead to list the five items and check for cancellations and tasks already created. The lead can retrieve long answers in chunks. Starting a new topic leaves the earlier conversation behind and keeps existing tasks and decisions.
 
 ## When a chat runs out of quota
 
@@ -84,3 +88,7 @@ The Host checks the handoff on startup and during maintenance. It can close an u
 Managed nodes pause new work while switching. Existing runs and delivered commands can still report. Compatible nodes can accept work during the current retry interval if a package is missing or a download fails. Integrity failures, installation failures, incompatible protocols and missing compatibility evidence keep the pause in place. Normal dispatch resumes when the target version checks in.
 
 On macOS a local supervisor running a resident client directly can keep a Worker running after verifying compatible releases, independent watch and Worker identities, output reservations and applicable workspace leases. Keep the old version directory, Node executable and `watch-pins`. Linux, Windows, service-managed nodes and unverifiable runs still wait for idle. Remote lead turns, sign-ins and outstanding commands must finish first.
+
+## Recover executor upgrades
+
+Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.

@@ -1,3 +1,4 @@
+import { leadStopStore } from './lead-stops.ts';
 import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
 export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
@@ -71,7 +72,7 @@ import {
   type TaskState,
 } from '../shared/task-semantics.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
-import { accountLabelOf, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
+import { accountLabelOf, isGatewayOwner, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { NodeFacts, NodeSourceHead, NotStartedPhase } from '../shared/node-protocol.ts';
 import { sameConfig, loginConfig, machineConfig, inRange, machineAllowed } from '../runner/snapshot.ts';
 import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/types.ts';
@@ -96,7 +97,7 @@ import type { LedgerDistiller } from './ledger-consolidation-store.ts';
 import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, dropMachineBinding, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, matchDispatchSlot, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
+import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy, type ExecutorUpdateJobView } from '../shared/executor-updates.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
@@ -1023,7 +1024,7 @@ export interface LedgerOptions {
   readOnly?: boolean;
   // The service's lifecycle knows this; the ledger reports it with the rest, and keeps
   // the owner's restore controls shut while it lasts.
-  recovery?: { recovering(): boolean };
+  recovery?: { recovering(): boolean; pending?(machine: Machine): boolean };
 
   // Told where the copy kept before an upgrade is. Absent means stderr.
   log?: (line: string) => void;
@@ -1699,7 +1700,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     };
   }
 
+  function requireMachineSlot(machine: MachineRecord, except = ''): void {
+    const cap = tuned('dispatch.maxRunsPerMachine');
+    if (cap > 0 && db.get<{ n: number }>(`SELECT count(*) AS n FROM run WHERE machine_id = ? AND node_id = ? AND id != ?
+      AND state != 'ended' AND COALESCE(json_extract(snapshot_json, '$.machine_uid'), ?) = ?`, machine.id, machine.nodeId, except, machine.uid, machine.uid)!.n >= cap) throw new InputError('机器已满载');
+  }
+
   function computeAcceptsDispatch(machine: Machine): boolean {
+    if (options.recovery?.pending?.(machine)) return false;
     if (!machine.poolId || !machine.uid) return true;
     return !db.get(`SELECT 1 FROM compute_instance i
       WHERE i.pool_id = ? AND i.machine_uid = ? AND (i.state != 'active' OR i.needs_verification = 1 OR EXISTS (
@@ -3325,10 +3333,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     db.run(
       `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
        ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-      ulid(),
-      nowIso(),
-      key,
-      JSON.stringify(value),
+      ulid(), nowIso(), key, JSON.stringify(value),
     );
   }
 
@@ -4274,6 +4279,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // over them, and the cleanup of registrations whose history has run out
     // (`service/pool-lifecycle-store.ts`).
     ...poolLifecycle,
+    leadStops: leadStopStore(db, write),
     // When the Host's own background jobs last ran, by key (service/host-job-watermarks.ts):
     // one `setting` row each, so a restart resumes the cadence instead of starting it over.
     jobWatermark: (key: string): unknown => readSetting<unknown>(key, null),
@@ -4319,6 +4325,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     computePool,
     computeGuardFacts,
     computeAcceptsDispatch,
+    launchAuthorized(taskId: string, loginId: string, machine: Machine) {
+      const task = loadTask(taskId);
+      const login = currentConfig(loginId);
+      if (!login || loginRefusal(task, loginId) || !computeAcceptsDispatch(machine)) return false;
+      try {
+        requireMachine(task, login, machine.id);
+        return true;
+      } catch (err) {
+        if (err instanceof InputError) return false;
+        throw err;
+      }
+    },
     describePoolProvider,
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
@@ -5017,25 +5035,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
          WHERE r.state != 'ended' AND r.login_id IN (SELECT value FROM json_each(?)) AND r.id IS NOT ?
          GROUP BY r.login_id`, projectId, JSON.stringify(ids), except ?? null);
       return new Map(rows.map(row => [row.login_id, row]));
-    },
-
-    activeRunsOnLogin(loginId: string): number {
-      return db.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM run WHERE state != 'ended' AND login_id = ?`,
-        loginId,
-      )!.n;
-    },
-
-    activeRunsByLogin(): Map<string, number> {
-      const counts = new Map<string, number>();
-      const rows = db.all<{ login_id: string; n: number }>(
-        `SELECT login_id, COUNT(*) AS n
-         FROM run
-         WHERE state != 'ended' AND login_id IS NOT NULL
-         GROUP BY login_id`,
-      );
-      for (const row of rows) counts.set(row.login_id, row.n);
-      return counts;
     },
 
     // Progress is display data, so it writes no change row.
@@ -6755,6 +6754,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.noteNews();
     }),
 
+    executorUpdateJobs: () => readSetting<ExecutorUpdateJobView[]>('executor_update_jobs_v1', []),
+    saveExecutorUpdateJobs: (jobs: ExecutorUpdateJobView[]) => write(() => {
+      writeSetting('executor_update_jobs_v1', jobs);
+      db.noteNews();
+    }),
+
     executorAutoUpdatePolicy(): ExecutorAutoUpdatePolicy {
       const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', EXECUTOR_AUTO_UPDATE_SETTING_KEY);
       return parseExecutorAutoUpdatePolicy(row?.value_json);
@@ -6793,15 +6798,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     setExecutorAutoUpdatePolicy(policy: ExecutorAutoUpdatePolicy): ExecutorAutoUpdatePolicy {
       return write(() => {
         const normalized = normalizeExecutorAutoUpdatePolicy(policy);
-        const now = nowIso();
-        db.run(
-          `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
-           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-          ulid(),
-          now,
-          EXECUTOR_AUTO_UPDATE_SETTING_KEY,
-          JSON.stringify(normalized),
-        );
+        writeSetting(EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalized);
         db.noteNews();
         return normalized;
       });
@@ -7168,11 +7165,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (held.max_runs !== null && db.get<{ n: number }>(
           "SELECT count(*) AS n FROM run WHERE login_id = ? AND state != 'ended'", loginId,
         )!.n >= held.max_runs) throw new InputError('登录已满载');
-        const machineCap = tuned('dispatch.maxRunsPerMachine');
-        if (machineCap > 0 && db.get<{ n: number }>(`SELECT count(*) AS n FROM run WHERE machine_id = ? AND node_id = ?
-          AND state != 'ended' AND COALESCE(json_extract(snapshot_json, '$.machine_uid'), ?) = ?`, machine.id, machine.nodeId, machine.uid!, machine.uid!)!.n >= machineCap) {
-          throw new InputError('机器已满载');
-        }
+        requireMachineSlot(machine);
         if (fields.dispatchVersion !== undefined && fields.dispatchVersion !== api.dispatchConfigVersion(task.project_id)) {
           throw new InputError('派发配置在准备快照期间变更');
         }
@@ -7322,6 +7315,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (current.drainAt !== undefined || current.evidenceAt !== undefined || !computeAcceptsDispatch(current)) throw new InputError('机器已停止接收派发');
         const rehostTask = loadTask(run.task_id);
         requireMachine(rehostTask, held, machine.id);
+        requireLoginAllowed(rehostTask, run.login_id);
+        requireMachineSlot(current, runId);
         if (typeof snapshot.early_failover_of === 'string') {
           const mark = retryHistory(loadRun(snapshot.early_failover_of)).early_failover;
           if ((current.poolId ?? null) !== snapshot.placement_pool_id || mark?.exclude_machine_uids?.includes(current.uid!)) {
@@ -9839,14 +9834,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return competenceReport(db, query);
     },
 
-    noteUsage(loginId: string | null, windows: readonly { window: string; used: number; resetsAt: string | null }[], credentialRef?: string | null, generation?: string | null): void {
+    noteUsage(loginId: string | null, windows: readonly { window: string; used: number; resetsAt: string | null }[],
+      credentialRef?: string | null, generation?: string | null, mode: 'merge' | 'replace' = 'merge',
+    ): void {
       write(() => {
         if (generation !== undefined && generation !== quotaGeneration(loginId)) return;
         if (windows.length === 0 || !loginExists(loginId)) return;
         if (credentialRef !== undefined && credentialRef !== credentialRefOf(loginId)) return;
         const at = nowIso();
         const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
-        const held = JSON.parse(row?.usage_json ?? '{}') as Record<string, Omit<UsageWindow, 'window'>>;
+        const held: Record<string, Omit<UsageWindow, 'window'>> = mode === 'replace' ? {} : JSON.parse(row?.usage_json ?? '{}');
         // Claude reports these on every answer: only figures that moved are news to a page.
         if (windows.some(({ window, used, resetsAt }) => held[window]?.used !== used || held[window]?.resets_at !== resetsAt)) db.noteNews();
         for (const { window, used, resetsAt } of windows) held[window] = { used, resets_at: resetsAt, at };
@@ -9903,15 +9900,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const old = JSON.parse(row?.identity_json ?? '{}') as Record<string, unknown>;
         const next: Record<string, unknown> = {};
         for (const key of keys) {
-          if (typeof old[key] === 'string' && old[key] !== '') next[key] = old[key];
+          const value = identity[key] === undefined ? old[key] : identity[key];
+          if (typeof value === 'string' && value !== '') next[key] = value;
         }
-        if (typeof old.quotaGeneration === 'string' && old.quotaGeneration !== '') next.quotaGeneration = old.quotaGeneration;
-        for (const key of keys) {
-          const value = identity[key];
-          if (value === undefined) continue;
-          if (value === null) delete next[key];
-          else next[key] = value;
-        }
+        // Changing endpoints can keep the same credential reference.
+        if (old.quotaOwner !== next.quotaOwner && (isGatewayOwner(old.quotaOwner) || isGatewayOwner(next.quotaOwner))) {
+          next.quotaGeneration = randomUUID();
+          clearQuota(loginId);
+        } else if (typeof old.quotaGeneration === 'string' && old.quotaGeneration !== '') next.quotaGeneration = old.quotaGeneration;
         const changed = (['quotaOwner', 'organizationId'] as const).some(k => old[k] && old[k] !== next[k]);
         if (!changed && typeof old.verifiedCatalog === 'string') next.verifiedCatalog = old.verifiedCatalog;
         const held = JSON.stringify(next);

@@ -126,6 +126,8 @@ export function splitBody(text: string, maxBytes: number): { head: string; rest:
 
 const delivered = (code: number | undefined): boolean => code === 0 || code === VERSION_CONFLICT;
 
+type FinalResult = 'delivered' | 'fallback' | 'unknown';
+
 export class ReplyStream {
   readonly reqId: string;
   #send: ReplyStreamOptions['send'];
@@ -158,7 +160,7 @@ export class ReplyStream {
   #offline = false;
   #state: 'open' | 'closing' | 'over' = 'open';
   #endedAt: number | undefined;
-  #result: Promise<'delivered' | 'fallback'> | undefined;
+  #result: Promise<FinalResult> | undefined;
 
   constructor(options: ReplyStreamOptions) {
     this.reqId = options.reqId;
@@ -206,9 +208,8 @@ export class ReplyStream {
     this.#pump();
   }
 
-  // Asked again it gives the first answer: the Outbox repeats a row whose send was
-  // fine but could not be recorded, and that must not mean a second final.
-  finish(text: string): Promise<'delivered' | 'fallback'> {
+  // A second caller must never start another final on the same stream.
+  finish(text: string): Promise<FinalResult> {
     const safeText = this.#redact ? this.#redact(text) : text;
     this.#result ??= this.#deliver(safeText.trim() ? safeText : NOTHING).then((outcome) => {
       this.#end();
@@ -401,22 +402,25 @@ export class ReplyStream {
     return promise;
   }
 
-  async #deliver(text: string): Promise<'delivered' | 'fallback'> {
+  async #deliver(text: string): Promise<FinalResult> {
     if (this.#state !== 'open') return 'fallback';
     this.#state = 'closing';
     this.#disarm();
     await this.#flight?.done;
     let body = this.#unclosed(text);
+    let incomplete: FinalResult = 'fallback';
     for (;;) {
       // A second look: the frame just waited for may have ended the stream.
-      if (this.#over()) return 'fallback';
-      if (this.#clock.now() - this.#openedAt >= this.#timing.expireMs) return 'fallback';
+      if (this.#over()) return incomplete;
+      if (this.#clock.now() - this.#openedAt >= this.#timing.expireMs) return incomplete;
       const whole = this.#finalFrame(body);
-      if (Buffer.byteLength(whole) <= ROTATE_BYTES) return this.#lastFrame(whole);
+      if (Buffer.byteLength(whole) <= ROTATE_BYTES) return this.#lastFrame(whole, incomplete);
       const { content, rest, consumed } = this.#closingFrame(body);
-      const part = await this.#lastFrame(content);
+      const part = await this.#lastFrame(content, incomplete);
       if (part !== 'delivered' || !rest.trim()) return part;
-      if (!this.#mayOpen()) return 'fallback';
+      // A fresh push would repeat the already acknowledged prefix.
+      incomplete = 'unknown';
+      if (!this.#mayOpen()) return incomplete;
       this.#continueOnNewStream();
       body = body.slice(consumed);
     }
@@ -432,15 +436,17 @@ export class ReplyStream {
     return compose({ note: this.#note(), tools: this.#toolLines(), body: shown });
   }
 
-  async #lastFrame(content: string): Promise<'delivered' | 'fallback'> {
+  async #lastFrame(content: string, incomplete: FinalResult): Promise<FinalResult> {
     const frame = content === this.#attempted ? `${content}${ZERO_WIDTH_SPACE}` : content;
     for (let attempt = 0; ; attempt += 1) {
       const code = await this.#transmit(frame, true);
       if (delivered(code)) return 'delivered';
-      if ((code !== undefined && STREAM_EXPIRED.has(code)) || attempt === FINISH_RETRIES) return 'fallback';
-      if (this.#over()) return 'fallback';
+      // Same-bubble replacement is safe. A new push after a lost ack is not.
+      if (code === undefined) incomplete = 'unknown';
+      if ((code !== undefined && STREAM_EXPIRED.has(code)) || attempt === FINISH_RETRIES) return incomplete;
+      if (this.#over()) return incomplete;
       await this.#pauseFor(this.#timing.retryMs);
-      if (this.#over()) return 'fallback';
+      if (this.#over()) return incomplete;
     }
   }
 }

@@ -2,6 +2,8 @@
 // Each turn runs one bounded turn of a lead-capable harness locally on the node (gaining direct
 // intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
 // the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
+import { rootSpawnOptions } from '../service/processes.ts';
+import { stopProbeTree } from './hostprocess.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -19,8 +21,6 @@ import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
 import { nativeRouterLaunch } from '../service/native-router-launch.ts';
-import { rootSpawnOptions } from '../service/processes.ts';
-import { routerInterruptLine } from '../service/router-commands.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hider } from '../runner/redact.ts';
 import type {
@@ -33,9 +33,8 @@ import type {
   NodeLeadTurnSteerResult,
   NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
-import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
+import { NODE_LEAD_TOOLS_PREFIX, routerInterruptLine } from '../shared/node-protocol.ts';
 import { launchOf } from './launch.ts';
-import { stopProbeTree } from './hostprocess.ts';
 import {
   prepareIsolatedLaunch,
   readNodeBootId,
@@ -862,7 +861,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
   }
 
-  return { start, status, stop, steer, activeCount, stopAll, maintain };
+  const activeExecutors = () => [...turns.values()].filter(turn => turn.state === 'running').map(turn => turn.executor);
+  return { start, status, stop, steer, activeCount, activeExecutors, stopAll, maintain };
 }
 
 export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;

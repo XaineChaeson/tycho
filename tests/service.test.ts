@@ -54,7 +54,8 @@ test('startup timing names the slow phase on its own line and in the summary', o
   running.push(service);
   const summary = said.find((line) => line.includes('启动用了'));
   assert.ok(summary !== undefined, `没有启动汇总行：\n${said.join('\n')}`);
-  assert.match(summary, /清理旧负责人 [\d.]+ 秒（查询 1 次，匹配 0 个进程）/);
+  assert.match(summary, /清理旧负责人进行中/);
+  await until(() => said.some(line => line.includes('启动阶段 清理旧负责人 用了')), '清理完成的独立耗时');
   assert.match(said.join('\n'), /启动阶段 清理旧负责人 用了 [\d.]+ 秒（查询 1 次，匹配 0 个进程）/);
 });
 

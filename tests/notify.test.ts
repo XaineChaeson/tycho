@@ -576,9 +576,12 @@ test('residue that cannot be cleared and a stopped Router both reach the owner i
   const { run } = f.runningRun();
   f.ledger.reportStuckResidue(run.id);
   notify.routerHalted('残留负责人进程清不掉');
-  const [residue, halted] = rendered().map((row) => JSON.stringify(row?.body));
+  notify.routerHalted('残留负责人进程清不掉', true);
+  const [residue, halted, scoped] = rendered().map((row) => JSON.stringify(row?.body));
   assert.match(residue!, /后台进程清不掉/);
   assert.match(halted!, /负责人已停摆.*残留负责人进程清不掉/);
+  assert.match(scoped!, /对应负责人的消息继续排队/);
+  assert.doesNotMatch(scoped!, /负责人已停摆/);
 });
 
 test('a failed backup says why and when it last worked, once for each time it goes bad', (t) => {

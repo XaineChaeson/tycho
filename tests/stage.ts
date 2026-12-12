@@ -197,6 +197,19 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
     }
   }
 
+  // Startup can observe the connection retired by a concurrent launch before it
+  // returns a handle. Only the injected crash may account for a closed connection.
+  async function startThroughCrash(options?: Parameters<typeof start>[0]) {
+    if (!crash) throw new Error('missing crash injection');
+    try {
+      return await start(options);
+    } catch (err) {
+      if (!crashing || !(err instanceof Crash || (err instanceof Error && 'code' in err
+        && err.code === 'ERR_INVALID_STATE' && err.message === 'database is not open'))) throw err;
+      return undefined;
+    }
+  }
+
   function crashAt(action: string, when: 'before' | 'after'): Promise<void> {
     crash = { action, when, fired: Promise.withResolvers<void>() };
     return crash.fired.promise;
@@ -281,5 +294,5 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
 
   const snapshotOf = (run: RunRow): Snapshot => JSON.parse(run.snapshot_json) as Snapshot;
 
-  return { dataDir, remote, start, stop, crashAt, wreck, queued, project, runsOf, launched, say, greet, turnsSeen, routerStarts, snapshotOf };
+  return { dataDir, remote, start, startThroughCrash, stop, crashAt, wreck, queued, project, runsOf, launched, say, greet, turnsSeen, routerStarts, snapshotOf };
 }

@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+## Why an online machine can still be busy
+
+Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.
+
+The recorded reason reflects the last dispatch attempt. Current availability can change first. Projects take turns at equal priority. Within a project, tasks are ordered by creation time, so an older task returning to the queue can go first.
+
 <span id="step-tier"></span>
 
 ## Choose a tier and priority
@@ -19,13 +25,17 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 
 The Console no longer edits dispatch presets. Old bookmarks open Advanced parameters. A lead can still use `get_dispatch_policy` to look up saved presets. An explicit tier or executor preference takes precedence for that field.
 
+### Why dsh may show two rows
+
+A managed gateway and a machine-local gateway can use different names. The host compares identities derived from the executor, the gateway endpoint including its path, and the credential. Different accounts at one address stay separate. Rows also stay separate if the machine has yet to report its identity or its older identity cannot be compared with the managed one. Check again after the machine reconnects and reports.
+
+The account list shows the route type and gateway balance. Select the account name to view or edit the full address. A verified gateway shows its most recent valid reading. Refresh prefers a readable managed account. If usage is unavailable, the previous reading keeps its original timestamp. Check light and standard separately. A tier using the official route uses that wallet and priority. Sharing a balance grants no additional project access. A local login still runs only on its own machine.
+
 <span id="step-router"></span>
 
 ## What the Router runs on
 
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
-
-Interrupting a managed project or delegated lead revokes its turn authorization. Tycho reports a confirmed stop when the original node has observed the process exit. If confirmation times out, the conversation shows that the outcome needs verification. If the stop was unacknowledged, the same Host process can resend it when the original machine polls again before the original turn deadline. This targets only that turn, leaves the unverified outcome intact and never replays the message.
 
 The native dsh candidate keeps a multi-turn ACP session and checks the tool list before sending chat input. Messages sent during a turn wait for the next turn. Side Ask uses the selected lead’s route, recent conversation, task summaries, quote and follow-up history. It opens a temporary session on the host, requires an empty tool list and keeps the exchange out of the main chat. [Candidate reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-preview/README.md)
 
@@ -57,3 +67,9 @@ A project lead can call `list_logins({include_models:true})` and supply an order
 Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+
+## Why some projects resume first
+
+On restart, the host counts unfinished runs and checks machines and pools separately. A run waiting for a start acknowledgement still counts against its login and machine limits. Other authorized work can use available slots. The host checks capacity again before dispatch and when moving a failed upload to another machine. Revoking project access to the login during upload prevents the start.
+
+If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.

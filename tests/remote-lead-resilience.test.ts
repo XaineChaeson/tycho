@@ -187,6 +187,9 @@ for (const exit of [true, false]) {
     assert.equal(result.ok, false);
     assert.equal(result.interrupted, exit ? true : undefined);
     assert.equal(result.outcomeUnknown, exit ? undefined : true);
+    h.remote.onNodePoll(h.machine.id);
+    assert.equal(h.nodes.status().queued, 0, 'an acknowledged retry must not be rearmed on settlement');
+    assert.deepEqual(h.ledger.leadStops.list(), []);
     assert.equal(h.report(lost.id, { turn_id, state: 'completed', final_text: 'late', confirmed_receipts: [call.id] }), false);
     assert.equal(h.report(proof.id, interrupted), false);
     assert.equal(h.auth.authenticate(grant.tools_token), undefined);
@@ -745,4 +748,42 @@ test('a steady polling interval is clipped at the turn deadline', async (t) => {
   assert.equal(stop?.kind, 'lead_turn_stop');
   h.report(stop.id, {});
   assert.equal((await finished).outcomeUnknown, true);
+});
+
+test('concurrent router and lead on one machine can stop and complete independently', async t => {
+  const h = hostedLead(t);
+  const first = h.poll();
+  const lead = h.run();
+  const a = await first;
+  assert.equal(a?.kind, 'lead_turn_start');
+  const message = h.ledger.receiveMessage({ projectId: h.projectId, leadId: null, channel: 'internal',
+    externalId: 'concurrent-root', actor: 'test', text: 'root' });
+  const context = h.ledger.openContext({ projectId: h.projectId, leadId: null,
+    segmentId: h.ledger.ensureSegment(h.projectId, null).id, marker: 'root', hostMachineUid: h.machine.uid,
+    launch: {}, knowledge: [] });
+  const root = h.remote.runner.runTurn({ ...h.defaults, context, leadId: null, message: h.ledger.getMessage(message.id) });
+  const b = await h.poll(a.id);
+  assert.equal(b?.kind, 'lead_turn_start');
+  const grant = h.remote.credentialForTurn(b.turn_id, h.machine.id)!;
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  const stop = await h.poll(b.id);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  assert.equal(stop.turn_id, a.turn_id);
+  assert.equal(h.auth.authenticate(grant.tools_token)?.turnId, b.turn_id);
+  assert.equal(h.remote.activeCount(), 2);
+  h.report(b.id, { turn_id: b.turn_id, started: true });
+  const probe = await h.poll(stop.id);
+  assert.equal(probe?.kind, 'lead_turn_status');
+  assert.equal(probe.turn_id, b.turn_id);
+  h.report(probe.id, { turn_id: b.turn_id, state: 'completed', final_text: 'done' });
+  assert.equal((await root).finalText, 'done');
+  assert.equal(h.ledger.leadStops.list()[0]?.turnId, a.turn_id);
+  h.report(stop.id, { stopped: false, state: 'running' });
+  await stopping;
+  const proof = await h.poll(probe.id);
+  assert.equal(proof?.kind, 'lead_turn_status');
+  assert.equal(proof.turn_id, a.turn_id);
+  h.report(proof.id, { turn_id: a.turn_id, state: 'interrupted', exit_observed: true, exit_code: null });
+  assert.equal((await lead).interrupted, true);
+  assert.deepEqual(h.ledger.leadStops.list(), []);
 });

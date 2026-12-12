@@ -21,6 +21,12 @@ In the agent’s Memory tab choose the project lead, a domain lead or a Worker o
 
 A fresh lead preview includes the complete exchanges from its current topic that fit the recovery budget. Select the project or domain lead you want to inspect.
 
+Even before a task exists, the lead can trace a short reply back to a proposal. Up to another quarter of the recovery budget covers owner messages, quoted or preceding final answers, and committed operations. Explicit quotes and nearby answers have distinct labels. Neither grants permission. The lead checks later changes, withdrawals and recorded decisions. History stays out of the message queue.
+
+The original message and the question behind a proposal retain references to files still registered in the project. The lead checks availability when reading a file. Task status and acknowledgement of a tool response are separate facts. If acknowledgement is unknown, the lead checks committed actions before dispatching work again.
+
+The lead can page through the current topic from newest to oldest with `list_open_requests(evidence=true)` and `before`. Long messages can be read with `read_id` and `offset`. Pages are capped at 12 KiB. Credentials are masked before splitting the text. External inbound turns cannot read these conversations.
+
 <span id="step-skills"></span>
 
 ## Check where a skill is available
@@ -32,3 +38,7 @@ Enabled global skills can be projected into a machine’s native skill directory
 ![Startup context for the selected recipient.](/tycho/screens/v1.3/en/context.webp)
 
 The assembled prompt preserves the host’s original text, including native Chinese instructions. The surrounding inspector identifies the recipient and material in your console language.
+
+## Why one run can show several actions
+
+Structural patrol checks the index without a model. Consolidation checks evidence in each room and records a decision per candidate. Projects own their scheduled prompts. Each trigger keeps its rule revision across edits. When multiple inputs share a turn, the recorded actions belong to the batch. Missing calls and verified identical content appear separately.
