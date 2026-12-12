@@ -13,6 +13,16 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.2
+
+**Worker model selection.** When a login appears more than once, the Host checks each entry’s model, effort and target machine in order. A later entry can match even if the first one fails. When you see **Pick effort**, choose an effort to save both settings. On a phone the close button stays visible as you scroll. Closing without choosing keeps your last selection. The Host rechecks the choice saved for this run before launch, even if you changed it for later inputs. [How dispatch works](/tycho/en/explain/dispatch/)
+
+**Domain lead recovery.** Once ledger writes recover and checks finish, a lead can take its next message while the project router is still busy. Active turns finish normally. Interrupted messages remain available for inspection without automatic replay.
+
+**Test coverage.** [Dispatch tests](https://github.com/XaineChaeson/tycho/pull/197) used a temporary ledger and a simulated node. Each of six cases started once, covering inherited and overridden tiers with default dispatch, ordered routes and explicit choices. [Recovery tests](https://github.com/XaineChaeson/tycho/pull/199) varied the activity of a router and two leads across two test projects. [Test safeguards](https://github.com/XaineChaeson/tycho/pull/200) cover default paths in both the initial and system account home directories even when a child starts with an empty environment. These checks measured behavior only.
+
+**Upgrading from v1.6.1.** [Check work in progress and back up](/tycho/en/how/operate-host/#step-upgrade). Upgrade the Host first, then check node versions. Ledger schema 71, node protocol 7 and Desktop 0.2.5 remain unchanged. No migration is required.
+
 ## v1.6.1
 
 When you open agent settings, group or reorder projects, or rename a category, the Host reads the machine inventory and login states once per full list response. It checks access separately for each project and reads fresh data on the next request. The sidebar summary still skips the machine inventory.
