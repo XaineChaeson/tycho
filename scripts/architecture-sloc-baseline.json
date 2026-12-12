@@ -11,7 +11,7 @@
   "service/compute-pool.ts": 941,
   "service/db.ts": 3423,
   "service/dispatcher.ts": 1275,
-  "service/http.ts": 6052,
+  "service/http.ts": 6043,
   "service/im-gateway.ts": 809,
   "service/ledger-consolidation-store.ts": 1741,
   "service/ledger-policy-store.ts": 1092,
