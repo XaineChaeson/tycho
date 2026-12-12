@@ -84,6 +84,8 @@ In agent settings, choose **Follow subscription** to use an authorized login for
 
 On restart, the host counts unfinished runs and checks machines and pools separately. A run waiting for a start acknowledgement still counts against its login and machine limits. Other authorized work can use available slots. The host checks capacity again before dispatch and when moving a failed upload to another machine. Revoking project access to the login during upload prevents the start.
 
+When ledger writes resume, the host checks each message in progress against its project ID and domain lead ID. A missing lead ID identifies the project router. Active turns finish normally. Interrupted messages stay unverified and are never replayed automatically. Once recovery checks pass, a lead can take its next message while the router is still busy.
+
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
 
 ## What an isolated check can do

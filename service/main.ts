@@ -1932,10 +1932,9 @@ export async function startService(options: ServiceOptions) {
       [recoveryTask, runInventory.idle(), poolReconciler.idle()], stopWaitMs(), log,
     )]);
 
-    // `busy`: the projects whose turn is still under way; their messages end by themselves.
-    function markUnfinished(busy: readonly string[] = []): void {
+    function markUnfinished(): void {
       const unfinished = ledger.transaction(() => {
-        const ids = ledger.markProcessingUnverified(busy);
+        const ids = ledger.markProcessingUnverified(session.isScopeBusy);
         const messages = ids.map((id) => ledger.getMessage(id));
         // A merged turn's messages were being handled as one: the later ones say what the first
         // one committed, as the Session Host does when it ends a turn.
@@ -2084,9 +2083,7 @@ export async function startService(options: ServiceOptions) {
       if (!recovering && !ledger.dispatchConditions().degraded) return;
       if (!ledger.recover()) return;
       recovering = true;
-      // A failed write can strand a message in processing, which blocks the next one of its
-      // project. Each project by its own turn: one still under way is not another's answer.
-      markUnfinished(session.busyProjects());
+      markUnfinished();
       await inventory(true);
       if (stopping()) return;
       recovering = false;
