@@ -13,6 +13,18 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.0
+
+- **Choose a model in chat.** Select an available executor, model and reasoning effort for the current topic or task. Tycho saves the choice with each input and leaves running turns alone. Receipts distinguish requested settings from confirmed ones. Preview, link or unlink a closed topic for the same project and lead. Messages and receipts stay in their original topic. Speed selection remains unavailable.
+- **Switch accounts.** The Router and leads can follow a verified subscription. Each turn rechecks access and machine capabilities. A pinned machine login stays on its machine. After quota exhaustion, Tycho can continue an input once on another eligible account if it verifies that no side effects occurred.
+- **Resume after a restart.** The Host checks machines, pools and leads independently so unrelated work can proceed. It checks the original run when launch is uncertain and holds notifications whose delivery is unknown.
+- **Updates and Wiki.** Interrupted executor updates use receipts from the original node. The built-in dsh updater supports verified official global npm installations only. Follow individual Wiki patrols, consolidation runs and scheduled writes to their commits and reverts.
+- **Managed gateway checks.** With local Host approval, a designated node can check fixed phrases on both tiers in isolation. The candidate receives no account credentials. Production preview remains disabled and dsh remains available for Worker tasks only.
+
+**Upgrading from v1.5.0.** Back up first. Update the Host with `tycho update --from <verified-archive>`, then check `tycho version`, `tycho status` and the Console. Ledger schema 71 and node protocol 7 are unchanged. No migration is needed. Let managed nodes follow when idle. Nodes on v1.5.0 cannot switch versions with active Workers. The desktop shell stays at 0.2.5.
+
+**Before a planned return to v1.5.0**, stop intake, drain accepted inputs and node tasks, disable automatic updates and reconcile pending operations. Unlink topics, clear chat and task choices and back up the ledger. The older version cannot interpret these choices or take over the new update queue.
+
 ## v1.5.0
 
 Upgrade the Host from v1.4.2 using the verified release archive with `tycho update --from <archive>`. Run `tycho version` and `tycho status`, open the Console, then let managed nodes follow the Host. Both versions use ledger schema 71 and node protocol 7. Your existing ledger opens directly. The desktop shell version is 0.2.5.

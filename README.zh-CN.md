@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-从 v1.4.2 升级时，账号路由、聊天接续和 Wiki 默认设置的变化见 [v1.5.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v150)。
+从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。
 
 在智能体设置的「执行与模型」里选择**跟随订阅**，负责人会在选定机器上使用已授权的同订阅登录。选择单个机器登录会固定在原机；旧绑定也按原来保存的登录生效。目标位置没有身份已核实且支持所选档位的成员时，对话等待。
 
