@@ -1,4 +1,5 @@
 // The subscription must survive a normal UI save and reload, including the next two chat turns.
+// Closing a long task picker must work without scrolling to its start or changing the task.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -161,6 +162,45 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     const stored = async () =>
       (await (await page.request.get(url + '/api/tasks/' + stage.task + '/chat-model')).json()).selection;
     await expect.poll(stored).toBeNull();
+    // Escape belongs to the popover, even when the surrounding inspector is not modal.
+    await picker.click();
+    await expect(page.getByRole('button', { name: 'fixture-next', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeFocused();
+    // A portal outside a native modal is inert even when its buttons have layout boxes.
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 });
+      const sheet = page.locator('dialog[data-slot="task-detail-sheet"][open]');
+      await expect(sheet).toBeVisible();
+      await picker.click();
+      const model = sheet.getByRole('button', { name: 'fixture-next', exact: true });
+      await expect(model).toBeVisible();
+      if (width === 390) {
+        const close = sheet.getByRole('dialog').getByRole('button', { name: '关闭', exact: true });
+        const box = await close.boundingBox();
+        expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+        for (const name of ['choice-20', '跟随默认']) {
+          const row = sheet.getByRole('button', { name, exact: true });
+          await row.scrollIntoViewIfNeeded();
+          await expect(row).toBeInViewport({ ratio: 1 });
+          // A locator click would scroll the close button back into view and hide the regression.
+          await expect(close).toBeInViewport({ ratio: 1 });
+          const { x, y, width, height } = (await close.boundingBox())!;
+          expect(y + height).toBeLessThanOrEqual((await row.boundingBox())!.y);
+          await page.mouse.click(x + width / 2, y + height / 2);
+          await expect(picker).toBeFocused();
+          expect(await stored()).toBeNull();
+          await picker.click();
+        }
+      }
+      await model.click();
+      await expect(picker).toContainText('fixture-next');
+      await picker.click();
+      await expect(model).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(picker).toBeFocused();
+      await expect(sheet).toBeVisible();
+    }
   } finally {
     child.stdin.end();
     await closed;

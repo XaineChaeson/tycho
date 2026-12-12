@@ -509,7 +509,7 @@ export function createRunner(options: RunnerOptions) {
     const login = loginOf(run);
     const machine = machineOf(run)!;
     const recorded = snapshotOf(run);
-    if (login.credential === 'missing' || !ledger.launchAuthorized(run.task_id, login.id, machine)) return false;
+    if (login.credential === 'missing' || !ledger.launchAuthorized(run.task_id, login.id, machine, recorded)) return false;
     if (loginRefused(ledger.loginState(login.id), recorded.credential_ref ?? null)) return false;
     if (!recorded.login || !sameConfig(recorded.login, loginConfig(login))) return false;
     if (!recorded.machine || !sameConfig(recorded.machine, machineConfig(machine))) return false;

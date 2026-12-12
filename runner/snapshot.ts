@@ -563,6 +563,9 @@ export type Snapshot = {
   tier: string;
   tier_from?: TierId;
   tier_origin_key?: TierId;
+  worker_model?: import('../shared/router-model.ts').RouterModel;
+  worker_route_index?: number;
+  login_version?: string;
   independent_review?: boolean;
   review_focus?: string | null;
   review_of?: string | null;

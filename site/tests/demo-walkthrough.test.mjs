@@ -23,6 +23,18 @@ test('The browser opens the independent review, original run report and schedule
       const createGroup = page.getByRole('button', {name: en ? 'New group' : '新建分组', exact:true});
       await createGroup.waitFor();
       assert.equal(await createGroup.evaluate(el => getComputedStyle(el).opacity), '1');
+      const scene = await (await page.request.get(url + 'demo/scene-' + lang + '.json')).json();
+      const [path, choices] = Object.entries(scene.seedMap).find(([key]) => /^\/api\/tasks\/[^/]+\/chat-model$/.test(key));
+      const group = choices.groups[0];
+      const model = group.models.find(m => m.requiresEffort);
+      const result = await page.evaluate(async ({ path, executor, model }) => {
+        const put = effort => fetch(path, { method: 'PUT', body: JSON.stringify({ selection: { executor, model: model.id, effort } }) });
+        const rejected = await put();
+        const before = await (await fetch(path)).json();
+        const saved = await (await put(model.efforts[0])).json();
+        return [rejected.ok, before.selection, saved.selection];
+      }, { path, executor: group.executor, model });
+      assert.deepEqual(result, [false, null, { executor: group.executor, model: model.id, effort: model.efforts[0] }]);
       const graph = page.locator('[data-slot="dispatch-graph"]');
       const review = en ? 'Review retry compatibility' : '跨模型独立审阅 retry.ts 与向后兼容性';
       await graph.getByRole('button').filter({hasText:review}).click();

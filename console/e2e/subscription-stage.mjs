@@ -36,7 +36,9 @@ async function run() {
   const abort = new AbortController();
   async function serveNode() {
     const report = {at:new Date().toISOString(), executors:[{executor:'gemini', installed:true, logged_in:true,
-      version:'1.6.0', identity, models:{list:[{id:model, efforts:['high']},{id:'fixture-next',efforts:['low','high']}]} }]};
+      version:'1.6.0', identity, models:{list:[{id:model, efforts:['high']},{id:'fixture-next',efforts:['low','high']},
+        ...Array.from({ length: 40 }, (_, i) => ({ id: 'choice-' + i, efforts: ['low', 'high'] })),
+      ]} }]};
     let cursor, reply, confirmed;
     while (!abort.signal.aborted) {
       const cmd = await host.nodes.poll(machine, {facts:facts(machine), runs:[], cursor,
