@@ -111,7 +111,7 @@ test('编译缓存的默认根在本次运行的临时目录里；没有它就�
   }
 });
 
-test('非测试身份的编译缓存默认在 tycho 主目录', async () => {
+test('非测试身份照常使用默认目录和显式路径', async () => {
   const context = process.env.NODE_TEST_CONTEXT;
   const guard = process.env.TYCHO_TEST_GUARD;
   const entry = process.argv[1];
@@ -120,7 +120,12 @@ test('非测试身份的编译缓存默认在 tycho 主目录', async () => {
     delete process.env.TYCHO_TEST_GUARD;
     process.argv[1] = 'tycho';
     const moduleUrl = new URL('../service/home-paths.ts?production', import.meta.url).href;
-    const { cachePathOf: productionCache } = await import(moduleUrl) as typeof import('../service/home-paths.ts');
+    const { cachePathOf: productionCache, homePathOf, executorDirOf: productionExecutor } = await import(moduleUrl) as typeof import('../service/home-paths.ts');
+    assert.equal(homePathOf({}, OWNER, 'TYCHO_DATA'), join(OWNER, '.tycho', 'host'));
+    assert.equal(homePathOf({}, OWNER, 'TYCHO_PREFIX'), join(OWNER, '.tycho', 'app'));
+    const prefix = join(OWNER, '.tycho', 'app');
+    assert.equal(homePathOf({ TYCHO_PREFIX: prefix }, OWNER, 'TYCHO_PREFIX'), prefix);
+    assert.equal(productionExecutor({}, OWNER, undefined, '.codex'), join(OWNER, '.codex'));
     assert.equal(productionCache({}, OWNER, 'procinfo'), join(OWNER, '.tycho', 'cache', 'procinfo'));
   } finally {
     if (context !== undefined) process.env.NODE_TEST_CONTEXT = context;

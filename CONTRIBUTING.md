@@ -70,6 +70,21 @@ npm run check:hygiene
 cd desktop/src-tauri && cargo test
 ```
 
+### Test home isolation
+
+Import `./guard.ts` first in root tests. Give each fixture its own temporary `TYCHO_DATA` and `TYCHO_PREFIX`. The first test home and the OS account home are both protected, even when a child drops `HOME` (Windows uses `USERPROFILE`). A different temporary home can exercise default path selection. Data and program paths are compared to the two default locations under each home after lexical normalization. This check does not cover descendants, symbolic links or case aliases on macOS. Executor paths have a separate link check.
+
+Run the following in a disposable environment with a synthetic account home, separate from the temporary home. Use only synthetic files for write checks. The path guard cannot isolate arbitrary file operations or requests to local ports.
+
+```bash
+(
+  HOME="$(mktemp -d)" || exit 1
+  export HOME
+  trap 'rm -rf -- "$HOME"' EXIT
+  npm test -- tests/real-home.test.ts tests/home-isolation.test.ts tests/guard-env.test.ts tests/executor-dirs-guard.test.ts tests/cli-install-e2e-scripts.test.ts
+)
+```
+
 ## Keep the website and README in sync
 
 Update both root READMEs and the matching English and Chinese articles in `site/src/content/docs/` in the same PR as a user-facing change.
