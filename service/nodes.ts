@@ -1,10 +1,10 @@
+import { readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
-import type {NodeOutputReport} from '../shared/node-protocol.ts';
 import {outputReport} from './node-output.ts';
 // The host side of the node channel: who is allowed in, who is connected right now, and
 // the one command each connected machine is carrying (docs/design/nodes.md §5.3, §8.2).
@@ -22,13 +22,12 @@ import {outputReport} from './node-output.ts';
 //     and the first of §6's lines).
 import { compareVersions, versionOf } from '../shared/version.ts';
 import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
-import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { QuotaWindow, Tier } from '../adapters/types.ts';
-import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
+import { accountLabelOf, isGatewayOwner, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
-import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeCapabilities, NodeOutputReport, NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
@@ -330,6 +329,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       version: held.version == null ? null : line(held.version, '版本'),
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
+      ...(held.update_plan === undefined ? {} : { update_plan: readInstallPlan(held.update_plan) }),
       ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
@@ -408,7 +408,7 @@ function asIdentity(value: unknown, executor: string): ExecutorIdentity {
   const route = held.routeLabel;
   if (route !== undefined && route !== null && accountLabelOf(route) === undefined) throw new InputError(`${executor} 的线路显示名不是认得的短名称`);
   const owner = held.quotaOwner;
-  if (owner !== undefined && owner !== null && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
+  if (owner !== undefined && owner !== null && !isGatewayOwner(owner) && (typeof owner !== 'string' || !/^v1:[0-9a-f]{64}$/.test(owner))) throw new InputError(`${executor} 的额度归属标识无效`);
   let routes: ExecutorIdentity['routes'];
   if (held.routes === null) {
     routes = null;
@@ -1209,19 +1209,14 @@ export function createNodes(options: NodeOptions) {
     if (held && cursor !== held.command.id) notDelivered(held, '它下一次连回来时没有提起它');
   }
 
-  // A hand-out the machine never named was never delivered. Everything but a start only
-  // reads, or is safe to do twice, so it goes back to the front of the queue for the next
-  // connection. A start may have been taken — the bytes may have gone out before the socket
-  // went — and is never handed over twice: its caller is told now, rather than waiting out a
-  // timeout for an answer that cannot come, and what became of the round is a state question
-  // (§4.2, §8.2).
+  // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (delivery.command.kind === 'start' || delivery.command.kind === 'lead_turn_start' || delivery.command.kind === 'handover_service') {
+    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
-      const error = new NodeCommandTimeout(
-        delivery.command.kind === 'handover_service'
-          ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
+      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor'
+          ? '节点未确认收到执行器升级指令，不自动重发'
+          : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
         'handed_out',
       );

@@ -2,6 +2,7 @@
 // Single-column top-to-bottom rhythm: compact remote sync & health summary bar at top
 // (with one-click sync/push/patrol actions and remote binding), full-width lint issue list below,
 // and native `<dialog>` vault removal footer.
+import { WikiRunHistory } from './run-history.tsx';
 import { Link } from 'react-router';
 import { settingDestination } from '@/lib/setting-destination';
 import { useQuery } from '@tanstack/react-query';
@@ -41,11 +42,12 @@ const WIKI_LINT_CODE_KEY: Record<WikiLintIssue['code'], MessageKey> = {
 };
 
 export function WikiPatrolPane({
-  vault, patrol, consolidation,
+  vault, patrol, consolidation, agentNames,
   onJumpToPage,
   onMutated,
   onRemoved,
 }: {
+  agentNames: ReadonlyMap<string, string>;
   vault: WikiVaultSummary;
   patrol?: WikiConsolePage['patrol'];
   consolidation?: WikiConsolePage['consolidation'];
@@ -198,6 +200,8 @@ export function WikiPatrolPane({
             {consolidation && <Link className="inline-flex min-h-10 items-center underline underline-offset-4" to={settingDestination('wiki.consolidationEnabled')}>{t('know.wiki.configureConsolidation')}</Link>}
           </div>
         </div>}
+
+        <WikiRunHistory vault={vault.id} agentNames={agentNames} />
 
         {/* Band 1: Compact two-strip sync & health summary bar */}
         <section

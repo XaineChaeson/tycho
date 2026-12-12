@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { localizeDemoLabels } from './demo-labels.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { ProjectKnowledgeAccess } from '../shared/collaboration.ts';
@@ -9,11 +10,19 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     return seedMap[path];
   }
 
+  // Keep the offline list and its compact projection on the same set of threads.
+  const summary = await snapshot('/api/tasks?top=1&view=summary');
+  for (const key of ['tasks', 'children'] as const) {
+    const ids = (page: unknown) => (page as Record<typeof key, { id: string }[]>)[key].map(row => row.id);
+    assert.deepEqual(ids(summary), ids(seedMap['/api/tasks?top=1']), 'Demo thread mismatch: ' + key);
+  }
   await snapshot('/api/tasks/ended?limit=50');
   for (const project of projects) {
     await snapshot(`/api/config-proposals?project_id=${project}`);
     await snapshot(`/api/action-cards?project_id=${project}`);
     const prefix = `/api/projects/${project}`;
+    const schedule = seedMap[prefix + '/triggers'] as { recent?: { id: string }[] } | undefined;
+    for (const fire of schedule?.recent ?? []) await snapshot(prefix + '/wiki-runs/' + fire.id);
     const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
     for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
       const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';
@@ -88,6 +97,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     for (const v of wikiIndex.vaults) {
       const tree = `/api/wiki/vaults/${encodeURIComponent(String(v.id))}/tree`;
       seedMap[tree] = await apiGet(tree, true);
+      await snapshot('/api/wiki/vaults/' + encodeURIComponent(String(v.id)) + '/runs');
       if (v.id === vaultId) {
         v.remote_url = 'https://github.com/acme/eng-wiki.git';
         v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';
@@ -215,6 +225,11 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     const val = await apiGet(p, req);
     if (val !== null) seedMap[p] = val;
   }
+
+  const fleet = seedMap['/api/executors/updates'] as { active_by_key: Record<string, unknown>; jobs: unknown[] };
+  const waiting = { machine_id: 'linux-gpu-01', executor: 'codex', state: 'waiting_idle', wait_reason: 'occupied', blocker: 'claude' };
+  fleet.active_by_key['linux-gpu-01/codex'] = waiting;
+  fleet.jobs.unshift(waiting);
 
   // Store canonical aliases for query-parametrized endpoints so ANY date/filter query resolves cleanly
   const usageKey = `/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`;

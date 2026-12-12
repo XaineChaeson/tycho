@@ -22,6 +22,9 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, auth: 'login' },
     // One project in the shape a save answers with, so a page reading a single project gets the

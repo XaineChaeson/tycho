@@ -414,7 +414,12 @@ export async function readDshMachineQuota(ctx: DshMachineQuotaContext): Promise<
           controller.signal,
         );
         const usageObj = asObj(usageRes.body);
-        const usedUsd = (asNum(usageObj?.total_usage) ?? 0) / 100;
+        const cents = asNum(usageObj?.total_usage);
+        if (usageRes.status < 200 || usageRes.status >= 300 || cents === null || cents < 0) {
+          errors.push(`网关 ${provider.displayName} 没有返回有效用量（HTTP ${usageRes.status}）`);
+          continue;
+        }
+        const usedUsd = cents / 100;
         const routeTag = sanitizeRouteTag(provider.id);
         const isUnlimited = hardLimitUsd <= 0 || hardLimitUsd >= UNLIMITED_HARD_LIMIT_USD;
         const usedRatio = isUnlimited ? 0 : Math.max(0, Math.min(1, usedUsd / hardLimitUsd));
@@ -477,7 +482,7 @@ export function readDshLocalIdentity(env: NodeJS.ProcessEnv = process.env): Exec
       fingerprintSource = `dsh-platform\0${platformGrant.issuer}\0${platformGrant.token}`;
     } else if (officialKey) {
       fingerprintSource = `dsh-api\0${officialKey}`;
-    } else if (profile.providers.length === 1) {
+    } else if (!profile.defaultProvider && profile.providers.length === 1) {
       const only = profile.providers[0]!;
       const token = resolveSecret(only.apiKeyEnv, only.apiKey);
       gatewayKey = gatewayIdentityKey('dsh', only.baseURL, token);
@@ -490,6 +495,6 @@ export function readDshLocalIdentity(env: NodeJS.ProcessEnv = process.env): Exec
   if (!quotaOwner && !routeLabel) return undefined;
   return {
     ...(routeLabel ? { routeLabel } : {}),
-    ...(quotaOwner ? { quotaOwner } : {}),
+    quotaOwner: quotaOwner ?? null,
   };
 }

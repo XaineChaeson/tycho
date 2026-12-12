@@ -357,6 +357,9 @@ test('离线机器上的执行器不开启单机重登流程', async () => {
 test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改线路，保存带上新线路，档位跟着写新线路', async () => {
   const LINE_ACCOUNT = {
     id: 'd1', name: 'gw', executor: 'dsh', credential: 'set', permission_mode: null, timeout_ms: null, max_runs: null, queued_tasks: 0,
+    status: { active_runs: 0, max_runs: null, rest: null, usage: [
+      { window: 'gateway_budget:tycho:$75/$100', used: .25, resets_at: null, at: new Date().toISOString() },
+    ] },
     provider: { line: 'custom', api: 'openai-completions', baseURL: 'http://10.0.0.8:53000/v1', models: [{ id: 'm1', efforts: ['high'] }] },
     tiers: { standard: { kind: 'content', text: '- id: agent-default-model\n  config:\n    provider: tycho\n    model: m1\n' } },
   };
@@ -369,7 +372,10 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
     return undefined;
   });
   const card = await screen.findByRole('row', { name: /gw/ });
-  expect(card).toHaveTextContent('自定义线路 · http://10.0.0.8:53000/v1');
+  expect(card).toHaveTextContent('自定义线路');
+  expect(card).toHaveTextContent('$75/$100');
+  expect(card).not.toHaveTextContent('http://');
+  expect(card.querySelector('[title*="http://"]')).toBeNull();
   await p.user.click(within(card).getByRole('button', { name: /账号详情/ }));
   const drawer = await screen.findByRole('dialog', { name: 'gw' });
   expect(within(drawer).getByRole('textbox', { name: '地址' })).toHaveValue('http://10.0.0.8:53000/v1');

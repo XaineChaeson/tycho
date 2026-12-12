@@ -34,12 +34,12 @@ export type QuotaReadResult =
   | { ok: false; reason: string; limited?: true; retryAt?: string | null };
 
 export interface CustomQuotaReader {
-  canRead(account: Pick<Account, 'executor'> & { id?: string }): boolean;
+  canRead(account: Pick<Account, 'executor' | 'provider'> & { id?: string }): boolean;
   read(account: Account, ref: string | null, signal: AbortSignal): Promise<QuotaReadResult>;
 }
 
 export interface QuotaReadOptions {
-  ledger: Pick<Ledger, 'noteUsage' | 'recordUsage' | 'loginState' | 'accountCredentialRef' | 'rejectCredential'>;
+  ledger: Pick<Ledger, 'quotaGeneration' | 'noteUsage' | 'recordUsage' | 'loginState' | 'accountCredentialRef' | 'rejectCredential'>;
   adapters: Record<string, Adapter>;
   token(accountId: string): string | undefined;
   customRead?: CustomQuotaReader;
@@ -56,7 +56,7 @@ export interface QuotaReadOptions {
 }
 
 export interface QuotaReads {
-  refusal(account: Pick<Account, 'executor'> & { id?: string }): string | undefined;
+  refusal(account: Pick<Account, 'executor' | 'provider'> & { id?: string }): string | undefined;
   read(account: Account): Promise<QuotaReadResult>;
   stop(): Promise<void>;
   readStale(accounts: readonly Account[]): void;
@@ -66,6 +66,7 @@ export interface QuotaReads {
 const NOT_REPORTED = '这个执行器不报额度';
 
 interface HeldRead {
+  generation: string | null;
   ref: string | null;
   at: number;
   failure: string | null;
@@ -98,8 +99,9 @@ export function createQuotaReads(options: QuotaReadOptions): QuotaReads {
   let stopped = false;
   const last = new Map<string, HeldRead>();
 
-  const refusal = ({ executor, id }: Pick<Account, 'executor'> & { id?: string }): string | undefined => {
-    if (options.adapters[executor]?.quotaRead === undefined && options.customRead?.canRead({ executor, id }) !== true) {
+  const refusal = (account: Pick<Account, 'executor' | 'provider'> & { id?: string }): string | undefined => {
+    const { executor, id } = account;
+    if (options.adapters[executor]?.quotaRead === undefined && options.customRead?.canRead(account) !== true) {
       return NOT_REPORTED;
     }
     // A credential the executor already refused is not read again: the owner signs in first.
@@ -122,13 +124,14 @@ export function createQuotaReads(options: QuotaReadOptions): QuotaReads {
     const paused = suppressed(account.id, now());
     if (paused) return Promise.resolve({ ok: false, reason: LIMITED_TEXT, limited: true, retryAt: paused.retryAt });
     const ref = options.ledger.accountCredentialRef(account.id);
+    const generation = options.ledger.quotaGeneration(account.id);
     const going = attempt(account, ref).catch((err: unknown): QuotaReadResult => ({
       ok: false, reason: (err instanceof Error ? `${err.name}: ${err.message}` : String(err)).trim().slice(0, REASON_CHARS),
     })).then((result) => {
-      if (ref !== options.ledger.accountCredentialRef(account.id)) return result;
+      if (ref !== options.ledger.accountCredentialRef(account.id) || generation !== options.ledger.quotaGeneration(account.id)) return result;
       const limited = !result.ok && result.limited === true ? result.reason : null;
       last.set(account.id, {
-        ref,
+        ref, generation,
         at: now(),
         failure: result.ok || result.limited === true ? null : result.reason,
         limited,
@@ -238,7 +241,7 @@ export function createQuotaReads(options: QuotaReadOptions): QuotaReads {
 
   function lastRead(accountId: string): HeldRead | undefined {
     const held = last.get(accountId);
-    return held?.ref === options.ledger.accountCredentialRef(accountId) ? held : undefined;
+    return held && held.ref === options.ledger.accountCredentialRef(accountId) && held.generation === options.ledger.quotaGeneration(accountId) ? held : undefined;
   }
 
   function state(accountId: string): QuotaReadState {

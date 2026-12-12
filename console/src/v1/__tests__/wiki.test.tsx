@@ -489,3 +489,19 @@ test('巡检和沉淀各自展示 Host 的周期、批上限和上次运行', as
   expect(screen.getByRole('link', { name: '设置自动整理' })).toHaveAttribute('href', '#/system/settings?setting=wiki.consolidationEnabled');
   expect(screen.getByRole('link', { name: '设置巡检周期' })).toHaveAttribute('href', '#/system/settings?setting=wiki.patrolIntervalMs');
 });
+
+test('按次记录保留旧规则缺证和本轮跳过原因，不借用最近一次的状态', async () => {
+  const { user } = open('#/wiki?vault='+VAULT_ID+'&tab=patrol', call => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [] };
+    if (call.path.endsWith('/pages')) return { pages: [] };
+    if (call.path.endsWith('/lint')) return {checked_pages: 0, issues: []};
+    if (call.path.endsWith('/runs')) return {runs: [
+      {id:'a',at:'2026-12-08T00:00:00Z',source:'nightly',rule:1,limit:8,status:'completed',operations:[{status:'skipped_reverted'}]},
+      {id:'b',at:'2026-12-07T00:00:00Z',source:'manual',rule:null,checked:null,status:'unknown',operations:[]},
+    ]};
+  });
+  await user.click(await screen.findByText('定时整理'));
+  expect(await screen.findByText('已撤回，跳过')).toBeVisible();
+  await user.click(screen.getByText('手动巡检'));
+  expect(await screen.findByText('旧记录未保存规则版本')).toBeVisible();
+});
