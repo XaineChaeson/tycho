@@ -8,13 +8,18 @@ import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes, NodeCommandTimeout } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { createSessionHost } from '../service/session-host.ts';
+import { consoleApp } from './console-helpers.ts';
+import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
 import { fixture, NODES_TUNED, ROUTER_TUNED, USER } from './helpers.ts';
 
 const FACTS = { node_id: 'a1b2c3d4e5f60708', name: 'remote-lead', hostname: 'remote-lead', platform: 'test' };
 const remoteOnly = { find: async () => [], kill: async () => assert.fail('unexpected local process') };
 
-function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false) {
-  const f = fixture(t);
+function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { commandTimeoutMs = 120, pollIntervalMs = 50, root = false } = {}) {
+  const cut = new AbortController();
+  const f = fixture(t, root ? { testHooks: { afterCommit(actions) {
+    if (actions.includes('task.create')) cut.abort();
+  } } } : {});
   const logs: string[] = [];
   const nodes = createNodes({
     ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 1000, log: (line) => logs.push(line),
@@ -22,25 +27,25 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false) {
   });
   const registration = nodes.register(FACTS);
   const machine = nodes.approve(registration.code, USER)!;
-  const lead = f.ledger.createLead(f.projectId, {
+  const leadId = root ? null : f.ledger.createLead(f.projectId, {
     name: '远程分管', charter: '管理项目', placement_mode: 'machine', placement_machines: [machine.uid],
-  }, USER);
+  }, USER).id;
   const auth = createLeadTurnAuth({ isMachineConnected: nodes.connected });
   const remote = createRemoteLeadTurns({
-    ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => [], pollIntervalMs: 50,
-    commandTimeoutMs: 120, disconnectGraceMs: () => graceMs, log: (line) => logs.push(line),
+    ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => [], pollIntervalMs,
+    commandTimeoutMs, disconnectGraceMs: () => graceMs, log: (line) => logs.push(line),
   });
   const message = f.ledger.receiveMessage({
-    projectId: f.projectId, leadId: lead.id, channel: 'internal', externalId: 'remote-resilience', actor: 'test', text: 'private prompt',
+    projectId: f.projectId, leadId, channel: 'internal', externalId: 'remote-resilience', actor: 'test', text: 'private prompt',
   });
   const context = f.ledger.openContext({
-    projectId: f.projectId, leadId: lead.id, segmentId: f.ledger.ensureSegment(f.projectId, lead.id).id,
+    projectId: f.projectId, leadId, segmentId: f.ledger.ensureSegment(f.projectId, leadId).id,
     marker: 'remote-context', hostMachineUid: machine.uid, launch: {}, knowledge: [],
   });
   const changed: boolean[] = [];
   const unknown = Promise.withResolvers<void>();
   const defaults: Parameters<typeof remote.runner.runTurn>[0] = {
-    projectId: f.projectId, leadId: lead.id, machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly',
+    projectId: f.projectId, leadId, machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly',
     context: { ...context, session_ref: 'previous-session' }, message: f.ledger.getMessage(message.id), attached: [],
     material: null, knowledgeCatalog: '', inputText: 'private prompt', prompt: 'private prompt', spec: { claude: ['claude'], executor: 'claude' as const },
     turnTimeoutMs: 4000, onDraft: () => {},
@@ -51,7 +56,7 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false) {
   }, signal);
   const report = (id: string, result: unknown) => nodes.report(machine.id, id, true, result);
   return {
-    ...f, nodes, machine, auth, remote, logs, changed, unknown: unknown.promise, poll, report, defaults,
+    ...f, f, cut, nodes, machine, auth, remote, logs, changed, unknown: unknown.promise, poll, report, defaults,
     run: (turnTimeoutMs = defaults.turnTimeoutMs) => remote.runner.runTurn({ ...defaults, turnTimeoutMs }),
   };
 }
@@ -121,6 +126,133 @@ test('an uncertain start and a brief disconnect keep the original turn and grant
   assert.equal(h.report(recovered.id, { turn_id, state: 'completed', final_text: 'done' }), true);
   assert.equal((await finished).finalText, 'done');
   assert.deepEqual(h.changed, [true, false]);
+});
+
+for (const exit of [true, false]) {
+  test(`lost running and two queued stops at 9699ms, exit proof=${exit}`, async t => {
+    const h = hostedLead(t, 4000, undefined, { commandTimeoutMs: 10_000, pollIntervalMs: 1000, root: true });
+    const app = await consoleApp(t, { f: h.f, nodes: h.nodes, leadTurnAuth: h.auth, remoteLeadTurns: h.remote });
+    const create = (token: string, key: string, signal?: AbortSignal) => fetch(app.url + NODE_LEAD_TOOLS_PREFIX + '/call', {
+      method: 'POST', signal, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'create_task', arguments: { title: 'root-after', goal: 'probe', operation_key: key } }),
+    });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    t.mock.method(performance, 'now', () => Date.now());
+    const advance = async (ms: number) => { t.mock.timers.tick(ms); await nextTurn(); };
+    const first = h.poll();
+    const run = () => h.run(60_000);
+    const finished = run();
+    const start = await first;
+    assert.equal(start?.kind, 'lead_turn_start');
+    const { turn_id } = start;
+    const grant = h.remote.credentialForTurn(turn_id, h.machine.id)!;
+    h.report(start.id, { turn_id, started: true });
+    const lost = await h.poll(start.id);
+    assert.equal(lost?.kind, 'lead_turn_status');
+    const key = 'root-after-once';
+    await assert.rejects(create(grant.tools_token, key, h.cut.signal), { name: 'AbortError' });
+    const calls = () => h.ledger.routerTurnTrace(h.projectId, h.defaults.message.id, null).calls;
+    const call = calls()[0]!;
+    assert.equal(call.committed.filter(item => item.action === 'task.create').length, 1);
+    const stop = () => h.remote.stopTurn(h.projectId, null);
+    const stopping = Promise.all([stop(), stop()]);
+    assert.equal(h.auth.authenticate(grant.tools_token), undefined);
+    assert.equal(h.remote.credentialForTurn(turn_id, h.machine.id), null);
+    assert.equal((await create(grant.tools_token, 'forbidden-write')).status, 401);
+    await advance(2000);
+    await stopping;
+    await advance(2000);
+    assert.equal(h.logs.filter(line => line.includes('phase=stop_unconfirmed')).length, 2);
+    await advance(5699);
+    assert.equal(h.nodes.connected(h.machine.id), true);
+    const probe = await h.poll(lost.id);
+    assert.equal(probe?.kind, 'lead_turn_status');
+    h.report(probe.id, { turn_id, state: 'running' });
+    await nextTurn();
+    assert.equal(h.nodes.status().queued, 1, 'resend on recovery without sleeping away the last 301ms');
+    const retry = await h.poll(probe.id);
+    assert.equal(retry?.kind, 'lead_turn_stop');
+    assert.equal(retry.turn_id, turn_id);
+    h.report(retry.id, { stopped: false, state: 'running' });
+    await nextTurn();
+    assert.equal(h.nodes.status().queued, 1);
+    const proof = await h.poll(retry.id);
+    assert.equal(proof?.kind, 'lead_turn_status');
+    assert.equal(proof.turn_id, turn_id);
+    const interrupted = { turn_id, state: 'interrupted', exit_observed: true, exit_code: null };
+    if (exit) { h.report(proof.id, interrupted); await nextTurn(); }
+    await advance(301);
+    assert.equal(h.remote.activeCount(), 0);
+    const result = await finished;
+    assert.equal(result.ok, false);
+    assert.equal(result.interrupted, exit ? true : undefined);
+    assert.equal(result.outcomeUnknown, exit ? undefined : true);
+    assert.equal(h.report(lost.id, { turn_id, state: 'completed', final_text: 'late', confirmed_receipts: [call.id] }), false);
+    assert.equal(h.report(proof.id, interrupted), false);
+    assert.equal(h.auth.authenticate(grant.tools_token), undefined);
+    assert.equal(calls()[0]?.receipt_confirmed, false);
+
+    const next = run();
+    const fresh = await h.poll(proof.id);
+    assert.equal(fresh?.kind, 'lead_turn_start');
+    assert.notEqual(fresh.turn_id, turn_id);
+    h.report(fresh.id, { turn_id: fresh.turn_id, started: true });
+    const token = h.remote.credentialForTurn(fresh.turn_id, h.machine.id)!.tools_token;
+    assert.equal((await create(grant.tools_token, 'forbidden-write')).status, 401);
+    assert.equal((await create(token, key)).status, 200);
+    assert.equal(calls().length, 2);
+    assert.equal(calls()[1]?.result_state, 'returned');
+    assert.deepEqual(calls()[1]?.committed, []);
+    assert.equal(h.ledger.listTasks({ projectId: h.projectId }).length, 1);
+    const live = await h.poll(fresh.id);
+    assert.equal(live?.kind, 'lead_turn_status');
+    h.report(live.id, { turn_id: fresh.turn_id, state: 'completed', final_text: 'fresh' });
+    assert.equal((await next).finalText, 'fresh');
+  });
+}
+
+test('an expired verification can clean up only the old turn on the original machine', async t => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(performance, 'now', () => Date.now());
+  const first = h.poll();
+  const finished = h.run();
+  const start = await first;
+  assert.equal(start?.kind, 'lead_turn_start');
+  h.report(start.id, { turn_id: start.turn_id, started: true });
+  const lost = await h.poll(start.id);
+  assert.equal(lost?.kind, 'lead_turn_status');
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  t.mock.timers.tick(120);
+  await stopping;
+  assert.equal((await finished).outcomeUnknown, true);
+  const poll = () => h.remote.onNodePoll(h.machine.id);
+  const original = h.ledger.getMachine;
+  const replaced = t.mock.method(h.ledger, 'getMachine', (id: string) => ({ ...original(id), uid: 'different' }));
+  poll();
+  await nextTurn();
+  assert.equal(h.nodes.status().queued, 0);
+  replaced.mock.restore();
+  t.mock.timers.tick(50);
+  const next = h.run();
+  const fresh = await h.poll(lost.id);
+  assert.equal(fresh?.kind, 'lead_turn_start');
+  poll();
+  poll();
+  assert.equal(h.nodes.status().queued, 1);
+  const cleanup = await h.poll(fresh.id);
+  assert.equal(cleanup?.kind, 'lead_turn_stop');
+  assert.equal(cleanup.turn_id, start.turn_id);
+  h.report(cleanup.id, { stopped: false, state: 'running' });
+  await nextTurn();
+  poll();
+  assert.equal(h.nodes.status().queued, 0);
+  h.report(fresh.id, { turn_id: fresh.turn_id, started: true });
+  const probe = await h.poll(cleanup.id);
+  assert.equal(probe?.kind, 'lead_turn_status');
+  h.report(probe.id, { turn_id: fresh.turn_id, state: 'completed', final_text: 'still active' });
+  assert.equal((await next).finalText, 'still active');
+  assert.equal((await finished).outcomeUnknown, true);
 });
 
 test('accepting a stop command without exit evidence leaves the interrupted request unknown', { timeout: 8000 }, async (t) => {

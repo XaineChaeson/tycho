@@ -42,16 +42,21 @@ interface PendingTurnCredential {
   answer: NodeLeadTurnCredentialAnswer;
 }
 
-interface ActiveRemoteTurn {
+type StopDelivery = 'unconfirmed' | 'unverified_reply' | 'accepted';
+
+interface StopTarget {
   turnId: string;
+  machineId: string;
+  machineUid: string;
+}
+
+interface ActiveRemoteTurn extends StopTarget {
   executor: string;
   executorVersion: string | null;
   initSeen: boolean;
-  machineId: string;
-  machineUid: string;
   cancel: AbortController;
   pollWake: AbortController;
-  stopping?: Promise<boolean>;
+  stopping?: Promise<StopDelivery>;
   stopDeadline?: number;
   steers: Map<string, { messageIds: readonly string[]; settled: boolean }>;
 }
@@ -99,14 +104,40 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return ledger.getMachine(target.machineId)?.uid === target.machineUid;
   }
 
-  async function requestStop(active: ActiveRemoteTurn, timeout: number): Promise<boolean> {
-    if (!sameMachine(active) || !nodes.connected(active.machineId)) return false;
+  async function requestStop(active: StopTarget, timeout: number): Promise<StopDelivery> {
     try {
-      await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, timeout);
-      return true;
+      if (!sameMachine(active) || !nodes.connected(active.machineId)) return 'unconfirmed';
+      const reply = await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, timeout);
+      const state = (reply as { state?: NodeLeadTurnStatusResult['state'] } | null)?.state;
+      return state !== undefined && state !== 'missing' && LEAD_POLL_REPLIES.includes(state) ? 'accepted' : 'unverified_reply';
     } catch {
       log(`lead_turn turn_id=${active.turnId} phase=stop_unconfirmed`);
-      return false;
+      return 'unconfirmed';
+    }
+  }
+
+  // After settlement keep only the identity, never a grant, message or callback into the turn.
+  const cleanup = new Map<string, StopTarget & { retryAt: number; expiry: NodeJS.Timeout }>();
+  function deferStop({ machineId, machineUid, turnId }: StopTarget, deadline: number) {
+    const left = deadline - performance.now();
+    if (left <= 0) return;
+    const expiry = setTimeout(() => cleanup.delete(turnId), left);
+    expiry.unref();
+    cleanup.set(turnId, { machineId, machineUid, turnId, retryAt: 0, expiry });
+  }
+
+  function onNodePoll(machineId: string) {
+    // Also runs for gaps shorter than the online grace period, when there is no reclaim event.
+    for (const target of cleanup.values()) {
+      if (target.machineId !== machineId || performance.now() < target.retryAt) continue;
+      target.retryAt = Infinity;
+      void requestStop(target, commandTimeout(STOP_REQUEST_MS)).then(sent => {
+        target.retryAt = performance.now() + pollIntervalMs;
+        if (sent === 'accepted') {
+          clearTimeout(target.expiry);
+          cleanup.delete(target.turnId);
+        }
+      });
     }
   }
 
@@ -273,20 +304,31 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return status;
   }
 
-  async function stoppedStatus(active: ActiveRemoteTurn, projectId: string, observe: (status: NodeLeadTurnStatusResult) => void) {
+  async function stoppedStatus(active: ActiveRemoteTurn, projectId: string, deadline: number, observe: (status: NodeLeadTurnStatusResult) => void) {
     let sent = await active.stopping;
+    let immediateRetry = true;
     const remaining = () => (active.stopDeadline ?? 0) - performance.now();
     while (remaining() > 0 && sameMachine(active)) {
-      if (!sent) sent = await requestStop(active, Math.max(1, Math.min(remaining(), STOP_REQUEST_MS)));
+      if (sent === 'unconfirmed') sent = await requestStop(active, Math.max(1, Math.min(remaining(), STOP_REQUEST_MS)));
       if (remaining() <= 0) break;
       const status = await pollStatus(active, projectId, Math.max(1, remaining()));
-      if (remaining() > 0 && status) {
+      if (remaining() <= 0) break;
+      if (status) {
         observe(status);
-        if (status.state === 'missing') sent = false;
+        // A live reply can be the only contact before the stop budget expires. Do not
+        // sleep through it, but keep normal pacing if the node repeatedly refuses.
+        if (status.state === 'running' && sent !== 'accepted' && immediateRetry) {
+          sent = 'unconfirmed';
+          immediateRetry = false;
+          continue;
+        }
+        if (status.state === 'missing') sent = 'unconfirmed';
         if (status.state !== 'running' && status.state !== 'missing') return status;
       }
       await timers.setTimeout(Math.max(0, Math.min(pollIntervalMs, remaining())));
+      immediateRetry = true;
     }
+    if (sent !== 'accepted' && sameMachine(active)) deferStop(active, deadline);
     return undefined;
   }
 
@@ -627,7 +669,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
         const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
         if (active.cancel.signal.aborted) {
-          const status = await stoppedStatus(active, args.projectId, update => {
+          const status = await stoppedStatus(active, args.projectId, deadline, update => {
             confirmNewReceipts(update.confirmed_receipts);
             reportedUsage = update.usage ?? reportedUsage;
           });
@@ -675,6 +717,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     runner,
     shouldHandle,
     credentialForTurn,
+    onNodePoll,
     stopTurn,
     steerTurn,
     activeCount: (): number => activeTurns.size,

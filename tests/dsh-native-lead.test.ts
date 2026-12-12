@@ -191,7 +191,10 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
   let leadId = '';
   let nextAccount = '';
   let link: Awaited<ReturnType<typeof interruptibleLink>>;
-  await t.test('Host scopes preserve history, grants and committed tool receipts', { timeout: 60_000 }, async t => {
+  const sideEndpoint = projectEndpoint + '/side-ask';
+  const messages = () => service.ledger.listMessages({ projectId: pid, limit: 100 }).map(row => row.id);
+  let priorId = '';
+  await t.test('Host root preserves history, images, side asks and queued input', { timeout: 60_000 }, async () => {
     const claudeMessage = await say('Prior Claude answer');
     assert.equal(await state(claudeMessage), 'processed');
     const priorTask = service.ledger.createTask({
@@ -227,11 +230,9 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     assert(requests.at(-1)?.text.includes(png.toString('base64')));
     assert(!JSON.stringify(service.ledger.routerTurnTrace(pid, withImage, null)).includes(png.toString('base64')));
 
-    const sideEndpoint = projectEndpoint + '/side-ask';
     const beforeSideAsk = requests.length;
     assert.equal((await ui.post(sideEndpoint, { question: 'wrong scope', lead_id: 'missing' })).status, 404);
     assert.equal(requests.length, beforeSideAsk);
-    const messages = () => service.ledger.listMessages({ projectId: pid, limit: 100 }).map(row => row.id);
     const beforeMessages = messages();
     const sideAsk = await ui.post(sideEndpoint, { question: 'root-side-only', quote: { excerpt: 'root quote' },
       history: [{ role: 'user', text: 'prior side question' }] });
@@ -266,6 +267,11 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     assert.equal(busyRequests[1]!.text.split('queue this message').length, 2);
     assert(!busyRequests.some(r => r.text.includes('root-side-only')));
 
+    priorId = priorTask.id;
+  });
+
+  await t.test('Host scopes preserve grants and receipts across account changes', { timeout: 60_000 }, async () => {
+    assert(priorId);
     const leadResponse = await ui.post(projectEndpoint + '/leads', { name: 'Fixture domain', charter: 'Observe test data',
       router_account: account, router_tier: 'standard' });
     assert.equal(leadResponse.status, 201);
@@ -328,38 +334,37 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
       assert.equal(req.model, model);
       assert.deepEqual(req.tools, []);
       assert(req.text.includes(scopedTask.id) && req.text.includes('first host lead'));
-      assert(!req.text.includes(priorTask.id) && !req.text.includes('first after replacing'));
+      assert(!req.text.includes(priorId) && !req.text.includes('first after replacing'));
     }
     mode = 'normal';
+  });
 
-    await t.test('native process loss before commit and after commit before receipt', async () => {
-      const tasks = () => service.ledger.listTasks({ projectId: pid });
-      for (const failure of ['drop-before', 'drop-after'] as const) {
-        const afterCommit = failure === 'drop-after';
-        mode = failure;
-        const fired = Promise.withResolvers<void>();
-        cut = { before: !afterCommit, fired };
-        const input = await say(failure + '-commit');
-        await fired.promise;
-        mode = 'normal';
-        assert.equal(await state(input), 'unverified');
-        assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
-        const call = service.ledger.routerTurnTrace(pid, input, null).calls.find(row => row.name === 'create_task');
-        assert(call);
-        assert.equal(call.committed.filter(change => change.action === 'task.create').length, Number(afterCommit));
-        assert.equal(call.receipt_confirmed, false);
-        assert.equal(service.ledger.quotaRetryUsed(input), false);
-      }
-      mode = 'replay';
-      const replay = await say('retry the committed operation');
-      assert.equal(await state(replay), 'processed');
-      assert.equal(tasks().filter(task => task.title === 'After commit').length, 1);
-      const replayed = service.ledger.routerTurnTrace(pid, replay, null).calls.find(call => call.name === 'create_task');
-      assert(replayed?.receipt_confirmed);
-      assert.deepEqual(replayed.committed, []);
+  await t.test('native process loss before commit and after commit before receipt', { timeout: 60_000 }, async () => {
+    const tasks = () => service.ledger.listTasks({ projectId: pid });
+    for (const failure of ['drop-before', 'drop-after'] as const) {
+      const afterCommit = failure === 'drop-after';
+      mode = failure;
+      const fired = Promise.withResolvers<void>();
+      cut = { before: !afterCommit, fired };
+      const input = await say(failure + '-commit');
+      await fired.promise;
       mode = 'normal';
-    });
-
+      assert.equal(await state(input), 'unverified');
+      assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
+      const call = service.ledger.routerTurnTrace(pid, input, null).calls.find(row => row.name === 'create_task');
+      assert(call);
+      assert.equal(call.committed.filter(change => change.action === 'task.create').length, Number(afterCommit));
+      assert.equal(call.receipt_confirmed, false);
+      assert.equal(service.ledger.quotaRetryUsed(input), false);
+    }
+    mode = 'replay';
+    const replay = await say('retry the committed operation');
+    assert.equal(await state(replay), 'processed');
+    assert.equal(tasks().filter(task => task.title === 'After commit').length, 1);
+    const replayed = service.ledger.routerTurnTrace(pid, replay, null).calls.find(call => call.name === 'create_task');
+    assert(replayed?.receipt_confirmed);
+    assert.deepEqual(replayed.committed, []);
+    mode = 'normal';
   });
 
   assert(leadId && nextAccount);
@@ -401,7 +406,9 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     const remote = service.ledger.currentContext(pid)!;
     assert.equal(await state(await say('remote root continue')), 'processed');
     assert.equal(service.ledger.currentContext(pid)?.session_ref, remote.session_ref);
+  });
 
+  await t.test('cancelling one managed scope closes its native request', { timeout: 60_000 }, async () => {
     for (const scope of [null, leadId]) {
       hold = true;
       heldClosed = false;
@@ -459,8 +466,8 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     assert.match(exchange?.output ?? '', /待核实/);
     assert.equal(heldClosed, false, 'the provider request is still open');
     link.open();
+    await until(() => heldClosed, 'reconnect stops only the expired native turn before closing the node');
     hold = false;
-    releaseHold?.();
     assert.equal(await state(await say('continue after a lost stop')), 'processed');
     assert.equal(service.ledger.getMessage(expired).state, 'unverified');
     assert.equal(service.ledger.routerTurnTrace(pid, expired, null).exchanges.length, 1);
