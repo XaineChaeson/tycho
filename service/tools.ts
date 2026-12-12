@@ -46,7 +46,7 @@ import {
   type EventOrigin,
   type PauseEpochToken,
 } from './execution-policy.ts';
-import type { Ctx, Ledger, RunMetaRow, RunRow, TaskRow, TaskState } from './ledger.ts';
+import type { Ctx, Ledger, MachineRecord, RunMetaRow, RunRow, TaskRow, TaskState } from './ledger.ts';
 import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
@@ -598,11 +598,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return undefined;
   }
 
-  const allowedMachinesOf = (scope: Scope) => {
+  const allowedMachinesOf = (scope: Scope, inventory = machines.list()) => {
     const range = ledger.projectMachines(scope.projectId);
     const names = range.machines.map(({ name }) => name);
     const allows = (id: string): boolean => (names.length === 0 && range.gone > 0 ? false : inRange(names, id));
-    return machines.list().filter((machine) => {
+    return inventory.filter((machine) => {
       if (machine.leftAt !== undefined) return false;
       if (machine.poolId !== undefined) {
         const pool = ledger.nodePools?.getPool(machine.poolId);
@@ -2131,8 +2131,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     const rootEventId = here.rootEventId ?? batch?.rootEventId ?? null;
     return { origin, eventConstraints, rootEventId };
   };
-  const capabilitiesOf = (here: Scope) => projectToolCapabilities(ledger, here.projectId,
-    () => allowedMachinesOf(here).length > 0, () => !!github && (github.status?.().connected ?? true));
+  const capabilitiesOf = (here: Scope, inventory?: MachineRecord[]) => projectToolCapabilities(ledger, here.projectId,
+    () => allowedMachinesOf(here, inventory).length > 0, () => !!github && (github.status?.().connected ?? true), inventory);
   const allowedInScope = (name: string, here: Scope): boolean => {
     const decl = TOOL_DECLARATIONS[name];
     if (!decl) return false;
@@ -2161,8 +2161,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return true;
   };
 
-  function visibleTools(here: Scope) {
-    const enabled = capabilitiesOf(here);
+  function visibleTools(here: Scope, inventory?: MachineRecord[]) {
+    const enabled = capabilitiesOf(here, inventory);
     const grants = ledger.effectiveProjectGrants(here.projectId, here.leadId);
     const actionGrants = ledger.policy.effectiveActionGrants(here.projectId, here.leadId ?? null, { allowSyntheticLead: true });
     return tools.filter(({ name }) => {
@@ -2217,7 +2217,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     catalog: (here: Scope): ToolDefinition[] => tools.map(tool => ({
       name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here),
     })),
-    namesFor: (here: Scope) => visibleTools(here).map(({ name }) => name),
+    namesFor: (here: Scope, inventory?: MachineRecord[]) => visibleTools(here, inventory).map(({ name }) => name),
     // As a project's Router or Domain Lead sees them: structurally enforces the 2-level ceiling.
     list: (here: Scope): ToolDefinition[] => here.mountedTools?.filter(({ name }) => allowedInScope(name, here)) ?? visibleTools(here)
       .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here) })),

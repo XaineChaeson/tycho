@@ -13,7 +13,7 @@ import { createProjectOrgHandlers } from './http-project-org.ts';
 import { createConfigHttpHandlers } from './http-config-routes.ts';
 import type { ActionCards } from './action-cards.ts';
 import { hider } from '../runner/redact.ts';
-import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-identity.ts';
+import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
@@ -368,7 +368,6 @@ function requireConfigVersion(version: unknown, current: string | undefined): vo
 }
 
 type ProjectDispatchOrder = Partial<Record<TierId, string[]>>;
-type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
 export interface HttpOptions {
   // The Host supplies the data directory containing its live ledger.db.
@@ -2451,21 +2450,40 @@ export function createHttp(options: HttpOptions) {
   // `sidebar` answers with the rail's own projection only: its place in the tree, whether it is
   // put away, and the counts. Nothing that costs a look at the tables behind deleting it, its
   // machines or its dispatch slots is read for a rail drawn on every change.
-  function projectView(
-    row: ProjectRow,
-    context: {
-      sidebar?: boolean;
-      all?: readonly TaskRow[];
-      attentionCtx?: AttentionContext;
-      approvals?: ReturnType<Ledger['listApprovalCards']>;
-      identities?: Readonly<Record<string, AgentIdentity>>;
-    } = {},
-  ) {
+  function projectContext(sidebar: boolean, projectId?: string) {
+    const tasks = ledger.listTasks(projectId ? { projectId } : {});
+    return {
+      byProject: Map.groupBy(tasks, task => task.project_id),
+      attention: buildAttentionContext(tasks),
+      approvals: ledger.listApprovalCards(),
+      identities: ledger.projectIdentities(),
+      detail: sidebar ? null : projectDetails(),
+    };
+  }
+
+  // Hold only raw facts for this synchronous response. Each project still goes through
+  // the ledger's two distinct pool rules and the live placement and subscription readers.
+  function projectDetails() {
+    const fixed = <T>(value: T) => () => value;
+    const inventory = ledger.listMachines();
+    const facts: Ledger = {
+      ...ledger,
+      listMachines: fixed(inventory),
+      listAccounts: fixed(ledger.listAccounts()),
+      listMachineLogins: fixed(ledger.listMachineLogins()),
+      loginStates: fixed(ledger.loginStates()),
+      loginPool: (task, restricted) => ledger.loginPool(task, restricted, inventory),
+    };
+    const logins = { ...options.logins, list: fixed(options.logins.list()) };
+    return { facts, logins, runtime: runtimeReader(facts, logins, inventory) };
+  }
+
+  function projectView(row: ProjectRow, context: ReturnType<typeof projectContext>) {
     const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
-    const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, (context.identities ?? ledger.projectIdentities())[id] ?? null);
-    const own = context.all === undefined ? ledger.listTasks({ projectId: id }) : context.all.filter((task) => task.project_id === id);
-    const attentionCtx = context.attentionCtx ?? buildAttentionContext(own);
-    const summarize = workSummaries(own, context.approvals ?? ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
+    const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, context.identities[id] ?? null);
+    const own = context.byProject.get(id) ?? [];
+    const attentionCtx = context.attention;
+    const summarize = workSummaries(own, context.approvals, { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const topWorks = own
       .filter(({ parent_id }) => parent_id === null)
       .map((work) => {
@@ -2479,25 +2497,7 @@ export function createHttp(options: HttpOptions) {
     const waiting = topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length + ledger.listProjectOpenDecisions(id).length;
     // Every work not over: what the archive confirmation counts.
     const unfinished = topWorks.filter(({ group }) => group !== WORK_GROUPS.ended).length;
-    if (context.sidebar) {
-      return {
-        id,
-        name,
-        identity,
-        identity_auto,
-        category: category ?? null,
-        pinned: pinned === 1,
-        sort_order: sort_order ?? 0,
-        paused_at,
-        archived_at,
-        moving,
-        waiting,
-        unfinished,
-      };
-    }
-    const sources = ledger.projectSourceViews(id);
-    const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
-    return {
+    const summary = {
       id,
       name,
       identity,
@@ -2505,6 +2505,20 @@ export function createHttp(options: HttpOptions) {
       category: category ?? null,
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
+      paused_at,
+      archived_at,
+      moving,
+      waiting,
+      unfinished,
+    };
+    if (!context.detail) return summary;
+    const { facts, logins, runtime } = context.detail;
+    const pool = facts.loginPool({ project_id: id }).ids;
+    const sources = ledger.projectSourceViews(id);
+    const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
+    const { machines, gone } = ledger.projectMachines(id);
+    return {
+      ...summary,
       active_leads: projectLeads.filter((l) => l.state === 'active').length,
       leads: projectLeads.map(projectLeadBrief),
       // Where its code comes from, in order, the first being the default; and the sources still
@@ -2512,15 +2526,13 @@ export function createHttp(options: HttpOptions) {
       sources: sources.sources,
       sources_pending_machine: sources.pending,
       spawn_machines: spawn_machines === 1,
-      paused_at,
-      archived_at,
       // Nothing of it has left a record behind, or it is archived and no round of it is still
       // running: what may be deleted, why not when it may not, and what would go with it.
       deletable: ledger.projectDeletable(id),
       grants: grantsOf(grants_json),
       router: {
         account: router_account,
-        account_name: routerAccountName(ledger, options.logins, router_account, id),
+        account_name: routerAccountName(facts, logins, router_account, id),
         tier: router_tier,
       },
       // Where this project's Router runs and what it may do there (v70), read through the one
@@ -2528,25 +2540,17 @@ export function createHttp(options: HttpOptions) {
       ...ledger.agentPlacement(id, null),
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
-      effective_runtime: effectiveRuntimeOf(id, null),
-      router_candidates: projectRouterCandidates(ledger, options.logins, id),
+      effective_runtime: runtime(id, null),
+      router_candidates: projectRouterCandidates(facts, logins, id),
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
       // The logins it runs as now: the ledger's one derivation (project-sessions §5).
-      pool: ledger.loginPool({ project_id: id }).ids,
-      dispatch_order: projectDispatchOrderOf(id),
-      dispatch_slots: projectDispatchSlotsOf(id),
+      pool,
+      ...dispatchView(id, pool),
       dispatch_config_version: ledger.dispatchConfigVersion(id),
-      effective_dispatch_order: effectiveProjectDispatchOrderOf(id),
-
-      // The machines it names, and how many it names that were deleted since: those match
-      // nothing, so a list of only them allows no machine (service/ledger.ts machineRange).
-      // Each by its registration, which is what a save sends back, and the name it goes by now.
-      ...((({ machines, gone }) => ({ machines, machines_gone: gone }))(ledger.projectMachines(id))),
-      moving,
-      waiting,
-      unfinished,
+      machines,
+      machines_gone: gone,
     };
   }
 
@@ -2554,35 +2558,35 @@ export function createHttp(options: HttpOptions) {
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
   const chatChoice = chatChoiceHttp(options,CONSOLE_ACTOR,requireSteady);
-  const readRouter = routerTargetReader(ledger, options.logins, options.nodes);
-  const effectiveRuntimeOf = createEffectiveRouterReader({
-    target: (project,lead,choice) => readRouter(project,lead,choice,true),
-    project: (projectId) => ledger.getProject(projectId),
-    lead: (leadId) => ledger.findLead(leadId),
-    globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
-    toolCount: (projectId, leadId) => (options.tools.namesFor ? options.tools.namesFor({ projectId, leadId }).length : options.tools.names.length),
-    placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
-  });
+  function runtimeReader(ledger: Ledger, logins: HttpOptions['logins'], inventory?: MachineRecord[]) {
+    const readRouter = routerTargetReader(ledger, logins, options.nodes);
+    return createEffectiveRouterReader({
+      target: (project, lead, choice) => readRouter(project, lead, choice, true),
+      project: ledger.getProject,
+      lead: ledger.findLead,
+      globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
+      toolCount: (projectId, leadId) => tools.namesFor?.({ projectId, leadId }, inventory).length ?? tools.names.length,
+      placement: ledger.agentPlacement,
+    });
+  }
+  const effectiveRuntimeOf = runtimeReader(ledger, options.logins);
+  const modelForm = routerModelForm(ledger, effectiveRuntimeOf, CONSOLE_ACTOR);
 
-  const modelForm = routerModelForm(ledger,effectiveRuntimeOf,CONSOLE_ACTOR);
-  function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
-    return ledger.projectDispatchOrder?.(projectId) ?? null;
+  function dispatchView(id: string, pool?: string[]) {
+    return {
+      dispatch_order: ledger.projectDispatchOrder(id),
+      dispatch_slots: ledger.projectDispatchSlots(id),
+      effective_dispatch_order: ledger.effectiveProjectDispatchOrder(id, pool),
+    };
   }
 
-  function projectDispatchSlotsOf(projectId: string): DispatchSlotsConfig | null {
-    return ledger.projectDispatchSlots?.(projectId) ?? null;
+  function projectList(sidebar = false, sidebar_groups = ledger.sidebarGroups()) {
+    const context = projectContext(sidebar);
+    return { projects: ledger.listProjects().map(project => projectView(project, context)), sidebar_groups };
   }
 
-  function effectiveProjectDispatchOrderOf(projectId: string): EffectiveProjectDispatchOrder {
-    if (typeof ledger.effectiveProjectDispatchOrder === 'function') return ledger.effectiveProjectDispatchOrder(projectId);
-    const pool = new Set(ledger.loginPool({ project_id: projectId }).ids);
-    return Object.fromEntries(TIER_IDS.map(tier => [tier, ledger.loginOrder(tier).filter(id => pool.has(id))]));
-  }
-
-  // A project as the console's project page shows it. Its code sources are the same list the
-  // Router's get_project answers with; nothing about a checkout is asked of the disk any more.
   function shownProject(row: ProjectRow): Record<string, unknown> {
-    return projectView(row);
+    return projectView(row, projectContext(false, row.id));
   }
 
   // The console's "新建项目" (project-sessions §5, §8 step 1): a name, and where its code comes
@@ -2644,8 +2648,7 @@ export function createHttp(options: HttpOptions) {
     const effectiveAccount = scopeOwnAccount({ lead, project });
     const {id,name,paused_at,archived_at}=project;
     return {
-      project: { id,name,paused_at,archived_at,dispatch_order:projectDispatchOrderOf(projectId),
-        dispatch_slots:projectDispatchSlotsOf(projectId),effective_dispatch_order:effectiveProjectDispatchOrderOf(projectId) },
+      project: { id, name, paused_at, archived_at, ...dispatchView(projectId) },
       ...(lead ? { lead_id: lead.id } : {}),
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
       linked: current ? ledger.topicSources(current.id).slice(1) : [], segment: shown?.id ?? null,
@@ -3375,7 +3378,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
-  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, shownProject, ledger });
+  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, projectList, ledger });
   const configHttp = createConfigHttpHandlers({
     actor: CONSOLE_ACTOR,
     readJson,
@@ -6243,22 +6246,7 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/projects', outside: true,
-      handle: ({ response, url }) => {
-        const projects = ledger.listProjects();
-        const identities = ledger.projectIdentities();
-        const sidebar_groups = ledger.sidebarGroups();
-        if (url.searchParams.get('view') !== 'sidebar') {
-          sendJson(response, 200, { projects: projects.map((project) => projectView(project, { identities })), sidebar_groups });
-          return;
-        }
-        const all = ledger.listTasks();
-        const attentionCtx = buildAttentionContext(all);
-        const approvals = ledger.listApprovalCards();
-        sendJson(response, 200, {
-          projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals, identities })),
-          sidebar_groups,
-        });
-      },
+      handle: ({ response, url }) => sendJson(response, 200, projectList(url.searchParams.get('view') === 'sidebar')),
     },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
     { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => projectOrgHttp.reorderProjects(request, response) },

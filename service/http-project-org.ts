@@ -3,7 +3,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { InputError } from './errors.ts';
 import { sendJson } from './http-response.ts';
-import type { ProjectRow } from './messages.ts';
+import type { SidebarGroupsConfig } from '../shared/agent-identity.ts';
 import type { ProjectMove, SidebarGroupsPatch } from './project-organization.ts';
 
 export function parseProjectMove(raw: unknown): ProjectMove | undefined {
@@ -72,18 +72,16 @@ export interface ProjectOrgHttpDeps {
   actor: string;
   readJson: (request: IncomingMessage) => Promise<Record<string, unknown>>;
   requireSteady: (action: string) => void;
-  shownProject: (row: ProjectRow) => Record<string, unknown>;
+  projectList: (sidebar?: boolean, groups?: SidebarGroupsConfig) => { projects: unknown[]; sidebar_groups: SidebarGroupsConfig };
   ledger: {
-    listProjects: () => ProjectRow[];
-    sidebarGroups: () => { order: string[]; collapsed: string[] };
     renameProjectCategory: (from: string, to: string | null, ctx: { actor: string }) => number;
     reorderProjects: (projectIds: readonly string[], ctx: { actor: string }, move?: ProjectMove) => number;
-    updateSidebarGroups: (patch: SidebarGroupsPatch, ctx: { actor: string }) => { order: string[]; collapsed: string[] };
+    updateSidebarGroups: (patch: SidebarGroupsPatch, ctx: { actor: string }) => SidebarGroupsConfig;
   };
 }
 
 export function createProjectOrgHandlers(deps: ProjectOrgHttpDeps) {
-  const { actor, readJson, requireSteady, shownProject, ledger } = deps;
+  const { actor, readJson, requireSteady, projectList, ledger } = deps;
 
   return {
     async renameProjectCategory(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -92,11 +90,7 @@ export function createProjectOrgHandlers(deps: ProjectOrgHttpDeps) {
       if (body.to !== undefined && body.to !== null && typeof body.to !== 'string') throw new InputError('目标分类名要是文字或 null');
       requireSteady('修改项目分类');
       const updated = ledger.renameProjectCategory(body.from, (body.to ?? null) as string | null, { actor });
-      sendJson(response, 200, {
-        updated,
-        projects: ledger.listProjects().map((project) => shownProject(project)),
-        sidebar_groups: ledger.sidebarGroups(),
-      });
+      sendJson(response, 200, { updated, ...projectList() });
     },
 
     async reorderProjects(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -107,11 +101,7 @@ export function createProjectOrgHandlers(deps: ProjectOrgHttpDeps) {
       const move = parseProjectMove(body.move);
       requireSteady('调整项目顺序');
       const updated = ledger.reorderProjects(body.project_ids as string[], { actor }, move);
-      sendJson(response, 200, {
-        updated,
-        projects: ledger.listProjects().map((project) => shownProject(project)),
-        sidebar_groups: ledger.sidebarGroups(),
-      });
+      sendJson(response, 200, { updated, ...projectList() });
     },
 
     async updateSidebarGroups(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -119,10 +109,7 @@ export function createProjectOrgHandlers(deps: ProjectOrgHttpDeps) {
       const patch = parseSidebarGroupsPatch(body);
       requireSteady('更新侧栏分组');
       const sidebarGroups = ledger.updateSidebarGroups(patch, { actor });
-      sendJson(response, 200, {
-        sidebar_groups: sidebarGroups,
-        projects: ledger.listProjects().map((project) => shownProject(project)),
-      });
+      sendJson(response, 200, projectList(false, sidebarGroups));
     },
   };
 }
