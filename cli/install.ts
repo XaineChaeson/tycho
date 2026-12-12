@@ -3,7 +3,7 @@
 // here, done by the release being installed, so there is one implementation of the layout
 // and the version that writes a launcher or a service definition is the one that reads it.
 import {
-  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -16,9 +16,11 @@ import { claimLock, elsewhereText, isAlive, lockElsewhere, machineName } from '.
 import type { LedgerPeek, PeekedDriver } from '../service/ledger-peek.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
 import { hostProcesses, type Processes } from '../service/processes.ts';
-import { TASK_RELEASE_ENV, taskReleaseAttempt, writeReleaseResult } from '../service/releases.ts';
-import { archiveProblem } from './archive.ts';
-import { fetchGitHubRelease } from './github-release.ts';
+import { claimRelease, unresolvedRelease } from '../service/release-handoff.ts';
+import { pinnedVersions } from '../node/watch-runtime.ts';
+import { readReleaseIntent, TASK_RELEASE_ENV, taskReleaseAttempt, writeReleaseResult, type ReleaseResult } from '../service/releases.ts';
+import { NOT_INSTALLED } from './install-update.ts';
+export { update } from './install-update.ts';
 import type { AutostartState, Role, ServiceSpec } from './autostart.ts';
 import { autostartFor, autostartOutput, psQuote, roleOf } from './autostart.ts';
 import { launcherNames, launcherPath, parseLauncher, restoreLaunchers, savedLaunchers, writeLaunchers } from './launcher.ts';
@@ -34,7 +36,7 @@ import { readRecord, slotOf, withSlot, writeRecord } from './record.ts';
 import type { Running, ServiceState } from './service-client.ts';
 import { drain, requestStop, serviceState, stopService, waitRunning } from './service-client.ts';
 import type { Cli, System } from './system.ts';
-import { encodedCommand, said, tool } from './system.ts';
+import { encodedCommand, tool } from './system.ts';
 import { addToPath, removeFromPath } from './user-path.ts';
 
 // Anonymous bootstrap default. The installed CLI uses the local gh identity unless
@@ -291,7 +293,7 @@ async function waitForTurn(cli: Cli, service: Running): Promise<void> {
 // is not a failure, so nothing starts it again until this command asks for it. A service
 // run by hand is its owner's to restart; one of another installation, even on the same
 // data directory, is not stopped.
-async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, version: string, unfinished: string[]): Promise<Synced> {
+async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, version: string, unfinished: string[], handoff?: ReturnType<typeof claimRelease>): Promise<Synced> {
   const { system } = cli;
   const autostart = autostartFor(system, 'host');
   const autoDataDir = autostartDataDir(system, record, 'host');
@@ -326,6 +328,7 @@ async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, ver
     }
     if (!managed || !ours) continue;
     await waitForTurn(cli, service);
+    handoff?.verifyHost(service.pid);
     if (!(await stopService(service, cli.timing))) {
       throw new Error(`原来的服务（进程 ${service.pid}）没有停下来。等它停了以后运行 tycho doctor --fix，再运行 tycho service start。`);
     }
@@ -412,6 +415,7 @@ const removeTree = (path: string): void => rmSync(path, { recursive: true, force
 function removable(layout: Layout, keep: (string | null)[], placed: Placed, { inUse }: Synced): string[] {
   const used = (dir: string): boolean => inUse.some((each) => within(each, dir));
   const found: string[] = [];
+  const pinned = pinnedVersions(layout.prefix, true);
   for (const name of readdirSync(layout.versions)) {
     const path = join(layout.versions, name);
     if (resolve(path) === resolve(placed.staged)) continue;
@@ -422,7 +426,7 @@ function removable(layout: Layout, keep: (string | null)[], placed: Placed, { in
     } else if (name.startsWith(REPLACED)) {
       // A service that was not restarted still runs from what was set aside.
       if (releaseVersion(path) !== null && inUse.length === 0) found.push(path);
-    } else if (isVersion(name) && !keep.includes(name) && releaseVersion(path) === name && !used(path)) {
+    } else if (isVersion(name) && !pinned.has(name) && !keep.includes(name) && releaseVersion(path) === name && !used(path)) {
       found.push(path);
     }
   }
@@ -457,6 +461,7 @@ function cleanUp(cli: Cli, layout: Layout, keep: (string | null)[], placed: Plac
 // ---- The release proving itself, or going back ----
 
 interface Proving {
+  handoff?: ReturnType<typeof claimRelease>;
   version: string;
   previous: string | null;
   dataDir: string;
@@ -507,6 +512,7 @@ async function verifyRelease(cli: Cli, layout: Layout, input: Proving): Promise<
     return { check, rollback: null, from: previous, to: version };
   }
   cli.err(`新版 ${version} 没有通过健康检查：${check.lines.at(-1) ?? ''}`);
+  input.handoff?.advance('rollback');
   return { check, rollback: await rollBack(cli, layout, input), from: previous, to: version };
 }
 
@@ -794,17 +800,27 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // Where the console reads how this attempt ended. The data directory the service runs
   // on, once that is known: the one this terminal was started with can be another.
   let resultDir = dataDirOf(system.env, system.home);
-  const taskRelease = (() => {
-    try {
-      return taskReleaseAttempt(JSON.parse(system.env[TASK_RELEASE_ENV] || 'null'));
-    } catch {
-      return undefined;
+  const context = JSON.parse(system.env[TASK_RELEASE_ENV] || 'null');
+  const taskRelease = taskReleaseAttempt(context);
+  const intent = readReleaseIntent(resultDir);
+  let handoff: ReturnType<typeof claimRelease> | undefined;
+  if (taskRelease && intent?.handoff) {
+    const verified = system.env.TYCHO_VERIFIED_RELEASE_SHA256 ?? context.sha256;
+    if (!automatic || verified !== intent.sha256) throw new Error('没有核实本次上线的包摘要');
+    const old = join(layout.versions, intent.handoff.from);
+    const service = await serviceState(resultDir);
+    if (service.state !== 'running' || service.programDir !== old || service.version !== previous ||
+        service.pid !== intent.handoff.host.pid || !autostartManages(system, old, resultDir).managed) {
+      throw new Error('原服务和授权时的安装不符，未接手');
     }
-  })();
+    handoff = claimRelease(resultDir, prefix, taskRelease, version, allowLedgerMigration);
+  } else if (context?.sha256 || system.env.TYCHO_VERIFIED_RELEASE_SHA256 || dataDirs.some(dir => unresolvedRelease(dir, prefix))) {
+    throw new Error('安装交接未核实，不能切换版本');
+  }
   const report = (fields: { verified: boolean; ok: boolean; pending?: string[]; rolledBack: boolean; lines: string[] }): void => {
     if (!existsSync(resultDir)) return;
     try {
-      writeReleaseResult(resultDir, {
+      const result: ReleaseResult = {
         at: new Date().toISOString(),
         from: previous,
         to: version,
@@ -815,7 +831,9 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
         in_use: readCurrent(prefix),
         lines: fields.lines,
         ...(taskRelease === undefined ? {} : { task_release: taskRelease }),
-      });
+      };
+      if (handoff) handoff.finish(result);
+      else writeReleaseResult(resultDir, result);
     } catch (err) {
       cli.err(`上线结果没有记到 ${resultDir}：${message(err)} 控制台里也就看不到它。`);
     }
@@ -848,6 +866,8 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
     // Setting this directory aside would carry the data off with it.
     const inside = existsSync(target) && resolve(target) !== resolve(cli.appRoot) ? dataDirs.find((dir) => within(dir, target)) : undefined;
     if (inside) throw new Error(`数据目录 ${inside} 在要被换掉的 ${target} 里面。先把数据挪到程序目录之外（或把 TYCHO_DATA 指到别处）。`);
+    if (pinnedVersions(prefix).has(version)) throw new Error('仍有 Worker 正在使用这个版本');
+    handoff?.advance('switching');
     placed = place(cli.appRoot, layout, version);
     launchers = savedLaunchers(prefix, system.platform);
     writeLaunchers({ prefix, node, platform: system.platform });
@@ -871,7 +891,8 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // from that moment on, anything that starts the service starts the candidate.
   let synced: Synced;
   try {
-    synced = await stopServices(cli, layout, record, version, unfinished);
+    synced = await stopServices(cli, layout, record, version, unfinished, handoff);
+    if (handoff && synced.restart?.dataDir !== resultDir) throw new Error('未确认原服务已停止，不能切换');
   } catch (err) {
     let restored = '';
     try {
@@ -920,6 +941,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   }
 
   // The service that was stopped and is to run on the new version, if there was one.
+  handoff?.advance('switched');
   const restart = synced.restart;
   if (previous === null) cli.out(`tycho ${version} 已装到 ${prefix}。`);
   else if (previous === version) cli.out(`tycho ${version} 已重新装好。`);
@@ -977,6 +999,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // program is stopped here, and a round running under it keeps running (nodes.md §4.2).
   syncNodeAutostart(cli, layout, record, version, unfinished);
 
+  if (handoff && !unfinished.length) handoff.advance('checking', createHash('sha256').update(readFileSync(join(target, 'release.json'))).digest('hex'));
   const outcome = restart === undefined
     ? null
     : await verifyRelease(cli, layout, {
@@ -986,7 +1009,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
       spec: restart.spec,
       placed,
       ledgerBefore: ledgerBefore.get(restart.dataDir) ?? { known: true, version: null, routers: [] },
-      recordBefore,
+      recordBefore, handoff,
     });
   // A release that went back leaves both versions in place and nothing to tidy: what was
   // cleaned up here could be the only way back to a working program.
@@ -1032,110 +1055,6 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
   // the version itself has been said above.
   if (outcome !== null) cli.err(releaseOutcomeLine(outcome, version, previous));
   return 1;
-}
-
-// ---- update ----
-
-const NOT_INSTALLED = '这是源码目录里的 tycho，不是安装脚本装的那一份';
-
-interface UpdateOptions {
-  // Explicit GitHub release version; default selects the latest stable release.
-  to?: string;
-  // The digest the console confirmed the package by. Checked on the file as it is here
-  // now: a package replaced or damaged since the click is not the one that was approved.
-  expectSha256?: string;
-  // The version the console confirmed: the package's own manifest has to say the same.
-  expectVersion?: string;
-  // Selected from GitHub or the console: only a release that
-  // proves it leaves the ledger where it is goes this way (unless allowLedgerMigration is set).
-  automatic?: boolean;
-  allowLedgerMigration?: boolean;
-}
-
-const sha256Of = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
-
-export async function update(cli: Cli, from: string | undefined, options: UpdateOptions = {}): Promise<number> {
-  const { system } = cli;
-  const prefix = prefixOf(cli.appRoot);
-  if (prefix === null) {
-    cli.err(`${NOT_INSTALLED}：用 git pull 更新它。`);
-    return 1;
-  }
-  const layout = layoutOf(prefix);
-  const before = readCurrent(prefix);
-  let expectVersion = options.expectVersion;
-  let automatic = options.automatic === true;
-  let onlyUpgrade = false;
-  let githubVersion: string | undefined;
-  // With this process's id in the name: another installer cleaning up leaves alone what
-  // a live one is still unpacking.
-  const staging = mkdtempSync(join(layout.versions, `.staging-${process.pid}-`));
-  const download = `${staging}.tar.gz`;
-  try {
-    if (from !== undefined && statSync(from, { throwIfNoEntry: false })?.isDirectory()) {
-      cpSync(from, staging, { recursive: true });
-    } else {
-      if (from === undefined) {
-        const url = system.env.TYCHO_RELEASE_URL;
-        if (url) {
-          cli.out(`正在下载 ${url}`);
-          const fetched = system.exec(tool(system, 'curl'), ['-fsSL', '-o', download, url], { timeoutMs: 180_000 });
-          if (fetched.code !== 0) throw new Error(`下载 ${url} 没成功：${said(fetched)}。也可以先下载好，再用 tycho update --from <文件>。`);
-        } else {
-          cli.out(options.to === undefined ? '正在查询 GitHub 稳定发行版。' : `正在下载 GitHub 发行版 ${options.to}。`);
-          const release = await fetchGitHubRelease(system, download, { version: options.to });
-          githubVersion = release.version;
-          if (expectVersion !== undefined && expectVersion !== release.version) throw new Error('GitHub 发行版本与确认的版本不一致，什么都没有解开。');
-          expectVersion = release.version;
-          automatic = true;
-          onlyUpgrade = options.to === undefined;
-        }
-      } else if (existsSync(from)) {
-        copyFileSync(from, download);
-      } else {
-        throw new Error(`找不到 ${from}。`);
-      }
-      // Before anything is unpacked: what is here now has to be the file the console
-      // confirmed, not one that replaced it since.
-      if (options.expectSha256 !== undefined) {
-        const found = sha256Of(download);
-        if (found !== options.expectSha256) {
-          throw new Error(`这个包的内容和确认时的不一样（现在是 ${found.slice(0, 16)}…，确认的是 ${options.expectSha256.slice(0, 16)}…）：什么都没有解开。重新下载或重新验收这一轮，再上线。`);
-        }
-      }
-      // By names relative to the versions directory: the tar that ships with Windows
-      // takes its arguments in the system code page, which not every path survives.
-      const problem = archiveProblem(system, basename(download), layout.versions);
-      if (problem !== null) throw new Error(`${from ?? '下载的发布包'} 不能用：${problem}。什么都没有解开。`);
-      const unpacked = system.exec(tool(system, 'tar'), ['-xzf', basename(download), '-C', basename(staging)], { cwd: layout.versions });
-      if (unpacked.code !== 0) throw new Error(`解不开 ${from ?? '下载的发布包'}：${said(unpacked)}。`);
-    }
-    const entry = join(staging, 'cli', 'main.ts');
-    if (!existsSync(entry) || !existsSync(join(staging, 'package.json'))) {
-      throw new Error(`${from ?? '下载的文件'} 不是 tycho 的发布包。`);
-    }
-    // The new version installs itself: it knows its own launcher and service definition,
-    // and it says how the install ended, before the switch or after it. What the console
-    // confirmed travels with it: the version, and whether this is the automatic path.
-    // Updating this copy must not change which installation the global command selects.
-    const installed = system.exec(system.execPath, [
-      entry, 'install-self', '--prefix', prefix, '--node', system.execPath,
-      ...(expectVersion === undefined ? [] : ['--expect-version', expectVersion]),
-      ...(automatic ? ['--automatic'] : []),
-      ...(onlyUpgrade ? ['--only-upgrade'] : []),
-      ...(options.allowLedgerMigration === true ? ['--allow-ledger-migration'] : []),
-    ], { env: { TYCHO_NO_MODIFY_PATH: '1' } });
-    for (const line of installed.stdout.split('\n')) if (line.trim() !== '') cli.out(line.trimEnd());
-    for (const line of installed.stderr.split('\n')) if (line.trim() !== '') cli.err(line.trimEnd());
-    if (githubVersion !== undefined && installed.code !== 0) cli.err(`若需要人工上线，请先用 gh release download v${githubVersion} --repo github.com/XaineChaeson/tycho --pattern tycho.tar.gz 下载同版包，再用 tycho update --from tycho.tar.gz；账本变化前后数据的取舍见部署手册。`);
-    return installed.code === 0 ? 0 : 1;
-  } catch (err) {
-    cli.err(`升级没有完成，仍在用 ${before ?? '原来的版本'}：${message(err)}`);
-    return 1;
-  } finally {
-    removeTree(staging);
-    rmSync(download, { force: true });
-  }
 }
 
 // ---- uninstall ----
@@ -1226,6 +1145,10 @@ async function uninstallLocked(cli: Cli, layout: Layout): Promise<number> {
     return 1;
   }
   const dataDirs = knownDataDirs(system, record);
+  if (pinnedVersions(prefix, true).size || dataDirs.some(dir => unresolvedRelease(dir, prefix))) {
+    cli.err('还有 Worker 在使用旧版或安装交接待核实，不能卸载。');
+    return 1;
+  }
   // What an earlier install set aside is the installer's as well.
   const aside = existsSync(layout.versions)
     ? readdirSync(layout.versions).filter((name) => name.startsWith(REPLACED)).map((name) => join(layout.versions, name)).filter((path) => releaseVersion(path) !== null)

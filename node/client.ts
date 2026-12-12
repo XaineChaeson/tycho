@@ -1,14 +1,16 @@
 export { type NodeIdentity, existingIdentity, identityOf, readToken, writeToken, clearToken, readPendingJoin, writePendingJoin, clearPendingJoin, leaveRequested, requestLeave, clearLeave, requestClientStop, clientStopRequestedFor, clearClientStop, factsOf } from './client-identity.ts';
 import { NodeHttpError, joinHost, DEFAULT_REQUEST_MS, createClientTransport } from './client-transport.ts';
 export { NodeHttpError, joinHost } from './client-transport.ts';
+import { canCarryWorkers } from './watch-runtime.ts';
 import { surveyLocalRuns, surveyRuns as readRunSurvey } from './run-survey.ts';
 export { busyRuns } from './run-survey.ts';
 
 import { serializeTaskStorage } from './task-storage-commands.ts';
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
-import { managedWorktreesBases, WORKDIR_ROOT_ENV } from './source.ts';
-import { inspectWorkspace, pruneStaleLeases, safeWorkspaceKey } from './thread-worktree.ts';
+import { WORKDIR_ROOT_ENV } from './source.ts';
+import { recoverManagedWorkspaces } from './workspace-recovery.ts';
+export { recoverManagedWorkspaces, type WorkspaceRecoverySummary } from './workspace-recovery.ts';
 // The machine's client (docs/design/nodes.md §4, §8): join once, then hold a long poll
 // open and do what comes back. Everything it can be asked is in shared/node-protocol.ts;
 // nothing else reaches this machine.
@@ -156,168 +158,12 @@ interface ClientOptions {
   // program directory is this process's own unless a test runs a client of another one.
   release?: {
     identityDir: string;
+    supervised?: boolean;
     appRoot?: string;
     update?: ReleaseFollowOptions['update'];
     fetch?: ReleaseFollowOptions['fetch'];
     now?: ReleaseFollowOptions['now'];
   };
-}
-
-
-export interface WorkspaceRecoverySummary {
-  reposScanned: number;
-  leasesInspected: number;
-  leasesPruned: number;
-  leasesKept: number;
-  unreadableLeases: number;
-  dirtyWorkspacesPreserved: number;
-  unknownDirsPreserved: number;
-}
-
-// Conservative startup/restart recovery for managed thread worktrees: inspects each lease with
-// `inspectWorkspace` (verifying PID liveness and start identity) before calling `pruneStaleLeases`.
-// Never deletes worktree directories, uncommitted/untracked files, unknown directories, unreadable
-// lease files, or active leases.
-export async function recoverManagedWorkspaces(options: {
-  dataDir: string;
-  workdirRoot?: string;
-  procs?: HostProcesses;
-  log?: (line: string) => void;
-  now?: number;
-}): Promise<WorkspaceRecoverySummary> {
-  const summary: WorkspaceRecoverySummary = {
-    reposScanned: 0,
-    leasesInspected: 0,
-    leasesPruned: 0,
-    leasesKept: 0,
-    unreadableLeases: 0,
-    dirtyWorkspacesPreserved: 0,
-    unknownDirsPreserved: 0,
-  };
-  const log = options.log;
-  const now = options.now ?? Date.now();
-  for (const base of managedWorktreesBases(options.dataDir, options.workdirRoot)) {
-    let entries;
-    try {
-      entries = readdirSync(base, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.includes('.incoming.') || entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      const repoRoot = join(base, entry.name);
-      if (!existsSync(join(repoRoot, '.git'))) continue;
-      const worktreesRoot = join(repoRoot, '.git', 'tycho-worktrees');
-      if (!existsSync(worktreesRoot)) continue;
-      summary.reposScanned += 1;
-
-      const inspectedKeys = new Set<string>();
-      const staleKeys = new Set<string>();
-      let unreadableHere = 0;
-      let activeHere = 0;
-
-      const leasesDir = join(worktreesRoot, '.leases');
-      let leaseFiles: string[] = [];
-      try {
-        leaseFiles = readdirSync(leasesDir).filter((name) => name.endsWith('.json'));
-      } catch {
-        leaseFiles = [];
-      }
-      for (const fileName of leaseFiles) {
-        const rawKey = fileName.slice(0, -'.json'.length);
-        let key: string;
-        try {
-          key = safeWorkspaceKey(rawKey);
-        } catch {
-          unreadableHere += 1;
-          log?.(`重启核查：跳过非法工作区租约文件名 ${fileName}（原样保留）`);
-          continue;
-        }
-        inspectedKeys.add(key);
-        summary.leasesInspected += 1;
-        let inspected;
-        try {
-          inspected = await inspectWorkspace({ repoRoot, key });
-        } catch (error) {
-          unreadableHere += 1;
-          log?.(`重启核查：无法检查工作区 ${key}（原样保留）：${(error as Error).message}`);
-          continue;
-        }
-        if (inspected.exists && !inspected.worktreeOfRepo) {
-          summary.unknownDirsPreserved += 1;
-          log?.(`重启核查：受管路径 ${inspected.dir} 不是本仓库 worktree，保留不删`);
-        } else if (inspected.dirty) {
-          summary.dirtyWorkspacesPreserved += 1;
-          log?.(`重启核查：工作区 ${inspected.dir} 含未提交或未跟踪改动，保留目录不删`);
-        }
-        if (inspected.lease === null) {
-          unreadableHere += 1;
-          continue;
-        }
-        let confirmedStale = inspected.lease.stale || inspected.lease.expiresAt <= now;
-        if (confirmedStale && inspected.lease.expiresAt > now && options.procs !== undefined && options.procs.alive(inspected.lease.pid)) {
-          const started = await options.procs.startOf(inspected.lease.pid);
-          if (started === undefined) {
-            confirmedStale = false;
-          }
-        }
-        if (confirmedStale) staleKeys.add(key);
-        else activeHere += 1;
-      }
-
-      let rootEntries: Dirent[];
-      try {
-        rootEntries = readdirSync(worktreesRoot, { withFileTypes: true });
-      } catch {
-        rootEntries = [];
-      }
-      for (const item of rootEntries) {
-        if (item.name === '.meta' || item.name === '.leases') continue;
-        if (inspectedKeys.has(item.name)) continue;
-        if (item.isSymbolicLink() || !item.isDirectory()) {
-          summary.unknownDirsPreserved += 1;
-          continue;
-        }
-        let key: string;
-        try {
-          key = safeWorkspaceKey(item.name);
-        } catch {
-          summary.unknownDirsPreserved += 1;
-          continue;
-        }
-        try {
-          const inspected = await inspectWorkspace({ repoRoot, key });
-          if (inspected.exists && !inspected.worktreeOfRepo) {
-            summary.unknownDirsPreserved += 1;
-          } else if (inspected.dirty) {
-            summary.dirtyWorkspacesPreserved += 1;
-          }
-        } catch {
-          summary.unknownDirsPreserved += 1;
-        }
-      }
-
-      if (staleKeys.size > 0) {
-        try {
-          const result = await pruneStaleLeases(repoRoot, options.now === undefined ? {} : { now: options.now });
-          summary.leasesPruned += result.pruned.length;
-          summary.leasesKept += result.kept;
-          summary.unreadableLeases += result.unreadable.length;
-          if (result.pruned.length > 0 || result.unreadable.length > 0) {
-            log?.(`重启核查：受管仓库 ${repoRoot} 清理失效租约 ${result.pruned.length} 份，保留 ${result.kept} 份（不可读 ${result.unreadable.length} 份）`);
-          }
-        } catch (error) {
-          summary.leasesKept += activeHere + unreadableHere;
-          summary.unreadableLeases += unreadableHere;
-          log?.(`重启核查：清理受管仓库 ${repoRoot} 失效租约失败（原样保留）：${(error as Error).message}`);
-        }
-      } else {
-        summary.leasesKept += activeHere + unreadableHere;
-        summary.unreadableLeases += unreadableHere;
-      }
-    }
-  }
-  return summary;
 }
 
 
@@ -1246,6 +1092,7 @@ export function createClient(options: ClientOptions) {
   // commands, and `run` returning is this client being gone (nodes.md §7 — a replacement
   // client must not work beside one still finishing what it took).
   const inFlight = new Set<Promise<void>>();
+  const reads = new Set<Promise<void>>();
 
   // How often this machine looks at its own executors again (nodes.md §1.2): the host's
   // setting node.executorRefreshMs, told with every poll answer. Before the first answer there
@@ -1283,6 +1130,7 @@ export function createClient(options: ClientOptions) {
     let cursor: string | null = null;
     let attempt = 0;
     let polledOnce = false;
+    let unconfirmed = false;
     // What this machine has running, as of its last look. The host counts this machine as
     // here for only a moment between two polls (service/nodes.ts), and one look at the
     // process table — a PowerShell per round on Windows — can take longer than that moment.
@@ -1325,13 +1173,20 @@ export function createClient(options: ClientOptions) {
           survey = await surveyRuns();
           surveyedGeneration = startedGeneration;
         }
-        // The one moment a version swap is decided: the previous poll is over and the next is
-        // not sent yet, so no command is on its way. Nothing of this machine's is running or
-        // unclear, no command is in flight and no sign-in is under way — only then does the
-        // client leave and the supervisor start the version `current` names (§1.4).
-        if (polledOnce && follower !== null && follower.swapTarget() !== null && releaseIdle(busyNow())) {
-          follower.swapNow(busyNow());
-          return;
+        // Stop accepting further polls at the boundary. Status reads can otherwise
+        // keep one report in flight for the entire lifetime of a Worker.
+        const target = polledOnce && follower?.swapTarget();
+        if (target && follower) {
+          const live = options.release?.supervised && !options.backend && !options.oneShot && !unconfirmed
+            && process.platform === 'darwin' && survey.workers > 0 && !survey.unknown && !survey.unowned;
+          if (live && reads.size && reads.size === inFlight.size) await Promise.allSettled(reads);
+          const busy = busyNow();
+          const carry = live && !unconfirmed && busy.runs === survey.workers && !busy.commands && !busy.signIns
+            && await canCarryWorkers(dataDir, procs, output.pool, target, survey.workers);
+          if ((releaseIdle(busy) || carry) && !signal.aborted && !options.stopped?.() && follower.swapTarget() === target) {
+            follower.swapNow(busy, !!carry);
+            return;
+          }
         }
         refreshLocalSkills();
         const outputPage = output.report();
@@ -1340,7 +1195,7 @@ export function createClient(options: ClientOptions) {
           {
             cursor,
             runs: survey.runs,
-            facts: pollFacts,
+            facts: { ...pollFacts, release_retry: follower?.retryWindow() },
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
@@ -1460,6 +1315,7 @@ export function createClient(options: ClientOptions) {
           }
           try {
             const { accepted } = await post<{ accepted?: boolean }>('/api/node/report', report);
+            if (accepted !== true) unconfirmed = true;
             trace(`report accepted:${accepted ?? 'unknown'}`);
             if (command.kind === 'retire' && report.ok) {
               await post('/api/node/leave', {});
@@ -1467,6 +1323,7 @@ export function createClient(options: ClientOptions) {
               leaving.abort();
             }
           } catch {
+            unconfirmed = true;
             trace('report_unconfirmed');
           } finally {
             // Once the transient systemd unit is accepted, release the lock and exit 0 even if
@@ -1475,6 +1332,7 @@ export function createClient(options: ClientOptions) {
           }
         })().finally(() => {
           activePollCommands = Math.max(0, activePollCommands - 1);
+          reads.delete(job);
           inFlight.delete(job);
           if (handoverPending === job) handoverPending = null;
           // This command's round, if any, began after the look that came with its poll
@@ -1485,6 +1343,7 @@ export function createClient(options: ClientOptions) {
           }
         });
         if (command.kind === 'handover_service') handoverPending = job;
+        if (['state', 'list', 'read_output', 'read_capture', 'read_result'].includes(command.kind)) reads.add(job);
         inFlight.add(job);
       }
       // What it is waiting for, from the rounds and the command this poll carried. Only a

@@ -1,7 +1,6 @@
 // How a machine's client follows the host's version (docs/design/nodes.md §1.4). The shape is
 // GitHub's self-hosted runner: the host says which version to run and hands out its package,
-// the client installs it beside the one it runs, and — only between rounds, when the machine is
-// idle — leaves with a code of its own so that the fixed supervisor starts it again from the
+// the client installs it beside the one it runs, and — between polls after draining client-owned work — leaves with a code of its own so that the fixed supervisor starts it again from the
 // new version (node/cli.ts).
 //
 // The two routes it uses are frozen and carry no protocol version (shared/node-protocol.ts):
@@ -15,7 +14,7 @@ import { archiveProblem } from '../cli/archive.ts';
 import { appVersion, isVersion, nodeIsEnough, prefixOf, readCurrent, releaseVersion, requiredNode } from '../cli/paths.ts';
 import { readRecord, slotOf } from '../cli/record.ts';
 import { realSystem, said, tool, type System } from '../cli/system.ts';
-import type { NodeDrainSample, NodeReleaseAnswer, NodeReleaseReport } from '../shared/node-protocol.ts';
+import type { NodeFacts, NodeDrainSample, NodeReleaseAnswer, NodeReleaseReport } from '../shared/node-protocol.ts';
 import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER } from '../shared/node-protocol.ts';
 
 // Set in the child environment after one `--sync-release-before-join` re-exec so a node
@@ -164,6 +163,7 @@ export async function askRelease(options: {
   return {
     version: answer.version,
     package: pkg,
+    ...(answer.integrity_failure === true && { integrity_failure: true }),
     why: typeof answer.why === 'string' ? answer.why : null,
     check_every_ms: typeof answer.check_every_ms === 'number' && answer.check_every_ms > 0 ? answer.check_every_ms : DEFAULT_CHECK_MS,
   };
@@ -226,6 +226,12 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
   let checkEvery = DEFAULT_CHECK_MS;
   let lastDetail: string | null = null;
   // A target that could not be installed is not tried again until the next check.
+  let retry: 'missing' | 'download' | undefined;
+  function retryWindow(): NodeFacts['release_retry'] {
+    if (!retry || !target || target !== failedTarget || ready || failedAt === null || upgrade?.state !== 'failed') return;
+    const remaining_ms = checkEvery - (now() - failedAt);
+    if (remaining_ms > 0 && remaining_ms <= checkEvery) return { reason: retry, target, remaining_ms };
+  }
   let failedAt: number | null = null;
   let failedTarget: string | null = null;
   let lastCheck = 0;
@@ -274,7 +280,8 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     }
   }
 
-  async function sayFailed(detail: string): Promise<void> {
+  async function sayFailed(detail: string, reason?: typeof retry): Promise<void> {
+    retry = reason;
     // One line, as the frozen report carries it: an installer's coloured output is not
     // something the host's page can take.
     const last = detail.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().split('\n').at(-1)?.trim().slice(0, 300) || '没说原因';
@@ -293,6 +300,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       origin: options.origin, token: options.token, version: own, upgrade,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
+    if (answer.version !== target) { ready = false; awaitingCurrent = false; retry = undefined; }
     hostVersion = answer.version;
     target = answer.version;
     if (Number.isFinite(answer.check_every_ms) && answer.check_every_ms > 0) checkEvery = answer.check_every_ms;
@@ -338,7 +346,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     const body = Buffer.from(await response.arrayBuffer());
     const sha256 = createHash('sha256').update(body).digest('hex');
     if (body.length !== expected.bytes || sha256 !== expected.sha256) {
-      throw new Error(`取回的发布包不对：收到 ${body.length} 字节、${sha256}，应当是 ${expected.bytes} 字节、${expected.sha256}`);
+      throw new ReleaseIntegrityError(`取回的发布包不对：收到 ${body.length} 字节、${sha256}，应当是 ${expected.bytes} 字节、${expected.sha256}`);
     }
     mkdirSync(releaseDir, { recursive: true });
     const file = join(releaseDir, `${target}.tar.gz`);
@@ -390,7 +398,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     if (answer.package === null) {
       ready = false;
       awaitingCurrent = false;
-      await sayFailed(answer.why ?? '主机没有可下发的发布包');
+      await sayFailed(answer.why ?? '主机没有可下发的发布包', answer.integrity_failure ? undefined : 'missing');
       return 'handled';
     }
     if (!isVersion(target)) {
@@ -404,6 +412,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       ready = false;
       return 'handled';
     }
+    retry = undefined;
     let file: string | null = null;
     try {
       file = await download(target, answer.package);
@@ -424,7 +433,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     } catch (err) {
       ready = false;
       awaitingCurrent = false;
-      await sayFailed((err as Error).message);
+      await sayFailed((err as Error).message, file === null && !(err instanceof ReleaseIntegrityError) ? 'download' : undefined);
       return 'handled';
     } finally {
       if (file !== null) rmSync(file, { force: true });
@@ -485,16 +494,16 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       ready = true;
       awaitingCurrent = false;
     }
-    return ready ? target : null;
+    return ready && prefix && readCurrent(prefix) === target ? target : null;
   }
 
-  // The caller has decided the machine is idle on the target (node/client.ts, at the top of
+  // The caller has verified that the client can leave (node/client.ts, at the top of
   // the poll loop). The last report is best-effort: a host that cannot be reached must not
   // keep a machine that is ready to move on the version it already replaced.
-  function swapNow(busy?: ReleaseBusy): void {
+  function swapNow(busy?: ReleaseBusy, carry = false): void {
     const version = swapTarget();
     if (version === null) return;
-    const detail = busy ? releaseWaiting(version, busy) : `现在换到 ${version}`;
+    const detail = carry && busy ? `换到 ${version}，${busy.runs} 个独立 Worker 继续运行` : busy ? releaseWaiting(version, busy) : `现在换到 ${version}`;
     at = new Date(now()).toISOString();
     upgrade = { state: 'waiting', target: version, detail, ...(busy?.counts && { sample: { at, ...busy.counts } }) };
     writeStatus();
@@ -535,7 +544,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     start(): Promise<void> {
       return checkOnStart();
     },
-    afterPoll,
+    afterPoll, retryWindow,
     // The poll loop's own two steps, at the top of each round: ask whether this installation
     // is on the target, then — once the loop's last survey says nothing is running — leave.
     swapTarget,
