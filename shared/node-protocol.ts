@@ -204,6 +204,7 @@ export interface NodeReleaseAnswer {
   package: { sha256: string; bytes: number } | null;
   why: string | null;
   check_every_ms: number;
+  integrity_failure?: true;
 }
 
 // A machine's last report, as the host keeps it: the report and when it was made. The host
@@ -1040,6 +1041,8 @@ export const isEntryPublisherId = (value: unknown): value is string => typeof va
 export interface NodeFacts {
   tycho_version?: string;
   auto_update?: boolean;
+  // Only a successful protocol poll may grant a bounded window before another download.
+  release_retry?: { target: string; reason: 'missing' | 'download'; remaining_ms: number };
   node_id: string;
   name: string;
   platform: string;

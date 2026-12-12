@@ -14,7 +14,8 @@ import { upgradeRunning, upgradeStarter } from '../cli/upgrade.ts';
 import { localUrl } from '../service/config.ts';
 import { verifySnapshot } from '../service/db.ts';
 import { createPreUpgradeLedgerBackup, inspectTarballPackage } from '../service/host-update.ts';
-import { readReleaseResult, writeReleaseIntent } from '../service/releases.ts';
+import { approveRelease, launchFailed } from '../service/release-handoff.ts';
+import { readReleaseResult } from '../service/releases.ts';
 import { hashFile, writeRecord } from './release-state.ts';
 import { compareVersions } from '../shared/version.ts';
 import type { Authorization } from './promote-release.ts';
@@ -124,15 +125,18 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
       renameSync(temp, packageFile);
     }
     assert.equal(hashFile(packageFile), digest, 'Host already has different bytes for this version');
-    writeReleaseIntent(auth.target, { at: new Date().toISOString(), ...taskRelease, version: auth.version,
-      name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(packageFile).size, file: packageFile });
+    approveRelease(auth.target, attempt.prefix, attempt.before, { at: new Date().toISOString(), ...taskRelease, version: auth.version,
+      name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(packageFile).size, file: packageFile }, auth.migrate, attempt.backup);
     // From this point an interrupted launch is ambiguous. Never issue another install or rollback on replay.
     attempt.launch = new Date().toISOString();
     writeRecord(active, attempt);
     writeRecord(file, attempt);
     const system = realSystem();
+    // Prior launchers already check --expect-sha256 but don't pass the digest to install-self.
+    const approved = { ...taskRelease, sha256: digest };
     const error = upgradeStarter(system, console.error)({ launcher: launcherPath(attempt.prefix, system.platform), dataDir: auth.target,
-      packageFile, version: auth.version, sha256: digest, taskRelease, allowLedgerMigration: auth.migrate });
+      packageFile, version: auth.version, sha256: digest, taskRelease: approved, allowLedgerMigration: auth.migrate });
+    if (error) launchFailed(auth.target, attempt.prefix, taskRelease, error);
     assert.equal(error, null, 'upgrade launch failed: ' + error);
   }
   const deadline = Date.now() + 45 * 60_000;

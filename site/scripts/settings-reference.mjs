@@ -20,8 +20,8 @@ export function writeSettings(dir, en, page) {
   rmSync(groupsDir, { recursive: true, force: true });
   mkdirSync(groupsDir);
   page('settings', en ? 'Settings by group' : '按分组查配置项', [
-    en ? 'Open System → Advanced parameters to see the effective value. Each group lists every registered key and its factory default. Duration defaults are stored in milliseconds.' :
-      '在「系统 → 高级参数」查当前生效值。下面按登记组列出所有键和出厂默认值。时长默认数值以毫秒计。',
+    en ? 'Search System for visible settings. Use `tycho config list --internal` for the full list. Each group lists every registered key and its factory default. Duration defaults are stored in milliseconds.' :
+      '在「系统」搜索可见设置，用 `tycho config list --internal` 查看完整列表。下面按登记组列出所有键和出厂默认值。时长默认数值以毫秒计。',
     '', ...settingGroups.map(g => '- [' + (en ? g.en : g.name) + '](' + g.id + '/) (' + g.rows.length + ')'),
   ]);
   for (const group of settingGroups) {

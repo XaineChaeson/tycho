@@ -21,6 +21,8 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 [Approve a device](../how/remote-access/), [connect a node](../how/connect-machine/), [receive messages](../how/receive-messages/) or [recover from backup](../how/operate-host/#step-restore). To inspect a result, [trace its run](../how/trace-run/).
 
+[Check dispatch preferences and lead templates](../explain/dispatch/#step-tier). Saved presets still work by name. An old editor bookmark opens Advanced parameters.
+
 <span id="step-understand"></span>
 
 ## Understand the mechanism

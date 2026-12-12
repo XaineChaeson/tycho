@@ -16,8 +16,8 @@
 import { recordWorkerInstall } from './executor-install.ts';
 import {openCapture,outputMetadata} from './capture.ts';
 import { createRoundWatchdog } from './watchdog.ts';
-import { spawn, spawnSync } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { recordWatchRuntime } from './watch-runtime.ts';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startedAs } from '../service/entry.ts';
@@ -29,8 +29,7 @@ import { HANDOVER_FILE_ENV } from './client.ts';
 import { WIKI_MCP } from '../shared/wiki.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NodeIsolatedLaunchSpec, type NotStartedPhase } from '../shared/node-protocol.ts';
-import { selectProcesses } from './hostprocess.ts';
-import type { HostProcesses } from './hostprocess.ts';
+import { selectProcesses, type HostProcesses } from './hostprocess.ts';
 import { launchIsolatedProcess, readNodeBootId, type IsolatedSandboxBackend } from './isolated-launch.ts';
 import type { LeftBehind, RunBox } from './runbox.ts';
 import { launchOf, roundDirs } from './launch.ts';
@@ -633,6 +632,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // The Worker's own pid and moment, before anything can go wrong: the watch process can be
   // killed while the Worker runs on, and this is what still proves whose it is (nodes.md §4.3).
   writeWorkerEvidence(box, child.pid, processStart(child.pid));
+  recordWatchRuntime(box, options.source, heldWorkspace?.leaseId);
   note(`第 ${options.round} 轮已启动：pid ${child.pid}（Worker ${options.argv[0]}）`);
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => ask('stop'));

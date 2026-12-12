@@ -353,6 +353,7 @@ try {
 
   const host = await startService({ dataDir, port: 0, claude: [process.execPath, '-e', 'process.exit(0)'] });
   try {
+    host.settings.set('dispatch.presets', { legacy: { tier: 'light' } }, actor);
     console.log(JSON.stringify({
       url: 'http://127.0.0.1:' + host.port,
       login: '/login#' + host.auth.createLink().credential,
