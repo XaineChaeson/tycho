@@ -5,7 +5,7 @@ import { ulid } from '../service/ids.ts';
 import type { ImGateway } from '../service/im-gateway.ts';
 import type { Ledger } from '../service/ledger.ts';
 import type { JoinDecision } from '../service/nodes.ts';
-import { DeliveryUncertainError } from '../service/outbox.ts';
+import { DeliveryUncertainError, NotDeliveredError } from '../service/outbox.ts';
 import type { AssignPress, JoinPress, Press, TemplateCard } from './wecom-cards.ts';
 import type { StreamTiming } from './wecom-stream.ts';
 import { ReplyStream, STREAM_TIMING } from './wecom-stream.ts';
@@ -94,7 +94,7 @@ interface Pending {
 
 type Frame = Record<string, any>;
 
-class WecomError extends Error {
+class WecomError extends NotDeliveredError {
   readonly errcode: number;
 
   constructor(errcode: number, errmsg: unknown) {
@@ -284,7 +284,7 @@ export function createWecom(options: WecomOptions) {
 
   function request(cmd: string, reqId: string, body?: unknown, waitMs = responseMs, uncertainOnDrop = false): Promise<void> {
     const current = socket;
-    if (current?.readyState !== OPEN) return Promise.reject(new Error('企微未连接'));
+    if (current?.readyState !== OPEN) return Promise.reject(new NotDeliveredError('企微未连接'));
     return new Promise((resolve, reject) => {
       // A stream reuses its req_id, and may give up on a frame a moment before this does.
       const replaced = pending.get(reqId);
@@ -451,7 +451,7 @@ export function createWecom(options: WecomOptions) {
         const old = message.project_id && ledger.frontCurrent(botId, thread, message.actor ?? '') !== message.project_id;
         const marked = old ? `${projectMark(ledger.getProject(message.project_id!).name)}\n${content}` : content;
         const safeContent = isGroup ? present.redactForGroup(marked) : marked;
-        return request('aibot_respond_msg', reqId, { msgtype: 'stream', stream: { id: streamId, finish, content: safeContent } }, streamTiming.ackMs);
+        return request('aibot_respond_msg', reqId, { msgtype: 'stream', stream: { id: streamId, finish, content: safeContent } }, streamTiming.ackMs, finish);
       },
     });
     streams.set(id, stream);
@@ -874,7 +874,8 @@ export function createWecom(options: WecomOptions) {
     if (!entry) return;
     pending.delete(reqId as string);
     clearTimeout(entry.timer);
-    if ((frame.errcode ?? 0) === 0) entry.resolve();
+    if (entry.uncertainOnDrop && !Number.isInteger(frame.errcode)) entry.reject(new DeliveryUncertainError('企微回执不完整，外发结果未确认'));
+    else if ((frame.errcode ?? 0) === 0) entry.resolve();
     else entry.reject(new WecomError(frame.errcode, frame.errmsg));
   }
 
@@ -913,11 +914,11 @@ export function createWecom(options: WecomOptions) {
 
     // A failure before writing to the socket is retryable by the Outbox; once the frame has
     // been written, a timeout or disconnect throws DeliveryUncertainError to avoid duplicates.
-    async send(target: WecomTarget, body: WecomBody): Promise<void> {
-      if (!connected) throw new Error(error ?? '企微未连接');
+    async send(target: WecomTarget, body: WecomBody, attemptId = ulid()): Promise<void> {
+      if (!connected) throw new NotDeliveredError(error ?? '企微未连接');
       const limit = rateLimit(target.chatid);
-      if (limit) throw new Error(`会话 ${target.chatid} ${limit}`);
-      await request('aibot_send_msg', ulid(), { ...target, ...body }, responseMs, true);
+      if (limit) throw new NotDeliveredError(`企微发送${limit}`);
+      await request('aibot_send_msg', attemptId, { ...target, ...body }, responseMs, true);
     },
 
     stop(): void {

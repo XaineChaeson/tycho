@@ -75,8 +75,8 @@ import { openProjectHome, projectHomeEnabled } from './project-home.ts';
 import { createProjectDirectory, projectDirectoryFeed } from './project-directory.ts';
 import { acquireLock } from './lock.ts';
 import { createNotify } from './notify.ts';
-import type { OutboxSender } from './outbox-sender.ts';
-import { createOutboxSender } from './outbox-sender.ts';
+import { DeliveryUncertainError, NotDeliveredError } from './outbox.ts';
+import { createOutboxSender, type OutboxSender } from './outbox-sender.ts';
 import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, writeReleaseIntent, type ReleaseFile } from './releases.ts';
 import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
@@ -2055,8 +2055,10 @@ export async function startService(options: ServiceOptions) {
     const WEIXIN_DIRECT_REPLY_KEY = /^(?:front:|assign:|weixin-(?:control|menu|selection|login|device-login|join|chat-disabled|unsupported|rejected)[:-])/;
     sender = createOutboxSender({
       outbox: ledger.outbox,
+      owner: channel => channel === 'wecom' ? settings.get('wecom.owner') : channel === 'weixin' ? weixin?.ownerTarget()?.chatid : undefined,
+      confirmed: ({ row, attemptId }) => row.channel === 'weixin' && weixin!.confirmed(attemptId),
       channels: {
-        async weixin(row) {
+        async weixin(row, attemptId) {
           if (!imPermissions('weixin').notify && weixinNotify.answers(row) === undefined && row.kind !== 'assign') {
             const { external_id: key } = JSON.parse(row.payload_json) as { external_id?: string };
             if (typeof key !== 'string' || !WEIXIN_DIRECT_REPLY_KEY.test(key)) {
@@ -2065,28 +2067,26 @@ export async function startService(options: ServiceOptions) {
           }
           const outgoing = weixinNotify.render(row);
           if (!outgoing) return weixinNotify.skipReason(row);
-          await weixin!.sendOutgoing(row, outgoing);
-          return undefined;
+          return weixin!.sendOutgoing(row, outgoing, attemptId);
         },
         // Whichever connection stands when the row goes out; none is a failure to retry.
-        async wecom(row) {
+        async wecom(row, attemptId) {
           if (!imPermissions('wecom').notify && notify.answers(row) === undefined && row.kind !== 'assign') {
             const { external_id: key } = JSON.parse(row.payload_json) as { external_id?: string };
-            if (typeof key !== 'string' || !key.startsWith('front:')) {
-              return '企业微信主动通知已关闭';
-            }
+            if (typeof key !== 'string' || !key.startsWith('front:')) return '企业微信主动通知已关闭';
           }
           const outgoing = notify.render(row);
           if (!outgoing) return notify.skipReason(row);
           const channel = wecom;
-          if (!channel) throw new Error(wecomProblem ?? '企微未连接');
+          if (!channel) throw new NotDeliveredError(wecomProblem ?? '企微未连接');
           const { target, body } = outgoing;
-          const inbound = notify.answers(row);
+          // An owner-authorized resend must bypass the cached final on the old stream.
+          const inbound = JSON.parse(row.payload_json).force_resend_seq ? undefined : notify.answers(row);
           const stream = inbound === undefined ? undefined : channel.streamFor(inbound);
-          // Without a stream (an internal event, a restart) or on 'fallback', it is pushed.
-          if (body.msgtype === 'markdown' && (await stream?.finish(body.markdown.content)) === 'delivered') return undefined;
-          await channel.send(target, body);
-          return undefined;
+          const result = body.msgtype === 'markdown' ? await stream?.finish(body.markdown.content) : undefined;
+          if (result === 'delivered') return;
+          if (result === 'unknown') throw new DeliveryUncertainError('企微终稿未确认，请先在原聊天核对');
+          return channel.send(target, body, attemptId);
         },
       },
       beforeRound: notify.checkHealth,

@@ -615,3 +615,11 @@ test('the running time reads in minutes past the first', () => {
   assert.equal(elapsedText(45_000), '已运行 45 秒');
   assert.equal(elapsedText(80_500), '已运行 1 分 20 秒');
 });
+
+test('no final receipt after same-bubble retries must never license a separate push', async () => {
+  const { stream, advance } = setup({ answer: frame => frame.finish ? undefined : 0 });
+  await advance(0);
+  const finishing = stream.finish('终稿');
+  await advance(2 * MINUTE);
+  assert.equal(await finishing, 'unknown');
+});

@@ -7,6 +7,26 @@ import { ulid } from './ids.ts';
 // A transport cannot establish whether its external side effect happened. Ordinary
 // retry policy must not turn that uncertainty into another external side effect.
 export class DeliveryUncertainError extends Error {}
+// Only a transport with evidence of non-delivery may opt in to automatic retry.
+export class NotDeliveredError extends Error {}
+
+// Older hosts must also refuse automatic/ordinary retry. Keep the physical row
+// stopped, with a reserved marker only until the attempt is settled or recovered.
+const WAITING = '发送结果未确认，正在等待渠道回执 #';
+const WAITING_PATTERN = WAITING + '%';
+export function awaitingReceipt(row: Pick<OutboxRow, 'state' | 'error'>): boolean {
+  return row.state === 'given_up' && row.error?.startsWith(WAITING) === true;
+}
+
+export interface OutboxAttempt {
+  row: OutboxRow;
+  attemptId: string;
+}
+
+export type DeliveryResult =
+  | { outcome: 'sent'; note?: string }
+  | { outcome: 'failed'; reason: string; retry: RetryPolicy }
+  | { outcome: 'unknown'; reason: string };
 
 const UNCERTAIN_ERROR_RE = /未确认|结果未知|uncertain|indeterminate|unknown/i;
 
@@ -67,7 +87,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
     return row;
   }
 
-  return {
+  const outbox = {
     // A payload with a batch_key names one digest batch per channel; otherwise an external_id
     // names what it notifies about, once per channel, whatever state the first copy has reached.
     enqueue(channel: string, kind: string, payload: unknown): OutboxRow {
@@ -104,16 +124,15 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
       });
     },
 
-    // Taking an item licenses a send, and a send that cannot be recorded would
-    // be repeated, so this read is refused in degraded mode too. Blocking / interrupt
-    // notifications take priority ahead of normal operational messages and digest batches.
-    takeDue(now: Date = new Date()): OutboxRow[] {
+    // A scan grants no send permission. Re-read both timing and content at claim time.
+    takeDue(now: Date = new Date(), includeCooling = false): OutboxRow[] {
       degraded.assertHealthy();
       return db.all<OutboxRow>(
         `SELECT * FROM outbox
-         WHERE state = 'pending' AND next_at <= ?
+         WHERE state = 'pending' AND (next_at <= ? OR (? AND tries > 0))
          ORDER BY
            CASE
+             WHEN ? AND tries > 0 THEN -1
              WHEN kind IN (
                'approval', 'held', 'verify', 'breaker_open',
                'account_credential_rejected', 'machine_login_refused',
@@ -128,13 +147,54 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
            END ASC,
            next_at ASC,
            rowid ASC`,
-        now.toISOString(),
+        now.toISOString(), Number(includeCooling), Number(includeCooling),
       );
+    },
+
+    beginAttempt(id: string): OutboxAttempt | undefined {
+      // A nested write would return before its caller committed the intent.
+      if (db.sqlite.isTransaction) throw new Error('不能在其他事务内启动通知发送');
+      return degraded.write(() => {
+        const row = db.get<OutboxRow>(`SELECT * FROM outbox WHERE id = ? AND state = 'pending' AND next_at <= ?`, id, nowIso());
+        if (!row) return;
+        const attemptId = ulid();
+        const claimed = db.get(`UPDATE outbox SET state = 'given_up', error = ?
+          WHERE id = ? AND state = 'pending' RETURNING id`, WAITING + attemptId, id);
+        if (!claimed) throw new Error('无法登记通知发送尝试');
+        writeChange(db, 'outbox.attempt', { actor: 'service' }, {}, { outbox_id: id, attempt_id: attemptId, channel: row.channel });
+        return { row, attemptId };
+      });
+    },
+
+    unsettledAttempts(): OutboxAttempt[] {
+      degraded.assertHealthy();
+      return db.all<OutboxRow>(`SELECT * FROM outbox WHERE state = 'given_up' AND error LIKE ?`, WAITING_PATTERN)
+        .map(row => ({ row, attemptId: row.error!.slice(WAITING.length) }));
+    },
+
+    settleAttempt({ row: { id }, attemptId }: OutboxAttempt, result: DeliveryResult): boolean {
+      return degraded.write(() => {
+        // Nested writes join this transaction. The pending state used by the
+        // existing settlement paths is never visible outside the transaction.
+        const claimed = db.get(`UPDATE outbox SET state = 'pending', error = NULL
+          WHERE id = ? AND state = 'given_up' AND error = ? RETURNING id`, id, WAITING + attemptId);
+        if (!claimed) return false;
+        if (result.outcome === 'sent') outbox.markSent(id, result.note);
+        else if (result.outcome === 'unknown') outbox.markUncertain(id, result.reason);
+        else outbox.markFailed(id, result.reason, result.retry);
+        const settled = load(id);
+        if (settled.state === 'pending' && (result.outcome !== 'failed' || settled.tries === 0)) {
+          throw new Error('通知回执未能入账');
+        }
+        writeChange(db, 'outbox.settled', { actor: 'service' }, {}, { outbox_id: id, attempt_id: attemptId, outcome: result.outcome });
+        return true;
+      });
     },
 
     counts(): { pending: number; given_up: number } {
       const rows = db.all<{ state: string; n: number }>(
-        `SELECT state, count(*) AS n FROM outbox WHERE state != 'sent' GROUP BY state`,
+        `SELECT CASE WHEN error LIKE ? THEN 'pending' ELSE state END AS state, count(*) AS n
+         FROM outbox WHERE state != 'sent' GROUP BY 1`, WAITING_PATTERN,
       );
       const of = (state: string): number => rows.find((row) => row.state === state)?.n ?? 0;
       return { pending: of('pending'), given_up: of('given_up') };
@@ -157,7 +217,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
     },
 
     listGivenUp(): OutboxRow[] {
-      return db.all<OutboxRow>(`SELECT * FROM outbox WHERE state = 'given_up' ORDER BY rowid DESC`);
+      return db.all<OutboxRow>(`SELECT * FROM outbox WHERE state = 'given_up' AND COALESCE(error,'') NOT LIKE ? ORDER BY rowid DESC`, WAITING_PATTERN);
     },
 
     listInboxFailures(resolved: boolean, opts: { limit?: number; cursor?: string } = {}) {
@@ -167,8 +227,8 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
             SELECT json_extract(detail_json, '$.outbox_id') FROM change
             WHERE action IN ('outbox.retry', 'outbox.force_resend')
           ))`
-        : "o.state = 'given_up'";
-      const params: (string | number)[] = [];
+        : "o.state = 'given_up' AND COALESCE(o.error, '') NOT LIKE ?";
+      const params: (string | number)[] = resolved ? [] : [WAITING_PATTERN];
       // Resolved to the ordering key once: the rowid is what `ORDER BY o.rowid DESC` pages along.
       if (opts.cursor !== undefined) {
         const found = db.get<{ rid: number }>('SELECT rowid AS rid FROM outbox WHERE id = ?', opts.cursor);
@@ -237,7 +297,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
       degraded.write(() => {
         const row = load(id);
         if (row.state === 'sent') return;
-        if (row.state !== 'given_up') throw new InputError('只能确认已停止自动重试的通知，请先核对原聊天');
+        if (row.state !== 'given_up' || awaitingReceipt(row)) throw new InputError('只能确认已停止自动重试的通知，请先核对原聊天');
         db.run(`UPDATE outbox SET state = 'sent', error = '主人已确认收到' WHERE id = ?`, id);
         writeChange(db, 'outbox.confirm_received', ctx, {}, { outbox_id: id, kind: row.kind });
         hooks.onSettled?.(load(id), 'sent');
@@ -249,7 +309,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
         const scope = JSON.stringify(ids);
         const rows = db.all<{ id: string }>(
           `UPDATE outbox SET state = 'sent', error = '主人已确认收到'
-           WHERE state = 'given_up' AND id IN (SELECT value FROM json_each(?)) RETURNING id`, scope,
+           WHERE state = 'given_up' AND COALESCE(error,'') NOT LIKE ? AND id IN (SELECT value FROM json_each(?)) RETURNING id`, WAITING_PATTERN, scope,
         );
         if (rows.length === 0) return 0;
         writeChange(db, 'outbox.confirm_all_received', ctx, {}, { count: rows.length });
@@ -280,7 +340,8 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
     forceResend(id: string, ctx: Ctx): number {
       return degraded.write(() => {
         const row = load(id);
-        if (row.state !== 'given_up') throw new InputError('只能强制重发已停止自动重试的通知');
+        if (row.state !== 'given_up' || awaitingReceipt(row)) throw new InputError('只能强制重发已停止自动重试的通知');
+        hooks.beforeRetry?.(row);
         let parsed: unknown;
         try {
           parsed = JSON.parse(row.payload_json);
@@ -307,4 +368,5 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
       });
     },
   };
+  return outbox;
 }

@@ -13,6 +13,7 @@
 // the owner's words and its replies marked with its name and a link to its page; forwarded
 // material switching nothing; a message naming objects of two projects going to neither until the
 // owner picks one; a waiting message and its question surviving a restart.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -173,6 +174,26 @@ test('a stream that has expired hands the final to a push, and it arrives once',
   await gateway.until(() => service.ledger.outbox.counts().pending === 0, '记账');
   assert.equal(sentText(gateway).filter((text) => text === '回复：你好').length, 1);
   assert.equal(gateway.streams().filter(({ finish }) => finish).length, 1);
+});
+
+test('an unconfirmed stream final needs an explicit resend, which bypasses the cached stream result', options, async t => {
+  const { gateway, service } = await setup(t);
+  const { outbox } = service.ledger;
+  await gateway.until(() => sentText(gateway).includes('服务已启动'), '启动');
+  let finals = 0;
+  gateway.onStream = ({ finish }) => {
+    if (finish) return ++finals === 1 ? 'silent' : { errcode: 846608, errmsg: 'expired' };
+  };
+  const reqId = say(gateway, 'lost-final', '你好');
+  await gateway.until(() => finals === 1, '发送终稿');
+  gateway.inject({ headers: { req_id: reqId } });
+  const row = await gateway.until(() => outbox.listGivenUp().find(r => r.error?.includes('未确认')), '等待核对');
+  assert.equal(sentText(gateway).includes('回复：你好'), false);
+  assert.throws(() => outbox.retry(row.id, USER), /未确认/);
+  outbox.forceResend(row.id, USER);
+  await gateway.until(() => outbox.counts().pending === 0, '补发结算');
+  assert.deepEqual(outbox.listGivenUp(), []);
+  assert.equal(sentText(gateway).filter(text => text === '回复：你好').length, 1);
 });
 
 test('a final the stream cannot take is pushed even when the stream looks alive', options, async (t) => {

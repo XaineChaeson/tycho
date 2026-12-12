@@ -521,7 +521,7 @@ test('multi-channel independent settlement, no lock during await, uncertain neve
   sender.start();
   await until(() => {
     const rows = outboxRows((r) => JSON.parse(r.payload_json).batch_key === 'mc-batch-uncertain');
-    return rows.length === 2 && rows.every((r) => r.state !== 'pending');
+    return rows.length === 2 && rows.some(r => r.state === 'sent') && f.ledger.notifications.getBatch('mc-batch-uncertain')?.status === 'indeterminate';
   }, '多渠道首轮结算');
   await sleep(40);
   await sender.stop();
@@ -697,9 +697,9 @@ test('outbox-sender never mis-marks non-Error or empty-message throws as sent', 
 
   const after1 = outboxRows((r) => r.id === row1.id)[0]!;
   const after2 = outboxRows((r) => r.id === row2.id)[0]!;
-  assert.equal(after1.state, 'pending', 'non-Error throw must NOT be marked sent');
-  assert.equal(after1.error, 'raw-string-error');
-  assert.equal(after2.state, 'pending', 'empty-message Error must NOT be marked sent');
+  assert.equal(after1.state, 'given_up');
+  assert.match(after1.error!, /未确认/);
+  assert.equal(after2.state, 'given_up');
   assert.ok(after2.error && after2.error.length > 0);
 });
 
@@ -994,3 +994,28 @@ test('legacy no_machine respects blocks_active_work flag for interrupt vs digest
   assert.equal(f.ledger.notifications.findByDedupeKey('no-machine:active:1')?.tier, 'interrupt');
 });
 
+test('concurrent attempts hold digest members through recovery and reject premature reconciliation', t => {
+  const { f, clock } = setupDualChannel(t);
+  const item = f.ledger.notifications.enqueue({
+    dedupeKey: 'interrupted', recipientKey: 'owner', event: { type: 'consolidation_summary' },
+    payload: { project_id: f.projectId, summary: '汇总' },
+  });
+  const batchKey = 'in-flight';
+  const batch = f.ledger.notifications.commitDigestBatch({ recipientKey: 'owner', batchKey, windowEndAt: clock.now() });
+  const [one, two] = batch.outboxRows.map(row => f.ledger.outbox.beginAttempt(row.id)!);
+  f.ledger.outbox.settleAttempt(one!, { outcome: 'sent' });
+  assert.equal(f.ledger.notifications.getBatch(batchKey)?.status, 'committed');
+  for (const outcome of ['delivered', 'not_delivered'] as const) {
+    assert.throws(() => f.ledger.notifications.reconcileBatch(batchKey, { outcome }, USER), /正在发送/);
+  }
+  f.ledger.close();
+  const reopened = f.open();
+  const [interrupted] = reopened.outbox.unsettledAttempts();
+  assert.equal(interrupted!.attemptId, two!.attemptId);
+  reopened.outbox.settleAttempt(interrupted!, { outcome: 'unknown', reason: '未确认' });
+  assert.equal(reopened.notifications.getBatch(batchKey)?.status, 'indeterminate');
+  assert.equal(reopened.notifications.get(item.record!.id)?.status, 'batched');
+  reopened.outbox.confirmReceived(two!.row.id, USER);
+  assert.equal(reopened.notifications.getBatch(batchKey)?.status, 'delivered');
+  assert.equal(reopened.notifications.get(item.record!.id)?.status, 'delivered');
+});

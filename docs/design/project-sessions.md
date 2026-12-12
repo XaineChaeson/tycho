@@ -223,6 +223,9 @@
 - **逻辑通知分流与唯一物理 Outbox 链路（2026-12-08，Wave 2E-8）**：`service/pushes.ts` 接入 `service/notification-routing.ts`（`classifyNotification` / `createOutboxRouter`）与 SQLite `OutboxStore`（`service/ledger-notification-store.ts`，经透明重绑代理兼容 `Db.reopen()`），继续以 `service/outbox.ts` 与 `service/outbox-sender.ts` 作为唯一物理发送路径（严禁旁路直发）：
   - **分级与免打扰**：阻塞请求（`blocking_request` 等）优先于普通与汇总队列出队；`ready_delivery` 仅在 `notifyOwner` 时直出中断、否则进入汇总；`node_unverified_offline` 按 `blocksActiveWork` 决定中断或汇总；夜间免打扰（`push.quietHoursEnabled` / `push.quietHoursStart` / `push.quietHoursEnd` / `push.quietHoursUtcOffsetMinutes`）按显式 UTC 偏移与跨午夜规则换算本地分钟，仅当 `event.urgent` 与 `push.quietHoursAllowUrgentBypass` 同时为真才即时穿越，否则自动降级进入汇总并延后至窗外成批（免打扰时段亦暂停常规提醒）。
   - **幂等、熔断去噪与未确认铁律**：同 `(recipient_key, event_key)` 同 `payload_hash` 幂等重放，同 key 异内容显式抛 `NOTIFICATION_KEY_CONFLICT`；每个熔断开路代次 `(breaker_scope, breaker_epoch)` 最多发出一条未压制 `breaker_opened` 中断通知。单次 SQLite 事务原子提交 `notification_batch`、成员 `push` 与各目标渠道的 `outbox` 行，网络发送 `await` 期间绝不持有 SQLite 锁。各渠道独立结算 `sent` / `failed` / `unknown`：仅当全部渠道明确失败且批次尚未进入 `indeterminate` 时才释放成员重新成批；只要任一渠道处于未确认（`unknown`）或部分渠道已送达，批次即置 `indeterminate`，严禁自动重发、退回重试或新建 key 再发，待答提醒在初始发送未确认时亦保持静默。
+  - **先记账再外发。** 每条到期通知在独立事务内复读并写 `outbox.attempt`，同时置 `given_up`，用保留的「发送结果未确认，正在等待渠道回执 #」前缀和尝试号标记。账本版本仍为 71，旧程序也不会自动取走或普通重试。等待时计入待发，不开放收件箱确认、批量确认、强制补发或整批核对。回执按通知和尝试号核对，在同一事务内清标记、更新通知与汇总成员、写 `outbox.settled`。旧回执不能覆盖人工结论或新尝试。
+  - **恢复。** 登记前崩溃可照常出队。登记后未发、渠道已接收但结算未提交，重启或退降级后只读已有证据。控制台入账即达，微信最后一段成功时同步在原有日志登记整次回执，分段客户端键仍按账号、通知、补发序号和段号计算。企微主动推送以尝试号配对回执，没有跨重启查询保证。终稿可在同一气泡替换，回执不明或只成功一部分不能另起推送。证据不足的单条停止，主人核对后确认或显式补发。已结算条目按原结论处理，历史待发条目无法补推当年是否已发。
+  - **顺序和停止。** 每个已配置渠道至多一条在途。渠道间独立扫描，沿用渠道限流和待发优先级。明确未发出的重试先检查，同会话后续通知等退避结束。停止时等在途调用收尾，写账失败后各渠道停止取新条目。
   - **存量兼容**：迁移前已在队的 `route_status IS NULL` 旧 `push` 行与旧 `outbox` 行沿原状态正常排空，原有待答提醒、每日简报及 `supplementResult` 成果补充文字保持完整兼容。
 
 ## 按项目暂停、总控上下文按长度换（2026-11-11，参照 Claude Code Projects）

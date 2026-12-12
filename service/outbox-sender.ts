@@ -1,12 +1,15 @@
 import type { Ledger } from './ledger.ts';
-import { DeliveryUncertainError, type OutboxRow } from './outbox.ts';
+import { DeliveryUncertainError, NotDeliveredError, type DeliveryResult, type OutboxAttempt, type OutboxRow } from './outbox.ts';
 
 const INTERVAL_MS = 2000;
 
 export interface OutboxSenderOptions {
   outbox: Ledger['outbox'];
   // Returning a note records a skipped delivery without retrying it.
-  channels: Record<string, (row: OutboxRow) => Promise<void | string>>;
+  channels: Record<string, (row: OutboxRow, attemptId: string) => Promise<void | string>>;
+  // A local, read-only receipt lookup, never another call to send.
+  confirmed?: (attempt: OutboxAttempt) => boolean;
+  owner?: (channel: string) => string | undefined;
   // Runs ahead of each round, also when the round itself cannot run.
   beforeRound?: () => void;
   // Nothing goes out until the inventory after a failure has finished.
@@ -23,55 +26,113 @@ export function createOutboxSender(options: OutboxSenderOptions) {
   const { outbox, beforeRound } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   // The Console reads the ledger, so being recorded is being delivered.
-  const channels: OutboxSenderOptions['channels'] = { console: async () => {}, ...options.channels };
+  const channels = new Map(Object.entries({ console: async () => {}, ...options.channels }));
+  const running = new Map<string, Promise<void>>();
+  const live = new Set<string>();
   let timer: NodeJS.Timeout | undefined;
-  let round: Promise<void> | undefined;
+  let generation = 0;
   let lastError: string | undefined;
+  let needsRecovery = true;
 
-  async function deliver(row: OutboxRow, send: (row: OutboxRow) => Promise<void | string>): Promise<void> {
-    // Explicit discriminated settlement so a non-Error or empty-message throw can never be
-    // mistaken for a successful delivery, and no SQLite lock is ever held across `await send(row)`.
-    let outcome: 'sent' | 'failed' | 'unknown' = 'sent';
-    let failure = '';
-    let note: void | string = undefined;
-    try {
-      note = await send(row);
-    } catch (err) {
-      outcome = err instanceof DeliveryUncertainError ? 'unknown' : 'failed';
-      const raw = err instanceof Error ? err.message : String(err);
-      failure = raw.trim() !== '' ? raw : (err instanceof Error ? err.name : '发送失败');
+  function recover(): void {
+    for (const attempt of outbox.unsettledAttempts()) {
+      if (live.has(attempt.attemptId)) continue;
+      const confirmed = attempt.row.channel === 'console' || options.confirmed?.(attempt);
+      outbox.settleAttempt(attempt, confirmed
+        ? { outcome: 'sent' }
+        : { outcome: 'unknown', reason: '发送中断，结果未确认，请先在原聊天核对' });
     }
-    if (outcome === 'sent') outbox.markSent(row.id, typeof note === 'string' ? note : undefined);
-    else if (outcome === 'unknown') outbox.markUncertain(row.id, failure);
-    else outbox.markFailed(row.id, failure, { giveUpAfterMs: options.giveUpAfterMs(), firstDelayMs: options.retryFirstMs(), maxDelayMs: options.retryMaxMs() });
+    needsRecovery = false;
   }
 
-  // A write that fails ends the round: the next send could not be recorded either.
-  async function runRound(): Promise<void> {
+  function recipient(row: OutboxRow): string {
     try {
-      beforeRound?.();
-      for (const row of outbox.takeDue()) {
-        const send = channels[row.channel];
-        // Re-check row state immediately before sending: an earlier send in this batch may have
-        // taken long enough for project deletion or owner confirmation to remove/settle this row.
-        if (send && timer && !options.recovering?.() && outbox.isPending(row.id)) await deliver(row, send);
-      }
-      lastError = undefined;
+      const chat = JSON.parse(row.payload_json)?.target?.chatid;
+      if (typeof chat === 'string') return chat;
+    } catch {
+      // Let the channel handle a malformed historical payload in isolation.
+      return row.id;
+    }
+    return options.owner?.(row.channel) ?? '';
+  }
+
+  async function deliver(attempt: OutboxAttempt, send: OutboxSenderOptions['channels'][string]): Promise<DeliveryResult> {
+    try {
+      const note = await send(attempt.row, attempt.attemptId);
+      return { outcome: 'sent', note: typeof note === 'string' ? note : undefined };
     } catch (err) {
-      const message = String(err);
-      if (message !== lastError) log(`Outbox 发送暂停：${message}`);
-      lastError = message;
+      return err instanceof NotDeliveredError
+        ? { outcome: 'failed', reason: err.message, retry: {
+            giveUpAfterMs: options.giveUpAfterMs(), firstDelayMs: options.retryFirstMs(), maxDelayMs: options.retryMaxMs(),
+          } }
+        : { outcome: 'unknown', reason: err instanceof DeliveryUncertainError ? err.message : '发送结果未确认，请先在原聊天核对' };
+    }
+  }
+
+  function pause(err: unknown): void {
+    generation++;
+    needsRecovery = true;
+    const message = String(err);
+    if (message !== lastError) log(`Outbox 发送暂停：${message}`);
+    lastError = message;
+  }
+
+  // One drain per configured channel, including across ticks. A slow channel
+  // cannot keep a newly queued row on an idle channel out of the next scan.
+  async function drain(rows: OutboxRow[], send: OutboxSenderOptions['channels'][string], epoch: number): Promise<void> {
+    const cooling = new Set<string>();
+    try {
+      for (const row of rows) {
+        if (!timer || epoch !== generation || options.recovering?.()) break;
+        const target = recipient(row);
+        if (cooling.has(target)) continue;
+        if (row.next_at > new Date().toISOString()) {
+          cooling.add(target);
+          continue;
+        }
+        const attempt = outbox.beginAttempt(row.id);
+        if (!attempt) continue;
+        live.add(attempt.attemptId);
+        try {
+          const result = await deliver(attempt, send);
+          outbox.settleAttempt(attempt, result);
+          if (result.outcome === 'failed') cooling.add(target);
+        } finally {
+          live.delete(attempt.attemptId);
+        }
+      }
+    } catch (err) {
+      pause(err);
     }
   }
 
   function tick(): void {
-    round ??= runRound().finally(() => {
-      round = undefined;
-    });
+    try {
+      beforeRound?.();
+      if (options.recovering?.()) return;
+      if (needsRecovery) recover();
+      const queues = new Map<string, OutboxRow[]>();
+      for (const row of outbox.takeDue(new Date(), true)) {
+        if (running.has(row.channel) || !channels.has(row.channel)) continue;
+        const queue = queues.get(row.channel);
+        if (queue) queue.push(row);
+        else queues.set(row.channel, [row]);
+      }
+      const epoch = generation;
+      for (const [channel, rows] of queues) {
+        if (epoch !== generation) return;
+        const work = drain(rows, channels.get(channel)!, epoch);
+        running.set(channel, work.finally(() => { running.delete(channel); }));
+      }
+      lastError = undefined;
+    } catch (err) {
+      pause(err);
+    }
   }
 
   return {
     start(): void {
+      if (timer) return;
       timer = setInterval(tick, options.intervalMs ?? INTERVAL_MS);
       timer.unref();
       tick();
@@ -80,7 +141,8 @@ export function createOutboxSender(options: OutboxSenderOptions) {
     async stop(): Promise<void> {
       clearInterval(timer);
       timer = undefined;
-      await round;
+      generation++;
+      await Promise.all(running.values());
     },
   };
 }

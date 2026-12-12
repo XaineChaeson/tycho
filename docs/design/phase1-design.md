@@ -197,7 +197,7 @@ v4 相对 v3 的取舍原则：前两轮把很多“必须如实报告的不确�
 | `input` | `task_id`, `text`, `actor`, `message_id`, `state`, `run_id` | 插话、答案与退回返工的说明；绑定 Run 后不自动重送 |
 | `approval` | `task_id`, `run_id`, `task_revision`, `questions_json`, `state`, `answers_json`, `answered_by`, `answered_via`, `decided_at`；v67 起新增 `origin_event_id`、`answer_revision` | 不可变的一组问题；每 Task 至多一个 `open`；v67 增来源受理事件绑定与答复修订号 |
 | `decision` | `task_id`, `scope_json`, `text`, `at` | 长期裁定 |
-| `outbox` | `channel`, `kind`, `payload_json`, `state`, `tries`, `next_at`, `first_failed_at`, `error` | 企微出站，不可变通知，至少一次。`kind`：`markdown`（终稿与文字通知）、`approval`（问题卡片）、`verify`（清不掉的残留进程需要你看）。`payload.external_id` 是幂等键（同通道同键只入队一次，靠写事务保证，不加唯一索引）。未启用的通道不入队；放弃的条目在总览可见、可手动重试 |
+| `outbox` | `channel`, `kind`, `payload_json`, `state`, `tries`, `next_at`, `first_failed_at`, `error` | 企微、微信等渠道出站。外发前登记尝试，送达不明时停止自动重发。`kind`：`markdown`（终稿与文字通知）、`approval`（问题卡片）、`verify`（清不掉的残留进程需要你看）。`payload.external_id` 是幂等键（同通道同键只入队一次，靠写事务保证，不加唯一索引）。未启用的通道不入队；停止重试的通知在收件箱核对，送达不明时禁止普通重试 |
 | `router_session` | `session_ref`, `pid`, `marker`, `state`, `last_turn_at` | 总控会话与进程归属 |
 | `change` | `seq`, `at`, `actor`, `message_id`, `task_id`, `run_id`, `action`, `detail_json` | 业务审计：谁因哪条消息对哪个对象做了什么 |
 | `setting` | `key`, `value_json` | 白名单、`pause.user`、`tunables`（配置项的覆盖值 `{ 键: 值 }`，只存与默认不同的；这个版本不认识的键保留不动）、`console_sessions`（Console 会话：Cookie 值的 SHA-256、创建与最近访问时间、设备、怎么进来的（一次性链接 / 被另一台设备放行 / 在企业微信里放行）、到期时刻）、`restore`（恢复自备份的标记：`from`、`backup_at`、`restored_at`、`run_ids`、`message_ids`，确认清点后删除）、`schema_version`、`router_session_login`（当前总控会话开在哪份登录下，§6） |
@@ -302,7 +302,7 @@ Input：`queued → attached`；另有 `void`。`attached` 永不自动重新入
 
 Approval：`open → answered | closed`。答复原子校验身份、`open` 状态、`task_revision`；旧问题的答复返回“问题已关闭”。两个通道同时答复只接受第一份完整答卷。
 
-Outbox：`pending → sent | given_up`。重复通知携带同一 Approval 或 Run 标识。
+Outbox 从 `pending` 在独立事务内登记尝试，先置为旧程序也停止重试的 `given_up`。回执匹配本次尝试才结算。确认接收后记 `sent`，明确未送达按退避规则重排或停止，结果不明则保留 `given_up` 待核对。见[通知分流与恢复](project-sessions.md#21-主动触达)。
 
 ## 5. 核心流程
 
@@ -311,7 +311,7 @@ Outbox：`pending → sent | given_up`。重复通知携带同一 Approval 或 R
 1. 通道写 `message`（`received`），提交后才向通道确认；重复提交按 `(channel, external_id)` 返回原状态。
 2. 发送人不在白名单：`ignored`。
 3. 总控串行处理：`processing`，送入会话；总控的每个有写入的工具调用在工具事务里写 `change`（`message_id` 指向该消息）；回合结束 `processed`。
-4. 总控回复写出站 `message`（Console 直接读）并经 Outbox 发企微终稿。Console 对话页和企微都有尽力而为的流式显示：企微里同一个气泡先是“思考中”，再是工具行，再是逐步变长的正文，最后定稿。流式只是显示，终稿仍由账本和 Outbox 保证；流失败或已过期时终稿改用主动推送。
+4. 总控回复写出站 `message`（Console 直接读）并经 Outbox 发企微终稿。Console 对话页和企微都有尽力而为的流式显示：企微里同一个气泡先是“思考中”，再是工具行，再是逐步变长的正文，最后定稿。流式只是显示，终稿仍由账本和 Outbox 保证；流未打开或终稿明确遭拒时可改用主动推送。终稿结果不明则留在收件箱核对。
 5. 处理中断（服务崩溃、会话续接失败）：该消息置 `unverified`，不重投，不续接未完成的回合。Console 和企微显示“该请求未完成，已提交的操作如下”，列出 `change` 里的记录，由你决定是否重新下达。
 
 ### 5.2 总控派发一个任务
@@ -520,7 +520,7 @@ interface Adapter {
 - “登录”只在单聊、白名单内有效：不进账本、不进 Outbox（它是凭据），直接回一次性链接；群里发则提示私聊。链接地址取 `http.publicUrl`；没有配时是回环地址，回复里说明它只能在主机本机打开，启动日志也提示一次。配了门牌和对外地址时，链接指向门牌的 HTTPS 地址，不再带只能本机打开的提示。“登录 482913”（后面跟一台新设备的六位数字，中间可以有空格）是放行那台设备，回一句“已放行：<那台设备的简短说法>”和保持多久；数字不对或已经过期就回“没有这个号码，或者它已经过期”；再跟一个“临时”就按配置项的短时长放行（见下）。
 - 协议摘录见 [spike/wecom-protocol.md](../spike/wecom-protocol.md)。
 - 发：对你发来的消息，回复在同一气泡里流式显示（见下）；内部事件的回复、通知、问题卡片是单独的消息，问题卡片在答复后更新为结果；“登录”和不支持类型的回复是单帧。
-- 流式的约定（依据见 [spike/wecom-streaming-research.md](../spike/wecom-streaming-research.md) 与真机实测）：每帧发全文（内容是替换不是追加）；同一条回复同时只有一帧在途，窗口内只保留最新全文；最小间隔正文 1 秒、工具行 2 秒、计时 5 秒；收到消息立即发占位帧 `<think></think>`；流按 6 分钟寿命处理，5 分钟或 18000 字节时在同一回复凭据下换新气泡续写；定稿帧必须等回执，过期或重试 3 次仍失败就回退为主动推送；1 小时没有结果则停止刷新；限流只数新开的流和主动推送，刷新帧不计。通知规则：你主动发起的对话，终稿回原通道；Console 发起的对话不转发企微；总控对内部事件的回复只在任务进入等你决定、已停住，或一项工作进入待验收时推企微，普通子任务成功结束只进 Console。机器失联和丢失后的自动接续是普通进展，不推；连续丢失到上限进了已停住才推。“账号 <id> 没有可用的机器”单独推一次。判断依据是账本事实，不是总控的措辞。
+- 流式的约定（依据见 [spike/wecom-streaming-research.md](../spike/wecom-streaming-research.md) 与真机实测）：每帧发全文（内容是替换不是追加）；同一条回复同时只有一帧在途，窗口内只保留最新全文；最小间隔正文 1 秒、工具行 2 秒、计时 5 秒；收到消息立即发占位帧 `<think></think>`；流按 6 分钟寿命处理，5 分钟或 18000 字节时在同一回复凭据下换新气泡续写；定稿帧等回执，同一气泡最多重试 3 次，只有明确未送达且没有已接收的分段时才回退为主动推送；1 小时没有结果则停止刷新；限流只数新开的流和主动推送，刷新帧不计。通知规则：你主动发起的对话，终稿回原通道；Console 发起的对话不转发企微；总控对内部事件的回复只在任务进入等你决定、已停住，或一项工作进入待验收时推企微，普通子任务成功结束只进 Console。机器失联和丢失后的自动接续是普通进展，不推；连续丢失到上限进了已停住才推。“账号 <id> 没有可用的机器”单独推一次。判断依据是账本事实，不是总控的措辞。
 - 断线：指数退避重连；入站是否补发按实测结果如实呈现。
 
 Console：
