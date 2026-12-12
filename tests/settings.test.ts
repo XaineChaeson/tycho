@@ -9,6 +9,7 @@
 // in flight having its limit changed under it, a change and what it brings with it
 // being committed apart (a crash between them leaves one without the other), and "back
 // to the default" reaching a state that saving would be refused.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -438,12 +439,17 @@ test('through a whole service: a notification gives up by the setting', options,
   const { start, dataDir } = stage(t);
   const service = await start({}, { wecom: { botId: 'b', secret: 's', owner: 'zhang', url: 'ws://127.0.0.1:1' } });
   service.settings.set('outbox.giveUpAfterMs', MINUTE, USER);
-  const { id } = service.ledger.outbox.enqueue('wecom', 'markdown', { target: { chatid: 'zhang', chat_type: 1 }, content: '发不出去' });
+  // The startup notification is already backing off for the owner. Use an
+  // independent conversation so this row can actually try the new limit.
+  const { id } = service.ledger.outbox.enqueue('wecom', 'markdown', { target: { chatid: 'other', chat_type: 1 }, content: '发不出去' });
   // Past the new limit, well inside the default one.
   const conn = new DatabaseSync(join(dataDir, 'ledger.db'));
   conn.prepare('UPDATE outbox SET first_failed_at = ? WHERE id = ?').run(new Date(Date.now() - 2 * MINUTE).toISOString(), id);
   conn.close();
   await until(() => service.ledger.outbox.listGivenUp().some((row) => row.id === id), '按设置放弃');
+  const failed = service.ledger.outbox.listGivenUp().find(row => row.id === id)!;
+  assert.equal(failed.tries, 1);
+  assert.doesNotMatch(failed.error!, /未确认/);
 });
 
 test('through a whole service: a backup directory chosen on the page works straight away', options, async (t) => {
