@@ -9,6 +9,7 @@
 // default" emptying the receiver while it is on; and against the receiver and the
 // whitelist entry that lets them command parting ways: written in two commits, so that
 // a crash between leaves the new receiver locked out and the old one still let in.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
