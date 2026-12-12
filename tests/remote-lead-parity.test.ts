@@ -459,6 +459,14 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
     placement_machines: ['dp-box'],
   }, USER);
 
+  for (let i = 0; i < 10; i++) {
+    const row = f.ledger.receiveMessage({ projectId: f.projectId, leadId: lead.id, channel: 'console', actor: 'console',
+      externalId: 'prior-' + i, text: i === 1 ? '同意这五项，先不派单' : '前问' + i });
+    f.ledger.takeNextTurn(f.projectId, undefined, lead.id);
+    f.ledger.writeOutbound({ channel: 'console', replyTo: row.id, final: true, text: i === 0 ? '甲乙丙丁戊五项建议' : '前答' + i });
+    f.ledger.finishMessage(row.id, 'processed');
+  }
+
   let mode: 'ok' | 'resume_refused_once' | 'poison_fail' | 'quota_failover' = 'ok';
   let launchExec: 'codex' | 'gemini' = 'codex';
   const calls: { contextId: string; sessionRef: string | null; executor: string; input: string; material: string | undefined }[] = [];
@@ -559,7 +567,8 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   assert.equal(out1.channel, 'console', 'internal wakeup reply must route to console');
   const ctx1 = f.ledger.currentContext(f.projectId, lead.id)!;
   assert.equal(ctx1.session_ref, 'sess-1');
-  assert.doesNotMatch(calls[0]!.material!, /当前话题的近期对话|任务已结算，转为 待验收/);
+  assert.doesNotMatch(calls[0]!.material!, /任务已结算，转为 待验收/);
+  assert.match(calls[0]!.material!, /甲乙丙丁戊五项建议/);
 
   // Artificially exceed contextTokens limit (200k) -> next turn MUST rotate context!
   f.ledger.touchContext(ctx1.id, 300_000);
@@ -648,6 +657,9 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   assert.equal(f.ledger.getMessage(m4.id).state, 'unverified', 'a scoped retry must not replay an uncertain turn');
   assert.equal(session.status().projects.find((p) => p.lead_id === lead.id)?.remote_notice, null);
   const lastCall = calls.at(-1)!;
+  assert.match(lastCall.material!, /甲乙丙丁戊五项建议/);
+  assert.match(lastCall.material!, /同意这五项，先不派单/);
+  assert.doesNotMatch(lastCall.input, /甲乙丙丁戊|同意这五项/);
   assert.equal(lastCall.executor, 'gemini', 'quota-exhausted codex must immediately fail over to healthy gemini');
   assert.equal(session.status().projects.find((p) => p.lead_id === lead.id)?.error, null, 'error clears after successful failover');
   await session.stop();

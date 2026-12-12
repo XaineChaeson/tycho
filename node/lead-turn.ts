@@ -2,6 +2,8 @@
 // Each turn runs one bounded turn of Claude / Codex / Gemini locally on the node (gaining direct
 // intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
 // the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
+import { rootSpawnOptions } from '../service/processes.ts';
+import { stopProbeTree } from './hostprocess.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -31,7 +33,7 @@ import type {
   NodeLeadTurnSteerResult,
   NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
-import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
+import { NODE_LEAD_TOOLS_PREFIX, routerInterruptLine } from '../shared/node-protocol.ts';
 import { launchOf } from './launch.ts';
 import {
   prepareIsolatedLaunch,
@@ -51,6 +53,7 @@ const MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MANAGED_HOME_SWEEP_MS = 60 * 60_000;
 const MAX_FINISHED_TURNS = 64;
 const STDERR_TAIL = 2000;
+const FORCE_STOP_MS = 5_000;
 
 function scrubbedClaudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -112,6 +115,8 @@ interface ManagedTurn {
   initSeen: boolean;
   resumed: boolean;
   exitCode: number | null;
+  exitObserved?: true;
+  resultUnknown?: true;
   confirmedReceipts: Set<string>;
   assistantUsageSeen: boolean;
   // What the turn used, added up from its own result lines: kept so that a turn the host
@@ -128,6 +133,9 @@ interface ManagedTurn {
   abort: AbortController;
   child?: ChildProcessWithoutNullStreams;
   timeout?: ReturnType<typeof setTimeout>;
+  forceStop?: ReturnType<typeof setTimeout>;
+  forceStopProof?: Promise<boolean>;
+  stopping?: { state: 'failed' | 'interrupted'; error: string };
   cleanupPaths: string[];
   cleanupFns: (() => void)[];
   steerRecords: Map<string, NodeSteerRecord>;
@@ -242,6 +250,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   }
 
   function cleanup(turn: ManagedTurn): void {
+    clearTimeout(turn.forceStop);
     if (turn.timeout) {
       clearTimeout(turn.timeout);
       turn.timeout = undefined;
@@ -284,6 +293,22 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     turn.finishedAt = Date.now();
     cleanup(turn);
     evictFinished();
+  }
+
+  function requestStop(turn: ManagedTurn, state: 'failed' | 'interrupted', error: string): void {
+    if (turn.state !== 'running' || turn.stopping) return;
+    turn.stopping = { state, error };
+    turn.abort.abort(new Error(error));
+    const child = turn.child;
+    const pid = child?.pid;
+    if (!child || pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    if (child.stdin.writable) child.stdin.write(routerInterruptLine(`cancel-${turn.turnId}`));
+    turn.forceStop = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        turn.forceStopProof = stopProbeTree(pid, process.platform);
+      }
+    }, FORCE_STOP_MS);
+    turn.forceStop.unref();
   }
 
   function resolveCwd(requested?: string): string {
@@ -352,14 +377,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
 
     const timeoutMs = Math.max(10_000, Number.isFinite(command.timeout_ms) ? command.timeout_ms : 15 * 60_000);
-    turn.timeout = setTimeout(() => {
-      if (turn.state !== 'running') return;
-      turn.abort.abort(new Error('分管负责人托管回合超时'));
-      if (turn.child && !turn.child.killed) {
-        try { turn.child.kill('SIGTERM'); } catch { /* ignore */ }
-      }
-      finishTurn(turn, 'failed', { error: `分管负责人托管回合超过 ${Math.round(timeoutMs / 1000)} 秒未完成` });
-    }, timeoutMs);
+    turn.timeout = setTimeout(() => requestStop(turn, 'failed',
+      `分管负责人托管回合超过 ${Math.round(timeoutMs / 1000)} 秒，结果待核实`), timeoutMs);
     turn.timeout.unref?.();
 
     if (options.customRunner) {
@@ -392,8 +411,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         onUsage: (usage) => { turn.usage = addUsage(turn.usage, usage); },
         onSteerReady: (handler) => { turn.customSteer = handler; },
       }).then((outcome) => {
-        if (abort.signal.aborted && turn.state === 'running') {
-          finishTurn(turn, 'interrupted', { error: '回合已中断' });
+        if (turn.stopping) {
+          finishTurn(turn, turn.stopping.state, turn.stopping);
           return;
         }
         if (outcome.session_ref !== undefined) turn.sessionRef = outcome.session_ref;
@@ -404,8 +423,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           finishTurn(turn, 'failed', { error: outcome.error ?? '分管托管回合执行失败' });
         }
       }).catch((err: unknown) => {
-        finishTurn(turn, abort.signal.aborted ? 'interrupted' : 'failed', {
-          error: err instanceof Error ? err.message : String(err),
+        finishTurn(turn, turn.stopping?.state ?? 'failed', {
+          error: turn.stopping?.error ?? (err instanceof Error ? err.message : String(err)),
         });
       });
       return { started: true, turn_id: command.turn_id, pid: null };
@@ -417,6 +436,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         ? resolveCwd(undefined)
         : resolveCwd(command.cwd);
       const env = await options.lookupEnv();
+      abort.signal.throwIfAborted();
       let spawnCmd: string;
       let spawnArgs: string[];
       let spawnEnv: NodeJS.ProcessEnv;
@@ -550,13 +570,14 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       const child = spawn(spawnCmd, spawnArgs, {
         cwd: spawnCwd,
         env: spawnEnv,
-        windowsHide: true,
+        ...rootSpawnOptions(process.platform),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       turn.child = child;
       turn.pid = child.pid ?? null;
 
       let stderrTail = '';
+      let terminal: { state: 'completed' | 'failed'; text: string } | undefined;
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
         stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL);
       });
@@ -642,39 +663,39 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
             turn.errorKind = event.error_kind;
           }
-          if (event.is_error === true) {
-            finishTurn(turn, 'failed', { error: resultText || stderrTail.trim() || '执行器返回错误' });
-          } else {
-            finishTurn(turn, 'completed', { finalText: resultText });
-          }
+          terminal ??= event.is_error === true
+            ? { state: 'failed', text: resultText || stderrTail.trim() || '执行器返回错误' }
+            : { state: 'completed', text: resultText };
           try { child.stdin.end(); } catch { /* ignore */ }
         }
       });
 
       child.on('error', (err) => {
-        finishTurn(turn, 'failed', { error: `启动分管执行器失败：${err.message}` });
+        if (turn.pid === null) finishTurn(turn, 'failed', { error: `启动分管执行器失败：${err.message}` });
       });
 
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
         if (turn.state === 'running') {
-          if (turn.abort.signal.aborted) {
-            finishTurn(turn, 'interrupted', { error: '回合已中断', exitCode: code });
-          } else if (code === 0 && turn.draft.trim() !== '') {
-            finishTurn(turn, 'completed', { finalText: turn.draft, exitCode: code });
+          if (turn.pid !== null && (turn.forceStopProof === undefined || await turn.forceStopProof)) turn.exitObserved = true;
+          if (!terminal && turn.pid !== null && turn.stopping?.state !== 'interrupted') turn.resultUnknown = true;
+          if (turn.stopping) {
+            if (turn.stopping.state === 'failed') turn.resultUnknown = true;
+            finishTurn(turn, turn.stopping.state, { error: turn.stopping.error, exitCode: code });
+          } else if (terminal?.state === 'completed') {
+            finishTurn(turn, 'completed', { finalText: terminal.text, exitCode: code });
           } else {
             finishTurn(turn, 'failed', {
-              error: stderrTail.trim() || `分管执行器退出（退出码 ${code ?? '未知'}）`,
+              error: terminal?.text || stderrTail.trim() || `执行器退出前未报告回合结果（退出码 ${code ?? '未知'}）`,
               exitCode: code,
             });
           }
         }
       });
 
-      try {
-        child.stdin.write(userLine(fullPrompt));
-      } catch (err) {
-        finishTurn(turn, 'failed', { error: `写入分管回合输入失败：${(err as Error).message}` });
-      }
+      child.stdin.on('error', () => {
+        if (!terminal) requestStop(turn, 'failed', '分管执行器的输入已关闭，回合结果待核实');
+      });
+      child.stdin.write(userLine(fullPrompt));
 
       return { started: true, turn_id: command.turn_id, pid: turn.pid };
     } catch (err) {
@@ -709,6 +730,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       init_seen: turn.initSeen,
       resumed: turn.resumed,
       exit_code: turn.exitCode,
+      ...(turn.exitObserved ? { exit_observed: true } : {}),
+      ...(turn.resultUnknown ? { result_unknown: true } : {}),
       ...(turn.confirmedReceipts.size > 0 ? { confirmed_receipts: [...turn.confirmedReceipts] } : {}),
       ...(steerOutcomes.length > 0 ? { steer_outcomes: steerOutcomes } : {}),
       ...(turn.usage.length > 0 ? { usage: turn.usage } : {}),
@@ -721,18 +744,13 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   async function stop(turnId: string): Promise<{ stopped: boolean; state: NodeLeadTurnStatusResult['state'] }> {
     const turn = turns.get(turnId);
     if (!turn) return { stopped: true, state: 'missing' };
-    if (turn.state !== 'running') return { stopped: true, state: turn.state };
-    turn.abort.abort(new Error('主机请求中断回合'));
-    if (turn.child && !turn.child.killed) {
-      try { turn.child.kill('SIGTERM'); } catch { /* ignore */ }
-    }
-    finishTurn(turn, 'interrupted', { error: '回合已中断' });
-    return { stopped: true, state: 'interrupted' };
+    requestStop(turn, 'interrupted', '回合已中断');
+    return { stopped: turn.state !== 'running', state: turn.state };
   }
 
   async function steer(turnId: string, text: string, requestedId?: string): Promise<NodeLeadTurnSteerResult> {
     const turn = turns.get(turnId);
-    if (!turn || turn.state !== 'running') {
+    if (!turn || turn.state !== 'running' || turn.stopping) {
       return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_running' };
     }
     const clean = text.trim();

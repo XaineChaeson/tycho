@@ -1,3 +1,4 @@
+import { recordInterrupts } from './lead-stops.ts';
 import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
@@ -94,6 +95,7 @@ import {
   isProjectFileKind,
   isRasterImageMime,
   MAX_IMAGE_FILE_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   MAX_PROJECT_FILE_BYTES,
   normalizeProjectFileMime,
   normalizeProjectFileName,
@@ -200,7 +202,6 @@ const HASHED_CACHE = 'private, max-age=31536000, immutable';
 // and a style attribute written in markup is refused. A <style> element is allowed:
 // the console's component library adds one of its own when a dialog opens.
 const CONSOLE_POLICY = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:";
-const MAX_MESSAGE_ATTACHMENTS = 8;
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -375,7 +376,7 @@ export interface HttpOptions {
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
   leadTurnAuth?: LeadTurnAuth;
-  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle'>>;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle' | 'recordStop'>>;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;
@@ -927,7 +928,7 @@ export function createHttp(options: HttpOptions) {
           { actor: 'router', messageId, messageIds, toolCallId },
           {
             projectId,
-            leadId, mountedTools,
+            leadId, mountedTools, redact,
             origin,
             ...(eventConstraints === undefined ? {} : { eventConstraints }),
             ...(rootEventId === undefined ? {} : { rootEventId }),
@@ -4484,7 +4485,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin, mountedTools: stillValid.mountedTools,
+          origin: batch.origin, mountedTools: stillValid.mountedTools, redact,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),
@@ -4856,13 +4857,8 @@ export function createHttp(options: HttpOptions) {
     if (projectId !== undefined && !validId(projectId)) throw new HttpError(400, 'project_id 须为非空字符串');
     if (leadId !== undefined && (projectId === undefined || (leadId !== null && !validId(leadId)))) throw new HttpError(400, '指定分管须提供项目，lead_id 须为非空字符串或 null');
     const { projects } = session.status();
-    const turns = projects.filter((each) =>
-      each.turn !== null
-      && (projectId === undefined || each.project_id === projectId)
-      && (leadId === undefined || (each.lead_id ?? null) === leadId),
-    );
-    for (const { turn } of turns) ledger.noteInterrupt(turn!, { actor: CONSOLE_ACTOR });
-    sendJson(response, 200, { interrupted: turns.length > 0 ? session.interrupt(projectId, leadId) : false });
+    const requested = recordInterrupts(ledger, projects, projectId, leadId, CONSOLE_ACTOR, options.remoteLeadTurns?.recordStop);
+    sendJson(response, 200, { interrupted: requested && session.interrupt(projectId, leadId) });
   }
 
   const consoleDir = options.consoleDir ?? CONSOLE_DIST;

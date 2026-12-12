@@ -1,3 +1,4 @@
+import { createStopDelivery, STOP_REQUEST_MS, type StopDelivery, type StopTarget } from './lead-stops.ts';
 import type { LoginStore } from '../runner/snapshot.ts';
 import { readRouterMachine } from './router-target-reader.ts';
 import { machineRouterCwd } from './router-placement.ts';
@@ -42,16 +43,15 @@ interface PendingTurnCredential {
   answer: NodeLeadTurnCredentialAnswer;
 }
 
-interface ActiveRemoteTurn {
-  turnId: string;
+interface ActiveRemoteTurn extends StopTarget {
   executor: string;
   executorVersion: string | null;
   initSeen: boolean;
-  machineId: string;
-  machineUid: string;
   cancel: AbortController;
   pollWake: AbortController;
-  stopping?: Promise<void>;
+  stopping?: Promise<StopDelivery>;
+  stopDeadline?: number;
+  exitVerified?: boolean;
   steers: Map<string, { messageIds: readonly string[]; settled: boolean }>;
 }
 
@@ -93,22 +93,30 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return entry.answer;
   }
 
-  function sameMachine(target: { machineId: string; machineUid: string }): boolean {
-    return ledger.getMachine(target.machineId)?.uid === target.machineUid;
+  const now = options.now ?? (() => Date.now());
+  const stops = createStopDelivery(ledger, nodes, now, log, pollIntervalMs, () => commandTimeout(STOP_REQUEST_MS));
+  const { sameMachine, requestStop, onNodePoll } = stops;
+
+  // The Console records this in the same commit as message.interrupt. Shutdown and
+  // disconnect stops also enter through stopTurn, without a Console request.
+  function recordStop(projectId: string, leadId: string | null) {
+    const active = activeTurns.get(scopeKey(projectId, leadId));
+    if (active && !active.stopping && active.expiresAt > now()) ledger.leadStops.put(active);
   }
 
-  async function stopTurn(projectId: string, leadId: string | null): Promise<void> {
+  function stopTurn(projectId: string, leadId: string | null): Promise<void> {
     const active = activeTurns.get(scopeKey(projectId, leadId));
-    if (!active) return;
-    active.cancel.abort();
-    leadTurnAuth.revokeTurn(active.turnId);
-    pendingCredentials.delete(active.turnId);
-    if (!sameMachine(active)) return;
-    await (active.stopping ??= nodes.send(
-      active.machineId, { kind: 'lead_turn_stop', turn_id: active.turnId }, commandTimeout(10_000),
-    ).then(() => {}, () => {
-      log(`lead_turn turn_id=${active.turnId} phase=stop_unconfirmed`);
-    }));
+    if (!active) return Promise.resolve();
+    if (!active.stopping) {
+      recordStop(projectId, leadId);
+      const budget = commandTimeout(10_000);
+      active.stopDeadline = performance.now() + Math.min(budget, Math.max(0, active.expiresAt - now()));
+      active.cancel.abort();
+      leadTurnAuth.revokeTurn(active.turnId);
+      pendingCredentials.delete(active.turnId);
+      active.stopping = requestStop(active, Math.min(budget, STOP_REQUEST_MS));
+    }
+    return active.stopping.then(() => {});
   }
 
   async function steerTurn(
@@ -218,7 +226,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       try {
         const answer = await nodes.send(active.machineId, { kind: 'lead_turn_status', turn_id: active.turnId }, timeout);
         const candidate = answer as NodeLeadTurnStatusResult | undefined;
-        if (candidate?.turn_id === active.turnId && LEAD_POLL_REPLIES.includes(candidate.state)
+        if (sameMachine(active) && candidate?.turn_id === active.turnId && LEAD_POLL_REPLIES.includes(candidate.state)
           && (candidate.final_text === undefined || typeof candidate.final_text === 'string')
           && (candidate.draft === undefined || typeof candidate.draft === 'string')
           && (candidate.error === undefined || typeof candidate.error === 'string')
@@ -226,6 +234,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.executor_version == null || typeof candidate.executor_version === 'string')
           && (candidate.context_tokens == null || Number.isFinite(candidate.context_tokens))
           && (candidate.exit_code == null || Number.isInteger(candidate.exit_code))
+          && (candidate.exit_observed === undefined || candidate.exit_observed === true && candidate.exit_code !== undefined)
+          && (candidate.result_unknown === undefined || candidate.result_unknown === true && candidate.state === 'failed')
           && (candidate.init_seen === undefined || typeof candidate.init_seen === 'boolean')
           && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
           && (candidate.quota_tool_activity === undefined || typeof candidate.quota_tool_activity === 'boolean')
@@ -256,6 +266,40 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       // Sampling is passive. Turn recovery follows the same path even if the ledger cannot write.
     }
     return status;
+  }
+
+  async function stoppedStatus(active: ActiveRemoteTurn, projectId: string, observe: (status: NodeLeadTurnStatusResult) => void) {
+    let sent = await active.stopping;
+    let immediateRetry = true;
+    const remaining = () => (active.stopDeadline ?? 0) - performance.now();
+    while (remaining() > 0 && sameMachine(active)) {
+      if (sent === 'unconfirmed') {
+        active.stopping = requestStop(active, Math.max(1, Math.min(remaining(), STOP_REQUEST_MS)));
+        sent = await active.stopping;
+      }
+      if (remaining() <= 0) break;
+      const status = await pollStatus(active, projectId, Math.max(1, remaining()));
+      if (remaining() <= 0) break;
+      if (status) {
+        observe(status);
+        // A live reply can be the only contact before the stop budget expires. Do not
+        // sleep through it, but keep normal pacing if the node repeatedly refuses.
+        if (status.state === 'running' && sent !== 'accepted' && immediateRetry) {
+          sent = 'unconfirmed';
+          immediateRetry = false;
+          continue;
+        }
+        if (status.state === 'missing' && sent !== 'accepted') sent = 'unconfirmed';
+        if (status.state !== 'running' && status.state !== 'missing') {
+          active.exitVerified = status.exit_observed;
+          if (active.exitVerified && sent !== 'accepted') stops.forget(active);
+          return status;
+        }
+      }
+      await timers.setTimeout(Math.max(0, Math.min(pollIntervalMs, remaining())));
+      immediateRetry = true;
+    }
+    return undefined;
   }
 
   const runner: RemoteLeadTurnRunner = {
@@ -350,6 +394,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const isTypedQueryOnly = executionAuth.decision === 'host_typed_query_only';
 
       const turnId = ulid();
+      const expiresAt = now() + args.turnTimeoutMs;
       const deadline = performance.now() + args.turnTimeoutMs;
       const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
       const pauseEpoch = ledger.policy.pauseEpochTokenFor(args.projectId, args.leadId);
@@ -384,7 +429,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version
         ?? null;
       const active: ActiveRemoteTurn = {
-        turnId,
+        turnId, expiresAt,
         executor,
         executorVersion: typeof reportedExecVersion === 'string' && reportedExecVersion.trim() !== ''
           ? reportedExecVersion.trim()
@@ -397,6 +442,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         steers: new Map(),
       };
       activeTurns.set(key, active);
+      const cancelled = new Promise<undefined>(resolve => {
+        active.cancel.signal.addEventListener('abort', () => resolve(undefined), { once: true });
+      });
       const trace = (phase: string) => log(`lead_turn turn_id=${turnId} phase=${phase}`);
       let unknownSince: number | undefined;
       let failures = 0;
@@ -420,7 +468,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           : args.spec.target ? args.spec.target.cwd.path : machineRouterCwd(ledger.projectSources(args.projectId), args.machineUid, args.leadId ? ledger.findLead(args.leadId)?.default_source_id : null).path;
         const startAskedAt = performance.now();
         let undelivered: string | undefined;
-        const startResult = await nodes.send(
+        const startResult = await Promise.race([cancelled, nodes.send(
           args.machineId,
           {
             kind: 'lead_turn_start',
@@ -451,9 +499,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           // The original start may already be running. Query its ID and do not resend it.
           if (!active.cancel.signal.aborted) unknown(startAskedAt);
           return undefined;
-        });
+        })]);
 
-        if (undelivered !== undefined) {
+        if (!active.cancel.signal.aborted && undelivered !== undefined) {
           return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: undelivered };
         }
         if (!active.cancel.signal.aborted && startResult?.turn_id === turnId && startResult.started === false) {
@@ -487,8 +535,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         while (!active.cancel.signal.aborted && performance.now() < bounds()) {
           const wake = active.pollWake.signal;
           const askedAt = performance.now();
-          const status = await pollStatus(active, args.projectId,
-            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)));
+          const status = await Promise.race([cancelled, pollStatus(active, args.projectId,
+            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)))]);
           if (active.cancel.signal.aborted) break;
           // A missing turn can follow a restart or an as-yet unprocessed start.
           if (!status || status.state === 'missing') {
@@ -560,14 +608,14 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             return {
               ok: false,
               replied: false,
-              interrupted: true,
+              ...(status.exit_observed ? { interrupted: true } : { outcomeUnknown: true }),
               turnId,
               initSeen: status.init_seen ?? lastInitSeen,
               resumed: status.resumed ?? wasResumed,
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
-              error: status.error ?? '托管回合已中断',
+              error: status.exit_observed ? status.error ?? '托管回合已中断' : '未核实托管执行器已退出，回合结果待核实',
             };
           }
           if (status.state === 'failed') {
@@ -580,6 +628,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
+              ...(status.result_unknown ? { outcomeUnknown: true } : {}),
               ...(status.quota_tool_activity !== undefined ? { errorKind: 'quota' as const, toolActivity: status.quota_tool_activity }
                 : status.error_kind ? { errorKind: status.error_kind } : {}),
               error: status.error ?? '托管回合执行失败',
@@ -595,22 +644,33 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
         const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
         if (active.cancel.signal.aborted) {
-          await active.stopping;
+          const status = await stoppedStatus(active, args.projectId, update => {
+            confirmNewReceipts(update.confirmed_receipts);
+            reportedUsage = update.usage ?? reportedUsage;
+          });
+          const interrupted = status?.state === 'interrupted' && status.exit_observed === true;
           return {
             ok: false,
             replied: false,
-            interrupted: true,
+            ...(interrupted ? { interrupted: true, exitCode: status.exit_code } : { outcomeUnknown: true }),
             turnId,
-            initSeen: lastInitSeen,
-            resumed: wasResumed,
+            initSeen: status?.init_seen ?? lastInitSeen,
+            resumed: status?.resumed ?? wasResumed,
             toolsAdmitted,
             ...(reportedUsage ? { usage: reportedUsage } : {}),
-            error: '托管回合已中断',
+            error: interrupted ? '托管回合已中断' : '未核实托管回合已停止，回合结果待核实',
           };
         }
         const graceExpired = bounds() < deadline;
         trace(graceExpired ? 'disconnect_grace_expired' : 'deadline_expired');
-        await stopTurn(args.projectId, args.leadId);
+        if (graceExpired) await stopTurn(args.projectId, args.leadId);
+        else if (sameMachine(active)) {
+          // Preserve the one-shot timeout command. It never creates a retry window.
+          leadTurnAuth.revokeTurn(turnId);
+          pendingCredentials.delete(turnId);
+          await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: turnId },
+            commandTimeout(STOP_REQUEST_MS), () => sameMachine(active)).catch(() => {});
+        }
         return {
           ok: false,
           replied: false,
@@ -629,6 +689,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         leadTurnAuth.revokeTurn(turnId);
         pendingCredentials.delete(turnId);
         if (activeTurns.get(key)?.turnId === turnId) activeTurns.delete(key);
+        if (active.stopping && !active.exitVerified && (await active.stopping) !== 'accepted') stops.defer(active);
       }
     },
     stopTurn,
@@ -639,6 +700,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     runner,
     shouldHandle,
     credentialForTurn,
+    recordStop,
+    onNodePoll,
     stopTurn,
     steerTurn,
     activeCount: (): number => activeTurns.size,

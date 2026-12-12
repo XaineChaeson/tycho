@@ -5,6 +5,7 @@ import { PREVIEW_EDITABLE_SELECTOR } from '../shared/preview-keys.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 
+export const MAX_MESSAGE_ATTACHMENTS = 8;
 export const MAX_PROJECT_FILE_BYTES = 15 * 1024 * 1024;
 export const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_TURN_IMAGE_TOTAL_BYTES = 12 * 1024 * 1024;

@@ -12,6 +12,8 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 总控在「执行与模型」、分管在「分管与协作 → 编辑」单独选模型和推理强度。共用登录也能各选各的，账号档位和 Worker 不变。保存后下一轮生效，回到原聊天展开消息下的回执，分别核对本轮请求和运行时确认。执行器没报告的值显示「未确认」。
 
+你中断远程总控或分管时，主机会记住停止请求。主机重启后，只要还没到原回合的截止时间，就能向原登记机器补发该回合的停止命令。没能核实进程退出时，消息保留为待核实，不会自动重发。
+
 维护者可一次授权指定主线提交的发布或发布加 Host 升级。[发布与生产升级指南](https://xainechaeson.github.io/tycho/zh/how/operate-host/#授权发布与生产升级)
 
 Host 升级中断后，先按同一次尝试核对安装进度。兼容的 macOS 本地看守可以在 Worker 运行时切换客户端，其他环境等任务结束再换版。
@@ -80,6 +82,8 @@ DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选�
 dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/dsh@latest`。桌面版内置的 dsh 请在 DeepSeek Harness 桌面应用里更新。[节点操作指南](https://xainechaeson.github.io/tycho/zh/how/connect-machine/#更新-dsh)
 
 ## 使用文档
+
+换负责人后说「继续」时，即使尚未派单，负责人也能在同一话题里查回简短确认前的方案、后续更正和附件引用。已提交的操作和执行器收到的回执分别核对。[查看交接依据和读取范围](https://xainechaeson.github.io/tycho/zh/explain/memory/)
 
 [沿派发图查交付](https://xainechaeson.github.io/tycho/zh/how/trace-run/) · [账号与机器](https://xainechaeson.github.io/tycho/zh/how/connect-machine/) · [备份与恢复](https://xainechaeson.github.io/tycho/zh/how/operate-host/) · [命令和配置参考](https://xainechaeson.github.io/tycho/zh/reference/)
 

@@ -617,6 +617,9 @@ export interface NodeLeadTurnStartResult {
 // stand and decides from them whether the session that was asked in is worth resuming.
 export type NodeLeadTurnErrorKind = 'transient_network' | 'request_rejected';
 
+export const routerInterruptLine = (id: string): string =>
+  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
+
 export interface NodeLeadTurnStatusResult {
   turn_id: string;
   state: 'running' | 'completed' | 'failed' | 'interrupted' | 'missing';
@@ -630,6 +633,9 @@ export interface NodeLeadTurnStatusResult {
   resumed?: boolean;
   exit_code?: number | null;
   confirmed_receipts?: string[];
+  // Optional in v7. Old nodes can acknowledge a signal without observing the process close.
+  exit_observed?: true;
+  result_unknown?: true;
   steer_outcomes?: NodeLeadTurnSteerSettlement[];
   // What this turn used, one entry per model, as the executor itself reported it — the same
   // shape a Worker's round carries home. Absent when the turn reported none, and never

@@ -1828,6 +1828,7 @@ export async function startService(options: ServiceOptions) {
           const before = outputReady(machineId);
           const beforeIso = JSON.stringify(nodes.reportedIsolation(machineId));
           const command = nodes.poll(machineId, ...args);
+          remoteLeadTurns.onNodePoll(machineId);
           if (before !== outputReady(machineId) || beforeIso !== JSON.stringify(nodes.reportedIsolation(machineId))) {
             dispatcher.wake('node_output_admission');
           }

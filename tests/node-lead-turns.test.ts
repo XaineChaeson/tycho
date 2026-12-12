@@ -1,3 +1,4 @@
+// A stop acknowledgement cannot stand in for a native child closing.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -68,7 +69,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ jsonrpc: '2.0', id: m.id, result: { sessionId: m.params.sessionId || 'fake-agy-sess-1' } });
     return;
   }
+  if (m.method === 'session/cancel') {
+    send({ jsonrpc: '2.0', id: global.pending, result: { stopReason: 'cancelled' } });
+    return;
+  }
   if (m.method === 'session/prompt') {
+    if (JSON.stringify(m.params.prompt).includes('await cancellation')) {
+      global.pending = m.id;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting' } } } });
+      return;
+    }
     const text = JSON.stringify(m.params.prompt);
     if (text.includes('native action')) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId,
       update: { sessionUpdate: 'tool_call', toolCallId: 'write-1', title: 'write' } } });
@@ -136,6 +147,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(refused.started, false);
     assert.match(refused.error ?? '', /不支持的负责人执行器/);
   }
+  const waiting = { ...command, turn_id: 'stop-me', input_text: 'await cancellation' };
+  assert.equal((await mgr.start(waiting, { tools_token: 'ephemeral' })).started, true);
+  await waitUntil(() => mgr.status('stop-me').draft === 'waiting', 20_000);
+  assert.deepEqual(await mgr.stop('stop-me'), { stopped: false, state: 'running' });
+  assert.equal(mgr.status('stop-me').exit_observed, undefined);
+  await waitUntil(() => mgr.status('stop-me').state !== 'running', 20_000);
+  assert.equal(mgr.status('stop-me').state, 'interrupted');
+  assert.equal(mgr.status('stop-me').exit_observed, true);
+  assert.deepEqual(await mgr.stop('stop-me'), { stopped: true, state: 'interrupted' });
   const start = await mgr.start(command, { tools_token: 'ephemeral-tools-token' });
   assert.equal(start.started, true, start.error ?? '机器应当接纳这一次启动');
   await waitUntil(() => mgr.status('turn-reject-1').state !== 'running', 20_000);

@@ -1,3 +1,4 @@
+import { routerInterruptLine } from '../shared/node-protocol.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
 import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
@@ -568,9 +569,6 @@ function exchangeAuditText(input: string | readonly UserContentBlock[]): string 
   if (imageCount > 0) parts.push(`[附带 ${imageCount} 张图片，已作为多模态视觉输入发送]`);
   return parts.join('\n');
 }
-
-const interruptLine = (id: string): string =>
-  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
 
 const steerLine = (id: string, text: string): string =>
   `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'steer', text } })}\n`;
@@ -3204,45 +3202,28 @@ export function createSessionHost(options: SessionHostOptions) {
       const { promise, resolve } = Promise.withResolvers<void>();
       const timeout = setTimeout(() => giveUp(live, '中断没有得到确认'), controlTimeoutMs());
       live.control = { id, timer: timeout, resolve, done: promise };
-      writeLine(live, interruptLine(id));
+      writeLine(live, routerInterruptLine(id));
     }
     return true;
   }
 
   // One scope's turn, one project's turns, or every turn under way.
   function interrupt(projectId?: string, leadId?: string | null): boolean {
-    if (projectId !== undefined) {
-      if (leadId !== undefined) {
-        const d = drivers.get(scopeKey(projectId, leadId));
-        if (!d) return false;
-        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-          return true;
-        }
-        return interruptDriver(d);
-      }
-      let any = false;
-      for (const d of everyDriver()) {
-        if (d.projectId !== projectId) continue;
-        if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-          void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-          any = true;
-        } else {
-          any = interruptDriver(d) || any;
-        }
-      }
-      return any;
+    if (projectId !== undefined && leadId !== undefined) {
+      const d = drivers.get(scopeKey(projectId, leadId));
+      return d ? interruptScope(d) : false;
     }
     let any = false;
     for (const d of everyDriver()) {
-      if (d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
-        void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
-        any = true;
-      } else {
-        any = interruptDriver(d) || any;
-      }
+      if (projectId === undefined || d.projectId === projectId) any = interruptScope(d) || any;
     }
     return any;
+  }
+
+  function interruptScope(d: Driver): boolean {
+    if (!d.remoteActive || !options.remoteLeadTurn?.stopTurn) return interruptDriver(d);
+    void options.remoteLeadTurn.stopTurn(d.projectId, d.leadId);
+    return true;
   }
 
   // §4: a call belongs to the process whose token it shows, the turn that process is in, the
@@ -3373,7 +3354,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (opts.interrupt && d.turn) {
         interruptDriver(d);
         if (d.draining) await Promise.race([d.draining, sleep(stopGraceMs())]);
-      } else if (opts.interrupt && d.remoteActive && d.leadId && options.remoteLeadTurn?.stopTurn) {
+      } else if (opts.interrupt && d.remoteActive && options.remoteLeadTurn?.stopTurn) {
         await options.remoteLeadTurn.stopTurn(d.projectId, d.leadId).catch(() => {});
       }
       if (d.proc && (opts.interrupt || !d.turn)) {
