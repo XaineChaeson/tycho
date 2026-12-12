@@ -284,6 +284,26 @@ test('moving a machine into and out of the ordered selection keeps keyboard focu
   expect(scroll).toHaveBeenCalledWith({block:'nearest', inline:'nearest'});
 });
 
+test('clearing the last priority keeps the focused row attached and ready for undo', async () => {
+  const {user} = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const target = screen.getByRole('checkbox', {name:'node-5'});
+  await user.click(target);
+  const removed: Node[] = [];
+  const observer = new MutationObserver(records => {
+    for (const record of records) removed.push(...record.removedNodes);
+  });
+  observer.observe(target.closest('fieldset')!, {subtree:true, childList:true});
+  await user.keyboard(' ');
+  observer.disconnect();
+  expect(removed.some(node => node.contains(target))).toBe(false);
+  expect(target).not.toBeChecked();
+  expect(target).toHaveFocus();
+  await user.keyboard(' ');
+  expect(target).toBeChecked();
+});
+
 test('checking one target leaves other controls and their native state untouched', async () => {
   const {user} = openAgent();
   await openSection(user, '执行与模型');

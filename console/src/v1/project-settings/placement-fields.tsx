@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { moveItem } from '@/lib/projects';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, Placement } from '@/lib/types';
@@ -70,9 +70,11 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
   edit: (key: 'placement_machines', value: string[]) => void;
 }) {
   const {t} = useI18n();
+  const [cleared, setCleared] = useState<string | null>(null);
   const moved = useRef<HTMLInputElement | null>(null);
   function change(input: HTMLInputElement, id: string) {
     moved.current = input;
+    setCleared(input.checked ? null : byRef.get(id)?.uid ?? null);
     edit('placement_machines', input.checked ? [...refs, id] : refs.filter(ref => ref !== id));
   }
   const toggle = useRef(change);
@@ -84,15 +86,21 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
       input.closest('label')?.scrollIntoView({block:'nearest', inline:'nearest'});
   });
   const selected = new Set(refs);
-  const ordered = refs.concat(machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid));
+  // Keep the last cleared row next to the priorities. Moving a focused DOM node
+  // back across the entire list forces the browser to blur and restore focus.
+  const available = machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid);
+  const ordered = refs.concat(cleared ? moveItem(available, available.indexOf(cleared), 0) : available);
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
     <legend className="px-1 text-xs font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
-    <div className={`grid min-w-0 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
+    <div className={`grid min-w-0 px-1 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
       ordered.length > 12 ? 'h-56 [contain:strict]' : 'max-h-56'}`}>
       {ordered.map((ref, index) => {
+        const machine = byRef.get(ref);
         const checked = index < refs.length;
-        return <div key={ref} className="flex min-w-0 flex-wrap items-center gap-2">
-          <MachineChoice id={ref} machine={byRef.get(ref)}
+        // A legacy name and the registration UID can coexist in a saved selection.
+        const key = machine && !selected.has(machine.uid) ? machine.uid : ref;
+        return <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
+          <MachineChoice id={ref} machine={machine}
             rank={checked ? index + 1 : 0} toggle={toggle}/>
           {checked && index > 0 && <button type="button" className="min-h-10 px-2 text-[var(--accent)]" onClick={() =>
             edit('placement_machines', moveItem(refs, index, index - 1))}>{t('v1.placement.moveUp')}</button>}
