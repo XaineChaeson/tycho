@@ -32,7 +32,9 @@ async function checkHistory(page: Page, input: 'keyboard' | 'mouse') {
     const resume = page.getByRole('link', { name: '返回当前对话' });
     const draft = '请接着核对当前对话的交接记录';
     const identity = page.getByRole('link', { name: /当前响应/ });
-    const responding = await identity.innerText();
+    // This fixture's login was removed. The first render can still show a loading label.
+    const responding = '当前响应 · 未知登录 · 使用执行器默认档位';
+    await expect(identity).toHaveText(responding);
     await composer.pressSequentially(draft);
     await expect(composer).toHaveValue(draft);
     const current = await picker.inputValue();
