@@ -1,3 +1,7 @@
+import {
+  commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
+} from './node-delivery.ts';
+export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
 import { readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
@@ -96,65 +100,6 @@ export type JoinDecision =
   | { state: 'approved'; machine: MachineRecord; join: PendingJoinView }
   | { state: 'rejected'; join: PendingJoinView }
   | { state: 'expired' | 'handled' | 'missing' };
-
-export class NodeAway extends Error {
-  override name = 'NodeAway';
-  readonly phase: CommandDeliveryPhase;
-
-  constructor(message: string, phase: CommandDeliveryPhase = 'queued') {
-    super(message);
-    this.phase = phase;
-  }
-}
-
-// The machine took the command and answered that it could not do it. Told apart from
-// NodeAway because the two are different facts about the machine: one was here and failed,
-// the other never said anything (runner/host.ts's ListingFailed).
-export class NodeRefused extends Error {
-  override name = 'NodeRefused';
-}
-
-type CommandDeliveryPhase = 'queued' | 'handed_out' | 'received';
-
-export class NodeCommandTimeout extends Error {
-  override name = 'NodeCommandTimeout';
-  readonly phase: CommandDeliveryPhase;
-
-  constructor(message: string, phase: CommandDeliveryPhase) {
-    super(message);
-    this.phase = phase;
-  }
-}
-
-function commandDeliveryPhase(delivery: Delivery): CommandDeliveryPhase {
-  return delivery.received ? 'received' : delivery.everHandedOut ? 'handed_out' : 'queued';
-}
-
-function commandTrace(command: NodeCommand): string {
-  return `command_id=${command.id} kind=${command.kind}${'turn_id' in command ? ` turn_id=${command.turn_id}` : ''}`;
-}
-
-interface Delivery {
-  // Which machine was given the command: an answer is only that machine's to give (§8.2).
-  machineId: string;
-  // What was handed over, kept whole for the one command that may not be handed over twice.
-  command: NodeCommand;
-  // Written into a connection. Not delivered yet: only the machine's own next poll says it
-  // took it, and one it does not name is one it never saw (shared/node-protocol.ts).
-  handedOut: boolean;
-  everHandedOut: boolean;
-  // The machine has named it, or answered it: from here on it is in flight, and the answer
-  // to a command that never comes back is a state question, never a second send.
-  received: boolean;
-  bypasses: number;
-  waiters: Set<CommandWaiter>;
-}
-
-interface CommandWaiter {
-  resolve(value: unknown): void;
-  reject(err: Error): void;
-  timer: NodeJS.Timeout;
-}
 
 interface Waiting {
   resolve(command: NodeCommand | null): void;
@@ -962,7 +907,7 @@ export function createNodes(options: NodeOptions) {
   const draining = (machineId: string) => connected(machineId) &&
     awaitingRelease(options.hostRelease, online.get(machineId), releases.get(machineId)?.report, now(), refused.has(machineId));
 
-  function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
+  function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number, canDeliver?: () => boolean): Promise<unknown> {
     if (!steady()) {
       dropEverything();
       return Promise.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
@@ -974,7 +919,7 @@ export function createNodes(options: NodeOptions) {
       each.kind === 'lead_turn_status' && each.turn_id === command.turn_id && pending.get(each.id)?.everHandedOut === false);
     const existing = match ? pending.get(match.id) : undefined;
     const delivery: Delivery = existing ?? {
-      machineId, command: { ...command, id: randomUUID() }, handedOut: false, everHandedOut: false,
+      machineId, canDeliver, command: { ...command, id: randomUUID() }, handedOut: false, everHandedOut: false,
       received: false, bypasses: 0, waiters: new Set(),
     };
     const full = delivery.command;
@@ -1143,18 +1088,25 @@ export function createNodes(options: NodeOptions) {
 
   function takeQueued(machineId: string): NodeCommand | undefined {
     const queue = queued.get(machineId);
-    if (queue && draining(machineId)) {
+    if (!queue) return;
+    if (draining(machineId)) {
       for (const command of queue.filter(item => startsWork(item.kind))) {
         const delivery = pending.get(command.id);
         if (delivery && !delivery.everHandedOut) settle(delivery, waiter => waiter.reject(new NodeAway('机器正在换版，等待新版本报到')));
       }
     }
-    while (queue && queue.length > 0) {
+    while (queue.length > 0) {
       const head = queue[0]!;
       const delivery = pending.get(head.id);
       // A command the caller gave up on is not delivered, and neither is one the machine
       // has already named: nothing is ever delivered twice.
       if (!delivery || delivery.received) {
+        queue.shift();
+        continue;
+      }
+      // Recheck after queueing, including a lost cursor that put this command back.
+      if (delivery?.canDeliver && !delivery.canDeliver()) {
+        settle(delivery, waiter => waiter.reject(new NodeAway('命令的有效期或机器登记已变化', commandDeliveryPhase(delivery))));
         queue.shift();
         continue;
       }
@@ -1164,7 +1116,8 @@ export function createNodes(options: NodeOptions) {
         const next = queue.findIndex((each) => each.kind !== 'lead_turn_status' && pending.get(each.id)?.received === false);
         if (next > 0) {
           delivery.bypasses++;
-          return queue.splice(next, 1)[0];
+          queue.unshift(...queue.splice(next, 1));
+          continue;
         }
       }
       return queue.shift();

@@ -1,3 +1,4 @@
+import { leadStopStore } from './lead-stops.ts';
 import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
 export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
@@ -3332,10 +3333,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     db.run(
       `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
        ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-      ulid(),
-      nowIso(),
-      key,
-      JSON.stringify(value),
+      ulid(), nowIso(), key, JSON.stringify(value),
     );
   }
 
@@ -4281,6 +4279,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // over them, and the cleanup of registrations whose history has run out
     // (`service/pool-lifecycle-store.ts`).
     ...poolLifecycle,
+    leadStops: leadStopStore(db, write),
     // When the Host's own background jobs last ran, by key (service/host-job-watermarks.ts):
     // one `setting` row each, so a restart resumes the cadence instead of starting it over.
     jobWatermark: (key: string): unknown => readSetting<unknown>(key, null),
