@@ -123,6 +123,51 @@ test('an uncertain start and a brief disconnect keep the original turn and grant
   assert.deepEqual(h.changed, [true, false]);
 });
 
+test('accepting a stop command without exit evidence leaves the interrupted request unknown', { timeout: 8000 }, async (t) => {
+  const h = hostedLead(t);
+  const first = h.poll();
+  const finished = h.run();
+  const start = await first;
+  assert.equal(start?.kind, 'lead_turn_start');
+  h.report(start.id, { turn_id: start.turn_id, started: true });
+  const status = await h.poll(start.id);
+  assert.equal(status?.kind, 'lead_turn_status');
+  h.report(status.id, { turn_id: start.turn_id, state: 'running' });
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  const stop = await h.poll(status.id);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  h.report(stop.id, { stopped: true, state: 'interrupted' });
+  await stopping;
+  const probe = await h.poll(stop.id);
+  assert.equal(probe?.kind, 'lead_turn_status');
+  h.report(probe.id, { turn_id: start.turn_id, state: 'interrupted' });
+  const result = await finished;
+  assert.equal(result.outcomeUnknown, true);
+  assert.equal(result.interrupted, undefined);
+});
+
+test('cancellation can verify exit while the original start acknowledgement is still missing', async (t) => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(performance, 'now', () => Date.now());
+  const first = h.poll();
+  const finished = h.run();
+  const start = await first;
+  assert.equal(start?.kind, 'lead_turn_start');
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  const stop = await h.poll(start.id);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  h.report(stop.id, { stopped: false, state: 'running' });
+  await stopping;
+  await nextTurn();
+  assert.equal(h.nodes.status().queued, 1, 'verify exit without waiting for the old start timeout');
+  const probe = await h.poll(stop.id);
+  assert.equal(probe?.kind, 'lead_turn_status');
+  h.report(probe.id, { turn_id: start.turn_id, state: 'interrupted', exit_observed: true, exit_code: null });
+  assert.equal((await finished).interrupted, true);
+  t.mock.timers.tick(120);
+});
+
 for (const expiry of ['deadline', 'disconnect grace']) {
   test(`settles unknown at the ${expiry} and attempts to stop the original turn`, { timeout: 8000 }, async (t) => {
     const h = hostedLead(t, expiry === 'deadline' ? 4000 : 280);
@@ -498,9 +543,21 @@ test('healthy polling slows within its budget and wakes for steer and stop', asy
   const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
   const stop = await h.poll(cursor);
   assert.equal(stop?.kind, 'lead_turn_stop');
-  h.report(stop.id, {});
+  const [received, unconfirmed] = ['A'.repeat(26), 'B'.repeat(26)];
+  for (const id of [received!, unconfirmed!]) {
+    h.ledger.startRouterCall({ id, name: 'get_project', request: '{}', projectId: h.projectId,
+      messageId: h.defaults.message.id, messageIds: [h.defaults.message.id], contextId: h.defaults.context.id });
+    h.ledger.finishRouterCall(id, 'returned', '{}');
+  }
+  h.report(stop.id, { confirmed_receipts: [unconfirmed] });
   await stopping;
+  const proof = await h.poll(stop.id);
+  assert.equal(proof?.kind, 'lead_turn_status');
+  h.report(proof.id, { turn_id: start.turn_id, state: 'interrupted', exit_code: null, exit_observed: true,
+    confirmed_receipts: [received] });
   assert.equal((await finished).interrupted, true);
+  assert.equal(h.ledger.routerCall(h.projectId, received!)?.receipt_confirmed, true);
+  assert.equal(h.ledger.routerCall(h.projectId, unconfirmed!)?.receipt_confirmed, false);
 });
 
 test('a steady polling interval is clipped at the turn deadline', async (t) => {

@@ -6,6 +6,9 @@ import type { Adapter, Tier } from '../adapters/types.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { RouterUnavailable } from './router-unavailable.ts';
 
+export const routerInterruptLine = (id: string): string =>
+  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
+
 export function codexRouterCommand() {
   if (!existsSync(join(import.meta.dirname, 'router-codex.ts'))) throw new RouterUnavailable('Codex 负责人传输尚未安装');
   const found = launchOf(['codex'], process.env);
@@ -20,8 +23,8 @@ export function geminiRouterCommand() {
   return found;
 }
 
-export function nativeRouterCommand(executor: string, adapter: Adapter) {
-  const found = launchOf([executor], process.env, process.platform, { places: adapter.installs });
+export function nativeRouterCommand(command: string) {
+  const found = launchOf([command], process.env);
   if (found.verbatim) throw new RouterUnavailable('负责人需要可直接启动的 CLI');
   return found;
 }
@@ -47,7 +50,7 @@ export function routerBridgeTierFields(tier: Tier | undefined, gemini: boolean) 
 
 export function savedRouterCommand(executor: string, adapter?: Adapter): string | null | undefined {
   try {
-    if (adapter?.nativeRouterBridge) return nativeRouterCommand(executor, adapter).found ?? null;
+    if (adapter?.nativeRouterBridge) return nativeRouterCommand(adapter.nativeRouterBridge.command).found ?? null;
     if (executor === 'codex') return launchOf(['codex'], process.env).found ?? null;
     if (executor === 'gemini') return launchOf(['agy'], process.env, process.platform, { places: geminiAdapter.installs }).found ?? null;
   } catch { return null; }

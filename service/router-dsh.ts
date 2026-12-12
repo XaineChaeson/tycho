@@ -124,6 +124,7 @@ async function run(config: DshLeadConfig): Promise<void> {
   try {
     const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
     if (!dshLeadHandshake(init)) throw new Error('dsh 缺少已核验的负责人协议');
+    const imageInput = dshRecord(dshRecord(init.agentCapabilities).promptCapabilities).image === true;
     const workspace = {
       cwd: config.cwd ?? process.cwd(),
       mcpServers: [{
@@ -160,15 +161,24 @@ async function run(config: DshLeadConfig): Promise<void> {
         fail('同一会话不能并行处理请求');
         return;
       }
-      const blocks = parts.map(dshRecord);
-      if (!blocks.length || blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) {
-        emit({ type: 'result', is_error: true, result: 'dsh 负责人目前只接收文字' });
+      const blocks = parts.map((value) => {
+        const block = dshRecord(value);
+        if (block.type === 'text' && typeof block.text === 'string') return { type: 'text', text: block.text };
+        const source = dshRecord(block.source);
+        if (imageInput && block.type === 'image' && source.type === 'base64'
+          && typeof source.data === 'string' && typeof source.media_type === 'string') {
+          return { type: 'image', data: source.data, mimeType: source.media_type };
+        }
+        return undefined;
+      });
+      if (!blocks.length || blocks.includes(undefined)) {
+        emit({ type: 'result', is_error: true, result: 'dsh 当前线路无法接收这个对话附件' });
         return;
       }
       const current: ActiveTurn = { text: '' };
       turn = current;
       try {
-        const end = await rpc('session/prompt', { sessionId, prompt: blocks.map(({ type, text }) => ({ type, text })) });
+        const end = await rpc('session/prompt', { sessionId, prompt: blocks });
         const cancelled = end.stopReason === 'cancelled';
         if (current.interrupted !== undefined) control(current.interrupted, cancelled);
         if (end.stopReason === 'end_turn' && current.interrupted === undefined) {

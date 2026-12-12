@@ -5,6 +5,7 @@ import { dshCredential, dshProvider } from './dsh-provider.ts';
 import type { NativeRouterBridge } from './types.ts';
 
 export const dshNativeRouterBridge: NativeRouterBridge = {
+  command: 'dsh-lead-preview',
   script: fileURLToPath(new URL('../service/router-dsh.ts', import.meta.url)),
   prepare({ home, provider, tierText, credential }) {
     if (!provider || !credential) throw new Error('dsh 负责人候选需要配置托管线路');

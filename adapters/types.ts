@@ -279,6 +279,7 @@ export interface MachineSignIn {
 export type Provider = Readonly<Record<string, unknown>>;
 
 export interface NativeRouterBridge {
+  command: string;
   script: string;
   prepare(input: {
     home: string;

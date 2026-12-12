@@ -3,6 +3,13 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dshLeadFailure, dshLeadReady } from '../adapters/dsh-lead.ts';
+import { npmCmdScript } from '../node/launch.ts';
+import { previewWindowsShim } from '../scripts/dsh-lead-preview.ts';
+
+test('Windows can resolve the separate lead preview command directly to its Node entry', () => {
+  assert.equal(npmCmdScript('C:\\preview\\bin\\dsh-lead-preview.cmd', () => previewWindowsShim('dsh-lead-preview.mjs')),
+    'C:\\preview\\bin\\dsh-lead-preview.mjs');
+});
 
 test('only the negotiated native version and exact registered tool names may start a lead', () => {
   const protocol = { _meta: { tychoLead: { version: 1, receipts: true } } };

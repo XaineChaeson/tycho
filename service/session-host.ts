@@ -1,6 +1,6 @@
 import { RouterUnavailable } from './router-unavailable.ts';
 export { RouterUnavailable } from './router-unavailable.ts';
-import { routerBridgeTierFields } from './router-commands.ts';
+import { routerBridgeTierFields, routerInterruptLine } from './router-commands.ts';
 import { nativeRouterLaunch } from './native-router-launch.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
@@ -561,8 +561,6 @@ function exchangeAuditText(input: string | readonly UserContentBlock[]): string 
   return parts.join('\n');
 }
 
-const interruptLine = (id: string): string =>
-  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`;
 
 const steerLine = (id: string, text: string): string =>
   `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'steer', text } })}\n`;
@@ -3219,7 +3217,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const { promise, resolve } = Promise.withResolvers<void>();
       const timeout = setTimeout(() => giveUp(live, '中断没有得到确认'), controlTimeoutMs());
       live.control = { id, timer: timeout, resolve, done: promise };
-      writeLine(live, interruptLine(id));
+      writeLine(live, routerInterruptLine(id));
     }
     return true;
   }

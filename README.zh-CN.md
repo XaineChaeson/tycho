@@ -32,7 +32,7 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 主机把来件、要求和结果记入 SQLite。项目负责人可以直接回答，也可以选可用的机器和登录派活，节点上的原生执行器负责执行。关闭浏览器后主机和节点继续工作。回来打开智能体的「线程」，可以核对某一轮的报告和独立复核结论。
 
-DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选择支持负责人会话的执行器。原生 dsh 负责人的候选方案只用于隔离验收。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
+DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选择支持负责人会话的执行器。原生 dsh 负责人候选可用独立入口做隔离验收。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
 
 | 决定 | 去哪里核对 |
 | --- | --- |

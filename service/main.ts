@@ -1244,7 +1244,7 @@ export async function startService(options: ServiceOptions) {
       }
       const native = adapters[executor]?.nativeRouterBridge;
       if (executor === 'gemini' || (native && isRouterExecutor(executor))) {
-        const found = native ? nativeRouterCommand(executor, adapters[executor]!) : geminiRouterCommand();
+        const found = native ? nativeRouterCommand(native.command) : geminiRouterCommand();
         const provider = accounts.get(account)?.provider;
         const baseUrl = native ? undefined : geminiBaseUrl(provider);
         return {

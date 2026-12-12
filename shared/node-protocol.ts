@@ -604,6 +604,9 @@ export interface NodeLeadTurnStatusResult {
   resumed?: boolean;
   exit_code?: number | null;
   confirmed_receipts?: string[];
+  // Optional in v7. Old nodes can acknowledge a signal without observing the process close.
+  exit_observed?: true;
+  result_unknown?: true;
   steer_outcomes?: NodeLeadTurnSteerSettlement[];
   // What this turn used, one entry per model, as the executor itself reported it — the same
   // shape a Worker's round carries home. Absent when the turn reported none, and never

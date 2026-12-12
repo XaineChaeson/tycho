@@ -6,30 +6,43 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { connect, createServer as createRelay, type Socket } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dshAdapter } from '../adapters/dsh.ts';
 import { dshNativeRouterBridge } from '../adapters/dsh-lead.ts';
-import { createClient } from '../node/client.ts';
-import type { HostProcesses } from '../node/hostprocess.ts';
+import { previewWindowsShim } from '../scripts/dsh-lead-preview.ts';
 import { signIn, stage, until } from './stage.ts';
 
 const cli = process.env.TYCHO_TEST_DSH_LEAD_CLI;
-const idleProcesses: HostProcesses = {
-  alive: () => false, startOf: async () => undefined, descendants: async () => [],
-  tagged: async () => [], endTree: async () => {}, endGroup: async () => {},
-};
+const entry = process.env.TYCHO_TEST_DSH_LEAD_ENTRY;
+const windows = process.platform === 'win32';
 const actor = { actor: 'test' };
+const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex');
 
 test('patched native dsh uses normal settings and chat for all four placement/scope combinations', {
-  skip: !cli || process.platform === 'win32',
+  skip: entry === undefined && (cli === undefined || windows),
 }, async t => {
-  assert(cli && existsSync(cli));
+  const dsh = entry ?? cli!;
+  assert(existsSync(dsh));
+  const argv = entry ? [process.execPath, entry] : [dsh];
+  let closePeer: (() => Promise<void>) | undefined;
+  t.after(async () => { await closePeer?.(); });
   const { start, project, dataDir } = stage(t, {});
   const bin = join(dataDir, 'bin');
   mkdirSync(bin);
-  const executable = "'" + cli.replaceAll("'", "'\"'\"'") + "'";
-  writeFileSync(join(bin, 'dsh'), `#!/bin/sh\nif [ -n "$DSH_HOME" ] && [ "$2" = acp ]; then\n  echo $$ > "\${DSH_HOME%/*}/fixture-pid"\nfi\nexec ${executable} "$@"\n`, { mode: 0o700 });
+  if (windows) {
+    writeFileSync(join(bin, 'dsh-fixture.mjs'), `const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); await runCli();\n`);
+    for (const command of ['dsh', dshNativeRouterBridge.command]) {
+      writeFileSync(join(bin, command + '.cmd'), previewWindowsShim('dsh-fixture.mjs'));
+    }
+  } else {
+    const executable = argv.map(each => "'" + each.replaceAll("'", "'\"'\"'") + "'").join(' ');
+    for (const command of ['dsh', dshNativeRouterBridge.command]) {
+      writeFileSync(join(bin, command), `#!/bin/sh\nif [ -n "$DSH_HOME" ] && [ "$2" = acp ]; then\n  echo $$ > "\${DSH_HOME%/*}/fixture-pid"\nfi\nexec ${executable} "$@"\n`, { mode: 0o700 });
+    }
+  }
   process.env.PATH = bin + delimiter + process.env.PATH;
   assert.equal(dshAdapter.canRoute, false);
   dshAdapter.canRoute = true;
@@ -39,6 +52,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   let hold = false;
   let incoming = Promise.withResolvers<void>();
   let heldClosed = false;
+  let releaseHold: (() => void) | undefined;
   let mode: 'normal' | 'read' | 'repeat' | 'replay' | 'denied' | 'quota' | 'rate' | 'drop-before' | 'drop-after' = 'normal';
   const model = 'lead-fixture-route';
   const homeGateway = createServer(async (req, res) => {
@@ -54,9 +68,15 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     const text = JSON.stringify(body.messages);
     const tools = (body.tools ?? []).map(({ name }) => name);
     requests.push({ text, tools, model: body.model });
-    if (hold) res.once('close', () => { heldClosed = true; });
-    incoming.resolve();
-    if (hold) return;
+    if (hold) {
+      const held = Promise.withResolvers<boolean>();
+      releaseHold = () => held.resolve(true);
+      res.once('close', () => { heldClosed = true; held.resolve(false); });
+      incoming.resolve();
+      if (!await held.promise) return;
+    } else {
+      incoming.resolve();
+    }
     if (mode === 'quota' || mode === 'rate') {
       res.writeHead(mode === 'quota' ? 402 : 429, { 'content-type': 'application/json', 'retry-after': '1' })
         .end(JSON.stringify({ type: 'error', error: { type: mode === 'quota' ? 'insufficient_quota' : 'rate_limit_error',
@@ -91,7 +111,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   assert(address && typeof address !== 'string');
   const port = address.port;
   const provider = (id: string) => ({ line: 'custom', api: 'anthropic-messages', baseURL: `http://127.0.0.1:${port}`,
-    models: [{ id }] });
+    models: [{ id, image: true }] });
   const tierText = (id: string) => `- id: agent-default-model\n  config:\n    provider: tycho\n    model: ${id}\n`;
 
   await t.test('refuses a prompt before any model request if MCP cannot start', { timeout: 60_000 }, async () => {
@@ -103,11 +123,11 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     });
     const readinessConfig = join(readinessHome, 'bridge.json');
     writeFileSync(readinessConfig, JSON.stringify({
-      argv: [cli], cwd: readinessHome, prompt: 'Disposable test', tools: ['get_project'], profile,
+      argv, cwd: readinessHome, prompt: 'Disposable test', tools: ['get_project'], profile,
       mcp: { command: join(readinessHome, 'missing-mcp'), args: [], env: {} },
     }));
     const blocked = spawn(process.execPath, [dshNativeRouterBridge.script, '--config', readinessConfig], {
-      env: { PATH: process.env.PATH, ...credentialEnv }, stdio: ['pipe', 'pipe', 'ignore'],
+      env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ...credentialEnv }, stdio: ['pipe', 'pipe', 'ignore'],
     });
     t.after(() => { if (blocked.exitCode === null) blocked.kill('SIGKILL'); });
     const blockedResult = once(blocked, 'close');
@@ -134,7 +154,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       fault.fired.resolve(nativePid);
       if (fault.before) throw new Error('fixture stopped before task commit');
     },
-  } });
+  } }, { settings: { 'node.commandTimeoutMs': 10_000 } });
   const ui = await signIn(service);
   async function createAccount(name: string, selectedModel: string) {
     const create = await ui.post('/api/accounts', {
@@ -150,8 +170,9 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     method: 'PUT', headers: { Cookie: ui.cookie, Origin: ui.base, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const projectEndpoint = '/api/projects/' + pid;
-  async function say(text: string, lead?: string) {
-    const response = await ui.post('/api/messages', { text, project_id: pid, ...(lead ? { lead_id: lead } : {}) });
+  async function say(text: string, lead?: string, attachment?: string) {
+    const response = await ui.post('/api/messages', { text, project_id: pid, ...(lead ? { lead_id: lead } : {}),
+      ...(attachment ? { attachment_ids: [attachment] } : {}) });
     assert.equal(response.ok, true);
     return (await response.json() as { id: string }).id;
   }
@@ -161,7 +182,8 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   }, 'dsh settles ' + service.ledger.getMessage(id).text);
   let leadId = '';
   let nextAccount = '';
-  await t.test('Host scopes preserve history, grants and committed tool receipts', { timeout: 60_000 }, async () => {
+  let link: Awaited<ReturnType<typeof interruptibleLink>>;
+  await t.test('Host scopes preserve history, grants and committed tool receipts', { timeout: 60_000 }, async t => {
     const claudeMessage = await say('Prior Claude answer');
     assert.equal(await state(claudeMessage), 'processed');
     const priorTask = service.ledger.createTask({
@@ -185,6 +207,33 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     assert.equal(service.ledger.currentContext(pid)?.session_ref, first.session_ref);
     assert(requests.at(-1)?.text.includes('saved-seed-answer'));
     assert(requests.every(req => req.model === model && req.tools.length > 0 && req.tools.every(name => name.startsWith('mcp__tycho__'))));
+
+    const upload = await fetch(ui.base + projectEndpoint + '/files', {
+      method: 'POST', headers: { Cookie: ui.cookie, Origin: ui.base, 'Content-Type': 'image/png', 'X-File-Name': 'fixture.png' },
+      body: png,
+    });
+    assert.equal(upload.status, 201);
+    const { file } = await upload.json() as { file: { id: string } };
+    const withImage = await say('read the attached image', undefined, file.id);
+    assert.equal(await state(withImage), 'processed');
+    assert(requests.at(-1)?.text.includes(png.toString('base64')));
+    assert(!JSON.stringify(service.ledger.routerTurnTrace(pid, withImage, null)).includes(png.toString('base64')));
+
+    const beforeSideAsk = requests.length;
+    const sideAsk = await ui.post(projectEndpoint + '/side-ask', { question: 'read-only side question' });
+    assert.equal(sideAsk.ok, false);
+    assert.equal(requests.length, beforeSideAsk);
+
+    hold = true;
+    incoming = Promise.withResolvers();
+    const original = await say('keep the original native turn');
+    await incoming.promise;
+    const queued = await say('queue this message while dsh is busy');
+    assert.equal(service.ledger.getMessage(queued).state, 'received');
+    hold = false;
+    releaseHold?.();
+    assert.equal(await state(original), 'processed');
+    assert.equal(await state(queued), 'processed');
 
     const leadResponse = await ui.post(projectEndpoint + '/leads', { name: 'Fixture domain', charter: 'Observe test data',
       router_account: account, router_tier: 'standard' });
@@ -231,32 +280,34 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       assert(requests[switchStart]?.text.includes(remembered), 'first native input should include ' + remembered);
     }
 
-    const tasks = () => service.ledger.listTasks({ projectId: pid });
-    for (const failure of ['drop-before', 'drop-after'] as const) {
-      const afterCommit = failure === 'drop-after';
-      mode = failure;
-      const fired = Promise.withResolvers<number>();
-      cut = { before: !afterCommit, fired };
-      const input = await say(failure + '-commit');
-      const nativePid = await fired.promise;
-      if (afterCommit) process.kill(nativePid, 'SIGKILL');
+    await t.test('native process loss before commit and after commit before receipt', { skip: windows }, async () => {
+      const tasks = () => service.ledger.listTasks({ projectId: pid });
+      for (const failure of ['drop-before', 'drop-after'] as const) {
+        const afterCommit = failure === 'drop-after';
+        mode = failure;
+        const fired = Promise.withResolvers<number>();
+        cut = { before: !afterCommit, fired };
+        const input = await say(failure + '-commit');
+        const nativePid = await fired.promise;
+        if (afterCommit) process.kill(nativePid, 'SIGKILL');
+        mode = 'normal';
+        assert.equal(await state(input), 'unverified');
+        assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
+        const call = service.ledger.routerTurnTrace(pid, input, null).calls.find(row => row.name === 'create_task');
+        assert(call);
+        assert.equal(call.committed.filter(change => change.action === 'task.create').length, Number(afterCommit));
+        assert.equal(call.receipt_confirmed, false);
+        assert.equal(service.ledger.quotaRetryUsed(input), false);
+      }
+      mode = 'replay';
+      const replay = await say('retry the committed operation');
+      assert.equal(await state(replay), 'processed');
+      assert.equal(tasks().filter(task => task.title === 'After commit').length, 1);
+      const replayed = service.ledger.routerTurnTrace(pid, replay, null).calls.find(call => call.name === 'create_task');
+      assert(replayed?.receipt_confirmed);
+      assert.deepEqual(replayed.committed, []);
       mode = 'normal';
-      assert.equal(await state(input), 'unverified');
-      assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
-      const call = service.ledger.routerTurnTrace(pid, input, null).calls.find(row => row.name === 'create_task');
-      assert(call);
-      assert.equal(call.committed.filter(change => change.action === 'task.create').length, Number(afterCommit));
-      assert.equal(call.receipt_confirmed, false);
-      assert.equal(service.ledger.quotaRetryUsed(input), false);
-    }
-    mode = 'replay';
-    const replay = await say('retry the committed operation');
-    assert.equal(await state(replay), 'processed');
-    assert.equal(tasks().filter(task => task.title === 'After commit').length, 1);
-    const replayed = service.ledger.routerTurnTrace(pid, replay, null).calls.find(call => call.name === 'create_task');
-    assert(replayed?.receipt_confirmed);
-    assert.deepEqual(replayed.committed, []);
-    mode = 'normal';
+    });
 
   });
 
@@ -268,13 +319,21 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       id: 'isolated-node', host: 'isolated-node', nodeId,
       tokenHash: createHash('sha256').update(machineToken).digest('hex'), platform: process.platform, source: null, ephemeral: false,
     }, actor);
-    const node = createClient({
-      dataDir: join(dataDir, 'node-test'), origin: ui.base, token: machineToken,
-      facts: { node_id: nodeId, name: machine.id, platform: process.platform, hostname: machine.id }, procs: idleProcesses, log: message => t.diagnostic(message),
+    link = await interruptibleLink(service.port);
+    const node = spawn(process.execPath, [fileURLToPath(new URL('./dsh-lead-node-fixture.mjs', import.meta.url))], {
+      stdio: ['pipe', 'ignore', 'pipe'],
     });
-    const halt = new AbortController();
-    const loop = node.run(halt.signal);
-    t.after(async () => { halt.abort(); await loop.catch(() => {}); });
+    node.stderr.on('data', chunk => t.diagnostic(chunk.toString().trim()));
+    const exited = once(node, 'close');
+    closePeer = async () => {
+      link.open();
+      node.stdin.end();
+      try { await exited; } finally { link.close(); }
+    };
+    node.stdin.write(JSON.stringify({
+      dataDir: join(dataDir, 'node-test'), origin: link.origin, token: machineToken,
+      facts: { node_id: nodeId, name: machine.id, platform: process.platform, hostname: machine.id },
+    }) + '\n');
     await until(() => service.nodes.connected(machine.id) && service.nodes.supportsLeadTurns(machine.id), 'isolated node connected');
     const placement = { placement_mode: 'machine', placement_machines: [machine.uid] };
     assert.equal((await bind(projectEndpoint, placement)).status, 200);
@@ -302,11 +361,58 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       assert.equal(stopped.ok, true);
       assert.deepEqual(await stopped.json(), { interrupted: true });
       assert.equal(await state(active), 'unverified');
+      assert.equal(service.ledger.routerTurnTrace(pid, active, null).exchanges.at(-1)?.outcome, 'interrupted');
       await until(() => heldClosed, 'managed dsh closes the cancelled provider request');
       hold = false;
       assert.equal(await state(await say('after managed dsh cancel', scope ?? undefined)), 'processed');
     }
 
+  });
+
+  await t.test('a cut node link checks the same turn on reconnect and cannot certify a stop at timeout', { timeout: 60_000 }, async () => {
+    assert(link);
+    const holdTurn = async (label: string) => {
+      hold = true;
+      heldClosed = false;
+      incoming = Promise.withResolvers();
+      const id = await say(label);
+      await incoming.promise;
+      return id;
+    };
+    const stop = () => ui.post('/api/interrupt', { project_id: pid, lead_id: null });
+    const reconnect = await holdTurn('link cut and resume original native reply');
+    const beforeCut = requests.length;
+    link.cut();
+    await until(() => service.session.status().projects.some(row => row.project_id === pid
+      && row.lead_id == null && row.remote_status_unknown), 'Host needs to verify the cut link');
+    assert.equal(heldClosed, false);
+    link.open();
+    releaseHold?.();
+    assert.equal(await state(reconnect), 'processed');
+    assert.equal(requests.length, beforeCut, 'the original input was not replayed');
+
+    const cancelled = await holdTurn('cancel and reconnect before the stop deadline');
+    link.cut();
+    assert.equal((await stop()).status, 200);
+    link.open();
+    assert.equal(await state(cancelled), 'unverified');
+    assert(heldClosed);
+    assert.equal(service.ledger.routerTurnTrace(pid, cancelled, null).exchanges.at(-1)?.outcome, 'interrupted');
+
+    const expired = await holdTurn('cancel and stay disconnected until timeout');
+    link.cut();
+    assert.equal((await stop()).status, 200);
+    assert.equal(await state(expired), 'unverified');
+    const exchange = service.ledger.routerTurnTrace(pid, expired, null).exchanges.at(-1);
+    assert.equal(exchange?.outcome, 'failed');
+    assert.match(exchange?.output ?? '', /待核实/);
+    assert.equal(heldClosed, false, 'the provider request is still open');
+    link.open();
+    hold = false;
+    releaseHold?.();
+    assert.equal(await state(await say('continue after a lost stop')), 'processed');
+    assert.equal(service.ledger.getMessage(expired).state, 'unverified');
+    assert.equal(service.ledger.routerTurnTrace(pid, expired, null).exchanges.length, 1);
   });
 
   await t.test('managed hard quota and transient rate limits settle differently', { timeout: 60_000 }, async () => {
@@ -318,6 +424,35 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     }
   });
 });
+
+async function interruptibleLink(port: number) {
+  const sockets = new Set<Socket>();
+  let online = true;
+  const relay = createRelay(socket => {
+    if (!online) { socket.destroy(); return; }
+    const target = connect(port, '127.0.0.1');
+    sockets.add(socket);
+    socket.on('error', () => target.destroy());
+    target.on('error', () => socket.destroy());
+    socket.once('close', () => { sockets.delete(socket); target.destroy(); });
+    target.once('close', () => socket.destroy());
+    socket.pipe(target).pipe(socket);
+  });
+  relay.listen(0, '127.0.0.1');
+  await once(relay, 'listening');
+  const address = relay.address();
+  assert(address && typeof address !== 'string');
+  const cut = () => {
+    online = false;
+    for (const socket of sockets) socket.destroy();
+  };
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    cut,
+    open() { online = true; },
+    close() { cut(); relay.close(); },
+  };
+}
 
 function fixtureTool(mode: string, text: string, count: number, outside: string): { name: string; args: object } | undefined {
   if (mode === 'repeat' && count < 2 && text.includes('ask-repeat')) {
