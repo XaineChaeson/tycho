@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { serve } from './serve.mjs';
+import { checkDemoVersion } from './contracts.mjs';
 
 const [mode, source, destination] = process.argv.slice(2);
 if (!['illustrations', 'matrix'].includes(mode) || !source || !destination) {
@@ -66,7 +67,7 @@ try {
   for (const lang of ['en', 'zh']) {
     const scene = JSON.parse(await readFile(join(source, 'demo', 'scene-' + lang + '.json'), 'utf8'));
     const { seedMap, projectId } = scene;
-    assert.equal(seedMap['/api/state'].version, '1.3.0');
+    checkDemoVersion(seedMap);
     const chat = seedMap['/api/projects'].projects.find(p => p.name === (lang === 'en' ? 'Daily companion' : '养生小天才'));
     const vault = seedMap['/api/wiki'].vaults.find(v => v.name === 'Acme Domain Wiki');
     const demo = 'demo/?lang=' + lang + '#';

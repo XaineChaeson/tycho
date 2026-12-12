@@ -7,6 +7,14 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-13
+
+- **Project lists.** The Host reads the machine inventory and login states once per full list response, including replies to grouping, reordering and category renaming. It checks access per project and reads fresh data on the next request. The sidebar summary still skips the machine inventory. [#196](https://github.com/XaineChaeson/tycho/pull/196)
+
+On one Mac with 100 test projects, the full loopback HTTP request took 73.20 → 38.47 ms at p50 and 86.24 → 54.18 ms at p95 (v1.6.0 vs `8dd4d7aa`, 40 requests each). Machine reads fell from 600 to 1 per request. In a separate Edge test, settings data became available in 467.3 → 388.8 ms at p50 (32 runs each). Cached switches and the mobile drawer showed no consistent gain.
+
+Back up before upgrading the Host. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.0, verify shutdown and compatibility, switch the program back and keep the current ledger and sessions.
+
 ## [1.6.0] - 2026-12-13
 
 - **Chat and history.** Choose an executor, model and effort for a topic or task. Each accepted input keeps its choice. Compare requested and confirmed settings in the receipt. Link a closed topic for the same project and lead without moving its messages. Speed selection remains unavailable. [#187](https://github.com/XaineChaeson/tycho/pull/187) · [#190](https://github.com/XaineChaeson/tycho/pull/190)
