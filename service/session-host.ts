@@ -1008,11 +1008,10 @@ export function createSessionHost(options: SessionHostOptions) {
       quietly('删除已关闭上下文的 Codex 目录', () => removeClosedHome(context));
     },
   });
-  const { clearContext } = cleanup;
 
   async function clearOrHalt(context: Pick<ContextRow, 'id' | 'marker'>): Promise<void> {
     try {
-      await clearContext(context);
+      await cleanup.clearContext(context);
     } catch (err) {
       halt(String(err));
       throw err;
@@ -1077,7 +1076,7 @@ export function createSessionHost(options: SessionHostOptions) {
     current.reaped ??= (async () => {
       try {
         if (rootRunning(current)) await processes.kill(current.child.pid!, current.context.marker);
-        await clearContext(current.context);
+        await cleanup.clearContext(current.context);
         if (current.resumed && !current.confirmed && !stopped) closeContext(current.context, '续接失败');
       } catch (err) {
         halt(String(err));
@@ -3167,8 +3166,8 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function scopeError(d: Driver): string | null {
-    if (cleanup.error(d.scope)) return cleanup.error(d.scope)!;
-    if (d.error) return d.error;
+    const error = cleanup.error(d.scope) ?? d.error;
+    if (error) return error;
     if (!defaultError || d.binding != null) return null;
     const placement = options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId);
     return !placement || placement.mode === 'host' ? defaultError : null;
@@ -3397,7 +3396,7 @@ export function createSessionHost(options: SessionHostOptions) {
       remaining = [];
     }
     for (const ctx of remaining) {
-      await clearContext(ctx).catch(() => { /* fallback handled by caller if needed */ });
+      await cleanup.clearContext(ctx).catch(() => { /* fallback handled by caller if needed */ });
     }
     publish('changed', {});
   }
@@ -3555,7 +3554,7 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         // A context whose marker still finds a process keeps its mark: a release deciding
         // whether the version before this one may open the same ledger scans for it.
-        for (const context of contexts) await clearContext(context).catch((err: unknown) => failures.push(err));
+        for (const context of contexts) await cleanup.clearContext(context).catch((err: unknown) => failures.push(err));
       } finally {
         await Promise.all(pending);
         await Promise.all(everyDriver().map(({ reaping }) => reaping));
