@@ -72,7 +72,9 @@ A project lead can call `list_logins({include_models:true})` and supply an order
 
 Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
 
-In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.
+
+Saving records the choice. Each turn checks project grants, location, route, tier, quota and node reports again. A matching label or quota window alone cannot authorize another login. Chat waits for an eligible member. A pinned local login waits for its original machine even when offline. Existing bindings remain in place and may need new identity evidence. Tasks retain their own login references and frozen inputs.
 
 ## Why some projects resume first
 

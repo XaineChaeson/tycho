@@ -1,7 +1,8 @@
 // An approval names a local plan, never executable input from the Host.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { ADAPTERS } from '../adapters/all.ts';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { readInstallPlan } from '../shared/executor-updates.ts';
 import type { ExecutorInstallPlan, NodeExecutorStatus } from '../shared/node-protocol.ts';
 import { inferNpmPrefix, isWritableNpmPrefix, resolveExecutorUpdaterPlan } from './executor-updater.ts';
@@ -21,8 +22,23 @@ function physical(path: string): string {
 }
 
 export function installation(item: NodeExecutorStatus, env: NodeJS.ProcessEnv) {
+  if (!item.installed && (!item.command_missing || item.path || item.version !== null)) return;
   const plan = resolveExecutorUpdaterPlan(item.executor, item.path, env);
   if (plan.kind !== 'run') return;
+  if (!item.installed) {
+    // A custom updater has no contract for creating a missing installation.
+    const prefix = plan.method === 'npm-global' ? managedCliPrefix(env) : undefined;
+    const native = plan.method === 'claude-install' || plan.method === 'agy-install';
+    const destinations = native ? ADAPTERS[item.executor]?.installs?.flatMap(place => {
+      if (place.kind !== 'under' || !place.platforms.includes(process.platform) || place.path.includes('*')) return [];
+      const base = env[place.variable];
+      return base && isAbsolute(base) ? [digest(join(base, ...place.path))] : [];
+    }) : undefined;
+    if (!prefix && !destinations?.length) return;
+    const method = prefix ? 'npm-tycho-local' : plan.method;
+    const descriptor = { method, resources: null, key: digest(['install', item.executor, plan, prefix, destinations]) };
+    return { plan, prefix, descriptor, destinations };
+  }
   const source = plan.verifiedNpmPrefix ?? inferNpmPrefix(item.path);
   const relocate = plan.ephemeralNpmCache && !plan.verifiedNpmPrefix && source && !isWritableNpmPrefix(source);
   const prefix = plan.ephemeralNpmCache ? (relocate ? managedCliPrefix(env) : source) : undefined;

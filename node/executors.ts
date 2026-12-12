@@ -123,6 +123,7 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
 }
 
 export interface CommandAnswer {
+  commandMissing?: true;
   stdout: string;
   stderr: string;
   // Null when the command could not be run to an exit code at all: not found, refused, or
@@ -196,7 +197,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
     launch = runtime.launch ?? shellInvocation(argv, platform, env, runtime.exclude);
   } catch (error) {
     const failure = error instanceof CommandMissing ? error.message : `运行不了 ${argv[0]}：${(error as Error).message}`;
-    return Promise.resolve({ stdout: '', stderr: '', code: null, failure });
+    return Promise.resolve({ stdout: '', stderr: '', code: null, failure, ...(error instanceof CommandMissing && { commandMissing: true as const }) });
   }
   const { command, args } = launch;
   return new Promise<CommandAnswer>((resolve) => {
@@ -634,7 +635,8 @@ async function askOne(
   const argv = [question.command, ...question.version];
   const version = await runQuietly(run, argv, timeoutMs);
   if (version.failure !== undefined || version.code === null) {
-    return { executor: question.executor, installed: false, version: null, logged_in: null, error: version.failure ?? `运行不了 ${argv.join(' ')}` };
+    return { executor: question.executor, installed: false, version: null, logged_in: null,
+      ...(version.commandMissing && { command_missing: true as const }), error: version.failure ?? `运行不了 ${argv.join(' ')}` };
   }
   // Nothing is started on a machine that cannot run the executor's own command, and the
   // login question is not asked either.

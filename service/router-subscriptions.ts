@@ -8,13 +8,15 @@ import { routerCandidateReason, type RouterCandidate } from '../shared/router-ca
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import type { NodeExecutorStatus } from '../shared/node-protocol.ts';
 import type { AgentPlacement } from './agent-placement.ts';
-import type { Ledger } from './ledger.ts';
+import type { Ledger, LoginState } from './ledger.ts';
 import { ownerKeysOf, quotaRouteOf } from './quota-group.ts';
+import { reportedAuthState } from './executor-status.ts';
 import { routerTierProblem } from './router-quota-target.ts';
 
 export const isSubscription = (id: string) => /^subscription:[a-f0-9]{64}$/.test(id);
 
 function subscriptionId(executor: string, identity: ExecutorIdentity | undefined, route: string | null) {
+  if (!identity || !(ADAPTERS[executor]?.subscriptionIdentity?.(identity) ?? identity.quotaOwner)) return null;
   const keys = ownerKeysOf(executor, identity, route);
   if (!keys.length) return null;
   return 'subscription:' + createHash('sha256').update(JSON.stringify(keys)).digest('hex');
@@ -26,33 +28,51 @@ export type SubscriptionLedger = Pick<Ledger, 'loginPool' | 'listAccounts' | 'li
 
 export function routerSubscriptions(ledger: SubscriptionLedger, projectId?: string, tier?: string) {
   const allowed = projectId ? new Set(ledger.loginPool({ project_id: projectId }, true).ids) : null;
+  return subscriptionGroups([...ledger.listAccounts(), ...ledger.listMachineLogins()], ledger.loginStates(), allowed, tier);
+}
+
+export function subscriptionGroups(logins: Login[], states: ReadonlyMap<string, LoginState>, allowed: Set<string> | null, tier?: string) {
   const groups = new Map<string, RouterSubscription>();
-  const states = ledger.loginStates();
-  for (const login of [...ledger.listAccounts(), ...ledger.listMachineLogins()]) {
-    if (!isRouterExecutor(login.executor) || (allowed && !allowed.has(login.id))) continue;
+  for (const login of logins) {
+    if (login.poolId || !isRouterExecutor(login.executor) || (allowed && !allowed.has(login.id))) continue;
     const state = states.get(login.id);
     const route = quotaRouteOf(login, state, isTierId(tier) ? tier : null);
     const id = subscriptionId(login.executor, state?.identity, route);
     if (!id) continue;
-    const label = state?.identity.accountLabel || login.name;
+    const label = state?.identity.accountLabel || (login.machine ? login.executor : login.name);
     const group = groups.get(id) ?? { id, name: route ? label + ' · ' + route : label, executor: login.executor, members: [] };
     group.members.push(login);
     groups.set(id, group);
   }
+  const byName = new Map<string, RouterSubscription>();
+  for (const group of groups.values()) {
+    const key = group.executor + '/' + group.name;
+    const first = byName.get(key);
+    if (!first) byName.set(key, group);
+    else {
+      if (first.name === group.name) first.name += ' · #' + first.id.slice(-6);
+      group.name += ' · #' + group.id.slice(-6);
+    }
+  }
   return groups;
 }
 
-export function subscriptionCandidate(group: RouterSubscription, ledger: Ledger, placement: AgentPlacement): RouterCandidate {
+export function subscriptionChoice({ id, name, executor, members }: RouterSubscription) {
+  return { id, name, executor, member_ids: members.map(login => login.id) };
+}
+
+export function subscriptionCandidate(group: RouterSubscription, machines: ReadonlyMap<string, string>, host: string | null | undefined,
+  placement: AgentPlacement): RouterCandidate {
   const central = group.members.some(login => !login.machine);
-  const machines = group.members.flatMap(login => login.machine ? [login.machine, ledger.getMachine(login.machine)?.uid ?? login.machine] : []);
-  const facts = { id: group.id, name: group.name, executor: group.executor, subscription: true, can_route: true,
-    machine_refs: central ? [] : machines, host_allowed: central || machines.includes(ledger.hostMachine() ?? '') };
+  const refs = central ? [] : group.members.flatMap(({ machine }) => machine ? [machine, machines.get(machine) ?? machine] : []);
+  const facts = { ...subscriptionChoice(group), subscription: true, can_route: true,
+    machine_refs: refs, host_allowed: central || refs.includes(host ?? '') };
   return { ...facts, reason: routerCandidateReason(facts, placement.placement_mode, placement.placement_machines) };
 }
 
 export function subscriptionMemberFits(ledger: Ledger, login: Login, ref: string, tier: string, status?: NodeExecutorStatus) {
   if (login.machine) {
-    if (!status?.installed || status.logged_in !== true || status.unusable ||
+    if (!status || reportedAuthState(status) !== 'signed_in' ||
       subscriptionId(login.executor, status.identity, status.identity?.routeLabel ?? null) !== ref) return false;
   }
   if (!tier) return true;

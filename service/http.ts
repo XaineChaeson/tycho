@@ -1,6 +1,7 @@
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
+import { checkRepairSignIn } from './router-repair.ts';
 import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
@@ -73,7 +74,7 @@ import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
-import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
+import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
@@ -111,7 +112,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { dshGroupKey, quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
+import { dshGroupKey, quotaGroupReader, ownerKeysOf, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -1951,8 +1952,7 @@ export function createHttp(options: HttpOptions) {
   const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
     // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
     // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
-    //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
-    //   2. Identical non-empty accountLabel + identical routeLabel across scoped logins.
+    //   Keep owner and tenant together. A masked label is never an identity.
     // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
     //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
     //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
@@ -1970,16 +1970,9 @@ export function createHttp(options: HttpOptions) {
       const route = routeOfRow(row);
       const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
       if (gateway !== undefined) return gateway;
-      const organization = organizationIdOf(identity.organizationId);
-      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization, route);
-      if (identity.quotaOwner) return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
-      const label = identity.accountLabel?.trim().toLowerCase();
-      if (label) {
-        return JSON.stringify([row.executor, 'label', label, route]);
-      }
-      return undefined;
+      const keys = ownerKeysOf(row.executor, identity, route);
+      return keys.length ? JSON.stringify(keys) : undefined;
     };
-    const personal = new Set(rows.filter(isScoped).map(explicitKey));
     const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
     const routeOnlyScoped: T[] = [];
     const unlabeledMachines: T[] = [];
@@ -2008,9 +2001,7 @@ export function createHttp(options: HttpOptions) {
     for (const row of rows) {
       const match = explicitKey(row);
       if (match !== undefined) {
-        const identity = ledger.loginState(row.login_id).identity;
-        const key = personal.has(match) || identity.quotaOwner || identity.organizationId ? match : row.login_id;
-        registerRow(key, row, true);
+        registerRow(match, row, true);
       } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
       } else if (routeOfRow(row)) {
@@ -3498,8 +3489,9 @@ export function createHttp(options: HttpOptions) {
   }
 
   async function startSignIn(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const { machine, executor, machine_uid } = await readJson(request);
+    const { machine, executor, machine_uid, project_id } = await readJson(request);
     requireSteady('在机器上登录');
+    if (project_id !== undefined) checkRepairSignIn(ledger, project_id, machine, machine_uid, executor);
     sendJson(response, 201, { sign_in: signIns().start(machine, executor, machine_uid) });
   }
 

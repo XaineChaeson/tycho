@@ -1,4 +1,4 @@
-import { isSubscription, routerSubscriptions, subscriptionCandidate, type SubscriptionLedger } from './router-subscriptions.ts';
+import { isSubscription, routerSubscriptions, subscriptionCandidate, subscriptionChoice, subscriptionGroups, type SubscriptionLedger } from './router-subscriptions.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import { writeChange, type Db } from './db.ts';
@@ -24,18 +24,24 @@ export function projectRouterCandidates(ledger: Ledger, logins: LoginStore, proj
   const placement = ledger.agentPlacement(projectId);
   const host = ledger.hostMachine();
   const machines = new Map(ledger.listMachines().map(m => [m.id, m.uid]));
-  const groups = [...routerSubscriptions(ledger, projectId).values()].map(group => subscriptionCandidate(group, ledger, placement));
-  return groups.concat(logins.list().map(login => routerCandidate(login, placement.placement_mode, placement.placement_machines,
-    host, login.machine ? machines.get(login.machine) : null)));
+  const allowed = new Set(ledger.loginPool({ project_id: projectId }, true).ids);
+  const all = logins.list();
+  const groups = subscriptionGroups(all, ledger.loginStates(), allowed);
+  return [...groups.values()].map(group => subscriptionCandidate(group, machines, host, placement))
+    .concat(all.map(login => routerCandidate(login, placement.placement_mode, placement.placement_machines,
+      host, login.machine ? machines.get(login.machine) : null, allowed.has(login.id))));
 }
 
-export function validateProjectRouter(ledger: Ledger, logins: LoginStore, projectId: string, account: string | null) {
+type SelectionLedger = SubscriptionLedger & Pick<Ledger, 'getMachine' | 'hostMachine' | 'agentPlacement'>;
+
+export function validateProjectRouter(ledger: SelectionLedger, logins: LoginStore, projectId: string,
+  account: string | null, leadId: string | null = null) {
   if (account === null) return;
-  const placement = ledger.agentPlacement(projectId);
+  const placement = ledger.agentPlacement(projectId, leadId);
   validateRouterSelection(ledger, id => logins.get(id), projectId, account, placement.placement_mode, placement.placement_machines);
 }
 
-export function validateRouterSelection(ledger: Ledger, lookup: (id: string) => Login | undefined, projectId: string, account: string,
+export function validateRouterSelection(ledger: SelectionLedger, lookup: (id: string) => Login | undefined, projectId: string, account: string,
   mode: 'machine' | 'host', refs: string[]) {
   if (isSubscription(account)) {
     const group = routerSubscriptions(ledger, projectId).get(account);
@@ -45,12 +51,20 @@ export function validateRouterSelection(ledger: Ledger, lookup: (id: string) => 
   const login = lookup(account);
   if (!login) throw new InputError('负责人账号已不存在');
   const { reason } = routerCandidate(login, mode, refs, ledger.hostMachine(),
-    login.machine ? ledger.getMachine(login.machine)?.uid : null);
+    login.machine ? ledger.getMachine(login.machine)?.uid : null, ledger.loginPool({ project_id: projectId }, true).ids.includes(login.id));
   if (reason) throw new InputError(reason);
 }
 
+export function globalRouterProblem(ledger: Ledger, account: unknown) {
+  if (account === '') return null;
+  if (typeof account !== 'string') return '请选择负责人账号';
+  if (isSubscription(account)) return routerSubscriptions(ledger).has(account) ? null : '未找到已核实的账号';
+  const login = ledger.getAccount(account) ?? ledger.getMachineLoginById(account);
+  return login ? routerCandidate(login, 'host', [], ledger.hostMachine(), null, true).reason : '负责人账号不存在';
+}
+
 export function subscriptionChoices(ledger: Ledger) {
-  return [...routerSubscriptions(ledger).values()].map(({ id, name, executor }) => ({ id, name, executor }));
+  return [...routerSubscriptions(ledger).values()].map(subscriptionChoice);
 }
 
 export function routerAccountName(ledger: SubscriptionLedger, logins: LoginStore, account: string | null, projectId: string) {

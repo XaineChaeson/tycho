@@ -242,3 +242,28 @@ test('both account fields expose a saved login missing from the current placemen
   await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
   await check(await screen.findByRole('dialog'));
 });
+
+test('switching through inheritance preserves the explicitly chosen tier and never silently changes a pin', async () => {
+  const {user,calls} = open('#/agents/a/settings?section=runtime', call => {
+    if (call.path === '/api/projects') return {projects:[{
+      id:'a', name:'研究员', sources:[], machines:[], logins:[], grants:[], login_mode:'all',
+      router:{account:'pinned',tier:'standard'},
+      router_candidates:[
+        {id:'sub',name:'研究组',executor:'codex',subscription:true,member_ids:['pinned'],machine_refs:[],host_allowed:true,can_route:true},
+        {id:'pinned',name:'原登录',executor:'codex',machine_refs:[],host_allowed:true,can_route:true},
+      ],
+    }]};
+    if (call.path === '/api/accounts') return {accounts:[]};
+    if (call.path === '/api/machines') return {machines:[],pools:[],invites:[]};
+    if (call.path.includes('/leads')) return {leads:[]};
+    return undefined;
+  });
+  const input = await screen.findByLabelText('总控执行账号');
+  expect(input).toHaveValue('pinned');
+  await user.selectOptions(input, 'sub');
+  await user.selectOptions(input, '');
+  await user.selectOptions(input, 'sub');
+  expect(screen.getByLabelText('总控算力档位')).toHaveValue('standard');
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({router:{account:'sub',tier:'standard'}}));
+});

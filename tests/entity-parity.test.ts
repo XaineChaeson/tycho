@@ -217,3 +217,17 @@ test('a managed gateway shares its logical account and usage with the same physi
   assert.deepEqual(result.logical_accounts.find((x: {key: string}) => x.key === second.id).member_login_ids, [second.id]);
   assert.ok(!JSON.stringify(result).includes('fake-gateway-one'));
 });
+
+test('identical labels and tenant alone cannot conflate distinct account owners in the account list', async t => {
+  const { f, get } = await consoleApp(t);
+  const ids = ['first', 'second'].map((name,index) => {
+    holdMachine(f.ledger, testMachine(name));
+    f.ledger.putMachineLogin({machine:name,executor:'codex',tiers:{}},USER);
+    const login = f.ledger.getMachineLogin(name,'codex')!;
+    f.ledger.noteMachineIdentity(login.id, {accountLabel:'reader@e***.test',planLabel:'Team',
+      organizationId:'9b8f8e25-91c5-43c4-ac78-b801b0d94d62',quotaOwner:'v1:' + String(index).repeat(64)});
+    return login.id;
+  });
+  const page = await json(await get('/api/accounts'));
+  assert.equal(page.logical_accounts.filter((a:{member_login_ids:string[]})=>a.member_login_ids.some(id=>ids.includes(id))).length,2);
+});

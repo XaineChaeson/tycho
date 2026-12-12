@@ -1,6 +1,6 @@
 // The settings of one data directory: the registry, plus the rules that tie an item to
 // that directory or to another item.
-import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
+import { globalRouterProblem } from './router-accounts.ts';
 import { backupDirProblem } from './backup.ts';
 import { targetProblem, wssProblem } from './gateway.ts';
 import type { Ledger } from './ledger.ts';
@@ -41,7 +41,7 @@ export function serviceSettings({ ledger, dataDir, log }: ServiceSettingsOptions
       // default. A value left by an older layout is not written over here: the Router says
       // why it will not start and the page offers to change or clear it.
       'router.tier': (tier) => (tier === '' || (typeof tier === 'string' && isTierId(tier)) ? null : `负责人的档位只能是${tierNamesText}之一`),
-      'router.account': (id) => id === '' || (typeof id === 'string' && (ledger.getAccount(id) || ledger.getMachineLoginById(id) || (isSubscription(id) && routerSubscriptions(ledger).has(id)))) ? null : `账号不存在：${id}`,
+      'router.account': (id) => globalRouterProblem(ledger, id),
       // A channel is switched on only with what it needs to connect and someone to tell.
       'wecom.botId'(botId) {
         if (botId === '') return null;

@@ -184,3 +184,13 @@ test('POST /api/sign-ins/:id/code 递交粘贴授权码并转入 exchanging，�
   assert.equal(lines.join('\n').includes('SecretCallback_777'), false);
   assert.equal(JSON.stringify(f.peek('SELECT * FROM change')).includes('SecretCallback_777'), false);
 });
+
+test('项目内授权要核对当下的机器登记、执行器和登录范围', async t => {
+  const { f: { ledger }, app } = await bench(t);
+  const project_id = ledger.createProject({ name: 'Restricted', loginMode: 'selected' }, USER);
+  const machine_uid = ledger.getMachine('m1')!.uid;
+  const start = (id: string) => app.send('POST', '/api/sign-ins', { machine: 'm1', machine_uid, executor: 'codex', project_id: id });
+  assert.equal((await start(project_id)).status, 400);
+  const open = ledger.createProject({ name: 'Open', loginMode: 'all' }, USER);
+  assert.equal((await start(open)).status, 201);
+});

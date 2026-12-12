@@ -1,6 +1,6 @@
 import { createStopDelivery, STOP_REQUEST_MS, type StopDelivery, type StopTarget } from './lead-stops.ts';
 import type { LoginStore } from '../runner/snapshot.ts';
-import { readRouterMachine } from './router-target-reader.ts';
+import { readRouterMachine, routerScopeChoice, routerTargetReader, subscriptionPicker } from './router-target-reader.ts';
 import { machineRouterCwd } from './router-placement.ts';
 export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // Host-side orchestration runner for node-hosted Domain Leads (`placement_mode = 'machine'`).
@@ -41,6 +41,7 @@ interface PendingTurnCredential {
   machineId: string;
   machineUid: string;
   answer: NodeLeadTurnCredentialAnswer;
+  valid: () => boolean;
 }
 
 interface ActiveRemoteTurn extends StopTarget {
@@ -84,12 +85,18 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const activeTurns = new Map<string, ActiveRemoteTurn>();
 
   function shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement {
-    return readRouterMachine(ledger, nodes, projectId, leadId, undefined, options.logins);
+    const picker = options.logins && subscriptionPicker(ledger, options.logins, nodes, projectId,
+      routerScopeChoice(ledger, projectId, leadId), ledger.turnModel(projectId, leadId));
+    return readRouterMachine(ledger, nodes, projectId, leadId, picker);
   }
 
   function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
     const entry = pendingCredentials.get(turnId);
     if (!entry || entry.machineId !== machineId || !sameMachine(entry)) return null;
+    if (!entry.valid()) {
+      pendingCredentials.delete(turnId);
+      return null;
+    }
     return entry.answer;
   }
 
@@ -423,7 +430,17 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           : {}),
         ...(!isIsolated && args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
       };
-      pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
+      // A node can ask again after reconnecting. Never issue the original grant
+      // to a different identity, even if the same login row is still configured.
+      const { projectId, leadId, machineId, machineUid, spec } = args;
+      const valid = () => {
+        if (!spec.target || !spec.account) return true;
+        if (!options.logins || ledger.quotaGeneration(spec.account) !== spec.loginGeneration ||
+            ledger.accountCredentialRef(spec.account) !== (spec.credentialRef ?? null)) return false;
+        const target = routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
+        return !target.problem && target.machineUid === machineUid && target.account_id === spec.account && target.executor === executor;
+      };
+      pendingCredentials.set(turnId, { machineId, machineUid, answer: credAnswer, valid });
 
       const reportedExecVersion = args.spec.executorVersion
         ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version

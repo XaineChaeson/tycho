@@ -63,3 +63,9 @@ In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota pr
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
+
+## Why accounts and machines have separate controls
+
+In an isolated Edge session with a 390 × 844 mobile viewport and a 20 px minimum font, we gave one project 39 machine logins representing nine synthetic identities, a worker-only login and an inheritance option. The v1.6.0 selector listed 50 options, including both subscriptions and their members. The revised selector listed 11, covering nine subscriptions, inheritance and one saved pin requiring attention.
+
+With individual members behind **Pin a login**, switching locations leaves one question to check. Can that machine use the selected identity? This experiment counts choices. Authorization latency and execution speed require separate measurements.

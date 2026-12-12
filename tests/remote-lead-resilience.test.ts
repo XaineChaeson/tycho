@@ -4,6 +4,8 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { routerScopeChoice, routerTargetReader } from '../service/router-target-reader.ts';
+import { projectRouterCandidates } from '../service/router-accounts.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes, NodeCommandTimeout } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
@@ -786,4 +788,38 @@ test('concurrent router and lead on one machine can stop and complete independen
   h.report(proof.id, { turn_id: a.turn_id, state: 'interrupted', exit_observed: true, exit_code: null });
   assert.equal((await lead).interrupted, true);
   assert.deepEqual(h.ledger.leadStops.list(), []);
+});
+
+test('the target machine cannot retrieve a pending turn credential after switching login identity', async t => {
+  const h = hostedLead(t);
+  const { ledger, machine, projectId, defaults: { leadId } } = h;
+  const identity = { quotaOwner: 'fixture-owner' };
+  ledger.putMachineLogin({ machine: machine.id, executor: 'gemini', tiers: {} }, USER);
+  const login = ledger.getMachineLogin(machine.id, 'gemini')!;
+  ledger.noteMachineIdentity(login.id, identity);
+  const logins = { list: () => ledger.listMachineLogins(), get: (id: string) => ledger.getMachineLoginById(id) };
+  const group = projectRouterCandidates(ledger, logins, projectId).find(c => c.subscription)!;
+  ledger.updateLead(leadId!, { router_account: group.id }, USER);
+  const nodes = { ...h.nodes, reportedExecutors: () => ({ at: new Date().toISOString(), executors: [
+    { executor: 'gemini', installed: true, logged_in: true, version: '1.5.9', identity },
+  ] }) };
+  const remote = createRemoteLeadTurns({ ledger, nodes, logins, leadTurnAuth: h.auth, toolNamesFor: () => [] });
+  const firstPoll = h.poll();
+  const target = routerTargetReader(ledger, logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
+  assert.equal(target.account_id, login.id);
+  assert.equal(target.machineUid, machine.uid);
+  assert.equal(target.problem, null);
+  const spec = { ...h.defaults.spec, executor: 'gemini' as const, target, account: login.id, loginGeneration: ledger.quotaGeneration(login.id) };
+  const running = remote.runner.runTurn({ ...h.defaults, spec });
+  const start = await firstPoll;
+  assert.equal(start?.kind, 'lead_turn_start');
+  assert.ok(remote.credentialForTurn(start.turn_id, machine.id));
+  ledger.noteMachineIdentity(login.id, { quotaOwner: 'different-owner' });
+  const stale = remote.credentialForTurn(start.turn_id, machine.id);
+  ledger.noteMachineIdentity(login.id, identity);
+  const restored = remote.credentialForTurn(start.turn_id, machine.id);
+  h.report(start.id, { turn_id: start.turn_id, started: false, error: 'credential unavailable' });
+  await running;
+  assert.ok(stale === null);
+  assert.ok(restored === null);
 });

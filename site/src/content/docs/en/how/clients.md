@@ -60,3 +60,7 @@ In the same agent open Files, select the image or PDF and inspect the original. 
 [Approve the device](/tycho/en/how/remote-access/) · [Download v1.3.0](/tycho/en/notes/releases/)
 
 ![A conversation in the phone layout.](/tycho/screens/v1.3/en/mobile-chat.webp)
+
+## Switch locations on a phone
+
+In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.

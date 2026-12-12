@@ -1,4 +1,5 @@
 import { routerCandidateReason, type RouterCandidate } from '../shared/router-candidates.ts';
+import { t } from '../shared/i18n.ts';
 import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
@@ -163,8 +164,9 @@ export function resolveRouterTarget(facts: RouterTargetFacts) {
 export type RouterTarget = ReturnType<typeof resolveRouterTarget>;
 
 export function routerCandidate(login: TargetLogin, mode: AgentPlacement['placement_mode'], refs: readonly string[],
-  hostId: string | null | undefined, machineUid: string | null | undefined): RouterCandidate {
+  hostId: string | null | undefined, machineUid: string | null | undefined, allowed: boolean): RouterCandidate {
   const facts = { id: login.id, executor: login.executor, name: login.name,
+    ...(!allowed ? { blocked_reason: t('v1.agentSettings.runtimeProjectDenied') } : {}),
     can_route: !login.poolId && isRouterExecutor(login.executor),
     host_allowed: !login.machine || login.machine === hostId,
     machine_refs: login.machine ? [login.machine, ...(machineUid ? [machineUid] : [])] : [] };

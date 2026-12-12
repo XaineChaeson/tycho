@@ -8,6 +8,7 @@ import type { Adapter, AmbientPolicy, DiagnosticLevel, FileChange, InstallPlace,
 import { addUsage } from './usage.ts';
 import { KEY_VALUE_LINES } from '../shared/tier-form.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
+import { isGatewayOwner } from '../shared/logins.ts';
 
 // guess: the reasoning levels the CLI's own model catalog lists (read from `codex debug
 // models` on 0.162.0: low, medium, high, xhigh, max); a level outside this list is the
@@ -443,6 +444,9 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
 export const codexAdapter: Adapter = {
   upstreamNpmPackage: '@openai/codex',
   canRoute: true,
+  // The same email can be active in multiple workspaces.
+  subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
+    !!quotaOwner && (isGatewayOwner(quotaOwner) || !!organizationId || /^(free|go|plus|pro)$/i.test(planLabel ?? '')),
   // Measured on codex app-server: `turn/steer` accepts mid-turn text pinned to `expectedTurnId`
   // and replies with an explicit JSON-RPC ack/error without issuing a second `turn/completed`.
   routerSteer: {

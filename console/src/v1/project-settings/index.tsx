@@ -9,7 +9,7 @@ import {
   Play,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import { effectiveProjectIdentity, type AgentIdentity } from '@shared/agent-identity.ts';
@@ -20,6 +20,7 @@ import { savedPreferenceDraft } from '@/lib/assistant-preferences';
 import { useI18n } from '@/lib/i18n';
 import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
+import type { Placement } from '@/lib/types';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { draftOf, projectBody, type ProjectDraft } from '@/lib/projects';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -119,18 +120,19 @@ function AgentSettings({ agent }: { agent: Project }) {
     () => (accountsPage ? resolveLogicalAccounts(accountsPage, { projectId: agentId }) : []),
     [accountsPage, agentId],
   );
+  const targets = useMemo(() => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine), [accountsPage?.machines]);
   const permanentMachines = useMemo(
-    () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({
+    () => targets.map((m) => ({
       uid: m.uid,
       name: machineDisplayLabel(m),
       online: Boolean(m.node?.connected),
     })),
-    [accountsPage?.machines],
+    [targets],
   );
 
-  const saved = draftOf(agent);
+  const saved = useMemo(() => draftOf(agent), [agent]);
   const shown = { ...saved, ...draft.fields };
-  const routerAccounts = projectRouterAccounts(agent, shown);
+
   const effectiveSlots = useMemo(() => (accountsPage ? {
     standard: effectiveTierSlots(logicalAccounts, accountsPage, 'standard', agent.dispatch_slots, agent.dispatch_order),
     light: effectiveTierSlots(logicalAccounts, accountsPage, 'light', agent.dispatch_slots, agent.dispatch_order),
@@ -164,14 +166,17 @@ function AgentSettings({ agent }: { agent: Project }) {
     team: leads.filter((l) => l.state !== 'retired').length,
   }), [agent.sources.length, leads]);
 
-  function edit(patch: Partial<ProjectDraft>): void {
-    const fields = { ...draft.fields, ...patch };
-    for (const key of Object.keys(patch) as (keyof ProjectDraft)[]) {
-      if (JSON.stringify(fields[key]) === JSON.stringify(saved[key])) delete fields[key];
-    }
-    setDraft({ ...draft, fields });
+  const edit = useCallback((patch: Partial<ProjectDraft>) => {
+    setDraft(previous => {
+      const fields = { ...previous.fields, ...patch };
+      for (const key of Object.keys(patch) as (keyof ProjectDraft)[]) {
+        if (JSON.stringify(fields[key]) === JSON.stringify(saved[key])) delete fields[key];
+      }
+      return { ...previous, fields };
+    });
     setNotice(null);
-  }
+  }, [saved]);
+  const editPlacement = useCallback(<K extends keyof Placement>(key: K, value: Placement[K]) => edit({[key]:value}), [edit]);
 
   function toggleGrant(grantId: string): void {
     const next = shown.grants.includes(grantId)
@@ -445,10 +450,10 @@ function AgentSettings({ agent }: { agent: Project }) {
               <AgentRuntimeSection
                 agent={agent}
                 placement={shown}
-                machines={(accountsPage?.machines ?? []).filter(isPermanentActiveMachine)}
-                onPlacementChange={(key, value) => edit({[key]: value})}
+                machines={targets}
+                onPlacementChange={editPlacement}
                 shownRouter={shown.router}
-                routerAccounts={routerAccounts}
+                host={accountsPage?.host_machine}
                 hasSlotOverride={hasOverride}
                 disabled={Boolean(busy)}
                 search={location.search}
@@ -457,7 +462,7 @@ function AgentSettings({ agent }: { agent: Project }) {
             ) : null}
 
             {activeSection === 'preferences' ? (
-              <PersonalSettings agent={agent} accounts={routerAccounts.filter(a => !a.reason)} onDraftChange={setPrefDirty} />
+              <PersonalSettings agent={agent} accounts={projectRouterAccounts(agent, shown, agent.router?.account).filter(a => !a.reason)} onDraftChange={setPrefDirty} />
             ) : null}
 
             {activeSection === 'sources' ? (

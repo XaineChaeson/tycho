@@ -1,4 +1,4 @@
-import { RouterAccountField } from './router-account-field';
+import { RouterFields } from './router-account-field';
 // First-class "Execution & Models" (`runtime`) section in Agent Settings:
 // surfaces the backend-computed `effective_runtime` snapshot (driver, tier, source, cwd_mode,
 // tool_count), hosts the agent-level Router account & tier overrides, and bridges cleanly to
@@ -7,12 +7,10 @@ import { ArrowUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { settingDestination } from '@/lib/setting-destination';
-import type { RouterCandidate, EffectiveRuntime, Project, Machine, Placement } from '@/lib/types';
+import type { EffectiveRuntime, Project, Machine, Placement } from '@/lib/types';
 import { humanizeDisplayPath, V1Badge } from '../primitives.tsx';
-import { PlacementFields, machineDisplayLabel } from './placement-fields';
+import { machineDisplayLabel } from './placement-fields';
 import { agentSettingsSectionTarget } from './settings-nav.tsx';
-
-const fieldSelectClass = 'min-h-[var(--hit)] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]';
 
 function sourceLabelKey(source: EffectiveRuntime['source']) {
   if (source === 'project') return 'v1.agentSettings.runtimeSourceProject' as const;
@@ -30,7 +28,7 @@ export function AgentRuntimeSection({
   agent,
   placement, machines, onPlacementChange,
   shownRouter,
-  routerAccounts,
+  host,
   hasSlotOverride,
   disabled,
   search,
@@ -41,7 +39,7 @@ export function AgentRuntimeSection({
   machines: Machine[];
   onPlacementChange: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
   shownRouter: { account: string | null; tier: string | null } | undefined;
-  routerAccounts: readonly RouterCandidate[];
+  host?: string | null;
   hasSlotOverride: boolean;
   disabled: boolean;
   search: string;
@@ -146,10 +144,6 @@ export function AgentRuntimeSection({
         )}
       </div>
 
-      <fieldset disabled={disabled} className="min-w-0 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
-        <PlacementFields shown={placement} machines={machines} edit={onPlacementChange}/>
-      </fieldset>
-
       {/* Card 2: Agent Router account & tier overrides */}
       <div
         data-slot="v1-agent-router-config"
@@ -164,36 +158,9 @@ export function AgentRuntimeSection({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <RouterAccountField id="v1-agent-router-account" label={t('v1b3.agentSettings.routerAccountLabel')}
-            inherited={t('v1b3.agentSettings.routerAccountDefault')} disabled={disabled}
-            value={shownRouter?.account ?? null} savedName={agent.router?.account === shownRouter?.account ? agent.router?.account_name : null}
-            onChange={account => onChangeRouter({account, tier:shownRouter?.tier ?? null})}
-            options={routerAccounts.map(ra => ({id:ra.id, disabled:!!ra.reason,
-              name:(ra.subscription ? t('v1.agentSettings.followSubscription', {name:ra.name}) : humanizeDisplayPath(ra.name)) + ' (' + ra.executor + ')' +
-                (ra.reason ? ' · ' + t(ra.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : '')}))}/>
-
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="v1-agent-router-tier" className="font-medium text-[var(--fg-primary)]">
-              {t('v1b3.agentSettings.routerTierLabel')}
-            </label>
-            <select
-              id="v1-agent-router-tier"
-              name="router_tier"
-              value={shownRouter?.tier ?? ''}
-              disabled={disabled}
-              onChange={(e) => onChangeRouter({
-                account: shownRouter?.account ?? null,
-                tier: e.target.value || null,
-              })}
-              className={fieldSelectClass}
-            >
-              <option value="">{t('v1b3.agentSettings.routerAccountDefault')}</option>
-              <option value="standard">{t('v1.dispatch.tierStandard')}</option>
-              <option value="light">{t('v1.dispatch.tierLight')}</option>
-            </select>
-          </div>
-        </div>
+        <RouterFields agent={agent} machines={machines} host={host} placement={placement}
+          account={shownRouter?.account ?? null} tier={shownRouter?.tier ?? null} disabled={disabled}
+          edit={onPlacementChange} onChange={onChangeRouter}/>
 
         <div
           data-slot="v1-runtime-global-links"

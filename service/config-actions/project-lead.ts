@@ -1,4 +1,4 @@
-import { routerAccountName } from '../router-accounts.ts';
+import { validateProjectRouter } from '../router-accounts.ts';
 // Wave B2: the Lead half of the project domain. Governance (the grants a domain lead may exercise,
 // its own Router account and tier), waking a dormant lead, retiring one and revoking its merge
 // right all forward to `service/leads.ts` through the ledger — the same writers the console's
@@ -70,7 +70,7 @@ export function createLeadActions(): readonly ConfigActionSpec<any>[] {
       const account = raw.router_account === undefined
         ? undefined
         : raw.router_account === null || raw.router_account === '' ? null : String(raw.router_account).trim();
-      if (account !== undefined && account !== null && !routerAccountName(ctx.ledger, ctx.logins, account, project.id)) throw new InputError(`找不到负责人账号：${account}`);
+      if (account !== undefined) validateProjectRouter(ctx.ledger, ctx.logins, project.id, account, lead.id);
       const tier = raw.router_tier === undefined ? undefined : raw.router_tier === null || raw.router_tier === '' ? null : raw.router_tier as TierId;
       if (tier !== undefined && tier !== null && !isTierId(tier)) throw new InputError(`不认识的负责人档位：${String(tier)}`);
       const before = { grants_override: lead.grants_override, router_account: lead.router_account, router_tier: lead.router_tier };

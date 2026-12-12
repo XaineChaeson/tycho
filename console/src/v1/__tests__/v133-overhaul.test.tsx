@@ -224,7 +224,11 @@ test('System Settings renders standard items top-level and folds advanced items 
         ],
       };
     }
-    if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [], tier_forms: {} };
+    if (call.path === '/api/accounts') return {
+      accounts: [{ id:'pinned', name:'本机指定', executor:'codex', can_route:true }],
+      router_subscriptions: [{ id:'group', name:'account', executor:'codex', member_ids:['pinned'] }],
+      logical_accounts: [], tier_forms: {},
+    };
     if (call.path === '/api/machines') return { machines: [] };
     return undefined;
   });
@@ -236,6 +240,14 @@ test('System Settings renders standard items top-level and folds advanced items 
   expect(within(standardBlock).getByText('标准档')).toBeVisible();
   expect(advancedBlock.open).toBe(false);
   expect(within(advancedBlock).getByText('高级底层参数（1）')).toBeVisible();
+
+  await user.click(within(standardBlock).getByText('负责人账号'));
+  const account = await screen.findByRole('combobox', {name:'负责人账号'});
+  await within(account).findByRole('option', {name:/跟随订阅.*account/});
+  expect(within(account).queryByRole('option', {name:/本机指定/})).toBeNull();
+  await user.click(screen.getByRole('button', {name:'指定一份登录'}));
+  await user.selectOptions(account, 'pinned');
+  expect(account).toHaveValue('pinned');
 
   // Searching an advanced key automatically expands the advanced disclosure.
   const search = screen.getByRole('searchbox');

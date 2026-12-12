@@ -109,6 +109,7 @@ export function readInstallPlan(raw: unknown): ExecutorInstallPlan | undefined {
 }
 
 export interface ExecutorUpdateJobView {
+  install_project?: string;
   machine_uid?: string;
   node_id?: string;
   plan?: ExecutorInstallPlan;
