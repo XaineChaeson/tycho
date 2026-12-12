@@ -36,7 +36,7 @@
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
 - **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
-- **主线只有一条：合 PR。** tycho 不把代码并进主机上的检出（`service/merge.ts`、`/api/tasks/:id/merge`、`/api/tasks/:id/integrate` 都已删）：仓库来源的活由执行器推分支、开 PR，进主线就是把那个 PR 合进去；工作目录来源的改动本来就在原地。PR 网址的形状和“恰好一项”只在 `shared/pull-request.ts` 判定，结算也读它；合入入口、任务页和服务都不再扫 `releases/` 下的 bundle，登记过的历史 bundle 只作为文件保留、可读，不产生新的。
+- **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。模型与强度在「设置 → 执行器默认档位」配置。三类登录逐档按登录覆盖、Host 默认、适配器默认解析；缺轻量档由 `resolveTier` 取该登录标准档。保留旧覆盖，可逐档恢复继承。Run 冻结有效值。

@@ -297,7 +297,7 @@ test('node client restart recovery inspects PID start identity, prunes stale lea
   const upstream = scratchRepo(t, 'recover-upstream');
   upstream.commit('init.txt', 'hello');
 
-  const box = boxOf(dataDir, 'tasks/t-rec/runs/r-rec');
+  const box = boxOf(dataDir, 'tasks/t-active/runs/r-rec');
   const repoRoot = managedRepoRootOf(box, 'project:p1:owner', { url: upstream.dir });
   mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
   const keyActive = threadWorkspaceKey('t-active', 's1-12345678', 0);

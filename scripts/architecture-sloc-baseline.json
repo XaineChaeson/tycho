@@ -6,7 +6,7 @@
   "console/src/v1/diff/index.tsx": 1078,
   "node/client.ts": 1167,
   "node/ssh-bridge.ts": 971,
-  "node/thread-worktree.ts": 887,
+  "node/thread-worktree.ts": 883,
   "node/watch.ts": 860,
   "service/compute-pool.ts": 941,
   "service/db.ts": 3423,
