@@ -12,6 +12,8 @@ In agent settings, choose **Follow subscription** to use an authorized login for
 
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
+After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:

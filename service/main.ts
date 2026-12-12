@@ -51,6 +51,7 @@ import type { Instance } from './config.ts';
 import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile } from './config.ts';
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
+import { approveRelease, launchFailed } from './release-handoff.ts';
 import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
 import { createCardHandlers, createConfigProposals } from './config-proposals.ts';
 import { createActionCards } from './action-cards.ts';
@@ -77,7 +78,7 @@ import { acquireLock } from './lock.ts';
 import { createNotify } from './notify.ts';
 import type { OutboxSender } from './outbox-sender.ts';
 import { createOutboxSender } from './outbox-sender.ts';
-import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, writeReleaseIntent, type ReleaseFile } from './releases.ts';
+import { nameIsSafe, readReleaseIntent, readReleaseResult, registeredPackage, type ReleaseFile } from './releases.ts';
 import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
 import { serviceSettings, wikiLimits } from './service-settings.ts';
@@ -1476,11 +1477,6 @@ export async function startService(options: ServiceOptions) {
     const channelStatus = () =>
       wecom?.status() ?? (wecomProblem === null ? null : { connected: false, since: null, error: wecomProblem });
 
-    // One release at a time, and one answer about it. Either this service started the
-    // command (it is the one being stopped, so the flag lives as long as that can be the
-    // case), or one is at work in the program directory right now: the installer holds its
-    // lock from before the switch until the rollback and the record of the result are done.
-    let launching = false;
     const startUpgrade = options.launch ?? upgradeStarter(realSystem(), log);
 
     // Putting a package a round brought back in place: the console's entry and the Router's
@@ -1525,22 +1521,18 @@ export async function startService(options: ServiceOptions) {
       // Who asked for it, the owner or the Router under its project's grant, before anything is
       // started: a ledger that cannot take the line starts nothing. What became of it is the
       // result the command records later.
-      ledger.noteAction('release.launch', ctx, { taskId: ledger.getRun(runId)?.task_id, runId }, { name: found.name, version: found.version, sha256: found.sha256 });
-      // The intent is written before the command exists: it is what the console reads
-      // while the service is going down, and what the command is checked against.
       const taskRelease = { run_id: runId, attempt_id: randomUUID() };
-      writeReleaseIntent(dataDir, {
-        at: new Date().toISOString(),
-        ...taskRelease,
-        name: found.name,
-        version: found.version,
-        sha256: found.sha256,
-        bytes: found.bytes,
-        file: found.file,
+      ledger.noteAction('release.launch', ctx, { taskId: ledger.getRun(runId)?.task_id, runId }, {
+        name: found.name, version: found.version, sha256: found.sha256, ...taskRelease,
       });
-      const trouble = startUpgrade({ launcher, packageFile: found.file, version: found.version, sha256: found.sha256, dataDir, taskRelease });
-      if (trouble !== null) throw new Error(`没能启动升级命令（${trouble}）：自己运行 tycho update --from ${found.file}`);
-      launching = true;
+      approveRelease(dataDir, prefix, identity.version, { at: new Date().toISOString(), ...taskRelease, ...found }, false, null);
+      try {
+        const trouble = startUpgrade({ launcher, packageFile: found.file, version: found.version, sha256: found.sha256, dataDir, taskRelease });
+        if (trouble !== null) throw new Error(`没能启动升级命令（${trouble}）`);
+      } catch (err) {
+        launchFailed(dataDir, prefix, taskRelease, String(err));
+        throw err;
+      }
       log(`开始上线 ${found.version}：${found.file}`);
       return { started: true, version: found.version };
     }
@@ -1552,12 +1544,10 @@ export async function startService(options: ServiceOptions) {
       intervalMs: () => settings.get('host.updateCheckIntervalMs'),
       githubToken: () => process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? null,
       startUpgrade,
-      isUpgrading: () => launching,
       runBackup: async () => {
         if (backups && backups.status().configured) {
           const result = await backups.trigger();
-          if (result.ok) return backups.status().configured ? `${(backups.status() as { dir: string }).dir} (${result.at})` : null;
-          throw new Error(`升级前自动备份失败，已中止升级：${result.error}`);
+          if (!result.ok) throw new Error(`升级前自动备份失败，已中止升级：${result.error}`);
         }
         return createPreUpgradeLedgerBackup(dataDir, identity.version);
       },
@@ -2144,10 +2134,11 @@ export async function startService(options: ServiceOptions) {
         // the Outbox's key makes it once.
         ledger.expiryReminders(now);
         if (settings.get('push.daily')) ledger.dailyBrief(now, latestMoment(now, settings.get('push.dailyAt')));
+        hostUpdate.reconcile();
         const release = readReleaseResult(dataDir);
         if (release?.ok && release.verified) {
           const intent = readReleaseIntent(dataDir);
-          if (release.task_release || (intent?.version === release.to && release.at >= intent.at)) {
+          if (release.task_release || (!intent?.attempt_id && intent?.version === release.to && release.at >= intent.at)) {
             ledger.noteReleased(release.at, { runId: release.task_release?.run_id ?? null, version: release.to });
           }
         }
@@ -2264,6 +2255,7 @@ export async function startService(options: ServiceOptions) {
     codexAuth.start();
     phase('后台服务');
     log(`启动用了 ${((performance.now() - startupAt) / 1000).toFixed(2)} 秒：${phases.join('、')}`);
+    hostUpdate.reconcile();
     log(`服务已启动：http://${host}:${port}，数据目录 ${dataDir}`);
 
     return handle();

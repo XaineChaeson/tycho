@@ -22,5 +22,8 @@ Open the report and registered artifacts. An independent reviewer receives a fro
 ## Read uncertainty after a restart
 
 The host records intent before launch, permits one active run per task and settles a result once. After a disconnect it reconciles the process, ledger and external state. A resumed worker first checks existing changes to avoid duplicating side effects.
+## How upgrade receipts work
+
+Approval, installer takeover, switching, health checks and rollback have separate evidence. Match the attempt ID because a version can be installed more than once. When a node switches clients during a run, its original watch still owns the output and exit record. The Host resumes both logs at their saved offsets and settles that run once.
 
 [Read the graph and timeline](/tycho/en/how/trace-run/) · [Restore from backup](/tycho/en/how/operate-host/)
