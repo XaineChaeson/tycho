@@ -3,6 +3,22 @@ import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { MessageRow } from './messages.ts';
 
+const EVIDENCE_INLINE = 4096;
+export type EvidenceScope = { projectId: string; segmentId: string; leadId: string | null };
+export type EvidenceRow = {
+  id: string;
+  at: string;
+  state: 'processed' | 'unverified';
+  text: string | null;
+  reply_id: string | null;
+  attachments_json: string | null;
+  question_attachments: string | null;
+  quoted: number;
+  question_id: string | null;
+  previous_id: string | null;
+  previous_text: string | null;
+};
+
 export type RecoveryChatRow = Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'> & {
   text: string | null;
   reply_id: string | null;
@@ -34,6 +50,71 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
            AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
          ORDER BY m.id DESC LIMIT ?`,
         maxBytes, maxBytes, segmentId, projectId, leadId, ...OWNER_CHANNELS, limit,
+      );
+    },
+
+    // Keep the owner and both ends of the reply in the same scope. An explicit
+    // quote that cannot be resolved is never replaced with a nearby answer.
+    requestEvidence(scope: EvidenceScope, limit: number, before?: string, unverifiedOnly = false): EvidenceRow[] {
+      return db.all<EvidenceRow>(
+        `SELECT m.id, m.at, m.state, m.attachments_json, p.attachments_json AS question_attachments,
+                CASE WHEN length(CAST(m.text AS BLOB)) <= ? THEN m.text END AS text,
+                own.id AS reply_id, m.reply_to_external_id IS NOT NULL AS quoted,
+                p.id AS question_id, r.id AS previous_id,
+                CASE WHEN length(CAST(r.text AS BLOB)) <= ? THEN r.text END AS previous_text
+         FROM message m
+         LEFT JOIN message own ON own.channel = m.channel AND own.external_id = 'reply:' || m.id
+           AND own.project_id = m.project_id AND own.segment_id = m.segment_id AND own.lead_id IS m.lead_id
+           AND own.direction = 'out' AND own.actor = 'router' AND own.final = 1 AND m.state = 'processed'
+         LEFT JOIN message r ON r.channel = m.channel AND r.external_id = COALESCE(m.reply_to_external_id,
+           'reply:' || (SELECT q.id FROM message q WHERE q.segment_id = m.segment_id AND q.id < m.id
+             AND q.project_id = m.project_id AND q.lead_id IS m.lead_id AND q.channel = m.channel
+             AND q.direction = 'in' AND q.basis IS NOT 'legacy' AND q.state IN ('processed','unverified')
+             ORDER BY q.id DESC LIMIT 1))
+           AND r.project_id = m.project_id AND r.segment_id = m.segment_id AND r.lead_id IS m.lead_id
+           AND r.id < m.id AND r.direction = 'out' AND r.actor = 'router' AND r.final = 1
+         LEFT JOIN message p ON p.id = substr(r.external_id, 7) AND r.external_id = 'reply:' || p.id
+           AND p.project_id = m.project_id AND p.segment_id = m.segment_id AND p.lead_id IS m.lead_id
+           AND p.channel = m.channel AND p.direction = 'in' AND p.basis IS NOT 'legacy' AND p.state = 'processed'
+         WHERE m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+           AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
+           AND m.direction = 'in' AND m.basis IS NOT 'legacy'
+           AND m.state ${unverifiedOnly ? "= 'unverified'" : "IN ('processed','unverified')"}
+           ${before === undefined ? '' : 'AND m.id < ?'}
+         ORDER BY m.id DESC LIMIT ?`,
+        EVIDENCE_INLINE, EVIDENCE_INLINE, scope.segmentId, scope.projectId, scope.leadId,
+        ...OWNER_CHANNELS, ...(before === undefined ? [] : [before]), limit,
+      );
+    },
+
+    evidenceText(scope: EvidenceScope, id: string): string | undefined {
+      return db.get<{ text: string }>(
+        `SELECT r.text FROM message r JOIN message m
+           ON m.id = CASE WHEN r.direction = 'in' THEN r.id ELSE substr(r.external_id, 7) END
+         WHERE r.id = ? AND m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+           AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
+           AND m.direction = 'in' AND m.basis IS NOT 'legacy' AND m.state IN ('processed','unverified')
+           AND (r.id = m.id OR (m.state = 'processed' AND r.external_id = 'reply:' || m.id
+             AND r.channel = m.channel AND r.direction = 'out' AND r.actor = 'router' AND r.final = 1
+             AND r.segment_id = m.segment_id AND r.project_id = m.project_id AND r.lead_id IS m.lead_id))`,
+        id, scope.segmentId, scope.projectId, scope.leadId, ...OWNER_CHANNELS,
+      )?.text;
+    },
+
+    evidenceChanges(scope: EvidenceScope, messageId: string, limit: number) {
+      return db.all<{ seq: number; action: string; task_id: string | null; decision_id: string | null;
+        task_state: string | null; call_id: string | null; receipt: 'confirmed' | 'unknown' | null }>(
+        `SELECT c.seq, c.action, t.id AS task_id, t.state AS task_state, a.id AS decision_id,
+                rc.id AS call_id, CASE WHEN rc.id IS NULL THEN NULL
+                  WHEN rc.receipt_at IS NULL THEN 'unknown' ELSE 'confirmed' END AS receipt
+         FROM change c
+         LEFT JOIN router_call rc ON rc.id = c.tool_call_id AND rc.project_id = ? AND rc.message_id = c.message_id
+         LEFT JOIN task t ON t.id = c.task_id AND t.project_id = ? AND t.lead_id IS ?
+         LEFT JOIN approval a ON c.action LIKE 'approval.%' AND a.task_id IS NULL
+           AND a.id = json_extract(c.detail_json, '$.approval_id') AND a.project_id = ? AND a.lead_id IS ?
+         WHERE c.message_id = ? AND c.action NOT LIKE 'message.%' AND c.action NOT LIKE 'router.%'
+         ORDER BY c.seq DESC LIMIT ?`,
+        scope.projectId, scope.projectId, scope.leadId, scope.projectId, scope.leadId, messageId, limit,
       );
     },
 
