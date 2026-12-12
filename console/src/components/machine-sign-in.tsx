@@ -45,6 +45,8 @@ export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, exec
   page.machines.filter((machine) => isPermanentActiveMachine(machine) && machine.node.connected
     && (machine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined));
 
+export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean});
+
 export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false, repair }: {
   executor: string;
   page: AccountsAndMachines;
@@ -54,7 +56,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   onSession?: (id: string | null) => void;
   fixedMachine?: Machine;
   poolMember?: boolean;
-  repair?: string;
+  repair?: RepairSignIn;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -130,8 +132,12 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   // Keep this one-shot through StrictMode and report changes. Never edit tiers on this path.
   const started = useRef(false);
   useEffect(() => {
-    if (!repair || started.current || !fixedMachine || !machines.length || busy) return;
+    if (!repair || started.current || !fixedMachine) return;
     started.current = true;
+    if (busy || !machines.length) {
+      setError(t('mach.repair.lostSession'));
+      return;
+    }
     void start();
   }, [repair, fixedMachine, machines.length, busy]);
   const verified = useRef(false);
@@ -162,7 +168,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     setGaveUp(false);
     setError(null);
     try {
-      const answer = await post<{ sign_in: SignInView }>(SIGN_INS, { machine: machineId, executor, ...(repair ? { project_id: repair } : {}), ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
+      const answer = await post<{ sign_in: SignInView }>(SIGN_INS, { machine: machineId, executor, ...repair, ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
       if (!active.current) {
         void post(`${SIGN_INS}/${encodeURIComponent(answer.sign_in.id)}/cancel`).catch(() => undefined);
         return;
@@ -225,6 +231,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     }
   }
 
+  if (repair && error && !view) return <Problem role="alert">{error}</Problem>;
   if (repair && isError) return <Problem role="alert">{t('mach.repair.lostSession')}</Problem>;
   if (repair && done) return <p role="status">{t(gaveUp ? 'mach.repair.stale' : 'mach.repair.verifying')}</p>;
   if (repair && view === undefined && !error) return <p role="status">{t('mach.signIn.starting')}…</p>;
@@ -315,7 +322,8 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
       {view.state === 'failed' || view.state === 'cancelled' ? (
         <DialogActions>
           {!fixedMachine ? <Button variant="ghost" onClick={() => { setSignIn(null); setError(null); }}>{t('mach.signIn.switchMachine')}</Button> : null}
-          <Button variant="primary" disabled={starting} onClick={() => void start()}>{t('mach.signIn.tryAgain')}</Button>
+          {repair ? <Button onClick={onBack}>{t('common.close')}</Button> :
+            <Button variant="primary" disabled={starting} onClick={() => void start()}>{t('mach.signIn.tryAgain')}</Button>}
         </DialogActions>
       ) : null}
       {view.state === 'done' ? (

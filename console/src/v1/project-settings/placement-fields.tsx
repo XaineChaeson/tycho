@@ -1,29 +1,24 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { Select } from '@/components/ui/select';
 import { moveItem } from '@/lib/projects';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, Placement } from '@/lib/types';
 import { humanizeDisplayPath, isBareUlid } from '../primitives';
 
 export function machineDisplayLabel(machine: { id: string; host?: string | null; note?: string | null }): string {
-  const id = machine.id.trim();
-  if (id && !isBareUlid(id)) return humanizeDisplayPath(id);
-  const host = machine.host?.trim();
-  if (host && !isBareUlid(host)) return humanizeDisplayPath(host);
-  const note = machine.note?.trim();
-  if (note && !isBareUlid(note)) return humanizeDisplayPath(note);
-  return humanizeDisplayPath(id || host || note || '');
+  const names = [machine.id, machine.host, machine.note].map(value => value?.trim());
+  return humanizeDisplayPath(names.find(name => name && !isBareUlid(name)) || names.find(Boolean) || '');
 }
 
-const inputClass = 'min-h-10 min-w-0 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
 type Choice = {id:string; name:string; disabled?:boolean};
 export function SelectField({label, value, options, onChange}: {label:string; value:string | null | undefined; options:Choice[]; onChange:(value:string)=>void}) {
   const {t} = useI18n();
-  return <label className="grid gap-1.5 text-xs text-[var(--fg-secondary)]">
+  return <label className="grid min-w-0 content-start gap-1.5 text-xs text-[var(--fg-secondary)]">
     <span>{label}</span>
-    <select className={inputClass} value={value ?? ''} onChange={e=>onChange(e.target.value)}>
+    <Select className="min-h-10 whitespace-normal wrap-anywhere leading-normal text-xs" value={value ?? ''} onChange={e=>onChange(e.target.value)}>
       {value && !options.some(o=>o.id===value) && <option value={value}>{t('w3b.agent.unavailable')}</option>}
       {options.map(o=><option key={o.id} value={o.id} disabled={o.disabled}>{o.name}</option>)}
-    </select>
+    </Select>
   </label>;
 }
 
@@ -35,21 +30,31 @@ export function PlacementFields({shown, byRef, machines, edit, children}: {
 }) {
   const {t} = useI18n();
   return <div className="flex min-w-0 flex-col gap-3" data-slot="placement-fields">
-    <SelectField label={t('proj.leads.fieldPlacement')} value={shown.placement_mode}
-      options={[{id:'host',name:t('proj.leads.fieldPlacementHost')},{id:'machine',name:t('proj.leads.fieldPlacementMachine')}]}
-      onChange={v=>edit('placement_mode',v as Placement['placement_mode'])}/>
-    {shown.placement_mode === 'machine' && <MachineList machines={machines} byRef={byRef} refs={shown.placement_machines} edit={edit}/>}
-    {children}
-    {shown.placement_mode === 'machine' && <SelectField label={t('proj.leads.fieldOfflinePolicy')} value={shown.offline_policy}
-      options={[{id:'queue',name:t('proj.leads.offlineQueue')},{id:'fallback_host',name:t('proj.leads.offlineFallback')}]}
-      onChange={v=>edit('offline_policy',v as Placement['offline_policy'])}/>}
-    {shown.placement_mode === 'machine' && !shown.placement_machines.length && <p role="status">{t('know.catalog.selectMachineHint')}</p>}
-    <SelectField label={t('v1.placement.access')} value={shown.local_access}
-      options={[{id:'readonly', name:t('v1.placement.readonly')},{id:'controller', name:t('v1.placement.controller')}]}
-      onChange={value => edit('local_access', value as Placement['local_access'])}/>
+    <PlacementControls mode={shown.placement_mode} policy={shown.offline_policy} access={shown.local_access} edit={edit}/>
     {shown.local_access === 'controller' && <p role="status" className="rounded-md bg-[var(--state-waiting-soft)] px-3 py-2 text-[var(--state-waiting)]">{t('v1.placement.warning')}</p>}
+    {shown.placement_mode === 'machine' && <MachineList machines={machines} byRef={byRef} refs={shown.placement_machines} edit={edit}/>}
+    {shown.placement_mode === 'machine' && !shown.placement_machines.length && <p role="status">{t('know.catalog.selectMachineHint')}</p>}
+    {children}
   </div>;
 }
+
+const PlacementControls = memo(function PlacementControls({mode, policy, access, edit}: {
+  mode: Placement['placement_mode']; policy: Placement['offline_policy']; access: Placement['local_access'];
+  edit: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
+}) {
+  const {t} = useI18n();
+  return <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
+    <SelectField label={t('proj.leads.fieldPlacement')} value={mode}
+      options={[{id:'host',name:t('proj.leads.fieldPlacementHost')},{id:'machine',name:t('proj.leads.fieldPlacementMachine')}]}
+      onChange={v=>edit('placement_mode',v as Placement['placement_mode'])}/>
+    {mode === 'machine' && <SelectField label={t('proj.leads.fieldOfflinePolicy')} value={policy}
+      options={[{id:'queue',name:t('proj.leads.offlineQueue')},{id:'fallback_host',name:t('proj.leads.offlineFallback')}]}
+      onChange={v=>edit('offline_policy',v as Placement['offline_policy'])}/>}
+    <SelectField label={t('v1.placement.access')} value={access}
+      options={[{id:'readonly', name:t('v1.placement.readonly')},{id:'controller', name:t('v1.placement.controller')}]}
+      onChange={value => edit('local_access', value as Placement['local_access'])}/>
+  </div>;
+});
 
 type Toggle = (input: HTMLInputElement, id: string) => void;
 const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {

@@ -1,0 +1,123 @@
+// Prevents a lost install reply, a different login or a remount from starting authorization on its own.
+import { test, expect } from '@playwright/test';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test.describe('Repair on a touch screen', () => {
+  test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+
+  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown']) {
+    test(role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
+      const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
+      const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role], {
+        stdio: ['pipe', 'ignore', 'inherit', 'ipc'],
+        env: { ...process.env, HOME: temp, TYCHO_DATA: temp, TYCHO_PREFIX: join(temp, 'prefix') },
+      });
+      const closed = once(child, 'close');
+      try {
+        const [{ url, login, project, lead, uid }] = await Promise.race([
+          once(child, 'message'), closed.then(() => { throw Error('Repair stage exited during startup'); }),
+        ]);
+        const events: string[] = [];
+        child.on('message', event => events.push(String(event)));
+        const install = url + '/api/executors/updates/run';
+        const requests: string[] = [];
+        let signIn: Record<string, unknown> = {};
+        page.on('request', r => {
+          if (r.method() !== 'POST') return;
+          if (r.url() === url + '/api/sign-ins') signIn = r.postDataJSON();
+          if (r.url() === install || r.url() === url + '/api/sign-ins') requests.push(r.url());
+        });
+        await page.context().route('**/*', r => r.request().url().startsWith(url + '/') ? r.continue() : r.abort());
+        await page.goto(url + login);
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        await button('进入').tap();
+        await page.waitForURL(u => u.pathname === '/');
+        const base = url + '/#/agents/' + project;
+        await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
+        const edit = button('编辑发布分管');
+        if (lead) await edit.tap();
+        const account = page.locator('select[name="router_account"]');
+        const option = account.locator('option').filter({ hasText: 'reader@example.test' });
+        const ref = await option.getAttribute('value');
+        await account.selectOption(ref!);
+        const start = button('安装并授权');
+        await expect(start).toBeEnabled();
+        await expect(page.getByText(/需你本人确认/)).toContainText('reader@example.test');
+        if (scenario === 'unknown') await page.route(install, async route => {
+          await route.fetch();
+          await route.abort('failed');
+        });
+        await page.evaluate(() => {
+          document.addEventListener('click', () => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0) + 1));
+        });
+        const posted = page.waitForRequest(install);
+        const response = scenario === 'unknown' ? null : page.waitForResponse(install);
+        await start.tap();
+        expect((await posted).postDataJSON()).toMatchObject({
+          machine_ids: ['workstation-b'], executor: 'codex', approvals: [[uid, null, 'a'.repeat(64), 'install', project]],
+          authorize: { account: ref, mode: 'machine', access: 'readonly' },
+        });
+        await expect.poll(() => events).toEqual(['install']);
+        if (scenario !== 'unknown') await expect(button('取消后续授权')).toBeVisible();
+        child.send('installed');
+        if (scenario === 'unknown') {
+          await expect.poll(async () => {
+            const status = await page.request.get(url + '/api/executors/updates');
+            return (await status.json()).jobs[0]?.state;
+          }).toBe('succeeded');
+          await button('重新核对').tap();
+          await expect(button('在此机授权')).toBeVisible();
+          await expect(account).toHaveValue(ref!);
+          expect(requests).toEqual([install]);
+          expect(events).toEqual(['install']);
+          return;
+        }
+        const result = await (await response!).json();
+        expect(result.authorize_job).toBeTruthy();
+        expect(result.queued).toMatchObject([{ id: result.authorize_job, machine_uid: uid, executor: 'codex' }]);
+        await expect(page.getByText('TEST-ONLY', { exact: true })).toBeVisible();
+        await expect(page.getByText('请使用「reader@example.test」授权。')).toBeVisible();
+        await expect(page.locator('body')).toHaveAttribute('data-clicks', '1');
+        expect(events).toEqual(['install', 'sign-in']);
+        const { install_once, ...scope } = signIn;
+        expect(Boolean(result.authorize_once) && install_once === result.authorize_once).toBe(true);
+        expect(scope).toMatchObject({
+          project_id: project, machine_uid: uid, machine: 'workstation-b', executor: 'codex', install_job: result.authorize_job,
+        });
+        child.send(scenario);
+        if (scenario === 'wrong') {
+          await expect(button('替换本机登录')).toBeVisible();
+          await expect(account).toHaveValue(ref!);
+          expect(requests).toEqual([install, url + '/api/sign-ins']);
+          return;
+        }
+        await expect(page.getByText(/已核实所选账号/)).toContainText('2.1.0');
+        await expect(account).toHaveValue(ref!);
+        const save = lead ? button('保存') : page.locator('[data-slot="agent-settings-save-bar"] button').last();
+        await save.tap();
+        await expect(save).toBeHidden();
+        await page.reload();
+        if (lead) await edit.tap();
+        await expect(account).toHaveValue(ref!);
+        await page.goto(base + '/chat' + (lead ? '?lead=' + lead : ''));
+        for (const state of ['新会话', '续接']) {
+          const composer = page.locator('[data-slot="v1-chat-composer"]');
+          await composer.locator('textarea').fill('核对本机登录 ' + state);
+          await composer.getByRole('button', { name: '发送', exact: true }).tap();
+          await expect(page.getByText('workstation-b · codex · reader@example.test · ' + state, { exact: true }).first()).toBeVisible();
+          await page.reload();
+        }
+        expect(requests).toEqual([install, url + '/api/sign-ins']);
+        expect(events).toEqual(['install', 'sign-in', '新会话', '续接']);
+      } finally {
+        child.stdin!.end();
+        await closed;
+        rmSync(temp, { recursive: true, force: true });
+      }
+    });
+  }
+});

@@ -202,7 +202,9 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
   expect(document.querySelector('dialog.v1-dialog[open]')).toBeNull();
   await user.click(within(sheet).getByText('托管、权限与派发'));
   expect(within(sheet).getByRole('option', { name: 'workstation-mac.local' })).toBeInTheDocument();
-  expect(within(sheet).getByRole('option', { name: 'workstation-mac.local · 主机 Codex' })).toBeInTheDocument();
+  const accounts = within(sheet).getByRole('combobox', { name:'负责人登录' });
+  expect(accounts).toHaveTextContent('主机 Codex');
+  expect(accounts).not.toHaveTextContent('workstation-mac.local');
   expect(sheet.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
 
   fireEvent.change(within(sheet).getByLabelText('分管名称'), { target: { value: '改名草稿' } });
@@ -227,20 +229,22 @@ test.each([
   }
 });
 
-test('both account fields expose a saved login missing from the current placement', async () => {
-  const stale = 'build-station/gemini';
-  const {user} = openAgent({stale});
-  await openSection(user, /运行|执行与模型/);
-  const check = async (area: HTMLElement) => {
-    const field = within(area).getByRole('option', {name: /build-station.*已失效/}).closest('select')!;
-    expect(field).toHaveValue(stale);
-    await user.click(within(area).getByRole('button', {name: '恢复继承'}));
-    expect(field).toHaveValue('');
-  };
-  await check(document.body);
-  await openSection(user, /分管与协作/);
-  await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
-  await check(await screen.findByRole('dialog'));
+test.each(['build-station/gemini', 'subscription:' + 'c'.repeat(64), '01M99LOG000000000000000001'])(
+  'both fields keep the stale value private and allow clearing %s', async stale => {
+    const {user} = openAgent({stale});
+    await openSection(user, /运行|执行与模型/);
+    const check = async (area: HTMLElement) => {
+      const field = within(area).getByRole('option', {name: /已失效/}).closest('select')!;
+      expect(field).not.toHaveTextContent(stale);
+      expect(field).not.toHaveTextContent('build-station');
+      expect(field).toHaveValue(stale);
+      await user.click(within(area).getByRole('button', {name: '恢复继承'}));
+      expect(field).toHaveValue('');
+    };
+    await check(document.body);
+    await openSection(user, /分管与协作/);
+    await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
+    await check(await screen.findByRole('dialog'));
 });
 
 test('switching through inheritance preserves the explicitly chosen tier and never silently changes a pin', async () => {
@@ -349,4 +353,31 @@ test.each([false, true])('reuse the saved project only when no newer read interv
   expect(await screen.findByText(revoked ? '已撤销权限' : '已核实的负责人')).toBeVisible();
   expect(tier).toHaveValue(revoked ? 'standard' : 'light');
   if (!revoked) expect(reads.filter(p=>p==='/api/projects')).toHaveLength(count);
+});
+
+test('same-name subscriptions and unverified logins can be distinguished before choosing', async () => {
+  const prefix = '研发'.repeat(36);
+  const facts = {executor:'codex',can_route:true,machine_refs:[],host_allowed:true};
+  const {user} = open('#/agents/a/settings?section=runtime', call => {
+    if (call.path === '/api/projects') return {projects:[{
+      id:'a', name:'研发', sources:[], machines:[], logins:[], grants:[], login_mode:'all',
+      router_candidates:[
+        ...['a12bc3','d45ef6'].map(key => ({...facts, id:key, name:prefix+' · #'+key, subscription:true})),
+        ...['lab-1','lab-2'].map(ref => ({...facts,id:ref+'/codex', name:ref+'/codex', machine_refs:[ref]})),
+      ],
+    }]};
+    if (call.path === '/api/accounts') return {accounts:[]};
+    if (call.path === '/api/machines') return {machines:[],pools:[],invites:[]};
+    return undefined;
+  });
+  const field = await screen.findByLabelText('总控执行账号');
+  expect(field).toHaveAttribute('data-slot','select');
+  const labels = within(field).getAllByRole('option').map(o=>o.textContent);
+  expect(new Set(labels).size).toBe(5);
+  expect(labels.join(' ')).not.toMatch(/lab-[12]/);
+  expect(labels[1]).toContain(prefix+' · #a12bc3');
+  expect(labels[2]).toContain(prefix+' · #d45ef6');
+  await user.selectOptions(field, 'd45ef6');
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('d45ef6');
 });

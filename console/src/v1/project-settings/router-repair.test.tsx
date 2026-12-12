@@ -12,19 +12,29 @@ import { ACCOUNTS_PAGE, nodeMachine, own } from '@/test/logins';
 import { RouterRepair } from './router-repair';
 
 const executor = 'codex';
+const first = '2026-12-01T00:00:00Z';
+const second = '2026-12-01T00:00:01Z';
 function signedMachine(): Machine {
-  return { ...target({ logged_in: true }, 'second'), logins: [{
+  return { ...target({ logged_in: true }, second), logins: [{
     ...own('test', executor), kind: 'machine', tiers: {}, can_route: true, router_reason: null,
   }] };
 }
 const plan = { key: 'a'.repeat(64), method: 'npm-tycho-local', resources: null };
+const selected = { id: 'account', name: 'Owner', executor, subscription: true, can_route: true,
+  machine_refs: ['elsewhere'], host_allowed: false, member_ids: ['source'], reason: null };
+const placement = { placement_mode: 'machine', placement_machines: ['test'] as string[], local_access: 'readonly', offline_policy: 'queue' } as const;
+const project = {id:'project', login_mode:'all', machines:[], router_candidates:[selected]};
+const queued = { machine_id:'test', machine_uid:'uid-test', node_id:'a'.repeat(16), executor, id:'job',
+  plan, before_version:null, trigger:'manual', state:'waiting_idle', install_project:'project' };
+const done = { ...queued, state:'succeeded', method:plan.method, updated:true, install_report_at:second,
+  after_version:'1.2.3', finished_at:'later' };
 const missing = { installed: false, version: null, update_supported: true, update_plan: plan };
 const waiting = { id: 's', state: 'waiting', machine: 'test', executor, url: 'https://example.invalid', code: 'ABCD' };
 const run = '/api/executors/updates/run';
 const fleet = { admission: { host_block: null, unverified_by_machine: {} }, active_by_key: {} };
 
-function target(over: Partial<MachineExecutor> = {}, at = 'first'): Machine {
-  const machine = nodeMachine('test', { connected: true, executors: {
+function target(over: Partial<MachineExecutor> = {}, at = first): Machine {
+  const machine = nodeMachine('test', { connected: true, capabilities:{lead_turns:true}, executors: {
     at, executors: [{ executor, installed: true, version: '1.2.3', logged_in: false, ...over }],
   } });
   return { ...machine, node: { ...machine.node, release: null } };
@@ -35,13 +45,13 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const service = serve(call => handler(call) ?? (
     call.path === '/api/accounts' ? page : call.path === '/api/machines' ? { machines: [machine] }
-    : call.path === '/api/executors/updates' ? fleet : undefined));
+    : call.path === '/api/projects' ? {projects:[project]} : call.path === '/api/executors/updates' ? fleet : undefined));
   client.setQueryData(accountsQuery.queryKey, { ...page, machines: [machine] });
-  client.setQueryData(projectsQuery.queryKey, initialMatch ? [{ id: 'matching' }] : []);
+  client.setQueryData(projectsQuery.queryKey, initialMatch ? [{ id: 'matching' }] : [project]);
   function Field() {
     const { data } = useQuery(accountsQuery);
     const { data: projects } = useQuery(projectsQuery);
-    return <RouterRepair projectId="project" machine={data!.machines[0]!} executor={executor}
+    return <RouterRepair selected={selected} placement={placement} projectId="project" machine={data!.machines[0]!} executor={executor}
       needLogin={needLogin} verified={verified} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
   const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
@@ -53,10 +63,17 @@ test('one click starts the existing private sign-in on the target and Escape res
   const button = screen.getByRole('button', {name: '在此机授权'});
   await user.click(button);
   expect(await screen.findByText('ABCD')).toBeVisible();
-  expect(calls.map(call => call.body)).toEqual([{ executor, machine: 'test', project_id: "project", machine_uid: 'uid-test' }]);
+  expect(calls.map(call => call.body)).toEqual([{ executor, machine: 'test', project_id: 'project', report_at:first, replace:false, machine_uid: 'uid-test' }]);
   await user.keyboard('{Escape}');
   await waitFor(() => expect(button).toHaveFocus());
   expect(calls.at(-1)?.path).toBe('/api/sign-ins/s/cancel');
+});
+
+test('contradictory quota requires explicit replacement bound to the current report', async () => {
+  const {user,calls} = setup(target({quota:{at:first,windows:[{window:'week',used:0.3}]}}), call =>
+    call.path.startsWith('/api/sign-ins') ? {sign_in:waiting} : undefined);
+  await user.click(screen.getByRole('button', {name:'替换本机登录'}));
+  expect(calls[0]?.body).toMatchObject({report_at:first,replace:true});
 });
 
 test('a late sign-in response after switching targets is cancelled', async () => {
@@ -82,7 +99,7 @@ test.each([true, false])('OAuth success requires a new machine report and matchi
   expect(reads).toContain('/api/projects');
   expect(calls).toHaveLength(1);
   expect(screen.queryByRole('dialog')).toBeNull();
-  await waitFor(() => expect(matched ? screen.getByText(/已核实所选账号/) : screen.getByRole('button', {name: '在此机授权'})).toHaveFocus());
+  await waitFor(() => expect(matched ? screen.getByText(/已核实所选账号/) : screen.getByRole('button', {name: '替换本机登录'})).toHaveFocus());
 });
 
 test('a usable managed login never prompts for a local login', async () => {
@@ -97,7 +114,7 @@ test('a usable managed login never prompts for a local login', async () => {
 test('missing plan and missing report both avoid remote installation', async () => {
   const a = setup(target({ ...missing, update_plan: undefined }));
   expect(screen.getByText(/请在目标机/)).toBeVisible();
-  expect(screen.queryByRole('button', { name: '安装 Harness' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '安装并授权' })).toBeNull();
   a.unmount();
   const unreported = target();
   unreported.node.executors = null;
@@ -106,26 +123,64 @@ test('missing plan and missing report both avoid remote installation', async () 
   expect(screen.queryByRole('button', { name: '在此机授权' })).toBeNull();
 });
 
-test('an install names exactly one registration and plan, then waits for deliberate authorization', async () => {
+function installing(after = target({}, second), job = done, response: unknown = {queued:[queued], authorize_job:queued.id, authorize_once:'one'}, refreshed = project) {
   const pending = deferred();
-  const queued = { machine_id:'test', machine_uid:'uid-test', executor, id:'job', state:'updating' };
   let installed = false;
-  const { calls, user } = setup(target(missing), call => {
+  const view = setup(target(missing), call => {
     if (call.path === run) return pending.promise;
-    if (installed && call.path === '/api/executors/updates') return {
-      ...fleet, active_by_key: { 'test/codex': { ...queued, state: 'succeeded', after_version: '1.2.3', finished_at: 'later' } },
-    };
-    if (installed && call.path === '/api/machines') return { machines: [target({}, 'second')] };
+    if (call.path.startsWith('/api/sign-ins')) return { sign_in: waiting };
+    if (installed && call.path === '/api/executors/updates') return { ...fleet, active_by_key: { 'test/codex':job } };
+    if (installed && call.path === '/api/machines') return { machines:[after] };
+    if (installed && call.path === '/api/projects') return { projects:[refreshed] };
     return undefined;
   });
-  await user.dblClick(await screen.findByRole('button', { name: '安装 Harness' }));
-  expect(calls.map(call => call.body)).toEqual([{
-    executor, machine_ids: ['test'], approvals: [['uid-test', null, plan.key, 'install', 'project']],
+  return {...view, async start() { await view.user.click(await screen.findByRole('button', { name:'安装并授权' })); },
+    finish() { installed = true; pending.resolve(response); }};
+}
+
+test('only an explicit new installation continues once, even if the machine reports before the receipt', async () => {
+  const task = installing();
+  expect(screen.getByText(/需你本人确认/)).toHaveTextContent('Owner');
+  await task.start();
+  expect(task.calls.map(call => call.body)).toEqual([{
+    executor, machine_ids:['test'], approvals:[['uid-test',null,plan.key,'install','project']],
+    authorize:{ account:selected.id, mode:'machine', access:'readonly' },
   }]);
-  installed = true;
-  pending.resolve({ queued: [queued], status: { ...fleet, active_by_key: { 'test/codex': queued } } });
-  expect(await screen.findByRole('button', {name: '在此机授权'})).toBeVisible();
-  expect(calls).toHaveLength(1);
+  task.client.setQueryData(accountsQuery.queryKey, prev => ({...prev!, machines:[target({}, second)]}));
+  await screen.findByRole('button', {name:'取消后续授权'});
+  task.finish();
+  expect(await screen.findByText('ABCD')).toBeVisible();
+  expect(screen.getByRole('dialog')).toHaveTextContent('Owner');
+  expect(task.calls.map(c => c.path)).toEqual([run, '/api/sign-ins']);
+  expect(task.calls[1]!.body).toEqual({machine:'test', machine_uid:'uid-test', executor, project_id:'project', install_job:queued.id, install_once:'one'});
+});
+
+test.each(['cancel','refresh','offline','changed','plan','old','earlier','members','unknown','reconciled','revoked','managed','another','unverified'])(
+  'installation stays read-only on %s', async reason => {
+    const job = {...done};
+    if (reason === 'changed') job.machine_uid = 'other';
+    if (reason === 'plan') job.plan = {...plan, key:'b'.repeat(64)};
+    if (reason === 'earlier') job.install_report_at = '2026-11-30T00:00:00Z';
+    if (reason === 'reconciled') job.install_report_at = '';
+    const after = reason === 'another' ? signedMachine() :
+      target({logged_in:reason === 'unverified' ? null : false}, reason === 'old' ? first : job.install_report_at || second);
+    const task = installing(after, job, reason === 'unknown' ? {} : undefined,
+      reason === 'revoked' ? {...project,router_candidates:[]} :
+      reason === 'members' ? {...project,router_candidates:[{...selected, member_ids:['other']}]} :
+      reason === 'managed' ? {...project,router_candidates:[{...selected, machine_refs:[]}]} : project);
+    await task.start();
+    if (reason === 'cancel') await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
+    if (reason === 'refresh') await task.user.click(screen.getByRole('button', {name:'重新核对'}));
+    if (reason === 'offline') { onlineManager.setOnline(false); onlineManager.setOnline(true); }
+    task.finish();
+    await screen.findByRole('button', {name: ['another','unverified'].includes(reason) ? '替换本机登录' : '在此机授权'});
+    expect(task.calls.map(c => c.path)).toEqual([run]);
+  });
+
+test('managed accounts need the install alone', async () => {
+  const {calls,user} = setup(target(missing), call => call.path === run ? {queued:[]} : undefined, false);
+  await user.click(await screen.findByRole('button', {name:'安装 Harness'}));
+  expect(calls[0]!.body).not.toHaveProperty('authorize');
 });
 
 test('an uncertain install is reconciled rather than repeated', async () => {
@@ -134,17 +189,17 @@ test('an uncertain install is reconciled rather than repeated', async () => {
     if (call.path === run) throw new Error('untrusted output');
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: '安装 Harness' }));
+  await user.click(await screen.findByRole('button', { name: '安装并授权' }));
   expect(await screen.findByText(/安装请求是否送达/)).toBeVisible();
   await pass(16_000);
   expect(calls).toHaveLength(1);
   expect(screen.queryByText(/untrusted output/)).toBeNull();
-  expect(screen.queryByRole('button', { name: '安装 Harness' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '安装并授权' })).toBeNull();
 });
 
 test('missing project permission is a refusal, never a lost receipt or an automatic retry', async () => {
   const { user, calls } = setup(target(missing), call => call.path === run ? { queued: [] } : undefined);
-  await user.click(await screen.findByRole('button', { name: '安装 Harness' }));
+  await user.click(await screen.findByRole('button', { name: '安装并授权' }));
   expect(await screen.findByText(/未获准安装/)).toBeVisible();
   expect(calls).toHaveLength(1);
 });
@@ -155,7 +210,7 @@ test('an old successful upgrade cannot hide an available first install', async (
       id: 'previous', machine_uid: 'uid-test', state: 'succeeded', finished_at: 'before', before_version: '1.0.0',
     } },
   } : undefined);
-  expect(await screen.findByRole('button', { name: '安装 Harness' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: '安装并授权' })).toBeEnabled();
 });
 
 test('a changed or pending report after sign-in is not permission to change the selection', async () => {
@@ -197,7 +252,7 @@ test('a click during a disconnect cannot queue a delayed install on reconnection
     if (call.path === run) throw new Error('offline');
     return undefined;
   });
-  const install = await screen.findByRole('button', { name: '安装 Harness' });
+  const install = await screen.findByRole('button', { name: '安装并授权' });
   try {
     onlineManager.setOnline(false);
     await user.click(install);

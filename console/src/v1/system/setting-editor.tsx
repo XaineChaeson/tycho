@@ -3,6 +3,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { TIER_IDS, tierDecl } from '@shared/tiers.ts';
 import { loginName } from '@shared/logins.ts';
 import { TierRowEditor } from '@/components/login-form';
+import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { tierEditorOf } from '@/lib/accounts';
 import { del, messageOf, put } from '@/lib/api';
@@ -105,15 +106,17 @@ export function SettingEditor({ setting, inline = false, logins = [], tierForms 
         problem={null} disabled={busy} onChange={({value: next}) => { if(next !== undefined) setDraft(next); }} />
       : setting.choices ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="min-h-10 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
         {setting.choices.map(choice => <option key={choice}>{choice}</option>)}
-      </select> : setting.key === 'router.account' ? <><select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="min-h-10 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+      </select> : setting.key === 'router.account' ? <span className="router-fields grid min-w-0 gap-1">
+        <Select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}
+          className="min-h-10 whitespace-normal wrap-anywhere text-xs leading-normal">
         <option value="">{t('w3b.system.inherit')}</option>
         {field && !logins.some(l => l.id === field) && <option disabled value={String(field)}>{t('set.value.deletedLogin')}</option>}
         {logins.filter(l => showMembers || l.id === field || !members?.has(l.id)).map(login =>
           <option key={login.id} value={login.id}>{humanizeDisplayPath(loginName(login))}</option>)}
-      </select>
+      </Select>
       {logins.some(l => members?.has(l.id)) && <button type="button" aria-expanded={showMembers}
         className="min-h-10 text-[var(--accent)]" onClick={() => setShowMembers(!showMembers)}>{t('v1.router.pin')}</button>}
-      </> : setting.key === 'router.tier' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="min-h-10 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+      </span> : setting.key === 'router.tier' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="min-h-10 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
         <option value="">{t('w3b.system.inherit')}</option>
         <option value="standard">{t('v1.dispatch.tierStandard')}</option>
         <option value="light">{t('v1.dispatch.tierLight')}</option>

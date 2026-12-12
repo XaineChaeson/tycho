@@ -1,7 +1,7 @@
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
-import { checkRepairSignIn } from './router-repair.ts';
+import { createRepairRequests } from './router-repair.ts';
 import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
@@ -398,7 +398,7 @@ export interface HttpOptions {
   codexLogin?: Pick<CodexLogin, 'executor' | 'available' | 'start' | 'get' | 'save' | 'cancel'>;
   // Signing a machine in to one of its executors, run on that machine (service/sign-ins.ts).
   // Absent in a service without it: the routes say there is none, and polls name no sign-in.
-  signIns?: Pick<SignIns, 'start' | 'get' | 'submitCode' | 'cancel' | 'listFor'>;
+  signIns?: Pick<SignIns, 'start' | 'get' | 'submitCode' | 'cancel' | 'listFor' | 'busy'>;
   // Every login a round can run as, and the machines' own logins to set.
   logins: Pick<Logins, 'get' | 'list' | 'machineLogins' | 'putMachineLogin' | 'removeMachineLogin'>;
   // What an account's executor last reported about its models. Absent in a service without
@@ -421,7 +421,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'> & Partial<Pick<Machines, 'getIsolationTrust' | 'setIsolationTrust'>>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -3493,10 +3493,11 @@ export function createHttp(options: HttpOptions) {
     return options.signIns;
   }
 
+  const repairs = createRepairRequests(options);
   async function startSignIn(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const { machine, executor, machine_uid, project_id } = await readJson(request);
+    const body = await readJson(request);
     requireSteady('在机器上登录');
-    if (project_id !== undefined) checkRepairSignIn(ledger, project_id, machine, machine_uid, executor);
+    const { machine, executor, machine_uid } = repairs.check(body);
     sendJson(response, 201, { sign_in: signIns().start(machine, executor, machine_uid) });
   }
 
@@ -5915,18 +5916,7 @@ export function createHttp(options: HttpOptions) {
       method: 'POST', path: '/api/executors/updates/run', outside: true,
       handle: async ({ request, response }) => {
         if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        const body = await readJson(request);
-        const executor = typeof body.executor === 'string' ? body.executor.trim() : '';
-        if (!executor) throw new InputError('请指定要更新的执行器');
-        if (body.machine_ids !== undefined && (!Array.isArray(body.machine_ids) ||
-          !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
-        const queued = options.executorUpdates.triggerUpdate({
-          executor, expectedVersion: body.target_version, approvals: body.approvals,
-          machineIds: body.machine_ids as string[] | undefined,
-          outdatedOnly: body.outdated_only === true,
-          trigger: 'manual',
-        });
-        sendJson(response, 200, { queued, status: options.executorUpdates.status() });
+        sendJson(response, 200, repairs.run(options.executorUpdates, await readJson(request)));
       },
     },
     {

@@ -26,3 +26,10 @@ test('a saved physical pin or worker stays visible until expressly replaced', ()
   expect(options.find(c=>c.id==='sub')?.reason).toBeNull();
   expect(projectRouterAccounts(project,placement,'worker').find(c=>c.id==='worker')?.reason).toBeTruthy();
 });
+
+test('moving a target reuses unchanged candidate facts and never edits the project snapshot', () => {
+  const options = projectRouterAccounts(project,{placement_mode:'machine',placement_machines:['b']},'first');
+  expect(options[0]).toBe(project.router_candidates![0]);
+  expect(options[1]).not.toBe(project.router_candidates![1]);
+  expect(project.router_candidates![1]?.reason).toBeNull();
+});

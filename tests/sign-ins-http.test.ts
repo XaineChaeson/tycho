@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { Machine } from '../runner/snapshot.ts';
+import { createExecutorUpdates } from '../service/executor-updates.ts';
+import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { createSignIns } from '../service/sign-ins.ts';
 import { createNodes } from '../service/nodes.ts';
 import { NODE_HOLD_HEADER, NODE_PROTOCOL } from '../shared/node-protocol.ts';
@@ -21,8 +23,7 @@ const URL = 'https://auth.openai.com/codex/device';
 const CODE = 'WXYZ-98765';
 const PUBLIC = 'https://tycho.example';
 
-async function bench(t: TestContext) {
-  const f = fixture(t);
+async function bench(t: TestContext, f = fixture(t), extra?: Pick<Parameters<typeof consoleApp>[1] & {}, 'nodes' | 'executorUpdates'>) {
   memoryMachines(MACHINES, f.ledger);
   const lines: string[] = [];
   const log = (line: string): void => {
@@ -52,7 +53,7 @@ async function bench(t: TestContext) {
     sweepMs: 3_600_000,
   });
   t.after(() => signIns.close());
-  const app = await consoleApp(t, { f, signIns, log });
+  const app = await consoleApp(t, { f, signIns, log, ...extra });
   return { f, app, signIns, lines };
 }
 
@@ -186,11 +187,72 @@ test('POST /api/sign-ins/:id/code 递交粘贴授权码并转入 exchanging，�
 });
 
 test('项目内授权要核对当下的机器登记、执行器和登录范围', async t => {
-  const { f: { ledger }, app } = await bench(t);
+  const f = fixture(t);
+  const {ledger} = f;
+  const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
+  nodes.reportedExecutors = () => ({at:'latest',executors:[{executor:'codex',installed:true,logged_in:false,version:'1.2.3'}]});
+  const {app} = await bench(t, f, {nodes});
   const project_id = ledger.createProject({ name: 'Restricted', loginMode: 'selected' }, USER);
   const machine_uid = ledger.getMachine('m1')!.uid;
-  const start = (id: string) => app.send('POST', '/api/sign-ins', { machine: 'm1', machine_uid, executor: 'codex', project_id: id });
+  const start = (id: string) => app.send('POST', '/api/sign-ins', { machine: 'm1', machine_uid, executor: 'codex', project_id: id, report_at:'latest', replace:false });
   assert.equal((await start(project_id)).status, 400);
   const open = ledger.createProject({ name: 'Open', loginMode: 'all' }, USER);
   assert.equal((await start(open)).status, 201);
+  assert.equal((await start(open)).status, 400);
 });
+
+for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revoked', 'disconnected', 'reconciled', 'stale']) {
+  test('only one fresh, uninterrupted and approved first install can open sign-in: ' + change, async t => {
+    const f = fixture(t);
+    const {ledger,projectId} = f;
+    memoryMachines(MACHINES,ledger);
+    const machine = ledger.getMachine('m1')!;
+    const executor = 'codex';
+    ledger.putMachineLogin({machine:'m1', executor, tiers:{}}, USER);
+    const account = ledger.getMachineLogin('m1',executor)!.id;
+    const plan = {key:'b'.repeat(64), method:'npm-tycho-local', resources:null};
+    let report: NodeExecutorReport = {at:'2026-12-01T00:00:00Z',executors:[{executor, installed:false, logged_in:null, version:null,
+      update_plan:plan, update_supported:true}]};
+    let connection = Symbol();
+    let online = true;
+    const nodes = {...createNodes({...NODES_TUNED, ledger, pollHoldMs:()=>500, commandTimeoutMs:()=>5000,
+      joinTtlMs:()=>60_000, gapSlackMs:()=>10_000, log:()=>{}}), connected:()=>online, connection:()=>connection,
+      reportedExecutors:()=>report, reportedRuns:()=>[], reportedCapabilities:()=>({lead_turns:true, controller_turns:false, task_cache_prune:false, github_https_fetch:false, independent_review:false}),
+      noteExecutors:(_:string, value:unknown) => report = value as NodeExecutorReport,
+    };
+    const executorUpdates = createExecutorUpdates({ledger, machines:{list:()=>[machine]}, nodes:{...nodes,
+      send:async (_,cmd) => {
+        if (cmd.kind !== 'apply_executor_update' && cmd.kind !== 'executor_update_status') throw new Error('unexpected');
+        if (change === 'reconciled' && cmd.kind === 'apply_executor_update') throw new Error('lost');
+        return {...cmd, ok:true,updated:true,method:plan.method,after_version:'1.2.3',
+          report:{at:change === 'stale'?'2026-12-01T00:00:00Z':'2026-12-01T00:00:01Z',executors:[{executor,installed:true,logged_in:change === 'wrong identity',version:'1.2.3'}]}};
+      },
+    }});
+    t.after(()=>executorUpdates.stop());
+    const {app} = await bench(t,f,{nodes,executorUpdates});
+    const response = await app.send('POST','/api/executors/updates/run',{executor,machine_ids:['m1'],
+      approvals:[[machine.uid,null,plan.key,'install',projectId]], authorize:{account, mode:'machine',access:'readonly'}});
+    assert.equal(response.status,200);
+    const body = await response.json() as {queued:{id:string}[]; authorize_job?: string; authorize_once?: string};
+    assert.equal(body.authorize_job,body.queued[0]!.id);
+    assert.ok(body.authorize_once);
+    assert.ok(!JSON.stringify(executorUpdates.status()).includes(body.authorize_once));
+    await executorUpdates.pumpWaitingJobs();
+    assert.equal(executorUpdates.status().jobs[0]?.state,'succeeded');
+    if (change === 'revoked') ledger.setProjectLogins(projectId,[],USER,'selected');
+    if (change === 'reconnected') connection = Symbol();
+    if (change === 'disconnected') online = false;
+    const start = () => app.send('POST','/api/sign-ins',{machine:'m1',machine_uid:machine.uid,executor,
+      project_id:projectId,install_job:body.authorize_job,install_once:change === 'no proof'?undefined:body.authorize_once});
+    assert.equal((await start()).status,change === 'none'?201:400);
+    online = true;
+    assert.equal((await start()).status,400);
+    if (change === 'wrong identity') {
+      const manual = (report_at:string, replace:boolean) => app.send('POST','/api/sign-ins',{
+        machine:'m1',machine_uid:machine.uid,executor,project_id:projectId,report_at,replace});
+      assert.equal((await manual(report.at,false)).status,400);
+      assert.equal((await manual('before',true)).status,400);
+      assert.equal((await manual(report.at,true)).status,201);
+    }
+  });
+}

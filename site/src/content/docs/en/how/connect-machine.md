@@ -63,10 +63,11 @@ On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and 
 
 ## Choose an account and machine for an agent or lead
 
-In **Execution & Models**, choose an account and a location in either order. With **Follow subscription**, each verified identity appears once per executor. Use **Pin a login** to keep a machine login on its original machine. Select the target and follow **Install Harness** or **Authorize on This Machine** when offered. Check the identity before granting access because authorization updates the local login. A usable managed login needs no separate sign-in on each machine.
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in.
 
 After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 
 1. Check the project allows this machine and login. For a restricted project, include the target login first.
-2. If both are missing, install first and wait for a version before authorizing. If remote installation is unavailable, install the official tool as the node user. Recheck after an offline machine reconnects.
-3. Complete authorization and wait for the machine to report its identity. On mismatch, inspect the local login and authorize with the selected account. Canceling keeps the form selection. Save and check the effective runtime.
+2. Check the machine, executor and account. For a single missing step, choose **Install Harness** or **Authorize on This Machine**. If both are missing and the node supports the flow, choose **Install and Authorize**. **Cancel Follow-up Authorization** leaves the submitted installation running. If remote installation is unavailable, install the official tool as the node user.
+3. Keep the editor open and follow the sign-in prompt. After changing accounts or targets, refreshing the page or losing connectivity, recheck the machine. If the result is uncertain, check the original attempt and version before taking any further action.
+4. Wait for a fresh report confirming the selected account. Save and check the effective runtime. If another account is signed in, check who uses it before choosing **Replace Local Sign-in**. Canceling keeps the current form selection.

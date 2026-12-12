@@ -1,4 +1,4 @@
-import { memo, type ComponentProps } from 'react';
+import { memo, useMemo, type ComponentProps } from 'react';
 import { RouterFields } from './router-account-field';
 // First-class "Execution & Models" (`runtime`) section in Agent Settings:
 // surfaces the backend-computed `effective_runtime` snapshot (driver, tier, source, cwd_mode,
@@ -128,6 +128,59 @@ export function AgentRuntimeSection({ hasSlotOverride, search, ...router }: Comp
 }) {
   const { t } = useI18n();
 
+  const links = useMemo(() => (
+    <div
+      data-slot="v1-runtime-global-links"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--fg-secondary)] sm:gap-y-1.5"
+    >
+      {([
+        ['router.account', 'v1.agentSettings.runtimeGlobalRouterLink'],
+        ['router.tier', 'v1.agentSettings.runtimeGlobalTierLink'],
+      ] as const).map(([key, label]) => (
+        <Link key={key} to={settingDestination(key)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)] sm:min-h-hit-sm sm:px-1 sm:text-[11.5px] sm:font-normal pointer-coarse:min-h-[40px] pointer-coarse:px-2"
+        >
+          <span>{t(label)}</span>
+          <ArrowUpRight className="size-3.5 flex-none sm:size-3" aria-hidden="true" />
+        </Link>
+      ))}
+    </div>
+  ), [t]);
+  const dispatch = useMemo(() => (
+    <div
+      data-slot="v1-agent-runtime-dispatch-bridge"
+      className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 shadow-[var(--shadow-card)]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">
+          {t('v1.agentSettings.runtimeDispatchBridgeTitle')}
+        </h3>
+        <V1Badge tone={hasSlotOverride ? 'waiting' : 'neutral'}>
+          {t(hasSlotOverride ? 'v1.agentSettings.runtimeSlotsCustom' : 'v1.agentSettings.runtimeSlotsInherited')}
+        </V1Badge>
+      </div>
+      <p className="text-xs leading-relaxed text-[var(--fg-secondary)]">
+        {t('v1.agentSettings.runtimeDispatchBridgeDesc')}
+      </p>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
+        <Link
+          to={agentSettingsSectionTarget(search, 'dispatch')}
+          className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-section)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] sm:min-h-7 pointer-coarse:min-h-[40px]"
+        >
+          <span>{t('v1.agentSettings.runtimeOpenAgentSlots')}</span>
+          <ArrowUpRight className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
+        </Link>
+        <Link
+          to="/compute?edit=slots"
+          className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline hover:underline sm:min-h-7 pointer-coarse:min-h-[40px]"
+        >
+          <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+        </Link>
+      </div>
+    </div>
+  ), [hasSlotOverride, search, t]);
+
   return (
     <section data-slot="v1-settings-runtime" className="flex min-w-0 flex-col gap-5 text-xs">
       {/* Card 1: Backend-computed effective runtime summary */}
@@ -149,57 +202,9 @@ export function AgentRuntimeSection({ hasSlotOverride, search, ...router }: Comp
 
         <RouterFields {...router} />
 
-        <div
-          data-slot="v1-runtime-global-links"
-          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--fg-secondary)] sm:gap-y-1.5"
-        >
-          {([
-            ['router.account', 'v1.agentSettings.runtimeGlobalRouterLink'],
-            ['router.tier', 'v1.agentSettings.runtimeGlobalTierLink'],
-          ] as const).map(([key, label]) => (
-            <Link key={key} to={settingDestination(key)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)] sm:min-h-hit-sm sm:px-1 sm:text-[11.5px] sm:font-normal pointer-coarse:min-h-[40px] pointer-coarse:px-2"
-            >
-              <span>{t(label)}</span>
-              <ArrowUpRight className="size-3.5 flex-none sm:size-3" aria-hidden="true" />
-            </Link>
-          ))}
-        </div>
+        {links}
       </div>
-
-      {/* Card 3: Task dispatch slots bridge */}
-      <div
-        data-slot="v1-agent-runtime-dispatch-bridge"
-        className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 shadow-[var(--shadow-card)]"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">
-            {t('v1.agentSettings.runtimeDispatchBridgeTitle')}
-          </h3>
-          <V1Badge tone={hasSlotOverride ? 'waiting' : 'neutral'}>
-            {t(hasSlotOverride ? 'v1.agentSettings.runtimeSlotsCustom' : 'v1.agentSettings.runtimeSlotsInherited')}
-          </V1Badge>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--fg-secondary)]">
-          {t('v1.agentSettings.runtimeDispatchBridgeDesc')}
-        </p>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
-          <Link
-            to={agentSettingsSectionTarget(search, 'dispatch')}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-section)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] sm:min-h-7 pointer-coarse:min-h-[40px]"
-          >
-            <span>{t('v1.agentSettings.runtimeOpenAgentSlots')}</span>
-            <ArrowUpRight className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-          </Link>
-          <Link
-            to="/compute?edit=slots"
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline hover:underline sm:min-h-7 pointer-coarse:min-h-[40px]"
-          >
-            <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>
-            <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </Link>
-        </div>
-      </div>
+      {dispatch}
     </section>
   );
 }

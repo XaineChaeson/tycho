@@ -1,6 +1,6 @@
 // Shared types and helpers for Multi-Machine CLI Fleet Updates (version matrix,
 // idle-safe remote executor CLI upgrades, and optional scheduled auto-update policy).
-import type { ExecutorInstallPlan } from './node-protocol.ts';
+import { executorAuthState, hasReportedAuthEvidence, type ExecutorInstallPlan, type ExecutorAuthEvidence } from './node-protocol.ts';
 import { compareVersions, versionOf } from './version.ts';
 export { compareVersions, versionOf };
 
@@ -108,8 +108,17 @@ export function readInstallPlan(raw: unknown): ExecutorInstallPlan | undefined {
   return { key: plan.key, method: plan.method, resources: keys };
 }
 
+// A probe may explicitly clear an old label. A missing probe or a conflicting
+// identity, even with a rejected login, is never consent to replace a login.
+export function confirmedSignedOut(item?: ExecutorAuthEvidence & {error?:string}) {
+  return item?.logged_in === false && executorAuthState(item) === 'signed_out' && !item.error &&
+    (!item.auth_state || item.auth_state === 'signed_out') && !hasReportedAuthEvidence({identity:item.identity, quota:item.quota});
+}
+
 export interface ExecutorUpdateJobView {
   install_project?: string;
+  // Only an uninterrupted install can supply a report for the next sign-in. Null is final.
+  install_report_at?: string | null;
   machine_uid?: string;
   node_id?: string;
   plan?: ExecutorInstallPlan;

@@ -1,3 +1,4 @@
+import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import type { RouterModel } from '../shared/router-model.ts';
 import { routerModelPlan, freshRouterFacts } from './router-model.ts';
 import { hostExecutorAvailable, quotaTarget } from './router-quota-target.ts';
@@ -36,6 +37,15 @@ export function routerScopeChoice(ledger: Ledger, projectId?: string, leadId?: s
   });
 }
 
+function rankedLogins(ledger: Ledger, store: LoginStore, project: string | null, tier: string, members: Login[], now = Date.now()) {
+  if (!members.length) return [];
+  const key = isTierId(tier) ? tier : 'standard';
+  const { slots } = ledger.taskDispatchPolicy(key, project);
+  return loginStandings(ledger, store, members, project, now, key, slots)
+    .filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
+    .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2));
+}
+
 // One placement decision can examine several nodes. Resolve the grant, standings and
 // quota once per decision, never across decisions or an asynchronous credential refresh.
 export function subscriptionPicker(
@@ -51,13 +61,8 @@ export function subscriptionPicker(
   const group = routerSubscriptions(ledger, projectId ?? undefined, tier).get(choice.account);
   const ids = new Set(group?.members.map(login => login.id));
   const members = group ? store.list().filter(login => ids.has(login.id) && !login.poolId) : [];
-  const key = isTierId(tier) ? tier : 'standard';
   const now = Date.now();
-  const candidates = members.length
-    ? loginStandings(ledger, store, members, projectId, now, key, ledger.taskDispatchPolicy(key, projectId).slots)
-        .filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
-        .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2))
-    : [];
+  const candidates = rankedLogins(ledger, store, projectId, tier, members, now);
   const fresh = freshRouterFacts(ledger, now);
   function at(machine: string | null | undefined, remote: boolean): { member?: Login; problem?: string } {
     if (!group) return { problem: '当前项目没有该账号的已核实登录，请检查账号身份和项目授权' };
@@ -117,7 +122,6 @@ export function readRouterMachine(
 
 export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: NodeFacts) {
   function alternatives(project: string, choice: RouterBindingChoice, machine: string | null | undefined) {
-    const tier = isTierId(choice.tier) ? choice.tier : 'standard';
     const ids = new Set(ledger.loginPool({ project_id: project }, true).ids);
     const allowed = logins
       .list()
@@ -128,18 +132,16 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
           isRouterExecutor(login.executor) &&
           (!login.machine || login.machine === machine),
       );
-    const now = Date.now();
-    return loginStandings(ledger, logins, allowed, project, now, tier, ledger.taskDispatchPolicy(tier, project).slots)
-      .filter((row) => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
-      .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2));
+    return rankedLogins(ledger, logins, project, choice.tier, allowed);
   }
   function resolve(
     projectId: string,
     leadId: string | null,
     choice: RouterBindingChoice,
     selection: RouterModel | null,
+    reportedExecutors: NonNullable<NodeFacts['reportedExecutors']>,
   ) {
-    const picker = subscriptionPicker(ledger, logins, nodes, projectId, choice, selection);
+    const picker = subscriptionPicker(ledger, logins, {reportedExecutors}, projectId, choice, selection);
     const location = readRouterMachine(ledger, nodes, projectId, leadId, picker);
     const login = choice.account && !picker ? logins.get(choice.account) : undefined;
     const facts = {
@@ -172,7 +174,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       return { ...resolveRouterTarget({ ...facts, exhausted: false }), account_id: null,
         grantBlocked: true, problem: t('v1.agentSettings.runtimeProjectDenied') };
     }
-    const report = machine ? nodes?.reportedExecutors?.(machine) : undefined;
+    const report = machine ? reportedExecutors(machine) : undefined;
     const reportedExhausted = (executor: string) =>
       quotaUsedUp(
         (report?.executors.find((item) => item.executor === executor)?.quota?.windows ?? []).filter(
@@ -254,22 +256,12 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       const st = report?.executors.find((each) => each.executor === exec);
       const local = ledger.getMachineLogin(machineId, exec);
       const reportQuotaUsedUp = reportedExhausted(exec);
-      const slot =
-        local && tierSlots
-          ? slotForLogin(
-              {
-                id: local.id,
-                executor: exec,
-                machine: machineId,
-                tiers: { [tierKey]: resolveTier(tierKey, local)?.value },
-              },
-              tierSlots,
-              [],
-              tierKey,
-            )
-          : tierSlots
-            ? slotForLogin({ id: `executor:${exec}`, executor: exec, machine: machineId }, tierSlots, [], tierKey)
-            : undefined;
+      const slot = slotForLogin({
+        id: local?.id ?? `executor:${exec}`,
+        executor: exec,
+        machine: machineId,
+        tiers: local && tierSlots ? { [tierKey]: resolveTier(tierKey, local)?.value } : undefined,
+      }, tierSlots, [], tierKey);
       const slotRank: 0 | 1 | 2 = slot === 1 ? 0 : slot === 'off' ? 2 : 1;
       return {
         executor: exec,
@@ -306,30 +298,27 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     browse = false,
   ) => {
     const selection = includeModels ? ledger.routerModel(projectId, leadId) : ledger.turnModel(projectId, leadId);
-    const target = resolve(projectId, leadId, choice, selection);
+    // Keep the snapshot local to this synchronous read. A later launch or grant check must sample again.
+    const reports = new Map<string, NodeExecutorReport | null>();
+    function reportedExecutors(id: string) {
+      if (!reports.has(id)) reports.set(id, nodes?.reportedExecutors?.(id) ?? null);
+      return reports.get(id)!;
+    }
+    const target = resolve(projectId, leadId, choice, selection, reportedExecutors);
     const machine = target.machineId ?? ledger.hostMachine();
     const login = target.account_id
       ? logins.get(target.account_id)
       : !choice.account && machine && target.mode === 'host'
         ? ledger.getMachineLogin(machine, 'claude')
         : undefined;
-    const plan =
-      selection || includeModels
-        ? routerModelPlan(
-            ledger,
-            projectId,
-            login,
-            choice.tier,
-            selection,
-            machine,
-            machine ? nodes?.reportedExecutors?.(machine) : null,
-            includeModels,
-          )
-        : undefined;
+    const report = machine && (selection || includeModels) ? reportedExecutors(machine) : null;
+    const modelPlan = (candidate: Login | undefined, requested: RouterModel | null, list: boolean) =>
+      routerModelPlan(ledger, projectId, candidate, choice.tier, requested, machine, report, list);
+    const plan = selection || includeModels ? modelPlan(login, selection, includeModels) : undefined;
     const problem = target.problem ?? (selection ? (plan?.problem ?? null) : null);
     const groups: { executor: string; models: import('../shared/adapter-types.ts').ModelInfo[] }[] = [];
     if (browse && plan && machine && target.mode !== 'queue') {
-      const fallback = isSubscription(choice.account) && !login ? resolve(projectId, leadId, choice, null) : undefined;
+      const fallback = isSubscription(choice.account) && !login ? resolve(projectId, leadId, choice, null, reportedExecutors) : undefined;
       const available = login ?? (fallback?.account_id ? logins.get(fallback.account_id) : undefined);
       const pool =
         choice.source === 'global' && !isSubscription(choice.account)
@@ -338,16 +327,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
             ? [available]
             : [];
       for (const candidate of pool) {
-        const view = routerModelPlan(
-          ledger,
-          projectId,
-          candidate,
-          choice.tier,
-          null,
-          machine,
-          nodes?.reportedExecutors?.(machine),
-          true,
-        );
+        const view = candidate === login && !selection ? plan : modelPlan(candidate, null, true);
         if (!view.models.length) continue;
         let group = groups.find((g) => g.executor === candidate.executor);
         if (!group) groups.push((group = { executor: candidate.executor, models: [] }));

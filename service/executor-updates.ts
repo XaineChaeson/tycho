@@ -258,7 +258,8 @@ export function createExecutorUpdates({
   function wait(job: Job, reason: Job['wait_reason'], blocker?: string) {
     const state = job.state === 'waiting_idle' ? 'waiting_idle' : 'reconciling';
     if (state !== job.state || reason !== job.wait_reason || blocker !== job.blocker) {
-      recordJob({ ...job, state, wait_reason: reason, blocker });
+      recordJob({ ...job, state, wait_reason: reason, blocker,
+        ...(job.install_project && reason !== 'occupied' && { install_report_at: null }) });
     }
   }
 
@@ -350,7 +351,10 @@ export function createExecutorUpdates({
         (job.target_version && isVersionBehind(after, job.target_version)))) return wait(running, 'receipt');
     const unsupported = raw.method === 'unsupported' || raw.method === 'disabled';
     const done: Job = {
-      ...running, state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
+      ...running,
+      ...(job.install_project && !checking && job.install_report_at !== null && raw.ok && raw.updated === true &&
+        raw.report?.at && nodes.connected(machine.id) && { install_report_at: raw.report.at }),
+      state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
       wait_reason: undefined, blocker: undefined, method: raw.method, after_version: after,
       updated: raw.ok && raw.updated === true, error: raw.ok ? null : trimOutput(raw.error) ?? '更新失败',
       output: trimOutput(raw.output), finished_at: isoNow(),

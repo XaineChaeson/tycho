@@ -244,6 +244,7 @@ test('System Settings renders standard items top-level and folds advanced items 
   await user.click(within(standardBlock).getByText('负责人账号'));
   const account = await screen.findByRole('combobox', {name:'负责人账号'});
   await within(account).findByRole('option', {name:/跟随订阅.*account/});
+  expect(account).toHaveAttribute('data-slot', 'select');
   expect(within(account).queryByRole('option', {name:/本机指定/})).toBeNull();
   await user.click(screen.getByRole('button', {name:'指定一份登录'}));
   await user.selectOptions(account, 'pinned');

@@ -237,7 +237,36 @@
     }
   }
 
+  .router-fields select {
+    scroll-margin-block: 1rem;
+  }
+
   @supports (appearance: base-select) {
+    .router-fields select[data-slot="select"] {
+      /* The shared Select resets native appearance in the utilities layer. */
+      appearance: base-select !important;
+    }
+
+    .router-fields select[data-slot="select"]::picker(select) {
+      inline-size: anchor-size(width);
+      max-inline-size: calc(100dvw - 2rem);
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .router-fields select[data-slot="select"] option {
+      min-block-size: 2.75rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: .875rem;
+      line-height: 1.5;
+    }
+
+    .router-fields select[data-slot="select"] option:focus-visible {
+      outline: 2px solid var(--accent-focus);
+      outline-offset: -2px;
+    }
+
     select[data-slot="select"],
     select[data-slot="select"]::picker(select) {
       appearance: base-select;

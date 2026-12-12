@@ -145,7 +145,8 @@ interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
   // Optional v7 execution isolation self-report validated through `parseIsolationCapabilities`.
   // Absent on older v7 nodes; cleared on disconnect/malformed input; never constitutes Host trust.
   isolation?: NodeIsolationCapabilities;
-  // The connection that said so, as above.
+  // The first poll since the last disconnect. Never persisted or sent to the node.
+  connection: symbol;
   poll: symbol;
 }
 
@@ -1417,12 +1418,13 @@ export function createNodes(options: NodeOptions) {
       // kept (asConfig). A poll that carries none is a machine with no news, not one that
       // has none: the last report stands until it is replaced by a newer one.
       const fresh = asked.executors === undefined ? undefined : asExecutorReport(asked.executors, (line) => log(`机器 ${machineId} ${line}`));
-      const executors = online.get(machineId)?.executors;
+      const previous = online.get(machineId);
+      const executors = previous?.executors;
       const skills = asked.skills === undefined ? undefined : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
       const output=outputReport(asked.output);
+      const registration = ledger.getMachine(machineId);
       const serviceManager = serviceManagerReport(asked.service_manager);
       if (serviceManager !== undefined) {
-        const registration = ledger.getMachine(machineId);
         if (registration) serviceManagers.set(machineId, { uid: registration.uid, report: serviceManager });
         else serviceManagers.delete(machineId);
       }
@@ -1440,13 +1442,12 @@ export function createNodes(options: NodeOptions) {
         const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
         releases.set(machineId, { report: keepUpgrade ? previous : { ...report, at: iso(at) }, legacy: null });
       } else if (previousRelease?.legacy === 'pending' ||
-          (previousRelease?.legacy === 'connected' && !wasAway && online.get(machineId)?.facts?.node_id === asked.facts?.node_id)) {
+          (previousRelease?.legacy === 'connected' && !wasAway && previous?.facts?.node_id === asked.facts?.node_id)) {
         previousRelease.legacy = 'connected';
       } else {
         releases.delete(machineId);
       }
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
-      const registration = ledger.getMachine(machineId);
       const expectedNodeId = registration?.nodeId ?? asked.facts?.node_id ?? '';
       let isolation: NodeIsolationCapabilities | undefined;
       if (asked.isolation !== undefined) {
@@ -1464,13 +1465,14 @@ export function createNodes(options: NodeOptions) {
       } else if (!wasAway) {
         // Same uninterrupted connection without a new isolation block: keep the validated report
         // for this connection; any disconnect/reconnect clears it so legacy downgrades fail closed.
-        isolation = online.get(machineId)?.isolation;
+        isolation = previous?.isolation;
       } else if (registration) {
         // Reconnected without reporting isolation (e.g. legacy v7 client): drop any stale proof.
         joinIsolation.delete(registration.uid);
         lastIsolationBoot.delete(registration.uid);
       }
-      online.set(machineId, { githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+      online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
+        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1601,6 +1603,7 @@ export function createNodes(options: NodeOptions) {
     // --- the host's side ---------------------------------------------------------
 
     connected,
+    connection: (machineId: string) => online.get(machineId)?.connection,
 
     lastSeen(machineId: string): string | null {
       const held = online.get(machineId);
@@ -1637,10 +1640,7 @@ export function createNodes(options: NodeOptions) {
       const held = online.get(machineId);
       if (held?.isolation !== undefined) return held.isolation;
       const registration = ledger.getMachine(machineId);
-      if (registration && connected(machineId)) {
-        return joinIsolation.get(registration.uid) ?? null;
-      }
-      return null;
+      return registration && connected(machineId) ? joinIsolation.get(registration.uid) ?? null : null;
     },
 
     // What the machine last said about the version it runs (§1.4): kept in memory, per
