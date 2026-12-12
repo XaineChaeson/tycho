@@ -4,6 +4,8 @@
 // owner's is touched: not ~/.tycho, not a service already running on this machine.
 // It holds work in the states the pages have to show, prints one JSON line saying where
 // it listens and a login link, and runs until its stdin closes.
+import './guard.ts';
+import { seedWikiRuns } from './wiki-runs-stage.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -102,12 +104,14 @@ computeProviderRegistry.register({
 const otherLogin = machineLogin('h2', 'claude', { tiers: LOGIN.tiers });
 const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
 const ownLogin = executionStage ? { ...LOGIN, tiers: { standard: claudeTier('sonnet') } } : LOGIN;
+let wikiRuns;
 const initial = openLedger(join(dataDir, 'ledger.db'));
 try {
   initial.joinMachine({
     id: MACHINE.id, host: MACHINE.host, nodeId: MACHINE.nodeId!, tokenHash: 'token-of-node-h1',
     local: true, platform: 'test', source: null, ephemeral: false,
   }, USER);
+  if (process.env.TYCHO_WIKI_RUNS_STAGE === '1') wikiRuns = await seedWikiRuns(initial);
 } finally {
   initial.close();
 }
@@ -750,7 +754,7 @@ try {
     ledger.restRouterLogin(otherLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
   }
   console.log(JSON.stringify({
-    wave2,
+    wave2, wikiRuns,
     imageInputLog: process.env.TYCHO_CHAT_IMAGES_STAGE === '1' ? process.env.FAKE_CLAUDE_LOG : undefined,
     waterfallProject,
     modelProject: process.env.TYCHO_EXECUTION_MODEL_STAGE === '1' ? executionModelProject(ledger, ownLogin, service.machines.get(ownLogin.machine!)!) : undefined,

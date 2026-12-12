@@ -92,9 +92,16 @@ function CommitLineDiffPanel({
     );
   }
 
+  return <WikiDiffEntries entries={diffQuery.data} agentNames={agentNames} agentId={agentId} />;
+}
+
+export function WikiDiffEntries({entries,agentNames,agentId}: {
+  entries: PathDiffEntry[]; agentNames: ReadonlyMap<string,string>; agentId?: string | null;
+}) {
+  const {t} = useI18n();
   return (
     <div data-slot="v1-wiki-commit-diff" className="flex flex-col gap-3 px-4 py-3">
-      {diffQuery.data.map((entry) => (
+      {entries.map((entry) => (
         <div
           key={entry.path}
           className="overflow-hidden rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)]"
