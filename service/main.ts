@@ -1842,7 +1842,7 @@ export async function startService(options: ServiceOptions) {
       hostUpdate,
       configProposals,
       actionCards,
-      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
+      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId, input.leadId), context, input),
       quota: quotaReads,
       machines,
       nodes: {

@@ -227,10 +227,28 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     assert(requests.at(-1)?.text.includes(png.toString('base64')));
     assert(!JSON.stringify(service.ledger.routerTurnTrace(pid, withImage, null)).includes(png.toString('base64')));
 
+    const sideEndpoint = projectEndpoint + '/side-ask';
     const beforeSideAsk = requests.length;
-    const sideAsk = await ui.post(projectEndpoint + '/side-ask', { question: 'read-only side question' });
-    assert.equal(sideAsk.ok, false);
+    assert.equal((await ui.post(sideEndpoint, { question: 'wrong scope', lead_id: 'missing' })).status, 404);
     assert.equal(requests.length, beforeSideAsk);
+    const messages = () => service.ledger.listMessages({ projectId: pid, limit: 100 }).map(row => row.id);
+    const beforeMessages = messages();
+    const sideAsk = await ui.post(sideEndpoint, { question: 'root-side-only', quote: { excerpt: 'root quote' },
+      history: [{ role: 'user', text: 'prior side question' }] });
+    assert.equal(sideAsk.status, 200);
+    const resultSide = await sideAsk.json() as { executor: string; answer: string };
+    assert.equal(resultSide.executor, 'dsh');
+    assert.equal(resultSide.answer, 'native-dsh-response');
+    assert.deepEqual(messages(), beforeMessages);
+    assert.equal(service.ledger.currentContext(pid)?.session_ref, first.session_ref);
+    assert.equal(requests.length, beforeSideAsk + 1);
+    const sideRequest = requests.at(-1)!;
+    assert.deepEqual(sideRequest.tools, []);
+    assert.equal(sideRequest.model, model);
+    for (const part of ['root-side-only', 'root quote', 'prior side question', 'read the attached image', priorTask.id]) {
+      assert(sideRequest.text.includes(part), part);
+    }
+    const busyStart = requests.length;
 
     hold = true;
     incoming = Promise.withResolvers();
@@ -242,6 +260,11 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     releaseHold?.();
     assert.equal(await state(original), 'processed');
     assert.equal(await state(queued), 'processed');
+    const busyRequests = requests.slice(busyStart);
+    assert.equal(busyRequests.length, 2);
+    assert(!busyRequests[0]!.text.includes('queue this message'));
+    assert.equal(busyRequests[1]!.text.split('queue this message').length, 2);
+    assert(!busyRequests.some(r => r.text.includes('root-side-only')));
 
     const leadResponse = await ui.post(projectEndpoint + '/leads', { name: 'Fixture domain', charter: 'Observe test data',
       router_account: account, router_tier: 'standard' });
@@ -287,6 +310,27 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     for (const remembered of ['ask-repeat', 'native-dsh-response', 'Probe task']) {
       assert(requests[switchStart]?.text.includes(remembered), 'first native input should include ' + remembered);
     }
+
+    const scopedTask = service.ledger.createTask({ projectId: pid, leadId, title: 'domain material', goal: 'scope check' }, actor);
+    const beforeLeadSide = messages();
+    const leadSession = service.ledger.currentContext(pid, leadId)?.session_ref;
+    mode = 'denied';
+    const sideStart = requests.length;
+    const scoped = await ui.post(sideEndpoint, { question: 'ask-denied side only', lead_id: leadId });
+    assert.equal(scoped.status, 200);
+    assert.deepEqual(messages(), beforeLeadSide);
+    assert.equal(service.ledger.currentContext(pid, leadId)?.session_ref, leadSession);
+    const leadRequests = requests.slice(sideStart);
+    assert(leadRequests.length >= 2);
+    assert(leadRequests.at(-1)?.text.includes('denied_0'));
+    assert(!existsSync(join(dataDir, 'outside.txt')));
+    for (const req of leadRequests) {
+      assert.equal(req.model, model);
+      assert.deepEqual(req.tools, []);
+      assert(req.text.includes(scopedTask.id) && req.text.includes('first host lead'));
+      assert(!req.text.includes(priorTask.id) && !req.text.includes('first after replacing'));
+    }
+    mode = 'normal';
 
     await t.test('native process loss before commit and after commit before receipt', async () => {
       const tasks = () => service.ledger.listTasks({ projectId: pid });

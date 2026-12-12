@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord } from '../adapters/dsh-lead.ts';
+import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 
 export interface DshLeadConfig {
@@ -20,23 +20,40 @@ export interface DshLeadConfig {
 type Result = ReturnType<typeof dshRecord>;
 const emit = (event: Result) => process.stdout.write(JSON.stringify(event) + '\n');
 
-async function run(config: DshLeadConfig): Promise<void> {
+type SideAsk = Pick<DshLeadConfig, 'argv' | 'profile'> & {
+  cwd: string;
+  question: string;
+  env: NodeJS.ProcessEnv;
+  limit: number;
+  timeoutMs: number;
+};
+
+export async function dshSideAsk(config: SideAsk): Promise<string> {
+  try {
+    return await run(config) ?? '';
+  } catch {
+    throw new Error('临时追问失败，请检查负责人候选版本与线路');
+  }
+}
+
+async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined> {
+  const side = 'question' in config;
   const [command, ...prefix] = config.argv;
-  if (!command || !config.profile.model || !config.profile.provider || !config.tools.length) {
+  if (!command || !config.profile.model || !config.profile.provider || (!side && !config.tools.length)) {
     throw new Error('配置缺少执行器、线路或工具');
   }
 
-  const scratch = mkdtempSync(join(tmpdir(), 'tycho-dsh-lead-'));
+  const scratch = mkdtempSync(join(side ? config.cwd : tmpdir(), 'tycho-dsh-lead-'));
   const patch = join(scratch, 'lead.patch.yml');
   // JSON is a YAML subset. Prompt text must be data even if it contains YAML punctuation.
   writeFileSync(patch, JSON.stringify([
     { id: 'hmr', disabled: true },
     { id: 'mcp-resources', disabled: true },
     { id: 'acp', config: { provider: config.profile.provider, model: config.profile.model } },
-    { id: 'system-prompt', config: { personaPrefix: config.prompt } },
+    { id: 'system-prompt', config: { personaPrefix: side ? 'Read-only side question. No tools.' : config.prompt } },
   ]), { mode: 0o600 });
-  const inputs = createInterface({ input: process.stdin });
-  inputs.pause();
+  const inputs = side ? undefined : createInterface({ input: process.stdin });
+  inputs?.pause();
   const patches = config.profile.patches.map((text, index) => {
     const path = join(scratch, `profile-${index}.yml`);
     writeFileSync(path, text, { mode: 0o600 });
@@ -46,7 +63,7 @@ async function run(config: DshLeadConfig): Promise<void> {
     ...prefix, '--profile', 'acp',
     ...patches.flatMap(path => ['--patch', path]),
     '--patch', patch,
-  ], { cwd: config.cwd ?? process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+  ], { cwd: config.cwd ?? process.cwd(), env: side ? config.env : process.env, stdio: ['pipe', 'pipe', 'pipe'] });
   const stdout = createInterface({ input: child.stdout });
   child.stderr.resume();
 
@@ -68,7 +85,7 @@ async function run(config: DshLeadConfig): Promise<void> {
   function fail(reason: string) {
     done = true;
     for (const call of calls.values()) call.reject(new Error(reason));
-    inputs.close();
+    inputs?.close();
   }
   child.stdin.on('error', () => fail('进程输入已关闭'));
   child.once('error', () => fail('进程启动失败'));
@@ -94,8 +111,14 @@ async function run(config: DshLeadConfig): Promise<void> {
       const update = dshRecord(params.update);
       const content = dshRecord(update.content);
       if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') {
+        if (side) {
+          turn.text += content.text.slice(0, config.limit - turn.text.length);
+          return;
+        }
         turn.text += content.text;
         emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: content.text } } });
+      } else if (side) {
+        return;
       } else if (update.sessionUpdate === 'tool_call') {
         emit({ type: 'assistant', message: {
           content: [{ type: 'tool_use', id: update.toolCallId, name: update.title }],
@@ -115,17 +138,22 @@ async function run(config: DshLeadConfig): Promise<void> {
   });
 
   const stop = () => {
-    inputs.close();
+    inputs?.close();
     child.stdin.end();
   };
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
+  if (!side) {
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+  }
+  const deadline = side ? setTimeout(() => fail('临时追问超时'), config.timeoutMs) : undefined;
   const startupDeadline = setTimeout(() => fail('启动确认超时'), 15_000);
   try {
     const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
     if (!dshLeadHandshake(init)) throw new Error('dsh 缺少已核验的负责人协议');
     const imageInput = dshRecord(dshRecord(init.agentCapabilities).promptCapabilities).image === true;
-    const workspace = {
+    const workspace = side ? {
+      cwd: config.cwd, mcpServers: [], _meta: { tychoLead: { version: 1, sideAsk: true, tools: [] } },
+    } : {
       cwd: config.cwd ?? process.cwd(),
       mcpServers: [{
         name: 'tycho', command: config.mcp.command, args: config.mcp.args,
@@ -133,11 +161,12 @@ async function run(config: DshLeadConfig): Promise<void> {
       }],
       _meta: { tychoLead: { version: 1, tools: config.tools.map(name => 'mcp__tycho__' + name) } },
     };
-    const session = config.resume
+    const session = !side && config.resume
       ? await rpc('session/resume', { ...workspace, sessionId: config.resume })
       : await rpc('session/new', workspace);
-    sessionId = config.resume ?? (typeof session.sessionId === 'string' ? session.sessionId : '');
-    if (!sessionId || !dshLeadReady(init, session, config.tools)) throw new Error('生效工具清单未通过核对');
+    sessionId = (side ? undefined : config.resume) ?? (typeof session.sessionId === 'string' ? session.sessionId : '');
+    const ready = side ? dshSideAskReady(init, session) : dshLeadReady(init, session, config.tools);
+    if (!sessionId || !ready) throw new Error('生效工具清单未通过核对');
     const model = JSON.stringify([config.profile.provider, config.profile.model]);
     async function select(configId: string, value: string) {
       const ack = await rpc('session/set_config_option', { sessionId, configId, value });
@@ -149,6 +178,13 @@ async function run(config: DshLeadConfig): Promise<void> {
     await select('model', model);
     if (config.profile.effort !== undefined) await select('reasoning_effort', config.profile.effort);
     clearTimeout(startupDeadline);
+    if (side) {
+      turn = { text: '' };
+      const end = await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: config.question }] });
+      if (end.stopReason !== 'end_turn') throw new Error('临时追问未确认完成');
+      return turn.text;
+    }
+    if (!inputs) throw new Error('缺少负责人输入');
     emit({
       type: 'system', subtype: 'init', session_id: sessionId, tools_verified: true,
       tools: config.tools.map(name => 'mcp__tycho__' + name),
@@ -213,6 +249,7 @@ async function run(config: DshLeadConfig): Promise<void> {
     if (done || turn) throw new Error('未核实的进程终止');
   } finally {
     clearTimeout(startupDeadline);
+    clearTimeout(deadline);
     process.removeListener('SIGTERM', stop);
     process.removeListener('SIGINT', stop);
     stop();

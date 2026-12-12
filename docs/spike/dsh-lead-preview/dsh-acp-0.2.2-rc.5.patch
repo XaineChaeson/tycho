@@ -23,7 +23,7 @@
  		content
  	};
  }
-@@ -614,9 +617,27 @@
+@@ -614,9 +617,29 @@
  * @param agentCtx - unpublished Agent scope.
  * @param options - workspace and MCP servers requested for the session.
  */
@@ -31,6 +31,8 @@
 +	const value = params._meta?.tychoLead;
 +	if (value === undefined) return undefined;
 +	const tools = value.tools;
++	if (value.version === 1 && value.sideAsk === true && Array.isArray(tools) && tools.length === 0 &&
++		params.sessionId === undefined && params.mcpServers?.length === 0) return [];
 +	if (value.version !== 1 || !Array.isArray(tools) || tools.length === 0 ||
 +		tools.some((name) => typeof name !== "string" || !/^mcp__tycho__[a-zA-Z0-9_]+$/.test(name)) ||
 +		new Set(tools).size !== tools.length) throw invalidParams$1("invalid required lead tools");
@@ -51,7 +53,7 @@
  }
  /**
  * Per-session ACP module. It owns the unpublished Agent composition, model
-@@ -629,10 +650,12 @@
+@@ -629,10 +652,12 @@
  	/** The exact top-level Agent owned by this ACP session. */
  	agent;
  	modelControl;
@@ -65,7 +67,7 @@
  		this.ctx = ctx;
  		this.notify = notify;
  		this.agent = handle.agent;
-@@ -653,7 +676,7 @@
+@@ -653,7 +678,7 @@
  			agentOptions: options.agentOptions,
  			signal: options.signal,
  			setup: (agentCtx) => composeAgent(agentCtx, options)
@@ -74,7 +76,7 @@
  	}
  	/**
  	* Restore a persisted Agent and compose the request's fresh MCP connections.
-@@ -669,7 +692,7 @@
+@@ -669,7 +694,7 @@
  			agentOptions: options.agentOptions,
  			signal: options.signal,
  			setup: (agentCtx) => composeAgent(agentCtx, options)
@@ -83,7 +85,7 @@
  	}
  	/**
  	* Whether this module owns an exact Agent reference.
-@@ -738,6 +761,7 @@
+@@ -738,6 +763,7 @@
  	async prompt(params, imageEnabled, requestSignal) {
  		this.assertActive();
  		if (this.inflight !== void 0) throw invalidParams$1("a prompt is already in flight for this session");
@@ -91,7 +93,7 @@
  		const completion = Promise.withResolvers();
  		const admission = Promise.withResolvers();
  		const admissionController = new AbortController();
-@@ -748,6 +772,7 @@
+@@ -748,6 +774,7 @@
  			messageQueued: false,
  			turn: void 0,
  			endReason: void 0,
@@ -99,7 +101,7 @@
  			admissionDone: admission.promise,
  			finishAdmission: admission.resolve,
  			admissionController,
-@@ -817,6 +842,7 @@
+@@ -817,6 +844,7 @@
  	* @param event - committed durable event.
  	*/
  	onSessionEvent(session, event) {
@@ -107,7 +109,7 @@
  		if (event.type === "turn/start" && this.inflight?.turn !== void 0) {
  			this.inflight.turn = event.data.turn;
  			this.inflight.endReason = void 0;
-@@ -847,7 +873,7 @@
+@@ -847,7 +875,7 @@
  				const previous = this.outputTail;
  				this.outputTail = previous.then(async () => this.notify({
  					sessionId: this.agent.session.id,
@@ -116,7 +118,7 @@
  				})).catch((error) => {
  					this.ctx.logger.warn(`acp: tool-result update delivery failed: ${errorChain(error)}`);
  				});
-@@ -995,7 +1021,13 @@
+@@ -995,7 +1023,13 @@
  			}
  			const end = inflight.endReason;
  			if (end === void 0) inflight.resolve("cancelled");
@@ -131,7 +133,7 @@
  			else inflight.resolve(turnEndToStopReason(end));
  		})().catch((error) => {
  			if (this.inflight !== inflight) return;
-@@ -1119,6 +1151,7 @@
+@@ -1119,6 +1153,7 @@
  			imagePromptEnabled = await supportsAcpImagePrompts(ctx, config.provider, config.model);
  			return {
  				protocolVersion: PROTOCOL_VERSION,
@@ -139,7 +141,7 @@
  				agentInfo: {
  					name: "deepseek-harness-acp",
  					version: "0.0.1"
-@@ -1152,6 +1185,7 @@
+@@ -1152,6 +1187,7 @@
  					sessionId,
  					cwd: params.cwd,
  					mcpServers: params.mcpServers,
@@ -147,7 +149,7 @@
  					agentOptions: agentOptions(config),
  					signal,
  					notify
-@@ -1173,7 +1207,8 @@
+@@ -1173,7 +1209,8 @@
  				assertOpen();
  				return {
  					sessionId,
@@ -157,7 +159,7 @@
  				};
  			} catch (error) {
  				sessions.delete(sessionId);
-@@ -1197,6 +1232,7 @@
+@@ -1197,6 +1234,7 @@
  						sessionId,
  						cwd: params.cwd,
  						mcpServers: params.mcpServers ?? [],
@@ -165,7 +167,7 @@
  						agentOptions: agentOptions(config),
  						signal,
  						notify
-@@ -1218,7 +1254,10 @@
+@@ -1218,7 +1256,10 @@
  				}
  				sessions.set(sessionId, record);
  				try {

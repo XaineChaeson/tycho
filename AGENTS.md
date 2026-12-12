@@ -17,7 +17,7 @@
 - **不确定性如实报告；预期内的事自己处理，不找人。** 任何崩溃后，账本、进程、外部现场三者的关系要么被核实，要么标为未知并如实显示。机器被销毁、失联是预期内的事：按规则判定旧执行已不在，自动接续，只在时间线上留记录。账号的额度用完也是：让账号歇一阵、任务换账号或等着，不打扰主人（`auth` 不是：它不会自己恢复，停下来找主人）。只有规则处理不了的才找主人。不承诺恰好一次：接续的一轮先核对现场。
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
 - **节点与执行器。** 节点发布协议与既有看守入口保持兼容，各模式每次 poll 报版；常驻池节点保留接入参数并在空闲时跟版。执行器定位、能力、原生权限与只读约束各由其声明或已有入口管理；探针和 Worker 共用启动规则。 [完整约束](docs/design/maintenance-contracts.md#节点与执行器)
-- dsh 在核实的官方 npm 全局前缀跟随 `latest`，回读版本。[候选验收](docs/spike/dsh-lead-preview/README.md)
+- dsh 在核实的官方 npm 全局前缀跟随 `latest`，回读版本。负责人[候选验收](docs/spike/dsh-lead-preview/README.md)限隔离进程。侧问按分管选线路，核对空工具清单。忙时排队。
 - 升级遇恢复或读库失败拦全局，待核实拦本机，忙等空闲。异机已结算且本机清点无相符进程的共享旧轮次免计。
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
@@ -102,7 +102,7 @@
 | `service/` | 账本（含按版本逐步迁移与 v60 → v61 的知识库并轨）、状态机、派发、结算、Outbox、触发器（`triggers.ts`）与时间规则（`schedule.ts`）、企微前台（`front-desk.ts`）、主动推送的分级与提醒（`pushes.ts`）、企微消息的标记与页面链接（`present.ts`）、降级模式、HTTP 接口（对内、对外两个监听）、到门牌的连接、配置项登记处、账号、机器和机器自己的登录（含凭据保管、Codex 主机单点续期与无刷新租约 `codex-auth.ts`、设备码登录会话 `codex-login.ts`、挑选 `pick.ts`）、知识与技能（Git Wiki 库 `wiki.ts`、四个 Wiki 工具 `library.ts`、快照与总控里的渲染 `wiki-brief.ts`、Wiki MCP `knowledge-mcp.ts`、目录技能 `skill-catalog.ts` 与 Git 技能源 `skill-sources.ts`）、自检 |
 | `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
-| `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
+| `node/` | `tycho node` 加入、长轮询、跟版（`follow.ts`）、看守（`cli.ts`，退 75 从 `current` 重起）、看管轮次（`watch.ts`，按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
 | `console/` | 控制台的前端工程（源码在 `src/`，基础组件在 `src/components/ui/`，浏览器冒烟在 `e2e/`，构建产物在 `dist/`，不进仓库） |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |

@@ -47,6 +47,11 @@ export function dshLeadHandshake(init: unknown): boolean {
   return meta.version === 1 && meta.receipts === true;
 }
 
+export function dshSideAskReady(init: unknown, session: unknown): boolean {
+  const tools = extension(session).tools;
+  return dshLeadHandshake(init) && Array.isArray(tools) && tools.length === 0;
+}
+
 export function dshLeadReady(init: unknown, session: unknown, requested: readonly string[]): boolean {
   const tools = extension(session).tools;
   return dshLeadHandshake(init)

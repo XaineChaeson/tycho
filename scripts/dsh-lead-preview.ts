@@ -91,10 +91,12 @@ function verify(prefix: string): void {
 }
 
 export function npmProgress() {
-  const counts = { manifests: 0, tarballs: 0, unpacked: 0, scripts: 0, error: '' };
+  const counts = { manifests: 0, tarballs: 0, unpacked: 0, scripts: 0, slowestFetchMs: 0, error: '' };
   return {
     observe(line: string) {
       if (/^npm http fetch GET /.test(line)) {
+        const duration = / (\d{1,8})ms\b/.exec(line);
+        if (duration) counts.slowestFetchMs = Math.max(counts.slowestFetchMs, Number(duration[1]));
         if (line.includes('.tgz ')) counts.tarballs++;
         else counts.manifests++;
       }
@@ -113,7 +115,7 @@ async function npmInstall(scratch: string, home: string) {
   const report = (stage: string) => console.log(JSON.stringify({ stage, ms: Date.now() - start, ...progress.snapshot() }));
   report('npm-start');
   const child = spawn(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--foreground-scripts',
-    '--timing', '--loglevel=http', '--no-color', '--no-progress', '--no-update-notifier',
+    '--timing', '--loglevel=info', '--no-color', '--no-progress', '--no-update-notifier',
     '--fetch-timeout', '60000', '--fetch-retries', '1',
     '--registry', 'https://registry.npmjs.org', '--userconfig', join(home, 'user.npmrc'),
     '--globalconfig', join(home, 'global.npmrc'), '--cache', join(home, 'cache')],

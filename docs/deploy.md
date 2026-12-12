@@ -53,4 +53,4 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 ## dsh 负责人候选隔离验收
 
-在单独的程序目录和数据目录安装验收版 Tycho，使用预览目录下的独立 CLI 入口。安装、验版及回退按[候选验收说明](spike/dsh-lead-preview/README.md#旁路安装和回退)执行。生产负责人资格维持原判定。
+在单独的程序目录和数据目录安装验收版 Tycho，使用预览目录下的独立 CLI 入口。安装、验版及回退按[候选验收说明](spike/dsh-lead-preview/README.md#旁路安装和回退)执行。用 `node scripts/dsh-lead-preview.ts --test` 检查分段安装日志、原生回合和清理结果。验收使用回环网关和测试凭据。生产负责人资格维持原判定。

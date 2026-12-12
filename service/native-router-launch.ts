@@ -28,10 +28,11 @@ export function nativeRouterLaunch(bridge: NativeRouterBridge, options: {
     mcp: options.mcp,
     profile,
   };
-  const env = Object.fromEntries(Object.entries(options.env).filter(([name]) =>
+  return { config, env: nativeRouterEnv(options.env, credentialEnv) };
+}
+
+export function nativeRouterEnv(source: NodeJS.ProcessEnv, credentialEnv: Record<string, string>) {
+  const env = Object.fromEntries(Object.entries(source).filter(([name]) =>
     /^(?:PATH|SYSTEMROOT|WINDIR|TMP|TEMP|TMPDIR|LANG|LC_ALL|TYCHO_ROUTER_MARKER)$/i.test(name)));
-  return {
-    config,
-    env: { ...env, ...credentialEnv },
-  };
+  return { ...env, ...credentialEnv };
 }

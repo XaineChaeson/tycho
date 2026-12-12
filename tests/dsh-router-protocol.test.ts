@@ -2,7 +2,9 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dshLeadFailure, dshLeadReady } from '../adapters/dsh-lead.ts';
+import { readFileSync } from 'node:fs';
+import { nativeRouterEnv } from '../service/native-router-launch.ts';
+import { dshLeadFailure, dshLeadReady, dshNativeRouterBridge, dshSideAskReady } from '../adapters/dsh-lead.ts';
 import { npmCmdScript } from '../node/launch.ts';
 import { previewWindowsShim, npmProgress } from '../scripts/dsh-lead-preview.ts';
 
@@ -20,6 +22,12 @@ test('only the negotiated native version and exact registered tool names may sta
   assert.equal(dshLeadReady(protocol, {}, ['a', 'b']), false);
   assert.equal(dshLeadReady(protocol, session, ['a']), false);
   assert.equal(dshLeadReady(protocol, session, ['a', 'a']), false);
+  const empty = { _meta: { tychoLead: { tools: [] } } };
+  assert.equal(dshLeadReady(protocol, empty, []), false);
+  assert.equal(dshSideAskReady(protocol, session), false);
+  assert.equal(dshSideAskReady(protocol, {}), false);
+  assert.equal(dshSideAskReady({}, empty), false);
+  assert.equal(dshSideAskReady(protocol, empty), true);
 });
 
 test('only native quota evidence with an explicit tool-activity observation can reach quota handling', () => {
@@ -46,5 +54,19 @@ test('npm progress exposes bounded phase counters and error codes without raw np
     'npm error code ETIMEDOUT',
     'npm error message private text',
   ]) log.observe(line);
-  assert.deepEqual(log.snapshot(), { manifests: 1, tarballs: 1, unpacked: 1, scripts: 1, error: 'ETIMEDOUT' });
+  assert.deepEqual(log.snapshot(), { manifests: 1, tarballs: 1, unpacked: 1, scripts: 1, slowestFetchMs: 32, error: 'ETIMEDOUT' });
+});
+
+test('official preview uses only the managed environment and the recorded line patch', () => {
+  const fixture = (name: string) => readFileSync(new URL('./fixtures/dsh/0.2.2-rc.1/line/' + name, import.meta.url), 'utf8');
+  const args = { home: 'isolated', provider: { line: 'official' }, tierText: fixture('official.tier.patch.yml') };
+  assert.throws(() => dshNativeRouterBridge.prepare(args));
+  const { profile, credentialEnv } = dshNativeRouterBridge.prepare({ ...args, credential: 'synthetic-test-value' });
+  const env = nativeRouterEnv({ DEEPSEEK_API_KEY: 'ambient', DEEPSEEK_BASE_URL: 'ambient',
+    DSH_HOME: 'ambient', TYCHO_DSH_API_KEY: 'ambient', TYCHO_TOOLS_TOKEN: 'ambient' }, credentialEnv);
+  assert.equal(env.DEEPSEEK_API_KEY, 'synthetic-test-value');
+  assert(!Object.values(env).includes('ambient'));
+  assert.equal(profile.provider, 'deepseek-official');
+  assert.deepEqual(profile.patches, [fixture('official.line.patch.yml')]);
+  assert(!JSON.stringify(profile).includes('synthetic-test-value'));
 });

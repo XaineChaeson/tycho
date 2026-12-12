@@ -37,7 +37,7 @@ description: "升级前核对三件事：主机能正常启停，备份完整，
 
 ### 核对 dsh 负责人候选
 
-在隔离验收安装使用独立的程序目录和数据目录。由验收版本的源码运行 `node scripts/dsh-lead-preview.ts --install <新目录>`，再用 `--verify <预览目录>` 核对版本及文件。只有验收进程的 PATH 加入该目录的 `bin`。回退时先结束回合或核实退出，再停止验收进程，移除该 PATH 条目后恢复原启动配置。生产环境的 dsh 仍只用于 Worker。
+在隔离验收安装使用独立的程序目录和数据目录。由验收版本的源码运行 `node scripts/dsh-lead-preview.ts --install <新目录>`，再用 `--verify <预览目录>` 核对版本及文件。只有验收进程的 PATH 加入该目录的 `bin`。用 `node scripts/dsh-lead-preview.ts --test` 在临时目录复验。日志分段记录 npm 下载与解包、安装脚本、补丁、启动、原生回合及清理。回退时先结束回合或核实退出，再停止验收进程，移除该 PATH 条目后恢复原启动配置。生产环境的 dsh 仍只用于 Worker。
 
 ## 换负责人账号或模型后继续聊天
 
