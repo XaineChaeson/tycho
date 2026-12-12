@@ -64,8 +64,9 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const id = useId();
   const client = useQueryClient();
   const isPoolTarget = poolMember || Boolean(fixedMachine?.pool_id);
+  // The cache can already contain the installation report while the parent still renders the old row.
   const machines = isPoolTarget && fixedMachine ? [fixedMachine].filter(m => available(m, executor))
-    : signInMachines(fixedMachine ? {machines:[fixedMachine]} : page, executor);
+    : signInMachines(page, executor).filter(m => !fixedMachine || (m.uid === fixedMachine.uid && m.id === fixedMachine.id));
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
   const [signIn, setSignIn] = useState<string | null>(null);
   useEffect(() => { onSession?.(signIn); }, [signIn, onSession]);

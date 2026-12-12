@@ -6,9 +6,10 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import { accountsQuery, projectsQuery, executorUpdatesQuery } from '@/lib/queries';
-import type { Machine, MachineExecutor, Project } from '@/lib/types';
+import type { AccountsAndMachines, Machine, MachineExecutor, Project } from '@/lib/types';
 import { deferred, holdClock, pass, refusal, serve, type Handler } from '@/test/harness';
 import { ACCOUNTS_PAGE, nodeMachine, own } from '@/test/logins';
+import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { RouterRepair } from './router-repair';
 import { RouterFields } from './router-account-field';
 
@@ -357,4 +358,24 @@ test('an explicit preflight refusal rechecks the project without replaying insta
   expect(await screen.findByText(/未获准安装/)).toBeVisible();
   expect(reads).toContain('/api/projects');
   expect(calls).toHaveLength(1);
+});
+
+// The install callback can open the dialog before React commits the parent's new machine props.
+test.each(['installed','replaced','missing','offline'])('sign-in uses the newly read report for the original registration (%s)', async state => {
+  const fresh = target(state === 'missing' ? missing : {}, second);
+  if (state === 'replaced') fresh.uid = 'new-uid';
+  if (state === 'offline') fresh.node.connected = false;
+  const page = {...ACCOUNTS_PAGE, invites:[], machines:[fresh]} as unknown as AccountsAndMachines;
+  const {calls} = serve(call => call.path.startsWith('/api/sign-ins') ? {sign_in:waiting} : undefined);
+  render(<StrictMode><QueryClientProvider client={new QueryClient()}>
+    <MachineSignInSteps executor={executor} page={page} fixedMachine={state === 'installed' ? target(missing) : target()}
+      busy={false} repair={{project_id:project.id,install_job:'job',install_once:'one'}} onDone={()=>{}} onBack={()=>{}}/>
+  </QueryClientProvider></StrictMode>);
+  if (state === 'installed') {
+    expect(await screen.findByText('ABCD')).toBeVisible();
+    expect(calls.map(c => c.body)).toEqual([{machine:'test', machine_uid:'uid-test', executor, project_id:project.id, install_job:'job', install_once:'one'}]);
+  } else {
+    expect(await screen.findByRole('alert')).toHaveTextContent(/登录进度暂时未知/);
+    expect(calls).toHaveLength(0);
+  }
 });
