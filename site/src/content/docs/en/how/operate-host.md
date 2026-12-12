@@ -11,6 +11,12 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.
 
+## When a lock is busy
+
+Only one host or restore command can use a data directory at a time. The installer and each node client have separate locks. If a takeover is in progress, check `tycho status` and the processes on the original machine. If startup succeeded, leave it running. If the takeover stopped, confirm the process has exited before retrying once. Preserve incomplete or unidentified locks for investigation.
+
+Keep the adjacent `.reclaim` file in place. Use local storage that supports exclusive creation and SQLite file locking. Stop the relevant processes before rolling back so different versions never race to take over.
+
 <span id="step-quiet"></span>
 
 ## Set quiet hours

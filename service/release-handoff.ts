@@ -1,7 +1,7 @@
 // The intent is the attempt journal. Every transition is serialized by this installation's
 // existing lock. An elapsed launch timeout never transfers authority to another installer.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isVersion, layoutOf, readCurrent, releaseVersion } from '../cli/paths.ts';
 import { readRecord } from '../cli/record.ts';
@@ -9,7 +9,7 @@ import { checkRelease } from '../cli/release.ts';
 import { serviceState } from '../cli/service-client.ts';
 import { lockFile } from './config.ts';
 import { verifySnapshot } from './db.ts';
-import { claimLock, heldBy, holderAlive, readHolder, type Holder } from './lock.ts';
+import { tryLock, heldBy, holderAlive, readHolder, type Holder } from './lock.ts';
 import { handoffReceipt, matchesAttempt, readReleaseIntent, writeReleaseIntent, writeReleaseResult,
   type ReleaseHandoff, type ReleaseIntent, type ReleaseResult, type TaskReleaseAttempt } from './releases.ts';
 
@@ -74,15 +74,10 @@ function validateFiles(intent: Attempt) {
   } else if (allow_migration || intent.run_id === 'host-update') throw new Error('缺少升级前的备份');
 }
 
-function releaseLock(prefix: string) {
-  const file = layoutOf(prefix).lock;
-  const held = readHolder(file);
-  if (held && heldBy(held, process.pid)) rmSync(file);
-}
-
 export function approveRelease(data: string, prefix: string, from: string, intent: ReleaseIntent & TaskReleaseAttempt,
     allowMigration: boolean, backup: string | null) {
-  if (claimLock(layoutOf(prefix).lock, () => {})) throw new Error('另一个安装正在进行');
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') throw new Error('另一个安装正在进行');
   try {
     if (unresolvedRelease(data, prefix) || readCurrent(prefix) !== from) throw new Error('上次上线仍待核实，或当前版本已变');
     const handoff: ReleaseHandoff = {
@@ -93,7 +88,7 @@ export function approveRelease(data: string, prefix: string, from: string, inten
     const attempt = { ...intent, handoff };
     validateFiles(attempt);
     writeReleaseIntent(data, attempt);
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }
 
 function finish(intent: Attempt, result: ReleaseResult) {
@@ -112,11 +107,12 @@ function failed(intent: Attempt, line: string) {
 
 // Failure of the starter is conclusive only if no installer has claimed the attempt.
 export function launchFailed(data: string, prefix: string, attempt: TaskReleaseAttempt, reason: string) {
-  if (claimLock(layoutOf(prefix).lock, () => {})) return;
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') return;
   try {
     const intent = journal(data, prefix);
     if (intent && matchesAttempt(intent, attempt) && intent.handoff.phase === 'approved') failed(intent, reason);
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }
 
 export function claimRelease(data: string, prefix: string, attempt: TaskReleaseAttempt, version: string, migrate: boolean) {
@@ -165,7 +161,8 @@ export async function recoverHandoff(data: string, prefix: string) {
   if (!pending.phase || !['approved', 'claimed', 'checking'].includes(pending.phase)) return;
   const first = journal(data, prefix);
   if (!first || (first.handoff.phase === 'approved' && holderAlive(first.handoff.host))) return;
-  if (claimLock(layoutOf(prefix).lock, () => {})) return;
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') return;
   try {
     const intent = journal(data, prefix);
     if (!intent || !matchesAttempt(intent, first)) return;
@@ -191,5 +188,5 @@ export async function recoverHandoff(data: string, prefix: string) {
         !same(readHolder(lockFile(data)), host) || !heldBy(owner(layoutOf(prefix).lock), process.pid)) return;
     finish(intent, { at: stamp(), from: h.from, to: current, in_use: current, verified: true, ok: true, rolled_back: false,
       lines: ['重启后重新核对了已切换的版本', ...check.lines], task_release: { run_id: intent.run_id, attempt_id: intent.attempt_id } });
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }

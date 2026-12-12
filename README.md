@@ -40,6 +40,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 Open a fresh terminal and run `tycho version`, then `tycho run --open`. The [first-run tutorial](https://xainechaeson.github.io/tycho/en/tutorial/first-run/) takes you through signing in, joining a node and checking the file and receipt. For a phone or desktop on another network, [approve the device over HTTPS](https://xainechaeson.github.io/tycho/en/how/remote-access/).
 
+If two starts race after a crash, only one can take over the old lock. If Tycho reports a takeover in progress, check `tycho status` before retrying. [Keep the lock files in place](https://xainechaeson.github.io/tycho/en/how/operate-host/).
+
 ## Why Tycho
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.

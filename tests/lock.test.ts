@@ -279,3 +279,68 @@ test('a process that has ended and is not collected yet is not alive, and holds 
   assert.equal(isAlive(pid), false);
   assert.equal(holderAlive({ pid, ...(start === undefined ? {} : { start }) }), false);
 });
+
+test('旧释放回调不能删掉相同进程下一次领取的锁', t => {
+  const file = lockFile(t);
+  const previous = acquireLock(file, quiet);
+  previous();
+  const current = acquireLock(file, quiet);
+  const before = readFileSync(file);
+  previous();
+  assert.deepEqual(readFileSync(file), before);
+  current();
+  assert.equal(existsSync(file), false);
+});
+
+test('锁已被替换，首次迟到的释放也要保留现场', t => {
+  const file = lockFile(t);
+  const previous = acquireLock(file, quiet);
+  rmSync(file);
+  const current = acquireLock(file, quiet);
+  const before = readFileSync(file);
+  previous();
+  assert.deepEqual(readFileSync(file), before);
+  current();
+});
+
+test('空锁、写到一半、非法身份都不能按已退出接管', async t => {
+  const file = lockFile(t);
+  const pid = await gonePid();
+  for (const body of ['', '{"pid":', '{}', '{"pid":4294967296}', JSON.stringify({ pid, machine: 3 }),
+    JSON.stringify({ pid: process.pid, process_start: '' })]) {
+    writeFileSync(file, body);
+    assert.throws(() => acquireLock(file, quiet), /锁文件/);
+    assert.equal(readFileSync(file, 'utf8'), body);
+  }
+});
+
+test('回收保护不可用时保留原锁，不能绕过保护', async t => {
+  const file = lockFile(t);
+  const body = JSON.stringify({ pid: await gonePid() });
+  writeFileSync(file, body);
+  writeFileSync(file + '.reclaim', 'not a database');
+  assert.throws(() => acquireLock(file, quiet), /接管/);
+  assert.equal(readFileSync(file, 'utf8'), body);
+  assert.equal(readFileSync(file + '.reclaim', 'utf8'), 'not a database');
+});
+
+test('查不到持有者状态时不能推断死亡', async t => {
+  const file = lockFile(t);
+  const pid = await idle(t);
+  const body = JSON.stringify({ pid });
+  writeFileSync(file, body);
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (target: number, signal: number) => {
+    if (target === pid && signal === 0) throw Object.assign(new Error('unknown'), { code: 'EIO' });
+    return kill(target, signal);
+  });
+  assert.equal(claimLock(file, quiet)?.pid, pid);
+  assert.equal(readFileSync(file, 'utf8'), body);
+});
+
+test('身份字段损坏不能让只读检查漏报活进程，也不能授权接管', t => {
+  const file = lockFile(t);
+  writeFileSync(file, JSON.stringify({ pid: process.pid, machine: 42 }));
+  assert.equal(readHolder(file)?.pid, process.pid);
+  assert.throws(() => acquireLock(file, quiet), /锁文件/);
+});

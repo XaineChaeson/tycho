@@ -1615,7 +1615,7 @@ test('Windows：还在用的文件交给后台助手，脚本作为编码后的�
     // Nothing of the path is in the words cmd would read, "%TEMP%" least of all.
     assert.match(args[5]!, /^[A-Za-z0-9+/=]+$/);
     const script = Buffer.from(args[5]!, 'base64').toString('utf16le');
-    assert.equal(script, deferredRemoval(prefix, [node, join(prefix, 'install.json'), join(prefix, 'install.lock')], process.pid));
+    assert.equal(script, deferredRemoval(prefix, [node, join(prefix, 'install.json')], process.pid));
     assert.ok(script.includes("pre %TEMP% it''s fix"), script);
     assert.match(s.out.join('\n'), /后台助手/);
     assert.ok(existsSync(node), '助手要等这条命令结束才动手');

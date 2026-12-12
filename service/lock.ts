@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -41,7 +42,7 @@ export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return false;
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
   return !ended(pid);
 }
@@ -203,11 +204,18 @@ export interface Holder {
 
 // Undefined when the file is not there or names no process.
 export function readHolder(file: string): Holder | undefined {
+  return readLock(file, false);
+}
+
+function readLock(file: string, forClaim: boolean): Holder | undefined {
   try {
     const { pid, process_start: start, machine, hostname: host } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-    if (!Number.isInteger(pid) || (pid as number) <= 0) return undefined;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
+    // Keep a visible live pid for status checks. A malformed identity is never
+    // evidence for taking a lock, even if the pid alone would look stale.
+    if (forClaim && [start, machine].some(value => value !== undefined && (typeof value !== 'string' || !value.trim()))) return undefined;
     return {
-      pid: pid as number,
+      pid,
       ...(typeof start === 'string' ? { start } : {}),
       ...(typeof machine === 'string' && machine !== '' ? { machine } : {}),
       ...(typeof host === 'string' && host !== '' ? { hostname: host } : {}),
@@ -269,8 +277,33 @@ export function heldBy(holder: Holder, pid: number, startOf: (pid: number) => st
   return now !== undefined && now === holder.start;
 }
 
-// Null once the lock is this process's; otherwise the live process that holds it.
-export function claimLock(file: string, log: (line: string) => void): Holder | null {
+// Only the live owner of this exact acquisition can release it. A pending second
+// cleanup (even in the same process) must leave its successor alone.
+function release(file: string, body: string): void {
+  try {
+    if (readFileSync(file, 'utf8') === body) unlinkSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+// Keep the inode stable: unlinking a guard could give two openers independent
+// locks. No tables or commits. The OS drops the reservation on process death.
+function reserveReclaim(file: string) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  let db;
+  try {
+    db = new DatabaseSync(file + '.reclaim');
+    db.exec('BEGIN IMMEDIATE');
+    return db;
+  } catch (err) {
+    db?.close();
+    if ((err as { errcode?: number }).errcode === 5) throw new Error(`另一个进程正在接管锁文件 ${file}，请稍后再试`);
+    throw new Error(`无法保护锁文件 ${file} 的接管，保留原锁：${String(err)}`, { cause: err });
+  }
+}
+
+export function tryLock(file: string, log: (line: string) => void): Holder | (() => void) {
   const { id: machine, host } = ownMachine();
   const start = processStart(process.pid);
   const body = JSON.stringify({
@@ -279,32 +312,51 @@ export function claimLock(file: string, log: (line: string) => void): Holder | n
     ...(machine === undefined ? {} : { machine }),
     ...(host === undefined ? {} : { hostname: host }),
     started_at: new Date().toISOString(),
+    claim_id: randomUUID(),
   });
-  try {
+  const create = () => {
     writeFileSync(file, body, { flag: 'wx' });
-    return null;
+    return () => release(file, body);
+  };
+  try {
+    return create();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   // Whoever is creating it this instant has made the file and not yet written into it.
-  let holder = readHolder(file);
+  let holder = readLock(file, true);
   for (let attempt = 0; !holder && attempt < 3; attempt += 1) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    holder = readHolder(file);
+    holder = readLock(file, true);
   }
-  if (!holder) throw new Error(`锁文件 ${file} 读不出 pid；确认持有它的进程已经不在之后删掉它`);
+  if (!holder) throw new Error(`锁文件 ${file} 读不出 pid 或身份信息；确认持有它的进程已经不在之后删掉它`);
   if (holderAlive(holder)) return holder;
-  log(`锁文件的进程 ${holder.pid} 已不在，覆盖`);
-  rmSync(file);
-  writeFileSync(file, body, { flag: 'wx' });
-  return null;
+  const guard = reserveReclaim(file);
+  try {
+    // The first observation may already be obsolete. Only this one authorizes removal.
+    const current = readLock(file, true);
+    if (!current) throw new Error(`锁文件 ${file} 已变化或读不出 pid，不能接管`);
+    if (holderAlive(current)) return current;
+    log(`锁文件的进程 ${current.pid} 已不在，覆盖`);
+    unlinkSync(file);
+    // A fresh starter may win the gap. Never replace its file.
+    return create();
+  } finally {
+    guard.close();
+  }
+}
+
+// For callers that leave the file behind on exit.
+export function claimLock(file: string, log: (line: string) => void): Holder | null {
+  const result = tryLock(file, log);
+  return typeof result === 'function' ? null : result;
 }
 
 // §11: everything after this, down to the first cleanup, assumes no other service
 // shares the data directory. A second one must leave without touching anything.
-export function acquireLock(file: string, log: (line: string) => void): void {
-  const holder = claimLock(file, log);
-  if (holder === null) return;
+export function acquireLock(file: string, log: (line: string) => void): () => void {
+  const holder = tryLock(file, log);
+  if (typeof holder === 'function') return holder;
   if (lockElsewhere(holder) !== undefined) throw new Error(elsewhereText(file, holder));
   throw new Error(`另一份服务（${holder.pid}）正在运行`);
 }

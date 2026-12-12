@@ -67,14 +67,14 @@ function changeConfig<T>(dataDir: string, change: (config: Config) => T): T {
   const dir = projectDirectoryDir(dataDir);
   prepareOwnerOnlyDirectory(dir);
   const lock = join(dir, 'config.lock');
-  acquireLock(lock, () => {});
+  const unlock = acquireLock(lock, () => {});
   try {
     const config = configOf(dataDir);
     const result = change(config);
     writeOwnerOnly(configPath(dataDir), JSON.stringify(config));
     return result;
   } finally {
-    rmSync(lock, { force: true });
+    unlock();
   }
 }
 
