@@ -74,3 +74,20 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 ### 聊天选择的回退
 
 回退到不能识别话题关联和模型选择的版本前，先停收新消息、排空已受理输入，撤销话题关联并清除对话和任务选择，备份账本。旧程序不会解释这些选择。见[话题与交接](design/chat-continuity.md)。
+
+<a id="provider-probe"></a>
+
+## 临时核对托管网关
+
+主机和登记节点都需安装包含 `cli/provider-probe.ts` 的受信任发行版。老版本没有此入口。候选放在单独的操作系统用户和受限网络中，只准访问受信任节点的回环验收端口。隔离环境不可读主机、节点、钱包目录或进程，不可运行受信任端命令。关闭代理、HTTP 调试和请求体日志。仅允许已经核实归属且传输受保护的网关，明文 HTTP 只可在受保护的专网或可信回环内使用。不得让候选占用网关地址。
+
+在安装版本目录中运行下列命令。先在主机用 inspect 核对项目、托管登录、登记 UID、完整地址、协议与两档模型和强度。确认符合项目授权后才可原样使用返回的版本。把批准返回的验收编号交给原登记节点的受信任操作员。节点既有连接地址须为 HTTPS 或本机 IPv4 回环 HTTP。
+
+```sh
+node cli/provider-probe.ts inspect "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID"
+node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"
+node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"
+node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"
+```
+
+最后一行供主机提前撤销。验收器仅可接收 relay 输出的回环地址和两个公开短词。只允许一个只读工具 `mcp__tycho__get_project`。按 `fixture-standard`、`fixture-light` 的顺序各发初始化、短词、复述，使用流式聊天协议。没有经过审阅的验收器时停止。回退时撤销未完成授权、停止 relay、清理隔离环境，按正常流程退回相容发行版。无需修改登录、数据库结构或生产负责人设置。预留后未确认的步骤按结果未知处理。

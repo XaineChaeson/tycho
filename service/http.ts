@@ -1,10 +1,11 @@
+import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
 import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
-import { HttpError, sendJson } from './http-response.ts';
+import { HttpError, parseObject, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
@@ -390,7 +391,7 @@ export interface HttpOptions {
   };
   stream: Stream;
   runner?: Pick<Runner, 'events' | 'eventBase' | 'subscribe' | 'interrupt' | 'eventSnapshot' | 'abandon' | 'machines' | 'check' | 'checkMachine'> & Partial<Pick<Runner, 'readReportFile' | 'recoverRunReport' | 'readStderrSnippet'>>;
-  accounts: Pick<Accounts, 'list' | 'get' | 'put' | 'remove' | 'executors' | 'permissionModes' | 'tierForms' | 'providerForms' | 'checkLine' | 'credentialExecutors' | 'accountLogins' | 'setCredential'> & Partial<Pick<Accounts, 'judgeReport' | 'machineQuotaOffered' | 'canRoute'>>;
+  accounts: Pick<Accounts, 'list' | 'get' | 'put' | 'remove' | 'executors' | 'permissionModes' | 'tierForms' | 'providerForms' | 'checkLine' | 'credentialExecutors' | 'accountLogins' | 'setCredential'> & Partial<Pick<Accounts, 'credentialOf' | 'judgeReport' | 'machineQuotaOffered' | 'canRoute'>>;
   // Signing in to a Claude account from the console (docs/design/native-login.md). Absent in a
   // service without it: the page offers no login, and the routes say there is none.
   claudeLogin?: Pick<ClaudeLogin, 'executor' | 'available' | 'start' | 'get' | 'submit' | 'save' | 'cancel'>;
@@ -562,16 +563,6 @@ async function readText(request: IncomingMessage): Promise<string> {
   }
 }
 
-function parseObject(text: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('不是对象');
-    return value as Record<string, unknown>;
-  } catch {
-    throw new HttpError(400, '请求体不是 JSON 对象');
-  }
-}
-
 const USAGE_RANGE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
 
 // The range the usage page asks for: two instants and the reader's offset from UTC in minutes,
@@ -617,6 +608,7 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 
 export function createHttp(options: HttpOptions) {
   const library = createLibrary(options.ledger);
+  const probe = createProviderProbe(options);
   // What the chat box may offer for a project, and the server's own reading of a posted
   // reference (service/composer-refs.ts). A machine-local skill comes from what that machine
   // last reported, keyed the way the hub keys it: the machine's own id.
@@ -5413,6 +5405,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/tools/list', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => listTools(request, response) },
     { method: 'POST', path: '/tools/call', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => callTool(request, response) },
     { method: 'POST', path: '/api/login-links', token: () => loginToken, handle: createLoginLink },
+    { method: 'POST', path: '/api/provider-probe', token: () => shutdownToken, handle: async ({ request, response }: Asked) => sendJson(response, 200, probe.owner(await readJson(request))) },
     { method: 'POST', path: '/api/shutdown', token: () => shutdownToken, handle: shutdown },
     { method: 'GET', path: '/api/instance', token: () => shutdownToken, handle: ({ response }: Asked) => sendJson(response, 200, options.instance()) },
     // What only this service knows about the release it is running: a command putting a
@@ -5957,6 +5950,7 @@ export function createHttp(options: HttpOptions) {
     // kept is what exchanges for the token. Everything else takes a node token only.
     { method: 'POST', path: '/api/node/join', anonymous: true, outside: true, handle: nodeJoin },
     { method: 'POST', path: '/api/node/poll', node: true, outside: true, handle: nodePoll },
+    { method: 'POST', path: '/api/node/provider-probe', node: true, outside: true, handle: async ({ request, response, node }: Asked & { node: MachineRecord }) => sendJson(response, 200, await probe.node(await readJson(request), node, response)) },
     { method: 'POST', path: '/api/node/status', node: true, outside: true, handle: nodeStatus },
     { method: 'POST', path: '/api/node/report', node: true, outside: true, handle: nodeReport },
     { method: 'GET', path: '/api/node/runs/:id/snapshot', node: true, outside: true, handle: nodeSnapshot },
@@ -7030,6 +7024,7 @@ export function createHttp(options: HttpOptions) {
 
     async close(): Promise<void> {
       closing = true;
+      probe.close();
       const closeReports = reports.close();
       clearInterval(poll);
       stopChanged();

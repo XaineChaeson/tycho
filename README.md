@@ -42,6 +42,8 @@ The host records incoming work, its instructions and results in SQLite. A projec
 
 DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
 
+Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/en/how/operate-host/#provider-probe) from a trusted host. The isolated program receives synthetic words only. Approval expires after three minutes or six requests.
+
 | Decision | Where to look |
 | --- | --- |
 | Tasks waiting on an online machine | Check the machine’s capacity for pending output. Each run needs a reservation even when the machine and login have no concurrency limit. |
