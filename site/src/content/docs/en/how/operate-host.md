@@ -35,6 +35,10 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
 
+### Verify the dsh lead preview
+
+Use separate program and data directories in an isolated validation install. From the preview source checkout run `node scripts/dsh-lead-preview.ts --install <new-directory>`, then `--verify <preview-directory>` to check the version and files. Add its `bin` directory only to the validation processes' PATH. To roll back, let turns finish or verify their exit, then stop the validation processes, remove the PATH entry and restore their original launch settings. Production dsh remains eligible for Worker tasks.
+
 ## Keep chatting after changing a lead’s login or model
 
 Save an eligible login and tier in the agent’s **Execution & Models** settings, then send a message in the current chat. A turn already in progress finishes with its original configuration. The next turn uses the new configuration and resumes the native session when supported.

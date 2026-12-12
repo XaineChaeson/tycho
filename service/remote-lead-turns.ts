@@ -282,6 +282,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const status = await pollStatus(active, projectId, Math.max(1, remaining()));
       if (remaining() > 0 && status) {
         observe(status);
+        if (status.state === 'missing') sent = false;
         if (status.state !== 'running' && status.state !== 'missing') return status;
       }
       await timers.setTimeout(Math.max(0, Math.min(pollIntervalMs, remaining())));

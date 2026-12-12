@@ -168,6 +168,35 @@ test('cancellation can verify exit while the original start acknowledgement is s
   t.mock.timers.tick(120);
 });
 
+test('cancellation retries on the original turn if stop reached the node before registration', async (t) => {
+  const h = hostedLead(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(performance, 'now', () => Date.now());
+  const first = h.poll();
+  const finished = h.run();
+  const start = await first;
+  assert.equal(start?.kind, 'lead_turn_start');
+  const stopping = h.remote.stopTurn(h.projectId, h.defaults.leadId);
+  const stop = await h.poll(start.id);
+  assert.equal(stop?.kind, 'lead_turn_stop');
+  h.report(stop.id, { stopped: true, state: 'missing' });
+  await stopping;
+  const missing = await h.poll(stop.id);
+  assert.equal(missing?.kind, 'lead_turn_status');
+  h.report(missing.id, { turn_id: start.turn_id, state: 'missing' });
+  await nextTurn();
+  t.mock.timers.tick(50);
+  const retried = await h.poll(missing.id);
+  assert.equal(retried?.kind, 'lead_turn_stop');
+  assert.equal(retried.turn_id, start.turn_id);
+  h.report(retried.id, { stopped: false, state: 'running' });
+  const exit = await h.poll(retried.id);
+  assert.equal(exit?.kind, 'lead_turn_status');
+  h.report(exit.id, { turn_id: start.turn_id, state: 'interrupted', exit_observed: true, exit_code: null });
+  assert.equal((await finished).interrupted, true);
+  t.mock.timers.tick(120);
+});
+
 for (const expiry of ['deadline', 'disconnect grace']) {
   test(`settles unknown at the ${expiry} and attempts to stop the original turn`, { timeout: 8000 }, async (t) => {
     const h = hostedLead(t, expiry === 'deadline' ? 4000 : 280);
