@@ -4,6 +4,7 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { routerMaterial } from '../service/router-material.ts';
+import { readRequestEvidence } from '../service/router-request-evidence.ts';
 import { fixture, USER } from './helpers.ts';
 
 type Fixture = ReturnType<typeof fixture>;
@@ -205,10 +206,12 @@ test('a cold continuation distinguishes task state from a lost tool receipt and 
   assert.equal(row.previous.text, '第一种直送，第二种分批');
   for (const [task, id, receipt] of [[first, 'received', 'confirmed'], [second, 'interrupted', 'unknown']] as const) {
     const change = row.committed.find((c: { task_id: string }) => c.task_id === task.id);
+    assert.equal(change.task_title, task.title);
     assert.equal(change.task_state, task.state);
     assert.equal(change.call_id, id);
     assert.equal(change.receipt, receipt);
   }
+  assert.match(material.text, /汇报.*收讫/);
   assert.match(material.text, /第二批改为周五，第三批取消/);
   assert.doesNotMatch(material.text, /private arguments|private result/);
   assert.ok(!material.text.includes(other.id));
@@ -218,6 +221,41 @@ test('a cold continuation distinguishes task state from a lost tool receipt and 
     const hidden = routerMaterial(reopened, projectId, 65536, scope).text;
     assert.ok(!hidden.includes(local.id) && !hidden.includes('interrupted'));
   }
+});
+
+test('on-demand handoff masks task titles and preserves the commit if a title is too long', t => {
+  const f = fixture(t);
+  const owner = receive(f, '分开处理');
+  f.ledger.takeNextTurn(f.projectId);
+  for (const title of ['短标题 token=private-value', '长标题'.repeat(50)]) {
+    f.ledger.createTask({ projectId: f.projectId, title, goal: '核对', acceptance: '报告' },
+      { actor: 'router', messageId: owner.id });
+  }
+  f.ledger.finishMessage(owner.id, 'unverified');
+  const page = readRequestEvidence(f.ledger, f.projectId, null, { evidence: true }, 10);
+  assert.doesNotMatch(page, /private-value|长标题/);
+  const [long, short] = JSON.parse(page).requests[0].committed;
+  assert.ok(long.task_id && !long.task_title);
+  assert.match(short.task_title, /短标题/);
+  assert.equal(short.receipt, null);
+});
+
+test('under a tight budget, drop display names before the approved answer and task IDs', t => {
+  const f = fixture(t);
+  const answer = '按顺序核对来源，再核对范围，最后记录差异。';
+  completed(f, '给个安排', answer);
+  const owner = receive(f, '同意');
+  f.ledger.takeNextTurn(f.projectId);
+  const tasks = ['来源', '范围', '差异'].map(name => f.ledger.createTask(
+    { projectId: f.projectId, title: name + '甲'.repeat(80), goal: '核对', acceptance: '报告' },
+    { actor: 'router', messageId: owner.id }));
+  f.ledger.finishMessage(owner.id, 'unverified');
+  const text = routerMaterial(f.ledger, f.projectId, 8192).text;
+  const row = JSON.parse(text.split('\n').find(line => line.startsWith('{"id":"' + owner.id + '"'))!);
+  assert.equal(row.previous.text, answer);
+  assert.deepEqual(row.committed.map((c: { task_id: string }) => c.task_id), tasks.map(t => t.id).reverse());
+  assert.ok(row.committed.every((c: object) => !('task_title' in c)));
+  assert.ok(Buffer.byteLength(text) <= 8192);
 });
 
 test('many commits cannot evict the latest cancellation or silently exceed the evidence budget', t => {

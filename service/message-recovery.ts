@@ -104,8 +104,9 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
 
     evidenceChanges(scope: EvidenceScope, messageId: string, limit: number) {
       return db.all<{ seq: number; action: string; task_id: string | null; decision_id: string | null;
-        task_state: string | null; call_id: string | null; receipt: 'confirmed' | 'unknown' | null }>(
+        task_title: string | null; task_state: string | null; call_id: string | null; receipt: 'confirmed' | 'unknown' | null }>(
         `SELECT c.seq, c.action, t.id AS task_id, t.state AS task_state, a.id AS decision_id,
+                CASE WHEN length(CAST(t.title AS BLOB)) <= 256 THEN t.title END AS task_title,
                 rc.id AS call_id, CASE WHEN rc.id IS NULL THEN NULL
                   WHEN rc.receipt_at IS NULL THEN 'unknown' ELSE 'confirmed' END AS receipt
          FROM change c

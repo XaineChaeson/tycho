@@ -29,6 +29,8 @@ Open the model button by the composer. Browse executors and pick a model. Reopen
 
 Scroll up in the same chat after a change of executor, login or native context. Jumping to the latest message only scrolls. Your draft and delivery target stay in place.
 
+During a handoff, the lead checks task progress and tool acknowledgments separately. A queued task with an unconfirmed acknowledgment is already on record. The previous lead may have missed the tool response. Open the original task to check its progress before submitting again.
+
 Open **Topic history** by mouse or with Tab and Enter. Browse by date or search for a message and jump to it. Independent topics open read-only. Use **Back to current chat** to resume your draft. Refresh, Back and Forward preserve history navigation. **Earlier records** contains messages without a known topic.
 
 If you started another topic just to switch executors, preview the old topic and its message count. Choose **Link to current topic** to include it in chronological order and make recent exchanges available during recovery. **Unlink topic** in the same preview removes the association. The original records remain intact. To start independently, choose **New chat** and confirm.
