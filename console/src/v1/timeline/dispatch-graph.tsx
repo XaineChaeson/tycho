@@ -6,7 +6,7 @@ import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { V1Empty, V1StatusGlyph } from '../primitives';
 import { taskElapsed, taskExecutionLabel } from '../task-presentation';
-import { dispatchForest, relatedNodes, routeOrthogonalEdge, type ForestEdge, type ForestNode, type NodeBox } from './dispatch-forest';
+import { dispatchForest, routeOrthogonalEdge, type ForestEdge, type ForestNode, type NodeBox } from './dispatch-forest';
 import { useTimelineCopy } from './timeline-copy';
 import './dispatch-graph.css';
 
@@ -72,7 +72,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
   const [ownerSelection, setOwnerSelection] = useState<string | null>(null);
   const selected = ownerSelection ?? selectedTaskId;
   const active = hover ?? focus ?? selected;
-  const related = useMemo(() => active && graph.byId.has(active) ? relatedNodes(graph.edges, active) : null, [active, graph]);
+  const related = useMemo(() => graph.links.related(active), [active, graph]);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -98,12 +98,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
   const compact = width > 0 && (width < 560 || (width < 1000 && minNeededWidth > width));
 
   const ownerStats = useMemo(() => {
-    const outgoing = new Map<string, string[]>();
-    for (const edge of graph.edges) {
-      const targets = outgoing.get(edge.from);
-      if (targets) targets.push(edge.to);
-      else outgoing.set(edge.from, [edge.to]);
-    }
+    const outgoing = graph.links.downstream;
     const stats = new Map<string, { count: number; tone: string }>();
     for (const node of graph.nodes) {
       if (node.task || node.batch) continue;

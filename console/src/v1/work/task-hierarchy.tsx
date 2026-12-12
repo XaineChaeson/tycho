@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Task } from '@/lib/types';
+import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { useI18n } from '@/lib/i18n';
 
 export function taskForest(tasks: readonly Task[]) {
@@ -17,23 +18,29 @@ export function taskForest(tasks: readonly Task[]) {
   return { roots, children };
 }
 
-export function useTaskHierarchy(primary: readonly Task[], tasks: readonly Task[] = primary) {
+export function useListClock(tasks: readonly Task[] | undefined) {
+  const [now, setNow] = useState(0);
+  const live = useMemo(() => tasks?.some(task => task.state === 'running'), [tasks]);
+  const started = useMemo(Date.now, [live]);
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+  return Math.max(started, now);
+}
+
+export function useTaskHierarchy(tasks: readonly Task[] | undefined) {
   const [expanded, setExpanded] = useState(new Set<string>());
   const forest = useMemo(() => {
-    const tree = taskForest(tasks);
-    if (tasks === primary) return tree;
-    const order = new Map(primary.map((task,index) => [task.id,index]));
-    const roots: Task[] = [];
-    // An active child of an archived parent stays visible; an archived child of an
-    // active parent remains reachable from that parent's disclosure.
-    function findRoots(task: Task) {
-      if (order.has(task.id)) roots.push(task);
-      else tree.children.get(task.id)?.forEach(findRoots);
-    }
-    tree.roots.forEach(findRoots);
-    roots.sort((a,b) => order.get(a.id)! - order.get(b.id)!);
-    return { ...tree, roots };
-  }, [primary,tasks]);
+    const groups: Record<ReturnType<typeof taskGroup>, Task[]> = {
+      attention: [], active: [], pinned: [], history: [],
+    };
+    const tree = tasks ? taskForest(tasks) : { roots: [], children: new Map<string, Task[]>() };
+    // Only roots move between groups. Child order follows the live list.
+    for (const root of tree.roots) groups[taskGroup(root)].push(root);
+    return { groups, children: tree.children };
+  }, [tasks]);
   const { rows, depths } = useMemo(() => {
     const rows: Task[] = [];
     const depths = new Map<string, number>();
@@ -43,7 +50,7 @@ export function useTaskHierarchy(primary: readonly Task[], tasks: readonly Task[
       rows.push(task);
       if (expanded.has(task.id)) forest.children.get(task.id)?.forEach(child => visit(child, depth + 1));
     }
-    forest.roots.forEach(task => visit(task, 0));
+    for (const group of taskGroupOrder) forest.groups[group].forEach(task => visit(task, 0));
     return { rows, depths };
   }, [forest, expanded]);
   function toggle(id: string) {

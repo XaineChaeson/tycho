@@ -17,7 +17,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
@@ -42,7 +42,7 @@ import {
   V1StatusGlyph,
 } from '../primitives.tsx';
 
-import { ChildToggle, useTaskHierarchy } from '../work/task-hierarchy';
+import { ChildToggle, useListClock, useTaskHierarchy } from '../work/task-hierarchy';
 
 export type QuickActionKind = 'interrupt' | 'resume' | 'accept';
 
@@ -116,14 +116,12 @@ const DISPATCH_MICRO_TONE: Record<CockpitTone, string> = {
 
 export function DispatchTaskList({
   tasks: inputTasks,
-  allTasks,
   agentById,
   selectedTaskId,
   onSelectTask,
   footer,
 }: {
   tasks: readonly Task[];
-  allTasks?: readonly Task[];
   agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
@@ -131,22 +129,15 @@ export function DispatchTaskList({
 }) {
   const { t } = useI18n();
   const copy = useWorkCopy();
-  const hierarchy = useTaskHierarchy(inputTasks, allTasks);
+  const hierarchy = useTaskHierarchy(inputTasks);
   const tasks = hierarchy.rows;
   const client = useQueryClient();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useListClock(tasks);
   const [confirmAction, setConfirmAction] = useState<PendingQuickAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
-  useEffect(() => {
-    if (!hasRunning) return undefined;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasRunning]);
 
   const useVirtual = tasks.length > 50;
   const virtualizer = useVirtualizer({

@@ -44,6 +44,15 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
         .getByRole('button', { name: en ? 'All' : '全部', exact: true })
         .click();
+      for (const [name, surface] of [
+        [en ? 'List' : '列表', '[data-slot="v1-dispatch-row"]'],
+        [en ? 'Swimlanes' : '泳道时间线', '.execution-lane-row'],
+        [en ? 'Dispatch graph' : '派发图', '.graph-node'],
+      ]) {
+        await page.getByRole('tab', { name, exact: true }).click();
+        await page.locator(surface).first().waitFor();
+        assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
+      }
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});

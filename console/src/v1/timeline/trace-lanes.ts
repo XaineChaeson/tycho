@@ -1,3 +1,4 @@
+import { causalIndex } from './dispatch-forest';
 import type { Task } from '@/lib/types';
 import { runSegments, type Interval, type Segment } from './active-axis';
 
@@ -163,42 +164,11 @@ export function orderTraceLanes(visibleLanes: readonly TraceLane[]): OrderedTrac
   return ordered;
 }
 
-// Collect the full upstream + downstream causal lineage (parent chains + review links) for hover highlight.
-export function traceLineage(lanes: readonly TraceLane[], targetId: string | null): Set<string> | null {
-  if (!targetId) return null;
-  const byId = new Map(lanes.map(lane => [lane.task.id, lane]));
-  if (!byId.has(targetId)) return null;
-
-  const upstream = new Map<string, string[]>();
-  const downstream = new Map<string, string[]>();
-  const link = (from: string, to: string) => {
-    if (!byId.has(from) || !byId.has(to) || from === to) return;
-    const d = downstream.get(from);
-    if (d) d.push(to);
-    else downstream.set(from, [to]);
-    const u = upstream.get(to);
-    if (u) u.push(from);
-    else upstream.set(to, [from]);
-  };
-
+export function traceLineage(lanes: readonly TraceLane[]) {
+  const links = causalIndex(new Set(lanes.map(lane => lane.task.id)));
   for (const lane of lanes) {
-    if (lane.parentId) link(lane.parentId, lane.task.id);
-    if (lane.reviewedId) link(lane.reviewedId, lane.task.id);
+    if (lane.parentId) links.add(lane.parentId, lane.task.id);
+    if (lane.reviewedId) links.add(lane.reviewedId, lane.task.id);
   }
-
-  const keep = new Set<string>([targetId]);
-  for (const adj of [upstream, downstream]) {
-    const seen = new Set<string>([targetId]);
-    const stack = [targetId];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      for (const next of adj.get(cur) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        keep.add(next);
-        stack.push(next);
-      }
-    }
-  }
-  return keep;
+  return links.related;
 }

@@ -1,7 +1,7 @@
 // Guards against title-derived ancestry, a collapsed burst at the right edge, and fabricated execution spans.
 import { expect, test } from 'vitest';
 import type { Task } from '@/lib/types';
-import { dispatchForest, relatedNodes } from '../timeline/dispatch-forest';
+import { dispatchForest } from '../timeline/dispatch-forest';
 import { activeAxis, runSegments } from '../timeline/active-axis';
 import { taskExecutionLabel } from '../task-presentation';
 
@@ -11,7 +11,7 @@ test('a review follows its frozen source even without a parent; a sibling stays 
   const graph = dispatchForest([task('top'),task('child',{parent_id:'top'}),task('review',{review_of_json:'{"task_id":"child"}'}),task('peer',{parent_id:'top'})]);
   expect(graph.edges.find(edge => edge.to === 'review')).toMatchObject({ from:'child', review:true });
   expect(graph.nodes.find(node => node.id === 'review')!.depth).toBeGreaterThan(graph.nodes.find(node => node.id === 'child')!.depth);
-  expect(relatedNodes(graph.edges, 'child')).toEqual(new Set(['owner:p:', 'top','child','review']));
+  expect(graph.links.related('child')).toEqual(new Set(['owner:p:', 'top','child','review']));
 });
 
 test('a filtered child or paged review with no visible source remains an independent visible fragment', () => {

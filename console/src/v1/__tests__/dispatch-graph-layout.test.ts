@@ -1,7 +1,7 @@
 // An unbalanced branch can align its parent to the first leaf, or draw a dual-upstream review backwards.
 import { expect, test } from 'vitest';
 import type { Task } from '@/lib/types';
-import { dispatchForest, relatedNodes } from '../timeline/dispatch-forest';
+import { dispatchForest } from '../timeline/dispatch-forest';
 
 function task(id: string, parent_id?: string, review?: string): Task {
   return { id, project_id: 'project', parent_id, review_of_json: review && JSON.stringify({ task_id: review }) } as Task;
@@ -26,7 +26,7 @@ test('a review sits to the right of both upstream tasks and focus follows both c
   for (const edge of graph.edges) {
     expect(graph.byId.get(edge.to)!.depth).toBeGreaterThan(graph.byId.get(edge.from)!.depth);
   }
-  expect(relatedNodes(graph.edges, 'review')).toEqual(new Set([
+  expect(graph.links.related('review')).toEqual(new Set([
     'owner:project:', 'source', 'dispatch', 'child', 'review', 'follow-up',
   ]));
 });

@@ -27,7 +27,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
 import { WorkInlineStream } from './inline-stream';
 import { useWorkCopy } from './work-copy';
@@ -36,7 +35,7 @@ import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, tasksQuery } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
-import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
+import { orderedTasks, taskControls, taskElapsed, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
@@ -50,7 +49,7 @@ import {
   V1SectionLabel,
   V1StatusGlyph,
 } from '../primitives.tsx';
-import { useTaskHierarchy, ChildToggle } from './task-hierarchy';
+import { useListClock, useTaskHierarchy, ChildToggle } from './task-hierarchy';
 import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { Sheet, SheetTrigger, SheetContent } from '@/components/ui/dialog';
@@ -129,7 +128,6 @@ export default function V1AgentWorkPage() {
   const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const rawView = params.get('view');
   const viewMode = executionView(rawView);
@@ -184,7 +182,7 @@ export default function V1AgentWorkPage() {
     return briefLeads;
   }, [teamData?.leads, briefLeads]);
 
-  const [windowAnchor] = useState(() => Date.now());
+  const [windowAnchor] = useState(Date.now);
   const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
   const {
     scope,
@@ -195,7 +193,6 @@ export default function V1AgentWorkPage() {
     dateEnd,
     explicitStart,
     explicitEnd,
-    recentCutoffMs,
     hasExplicitDates,
     invalidDates,
   } = win;
@@ -212,28 +209,15 @@ export default function V1AgentWorkPage() {
     scope === 'all' ? undefined : dateStart,
     scope === 'custom' ? dateEnd : undefined,
   );
-  const agentTasks = useMemo(() => {
-    const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
-      if (item.project_id !== agentId) continue;
-      if (!map.has(item.id)) map.set(item.id, item);
-    }
-    return [...map.values()].sort((a, b) => {
-      const diff = taskGroupOrder.indexOf(taskGroup(a)) - taskGroupOrder.indexOf(taskGroup(b));
-      if (diff !== 0) return diff;
-      return taskRecencyMs(b) - taskRecencyMs(a);
-    });
-  }, [listing?.tasks, listing?.children, history.tasks, agentId]);
+  const agentTasks = useMemo(() => orderedTasks(
+    [listing?.tasks, listing?.children, history.tasks],
+    task => task.project_id === agentId,
+  ), [listing?.tasks, listing?.children, history.tasks, agentId]);
 
   const hasSubLeads = workspaceHasLeads || liveLeads.length > 0 || agentTasks.some((task) => Boolean(task.lead_id));
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
 
-  const hasRunning = useMemo(() => agentTasks.some((task) => task.state === 'running'), [agentTasks]);
-  useEffect(() => {
-    if (!hasRunning) return undefined;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasRunning]);
+  const nowMs = useListClock(viewMode === 'list' ? agentTasks : undefined);
 
   const memberScopedTasks = useMemo(() => {
     if (!hasSubLeads || memberFilter === 'all') return agentTasks;
@@ -241,14 +225,11 @@ export default function V1AgentWorkPage() {
       memberFilter === 'root' ? !task.lead_id : task.lead_id === memberFilter
     ));
   }, [agentTasks, hasSubLeads, memberFilter]);
-  const recentEnded48hCount = useMemo(
-    () => countRecentEnded48h(memberScopedTasks, recentCutoffMs),
-    [memberScopedTasks, recentCutoffMs],
-  );
   const filteredTasks = useMemo(() => {
+    const bounds = { scope, dateStart, explicitStart, explicitEnd };
     const kw = search.trim().toLowerCase();
     return memberScopedTasks.filter((task) => {
-      if (!inWorkScope(task, win)) return false;
+      if (!inWorkScope(task, bounds)) return false;
       if (kw) {
         const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
         const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
@@ -257,7 +238,7 @@ export default function V1AgentWorkPage() {
       }
       return true;
     });
-  }, [memberScopedTasks, win, search]);
+  }, [memberScopedTasks, scope, dateStart, explicitStart, explicitEnd, search]);
 
   const filterKey = `${agentId}|${scope}|${from}|${to}|${memberFilter}|${search.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
@@ -268,26 +249,23 @@ export default function V1AgentWorkPage() {
     history.appendedIds,
   );
   const graphTasks = useMemo(
-    () => (scope === 'open' ? withOpenCausalAncestors(visibleTasks, memberScopedTasks) : visibleTasks),
-    [scope, visibleTasks, memberScopedTasks],
+    () => (viewMode === 'graph' && scope === 'open' ? withOpenCausalAncestors(visibleTasks, memberScopedTasks) : visibleTasks),
+    [viewMode, scope, visibleTasks, memberScopedTasks],
   );
   const complete = !listingError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
   const hasSecondaryFilters = Boolean(search.trim());
   const activeFilterCount = (hasSecondaryFilters ? 1 : 0) + (hasExplicitDates ? 1 : 0) + (hasSubLeads && memberFilter !== 'all' ? 1 : 0);
 
-  const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
-  const awake = visibleTasks.filter(task => !isSnoozed(task.id));
-  const hierarchy = useTaskHierarchy(awake, awake);
-  // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
-  const groups = useMemo(() => {
-    const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {
-      attention: [], active: [], pinned: [], history: [], snoozedList: snoozedTasks,
-    };
-    for (const task of hierarchy.roots) {
-      result[isSnoozed(task.id) ? 'snoozedList' : taskGroup(task)].push(task);
+  const { awake, snoozedTasks } = useMemo(() => {
+    const awake: Task[] = [];
+    const snoozedTasks: Task[] = [];
+    for (const task of visibleTasks) {
+      if (isSnoozed(task.id)) snoozedTasks.push(task);
+      else awake.push(task);
     }
-    return result;
-  }, [hierarchy.roots, isSnoozed, snoozedTasks]);
+    return { awake, snoozedTasks };
+  }, [visibleTasks, isSnoozed]);
+  const hierarchy = useTaskHierarchy(viewMode === 'list' ? awake : undefined);
 
   function selectScope(preset: WorkScopePreset): void {
     const next = new URLSearchParams(params);
@@ -651,7 +629,7 @@ export default function V1AgentWorkPage() {
               />
             </div>
 
-            {groups.snoozedList.length > 0 ? (
+            {snoozedTasks.length > 0 ? (
               <button
                 type="button"
                 aria-pressed={showSnoozed}
@@ -664,7 +642,7 @@ export default function V1AgentWorkPage() {
                 )}
               >
                 <BellOff className="size-3" aria-hidden="true" />
-                <span>{t('v1.work.snoozedPill', { count: groups.snoozedList.length })}</span>
+                <span>{t('v1.work.snoozedPill', { count: snoozedTasks.length })}</span>
               </button>
             ) : null}
 
@@ -707,7 +685,7 @@ export default function V1AgentWorkPage() {
         ) : null}
         {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && complete && scope === 'open' && !hasSecondaryFilters ? (
-            <WorkOpenEmptyState recentEndedCount={recentEnded48hCount} onViewRecent={() => selectScope('48h')} />
+            <WorkOpenEmptyState recentEndedCount={countRecentEnded48h(memberScopedTasks, win.recentCutoffMs)} onViewRecent={() => selectScope('48h')} />
           ) : !visibleTasks.length && complete && scope === '48h' && !hasSecondaryFilters ? (
             <WorkRecentEmptyState onViewAll={() => selectScope('all')} />
           ) : !visibleTasks.length && complete && (hasSecondaryFilters || hasExplicitDates) ? (
@@ -736,7 +714,7 @@ export default function V1AgentWorkPage() {
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             {!visibleTasks.length && complete && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
-              const items = groups[group];
+              const items = hierarchy.groups[group];
               if (!items.length) return null;
               const label = t({ attention: 'v1.w2.attention', active: 'v1.w2.active', pinned: 'v1.work.groupPinned', history: 'v1.w2.history' }[group]);
               return <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
@@ -756,17 +734,17 @@ export default function V1AgentWorkPage() {
               </div>
             ) : null}
             {/* 4. Snoozed (collapsible) */}
-            {showSnoozed && groups.snoozedList.length > 0 ? (
+            {showSnoozed && snoozedTasks.length > 0 ? (
               <section data-slot="v1-work-snoozed">
                 <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
                   <BellOff className="size-3 text-[var(--fg-tertiary)]" aria-hidden="true" />
                   <V1SectionLabel>{t('v1.work.groupSnoozed')}</V1SectionLabel>
                   <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                    {groups.snoozedList.length}
+                    {snoozedTasks.length}
                   </span>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {groups.snoozedList.map((task) => renderWorkRow(task, true))}
+                  {snoozedTasks.map((task) => renderWorkRow(task, true))}
                 </div>
               </section>
             ) : null}

@@ -11,14 +11,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { isActiveMachine } from '@/lib/machines';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery, tasksQuery } from '@/lib/queries';
-import type { Project, Task } from '@/lib/types';
+import type { Project } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { isUncertainDelivery } from '../inbox/inbox-model.ts';
 import { V1Button, V1ResizeHandle } from '../primitives.tsx';
@@ -28,7 +28,7 @@ import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
-import { taskGroup, taskGroupOrder } from '../task-presentation';
+import { orderedTasks } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
@@ -117,7 +117,7 @@ export default function V1DispatchPage() {
   const machineFilter = params.get('machine') ?? '';
   const searchText = params.get('q') ?? '';
 
-  const [windowAnchor] = useState(() => Date.now());
+  const [windowAnchor] = useState(Date.now);
   const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
   const {
     scope,
@@ -128,7 +128,6 @@ export default function V1DispatchPage() {
     dateEnd,
     explicitStart,
     explicitEnd,
-    recentCutoffMs,
     hasExplicitDates,
     invalidDates,
   } = win;
@@ -200,18 +199,10 @@ export default function V1DispatchPage() {
     scope === 'all' ? undefined : dateStart,
     scope === 'custom' ? dateEnd : undefined,
   );
-  const allTasks = useMemo(() => {
-    const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
-      if (item.project_id && archivedIds.has(item.project_id)) continue;
-      if (!map.has(item.id)) map.set(item.id, item);
-    }
-    return [...map.values()].sort((a, b) => {
-      const diff = taskGroupOrder.indexOf(taskGroup(a)) - taskGroupOrder.indexOf(taskGroup(b));
-      if (diff !== 0) return diff;
-      return taskRecencyMs(b) - taskRecencyMs(a);
-    });
-  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, history.tasks, archivedIds]);
+  const allTasks = useMemo(() => orderedTasks(
+    [listing?.tasks, listing?.children, overview?.moving, overview?.recent, history.tasks],
+    task => !task.project_id || !archivedIds.has(task.project_id),
+  ), [listing?.tasks, listing?.children, overview?.moving, overview?.recent, history.tasks, archivedIds]);
 
   // Active concurrency map by login_id for QuotaSlotHeatmap.
   const activeRunsByLogin = useMemo(() => {
@@ -308,14 +299,11 @@ export default function V1DispatchPage() {
     () => (agentFilter ? allTasks.filter((task) => task.project_id === agentFilter) : allTasks),
     [allTasks, agentFilter],
   );
-  const recentEnded48hCount = useMemo(
-    () => countRecentEnded48h(scopedPool, recentCutoffMs),
-    [scopedPool, recentCutoffMs],
-  );
   const filteredTasks = useMemo(() => {
+    const bounds = { scope, dateStart, explicitStart, explicitEnd };
     const kw = searchText.trim().toLowerCase();
     return scopedPool.filter((task) => {
-      if (!inWorkScope(task, win)) return false;
+      if (!inWorkScope(task, bounds)) return false;
       if (statusFilter === 'running' && task.state !== 'running') return false;
       if (statusFilter === 'queued' && task.state !== 'queued') return false;
       if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
@@ -332,7 +320,7 @@ export default function V1DispatchPage() {
       }
       return true;
     });
-  }, [scopedPool, win, statusFilter, executorFilter, machineFilter, searchText, agentById]);
+  }, [scopedPool, scope, dateStart, explicitStart, explicitEnd, statusFilter, executorFilter, machineFilter, searchText, agentById]);
 
   const filterKey = `${scope}|${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
@@ -343,8 +331,8 @@ export default function V1DispatchPage() {
     history.appendedIds,
   );
   const graphTasks = useMemo(
-    () => (scope === 'open' ? withOpenCausalAncestors(visibleTasks, scopedPool) : visibleTasks),
-    [scope, visibleTasks, scopedPool],
+    () => (viewMode === 'graph' && scope === 'open' ? withOpenCausalAncestors(visibleTasks, scopedPool) : visibleTasks),
+    [viewMode, scope, visibleTasks, scopedPool],
   );
   const complete = !tasksError && !overviewError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
 
@@ -374,11 +362,6 @@ export default function V1DispatchPage() {
     + (executorFilter ? 1 : 0)
     + (machineFilter ? 1 : 0)
     + (searchText.trim() ? 1 : 0);
-
-  const listTasks = useMemo(
-    () => taskGroupOrder.flatMap(group => visibleTasks.filter(task => taskGroup(task) === group)),
-    [visibleTasks],
-  );
 
   function clearFilters(): void {
     const next = new URLSearchParams(params);
@@ -631,7 +614,7 @@ export default function V1DispatchPage() {
         ) : null}
         {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && complete && scope === 'open' && !hasSecondaryFilters ? (
-            <WorkOpenEmptyState recentEndedCount={recentEnded48hCount} onViewRecent={() => selectScope('48h')} />
+            <WorkOpenEmptyState recentEndedCount={countRecentEnded48h(scopedPool, win.recentCutoffMs)} onViewRecent={() => selectScope('48h')} />
           ) : !visibleTasks.length && complete && scope === '48h' && !hasSecondaryFilters ? (
             <WorkRecentEmptyState onViewAll={() => selectScope('all')} />
           ) : !visibleTasks.length && complete && (activeFilterCount > 0 || hasSecondaryFilters) ? (
@@ -660,8 +643,7 @@ export default function V1DispatchPage() {
           />
         ) : (
           <DispatchTaskList
-            tasks={listTasks}
-            allTasks={visibleTasks}
+            tasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}

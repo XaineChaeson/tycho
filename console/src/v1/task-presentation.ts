@@ -1,4 +1,4 @@
-import { isTaskInReview, isTerminalTaskState, taskBucketOf } from '@shared/task-semantics.ts';
+import { isTaskInReview, isTerminalTaskState, taskBucketOf, taskRecencyMs } from '@shared/task-semantics.ts';
 import type { Run, Task } from '@/lib/types';
 import { parseLoginName } from '@shared/logins.ts';
 import { t } from '@shared/i18n.ts';
@@ -11,6 +11,21 @@ export function taskGroup(task: Task): typeof taskGroupOrder[number] {
   if (bucket === 'attention_owner') return 'attention';
   if (bucket !== 'ended') return 'active';
   return task.thread_pinned ? 'pinned' : 'history';
+}
+
+// Earlier sources own duplicates. Equal ranks and timestamps retain source order.
+export function orderedTasks(sources: (readonly Task[] | undefined)[], include: (task: Task) => boolean): Task[] {
+  const seen = new Set<string>();
+  const rows = [];
+  for (const source of sources) {
+    for (const task of source ?? []) {
+      if (seen.has(task.id) || !include(task)) continue;
+      seen.add(task.id);
+      rows.push({ task, rank: taskGroupOrder.indexOf(taskGroup(task)), time: taskRecencyMs(task) });
+    }
+  }
+  rows.sort((a, b) => a.rank - b.rank || b.time - a.time);
+  return rows.map(row => row.task);
 }
 
 export function taskExecutionLabel(task: Task, selectedRun?: Run): string {

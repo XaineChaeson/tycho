@@ -5,6 +5,8 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
+Switch views to keep the same scope. In List, existing tasks update in place. The banner counts new arrivals until you choose **Merge into list**. History pages appear automatically when you load them. Switch to the graph to see why a closed parent still connects to an open task.
+
 <span id="step-graph"></span>
 
 ## Follow the edges

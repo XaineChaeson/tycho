@@ -60,5 +60,30 @@ test('orderTraceLanes nests children directly under their parent in chronologica
   expect(clipped.find(l => l.task.id === 'c1b')?.displayDepth).toBe(0);
 
   // Hovering c1b illuminates parent p1, self c1b, and downstream reviewer rev, while excluding unrelated p2 and sibling c1a.
-  expect(traceLineage(ordered, 'c1b')).toEqual(new Set(['p1', 'c1b', 'rev']));
+  expect(traceLineage(ordered)('c1b')).toEqual(new Set(['p1', 'c1b', 'rev']));
+});
+
+test('a deep reversed chain with wide siblings, broken review and cross-branch review keeps both causal paths', () => {
+  const input = Array.from({ length: 250 }, (_, i) => task(String(i), i ? String(i - 1) : null, []));
+  const siblings = Array.from({ length: 150 }, (_, i) => task('s' + i, '0', []));
+  const lanes = traceLanes([
+    ...siblings, ...input.toReversed(),
+    task('review', 's0', [], { review_of_json: '{"task_id":"249"}' }),
+    task('bad', null, [], { review_of_json: '{' }),
+  ], 0);
+  const ordered = orderTraceLanes(lanes);
+  expect(ordered).toHaveLength(402);
+  expect(ordered.find(lane => lane.task.id === '249')?.displayDepth).toBe(249);
+  expect(traceLineage(lanes)('review')).toEqual(new Set(['review', 's0', ...input.map(t => t.id)]));
+  expect(traceLineage(lanes)('bad')).toEqual(new Set(['bad']));
+  expect(traceLineage(lanes)('absent')).toBeNull();
+});
+
+test('a clipped parent cannot connect visible siblings, and cycles terminate', () => {
+  const lanes = traceLanes([
+    task('p', null, []), task('a', 'p', []), task('b', 'p', []),
+    task('x', 'y', []), task('y', 'x', []),
+  ], 0);
+  expect(traceLineage(lanes.slice(1))('a')).toEqual(new Set(['a']));
+  expect(traceLineage(lanes)('x')).toEqual(new Set(['x', 'y']));
 });

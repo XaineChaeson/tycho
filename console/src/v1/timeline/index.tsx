@@ -65,8 +65,8 @@ export function V1TimelinePanel({
     return () => clearInterval(clock);
   }, [live]);
 
+  const all = useMemo(() => traceLanes(tasks, now), [tasks, now]);
   const model = useMemo(() => {
-    const all = traceLanes(tasks, now);
     const segments = all
       .flatMap(lane => lane.spans)
       .filter(s => s.end >= (fromMs ?? -Infinity) && s.start <= (toMs ?? Infinity));
@@ -125,11 +125,12 @@ export function V1TimelinePanel({
       end,
       hasSpans: segments.length > 0,
     };
-  }, [tasks, now, hours, fromMs, toMs]);
+  }, [all, now, hours, fromMs, toMs]);
 
   const { lanes, axis, start, end } = model;
   const activeId = hoveredId ?? focusedId;
-  const lineage = useMemo(() => traceLineage(lanes, activeId), [lanes, activeId]);
+  const related = useMemo(() => traceLineage(lanes), [lanes]);
+  const lineage = useMemo(() => related(activeId), [related, activeId]);
 
   useLayoutEffect(() => {
     const el = ruler.current;
