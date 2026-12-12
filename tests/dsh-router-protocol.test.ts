@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dshLeadFailure, dshLeadReady } from '../adapters/dsh-lead.ts';
 import { npmCmdScript } from '../node/launch.ts';
-import { previewWindowsShim } from '../scripts/dsh-lead-preview.ts';
+import { previewWindowsShim, npmProgress } from '../scripts/dsh-lead-preview.ts';
 
 test('Windows can resolve the separate lead preview command directly to its Node entry', () => {
   assert.equal(npmCmdScript('C:\\preview\\bin\\dsh-lead-preview.cmd', () => previewWindowsShim('dsh-lead-preview.mjs')),
@@ -34,4 +34,17 @@ test('only native quota evidence with an explicit tool-activity observation can 
   assert.equal(failure('RATE_LIMIT', 429, false).error_kind, undefined);
   assert.equal(failure('QUOTA', 401, false).error_kind, undefined);
   assert.equal(dshLeadFailure({ message: 'usage limit reached; private metadata' }).result, 'dsh 回合未确认完成');
+});
+
+test('npm progress exposes bounded phase counters and error codes without raw npm output', () => {
+  const log = npmProgress();
+  for (const line of [
+    'npm http fetch GET 200 https://private.invalid/secret 21ms (cache miss)',
+    'npm http fetch GET 200 https://private.invalid/secret.tgz 32ms (cache miss)',
+    'npm timing reifyNode:node_modules/secret Completed in 100ms',
+    'npm info run secret@1.0.0 postinstall node_modules/secret node install',
+    'npm error code ETIMEDOUT',
+    'npm error message private text',
+  ]) log.observe(line);
+  assert.deepEqual(log.snapshot(), { manifests: 1, tarballs: 1, unpacked: 1, scripts: 1, error: 'ETIMEDOUT' });
 });

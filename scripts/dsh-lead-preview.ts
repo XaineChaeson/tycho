@@ -1,7 +1,8 @@
 // Installs the pinned probe beside ordinary executors. The runtime loads only its separate command.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { dshNativeRouterBridge } from '../adapters/dsh-lead.ts';
@@ -11,7 +12,8 @@ const repo = resolve(import.meta.dirname, '..');
 const version = '0.2.2-rc.5';
 const scope = 'node_modules/@deepseek-ai';
 const packages = ['dsh', 'dsh-acp', 'dsh-mcp-client', 'dsh-scope'];
-const dependencies = { '@deepseek-ai/dsh': version, '@deepseek-ai/dsh-scope': version };
+// Match the 68 exact dsh dependencies so npm need not unpack a copy under each one.
+const dependencies = { '@deepseek-ai/dsh': version, '@deepseek-ai/dsh-scope': version, zod: '4.6.6' };
 const patched = ['dsh-acp', 'dsh-mcp-client'];
 const entry = `${scope}/dsh/lib/bin.js`;
 const command = dshNativeRouterBridge.command;
@@ -88,24 +90,81 @@ function verify(prefix: string): void {
   }
 }
 
-function install(prefix: string): void {
+export function npmProgress() {
+  const counts = { manifests: 0, tarballs: 0, unpacked: 0, scripts: 0, error: '' };
+  return {
+    observe(line: string) {
+      if (/^npm http fetch GET /.test(line)) {
+        if (line.includes('.tgz ')) counts.tarballs++;
+        else counts.manifests++;
+      }
+      if (/^npm timing reifyNode:/.test(line)) counts.unpacked++;
+      if (/^npm info run \S+ (preinstall|install|postinstall) node_modules/.test(line)) counts.scripts++;
+      const error = /^npm error code (E[A-Z0-9_]{1,30})$/.exec(line);
+      if (error) counts.error = error[1];
+    },
+    snapshot: () => ({ ...counts }),
+  };
+}
+
+async function npmInstall(scratch: string, home: string) {
+  const start = Date.now();
+  const progress = npmProgress();
+  const report = (stage: string) => console.log(JSON.stringify({ stage, ms: Date.now() - start, ...progress.snapshot() }));
+  report('npm-start');
+  const child = spawn(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--foreground-scripts',
+    '--timing', '--loglevel=http', '--no-color', '--no-progress', '--no-update-notifier',
+    '--fetch-timeout', '60000', '--fetch-retries', '1',
+    '--registry', 'https://registry.npmjs.org', '--userconfig', join(home, 'user.npmrc'),
+    '--globalconfig', join(home, 'global.npmrc'), '--cache', join(home, 'cache')],
+  { cwd: scratch, env: isolatedEnv(home), stdio: ['ignore', 'ignore', 'pipe'] });
+  // Lifecycle output and npm diagnostics can contain arbitrary paths or environment data.
+  createInterface({ input: child.stderr }).on('line', line => {
+    progress.observe(line);
+    const phase = /^npm timing (idealTree|reify:unpack|build:run:(?:preinstall|install|postinstall)|build|reify) Completed in (\d+)ms/.exec(line);
+    if (phase) report(phase[1] + '=' + phase[2] + 'ms');
+  });
+  const pulse = setInterval(() => report('npm-progress'), 20_000);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => code === 0 ? resolve() : reject(new Error('npm 退出，状态 ' + (code ?? signal))));
+    });
+  } finally {
+    clearInterval(pulse);
+    report('npm-exit');
+  }
+}
+
+function timed(stage: string, work: () => void) {
+  const start = Date.now();
+  console.log(stage + ' start');
+  try {
+    work();
+    console.log(stage + ' ok ' + (Date.now() - start) + 'ms');
+  } catch (error) {
+    console.log(stage + ' failed ' + (Date.now() - start) + 'ms');
+    throw error;
+  }
+}
+
+async function install(prefix: string): Promise<void> {
   if (existsSync(prefix)) throw new Error('请提供一个新的预览目录');
   const scratch = mkdtempSync(join(dirname(prefix), '.dsh-lead-stage-'));
   const npmHome = join(scratch, '.npm-home');
   try {
     mkdirSync(npmHome);
     writeFileSync(join(scratch, 'package.json'), JSON.stringify({ private: true, dependencies }) + '\n');
-    run(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--foreground-scripts',
-      '--fetch-timeout', '60000', '--fetch-retries', '1',
-      '--registry', 'https://registry.npmjs.org', '--userconfig', join(npmHome, 'user.npmrc'),
-      '--globalconfig', join(npmHome, 'global.npmrc'), '--cache', join(npmHome, 'cache')], scratch, isolatedEnv(npmHome));
-    rmSync(npmHome, { recursive: true, force: true });
-    verifyVersions(scratch);
-    for (const name of patched) {
-      const dir = join(scratch, scope, name);
-      run('git', ['apply', '--check', patchPath(name)], dir);
-      run('git', ['apply', patchPath(name)], dir);
-    }
+    await npmInstall(scratch, npmHome);
+    timed('npm-cleanup', () => rmSync(npmHome, { recursive: true, force: true }));
+    timed('cli-version', () => verifyVersions(scratch));
+    timed('patch', () => {
+      for (const name of patched) {
+        const dir = join(scratch, scope, name);
+        run('git', ['apply', '--check', patchPath(name)], dir);
+        run('git', ['apply', patchPath(name)], dir);
+      }
+    });
     mkdirSync(join(scratch, 'bin'));
     const program = `#!/usr/bin/env node\nconst { runCli } = await import(new URL('../${entry}', import.meta.url));\nawait runCli();\n`;
     if (process.platform === 'win32') {
@@ -115,7 +174,7 @@ function install(prefix: string): void {
       writeFileSync(join(scratch, driver), program, { mode: 0o755 });
     }
     writeFileSync(join(scratch, manifest), JSON.stringify(fingerprint(scratch), null, 2) + '\n');
-    verify(scratch);
+    timed('launcher', () => verify(scratch));
     renameSync(scratch, prefix);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -128,16 +187,16 @@ if (import.meta.main) {
     const scratch = mkdtempSync(join(tmpdir(), 'tycho-dsh-lead-install-'));
     try {
       const prefix = join(scratch, 'preview');
-      install(prefix);
-      run(process.execPath, ['scripts/test.ts', 'tests/dsh-router-protocol.test.ts', 'tests/dsh-native-lead.test.ts'], repo, {
+      await install(prefix);
+      timed('acp-tests', () => run(process.execPath, ['scripts/test.ts', 'tests/dsh-router-protocol.test.ts', 'tests/dsh-native-lead.test.ts'], repo, {
         ...process.env, TYCHO_TEST_DSH_LEAD_ENTRY: join(prefix, entry),
-      });
+      }));
     } finally {
-      rmSync(scratch, { recursive: true, force: true });
+      timed('test-cleanup', () => rmSync(scratch, { recursive: true, force: true }));
     }
   } else if ((action === '--install' || action === '--verify') && directory) {
     const prefix = resolve(directory);
-    if (action === '--install') install(prefix);
+    if (action === '--install') await install(prefix);
     else verify(prefix);
     console.log(`${command} ${version} · ${join(prefix, 'bin')}`);
   } else {

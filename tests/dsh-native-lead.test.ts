@@ -22,7 +22,7 @@ const actor = { actor: 'test' };
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex');
 
 test('patched native dsh uses normal settings and chat for all four placement/scope combinations', {
-  skip: entry === undefined && (cli === undefined || windows),
+  skip: entry === undefined && cli === undefined,
 }, async t => {
   const dsh = entry ?? cli!;
   assert(existsSync(dsh));
@@ -33,7 +33,13 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   const bin = join(dataDir, 'bin');
   mkdirSync(bin);
   if (windows) {
-    writeFileSync(join(bin, 'dsh-fixture.mjs'), `const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); await runCli();\n`);
+    assert(entry, 'Windows requires the native JS entry');
+    writeFileSync(join(bin, 'dsh-fixture.mjs'), `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+if (process.env.DSH_HOME && process.argv[3] === 'acp') {
+  writeFileSync(join(process.env.DSH_HOME, '..', 'fixture-pid'), String(process.pid));
+}
+const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); await runCli();\n`);
     for (const command of ['dsh', dshNativeRouterBridge.command]) {
       writeFileSync(join(bin, command + '.cmd'), previewWindowsShim('dsh-fixture.mjs'));
     }
@@ -140,20 +146,22 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     assert.equal(blockedOutput, '');
   });
 
-  let cut: { before: boolean; fired: PromiseWithResolvers<number> } | undefined;
+  let cut: { before: boolean; fired: PromiseWithResolvers<void> } | undefined;
+  function disconnect(actions: string[], before: boolean) {
+    if (!cut || cut.before !== before || !actions.includes('task.create')) return;
+    const fault = cut;
+    cut = undefined;
+    const marker = service.ledger.currentContext(pid)!.marker;
+    const nativePid = Number(readFileSync(join(dataDir, 'router', `router-home-${marker}`, 'fixture-pid'), 'utf8'));
+    assert(nativePid > 1);
+    // Both synchronous transaction hooks precede the HTTP response, even on Windows.
+    process.kill(nativePid, 'SIGKILL');
+    fault.fired.resolve();
+    if (before) throw new Error('fixture stopped before task commit');
+  }
   const service = await start({ reportedExecutors: undefined, ledgerHooks: {
-    beforeCommit(actions) {
-      if (!cut || !actions.includes('task.create')) return;
-      const fault = cut;
-      cut = undefined;
-      const marker = service.ledger.currentContext(pid)!.marker;
-      const nativePid = Number(readFileSync(join(dataDir, 'router', `router-home-${marker}`, 'fixture-pid'), 'utf8'));
-      assert(nativePid > 1);
-      // The native process cannot observe the HTTP response while it is suspended.
-      process.kill(nativePid, fault.before ? 'SIGKILL' : 'SIGSTOP');
-      fault.fired.resolve(nativePid);
-      if (fault.before) throw new Error('fixture stopped before task commit');
-    },
+    beforeCommit: actions => disconnect(actions, true),
+    afterCommit: actions => disconnect(actions, false),
   } }, { settings: { 'node.commandTimeoutMs': 10_000 } });
   const ui = await signIn(service);
   async function createAccount(name: string, selectedModel: string) {
@@ -280,16 +288,15 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       assert(requests[switchStart]?.text.includes(remembered), 'first native input should include ' + remembered);
     }
 
-    await t.test('native process loss before commit and after commit before receipt', { skip: windows }, async () => {
+    await t.test('native process loss before commit and after commit before receipt', async () => {
       const tasks = () => service.ledger.listTasks({ projectId: pid });
       for (const failure of ['drop-before', 'drop-after'] as const) {
         const afterCommit = failure === 'drop-after';
         mode = failure;
-        const fired = Promise.withResolvers<number>();
+        const fired = Promise.withResolvers<void>();
         cut = { before: !afterCommit, fired };
         const input = await say(failure + '-commit');
-        const nativePid = await fired.promise;
-        if (afterCommit) process.kill(nativePid, 'SIGKILL');
+        await fired.promise;
         mode = 'normal';
         assert.equal(await state(input), 'unverified');
         assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
