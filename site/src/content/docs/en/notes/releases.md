@@ -13,6 +13,21 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.1
+
+When you open agent settings, group or reorder projects, or rename a category, the Host reads the machine inventory and login states once per full list response. It checks access separately for each project and reads fresh data on the next request. The sidebar summary still skips the machine inventory.
+
+[The final comparison](https://github.com/XaineChaeson/tycho/pull/196) used 100 test projects on one Mac with v1.6.0 and `8dd4d7aa`. Each cell shows the median and 95th percentile in milliseconds.
+
+| Measurement | v1.6.0 | With this change |
+| --- | ---: | ---: |
+| Full list over loopback HTTP, 40 requests per version | 73.20 / 86.24 | 38.47 / 54.18 |
+| Settings data ready in Edge, 32 runs per version | 467.3 / 564.5 | 388.8 / 515.8 |
+
+Machine reads per full list request fell from 600 to 1. The browser also waits for other requests. Switching between cached projects and opening the mobile drawer showed no consistent improvement.
+
+**Upgrading from v1.6.0.** [Back up and check work in progress](/tycho/en/how/operate-host/). Upgrade the Host first, then check node versions and existing sessions. Ledger schema 71 and node protocol 7 require no migration. Desktop stays at 0.2.5. To return to v1.6.0, drain work, confirm the new Host and agent processes have exited and verify the installation record and ledger compatibility. Switch back to the previous program and keep the current ledger and sessions.
+
 ## v1.6.0
 
 - **Choose a model in chat.** Select an available executor, model and reasoning effort for the current topic or task. Tycho saves the choice with each input and leaves running turns alone. Receipts distinguish requested settings from confirmed ones. Preview, link or unlink a closed topic for the same project and lead. Messages and receipts stay in their original topic. Speed selection remains unavailable.
