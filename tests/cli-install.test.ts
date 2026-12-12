@@ -32,6 +32,8 @@
 // - an uninstall that undoes changes to PATH the installer never made;
 // - a Windows helper that deletes after the command ends being handed its paths through
 //   cmd, promised when it never started, or deleting what is no longer in the prefix.
+import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -865,7 +867,7 @@ test('锁的持有者已经不在：接管，做完放开', async (t) => {
   assert.equal(existsSync(lock), false);
 
   // The same pid again after a crash is not the installer that took the lock.
-  writeFileSync(lock, JSON.stringify({ pid: process.pid, process_start: 'the installer that crashed' }));
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, process_start: earlierStart }));
   assert.equal((await install(s, '1.2.0', prefix)).code, 0, s.text());
   assert.equal(existsSync(lock), false);
 });

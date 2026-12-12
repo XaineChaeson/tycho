@@ -40,7 +40,7 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 新开终端，先运行 `tycho version`，再用 `tycho run --open` 打开控制台。跟着[首轮教程](https://xainechaeson.github.io/tycho/zh/tutorial/first-run/)登录、接入节点、核对文件和回执。手机或桌面端要从外网连接，可按[远程放行指南](https://xainechaeson.github.io/tycho/zh/how/remote-access/)配置 HTTPS。
 
-异常退出后，两份程序同时启动，只有一份能接管旧锁。遇到“正在接管”时，先用 `tycho status` 核对，再决定是否重试。[保留锁文件，按维护指南排查](https://xainechaeson.github.io/tycho/zh/how/operate-host/)。
+异常退出后，两份程序同时启动，只有一份能接管旧锁。遇到“正在接管”时，先用 `tycho status` 核对，再决定是否重试。进程仍在但身份无法核实时，Tycho 保留锁，本机接入也需要放行。[按维护指南排查](https://xainechaeson.github.io/tycho/zh/how/operate-host/)。
 
 ## 谁接着做
 

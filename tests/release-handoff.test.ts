@@ -1,5 +1,6 @@
 // A dead or delayed installer must not lose an approval, claim another attempt or publish its result.
 import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -106,7 +107,7 @@ test('原服务在批准后退出，新服务封存未接手的尝试，迟到�
   const original = readReleaseIntent(data)!;
   const h = original.handoff!;
   writeFileSync(join(data, 'release-intent.json'), JSON.stringify({ ...original,
-    handoff: { ...h, host: { ...h.host, start: 'previous-start' } } }));
+    handoff: { ...h, host: { ...h.host, start: earlierStart } } }));
   await recoverHandoff(data, prefix);
   const result = readReleaseResult(data);
   assert.equal(result?.ok, false);

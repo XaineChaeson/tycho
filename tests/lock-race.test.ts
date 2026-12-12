@@ -1,5 +1,6 @@
 // Two reclaimers must never enter together, even if one stops just before unlink.
-// Killing it there must not strand the next recovery or let a late release win.
+// Killing it there must not strand recovery. Incomplete boot evidence must
+// neither evict a live owner nor authorize the observer to trust its identity.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { readHolder } from '../service/lock.ts';
 
 const moduleUrl = new URL('../service/lock.ts', import.meta.url).href;
 const worker = `
-  import { claimLock } from ${JSON.stringify(moduleUrl)};
+  import { claimLock, heldBy, processStart, readHolder } from ${JSON.stringify(moduleUrl)};
   import fs, { existsSync, writeFileSync } from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';
   const [file, role] = process.argv.slice(1);
@@ -25,6 +26,22 @@ const worker = `
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }
+  if (role.endsWith('-blind')) {
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      if (path === '/proc/sys/kernel/random/boot_id') throw Object.assign(Error('denied'), {code:'EACCES'});
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();
+  }
+  const prior = role.startsWith('probe-') && readHolder(file);
+  const current = prior && processStart(prior.pid);
+  const evidence = prior && {
+    authorized: heldBy(prior, prior.pid),
+    sameTicks: prior.start.split(':')[1] === current.split(':')[1],
+    recordedBoot: !prior.start.startsWith(':'),
+    observedBoot: !current.startsWith(':'),
+  };
   if (role === 'gap') {
     const unlink = fs.unlinkSync;
     fs.unlinkSync = path => {
@@ -43,14 +60,18 @@ const worker = `
       catch (e) { if (e.code !== 'EEXIST') throw e; result = 'overlap'; }
     }
   } catch (err) { result = err.message; }
-  console.log(result);
+  console.log(prior ? JSON.stringify({ ...evidence, result }) : result);
   setInterval(() => {}, 1000);
 `;
 
-function stale(t: TestContext) {
+function lockPath(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'race-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, 'lock');
+  return join(dir, 'lock');
+}
+
+function stale(t: TestContext) {
+  const file = lockPath(t);
   const old = spawnSync(process.execPath, ['--input-type=module', '-e',
     `import { acquireLock } from ${JSON.stringify(moduleUrl)}; acquireLock(process.argv[1], () => {});`, file]);
   assert.equal(old.status, 0, old.stderr.toString());
@@ -124,3 +145,27 @@ test('旧锁已删，新进程先拿到锁，回收者不能覆盖它', { timeou
   assert.match(await first.result, /EEXIST/);
   assert.equal(readHolder(file)?.pid, fresh.child.pid);
 });
+
+for (const [writer, reader] of [['blind', 'full'], ['full', 'blind'], ['blind', 'blind'], ['full', 'full']]) {
+  test(`活进程 boot_id 可见性 ${writer} → ${reader}，保留原锁且仅完整证据可授权`, {
+    skip: process.platform !== 'linux', timeout: 60000,
+  }, async t => {
+    const file = lockPath(t);
+    const owner = contender(t, file, 'owner-' + writer);
+    assert.equal(await owner.result, 'entered');
+    const before = readFileSync(file);
+    const probe = contender(t, file, 'probe-' + reader);
+    const answer = JSON.parse(await probe.result);
+    const unchanged = before.equals(readFileSync(file));
+    t.diagnostic(JSON.stringify({ writer, reader, owner: owner.child.pid, probe: probe.child.pid, ...answer, unchanged }));
+    assert.equal(owner.child.exitCode, null);
+    assert.equal(owner.child.signalCode, null);
+    assert.equal(readFileSync(file + '.inside', 'utf8'), String(owner.child.pid));
+    assert.equal(answer.sameTicks, true);
+    assert.equal(answer.recordedBoot, writer === 'full');
+    assert.equal(answer.observedBoot, reader === 'full');
+    assert.equal(answer.result, 'held ' + owner.child.pid);
+    assert.equal(unchanged, true);
+    assert.equal(answer.authorized, writer === 'full' && reader === 'full');
+  });
+}
