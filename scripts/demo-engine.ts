@@ -310,7 +310,31 @@ export default function activateDemo(INITIAL, locale) {
     if (parsed.pathname.endsWith('/chat-model')) {
       const view=db[pathWithQuery];
       if(method==='GET')return jsonRes(view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null});
-      if(method!=='PUT'||!view||body.history!==undefined)return unsupported();
+      if (method !== 'PUT') return unsupported();
+      if (body.history !== undefined) {
+        const lead = parsed.searchParams.get('lead');
+        const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
+        const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
+        const meta = db[prefix + scope];
+        if (!meta || body.topic !== meta.segment || typeof body.link !== 'boolean' ||
+            !meta.segments.some(seg => seg.id === body.history && seg.state === 'closed')) return unsupported();
+        const linked = new Set(meta.linked || []);
+        if (body.link) linked.add(body.history);
+        else linked.delete(body.history);
+        meta.linked = [...linked];
+        for (const seg of meta.segments) {
+          const preview = db[prefix + '&segment=' + seg.id + scope];
+          if (preview) preview.linked = meta.linked;
+        }
+        const current = db['/api/messages?segment=' + meta.segment + '&limit=50'];
+        const own = current.messages.filter(m => !m.segment_id || m.segment_id === meta.segment);
+        const prior = meta.segments.filter(seg => linked.has(seg.id))
+          .flatMap(seg => db['/api/messages?segment=' + seg.id + '&limit=50'].messages);
+        current.messages = [...prior, ...own];
+        meta.messages_total = current.messages.length;
+        return jsonRes({linked:meta.linked});
+      }
+      if (!view) return unsupported();
       const choice=body.selection;
       if(choice&&!view.groups.some(g=>g.executor===choice.executor&&g.models.some(m=>m.id===choice.model&&(!choice.effort||m.efforts.includes(choice.effort)))))return unsupported();
       view.selection=choice;
@@ -322,7 +346,7 @@ export default function activateDemo(INITIAL, locale) {
       const meta=db[parsed.pathname.replace('/chat-search','/conversation?meta_only=1')+(lead?'&lead='+encodeURIComponent(lead):'')];
       if(!meta)return unsupported();
       const rows=meta.segments.flatMap(seg=>db['/api/messages?segment='+seg.id+'&limit=50']?.messages||[]);
-      return jsonRes(rows.filter(m=>m.channel==='console'&&m.text?.toLowerCase().includes(body.query.toLowerCase()))
+      return jsonRes([...new Map(rows.map(m=>[m.id,m])).values()].filter(m=>m.channel==='console'&&m.text?.toLowerCase().includes(body.query.toLowerCase()))
         .reverse().slice(0,30).map(m=>({id:m.id,segment_id:m.segment_id,excerpt:m.text.slice(0,96)})));
     }
     // Handle live interactive mutations

@@ -563,7 +563,7 @@ test('a legacy segment opens the read-only record for its agent and the response
   await user.click(screen.getByRole('button',{name:'历史话题'}));
   await user.click(await screen.findByRole('button',{name:/早期记录/}));
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
-  expect(await screen.findByRole('heading', { name: '未分段的历史对话（只读）' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: '早期记录（只读）' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();
 });
 
