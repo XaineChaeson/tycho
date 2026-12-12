@@ -1,3 +1,5 @@
+// A lost launcher must not free the authorized installation for another update.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,6 +16,8 @@ import {
   pickLatestStableServerRelease,
   type GitHubReleaseApiItem,
 } from '../service/host-update.ts';
+import { claimLock } from '../service/lock.ts';
+import { openLedger } from '../service/ledger.ts';
 import { readReleaseIntent } from '../service/releases.ts';
 import { launcherPath } from '../cli/launcher.ts';
 import { layoutOf } from '../cli/paths.ts';
@@ -105,6 +109,9 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(launcherPath(prefix, process.platform), '#!/bin/sh\n');
 
+  writeFileSync(layout.current, '0.2.23');
+  claimLock(join(dataDir, 'lock'), () => {});
+  openLedger(join(dataDir, 'mock-backup.db')).close();
   const tarballBytes = Buffer.from('mock-tarball-payload-0.2.24');
   const tarballSha = createHash('sha256').update(tarballBytes).digest('hex');
 
@@ -209,6 +216,15 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   assert.equal(intent.run_id, 'host-update');
   assert.equal(intent.version, '0.2.24');
   assert.equal(intent.sha256, tarballSha);
+  assert.ok(intent.attempt_id);
+  assert.deepEqual(launched[0]!.taskRelease, { run_id: 'host-update', attempt_id: intent.attempt_id });
+  const reopened = createHostUpdateService({
+    dataDir, programDir, currentVersion: () => '0.2.23', intervalMs: () => 0,
+    autostartCheck: () => ({ managed: true }), startUpgrade: () => assert.fail('重复启动'),
+  });
+  assert.equal(reopened.status().upgrading, true);
+  assert.equal(reopened.status().handoff?.state, 'unclaimed');
+  assert.equal((await reopened.applyUpdate(confirmed)).started, false);
 });
 
 test('pickLatestDesktopRelease extracts shell_version from unified v* releases without inflating carried-forward versions, and ignores legacy app-v*', () => {

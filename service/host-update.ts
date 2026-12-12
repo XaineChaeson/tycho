@@ -8,7 +8,7 @@
 // pre-upgrade backup, and hands off to the out-of-cgroup `upgradeStarter` (`tycho update --from ... --automatic`)
 // so the host performs graceful drain, health verification, and automatic rollback on startup failure.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -20,20 +20,19 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { backupSnapshotObjects } from './snapshot-object-backup.ts';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { createPreUpgradeLedgerBackup } from './release-backup.ts';
+export { createPreUpgradeLedgerBackup } from './release-backup.ts';
+import { approveRelease, handoffStatus, launchFailed, recoverHandoff, unresolvedRelease } from './release-handoff.ts';
 import { autostartManages } from '../cli/install.ts';
 import { launcherPath } from '../cli/launcher.ts';
 import { prefixOf } from '../cli/paths.ts';
 import { realSystem } from '../cli/system.ts';
 import { upgradeRunning, type UpgradeStarter } from '../cli/upgrade.ts';
-import { SCHEMA_VERSION, verifySnapshot } from './db.ts';
+import { SCHEMA_VERSION } from './db.ts';
 import { InputError } from './errors.ts';
 import {
   readReleaseIntent,
   readReleaseResult,
-  writeReleaseIntent,
-  writeReleaseResult,
   type ReleaseIntent,
   type ReleaseResult,
 } from './releases.ts';
@@ -45,7 +44,6 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const FETCH_TIMEOUT_MS = 15_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 const INITIAL_CHECK_DELAY_MS = 15_000;
-const MAX_PRE_UPGRADE_BACKUPS = 3;
 
 export interface GitHubReleaseAssetItem {
   name?: unknown;
@@ -131,6 +129,7 @@ export interface HostUpdateStatus {
   latest: Omit<HostReleaseInfo, 'download_url' | 'checksums_url'> | null;
   desktop?: DesktopReleaseSummary | null;
   upgrading: boolean;
+  handoff: ReturnType<typeof handoffStatus>;
   last_result: ReleaseResult | null;
   intent: ReleaseIntent | null;
 }
@@ -348,45 +347,7 @@ export function inspectTarballPackage(tarFile: string): TarballPackageManifest {
   return { version: version && version.length > 0 ? version : null, ledger, basis, projectHome };
 }
 
-function sha256File(file: string): string {
-  return createHash('sha256').update(readFileSync(file)).digest('hex');
-}
-
-export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersion: string): Promise<string> {
-  const sourcePath = join(dataDir, 'ledger.db');
-  const backupsDir = join(dataDir, 'host-updates', 'backups');
-  mkdirSync(backupsDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const safeVersion = currentVersion.replace(/[^0-9A-Za-z._-]/g, '_');
-  const target = join(backupsDir, `ledger-pre-upgrade-${stamp}-v${safeVersion}.db`);
-  const partial = `${target}.partial`;
-  try {
-    const source = new DatabaseSync(sourcePath, { readOnly: true });
-    try {
-      await backup(source, partial, { rate: 2 ** 31 - 1 });
-    } finally {
-      source.close();
-    }
-    verifySnapshot(partial);
-    await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
-    renameSync(partial, target);
-  } finally {
-    rmSync(partial, { force: true });
-  }
-  // Keep only the most recent pre-upgrade safety snapshots.
-  try {
-    const entries = readdirSync(backupsDir)
-      .filter((name) => name.startsWith('ledger-pre-upgrade-') && name.endsWith('.db'))
-      .sort()
-      .reverse();
-    for (const stale of entries.slice(MAX_PRE_UPGRADE_BACKUPS)) {
-      rmSync(join(backupsDir, stale), { force: true });
-    }
-  } catch {
-    // Best-effort pruning only.
-  }
-  return target;
-}
+const sha256File = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 export interface HostUpdateOptions {
   dataDir: string;
@@ -397,7 +358,6 @@ export interface HostUpdateOptions {
   fetchFn?: typeof fetch;
   githubToken?: () => string | null;
   startUpgrade: UpgradeStarter;
-  isUpgrading?: () => boolean;
   autostartCheck?: () => { managed: boolean; why?: string };
   inspectTarball?: (tarFile: string) => TarballPackageManifest;
   runBackup?: () => Promise<string | null>;
@@ -425,9 +385,8 @@ export function createHostUpdateService(options: HostUpdateOptions) {
 
   const isUpgradingNow = (): boolean => {
     if (localLaunching) return true;
-    if (options.isUpgrading?.()) return true;
     const prefix = prefixOf(options.programDir);
-    return prefix !== null && upgradeRunning(prefix);
+    return prefix !== null && (upgradeRunning(prefix) || unresolvedRelease(options.dataDir, prefix));
   };
 
   const autostartState = (): { managed: boolean; reason: string | null } => {
@@ -446,7 +405,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
 
   function status(): HostUpdateStatus {
     const currentVersion = options.currentVersion();
-    const installed = isInstalled();
+    const installed = isInstalled(), prefix = prefixOf(options.programDir);
     const auto = autostartState();
     const updateAvailable = latest !== null && isNewerSemver(latest.version, currentVersion);
     return {
@@ -473,6 +432,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
           },
       desktop,
       upgrading: isUpgradingNow(),
+      handoff: prefix ? handoffStatus(options.dataDir, prefix) : null,
       last_result: readReleaseResult(options.dataDir),
       intent: readReleaseIntent(options.dataDir),
     };
@@ -636,7 +596,6 @@ export function createHostUpdateService(options: HostUpdateOptions) {
     }
 
     localLaunching = true;
-    let started = false;
     try {
       if (latest === null) {
         await checkNow();
@@ -685,7 +644,9 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         backupPath = await createPreUpgradeLedgerBackup(options.dataDir, currentVersion);
       }
 
+      const taskRelease = { run_id: 'host-update', attempt_id: randomUUID() };
       options.noteAudit?.('host.update_launch', input.actor, {
+        ...taskRelease,
         from: currentVersion,
         to: target.version,
         sha256: pkg.sha256,
@@ -693,19 +654,18 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         backup_path: backupPath,
       });
 
-      writeReleaseIntent(options.dataDir, {
-        at: new Date().toISOString(),
-        run_id: 'host-update',
+      approveRelease(options.dataDir, prefix, currentVersion, {
+        at: new Date().toISOString(), ...taskRelease,
         name: `tycho-${target.version}.tar.gz`,
         version: target.version,
         sha256: pkg.sha256,
         bytes: pkg.bytes,
         file: pkg.file,
-      });
+      }, input.allowLedgerMigration === true, backupPath);
 
       try {
         const trouble = options.startUpgrade({
-          launcher,
+          launcher, taskRelease,
           packageFile: pkg.file,
           version: target.version,
           sha256: pkg.sha256,
@@ -716,13 +676,9 @@ export function createHostUpdateService(options: HostUpdateOptions) {
           throw new Error(`没能启动升级命令（${trouble}）：可在终端运行 tycho update --from ${pkg.file}`);
         }
       } catch (err) {
-        writeReleaseResult(options.dataDir, {
-          at: new Date().toISOString(), from: currentVersion, to: target.version,
-          ok: false, verified: false, rolled_back: false, in_use: currentVersion, lines: [String(err)],
-        });
+        launchFailed(options.dataDir, prefix, taskRelease, String(err));
         throw err;
       }
-      started = true;
       log(`开始一键升级主机：v${currentVersion} → v${target.version}（包 ${pkg.file}）`);
       return {
         started: true,
@@ -732,9 +688,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         backup_path: backupPath,
       };
     } finally {
-      if (!started) {
-        localLaunching = false;
-      }
+      localLaunching = false;
     }
   }
 
@@ -756,6 +710,16 @@ export function createHostUpdateService(options: HostUpdateOptions) {
       });
     }, delayMs);
     timer.unref();
+  }
+
+  let reconciling = false;
+  function reconcile(): void {
+    const prefix = prefixOf(options.programDir);
+    if (!prefix || reconciling || stopped || localLaunching) return;
+    reconciling = true;
+    void recoverHandoff(options.dataDir, prefix)
+      .catch(err => log('上线中断，仍待核实：' + (err as Error).message))
+      .finally(() => { reconciling = false; });
   }
 
   function start(): void {
@@ -900,7 +864,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
 
   return {
     status,
-    isUpgrading: isUpgradingNow,
+    isUpgrading: isUpgradingNow, reconcile,
     checkNow,
     applyUpdate,
     desktopLatestManifest,

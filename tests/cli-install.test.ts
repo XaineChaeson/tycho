@@ -54,7 +54,7 @@ import { CLIENT_LOCK } from '../node/cli.ts';
 import { identityOf, writeToken } from '../node/client.ts';
 import { encodedCommand, tool } from '../cli/system.ts';
 import { rcLine } from '../cli/user-path.ts';
-import { processStart } from '../service/lock.ts';
+import { processStart, machineId } from '../service/lock.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
 import { openLedger } from '../service/ledger.ts';
 import { readReleaseResult } from '../service/releases.ts';
@@ -223,6 +223,26 @@ test('升级：current 换到新版本，留上一个版本，更早的删掉', 
   assert.equal(readFileSync(join(prefix, 'current'), 'utf8'), '1.2.0');
   assert.match(s.text(), /从 1\.1\.0 升级到 1\.2\.0/);
   assert.deepEqual(readRecord(prefix)!.files.sort(), ['bin/tycho', 'current', 'versions/1.1.0', 'versions/1.2.0']);
+});
+
+test('跨版 Worker 保护更早的版本及解释器，进程结束才清理', async t => {
+  const s = stage(t);
+  const { prefix } = await install(s, '1.0.0');
+  const dir = join(prefix, 'watch-pins');
+  mkdirSync(dir);
+  const pin = join(dir, 'one');
+  const watch = { pid: process.pid, start: processStart(process.pid), machine: machineId() };
+  writeFileSync(pin, JSON.stringify({ version: '1.0.0', watch, worker: watch }));
+  await install(s, '1.1.0', prefix);
+  await install(s, '1.2.0', prefix);
+  assert.ok(versionsIn(prefix).includes('1.0.0'));
+  as(s, prefix, '1.2.0');
+  assert.equal(await runCli(['uninstall'], s.cli), 1);
+  assert.ok(versionsIn(prefix).includes('1.0.0'));
+  const gone = { ...watch, pid: await deadPid() };
+  writeFileSync(pin, JSON.stringify({ version: '1.0.0', watch: gone, worker: gone }));
+  assert.equal((await install(s, '1.3.0', prefix)).code, 0, s.text());
+  assert.deepEqual(versionsIn(prefix), ['1.2.0', '1.3.0']);
 });
 
 test('版本清理只删安装器放的版本目录：名字像版本号、里面却不是这个程序的发布包的，不动', async (t) => {

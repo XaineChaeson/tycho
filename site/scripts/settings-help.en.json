@@ -1,6 +1,6 @@
 {
   "ui.locale": "Language for the console, sign-in screen, lead replies and task instructions. Accepts built-in and installed locale IDs.",
-  "dispatch.presets": "Named tier and executor preferences for create_task. Explicit values in the call override the corresponding preset fields.",
+  "dispatch.presets": "Existing presets remain available to create_task. The Console has no preset editor. Explicit values in the call override the corresponding preset fields.",
   "wiki.consolidationIntervalMs": "Interval between maintenance scans for accepted findings in writable project rooms. Zero disables scheduled scans.",
   "wiki.consolidationBatchLimit": "Maximum ledger records examined per scope and vault in one scan. The cursor advances after the entire page is resolved.",
   "push.quietHoursEnabled": "During quiet hours, queue routine interruptions for a digest after the window closes.",

@@ -54,6 +54,7 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
   // A host that is not an installed copy has nothing to hand out: there is no version
   // directory to pack, only a source checkout (nodes.md §1.4).
   let why: string | null = prefix === null ? '主机从源码目录运行，没有可下发的发布包' : null;
+  let integrityFailure = false;
   let built: ReleasePackage | null = null;
   let building: Promise<ReleasePackage | null> | null = null;
 
@@ -118,10 +119,12 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
   async function ensure(): Promise<ReleasePackage | null> {
     if (built !== null) return built;
     if (prefix === null) return null;
+    integrityFailure = false;
     const intent = readReleaseIntent(options.dataDir);
     const archive = join(options.dataDir, 'host-updates', version, `tycho-${version}.tar.gz`);
     if (intent?.run_id === 'host-update' && intent.attempt_id && intent.version === version && intent.file === archive) {
       if (!existsSync(archive) || statSync(archive).size !== intent.bytes || sha256Of(archive) !== intent.sha256) {
+        integrityFailure = true;
         why = '主机已授权的发布包 SHA-256 或大小不符';
         return null;
       }
@@ -131,6 +134,7 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
         built = { version, file: archive, bytes: intent.bytes, sha256: intent.sha256 };
         return built;
       }
+      integrityFailure = true;
       why = '主机安装清单与已授权的发布包不一致';
       return null;
     }
@@ -160,6 +164,7 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
         package: pkg === null ? null : { sha256: pkg.sha256, bytes: pkg.bytes },
         why: pkg === null ? (why ?? '这台主机没有可下发的发布包') : null,
         check_every_ms: options.checkEveryMs(),
+        ...(integrityFailure && { integrity_failure: true }),
       };
     },
 

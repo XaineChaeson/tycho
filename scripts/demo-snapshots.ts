@@ -174,7 +174,6 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     ['/api/inbound', true],
     ['/api/im/groups', false],
     ['/api/settings', true],
-    ['/api/settings?include_internal=1', true],
     ['/api/quota', false],
     [`/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`, false],
     [`/api/usage/competence?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}`, false],

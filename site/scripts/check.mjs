@@ -192,6 +192,10 @@ async function checkDemo() {
     await page.locator('[data-slot="dispatch-graph"]').waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'), lang === 'en' ? 'en' : 'zh-CN', 'Demo locale');
     assert.equal(await page.locator('#tycho-demo-reset').innerText(), lang === 'en' ? 'Reset' : '重置');
+    await page.evaluate(() => { location.hash = '/settings/dispatch.presets'; });
+    await page.waitForURL(/#\/system\/settings$/);
+    await page.locator('[data-setting-row="router.tier"]').waitFor();
+    assert.equal(await page.locator('[data-setting-row="dispatch.presets"]').count(), 0);
   }
   assert.deepEqual(escaped, []);
   console.log('Explicit Demo: real dispatch graph and timeline; 3 denied probes; zero host/API network requests');

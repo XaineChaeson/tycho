@@ -12,11 +12,14 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { API } from 'typescript/unstable/sync';
 import {
-  isArrayLiteralExpression, isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText,
+  isArrayLiteralExpression, isBinaryExpression, isComputedPropertyName, isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText,
   isLiteralExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression,
   isPropertyAssignment, isStringLiteralLikeNode, isTemplateExpression, isTemplateLiteralToken,
   isVariableDeclaration, SyntaxKind, type Node as AstNode, type SourceFile,
 } from 'typescript/unstable/ast';
+import { EXECUTOR_IDS } from '../adapters/all.ts';
+import { TIER_IDS } from '../shared/tiers.ts';
+import { defaultTierKey, DISPATCH_ORDER_KEYS, DISPATCH_PRESETS_KEY, SETTINGS } from '../service/settings.ts';
 import { ACTION_CARD_KINDS, LEGACY6_KIND_TO_ACTION_ID } from '../shared/config-parity.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -508,6 +511,76 @@ export function checkConfigRouteRegistration(input: ConfigRouteGateInput): Hit[]
   return hits;
 }
 
+const SETTINGS_RULE = 'setting-consumers';
+
+// A policy row, a search link and a string in a comment cannot make an unused setting live.
+// Count consumers at the effective-value boundary, where changes actually reach the service.
+export function checkSettingConsumers(
+  sources: readonly { file: string; source: SourceFile }[],
+  keys: readonly string[] = Object.keys(SETTINGS),
+): Hit[] {
+  const known = new Set(keys);
+  const reads = new Set<string>();
+  const tierKeys = EXECUTOR_IDS.flatMap(executor => TIER_IDS.map(tier => defaultTierKey(executor, tier)));
+  const definitions = new Set<string>([...DISPATCH_ORDER_KEYS, ...tierKeys]);
+  const hits: Hit[] = [];
+  for (const { file, source } of sources) {
+    const issue = (node: AstNode, snippet: string) => {
+      hits.push({ rule: SETTINGS_RULE, file, line: lineOf(source, node.getStart(source)), snippet });
+    };
+    function readKey(node: AstNode): string | undefined {
+      if (!isCallExpression(node)) return;
+      const callee = node.expression;
+      if (isPropertyAccessExpression(callee)) {
+        const owner = callee.expression;
+        const receiver = isPropertyAccessExpression(owner) ? owner.name : owner;
+        if (!isIdentifier(receiver)) return;
+        if (!(callee.name.text === 'get' && receiver.text === 'settings') &&
+          !(callee.name.text === 'tuned' && receiver.text === 'options')) return;
+      } else if (!isIdentifier(callee) || !(callee.text === 'tuned' ||
+        (callee.text === 'get' && ['service/wiki-limits.ts', 'service/node-output.ts'].includes(file)))) return;
+      const key = node.arguments[0];
+      if (!key) return;
+      if (isIdentifier(key) && key.text === 'DISPATCH_PRESETS_KEY') return DISPATCH_PRESETS_KEY;
+      if (isStringLiteralLikeNode(key)) return key.text;
+      if (isCallExpression(key) && isIdentifier(key.expression) && key.expression.text === 'dispatchOrderKey') {
+        for (const order of DISPATCH_ORDER_KEYS) reads.add(order);
+      }
+    }
+    function visit(node: AstNode): void {
+      if (isCallExpression(node)) {
+        const key = readKey(node);
+        if (key) reads.add(key);
+        if (isIdentifier(node.expression) && node.expression.text === 'hostDefaultTiersOf') {
+          for (const key of tierKeys) reads.add(key);
+        }
+      }
+      if (isPropertyAssignment(node) && isObjectLiteralExpression(node.initializer)
+        && node.initializer.properties.some(p => isPropertyAssignment(p) && propKeyName(p.name) === 'default')) {
+        const key = isComputedPropertyName(node.name)
+          ? evalConstString(node.name.expression, { DISPATCH_PRESETS_KEY }) : propKeyName(node.name);
+        if (key && known.has(key)) {
+          if (file !== 'service/settings.ts' || definitions.has(key)) issue(node, 'duplicate default: ' + key);
+          else definitions.add(key);
+        }
+      }
+      if (isBinaryExpression(node) && (node.operatorToken.kind === SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === SyntaxKind.BarBarToken && isLiteralExpression(node.right))) {
+        const key = readKey(node.left);
+        if (key && known.has(key)) issue(node, 'duplicate default: ' + key);
+      }
+      node.forEachChild(visit);
+    }
+    visit(source);
+  }
+  for (const key of keys) {
+    // Retained for old ledgers after automatic Lead creation was retired.
+    if (key === 'lead.softMaxActive' && SETTINGS[key].visibility === 'internal') continue;
+    if (!reads.has(key)) hits.push({ rule: SETTINGS_RULE, file: 'service/settings.ts', line: 1, snippet: 'no runtime consumer: ' + key });
+  }
+  return hits;
+}
+
 function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] {
   const scratch = mkdtempSync(join(tmpdir(), 'tycho-architecture-'));
   const api = new API();
@@ -551,6 +624,9 @@ function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] 
     } else {
       hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line: 1, snippet: 'missing http.ts, config-route-manifest.ts, or tools.ts for AST route gate' });
     }
+    hits.push(...checkSettingConsumers(files
+      .filter(path => rel(path).startsWith('service/') && !isTestFile(rel(path)))
+      .map(path => ({ file: rel(path), source: program.getSourceFile(path)! }))));
     return hits.concat(checkSplitCycles(graph));
   } finally {
     api.close();
@@ -959,7 +1035,7 @@ if (import.meta.main) {
 
   const baseline: Record<string, number> = JSON.parse(readFileSync(join(ROOT, BASELINE_PATH), 'utf8'));
   const findings = [...baselineHistory(baseline), ...sourceChecks(files, baseline)];
-  for (const id of ['runtime-sloc', 'split-runtime-cycle', CONFIG_ROUTE_RULE]) {
+  for (const id of ['runtime-sloc', 'split-runtime-cycle', CONFIG_ROUTE_RULE, SETTINGS_RULE]) {
     const hits = findings.filter(hit => hit.rule === id);
     summary.push(`${id}=${hits.length}/0`);
     for (const hit of hits) console.error(`[ARCH FAIL] ${id}: ${hit.file}:${hit.line}: ${hit.snippet}`);

@@ -13,7 +13,7 @@ import { PLACES } from '@/components/nav';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { useI18n } from '@/lib/i18n';
 import { activeProjects } from '@/lib/projects';
-import { settingDestination } from '@/lib/setting-destination';
+import { settingDestination, visibleSetting } from '@/lib/setting-destination';
 import { projectsQuery, settingsQuery, skillsQuery, tasksQuery } from '@/lib/queries';
 import type { Task } from '@/lib/types';
 
@@ -324,7 +324,7 @@ export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onD
               </CommandGroup>
               {search.trim() && configuration?.settings?.length ? (
                 <CommandGroup heading={t('v1b3.system.tabSettings')}>
-                  {configuration.settings.filter((setting) => setting.visibility !== 'internal').map((setting) => (
+                  {configuration.settings.filter(visibleSetting).map((setting) => (
                     <CommandItem key={setting.key} value={`${setting.key} ${setting.title} ${setting.help}`} onSelect={go(settingDestination(setting.key), setting.title)}>
                       <Settings aria-hidden="true" />{setting.title}
                     </CommandItem>
