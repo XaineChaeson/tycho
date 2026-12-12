@@ -9,7 +9,14 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     const { seedMap } = JSON.parse(await readFile(new URL(`scene-${lang}.json`, root), 'utf8'));
     const tasks = seedMap['/api/tasks?top=1'];
     assert.ok([...tasks.tasks, ...tasks.children].some(task => task.title === title));
-    assert.ok(seedMap['/api/projects'].projects.some(project => project.name === personal));
+    const full = seedMap['/api/projects'].projects;
+    const rail = seedMap['/api/projects?view=sidebar'].projects;
+    assert.ok(full.some(project => project.name === personal));
+    assert.deepEqual(rail.map(p => p.id), full.map(p => p.id));
+    for (const [i, row] of rail.entries()) {
+      assert.ok('router_candidates' in full[i] && !('router_candidates' in row));
+      for (const [key, value] of Object.entries(row)) assert.deepEqual(full[i][key], value, key);
+    }
     for (const vault of seedMap['/api/wiki'].vaults) assert.ok(seedMap[`/api/wiki/vaults/${vault.id}/tree`]);
   });
 }
