@@ -833,6 +833,7 @@ export interface SettingsPage {
 // such command, or that command could not be run — `error` says which, in the owner's words.
 export interface MachineExecutor {
   update_supported?: boolean;
+  update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
   executor: string;
   installed: boolean;
   version: string | null;

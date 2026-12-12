@@ -61,6 +61,7 @@ import {
   type WikiVault,
 } from '../shared/wiki.ts';
 import { createWikiPatrolRunner, WikiPatrolStaleError } from './wiki-patrol-worker.ts';
+import { createWikiRuns, observeWikiWrite, patrolEvidence } from './wiki-runs.ts';
 import { recordWikiRevertForConsolidation } from './wiki-consolidation.ts';
 
 
@@ -502,7 +503,7 @@ function normalizeWikiBoundary(path: string, parsed: ParsedWikiMarkdown, old: Pa
 type UpdateInput = {
   vault_id: unknown; project_id?: string | null; path: unknown; new_content: unknown; rationale?: unknown;
   base_commit?: unknown; base_blob?: unknown; base_mutation_version?: unknown; base_content_sha256?: unknown;
-  operation_key?: unknown; request_id?: unknown; read_scope?: unknown; proposed_by?: string; source?: string;
+  operation_key?: unknown; request_id?: unknown; consolidation_run?: string; read_scope?: unknown; proposed_by?: string; source?: string;
 };
 const wikiAuthor = ['-c', 'user.name=Tycho Wiki', '-c', 'user.email=tycho@local'];
 
@@ -1245,49 +1246,29 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       patrolError = error instanceof Error ? error.message : String(error);
     }
     const patrolledAt = nowIso();
-    if (lint === null) {
-      // The previous report stands exactly as it is (the row is not touched); the failure is
-      // written down beside it, which is what lets the console show a stale report as lagging even
-      // after a restart.
-      write(() => writeChange(db, 'wiki.patrol_lagging', ctx, {}, { vault_id: fresh.id, error: patrolError }));
-      return {
-        vault_id: fresh.id,
-        vault_name: fresh.name,
-        synced,
-        commit: fresh.published_commit,
-        checked_pages: 0,
-        issues: [],
-        sync_error: effectiveSyncError,
-        push_error: fresh.push_error,
-        patrolled_at: fresh.last_patrol_at ?? patrolledAt,
-        lagging: true,
-        patrol_error: patrolError,
-      };
-    }
-    const issueCount = lint.issues.length + (effectiveSyncError ? 1 : 0) + (fresh.push_error ? 1 : 0);
-    const summary = issueCount ? t('know.wiki.healthIssues', { count: issueCount }) : t('know.wiki.healthClean');
+    const issues = lint?.issues ?? [];
+    const issueCount = issues.length + (effectiveSyncError ? 1 : 0) + (fresh.push_error ? 1 : 0);
+    const evidence = patrolEvidence(opts.syncRemote !== false, lint, fresh.published_commit, effectiveSyncError, fresh.push_error);
     write(() => {
+      const detail = { vault_id: fresh.id, synced, ...evidence };
+      if (!lint) {
+        // Preserve the last good report; a failed scan cannot stand in for it.
+        writeChange(db, 'wiki.patrol_lagging', ctx, {}, { ...detail, error: patrolError });
+        return;
+      }
+      const summary = issueCount ? t('know.wiki.healthIssues', { count: issueCount }) : t('know.wiki.healthClean');
       db.run(
         'UPDATE wiki_vault SET last_patrol_at = ?, last_patrol_issues = ?, last_patrol_summary = ? WHERE id = ?',
         patrolledAt, issueCount, summary, fresh.id,
       );
-      writeChange(db, 'wiki.patrol', ctx, {}, {
-        vault_id: fresh.id, synced, checked_pages: lint.checked_pages, issues: issueCount,
-      });
+      writeChange(db, 'wiki.patrol', ctx, {}, { ...detail, checked_pages: lint.checked_pages, issues: issueCount });
     });
     return {
-      vault_id: fresh.id,
-      vault_name: fresh.name,
-      synced,
-      commit: fresh.published_commit,
-      checked_pages: lint.checked_pages,
-      issues: lint.issues,
-      mode: lint.mode,
-      sync_error: effectiveSyncError,
-      push_error: fresh.push_error,
-      patrolled_at: patrolledAt,
-      lagging: false,
-      patrol_error: null,
+      vault_id: fresh.id, vault_name: fresh.name, synced, commit: fresh.published_commit,
+      checked_pages: lint?.checked_pages ?? 0, issues, ...(lint && {mode: lint.mode}),
+      sync_error: effectiveSyncError, push_error: fresh.push_error,
+      patrolled_at: lint ? patrolledAt : fresh.last_patrol_at ?? patrolledAt,
+      lagging: !lint, patrol_error: lint ? null : patrolError,
     };
   }
 
@@ -1589,6 +1570,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (operationKey !== null) {
       const claimed = await claimOperationKey(vault, path, operationKey);
       if (claimed) {
+        if (ctx.toolCallId) write(() => writeChange(db, 'wiki.write.skipped', ctx, {}, { status: 'claimed' }));
         return { status: 'applied' as const, vault_id: vault.id, commit: claimed.commit.commit_sha, page_id: claimed.page_id,
           path, title: claimed.title, operation_key: operationKey };
       }
@@ -1598,6 +1580,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // committed and no second way is invented to say "already written" — the current commit is
     // the answer, and the Audit Feed keeps saying what really happened.
     if (prepared.raw !== null && prepared.raw === prepared.content) {
+      if (ctx.toolCallId || fields.consolidation_run) write(() => writeChange(db, 'wiki.write.skipped', ctx, {}, {
+        status: 'unchanged', run: fields.consolidation_run, key: fields.consolidation_run ? operationKey : undefined,
+      }));
       // The commit this page's index already holds is the answer; HEAD could be a later commit
       // that touched some other page.
       const indexed = db.get<{ commit_sha: string }>('SELECT commit_sha FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, path);
@@ -1614,7 +1599,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
          VALUES (?, ?, ?, ?, ?, 'commit', ?, NULL, ?, ?)`,
         vault.id, commit, parent, nowIso(), ctx.actor, operationKey, summary, JSON.stringify([path]));
       writeChange(db, 'wiki.commit', ctx, {}, {
-        vault_id: vault.id, commit, page_id: prepared.parsed.page_id, path, operation_key: operationKey,
+        vault_id: vault.id, commit, page_id: prepared.parsed.page_id, path, operation_key: operationKey, run: fields.consolidation_run,
       });
     } });
     schedulePush(vault, ctx);
@@ -1930,6 +1915,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return serialized(vaultId, () => patrolVault(vaultId, ctx, { ...opts, signal: background.signal }));
     },
     patrolAll,
+    runs: createWikiRuns(db, {
+      access: (id, project) => effectiveProjectAccess(requireVault(id), project),
+      async read(id, commit, path) {
+        const repo = requireVault(id).repo_path;
+        if (safeWikiRelativePath(path) !== path) throw new InputError('页面路径无效');
+        return await pageBlob(repo, commit, path) === null ? null : readBlobAtCommit(repo, commit, path);
+      },
+    }),
 
     // The Audit Feed: newest first, no bodies, paged by the `(at, commit_sha)` cursor the previous
     // page's last row named. One helper, used by the console's `GET /api/wiki/vaults/:id/commits`
@@ -1962,7 +1955,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // merged into the existing frontmatter and the rest of the document is left alone, so the same
     // four guardrails and page CAS apply unchanged.
     async deprecatePage(fields: Omit<UpdateInput, 'new_content'> & { superseded_by?: unknown }, ctx: Ctx) {
-      return serialized(String(fields.vault_id), async () => {
+      return observeWikiWrite(db, write, ctx, () => serialized(String(fields.vault_id), async () => {
         const vault = requireVault(String(fields.vault_id).trim());
         const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
         const head = await resolveCommit(vault.repo_path, vault.branch);
@@ -1978,11 +1971,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           operation_key: fields.operation_key, request_id: fields.request_id, read_scope: fields.read_scope,
           proposed_by: fields.proposed_by, source: fields.source,
         }, ctx);
-      });
+      }));
     },
 
     submitUpdate(fields: UpdateInput, ctx: Ctx, beforeWrite?: () => void) {
-      return serialized(String(fields.vault_id), () => submitUpdate(fields, ctx, beforeWrite));
+      return observeWikiWrite(db, write, ctx, () => serialized(String(fields.vault_id), () => submitUpdate(fields, ctx, beforeWrite)));
     },
 
     // Reconciles an already-landed `operation_key` from `wiki_commit` or its Git commit trailer
@@ -2465,7 +2458,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // still be exactly what that commit left), credential scan and human-locked sections — the new
     // commit records `reverts_sha`, and a configured remote is pushed to, non-forced.
     async revertCommit(vaultId: string, commitSha: string, ctx: Ctx = { actor: 'owner' }) {
-      const reverted = await serialized(vaultId, async () => {
+      const reverted = await observeWikiWrite(db, write, ctx, () => serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
         if (!COMMIT_HEX.test(commitSha)) throw new InputError('Wiki 提交号不合法');
         await requireCleanBranch(vault);
@@ -2532,7 +2525,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           });
         } });
         return { vault, commit, parent };
-      });
+      }), { vault: vaultId, commit: commitSha });
       // Push after the commit queue is free: pushing takes the vault's own serialization again.
       let pushed = false;
       let remoteRef: string | null = null;

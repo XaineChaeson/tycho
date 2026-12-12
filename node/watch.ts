@@ -13,6 +13,7 @@
 // Its own exit code says what happened, in the codes the client reports for a start:
 //   0 ran to the end, 2 nothing was started, 3 the gate was already taken, 4 a stop
 //   overtook the start, 6 a later round of the Task holds the instance.
+import { recordWorkerInstall } from './executor-install.ts';
 import {openCapture,outputMetadata} from './capture.ts';
 import { createRoundWatchdog } from './watchdog.ts';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -525,9 +526,12 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     ...roundDirs(box.dataDir, box.taskDir),
     ...(heldWorkspace === undefined ? [] : [heldWorkspace.repoRoot, heldWorkspace.worktreesRoot]),
   ];
+  const executorName = outputMetadata(options.dataDir, options.runDir)?.executor
+    ?? Object.entries(ADAPTERS).find(([, item]) => item === adapter)?.[0];
   let launch: Launch;
   try {
     launch = launchOf(argv, lookup, process.platform, { cwd: prepared.cwd, exclude });
+    recordWorkerInstall(box.procDir, executorName, launch.found, lookup);
   } catch (error) {
     return await abortNotStarted('executor', (error as Error).message);
   }
@@ -594,15 +598,6 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     endingDetail = detail;
     asked.resolve();
   };
-  let executorName: string | undefined;
-  try {
-    executorName = outputMetadata(options.dataDir, options.runDir)?.executor;
-  } catch {
-    executorName = undefined;
-  }
-  if (executorName === undefined) {
-    executorName = Object.entries(ADAPTERS).find(([, adapter]) => adapter.probe?.command === options.argv[0])?.[0];
-  }
   const watchdog = capture
     ? createRoundWatchdog({
         ...(executorName === undefined ? {} : { executor: executorName }),

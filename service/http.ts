@@ -5384,13 +5384,8 @@ export function createHttp(options: HttpOptions) {
     const limit = Math.min(asked, WIKI_COMMITS_MAX);
     const path = url.searchParams.get('path');
     const cursor = url.searchParams.get('cursor');
-    const rows = ledger.wiki.listCommits({
-      vaultId: id!,
-      ...(path === null || path === '' ? {} : { path }),
-      limit: limit + 1,
-      ...(cursor === null || cursor === '' ? {} : { cursor }),
-    });
-    const commits = rows.length > limit ? rows.slice(0, limit) : rows;
+    const rows = ledger.wiki.listCommits({ vaultId: id!, path: path || undefined, cursor: cursor || undefined, limit: limit + 1 });
+    const commits = rows.slice(0, limit);
     const last = commits[commits.length - 1];
     sendJson(response, 200, {
       commits,
@@ -5948,7 +5943,7 @@ export function createHttp(options: HttpOptions) {
         if (body.machine_ids !== undefined && (!Array.isArray(body.machine_ids) ||
           !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
         const queued = options.executorUpdates.triggerUpdate({
-          executor,
+          executor, expectedVersion: body.target_version, approvals: body.approvals,
           machineIds: body.machine_ids as string[] | undefined,
           outdatedOnly: body.outdated_only === true,
           trigger: 'manual',
@@ -6156,6 +6151,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/wiki/vaults/:id/pages', outside: true, handle: wikiPages },
     // The Audit Feed, for the console as well: paged, no bodies, newest first (wiki_commit).
     { method: 'GET', path: '/api/wiki/vaults/:id/commits', outside: true, handle: wikiCommits },
+    { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, ledger.wiki.runs.history(params[0]!, url.searchParams.get('cursor'))) },
+    { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, handle: ({ response, params }) => sendJson(response, 200, ledger.wiki.runs.scheduled(params[0]!, params[1]!)) },
+    { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, handle: async ({ response, params, url }) => sendJson(response, 200, await ledger.wiki.runs.diff(params[0]!, url.searchParams.get('commit') ?? '', url.searchParams.get('project_id'))) },
     {
       method: 'GET', path: '/api/wiki/vaults/:id/page', outside: true,
       handle: async ({ url, response, params: [id] }) => {

@@ -134,6 +134,18 @@ test('reading a project file catalog through the gateway requires its cookie and
   assert.deepEqual(app.f.dump(), before);
 });
 
+test('Wiki run evidence requires a gateway login before any lookup', async t => {
+  const { app, out } = await setup(t);
+  const vault = await app.f.ledger.wiki.ensureDefaultVault();
+  const history = `/api/wiki/vaults/${vault.id}/runs`;
+  for (const path of [history, `/api/wiki/vaults/${vault.id}/run-diff`, `/api/projects/${app.f.projectId}/wiki-runs/missing`]) {
+    assert.equal((await out.ask('GET', path)).status, 401, path);
+  }
+  const signed = await out.ask('GET', history, { Cookie: await out.signIn() });
+  assert.equal(signed.status, 200);
+  assert.deepEqual(await signed.json(), app.f.ledger.wiki.runs.history(vault.id));
+});
+
 test('what the internet can reach is this list: a route joins it by a decision, not by being added', async (t) => {
   const { app } = await setup(t);
   assert.deepEqual(app.http.routes.filter((route) => route.outside).map(({ method, path }) => `${method} ${path}`).sort(), [
@@ -434,6 +446,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/wiki/vaults/:id/page',
     'POST /api/wiki/vaults/:id/grants',
     'GET /api/wiki/vaults/:id/commits',
+    'GET /api/wiki/vaults/:id/runs',
+    'GET /api/projects/:id/wiki-runs/:fire',
+    'GET /api/wiki/vaults/:id/run-diff',
     'DELETE /api/wiki/vaults/:id/grants/:projectId',
     // The project's read-only Wiki + skills context view.
     'GET /api/projects/:id/collaboration',

@@ -297,8 +297,8 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
       return byTask;
     },
 
-    listActiveRunsMeta(): RunMetaRow[] {
-      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' ORDER BY rowid`);
+    listActiveRunsMeta(includeExecutor = false): (RunMetaRow & { executor?: unknown })[] {
+      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS}${includeExecutor ? ', executor' : ''} FROM run WHERE state != 'ended' ORDER BY rowid`);
     },
   };
 }
