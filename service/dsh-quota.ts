@@ -9,7 +9,7 @@ const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
 
 export interface DshQuotaReaderOptions {
   token(accountId: string): string | undefined;
-  ledger: Pick<Ledger, 'noteUsage' | 'rejectCredential' | 'accountCredentialRef'>;
+  ledger: Pick<Ledger, 'quotaGeneration' | 'noteUsage' | 'rejectCredential' | 'accountCredentialRef'>;
   timeoutMs(): number;
   fetch?: typeof fetch;
   now?: () => number;
@@ -70,6 +70,8 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
   }
 
   async function read(account: Account, ref: string | null, parentSignal: AbortSignal): Promise<QuotaReadResult> {
+    const generation = options.ledger.quotaGeneration(account.id);
+    const outdated = () => generation !== options.ledger.quotaGeneration(account.id) || ref !== options.ledger.accountCredentialRef(account.id);
     const token = options.token(account.id);
     if (!token) return { ok: false, reason: '这个账号没有 API 密钥' };
     const provider = asObj(account.provider);
@@ -83,6 +85,7 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
     try {
       if (provider.line === 'official') {
         const { status, body } = await fetchJson(DEEPSEEK_BALANCE_URL, token, controller.signal);
+        if (outdated()) return { ok: false, reason: '读取期间账号线路或凭据已更换' };
         if (status === 401 && ref !== null) {
           options.ledger.rejectCredential(account.id, ref);
           return { ok: false, reason: 'DeepSeek API 密钥被拒绝（401）' };
@@ -101,9 +104,7 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
         }
         const label = balance !== null ? `balance:${currency}:${balance}` : 'balance:official';
         const used = available === false ? 1 : 0;
-        if (ref === options.ledger.accountCredentialRef(account.id)) {
-          options.ledger.noteUsage(account.id, [{ window: label, used, resetsAt: null }], ref);
-        }
+        options.ledger.noteUsage(account.id, [{ window: label, used, resetsAt: null }], ref, generation, 'replace');
         return { ok: true };
       }
 
@@ -111,6 +112,7 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
         const origin = gatewayOriginOf(provider.baseURL);
         if (!origin) return { ok: false, reason: '自定义网关地址无效' };
         const sub = await fetchJson(`${origin}/v1/dashboard/billing/subscription`, token, controller.signal);
+        if (outdated()) return { ok: false, reason: '读取期间账号线路或凭据已更换' };
         if (sub.status === 401 && ref !== null) {
           options.ledger.rejectCredential(account.id, ref);
           return { ok: false, reason: '网关 API 密钥被拒绝（401）' };
@@ -131,8 +133,12 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
           token,
           controller.signal,
         );
+        if (outdated()) return { ok: false, reason: '读取期间账号线路或凭据已更换' };
         const usageObj = asObj(usageRes.body);
-        const totalUsageCents = asNum(usageObj?.total_usage) ?? 0;
+        const totalUsageCents = asNum(usageObj?.total_usage);
+        if (usageRes.status === 401 && ref !== null) options.ledger.rejectCredential(account.id, ref);
+        if (usageRes.status < 200 || usageRes.status >= 300) return { ok: false, reason: `网关用量查询返回 HTTP ${usageRes.status}` };
+        if (totalUsageCents === null || totalUsageCents < 0) return { ok: false, reason: '网关没有返回有效用量' };
         const usedUsd = totalUsageCents / 100;
         // New-API / One-API uses a very large sentinel (e.g. >= 100,000,000) or 0 for unlimited tokens.
         const isUnlimited = hardLimitUsd <= 0 || hardLimitUsd >= 100_000_000;
@@ -140,9 +146,7 @@ export function createDshQuotaReader(options: DshQuotaReaderOptions): CustomQuot
         const windowLabel = isUnlimited
           ? `gateway_unlimited:$${usedUsd.toFixed(2)}`
           : `gateway_budget:$${Math.max(0, hardLimitUsd - usedUsd).toFixed(2)}/$${hardLimitUsd.toFixed(0)}`;
-        if (ref === options.ledger.accountCredentialRef(account.id)) {
-          options.ledger.noteUsage(account.id, [{ window: windowLabel, used: usedRatio, resetsAt: null }], ref);
-        }
+        options.ledger.noteUsage(account.id, [{ window: windowLabel, used: usedRatio, resetsAt: null }], ref, generation, 'replace');
         return { ok: true };
       }
 

@@ -334,3 +334,28 @@ test('tier route and equivalent off key agree with dispatch', async t => {
   assert.equal(f.ledger.listRunsMeta(task.id)[0]?.login_id, 'a');
   assert.equal(view.prediction?.login_id, 'a');
 });
+
+test('a verified gateway on one tier never enables the official route or adds an unauthorized peer', async t => {
+  const { f, dispatcher, make } = setup(t);
+  const { ledger } = f;
+  const owner = 'gateway-v2:' + 'a'.repeat(64);
+  ledger.putAccount(DSH, USER, 'ref-d');
+  ledger.noteIdentity(DSH.id, { quotaOwner: owner });
+  ledger.putMachineLogin({ machine: 'h1', executor: 'dsh', tiers: {
+    standard: { kind: 'content', text: '- id: main\n  config:\n    provider: office\n    model: standard\n' },
+    light: { kind: 'content', text: '- id: main\n  config:\n    provider: deepseek-official\n    model: light\n' },
+  } }, USER);
+  const local = ledger.getMachineLogin('h1', 'dsh')!;
+  ledger.noteMachineIdentity(local.id, { quotaOwner: owner, routeLabel: 'office' });
+  ledger.setProjectLogins(f.projectId, [A.id, local.id], USER);
+  const slots = { p1: [DSH.id], p2: [A.id], off: ['executor:dsh:deepseek-official'] };
+  ledger.setProjectDispatchSlots(f.projectId, { light: slots, standard: slots }, USER);
+  for (const tier of ['light', 'standard'] as const) {
+    const task = make({ tier });
+    const view = dispatcher.diagnostics(task);
+    assert.equal(view.candidates.some(c => c.id === DSH.id), false);
+    assert.equal(view.candidates.find(c => c.id === local.id)?.matched_key, tier === 'light' ? slots.off[0] : DSH.id);
+    await dispatcher.tick();
+    assert.equal(ledger.listRunsMeta(task.id)[0]?.login_id, tier === 'light' ? A.id : local.id);
+  }
+});

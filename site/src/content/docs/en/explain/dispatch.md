@@ -17,6 +17,12 @@ The project determines which machines and logins are eligible. A managed login m
 
 Tasks default to standard. Use light for routine work. Each tier has P1, P2 and disabled slots. The host considers P2 when no P1 login is available. Inspect the run’s frozen dispatch input for the tier and login selected at that time.
 
+### Why dsh may show two rows
+
+A managed gateway and a machine-local gateway can use different names. The host compares identities derived from the executor, the gateway endpoint including its path, and the credential. Different accounts at one address stay separate. Rows also stay separate if the machine has yet to report its identity or its older identity cannot be compared with the managed one. Check again after the machine reconnects and reports.
+
+A verified gateway shows its most recent valid reading. Refresh prefers a readable managed account. If usage is unavailable, the previous reading keeps its original timestamp. Check light and standard separately. A tier using the official route uses that wallet and priority. Sharing a balance grants no additional project access. A local login still runs only on its own machine.
+
 <span id="step-router"></span>
 
 ## What the Router runs on

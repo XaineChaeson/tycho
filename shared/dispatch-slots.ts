@@ -4,6 +4,7 @@
 // `executor:<executor>:<route>`) so identical multi-machine logins stay collapsed into one row
 // while distinct routes/providers (e.g. office LAN `lan-gw` vs paid `deepseek-official`)
 // naturally split into independent priority slots.
+import { isGatewayOwner } from './logins.ts';
 import { t } from './i18n.ts';
 import { TIER_IDS, type TierId } from './tiers.ts';
 
@@ -90,6 +91,13 @@ export interface SlotIdentityLike {
   routeLabel?: string | null;
 }
 
+// A local probe identifies the default provider, not every provider the tier can select.
+export function routeQuotaOwner(executor: string, identity: SlotIdentityLike | undefined, route?: string | null) {
+  const reported = normalizeRouteKey(identity?.routeLabel);
+  if (executor === 'dsh' && reported && reported !== normalizeRouteKey(route)) return null;
+  return identity?.quotaOwner?.trim() || null;
+}
+
 // Resolve every peer login id (centralized accounts first, then peer machine/pool logins)
 // that provably represents the exact same billing/subscription identity as `login`, so
 // dispatch slot priority follows Account identity regardless of machine or NodePool placement.
@@ -102,9 +110,9 @@ export function equivalentSlotKeys(
   if (!login.machine && !login.poolId) return [];
   const ownId = identityOf(login.id);
   const ownOrg = ownId?.organizationId?.trim() || null;
-  const ownOwner = ownId?.quotaOwner?.trim() || null;
-  const ownLabel = ownId?.accountLabel?.trim().toLowerCase() || null;
+  const ownLabel = login.executor === 'dsh' ? null : ownId?.accountLabel?.trim().toLowerCase() || null;
   const ownRoute = effectiveRouteOfLogin({ routeLabel: ownId?.routeLabel, tiers: login.tiers }, tier)?.toLowerCase() || null;
+  const ownOwner = routeQuotaOwner(login.executor, ownId, ownRoute);
   if (!ownOrg && !ownOwner && !ownLabel) return [];
   const centralKeys: string[] = [];
   const peerKeys: string[] = [];
@@ -113,8 +121,9 @@ export function equivalentSlotKeys(
     const candId = identityOf(candidate.id);
     if (!candId) continue;
     const sameOrg = Boolean(ownOrg && candId.organizationId?.trim() === ownOrg);
-    const sameOwner = Boolean(ownOwner && candId.quotaOwner?.trim() === ownOwner);
     const candRoute = effectiveRouteOfLogin({ routeLabel: candId.routeLabel, tiers: candidate.tiers }, tier)?.toLowerCase() || null;
+    const sameOwner = ownOwner && routeQuotaOwner(candidate.executor, candId, candRoute) === ownOwner
+      && (login.executor !== 'dsh' || isGatewayOwner(ownOwner) || ownRoute === candRoute || !ownId?.routeLabel);
     const sameLabel = Boolean(
       !(ownOwner && candId.quotaOwner) && !(ownOrg && candId.organizationId) && ownLabel
       && candId.accountLabel?.trim().toLowerCase() === ownLabel
