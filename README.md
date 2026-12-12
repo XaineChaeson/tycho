@@ -49,6 +49,7 @@ Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/e
 | Decision | Where to look |
 | --- | --- |
 | Tasks waiting on an online machine | Check the machine’s capacity for pending output. Each run needs a reservation even when the machine and login have no concurrency limit. |
+| A lead’s message is unverified after ledger writes resume | Each lead can take the next message while the project router is busy. Tycho won’t replay the interrupted message automatically. Check the original chat for committed actions. |
 | Work still waiting after a restart | The host checks machines, pools and lead processes separately. Other projects can use available capacity. An unconfirmed start still occupies a slot. Check the original task timeline before taking action. |
 | Check runtime and waits | Execution & Models shows the effective login and working directory. Task cards in the chat sidebar show the known dispatch blocker. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
 | Route a task | Ask the project lead to list permitted logins, expand their models and efforts, and pass the chosen account names to the task in fallback order. Tasks without a route keep the global slot order and optional executor preference. |

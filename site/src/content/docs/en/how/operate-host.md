@@ -29,6 +29,8 @@ In Updates & backups check the last successful backup and its location. Copy the
 
 After a normal restart, check the original task timeline in the console. Messages for a lead whose old process is still present stay queued. Once the process is gone, restart the lead to verify it again. All local leads wait if the process table cannot be read.
 
+If a message is unverified after ledger writes resume, open the original project and select the router or domain lead that handled it. Check committed actions and their results before sending further instructions. The host won’t resend the interrupted message automatically. Once checks pass, a lead can continue with its queue without interrupting a busy router.
+
 Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, then `tycho service start`. If an object or bundle fails verification, supply the matching complete backup. After startup examine every queued item, continue or abandon it, then resume dispatch when the inventory matches reality.
 
 <span id="step-upgrade"></span>

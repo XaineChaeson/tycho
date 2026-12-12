@@ -27,7 +27,7 @@ import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../share
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
-import type { Ledger } from './ledger.ts';
+import type { Ledger, RouterScope } from './ledger.ts';
 import type { ActionKind, PauseEpochToken } from './execution-policy.ts';
 import {
   parseExecutionRequestSnapshot,
@@ -325,10 +325,8 @@ interface RemoteTurnState {
 }
 
 // One scope's driver: its process, its turn, its queue (`(projectId, leadId | null)`).
-interface Driver {
+interface Driver extends RouterScope {
   scope: string;
-  projectId: string;
-  leadId: string | null;
   binding?: string | null;
   error?: string;
   errorDetail?: string;
@@ -3166,14 +3164,18 @@ export function createSessionHost(options: SessionHostOptions) {
     return !placement || placement.mode === 'host' ? defaultError : null;
   }
 
+  function isScopeBusy(projectId: string, leadId: string | null): boolean {
+    const driver = drivers.get(scopeKey(projectId, leadId));
+    return driver?.turn !== undefined || driver?.remoteActive === true;
+  }
+
   // `arrived`: the message this kick is for, to say so if it has to wait.
   function kick(arrived?: string): void {
     if (arrived !== undefined) {
       observe((observer) => {
         const message = ledger.getMessage(arrived);
         if (message.state !== 'received' || message.project_id === null) return;
-        const key = scopeKey(message.project_id, message.lead_id ?? null);
-        const ahead = (drivers.get(key)?.turn || drivers.get(key)?.remoteActive ? 1 : 0) + ledger.queuedAhead(arrived);
+        const ahead = (isScopeBusy(message.project_id, message.lead_id ?? null) ? 1 : 0) + ledger.queuedAhead(arrived);
         if (ahead > 0) observer.onQueued(arrived, ahead);
       });
     }
@@ -3423,10 +3425,7 @@ export function createSessionHost(options: SessionHostOptions) {
       };
     },
 
-    // Which scopes have a turn under way: their messages finish by themselves.
-    busyProjects: (): string[] => everyDriver()
-      .filter(({ turn, remoteActive }) => turn !== undefined || remoteActive === true)
-      .map(({ scope }) => scope),
+    isScopeBusy,
 
     status() {
       const running = procs();
