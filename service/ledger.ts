@@ -10025,7 +10025,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     noteAction(
       action:
-        | 'router.restart'
+        | 'router.restart' | 'provider.probe'
         | 'wecom.secret_set'
         | 'task.integrate'
         | 'release.launch'

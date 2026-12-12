@@ -79,3 +79,7 @@ In agent settings, choose **Follow subscription** to use an authorized login for
 On restart, the host counts unfinished runs and checks machines and pools separately. A run waiting for a start acknowledgement still counts against its login and machine limits. Other authorized work can use available slots. The host checks capacity again before dispatch and when moving a failed upload to another machine. Revoking project access to the login during upload prevents the start.
 
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
+
+## What an isolated check can do
+
+Project permissions determine which login and node can participate. A maintainer approves one short echo check on the host for that registration, managed login, route revision and both tiers. The node sends step numbers. The host constructs synthetic messages and keeps credentials and raw gateway replies on the trusted side. No candidate prompt, tool or workspace content reaches the gateway. Worker credential access and lead eligibility stay unchanged. [Review and revoke a check](../../how/operate-host/#provider-probe)

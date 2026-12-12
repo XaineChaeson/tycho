@@ -370,6 +370,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // internet, because that is the point — a machine has no way in of its own.
     'POST /api/node/join',
     'POST /api/node/poll',
+    'POST /api/node/provider-probe',
     'POST /api/node/status',
     'POST /api/node/report',
     'GET /api/node/runs/:id/snapshot',

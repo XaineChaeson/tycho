@@ -90,3 +90,14 @@ On macOS a local supervisor running a resident client directly can keep a Worker
 Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.
 
 Before rolling back to a version without chat choices, stop accepting new requests, let submitted messages finish, unlink topics, restore defaults and back up the ledger.
+
+<span id="provider-probe"></span>
+
+## Check a managed gateway and revoke approval
+
+Use trusted releases with the probe command on both the host and the registered node. Run the isolated program as a separate restricted user with network access only to the probe listener on loopback. Keep host and node directories, logs and tokens private. Disable network debugging. Verify gateway ownership and transport protection first. Only private or loopback IPv4 addresses, the fixed `/v1` path and `openai-completions` are accepted. Connect the node to the host over HTTPS or same-machine loopback.
+
+1. Run `node cli/provider-probe.ts inspect "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID"` from the host installation. Check the project, login, registration, destination and both tier selections including effort. An alias cannot verify gateway ownership.
+2. After approval run `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"` with the returned version. Keep the check ID.
+3. In the trusted installation on the designated node run `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`. Give the reviewed isolated checker only the returned loopback URL and two words. The project router and delegated lead each get one initialization and two echo turns. Approval expires after six requests or three minutes.
+4. To stop early run `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"` on the host. Stop the relay and remove the isolated environment. A host restart invalidates approval. A reservation without confirmation has an unknown outcome. Do not replay it. Rollback requires no login changes or ledger migration.

@@ -19,9 +19,11 @@ test('the three backend entry points retain their named runtime exports', () => 
 test('every route retains its position, method, path, audience and authentication', async t => {
   const { http } = await consoleApp(t);
   const additions = [
+    { method: 'POST', path: '/api/provider-probe', outside: false, auth: 'token' },
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/node/provider-probe', outside: true, auth: 'node' },
     { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, auth: 'login' },

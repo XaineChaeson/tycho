@@ -42,6 +42,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选择支持负责人会话的执行器。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
 
+维护者可从受信任主机[验收托管网关](https://xainechaeson.github.io/tycho/zh/how/operate-host/#provider-probe)。隔离程序只收到合成短词，授权三分钟内有效，最多六次请求。
+
 | 决定 | 去哪里核对 |
 | --- | --- |
 | 机器在线，任务仍在排队 | 看机器的待传输出容量。每轮启动前都要预留空间，即使机器和登录都没设并发上限。 |
