@@ -11,6 +11,8 @@ export type EvidenceRow = {
   state: 'processed' | 'unverified';
   text: string | null;
   reply_id: string | null;
+  attachments_json: string | null;
+  question_attachments: string | null;
   quoted: number;
   question_id: string | null;
   previous_id: string | null;
@@ -55,7 +57,7 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
     // quote that cannot be resolved is never replaced with a nearby answer.
     requestEvidence(scope: EvidenceScope, limit: number, before?: string, unverifiedOnly = false): EvidenceRow[] {
       return db.all<EvidenceRow>(
-        `SELECT m.id, m.at, m.state,
+        `SELECT m.id, m.at, m.state, m.attachments_json, p.attachments_json AS question_attachments,
                 CASE WHEN length(CAST(m.text AS BLOB)) <= ? THEN m.text END AS text,
                 own.id AS reply_id, m.reply_to_external_id IS NOT NULL AS quoted,
                 p.id AS question_id, r.id AS previous_id,
@@ -100,14 +102,19 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
     },
 
     evidenceChanges(scope: EvidenceScope, messageId: string, limit: number) {
-      return db.all<{ seq: number; action: string; task_id: string | null; decision_id: string | null }>(
-        `SELECT c.seq, c.action, t.id AS task_id, a.id AS decision_id FROM change c
+      return db.all<{ seq: number; action: string; task_id: string | null; decision_id: string | null;
+        task_state: string | null; call_id: string | null; receipt: 'confirmed' | 'unknown' | null }>(
+        `SELECT c.seq, c.action, t.id AS task_id, t.state AS task_state, a.id AS decision_id,
+                rc.id AS call_id, CASE WHEN rc.id IS NULL THEN NULL
+                  WHEN rc.receipt_at IS NULL THEN 'unknown' ELSE 'confirmed' END AS receipt
+         FROM change c
+         LEFT JOIN router_call rc ON rc.id = c.tool_call_id AND rc.project_id = ? AND rc.message_id = c.message_id
          LEFT JOIN task t ON t.id = c.task_id AND t.project_id = ? AND t.lead_id IS ?
          LEFT JOIN approval a ON c.action LIKE 'approval.%' AND a.task_id IS NULL
            AND a.id = json_extract(c.detail_json, '$.approval_id') AND a.project_id = ? AND a.lead_id IS ?
          WHERE c.message_id = ? AND c.action NOT LIKE 'message.%' AND c.action NOT LIKE 'router.%'
          ORDER BY c.seq DESC LIMIT ?`,
-        scope.projectId, scope.leadId, scope.projectId, scope.leadId, messageId, limit,
+        scope.projectId, scope.projectId, scope.leadId, scope.projectId, scope.leadId, messageId, limit,
       );
     },
 

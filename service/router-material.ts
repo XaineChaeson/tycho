@@ -30,7 +30,7 @@ const DEFAULT_CATALOG_TRIGGER_CHARS = 120;
 const CATALOG_CUT = '…（tycho 截断）';
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'agentPlacement'
-  | 'requestEvidence' | 'evidenceChanges' | 'evidenceText' | 'taskOwnerRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
+  | 'requestEvidence' | 'evidenceChanges' | 'evidenceText' | 'listProjectFilesByIds' | 'taskOwnerRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
   | 'recoveryChatRows' | 'confirmedTurnMessageIds'
   | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 

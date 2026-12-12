@@ -167,3 +167,73 @@ test('a large previous answer cannot crowd a short correction out of the smalles
   assert.match(material.text, /全部撤回，不执行/);
   assert.match(material.text, /read_id/);
 });
+
+test('a cold continuation distinguishes task state from a lost tool receipt and preserves scoped attachment references', t => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const file = (projectId: string) => ledger.createProjectFile({ projectId, name: '方案.md', mime: 'text/markdown',
+    origin: 'owner', kind: 'upload', size: 12, sha256: 'a'.repeat(64) });
+  const local = file(projectId);
+  const other = file(ledger.createProject({ name: '另一项目' }, USER));
+  const question = ledger.receiveMessage({ projectId, channel: 'console', actor: 'user', externalId: 'compare',
+    text: '比较附件中的两个做法', attachmentIds: [local.id, other.id] });
+  ledger.takeNextTurn(projectId);
+  ledger.writeOutbound({ channel: 'console', final: true, replyTo: question.id, text: '第一种直送，第二种分批' });
+  ledger.finishMessage(question.id, 'processed');
+  const context = ledger.openContext({ projectId, segmentId: ledger.currentSegment(projectId)!.id,
+    marker: 'cold', launch: {}, knowledge: [] });
+  const confirmed = receive(f, '选第二种，已经建单的不要再建');
+  ledger.takeNextTurn(projectId);
+  const add = (id: string, title: string) => {
+    ledger.startRouterCall({ id, projectId, messageId: confirmed.id, messageIds: [confirmed.id],
+      name: 'create_task', contextId: context.id, request: 'private arguments' });
+    return ledger.createTask({ projectId, title, goal: title, acceptance: '核实' },
+      { actor: 'router', messageId: confirmed.id, toolCallId: id });
+  };
+  const first = add('received', '第一批');
+  ledger.finishRouterCall('received', 'returned', 'private result');
+  ledger.confirmRouterCall(projectId, confirmed.id, context.id, 'received');
+  const second = add('interrupted', '第二批');
+  ledger.finishMessage(confirmed.id, 'unverified');
+  assert.ok(routerMaterial(ledger, projectId, 65536).text.includes(local.id));
+  for (let i = 0; i < 9; i++) completed(f, '进度' + i, '暂无');
+  completed(f, '更正，第二批改为周五，第三批取消', '收到');
+  const reopened = f.open();
+  const material = routerMaterial(reopened, projectId, 65536);
+  const row = JSON.parse(material.text.split('\n').find(line => line.startsWith('{"id":"' + confirmed.id + '"'))!);
+  assert.deepEqual(row.previous.file_ids, [local.id]);
+  assert.equal(row.previous.text, '第一种直送，第二种分批');
+  for (const [task, id, receipt] of [[first, 'received', 'confirmed'], [second, 'interrupted', 'unknown']] as const) {
+    const change = row.committed.find((c: { task_id: string }) => c.task_id === task.id);
+    assert.equal(change.task_state, task.state);
+    assert.equal(change.call_id, id);
+    assert.equal(change.receipt, receipt);
+  }
+  assert.match(material.text, /第二批改为周五，第三批取消/);
+  assert.doesNotMatch(material.text, /private arguments|private result/);
+  assert.ok(!material.text.includes(other.id));
+  assert.equal(reopened.listTasks({ projectId }).length, 2);
+  assert.equal(reopened.takeNextTurn(projectId), undefined);
+  for (const scope of [{ origin: 'external' as const }, { leadId: ledger.createLead(projectId, { name: '其他分管' }, USER).id }]) {
+    const hidden = routerMaterial(reopened, projectId, 65536, scope).text;
+    assert.ok(!hidden.includes(local.id) && !hidden.includes('interrupted'));
+  }
+});
+
+test('many commits cannot evict the latest cancellation or silently exceed the evidence budget', t => {
+  const f = fixture(t);
+  completed(f, '看一下范围', '核对新旧两版');
+  const owner = receive(f, '取消最后一项，其余等我核对');
+  f.ledger.takeNextTurn(f.projectId);
+  for (let i = 0; i < 8; i++) {
+    f.ledger.createTask({ projectId: f.projectId, title: '已登记' + i, goal: '核对', acceptance: '报告' },
+      { actor: 'router', messageId: owner.id });
+  }
+  f.ledger.finishMessage(owner.id, 'unverified');
+  const material = routerMaterial(f.ledger, f.projectId, 8192);
+  const evidence = material.text.match(/## 当前话题的主人要求与答复依据[\s\S]*?(?=\n\n## |$)/)?.[0] ?? '';
+  assert.match(evidence, /取消最后一项，其余等我核对/);
+  assert.match(evidence, /"more_committed":true/);
+  assert.ok(Buffer.byteLength(evidence) <= 2048);
+  assert.ok(Buffer.byteLength(material.text) <= 8192);
+});

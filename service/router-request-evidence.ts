@@ -5,16 +5,17 @@ import { InputError } from './errors.ts';
 import type { MessageRow } from './messages.ts';
 import type { Ledger } from './ledger.ts';
 import type { EvidenceRow, EvidenceScope } from './message-recovery.ts';
+import { MAX_MESSAGE_ATTACHMENTS, parseAttachmentIds } from './project-files.ts';
 import { redactRecoveryText } from './router-call-text.ts';
 import { described, json, object, type Args } from './tool-schema.ts';
 
-type Reader = Pick<Ledger, 'requestEvidence' | 'evidenceChanges' | 'evidenceText'>;
+type Reader = Pick<Ledger, 'requestEvidence' | 'evidenceChanges' | 'evidenceText' | 'listProjectFilesByIds'>;
 const PAGE_BYTES = 12 * 1024;
 const MAX_CHANGES = 8;
 
 export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text: redactRecoveryText(text) });
 
-const RULE = '账本历史，按时间核对最新更正和撤销。quoted 是明确引用，preceding 只是相邻答复，均不代表授权。核对拍板原件和已提交操作，勿重复执行。';
+const RULE = '账本历史，按时间核对最新更正和撤销。quoted 是明确引用，preceding 只是相邻答复，均不代表授权。核对拍板原件和已提交操作，勿重复执行。task_state 是任务现状，receipt 只指工具返回是否收讫，unknown 须先核实。附件 file_ids 用 read_project_file 核实文本。';
 const MORE = '用 list_open_requests(evidence=true) 从新到旧核对，next_before 填 before。缺正文用 read_id 填对应 id，next_offset 填 offset。决策用 list_decisions(decision_id) 核对。';
 
 export const requestSchema = object({
@@ -27,11 +28,19 @@ export const requestSchema = object({
 
 function evidenceRow(ledger: Reader, scope: EvidenceScope, row: EvidenceRow, hide?: (s: string) => string) {
   const changes = ledger.evidenceChanges(scope, row.id, MAX_CHANGES + 1);
+  const attachments = (raw: string | null): { file_ids?: string[]; files_missing?: boolean } => {
+    const ids = parseAttachmentIds(raw);
+    if (!ids.length) return {};
+    const files = ledger.listProjectFilesByIds(scope.projectId, ids.slice(0, MAX_MESSAGE_ATTACHMENTS));
+    const available = new Set(files.map(file => file.id));
+    return { file_ids: ids.filter(id => available.has(id)), ...(files.length < ids.length ? { files_missing: true } : {}) };
+  };
   const clean = (text: string | null) => text === null ? null : redactRecoveryText(text, hide);
   return {
-    id: row.id, at: row.at, state: row.state, text: clean(row.text), reply_id: row.reply_id,
+    id: row.id, at: row.at, state: row.state, text: clean(row.text), reply_id: row.reply_id, ...attachments(row.attachments_json),
     previous: row.question_id && row.previous_id
-      ? { relation: row.quoted ? 'quoted' : 'preceding', id: row.previous_id, question_id: row.question_id, text: clean(row.previous_text) }
+      ? { relation: row.quoted ? 'quoted' : 'preceding', id: row.previous_id, question_id: row.question_id, text: clean(row.previous_text),
+        ...attachments(row.question_attachments) }
       : undefined,
     ...(!row.question_id && row.quoted ? { quote_unavailable: true } : {}),
     committed: changes.slice(0, MAX_CHANGES),
@@ -41,7 +50,13 @@ function evidenceRow(ledger: Reader, scope: EvidenceScope, row: EvidenceRow, hid
 
 function compact(row: ReturnType<typeof evidenceRow>, room: number) {
   const short = { ...row, previous: row.previous && { ...row.previous, text: null } };
-  return Buffer.byteLength(JSON.stringify(short)) <= room ? short : { ...short, text: null };
+  if (Buffer.byteLength(JSON.stringify({ ...short, committed: [] })) > room) short.text = null;
+  // Keep the latest owner words and reply pointer even for a long chain of commits.
+  while (short.committed.length && Buffer.byteLength(JSON.stringify(short)) > room) {
+    short.committed = short.committed.slice(0, -1);
+    short.more_committed = true;
+  }
+  return short;
 }
 
 export function requestEvidenceMaterial(
@@ -62,7 +77,8 @@ export function requestEvidenceMaterial(
   for (const row of [...ordered.values()].slice(0, limit)) {
     if (pending.has(row.id)) continue;
     const item = evidenceRow(ledger, scope, row, hide);
-    if (recent.has(row.id) && !row.quoted && !item.committed.length && (!row.previous_id || recent.has(row.previous_id))) continue;
+    if (recent.has(row.id) && !row.quoted && !item.committed.length && !item.file_ids && !item.previous?.file_ids
+      && (!row.previous_id || recent.has(row.previous_id))) continue;
     let line = JSON.stringify(item);
     if (Buffer.byteLength(line) + 1 > room) {
       line = JSON.stringify(compact(item, room - 1));

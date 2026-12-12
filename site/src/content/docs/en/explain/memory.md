@@ -23,6 +23,8 @@ A fresh lead preview includes the complete exchanges from its current topic that
 
 Even before a task exists, the lead can trace a short reply back to a proposal. Up to another quarter of the recovery budget covers owner messages, quoted or preceding final answers, and committed operations. Explicit quotes and nearby answers have distinct labels. Neither grants permission. The lead checks later changes, withdrawals and recorded decisions. History stays out of the message queue.
 
+The original message and the question behind a proposal retain references to files still registered in the project. The lead checks availability when reading a file. Task status and acknowledgement of a tool response are separate facts. If acknowledgement is unknown, the lead checks committed actions before dispatching work again.
+
 The lead can page through the current topic from newest to oldest with `list_open_requests(evidence=true)` and `before`. Long messages can be read with `read_id` and `offset`. Pages are capped at 12 KiB. Credentials are masked before splitting the text. External inbound turns cannot read these conversations.
 
 <span id="step-skills"></span>
