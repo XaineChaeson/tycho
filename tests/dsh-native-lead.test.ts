@@ -67,11 +67,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
       ? content.filter(block => typeof block === 'object' && block?.type === 'tool_result') : []);
     const prefix = mode + '_';
     const count = existing.filter(block => String(block.tool_use_id).startsWith(prefix)).length;
-    if (mode === 'drop-before' || (mode === 'drop-after' && count > 0)) {
-      dropped.resolve();
-      return;
-    }
-    const tool = fixtureTool(mode, count, join(dataDir, 'outside.txt'));
+    const tool = fixtureTool(mode, text, count, join(dataDir, 'outside.txt'));
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const event = (type: string, value: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
     event('message_start', { message: { id: 'probe', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null,
@@ -120,7 +116,21 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   assert.equal(requests.length, 0);
   assert.equal(blockedOutput, '');
 
-  const service = await start({ reportedExecutors: undefined });
+  let cut: { before: boolean; fired: PromiseWithResolvers<number> } | undefined;
+  const service = await start({ reportedExecutors: undefined, ledgerHooks: {
+    beforeCommit(actions) {
+      if (!cut || !actions.includes('task.create')) return;
+      const fault = cut;
+      cut = undefined;
+      const marker = service.ledger.currentContext(pid)!.marker;
+      const nativePid = Number(readFileSync(join(dataDir, 'router', `router-home-${marker}`, 'fixture-pid'), 'utf8'));
+      assert(nativePid > 1);
+      // The native process cannot observe the HTTP response while it is suspended.
+      process.kill(nativePid, fault.before ? 'SIGKILL' : 'SIGSTOP');
+      fault.fired.resolve(nativePid);
+      if (fault.before) throw new Error('fixture stopped before task commit');
+    },
+  } });
   const ui = await signIn(service);
   async function createAccount(name: string, selectedModel: string) {
     const create = await ui.post('/api/accounts', {
@@ -147,6 +157,9 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   }, 'dsh settles ' + service.ledger.getMessage(id).text);
   const claudeMessage = await say('Prior Claude answer');
   assert.equal(await state(claudeMessage), 'processed');
+  const priorTask = service.ledger.createTask({
+    projectId: pid, title: 'Unfinished Claude handover', goal: 'Record the pending acceptance',
+  }, { actor: 'router', messageId: claudeMessage });
   const previous = service.ledger.currentContext(pid)!;
   assert(previous.session_ref);
 
@@ -160,6 +173,7 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   assert.equal(first.segment_id, previous.segment_id);
   assert.notEqual(first.session_ref, previous.session_ref);
   assert(requests[0]?.text.includes('回复：Prior Claude answer'));
+  assert(requests[0]?.text.includes(priorTask.id));
   assert.equal(await state(await say('remember earlier input')), 'processed');
   assert.equal(service.ledger.currentContext(pid)?.session_ref, first.session_ref);
   assert(requests.at(-1)?.text.includes('saved-seed-answer'));
@@ -210,23 +224,22 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     assert(requests[switchStart]?.text.includes(remembered), 'first native input should include ' + remembered);
   }
 
-  let dropped = Promise.withResolvers<void>();
   const tasks = () => service.ledger.listTasks({ projectId: pid });
   for (const failure of ['drop-before', 'drop-after'] as const) {
-    mode = failure;
-    dropped = Promise.withResolvers();
-    const input = await say(failure + '-commit');
-    await dropped.promise;
     const afterCommit = failure === 'drop-after';
-    assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
-    const context = service.ledger.currentContext(pid)!;
-    const home = context.marker;
-    const nativePid = Number(readFileSync(join(dataDir, 'router', `router-home-${home}`, 'fixture-pid'), 'utf8'));
-    assert(nativePid > 1);
-    process.kill(nativePid, 'SIGKILL');
+    mode = failure;
+    const fired = Promise.withResolvers<number>();
+    cut = { before: !afterCommit, fired };
+    const input = await say(failure + '-commit');
+    const nativePid = await fired.promise;
+    if (afterCommit) process.kill(nativePid, 'SIGKILL');
     mode = 'normal';
     assert.equal(await state(input), 'unverified');
     assert.equal(tasks().filter(task => task.title === 'After commit').length, Number(afterCommit));
+    const call = service.ledger.routerTurnTrace(pid, input, null).calls.find(row => row.name === 'create_task');
+    assert(call);
+    assert.equal(call.committed.filter(change => change.action === 'task.create').length, Number(afterCommit));
+    assert.equal(call.receipt_confirmed, false);
     assert.equal(service.ledger.quotaRetryUsed(input), false);
   }
   mode = 'replay';
@@ -276,14 +289,15 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
   }
 });
 
-function fixtureTool(mode: string, count: number, outside: string): { name: string; args: object } | undefined {
-  if (mode === 'repeat' && count < 2) {
+function fixtureTool(mode: string, text: string, count: number, outside: string): { name: string; args: object } | undefined {
+  if (mode === 'repeat' && count < 2 && text.includes('ask-repeat')) {
     return { name: 'mcp__tycho__create_task', args: { title: 'Probe task', goal: 'Probe task goal', operation_key: 'probe-create-v1' } };
   }
   if (count !== 0) return undefined;
-  if (mode === 'drop-after' || mode === 'replay') {
+  if (((mode === 'drop-before' || mode === 'drop-after') && text.includes(mode + '-commit'))
+    || (mode === 'replay' && text.includes('retry the committed operation'))) {
     return { name: 'mcp__tycho__create_task', args: { title: 'After commit', goal: 'Probe commit', operation_key: 'probe-commit-v1' } };
   }
-  if (mode === 'read') return { name: 'mcp__tycho__get_project', args: {} };
-  if (mode === 'denied') return { name: 'write', args: { file_path: outside, content: 'bad' } };
+  if (mode === 'read' && text.includes('remote lead')) return { name: 'mcp__tycho__get_project', args: {} };
+  if (mode === 'denied' && text.includes('ask-denied')) return { name: 'write', args: { file_path: outside, content: 'bad' } };
 }
