@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-[v1.6.1 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v161) 分开列出 100 个项目的本机列表请求耗时和浏览器等待时间。从 v1.6.0 升级前先备份，无需迁移账本。
+[v1.6.2 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v162) 介绍了两项修复。任务能选用同一账号下符合要求的后续条目，写库恢复后分管也能继续处理下一条消息。从 v1.6.1 升级前，先核对在途任务并备份，无需迁移账本。
 
 从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。
 
