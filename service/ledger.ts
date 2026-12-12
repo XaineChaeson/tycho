@@ -71,7 +71,7 @@ import {
   type TaskState,
 } from '../shared/task-semantics.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
-import { accountLabelOf, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
+import { accountLabelOf, isGatewayOwner, accountNameProblem, ACCOUNT_NAME_MAX_CHARS, LOGIN_ALIASES_SETTING_KEY, loginName as displayLogin, machineLoginName, NO_CREDENTIAL_TEXT, parseLoginAliases, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { NodeFacts, NodeSourceHead, NotStartedPhase } from '../shared/node-protocol.ts';
 import { sameConfig, loginConfig, machineConfig, inRange, machineAllowed } from '../runner/snapshot.ts';
 import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/types.ts';
@@ -9839,14 +9839,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return competenceReport(db, query);
     },
 
-    noteUsage(loginId: string | null, windows: readonly { window: string; used: number; resetsAt: string | null }[], credentialRef?: string | null, generation?: string | null): void {
+    noteUsage(loginId: string | null, windows: readonly { window: string; used: number; resetsAt: string | null }[],
+      credentialRef?: string | null, generation?: string | null, mode: 'merge' | 'replace' = 'merge',
+    ): void {
       write(() => {
         if (generation !== undefined && generation !== quotaGeneration(loginId)) return;
         if (windows.length === 0 || !loginExists(loginId)) return;
         if (credentialRef !== undefined && credentialRef !== credentialRefOf(loginId)) return;
         const at = nowIso();
         const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
-        const held = JSON.parse(row?.usage_json ?? '{}') as Record<string, Omit<UsageWindow, 'window'>>;
+        const held: Record<string, Omit<UsageWindow, 'window'>> = mode === 'replace' ? {} : JSON.parse(row?.usage_json ?? '{}');
         // Claude reports these on every answer: only figures that moved are news to a page.
         if (windows.some(({ window, used, resetsAt }) => held[window]?.used !== used || held[window]?.resets_at !== resetsAt)) db.noteNews();
         for (const { window, used, resetsAt } of windows) held[window] = { used, resets_at: resetsAt, at };
@@ -9903,15 +9905,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const old = JSON.parse(row?.identity_json ?? '{}') as Record<string, unknown>;
         const next: Record<string, unknown> = {};
         for (const key of keys) {
-          if (typeof old[key] === 'string' && old[key] !== '') next[key] = old[key];
+          const value = identity[key] === undefined ? old[key] : identity[key];
+          if (typeof value === 'string' && value !== '') next[key] = value;
         }
-        if (typeof old.quotaGeneration === 'string' && old.quotaGeneration !== '') next.quotaGeneration = old.quotaGeneration;
-        for (const key of keys) {
-          const value = identity[key];
-          if (value === undefined) continue;
-          if (value === null) delete next[key];
-          else next[key] = value;
-        }
+        // Changing endpoints can keep the same credential reference.
+        if (old.quotaOwner !== next.quotaOwner && (isGatewayOwner(old.quotaOwner) || isGatewayOwner(next.quotaOwner))) {
+          next.quotaGeneration = randomUUID();
+          clearQuota(loginId);
+        } else if (typeof old.quotaGeneration === 'string' && old.quotaGeneration !== '') next.quotaGeneration = old.quotaGeneration;
         const changed = (['quotaOwner', 'organizationId'] as const).some(k => old[k] && old[k] !== next[k]);
         if (!changed && typeof old.verifiedCatalog === 'string') next.verifiedCatalog = old.verifiedCatalog;
         const held = JSON.stringify(next);

@@ -1,3 +1,5 @@
+// Guards wallet and gateway probes against misattributed identity and invented balances.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +27,7 @@ test('dsh quota reader parses DeepSeek official /user/balance and New-API /v1/da
     rejectCredential(id: string) {
       rejected.push(id);
     },
+    quotaGeneration: () => null,
     accountCredentialRef: () => 'ref-1',
   };
 
@@ -179,4 +182,20 @@ test('the gateway identity includes its normalized endpoint and physical credent
   assert.notEqual(key, gatewayIdentityKey('dsh', 'https://gateway.example/b/v1', 'test-key'));
   assert.notEqual(key, gatewayIdentityKey('dsh', 'https://gateway.example/a/v1', 'other'));
   assert.notEqual(key, gatewayIdentityKey('gemini', 'https://gateway.example/a/v1', 'test-key'));
+});
+
+test('a missing custom key clears the owner and a failed usage request cannot report free quota', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-dsh-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'profiles', 'headless'), { recursive: true });
+  writeFileSync(join(dir, 'profiles', 'headless', 'cordis.patch.yml'), [
+    '- id: llm-pi-ai', '  config:', '    providers:', '      office:',
+    '        apiKeyEnv: OFFICE_KEY', '        baseURL: https://gateway.test/v1',
+    '- id: agent-default-model', '  config:', '    provider: office',
+  ].join('\n'));
+  const env = { DSH_HOME: dir };
+  assert.equal(readDshLocalIdentity(env)?.quotaOwner, null);
+  const result = await readDshMachineQuota({ env: { ...env, OFFICE_KEY: 'fixture' }, timeoutMs: 5000,
+    fetch: async url => String(url).endsWith('/subscription') ? Response.json({ hard_limit_usd: 100 }) : Response.json({}, { status: 503 }) });
+  assert.ok('problem' in result);
 });
