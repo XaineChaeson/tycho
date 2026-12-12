@@ -283,13 +283,12 @@ test('agent menu supports up/down reordering and identity editing (icon, emoji, 
   expect(a2Mark).toHaveAttribute('data-agent-identity-kind', 'emoji');
 
   // Edit a1 identity inline in Agent Settings page and verify topbar + sidebar sync together.
-  const settings = document.querySelector('[data-slot="v1-agent-settings"]') as HTMLElement;
-  await user.click(within(settings).getByRole('button', { name: '更换外观' }));
-  const editor = settings.querySelector('[data-slot="v1-agent-identity-editor"]') as HTMLElement;
-  await user.click(within(editor).getByRole('tab', { name: '图标' }));
-  await user.click(within(editor).getByRole('button', { name: '火箭' }));
-  await user.click(within(editor).getByRole('radio', { name: '翠绿' }));
-  await user.click(within(editor).getByRole('button', { name: '保存外观' }));
+  // The agent heading and sidebar can render before the lazy settings route.
+  await user.click(await screen.findByRole('button', { name: '更换外观' }));
+  await user.click(await screen.findByRole('tab', { name: '图标' }));
+  await user.click(screen.getByRole('button', { name: '火箭' }));
+  await user.click(screen.getByRole('radio', { name: '翠绿' }));
+  await user.click(screen.getByRole('button', { name: '保存外观' }));
 
   await waitFor(() => expect(backend.getAgents().find((a) => a.id === 'a1')?.identity).toEqual({
     kind: 'icon',
@@ -303,9 +302,8 @@ test('agent menu supports up/down reordering and identity editing (icon, emoji, 
   expect(a1SidebarMark).toHaveAttribute('data-agent-color', 'emerald');
 
   // Reset a1 identity back to deterministic non-gray auto color.
-  await user.click(within(settings).getByRole('button', { name: '更换外观' }));
-  const resetEditor = settings.querySelector('[data-slot="v1-agent-identity-editor"]') as HTMLElement;
-  await user.click(within(resetEditor).getByRole('button', { name: '恢复默认' }));
+  await user.click(await screen.findByRole('button', { name: '更换外观' }));
+  await user.click(await screen.findByRole('button', { name: '恢复默认' }));
   await waitFor(() => expect(backend.getAgents().find((a) => a.id === 'a1')?.identity).toBeNull());
   expect(topbar.querySelector('.project-mark')).toHaveAttribute('data-agent-color', deriveAgentColor('a1', '算力调度'));
   expect(topbar.querySelector('.project-mark')).not.toHaveAttribute('data-agent-color', 'slate');

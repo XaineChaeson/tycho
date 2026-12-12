@@ -19,6 +19,8 @@ In the Wiki reader and private room, follow a link by its page title. A section 
 
 In the agent’s Memory tab choose the project lead, a domain lead or a Worker on a machine. Inspect resident page text, available on-demand references, skill delivery and the assembled prompt. Use the selected run’s snapshot to answer a historical question.
 
+A fresh lead preview includes the complete exchanges from its current topic that fit the recovery budget. Select the project or domain lead you want to inspect.
+
 <span id="step-skills"></span>
 
 ## Check where a skill is available

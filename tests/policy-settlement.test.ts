@@ -1034,13 +1034,19 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   assert.equal(directMp.isError, true);
   assert.match(directMp.content[0]!.text, /只读模式/);
 
-  // Cross-project external blocks ALL 35 `CROSS_PROJECT_WRITE_TOOLS` (including `reply_to_inbound_source`, `message_project`, and all 4 config tools).
+  // Cross-project external uses both the read-only list and the source-specific permissions.
   const crossExtScope = { projectId: f.projectId, origin: 'external' as const, crossProject: { origin: 'external' as const } };
   const crossExtNames = tools.namesFor(crossExtScope);
   assert.equal(crossExtNames.includes('reply_to_inbound_source'), false);
   assert.equal(crossExtNames.includes('message_project'), false);
+  const ownerHistoryTools = new Set(['list_open_requests', 'list_unverified_requests']);
   const mounted = tools.namesFor({ projectId: f.projectId });
-  assert.deepEqual(crossExtNames.toSorted(), mounted.filter(name => CROSS_PROJECT_READ_ONLY_TOOLS.has(name)).toSorted());
+  assert.deepEqual(crossExtNames.toSorted(), mounted.filter(name => CROSS_PROJECT_READ_ONLY_TOOLS.has(name) && !ownerHistoryTools.has(name)).toSorted());
+  for (const name of ownerHistoryTools) {
+    assert.equal(directExtNames.includes(name), false);
+    assert.equal((await tools.call(name, {}, ROUTER, directExtScope)).isError, true);
+    assert.equal((await tools.call(name, {}, ROUTER, crossExtScope)).isError, true);
+  }
 
   // Stale `pauseEpoch` passed in scope refuses gated writes while still allowing read queries.
   const capturedEpoch = f.ledger.policy.pauseEpochTokenFor(f.projectId, null);

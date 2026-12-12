@@ -27,6 +27,7 @@ import type { NodeCommand, NodeLeadTurnStart } from '../shared/node-protocol.ts'
 import { writeProjectFileBytes } from '../service/project-files.ts';
 import { createSessionHost, type RemoteLeadTurnRunner, type RouterLaunch } from '../service/session-host.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
+import { routerMaterial, routerRecoveryScope } from '../service/router-material.ts';
 import { createNodes } from '../service/nodes.ts';
 import { bannerNotes, type RouterState } from '../shared/labels.ts';
 import { consoleApp } from './console-helpers.ts';
@@ -460,7 +461,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
 
   let mode: 'ok' | 'resume_refused_once' | 'poison_fail' | 'quota_failover' = 'ok';
   let launchExec: 'codex' | 'gemini' = 'codex';
-  const calls: { contextId: string; sessionRef: string | null; executor: string; input: string }[] = [];
+  const calls: { contextId: string; sessionRef: string | null; executor: string; input: string; material: string | undefined }[] = [];
   const published: { event: string; data: unknown }[] = [];
   const unverifiedNotices: string[] = [];
   const logs: string[] = [];
@@ -481,6 +482,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
         sessionRef: args.context.session_ref ?? null,
         executor: args.spec.executor ?? 'claude',
         input: args.inputText,
+        material: args.material?.text,
       });
       if (mode === 'ok') {
         args.onDraft?.(`streaming-${attempt}`);
@@ -517,6 +519,9 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
     quotaTarget: () => launchExec === 'gemini' ? { account_id: 'ml-gemini', problem: null } : undefined,
     remoteLeadTurn: remoteRunner,
     toolNames: [],
+    material: (projectId, leadId, turn, hide) => routerMaterial(f.ledger, projectId, 64 * 1024, {
+      leadId, ...routerRecoveryScope(f.ledger, turn, hide),
+    }),
     turnTimeoutMs: () => 15_000,
     initTimeoutMs: () => 15_000,
     interruptGraceMs: () => 5_000,
@@ -554,6 +559,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   assert.equal(out1.channel, 'console', 'internal wakeup reply must route to console');
   const ctx1 = f.ledger.currentContext(f.projectId, lead.id)!;
   assert.equal(ctx1.session_ref, 'sess-1');
+  assert.doesNotMatch(calls[0]!.material!, /当前话题的近期对话|任务已结算，转为 待验收/);
 
   // Artificially exceed contextTokens limit (200k) -> next turn MUST rotate context!
   f.ledger.touchContext(ctx1.id, 300_000);
@@ -586,6 +592,9 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   session.kick();
   await waitUntil(() => f.ledger.getMessage(m3.id).state === 'processed');
   assert.equal(attempt, 2, 'resumeRefused must retry exactly once on a fresh context');
+  assert.equal(calls.at(-2)?.material, undefined);
+  assert.match(calls.at(-1)!.material!, /下一轮应自动轮换上下文.*done-codex-2/);
+  assert.doesNotMatch(calls.at(-1)!.material!, /测试续接被拒自动重建/);
   const ctx3 = f.ledger.currentContext(f.projectId, lead.id)!;
   assert.notEqual(ctx3.id, ctx2.id);
 

@@ -216,7 +216,7 @@ export interface SessionHostOptions {
   // (service/router-material.ts `routerWikiCitations`).
   residentCitations?: (projectId: string, leadId?: string | null) => string[];
   // What a new context starts from (§3), built when it is about to be sent.
-  material?: (projectId: string, leadId?: string | null) => Material;
+  material?: (projectId: string, leadId: string | null, turn: Pick<Turn, 'message' | 'attached'>, hide: (text: string) => string) => Material;
   // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
   remoteLeadTurn?: RemoteLeadTurnRunner;
   // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
@@ -2068,8 +2068,8 @@ export function createSessionHost(options: SessionHostOptions) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
       try {
-        material = options.material?.(d.projectId, d.leadId) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
         const hide = hider([d.proc.secret, d.proc.token], REDACTED);
+        material = options.material?.(d.projectId, d.leadId, current, hide) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
         ledger.recordMaterial(d.proc.context.id, { at: new Date().toISOString(), ...material, text: routerTurnText(material.text, hide) });
       } catch (err) {
         log(`准备负责人的恢复材料失败：${String(err)}`);
@@ -2523,8 +2523,8 @@ export function createSessionHost(options: SessionHostOptions) {
           const hide = hider([spec.token], REDACTED);
           let material: Material | null = null;
           if (needsMaterial) {
-            material = options.material?.(d.projectId, d.leadId) ?? {
-              text: `${INTERNAL_PREFIX} 这是新开的分管负责人上下文，之前的对话上下文已经没有了。`,
+            material = options.material?.(d.projectId, d.leadId, taken, hide) ?? {
+              text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`,
               knowledge: [],
               more_requests: false,
             };

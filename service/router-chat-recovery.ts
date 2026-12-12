@@ -1,0 +1,58 @@
+import type { Ledger } from './ledger.ts';
+import type { RecoveryChatRow } from './message-recovery.ts';
+
+const CHAT_RECOVERY_MESSAGES = 12;
+const CHAT_RECOVERY_BYTES = 12 * 1024;
+const HEADING = '## 当前话题的近期对话（账本历史，仅供理解本轮。助手答复是当时的说法，事项是否完成以账本及现场为准。）';
+const OMITTED = '更早或超限的问答见控制台当前话题的聊天记录。未结事项仍按下文的任务、待核实请求或未闭合要求查询。';
+
+export function recentRouterChat(
+  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'>,
+  projectId: string,
+  segmentId: string,
+  leadId: string | null,
+  materialBytes: number,
+  clean: (text: string) => string,
+): { text: string; omitted: boolean } | null {
+  const limit = Math.min(CHAT_RECOVERY_BYTES, Math.floor(materialBytes / 4));
+  const rows = ledger.recoveryChatRows(projectId, segmentId, leadId, CHAT_RECOVERY_MESSAGES + 1, limit);
+  const anchors = ledger.confirmedTurnMessageIds(rows);
+  const groups = new Map<string, RecoveryChatRow[]>();
+  for (const row of rows) {
+    // A legacy row with its own final reply can stand on the direct reply link.
+    const id = anchors.get(row.id) ?? (row.reply_id ? row.id : null);
+    if (id === null) continue;
+    const group = groups.get(id) ?? [];
+    group.push(row);
+    groups.set(id, group);
+  }
+
+  const lines: string[] = [];
+  let messages = 0;
+  let used = Buffer.byteLength(HEADING + '\n' + OMITTED);
+  let omitted = rows.length > CHAT_RECOVERY_MESSAGES;
+  // Rows inside a turn arrived after its anchor. A cut through those rows leaves
+  // no anchor in the window, so we never copy just the surviving half of the turn.
+  for (const [id, inputs] of [...groups].sort(([a], [b]) => a < b ? 1 : -1)) {
+    const head = inputs.at(-1)!;
+    if (head.id !== id || head.reply_id === null) continue;
+    if (messages + inputs.length + 1 > CHAT_RECOVERY_MESSAGES || head.reply_text === null || inputs.some(row => row.text === null)) {
+      omitted = true;
+      break;
+    }
+    const line = JSON.stringify({
+      用户: [...inputs].reverse().map(row => clean(row.text!)),
+      负责人: clean(head.reply_text),
+    });
+    const bytes = Buffer.byteLength(line) + 1;
+    if (used + bytes > limit) {
+      omitted = true;
+      break;
+    }
+    messages += inputs.length + 1;
+    used += bytes;
+    lines.unshift(line);
+  }
+  if (!lines.length && !omitted) return null;
+  return { text: [HEADING, ...lines, ...(omitted ? [OMITTED] : [])].join('\n'), omitted };
+}

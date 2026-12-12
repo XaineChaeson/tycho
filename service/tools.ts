@@ -141,12 +141,12 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   list_leads: { capability: 'leads', actionKind: 'read_query', scope: 'project_router', crossProjectReadOnly: true },
   list_logins: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_machines: { capability: 'machines', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_open_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_open_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true, allowExternal: false },
   list_pools: { capability: 'pool', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_project_files: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_tasks: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_triggers: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_unverified_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_unverified_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true, allowExternal: false },
   list_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_group_context: { capability: 'group', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_project_file: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
@@ -1210,7 +1210,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             tier: task.tier,
             ...sourceFields(task), ...reviewFields(ledger, task) },
           runs: runs.map((run) => ({ ...runView(run, (id) => logins.get(id)?.name), report_files: reportFilesOf(run, ledger.runReport(run.id)), placed_by: ledger.placementOf(run.id) ?? null, login_id: run.login_id === null ? run.login_name : nameOf(run.login_id) })),
-          owner_requests: ledger.taskOwnerRequests(task_id).map(requestView),
+          owner_requests: ledger.taskOwnerRequests(task_id, { leadId: here.leadId ?? null, origin: here.origin }).map(requestView),
           inputs: ledger.listInputs(task_id),
           feedback: ledger.listTaskFeedback(task_id),
           approvals: ledger.listApprovals(task_id).map(({ questions_json, answers_json, ...approval }) => ({
@@ -1588,7 +1588,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({ after: described('上一页最后一条的消息编号') }),
       run({ after }, _ctx, here) {
         const limit = effectiveOpenRequestsPage();
-        const page = ledger.openRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, ...(here.leadId ? { leadId: here.leadId } : {}) });
+        const page = ledger.openRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, leadId: here.leadId ?? null });
         return json({ requests: page.map(requestView), next_after: page.length === limit ? page.at(-1)!.id : null });
       },
     },
@@ -1599,7 +1599,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({ after: described('上一页最后一条的消息编号') }),
       run({ after }, _ctx, here) {
         const limit = effectiveOpenRequestsPage();
-        const page = ledger.unverifiedRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, ...(here.leadId ? { leadId: here.leadId } : {}) });
+        const page = ledger.unverifiedRequests(here.projectId, { ...(after === undefined ? {} : { after }), limit, leadId: here.leadId ?? null });
         return json({
           requests: page.map((row) => ({ ...requestView(row), committed: ledger.listChanges({ messageId: row.id }).filter(({ action }) => !action.startsWith('message.')).map(({ action, task_id, at }) => ({ action, task_id, at })) })),
           next_after: page.length === limit ? page.at(-1)!.id : null,
@@ -2242,7 +2242,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
 
       const { origin, eventConstraints, rootEventId } = resolveScopePolicy(here, ctx);
       if (origin === 'external' && decl.allowExternal === false) {
-        return refused(`本回合在只读模式下处理外部来源消息，配置与安全卡工具 ${name} 已被机械隔离禁止访问。`);
+        return refused(`本回合在只读模式下处理外部来源消息，此来源无法使用工具 ${name}。`);
       }
       const auth = ledger.policy.authorizeActionFor({
         projectId: here.projectId,
