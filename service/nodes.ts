@@ -1,5 +1,6 @@
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
+import { machineRunReports } from './node-run-reports.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
@@ -207,7 +208,7 @@ interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
 // A command before the hub gives it its id.
 type NodeCommandInput = NodeCommand extends infer T ? (T extends { id: string } ? Omit<T, 'id'> : never) : never;
 
-interface NodeLedger {
+interface NodeLedger extends Pick<Ledger, 'getMachine' | 'settledForeignNodeRun'> {
   getMachineLogin: Ledger['getMachineLogin'];
   loginState: Ledger['loginState'];
   noteMachineIdentity: Ledger['noteMachineIdentity'];
@@ -220,7 +221,6 @@ interface NodeLedger {
   noteQuota(loginId: string, windows: readonly { window: string; used: number; resetsAt: string | null }[], readAt: string, resultChanged?: boolean, order?: 'reading' | 'selection'): void;
   machineByNodeToken(hash: string): MachineRecord | undefined;
   machineByNodeId(nodeId: string): MachineRecord | undefined;
-  getMachine(id: string): MachineRecord | undefined;
   listMachines?: Ledger['listMachines'];
   nodePools?: Ledger['nodePools'];
   // `local`: let in by this host's own token, not by the owner (nodes.md §1.1 step 2).
@@ -1662,7 +1662,7 @@ export function createNodes(options: NodeOptions) {
 
     // What the machine last said was alive on it, for the pages. Not evidence for a
     // judgment: that is asked for when it is needed.
-    reportedRuns: (machineId: string): NodeRunSummary[] => online.get(machineId)?.runs ?? [],
+    reportedRuns: (machineId: string): NodeRunSummary[] => machineRunReports(ledger, machineId, online.get(machineId)),
 
     // What the machine last said about its own executors, for the pages and for a check that
     // cannot ask it now. Null is "it has not said", never "nothing is installed there".

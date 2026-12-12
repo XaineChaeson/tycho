@@ -47,6 +47,11 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
     endedNodeRun(taskId: string, runId: string): boolean {
       return !!db.get("SELECT 1 FROM run WHERE id=? AND task_id=? AND state='ended' AND machine_id IS NOT NULL AND node_id IS NOT NULL", runId, taskId);
     },
+    settledForeignNodeRun(taskId: string, runId: string, machineId: string, nodeId: string): boolean {
+      return !!db.get(`SELECT 1 FROM run r JOIN machine source ON source.id = r.machine_id AND source.node_id = r.node_id
+        WHERE r.id = ? AND r.task_id = ? AND r.state = 'ended' AND r.ended_at IS NOT NULL
+          AND r.machine_id != ? AND r.node_id != ? AND r.node_id != ''`, runId, taskId, machineId, nodeId);
+    },
     latestRunMeta,
     listTaskStates: (ids?: readonly string[]) => streamStates('task', ids),
     runStates: (ids: readonly string[]) => streamStates('run', ids),
