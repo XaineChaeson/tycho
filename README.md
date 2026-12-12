@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-Upgrading from v1.4.2? See the account routing, chat continuation and Wiki defaults in the [v1.5.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v150).
+Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 

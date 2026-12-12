@@ -44,6 +44,9 @@ test('清单：运行要用的都在，不该有的都不在', (t) => {
   for (const needed of [
     'package.json',
     'cli/main.ts',
+    'cli/provider-probe.ts',
+    'node/provider-probe.ts',
+    'service/provider-probe.ts',
     'service/main.ts',
     'service/restore.ts',
     'service/router-prompt.md',

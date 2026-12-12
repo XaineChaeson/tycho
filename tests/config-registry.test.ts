@@ -58,9 +58,10 @@ test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, los
   assert.equal(V69_SCHEMA_VERSION, 69);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string; tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.version, '1.5');
+  assert.equal(pkg.version, '1.6');
   assert.equal(pkg.tycho.ledger, 71);
   assert.ok(pkg.tycho.basis.includes('70 → 71'));
+  assert.ok(pkg.tycho.basis.includes('v1.5.0 → v1.6.0'));
 
   const P1 = '01M9PROJ000000000000000001';
   const legacyItems = [

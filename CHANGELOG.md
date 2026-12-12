@@ -7,6 +7,17 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-13
+
+- **Chat and history.** Choose an executor, model and effort for a topic or task. Each accepted input keeps its choice. Compare requested and confirmed settings in the receipt. Link a closed topic for the same project and lead without moving its messages. Speed selection remains unavailable. [#187](https://github.com/XaineChaeson/tycho/pull/187) · [#190](https://github.com/XaineChaeson/tycho/pull/190)
+- **Accounts.** Routers and leads can follow verified subscriptions across eligible logins. A quota interruption permits one automatic continuation per input with evidence of zero side effects. Gateway balances stay separate when ownership is uncertain. [#169](https://github.com/XaineChaeson/tycho/pull/169) · [#183](https://github.com/XaineChaeson/tycho/pull/183)
+- **Recovery and dispatch.** Unrelated work can resume while the Host checks individual machines, pools and leads. Reconcile uncertain launches and notification deliveries before retrying. Remote stop requests survive a restart within their original deadline. [#180](https://github.com/XaineChaeson/tycho/pull/180) · [#189](https://github.com/XaineChaeson/tycho/pull/189) · [#192](https://github.com/XaineChaeson/tycho/pull/192)
+- **Updates.** Release promotion resumes from a local checkpoint. The installer tracks each handoff. Executor updates reconcile interrupted attempts with the original node. [#168](https://github.com/XaineChaeson/tycho/pull/168) · [#184](https://github.com/XaineChaeson/tycho/pull/184) · [#188](https://github.com/XaineChaeson/tycho/pull/188)
+- **Wiki.** Trace patrols, consolidation runs and scheduled writes to recorded commits and reverts. [#186](https://github.com/XaineChaeson/tycho/pull/186)
+- **Managed gateway checks.** A locally approved, isolated check exchanges fixed phrases on two tiers. The candidate receives no account credentials. Production preview remains disabled. dsh remains Worker-only. [#193](https://github.com/XaineChaeson/tycho/pull/193)
+
+Back up and upgrade the Host first. v1.5.0 and v1.6.0 share ledger schema 71 and node protocol 7. Nodes upgrading from v1.5.0 must wait for idle. Desktop stays at 0.2.5. Before a planned rollback, drain work, disable automatic updates, reconcile pending operations, unlink topics, clear choices and back up the current ledger.
+
 ## [1.5.0] - 2026-12-11
 
 - **Task dispatch.** A lead can use `list_logins` with `include_models` and give a task an ordered `route` of project logins with optional model and effort overrides. Dispatch rechecks eligibility. If every entry is unavailable, the task queues. Tasks without a route retain their slot order and executor preferences. [#166](https://github.com/XaineChaeson/tycho/pull/166)
