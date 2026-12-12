@@ -83,13 +83,15 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     await expect(waiting).toBeVisible();
     await expect(fleet.getByText('正在核对原节点的安装回执，不会重复安装。')).toBeVisible();
     if (process.env.TYCHO_FLEET_SHOTS) {
-      for (const [width, height] of [[1440, 900], [1920, 1080], [390, 844]] as const) {
+      for (const [width, height] of [[390, 844], [1440, 900], [1920, 1080]] as const) {
         await page.setViewportSize({ width, height });
-        await waiting.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+        // Keep the first version column clear of the sticky machine column on touch screens.
+        await waiting.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
         await page.evaluate(() => document.fonts.ready);
         expect(await fleet.innerText()).not.toMatch(bareId);
         await page.screenshot({ path: join(process.env.TYCHO_FLEET_SHOTS, 'fleet-' + width + '.png') });
       }
+      await page.setViewportSize({ width: 390, height: 844 });
     }
     const request = page.waitForRequest(req => req.url().endsWith('/api/executors/updates/run'));
     await batch.tap();
@@ -804,6 +806,7 @@ for (const [width, height] of widths) {
           await shot(width + '-machines.png');
           await matrix.getByRole('button', { name: '升级落后节点（1）' }).click();
           await expect(page.getByRole('dialog')).toContainText('WS-OFFICE-ALPHA');
+          await expect(page.getByRole('dialog')).toContainText('0.172.0');
           await expect(page.getByRole('dialog')).not.toContainText('devubuntu-node');
           await shot(width + '-update-scope.png');
           const writes: unknown[] = [];
@@ -813,7 +816,10 @@ for (const [width, height] of widths) {
           });
           await page.getByRole('dialog').getByRole('button', { name: '确认升级' }).click();
           await expect(page.getByRole('status').filter({ hasText: '已提交 1 个升级任务' })).toBeVisible();
-          expect(writes).toEqual([{ executor: 'codex', machine_ids: ['WS-OFFICE-ALPHA'], outdated_only: true }]);
+          expect(writes).toEqual([{
+            executor: 'codex', machine_ids: ['WS-OFFICE-ALPHA'], outdated_only: true,
+            target_version: '0.172.0', approvals: [[uid(100), 'codex-cli 0.170.0', null]],
+          }]);
           let savedPolicy = { enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: {} };
           await page.route('**/api/executors/updates', route => route.fulfill({ json: {
             policy: savedPolicy, upstream: {}, jobs: [], active_by_key: {},
