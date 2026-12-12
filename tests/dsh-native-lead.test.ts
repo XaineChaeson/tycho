@@ -191,7 +191,6 @@ test('patched native dsh uses normal settings and chat for all four placement/sc
     assert.equal(leadResponse.status, 201);
     const { lead } = await leadResponse.json() as { lead: { id: string } };
     leadId = lead.id;
-    const leadEndpoint = projectEndpoint + '/leads/' + lead.id;
     assert.equal(await state(await say('first host lead', lead.id)), 'processed');
     assert(service.ledger.currentContext(pid, lead.id)?.session_ref);
 
