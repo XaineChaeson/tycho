@@ -80,6 +80,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 
 ## Documentation
 
+When you say “continue” after a lead change, the lead can look up the proposal behind a short reply, later corrections and attachment references in the same topic, even before a task exists. The lead checks committed actions and tool acknowledgements separately. [How the lead recovers context](https://xainechaeson.github.io/tycho/en/explain/memory/)
+
 [Follow a dispatch](https://xainechaeson.github.io/tycho/en/how/trace-run/) · [Connect accounts and nodes](https://xainechaeson.github.io/tycho/en/how/connect-machine/) · [Back up and restore](https://xainechaeson.github.io/tycho/en/how/operate-host/) · [Command and settings reference](https://xainechaeson.github.io/tycho/en/reference/)
 
 [Releases](https://github.com/XaineChaeson/tycho/releases) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Architecture](docs/design/terminal-architecture.md) · [MIT license](LICENSE)

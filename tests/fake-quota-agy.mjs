@@ -21,6 +21,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
   }
   const input = msg.params.prompt.map(block => block.text ?? '').join('');
   let reply = 'ok';
+  if (input.startsWith('列出五项建议')) reply = '一、月桂 二、冬青 三、海棠 四、松柏 五、紫藤';
+  if (input === '同意这五项') {
+    return emit({ id: msg.id, error: { code: -32000, message: 'RESOURCE_EXHAUSTED (code 429): ' + exhaustion } });
+  }
   if (input === '最近一次用了什么代号') {
     const gate = process.env.TYCHO_FIXTURE_CHAT_LOG;
     writeFileSync(gate + '.gemini-started', '');

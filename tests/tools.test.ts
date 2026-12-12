@@ -1387,3 +1387,59 @@ test('project login reads hide foreign invite keys and count shared capacity glo
     }
   }
 });
+
+test('list_open_requests can page back to the exact oversized proposal and read masked chunks only in this topic', async t => {
+  const { f, projectId, call, messageId, here } = setup(t);
+  f.ledger.takeNextTurn(projectId);
+  const plan = '一、山茶\n二、玉兰\n' + '中文🌱'.repeat(7500) + '\n三、桂花\n四、木棉\n五、白杨';
+  const reply = f.ledger.writeOutbound({ channel: 'console', final: true, text: plan + '\nCookie: fixture-only', replyTo: messageId });
+  f.ledger.finishMessage(messageId, 'processed');
+  const put = (text: string) => {
+    const row = f.ledger.receiveMessage({ projectId, channel: 'console', externalId: text, actor: 'user', text });
+    f.ledger.takeNextTurn(projectId);
+    f.ledger.finishMessage(row.id, 'processed');
+    return row;
+  };
+  const yes = put('同意上述安排');
+  for (let i = 0; i < 55; i++) put('普通消息' + i);
+  put('最新更正，白杨取消');
+  const material = routerMaterial(f.ledger, projectId, 8192);
+  assert.ok(Buffer.byteLength(material.text) <= 8192);
+  assert.match(material.text, /最新更正/);
+  assert.match(material.text, /list_open_requests.*evidence/);
+  assert.ok(material.more_requests);
+  let before: string | null = null;
+  const ids: string[] = [];
+  do {
+    const response = await call('list_open_requests', { evidence: true, ...(before ? { before } : {}) });
+    assert.equal(response.isError, false, response.text);
+    assert.ok(Buffer.byteLength(response.text) <= 12288);
+    const page = JSON.parse(response.text);
+    for (const row of page.requests) {
+      assert.ok(!ids.includes(row.id));
+      ids.push(row.id);
+      if (row.id === yes.id) assert.equal(row.previous.id, reply.id);
+    }
+    before = page.next_before;
+  } while (before);
+  assert.equal(ids.length, 58);
+  let restored = '';
+  let offset: number | null = 0;
+  do {
+    const response = await call('list_open_requests', { read_id: reply.id, offset });
+    assert.equal(response.isError, false, response.text);
+    assert.ok(Buffer.byteLength(response.text) <= 12288);
+    const chunk = JSON.parse(response.text);
+    assert.ok(chunk.text.length && !chunk.text.includes('�'));
+    restored += chunk.text;
+    offset = chunk.next_offset;
+  } while (offset !== null);
+  assert.ok(restored.startsWith(plan));
+  assert.doesNotMatch(restored, /fixture-only/);
+  const lead = f.ledger.createLead(projectId, { name: '分管' }, USER);
+  for (const scope of [{ ...here, leadId: lead.id }, { ...here, projectId: f.projectId }, { ...here, origin: 'external' as const }]) {
+    assert.ok((await call('list_open_requests', { read_id: reply.id }, scope)).isError);
+  }
+  f.ledger.newTopic(projectId, USER);
+  assert.ok((await call('list_open_requests', { read_id: reply.id })).isError);
+});

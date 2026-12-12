@@ -13,7 +13,7 @@ export function recentRouterChat(
   leadId: string | null,
   materialBytes: number,
   clean: (text: string) => string,
-): { text: string; omitted: boolean } | null {
+): { text: string; omitted: boolean; included: Set<string> } | null {
   const limit = Math.min(CHAT_RECOVERY_BYTES, Math.floor(materialBytes / 4));
   const rows = ledger.recoveryChatRows(projectId, segmentId, leadId, CHAT_RECOVERY_MESSAGES + 1, limit);
   const anchors = ledger.confirmedTurnMessageIds(rows);
@@ -28,6 +28,7 @@ export function recentRouterChat(
   }
 
   const lines: string[] = [];
+  const included = new Set<string>();
   let messages = 0;
   let used = Buffer.byteLength(HEADING + '\n' + OMITTED);
   let omitted = rows.length > CHAT_RECOVERY_MESSAGES;
@@ -51,8 +52,10 @@ export function recentRouterChat(
     }
     messages += inputs.length + 1;
     used += bytes;
+    for (const row of inputs) included.add(row.id);
+    included.add(head.reply_id);
     lines.unshift(line);
   }
   if (!lines.length && !omitted) return null;
-  return { text: [HEADING, ...lines, ...(omitted ? [OMITTED] : [])].join('\n'), omitted };
+  return { text: [HEADING, ...lines, ...(omitted ? [OMITTED] : [])].join('\n'), omitted, included };
 }

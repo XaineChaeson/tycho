@@ -94,6 +94,7 @@ import {
   isProjectFileKind,
   isRasterImageMime,
   MAX_IMAGE_FILE_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   MAX_PROJECT_FILE_BYTES,
   normalizeProjectFileMime,
   normalizeProjectFileName,
@@ -200,7 +201,6 @@ const HASHED_CACHE = 'private, max-age=31536000, immutable';
 // and a style attribute written in markup is refused. A <style> element is allowed:
 // the console's component library adds one of its own when a dialog opens.
 const CONSOLE_POLICY = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:";
-const MAX_MESSAGE_ATTACHMENTS = 8;
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -927,7 +927,7 @@ export function createHttp(options: HttpOptions) {
           { actor: 'router', messageId, messageIds, toolCallId },
           {
             projectId,
-            leadId, mountedTools,
+            leadId, mountedTools, redact,
             origin,
             ...(eventConstraints === undefined ? {} : { eventConstraints }),
             ...(rootEventId === undefined ? {} : { rootEventId }),
@@ -4489,7 +4489,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin, mountedTools: stillValid.mountedTools,
+          origin: batch.origin, mountedTools: stillValid.mountedTools, redact,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),
