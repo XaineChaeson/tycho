@@ -44,11 +44,11 @@ export function loginStandings(ledger: Ledger, store: LoginStore, candidates: re
 
 // Match the stored matrix against all verified identities. Only authorized candidates
 // are returned; a pin bypasses slot priority, as it does at Run creation.
-export function taskCandidates(ledger: Ledger, store: LoginStore, task: TaskRow) {
+export function taskCandidates(ledger: Ledger, store: LoginStore, task: TaskRow, browsing=false) {
   const failover = ledger.earlyFailoverPlacement(task);
   const allowed = failover?.loginIds ?? ledger.loginPool(task).ids;
   if (task.login_id !== null && !allowed.includes(task.login_id)) return [];
-  const raw = ledger.routeLogins(task, candidateLogins(task, allowed, store, ledger.loginOrder(task.tier, task.project_id)));
+  const raw = ledger.routeLogins(task, candidateLogins(task, allowed, store, ledger.loginOrder(task.tier, task.project_id)),browsing);
   if (task.login_id !== null || !task.tier) return raw;
   const slots = ledger.taskDispatchPolicy(task.tier, task.project_id).slots;
   if (!slots) return raw;

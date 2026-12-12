@@ -25,11 +25,13 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 ## Resume your draft after reading history
 
-Start a draft in **Current chat #2**. Click the picker beneath the composer or press Tab to reach it and open the list with your keyboard. Choose **Past chat #1** or the read-only unsegmented history.
+Open the model button by the composer. Browse executors and pick a model. Reopen the menu to choose a supported reasoning effort. The selection applies from your next new message onward. Choose **Follow default** to clear it.
 
-Focus moves to **Back to current chat** above the messages. Press Enter or click the link to return to #2 and continue your draft. Refresh keeps the history view open. Browser Back and Forward retrace the chats you visited.
+Scroll up in the same chat after a change of executor, login or native context. Jumping to the latest message only scrolls. Your draft and delivery target stay in place.
 
-To start a separate topic, choose **New chat** beside the current composer and confirm. The previous conversation then appears in the history picker.
+Open **Topic history** by mouse or with Tab and Enter. Browse by date or search for a message and jump to it. Independent topics open read-only. Use **Back to current chat** to resume your draft. Refresh, Back and Forward preserve history navigation. **Earlier records** contains messages without a known topic.
+
+If you started another topic just to switch executors, preview the old topic and its message count. Choose **Link to current topic** to include it in chronological order and make recent exchanges available during recovery. **Unlink topic** in the same preview removes the association. The original records remain intact. To start independently, choose **New chat** and confirm.
 
 ## Organize sidebar groups and agent icons
 

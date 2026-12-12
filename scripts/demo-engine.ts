@@ -179,6 +179,8 @@ export default function activateDemo(INITIAL, locale) {
     const conv = db['/api/projects/' + projectId + '/conversation?meta_only=1' + scope];
     if (!conv || !text) return unsupported();
     const segId = conv.segment || null;
+    const view = db['/api/projects/'+projectId+'/chat-model'+(leadId?'?lead='+encodeURIComponent(leadId):'')];
+    const receipt = view && {executor:view.executor,requested:view.requested,confirmed:{}};
     const now = new Date().toISOString();
     const inId = uid('msg_in');
     const inMsg = {
@@ -246,6 +248,7 @@ export default function activateDemo(INITIAL, locale) {
         project_id: projectId, lead_id: leadId, segment_id: segId,
       };
       inMsg.state = 'processed';
+      if(receipt)inMsg.router_receipt=receipt;
       appendMessage(projectId, inMsg);
       appendMessage(projectId, outMsg);
       emitSSE('task', { id: newTaskId, state: 'running' });
@@ -283,7 +286,7 @@ export default function activateDemo(INITIAL, locale) {
       return nativeFetch(input, init);
     }
 
-    if (method !== 'GET' && parsed.search) return unsupported();
+    if (method !== 'GET' && parsed.search && !parsed.pathname.endsWith('/chat-search') && !parsed.pathname.endsWith('/chat-model')) return unsupported();
     let body = {};
     if (init && typeof init.body === 'string') {
       try { body = JSON.parse(init.body); } catch {}
@@ -304,6 +307,24 @@ export default function activateDemo(INITIAL, locale) {
       return jsonRes({ ok: true });
     }
 
+    if (parsed.pathname.endsWith('/chat-model')) {
+      const view=db[pathWithQuery];
+      if(method==='GET')return jsonRes(view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null});
+      if(method!=='PUT'||!view||body.history!==undefined)return unsupported();
+      const choice=body.selection;
+      if(choice&&!view.groups.some(g=>g.executor===choice.executor&&g.models.some(m=>m.id===choice.model&&(!choice.effort||m.efforts.includes(choice.effort)))))return unsupported();
+      view.selection=choice;
+      view.requested=choice||view.inherited;
+      return jsonRes(view);
+    }
+    if(method==='POST'&&parsed.pathname.endsWith('/chat-search')){
+      const lead=parsed.searchParams.get('lead');
+      const meta=db[parsed.pathname.replace('/chat-search','/conversation?meta_only=1')+(lead?'&lead='+encodeURIComponent(lead):'')];
+      if(!meta)return unsupported();
+      const rows=meta.segments.flatMap(seg=>db['/api/messages?segment='+seg.id+'&limit=50']?.messages||[]);
+      return jsonRes(rows.filter(m=>m.channel==='console'&&m.text?.toLowerCase().includes(body.query.toLowerCase()))
+        .reverse().slice(0,30).map(m=>({id:m.id,segment_id:m.segment_id,excerpt:m.text.slice(0,96)})));
+    }
     // Handle live interactive mutations
     if (method === 'POST' && parsed.pathname === '/api/inbox/review') {
       const cards = db['/api/approvals']?.approvals || [];

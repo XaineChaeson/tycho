@@ -421,14 +421,15 @@ test('closed segments keep the companion control and can return to the writable 
     }
     return undefined;
   }));
-  await user.selectOptions(await screen.findByLabelText('切换历史对话'), 'old');
+  await user.click(await screen.findByRole('button',{name:'历史话题'}));
+  await user.click(await screen.findByRole('button',{name:/查看话题/}));
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
   const toggle = screen.getByRole('button', { name: '收起伴随栏' });
   await user.click(toggle);
   expect(toggle).toHaveFocus();
   await user.keyboard('{Control>}{Alt>}b{/Alt}{/Control}');
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await user.selectOptions(screen.getByLabelText('切换历史对话'), 'current');
+  await user.click(screen.getByRole('link',{name:'返回当前对话'}));
   expect(await screen.findByRole('textbox')).toBeEnabled();
 });
 
@@ -557,9 +558,10 @@ test('a legacy segment opens the read-only record for its agent and the response
     if (call.path.startsWith('/api/projects/reader/conversation')) return { project: agent, segment: 'seg', writable: true, legacy: 3, segments: [{ id: 'seg', state: 'current', seq: 1 }] };
     return undefined;
   }));
-  const identity = await screen.findByRole('link', { name: /订阅 A.*轻量档/ });
+  const identity = await screen.findByRole('link', { name: /当前响应.*订阅 A/ });
   expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
-  await user.selectOptions(screen.getByRole('combobox', { name: /切换历史对话/ }), 'legacy');
+  await user.click(screen.getByRole('button',{name:'历史话题'}));
+  await user.click(await screen.findByRole('button',{name:/早期记录/}));
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
   expect(await screen.findByRole('heading', { name: '未分段的历史对话（只读）' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();

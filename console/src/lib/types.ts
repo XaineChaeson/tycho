@@ -236,6 +236,7 @@ export interface Approval {
 export interface ExecutionModel { name: string; source: 'reported' | 'configured'; }
 
 export interface Run {
+  worker_receipt?:import('@shared/router-model.ts').RouterModelReceipt;
   model?: ExecutionModel | null;
   id: string;
   task_id: string;
@@ -1307,6 +1308,7 @@ export interface Conversation {
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
   lead_id?: string | null;
   segments: Segment[];
+  linked?:string[];
   segment: string | null;
   writable: boolean;
   messages_total?: number;

@@ -30,7 +30,7 @@
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - 控制台用 React、TypeScript、Vite、shadcn/ui 与 TanStack Query，离线分发构建产物。分离列表扫描和详情阅读，按生命周期决定可见集合。宽屏正文靠左，表格与代码块可使用整栏。石板灰表面、靛蓝交互色与状态色统一归 tokens.css，共用纯函数归 shared。[控制台设计](docs/design/console.md) · [交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- 派发与线程共用图、泳道、列表，按账本父子与复核绑定连线。已结束工作按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。草稿按智能体、分管和话题保留，主聊、侧问和任务各存阅读位置。历史段入地址，常显返回入口。书签见 [控制台设计](docs/design/console.md)。
+- 派发与线程共用图、泳道、列表，按账本父子与复核绑定连线。已结束工作按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。草稿按智能体、分管和话题保留，主聊、侧问和任务各存阅读位置。历史话题预览可逆关联，原段归属不动。书签见 [控制台设计](docs/design/console.md)。
 - 快捷额度与机器恢复显示见 [控制台设计](docs/design/console.md)。控制台类型检查同时检查未使用的变量和参数。
 - **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
 
@@ -39,7 +39,7 @@
 - **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。Run 冻结有效值。负责人独立选模逐轮验目录，回执分请求与确认，见[档位](docs/design/roles-and-tiers.md)。
+- 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。Run 冻结有效值。负责人和任务在[原聊天](docs/design/chat-continuity.md)选模，受理冻结、运行复验。回执分请求与确认，见[档位](docs/design/roles-and-tiers.md)。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。

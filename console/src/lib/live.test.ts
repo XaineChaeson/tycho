@@ -325,7 +325,7 @@ test('a POST acknowledgement releases the box without SSE and its row is shown o
   f.stream().emit('message', inbound('01', '你好', 'received'));
   expect(f.live.getState().sending).toBeNull();
   expect(f.texts()).toEqual(['你好']);
-  expect(f.calls).toEqual([{ path: '/api/messages', method: 'POST', body: { text: '你好', project_id: 'p1' } }]);
+  expect(f.calls).toEqual([{ path: '/api/messages', method: 'POST', body: { text: '你好', project_id: 'p1', topic: 's1' } }]);
 });
 
 test('the event can beat the answer to the send, and with no stream it never comes: neither leaves the message pending', async () => {

@@ -1,4 +1,3 @@
-import { RouterModelFields } from './router-model-fields';
 import { RouterAccountField } from './router-account-field';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { useState } from 'react';
@@ -15,7 +14,7 @@ import { humanizeDisplayPath } from '../primitives';
 
 type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access' |
   'wiki_prefixes' | 'grants_override' | 'default_source_id' | 'default_machine_id' | 'default_pool_id' |
-  'router_account' | 'router_tier' | 'dormant_after_days' | 'pinned'> & {router_model?: import('@shared/router-model.ts').RouterModel | null};
+  'router_account' | 'router_tier' | 'dormant_after_days' | 'pinned'>;
 const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue', local_access:'readonly',
   wiki_prefixes:[], grants_override:null, default_source_id:null, default_machine_id:null, default_pool_id:null,
   router_account:null, router_tier:null, dormant_after_days:null, pinned:false };
@@ -26,7 +25,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
 }) {
   const { t } = useI18n();
   const { data } = useQuery(accountsQuery);
-  const base: Fields = {...empty, ...lead, router_model:lead?.model_view?.selection ?? null};
+  const base: Fields = {...empty, ...lead};
   const [patch, setPatch] = useState<Partial<Fields>>({});
   const [prefixes, setPrefixes] = useState((base.wiki_prefixes ?? []).join(', '));
   const [busy, setBusy] = useState(false);
@@ -103,9 +102,6 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
           options={routers} onChange={v=>edit('router_account',v)}/>
         <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
       </div>
-      <RouterModelFields view={lead?.model_view} value={shown.router_model} disabled={busy}
-        changed={Object.keys(patch).some(key=>['router_account','router_tier','placement_mode','placement_machines','offline_policy'].includes(key))}
-        onChange={value=>edit('router_model',value)}/>
       <details className="border-t border-[var(--border-subtle)] pt-3">
         <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
         <div className="grid gap-3.5 pt-3">

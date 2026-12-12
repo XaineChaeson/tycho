@@ -1,0 +1,339 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
+import { Dialog, Popover } from 'radix-ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import type { RouterModel, RouterModelView } from '@shared/router-model';
+import { api, messageOf, post, put } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { PAGE } from '@/lib/queries';
+import type { Conversation } from '@/lib/types';
+import { humanizeDisplayPath } from '../primitives';
+
+export const chatChoiceUrl = (project: string, lead: string | null) =>
+  '/api/projects/' + encodeURIComponent(project) + '/chat-model' + (lead ? '?lead=' + encodeURIComponent(lead) : '');
+
+const option =
+  'flex min-h-9 items-center gap-2 rounded-md px-2.5 py-2 text-left wrap-anywhere hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] aria-pressed:bg-[var(--surface-subtle)] aria-pressed:text-[var(--accent)] pointer-coarse:min-h-11';
+const panel =
+  'z-[70] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
+
+function ChoicePanel({
+  open,
+  onOpenChange,
+  title,
+  trigger,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  title: string;
+  trigger: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 639px)');
+    const change = () => setMobile(mq.matches);
+    mq.addEventListener('change', change);
+    return () => mq.removeEventListener('change', change);
+  }, []);
+  if (mobile)
+    return (
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[69] bg-overlay" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className={
+              panel +
+              ' fixed inset-x-0 bottom-0 max-h-[82dvh] rounded-b-none px-3 pb-[max(1rem,env(safe-area-inset-bottom))]'
+            }
+          >
+            <div className="flex items-center justify-between pl-2">
+              <Dialog.Title className="font-semibold">{title}</Dialog.Title>
+              <Dialog.Close className={option} aria-label={t('common.close')}>
+                <X size={18} aria-hidden />
+              </Dialog.Close>
+            </div>
+            {children}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          side="top"
+          align="start"
+          sideOffset={8}
+          collisionPadding={12}
+          aria-label={title}
+          className={panel + ' max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)]'}
+        >
+          {children}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+export function ChatChoice({ url, topic, initial }: { url: string; topic?: string | null; initial?: RouterModelView }) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [browse, setBrowse] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const queryKey = ['chat-choice', url, topic];
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api<RouterModelView>(url, { signal }),
+    enabled: open || topic === undefined,
+    retry: false,
+  });
+  const view = query.data ?? initial;
+  const selection = view?.selection;
+  const current = selection?.executor ?? view?.executor;
+  const label =
+    [current, view?.requested?.model, view?.requested?.effort]
+      .filter(Boolean)
+      .map((x) => humanizeDisplayPath(x!))
+      .join(' · ') || t('router.choice.default');
+  const groups = view?.groups ?? [];
+  const group = groups.find((g) => g.executor === (browse || current)) ?? groups[0];
+  const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
+  const title = t('chat.pick');
+  async function select(value: RouterModel | null) {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const next = await put<RouterModelView>(url, { topic, selection: value });
+      await client.cancelQueries({ queryKey });
+      client.setQueryData(queryKey, next);
+      setOpen(false);
+      void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
+    } catch (err) {
+      setError(messageOf(err));
+      void query.refetch();
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <ChoicePanel
+      open={open}
+      title={title}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setBrowse('');
+        setError('');
+      }}
+      trigger={
+        <button
+          type="button"
+          aria-label={title + ' · ' + label}
+          title={label}
+          className="inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 pointer-coarse:min-h-10"
+        >
+          <span className="truncate">{label}</span>
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+        </button>
+      }
+    >
+      <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
+      <fieldset disabled={pending} className="min-w-0">
+        {groups.length > 1 && (
+          <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
+            {groups.map((g) => (
+              <button
+                type="button"
+                key={g.executor}
+                className={option}
+                aria-pressed={group === g}
+                onClick={() => setBrowse(g.executor)}
+              >
+                {g.executor}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="grid min-w-0 gap-0.5 py-1">
+          {group?.models.map((m) => (
+            <button
+              key={m.id}
+              className={option + ' justify-between'}
+              type="button"
+              aria-pressed={m === chosen}
+              onClick={() => void select({ executor: group.executor, model: m.id })}
+            >
+              {humanizeDisplayPath(m.id)}
+              {m === chosen && <Check size={15} aria-hidden />}
+            </button>
+          ))}
+        </div>
+        {!!chosen?.efforts?.length && (
+          <div className="border-t border-[var(--border-subtle)] py-2">
+            <p className="px-2.5 py-1 text-xs text-[var(--fg-secondary)]">{t('router.choice.effort')}</p>
+            <div className="flex flex-wrap gap-1">
+              {chosen.efforts.map((effort) => (
+                <button
+                  key={effort}
+                  type="button"
+                  className={option}
+                  aria-pressed={effort === view?.requested.effort}
+                  onClick={() => void select({ executor: group!.executor, model: chosen.id, effort })}
+                >
+                  {effort}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">
+          {pending || query.isFetching
+            ? t('common.loading')
+            : error || query.error || view?.problem
+              ? humanizeDisplayPath(error || view?.problem || messageOf(query.error))
+              : !group
+                ? t('chat.empty')
+                : selection?.effort
+                  ? t('chat.effortReset')
+                  : null}
+        </div>
+        <button
+          className={option + ' mt-1 w-full text-[var(--accent)]'}
+          type="button"
+          onClick={() => void select(null)}
+        >
+          <RotateCcw size={14} aria-hidden />
+          {t('chat.reset')}
+        </button>
+      </fieldset>
+    </ChoicePanel>
+  );
+}
+
+export function TopicHistory({ meta, select }: { meta: Conversation; select: (id: string, message?: string) => void }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const { state, key } = useLocation();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (state?.focusTopicPicker) ref.current?.focus({ preventScroll: true });
+  }, [key, state]);
+  const closed = meta.segments.filter((s) => s.state === 'closed').reverse();
+  const [query, setQuery] = useState('');
+  const [term, setTerm] = useState('');
+  const url = chatChoiceUrl(meta.project.id, meta.lead_id ?? null).replace('/chat-model', '/chat-search');
+  const found = useQuery({
+    queryKey: ['chat-search', url, term],
+    enabled: open && !!term,
+    retry: false,
+    queryFn: () => post<{ id: string; segment_id: string; excerpt: string }[]>(url, { query: term }),
+  });
+  const title = t('chat.history');
+  return (
+    <ChoicePanel
+      title={title}
+      open={open}
+      onOpenChange={(next) => {
+        setQuery('');
+        setTerm('');
+        setOpen(next);
+      }}
+      trigger={
+        <button type="button" ref={ref} aria-label={title} title={title} className={option + ' text-xs'}>
+          <History size={15} aria-hidden />
+          <span className="hidden sm:inline">{title}</span>
+        </button>
+      }
+    >
+      <form
+        className="flex gap-1 p-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setTerm(query.trim());
+        }}
+      >
+        <input
+          type="search"
+          aria-label={t('chat.search')}
+          autoComplete="off"
+          maxLength={240}
+          name="query"
+          className="min-w-0 flex-1 rounded-md border border-[var(--border-input)] px-2 focus-visible:outline-2"
+          placeholder={t('chat.search') + '…'}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setTerm('');
+          }}
+        />
+        <button type="submit" className={option}>
+          {t('chat.searchButton')}
+        </button>
+      </form>
+      {term ? (
+        <div className="grid">
+          {found.data?.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={option}
+              onClick={() => {
+                setOpen(false);
+                select(meta.linked?.includes(m.segment_id) ? meta.segment! : m.segment_id, m.id);
+              }}
+            >
+              {humanizeDisplayPath(m.excerpt)}
+            </button>
+          ))}
+          {!found.data?.length && (
+            <p role="status" className="p-2 text-xs">
+              {found.error ? messageOf(found.error) : t(found.isPending ? 'common.loading' : 'chat.notFound')}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="grid">
+          {closed.map((row) => (
+            <button
+              type="button"
+              key={row.id}
+              className={option + ' justify-between'}
+              onClick={() => {
+                setOpen(false);
+                select(row.id);
+              }}
+            >
+              {t('chat.view')} {row.created_at && new Date(row.created_at).toLocaleString()}
+              {meta.linked?.includes(row.id) && (
+                <span className="text-xs text-[var(--accent)]">{t('chat.linked')}</span>
+              )}
+            </button>
+          ))}
+          {meta.legacy > 0 && (
+            <button
+              className={option}
+              type="button"
+              onClick={() =>
+                void navigate('/legacy?project=' + encodeURIComponent(meta.project.id), {
+                  state: { fromTopicPicker: true },
+                })
+              }
+            >
+              {t('chat.early')} · {meta.legacy}
+            </button>
+          )}
+        </div>
+      )}
+    </ChoicePanel>
+  );
+}

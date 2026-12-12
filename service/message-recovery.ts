@@ -1,3 +1,4 @@
+import {topicSources} from './chat-topic.ts';
 import { OWNER_CHANNELS, type ProjectMessageOrigin } from '../shared/triggers.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
@@ -45,11 +46,11 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
          LEFT JOIN message r ON r.channel = m.channel AND r.external_id = 'reply:' || m.id
            AND r.actor = 'router' AND r.direction = 'out' AND r.final = 1
            AND r.project_id = m.project_id AND r.segment_id = m.segment_id AND r.lead_id IS m.lead_id
-         WHERE m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+         WHERE m.segment_id IN (SELECT value FROM json_each(?)) AND m.project_id = ? AND m.lead_id IS ?
            AND m.direction = 'in' AND m.state = 'processed' AND m.basis IS NOT 'legacy'
            AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
          ORDER BY m.id DESC LIMIT ?`,
-        maxBytes, maxBytes, segmentId, projectId, leadId, ...OWNER_CHANNELS, limit,
+        maxBytes, maxBytes, JSON.stringify(topicSources(db,segmentId)), projectId, leadId, ...OWNER_CHANNELS, limit,
       );
     },
 
@@ -76,13 +77,13 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
          LEFT JOIN message p ON p.id = substr(r.external_id, 7) AND r.external_id = 'reply:' || p.id
            AND p.project_id = m.project_id AND p.segment_id = m.segment_id AND p.lead_id IS m.lead_id
            AND p.channel = m.channel AND p.direction = 'in' AND p.basis IS NOT 'legacy' AND p.state = 'processed'
-         WHERE m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+         WHERE m.segment_id IN (SELECT value FROM json_each(?)) AND m.project_id = ? AND m.lead_id IS ?
            AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
            AND m.direction = 'in' AND m.basis IS NOT 'legacy'
            AND m.state ${unverifiedOnly ? "= 'unverified'" : "IN ('processed','unverified')"}
            ${before === undefined ? '' : 'AND m.id < ?'}
          ORDER BY m.id DESC LIMIT ?`,
-        EVIDENCE_INLINE, EVIDENCE_INLINE, scope.segmentId, scope.projectId, scope.leadId,
+        EVIDENCE_INLINE, EVIDENCE_INLINE, JSON.stringify(topicSources(db,scope.segmentId)), scope.projectId, scope.leadId,
         ...OWNER_CHANNELS, ...(before === undefined ? [] : [before]), limit,
       );
     },
@@ -91,13 +92,13 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
       return db.get<{ text: string }>(
         `SELECT r.text FROM message r JOIN message m
            ON m.id = CASE WHEN r.direction = 'in' THEN r.id ELSE substr(r.external_id, 7) END
-         WHERE r.id = ? AND m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+         WHERE r.id = ? AND m.segment_id IN (SELECT value FROM json_each(?)) AND m.project_id = ? AND m.lead_id IS ?
            AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
            AND m.direction = 'in' AND m.basis IS NOT 'legacy' AND m.state IN ('processed','unverified')
            AND (r.id = m.id OR (m.state = 'processed' AND r.external_id = 'reply:' || m.id
              AND r.channel = m.channel AND r.direction = 'out' AND r.actor = 'router' AND r.final = 1
              AND r.segment_id = m.segment_id AND r.project_id = m.project_id AND r.lead_id IS m.lead_id))`,
-        id, scope.segmentId, scope.projectId, scope.leadId, ...OWNER_CHANNELS,
+        id, JSON.stringify(topicSources(db,scope.segmentId)), scope.projectId, scope.leadId, ...OWNER_CHANNELS,
       )?.text;
     },
 

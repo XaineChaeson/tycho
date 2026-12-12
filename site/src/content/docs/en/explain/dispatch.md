@@ -54,13 +54,13 @@ Either setting may be proposed by an agent (`agent.placement.set`), but a `contr
 
 [Connect a node](/tycho/en/how/connect-machine/) · [Diagnose waiting work](/tycho/en/how/diagnose/)
 
-## Choose a model for each lead
+## Switch models in a conversation
 
-Choose a model and reasoning effort for the project lead in **Execution & Models** or edit a domain lead under **Team**. Leads sharing one login can use different choices without changing account tiers or Workers. Changes apply on the next turn. In the same chat, expand the receipt under your message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.
 
-Save a new lead or a change of login or machine before selecting from the updated catalog. To change only effort, the inherited tier must already specify a model. Select an effort supported by the new model or choose **Reset model and effort** and save. Expand the folder name in **Execution & Models** to see its full path.
+Browsing an executor does not apply it. Login pins, subscription membership, explicit task routes and machine permissions still apply. If a catalog expires, access changes or no quota fallback supports the selected combination, refresh login and machine reports. Accepted messages wait for a compatible route even if you reset the default. When speed choices cannot be verified, the existing billing policy stays in effect.
 
-Queued messages have yet to reach the executor. If the catalog expires, access is revoked or no eligible quota fallback supports the choice, the message waits. Refresh the login and machine probes or reset the selection. Choosing a model keeps a pinned login pinned.
+Expand the receipt under a message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**. Queued messages have yet to reach the executor.
 
 ## Quota cooldown
 

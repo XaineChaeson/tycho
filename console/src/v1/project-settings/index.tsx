@@ -152,7 +152,7 @@ function AgentSettings({ agent }: { agent: Project }) {
   const dirtySections = useMemo(() => {
     const next = new Set<AgentSettingsSectionId>();
     if (activePatchKeys.some((k) => ['name', 'category', 'pinned'].includes(k))) next.add('general');
-    if (activePatchKeys.some(key => ['router','router_model','placement_mode','placement_machines','offline_policy','local_access'].includes(key))) next.add('runtime');
+    if (activePatchKeys.some(key => ['router','placement_mode','placement_machines','offline_policy','local_access'].includes(key))) next.add('runtime');
     if (prefDirty) next.add('preferences');
     if (activePatchKeys.some((k) => ['sources', 'machines', 'spawn_machines'].includes(k))) next.add('sources');
     if (activePatchKeys.some((k) => ['grants', 'logins', 'login_mode'].includes(k)) || slotsDirty) next.add('dispatch');
@@ -447,9 +447,6 @@ function AgentSettings({ agent }: { agent: Project }) {
                 placement={shown}
                 machines={(accountsPage?.machines ?? []).filter(isPermanentActiveMachine)}
                 onPlacementChange={(key, value) => edit({[key]: value})}
-                model={shown.router_model}
-                onChangeModel={router_model => edit({router_model})}
-                bindingChanged={activePatchKeys.some(key => ['router','placement_mode','placement_machines','logins','login_mode','offline_policy'].includes(key))}
                 shownRouter={shown.router}
                 routerAccounts={routerAccounts}
                 hasSlotOverride={hasOverride}

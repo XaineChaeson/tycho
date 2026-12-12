@@ -6,11 +6,12 @@ import { modelFields, type RouterModel, type RouterModelReceipt } from '../share
 
 export const routerModelKey = (project: string) => 'router.model:' + project;
 
-function parseSelection(raw: unknown): RouterModel | null {
+export function parseSelection(raw: unknown): RouterModel | null {
   if (raw === null) return null;
   if (typeof raw === 'object' && !Array.isArray(raw)) {
-    const { model, effort } = raw as RouterModel;
-    const result = modelFields(model, effort);
+    const { executor, model, effort } = raw as RouterModel;
+    const result: RouterModel = modelFields(model, effort);
+    if (result.model && typeof executor === 'string' && /^[a-z][a-z0-9-]*$/.test(executor)) result.executor = executor;
     if (Object.keys(result).length && Object.keys(raw).length === Object.keys(result).length) return result;
   }
   throw new InputError('请选择有效的模型或推理强度，恢复默认请传 null');
@@ -90,11 +91,14 @@ export function routerModelStore(
   };
 }
 
-export function routerMessageEvidence(ledger: Pick<Ledger, 'confirmedTurnMessageIds' | 'routerReceipts'>,
-  messages: readonly MessageRow[]) {
+export function routerMessageEvidence(
+  ledger: Pick<Ledger, 'confirmedTurnMessageIds' | 'routerReceipts'>,
+  messages: readonly MessageRow[],
+) {
   const turns = ledger.confirmedTurnMessageIds(messages);
-  const anchors = messages.filter(row => row.direction === 'in' && row.state !== 'received' && row.state !== 'processing')
-    .map(row => turns.get(row.id) ?? row.id);
+  const anchors = messages
+    .filter((row) => row.direction === 'in' && row.state !== 'received' && row.state !== 'processing')
+    .map((row) => turns.get(row.id) ?? row.id);
   const receipts = ledger.routerReceipts(anchors);
   return (row: MessageRow) => {
     const turn = turns.get(row.id) ?? null;

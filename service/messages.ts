@@ -1,3 +1,4 @@
+import { chatTopic } from './chat-topic.ts';
 import { messageRecovery } from './message-recovery.ts';
 import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
@@ -278,6 +279,7 @@ export function createMessages(
     policy?: LedgerPolicy;
   } = {},
 ) {
+  const topic = chatTopic(db,write);
   function loadMessage(id: string): MessageRow {
     const message = db.get<MessageRow>('SELECT * FROM message WHERE id = ?', id);
     if (!message) throw new InputError(`消息不存在：${id}`);
@@ -400,7 +402,7 @@ export function createMessages(
         );
         for (const row of followers) {
           // The run is consecutive: whatever waits after another kind belongs to a later turn.
-          if (row.channel !== 'internal') break;
+          if (row.channel !== 'internal' || JSON.stringify(topic.frozen(row.id,projectId)) !== JSON.stringify(topic.frozen(next.id,projectId))) break;
           if (options.policy) {
             if (options.policy.resolveMessagePolicy(row).privilegeDomain !== headDomain) break;
             options.policy.ensureLegacyAcceptedEvents([row]);
@@ -469,7 +471,7 @@ export function createMessages(
       'SELECT project_id, lead_id, state FROM router_segment WHERE id = ?',
       q.segmentId,
     );
-    const branches = [{ clauses: ['segment_id = ?', ...shared.clauses], params: [q.segmentId, ...shared.params] }];
+    const branches = [{ clauses: ['segment_id IN (SELECT value FROM json_each(?))', ...shared.clauses], params: [JSON.stringify(topic.sources(q.segmentId)), ...shared.params] }];
     // What is queued for the scope belongs to its current segment until it is taken; a segment
     // that is no longer current, and a legacy read, have no such rows.
     if (segment?.state === 'current' && !q.legacy) {
@@ -702,9 +704,7 @@ export function createMessages(
           fields.externalId,
           fields.thread ?? null,
           fields.actor,
-          fields.text,
-          state,
-          at,
+          fields.text, state, at,
           allowed ? fields.projectId ?? null : null,
           basis,
           attachmentsJson,
@@ -736,7 +736,7 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state,
+          channel: fields.channel, state, ...(basis && {router_model:topic.choice(fields.projectId!,leadId)}),
           ...(basis === null ? {} : { project_id: fields.projectId, basis }),
           ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
         });
@@ -772,7 +772,7 @@ export function createMessages(
               messageId: row.id,
             });
           }
-          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id });
+          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.choice(projectId,row.lead_id??null) });
         }
         return rows.map(({ id }) => loadMessage(id));
       });
@@ -884,7 +884,7 @@ export function createMessages(
         // A cross-project message is a message of its own: it is never inserted into another
         // turn's batch, so what the receiving project's Router answers is the answer to that one
         // message.
-        if (row.channel === PROJECT_MESSAGE_CHANNEL) break;
+        if (row.channel === PROJECT_MESSAGE_CHANNEL || JSON.stringify(topic.frozen(row.id,projectId)) !== JSON.stringify(topic.turnModel(projectId,leadId))) break;
         // Leave messages with file/image attachments for their own full multimodal turn.
         if (row.attachments_json && row.attachments_json !== '[]') break;
         out.push(row);
@@ -1117,7 +1117,10 @@ export function createMessages(
 
     // ---- Segments and executor contexts (docs/design/project-sessions.md §1, §3) ----
 
-    currentSegment,
+    currentSegment, turnModel:topic.turnModel, topicSources:topic.sources, findTopicMessages:topic.findTopicMessages,
+    linkTopic(project:string,lead:string|null,segment:string,source:string,link:boolean,ctx:Ctx) {
+      write(()=>{ topic.linkTopic(project,lead,segment,source,link,ctx); this.closeScopeContext(project,lead,'调整话题关联',ctx); });
+    },
 
     // The scope's current segment, opened if it has none yet.
     ensureSegment(projectId: string, leadId: string | null = null): SegmentRow {
@@ -1133,12 +1136,9 @@ export function createMessages(
         const current = currentSegment(projectId, leadId);
         if (current) {
           db.run(`UPDATE router_segment SET state = 'closed', closed_at = ? WHERE id = ?`, nowIso(), current.id);
-          const open = db.get<{ id: string }>(
-            `SELECT id FROM router_context WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'open'`,
-            projectId, leadId ?? '',
-          );
-          if (open) closeContextRow(open.id, '主人开了新话题', ctx);
+          this.closeScopeContext(projectId,leadId,'主人开了新话题',ctx);
         }
+        topic.resetChoice(projectId,leadId);
         return newSegment(projectId, ctx, leadId);
       });
     },

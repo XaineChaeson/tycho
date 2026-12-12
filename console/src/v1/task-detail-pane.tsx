@@ -1,3 +1,4 @@
+import {ChatChoice} from './chat/chat-choice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Send } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -630,6 +631,7 @@ function Detail({
                 className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
               >
                 {quote && <V1Button size="xs" type="button" onClick={() => { setFollowUp(prev => [prev, quote].filter(Boolean).join('\n')); setQuote(''); }}>{t('v1.w2.quote')}</V1Button>}
+                <div><ChatChoice key={task.id} url={`/api/tasks/${encodeURIComponent(task.id)}/chat-model`}/></div>
                 {followUpError ? (
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}

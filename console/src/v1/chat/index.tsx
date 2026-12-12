@@ -4,12 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
-import { PageScroll, usePreserveReading } from '@/components/page-scroll';
+import { EarlierMessages } from './earlier-messages';
+import { PageScroll } from '@/components/page-scroll';
 import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/selection-quote-popover';
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
-import { ApiError, messageOf, post } from '@/lib/api';
+import { ApiError, messageOf, post, put } from '@/lib/api';
 import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
@@ -30,7 +31,8 @@ import { RouterActivity } from './router-activity.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
 import { CurrentChatLink } from './current-chat-link.tsx';
-import { SegmentSelect, V1ChatComposer } from './composer.tsx';
+import { ChatChoice,chatChoiceUrl,TopicHistory } from './chat-choice';
+import { V1ChatComposer } from './composer.tsx';
 import { V1LeadCapsuleBar } from './lead-capsule-bar.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
@@ -40,26 +42,13 @@ const COMPANION_STORAGE = 'tycho.chat.companion.width';
 const INSPECTOR_WIDTH = 520;
 const INSPECTOR_MAX_WIDTH = 840;
 
-function EarlierMessages() {
-  const { t } = useI18n();
-  const live = useLive();
-  const { hasEarlier, loadingEarlier, earlierError } = useLiveState();
-  const preserve = usePreserveReading();
-  if (!hasEarlier) return null;
-  return <div className="mb-4 grid justify-items-center gap-1">
-    {earlierError && <p role="alert" className="text-xs text-[var(--state-failed)]">{earlierError}</p>}
-    <V1Button size="xs" variant="secondary" disabled={loadingEarlier} onClick={() => void live.loadEarlier(preserve)}>
-      {t(loadingEarlier ? 'common.loading' : earlierError ? 'common.retry' : 'v1.chat.loadEarlier')}
-    </V1Button>
-  </div>;
-}
-
 function inView(
   rows: Iterable<Message>,
   agentId: string,
   segment: string | null,
   writable: boolean,
   leadId: string | null,
+  linked: string[] = [],
 ): Message[] {
   const all = [...rows];
   const mine = (row: Message): boolean => {
@@ -69,7 +58,7 @@ function inView(
       if ((row.lead_id ?? null) !== leadId) return false;
       return writable || row.project_id == null;
     }
-    return row.segment_id === segment;
+    return row.segment_id === segment || (writable && linked.includes(row.segment_id));
   };
   const inboundRows = all.filter((row) => row.direction === 'in' && mine(row));
   const inbound = new Set(inboundRows.map(({ id }) => id));
@@ -81,7 +70,7 @@ function inView(
     if (row.external_id.startsWith('reply:')) {
       if (row.project_id != null && row.project_id !== agentId) return false;
       if (row.basis === 'legacy') return false;
-      if (row.segment_id != null) return row.segment_id === segment;
+      if (row.segment_id != null) return row.segment_id === segment || (writable && linked.includes(row.segment_id));
       if (row.lead_id !== undefined && (row.lead_id ?? null) !== leadId) return false;
       const target = row.external_id.slice('reply:'.length);
       return inbound.has(target) || turns.has(target);
@@ -124,6 +113,7 @@ function AgentConversation() {
   const [restartingRouter, setRestartingRouter] = useState(false);
   const [inspectorMax, setInspectorMax] = useState(false);
 
+  const location=useLocation();
   const rawLead = params.get('lead');
   const activeLeadId = rawLead && rawLead !== 'root' ? rawLead : null;
   const askedSegment = params.get('segment') || null;
@@ -184,12 +174,12 @@ function AgentConversation() {
 
   const shownSegment = meta.data?.segment ?? null;
   const writable = !askedSegment && (meta.data?.writable ?? false);
-  function selectSegment(segment: string | null) {
+  function selectSegment(segment: string | null,message?:string) {
     const next = new URLSearchParams(currentParams);
     if (segment && !meta.data?.segments.some(item => item.id === segment && item.state === 'current')) {
       next.set('segment', segment);
     }
-    setParams(next, { state: next.has('segment') ? { fromTopicPicker: true } : { focusTopicPicker: true } });
+    setParams(next, { state: { message, fromTopicPicker: next.has('segment'), focusTopicPicker: !message&&!next.has('segment') } });
   }
   const archived = agent !== undefined ? agent.archived_at != null : meta.data?.project.archived_at != null;
 
@@ -241,8 +231,8 @@ function AgentConversation() {
   const ready = loaded && meta.data !== undefined && focused;
 
   const rows = useMemo(
-    () => inView(messages.values(), agentId, shownSegment, writable, activeLeadId),
-    [messages, agentId, shownSegment, writable, activeLeadId],
+    () => inView(messages.values(), agentId, shownSegment, writable, activeLeadId,meta.data?.linked),
+    [messages, agentId, shownSegment, writable, activeLeadId,meta.data?.linked],
   );
 
   const conversation = useMemo(
@@ -307,7 +297,7 @@ function AgentConversation() {
       const current = conversationMetaQuery(agentId, activeLeadId);
       await client.cancelQueries({ queryKey: current.queryKey, exact: true });
       client.setQueryData<Conversation>(current.queryKey, previous => previous && ({
-        ...previous, segment: segment.id, writable: true,
+        ...previous, segment: segment.id, writable: true, linked:[],
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
@@ -415,12 +405,23 @@ function AgentConversation() {
     || quota.data?.router_subscriptions?.find(row => row.id === accountId)?.name
     || quota.data?.accounts?.find(row => row.id === accountId)?.name
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
-  const tier = activeLead?.router_account ? activeLead.router_tier : agent?.router?.account ? agent.router.tier : defaultValue('router.tier');
   const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
     : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
-  const tierName = tier === 'light' ? t('v1.dispatch.tierLight') : tier === 'standard' ? t('v1.dispatch.tierStandard') : t('proj.settings.routerDefaultTier');
   const modelView = activeLeadId ? activeLead?.model_view : agent?.effective_runtime?.model_view;
-  const nextModel = modelView?.selection && (modelView.problem || [modelView.requested.model,modelView.requested.effort].filter(Boolean).join(' · '));
+  const choiceUrl=chatChoiceUrl(agentId,activeLeadId);
+  const [linking,setLinking]=useState(false);
+  const linked=!!askedSegment&&meta.data?.linked?.includes(askedSegment);
+  const currentTopic=meta.data?.segments.find(row=>row.state==='current')?.id;
+  async function linkHistory(){
+    if(linking||!askedSegment||!currentTopic)return;
+    setLinking(true);
+    try{
+      await put(choiceUrl,{topic:currentTopic,history:askedSegment,link:!linked});
+      await client.invalidateQueries({queryKey:[PAGE,'conversation',agentId]});
+      selectSegment(null);
+    }catch(err){live.showError(messageOf(err));}
+    finally{setLinking(false);}
+  }
   const speakerName = activeLead?.name ?? agentName;
 
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
@@ -508,8 +509,10 @@ function AgentConversation() {
           <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 sm:px-5">
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
               <span>{t('v1.chat.readOnlyNotice')}</span>
-              {meta.data && <SegmentSelect agentId={agentId} legacyCount={meta.data.legacy} segments={meta.data.segments}
-                currentSegmentId={shownSegment} onSelectSegment={selectSegment} />}
+              {ready && askedSegment && currentTopic && currentTopic!==askedSegment && !archived &&
+                <V1Button size="xs" variant="secondary" disabled={linking} onClick={()=>void linkHistory()}>
+                  {t(linked?'chat.unlink':'chat.link')} · {meta.data?.messages_total}
+                </V1Button>}
             </div>
             {askedSegment && <CurrentChatLink to={currentChat} />}
           </div>
@@ -599,7 +602,7 @@ function AgentConversation() {
               </p>
             ) : null}
 
-            {focused && ready && <EarlierMessages />}
+            {focused && ready && <EarlierMessages key={location.key} anchor={location.state?.message} />}
             <div role="log" aria-label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
               {writable && summary ? (
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>
@@ -750,11 +753,11 @@ function AgentConversation() {
               </div>
             ) : null}
 
-            <div className="mx-auto flex w-full max-w-[960px] items-center px-5 pt-1.5">
+            <div className="mx-auto flex w-full max-w-[960px] items-center justify-between gap-2 px-5 pt-1.5">
               <Link to={`/agents/${encodeURIComponent(agentId)}/settings`} className="wrap-anywhere text-[11px] text-[var(--fg-secondary)] hover:underline">
-                {t('w3a.chat.responding')} · {accountName || fallbackAccount} · {tierName}
-                {nextModel && <> · {t(modelView?.problem ? 'router.choice.wait' : 'router.choice.next')} {humanizeDisplayPath(nextModel)}</>}
+                {t('w3a.chat.responding')} · {accountName || fallbackAccount}
               </Link>
+              {meta.data&&<TopicHistory key={choiceUrl} meta={meta.data} select={selectSegment}/>}
             </div>
             <V1ChatComposer
               agentId={agentId}
@@ -764,12 +767,10 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
               focusSignal={focusSignal}
-              legacyCount={meta.data?.legacy}
-              segments={meta.data?.segments ?? []}
+              choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
-              onSelectSegment={selectSegment}
               onRequestNewTopic={() => setConfirmNewTopic(true)}
               onToggleSideAsk={() => setSideAskOpen((prev) => !prev)}
             />

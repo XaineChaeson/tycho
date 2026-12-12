@@ -283,7 +283,7 @@ test('createLive manages per-project attachment drafts, sends empty-text attachm
   // Success sends attachment_ids even with empty text and clears draft attachments
   failSend = false;
   expect(await live.send()).toBe(true);
-  expect(postedBodies.at(-1)).toEqual({ text: '', project_id: 'p1', attachment_ids: ['f1'] });
+  expect(postedBodies.at(-1)).toEqual({ text: '', project_id: 'p1', topic: 's1', attachment_ids: ['f1'] });
   expect(live.getState().attachments).toEqual([]);
 
   // Removing attachment works

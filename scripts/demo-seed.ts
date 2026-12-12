@@ -783,6 +783,17 @@ status: draft
     }
 
     await completeDemoSnapshots(seedMap, apiGet, [p1, p2, p3], reqMsg.id, demoVault.id, RELEASE_VERSION, lang);
+    // Sample options come from the demo login. Never infer confirmation or billing capability.
+    const models=Object.values(secondaryLogin.tiers).flatMap(tier=>{
+      const {model,effort}=requestedModel(secondaryLogin.executor,tier);
+      return model ? [{id:model,efforts:effort?[effort]:[]}] : [];
+    });
+    const sample = { executor: secondaryLogin.executor, selection: null, inherited: requested, requested,
+      groups: [{ executor: secondaryLogin.executor, models }], models, problem: null };
+    const choiceUrl = '/api/projects/' + p1 + '/chat-model';
+    seedMap[choiceUrl] = sample;
+    seedMap[choiceUrl + '?lead=' + tyCoreLead.id] = { ...sample };
+    seedMap['/api/tasks/' + runTask.id + '/chat-model'] = { ...sample };
     return { projectId: p1, workId: work.id, seedMap };
   } finally {
     await service.stop();

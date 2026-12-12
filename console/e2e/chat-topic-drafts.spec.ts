@@ -43,10 +43,10 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await expect(draft).toBeEditable();
     await expect(draft).toHaveValue('');
     await expect(attachment).toHaveCount(0);
-    const segment = page.getByRole('combobox', { name: '切换历史对话' });
-    const old = await segment.locator('option').evaluateAll(options => options.find(o => !(o as HTMLOptionElement).selected && (o as HTMLOptionElement).value !== 'legacy')?.getAttribute('value'));
-    expect(old).toBeTruthy();
-    await segment.selectOption(old!);
+    await page.getByRole('button',{name:'历史话题'}).click();
+    await page.getByRole('button',{name:/查看话题/}).first().click();
+    await expect(page).toHaveURL(/segment=/);
+    const old = new URLSearchParams(page.url().split('?')[1]).get('segment');
     await page.getByText('此对话的未发送草稿').click();
     await expect(page.getByText('下周交接，附现场记录', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '预览 handover.md' })).toBeVisible();

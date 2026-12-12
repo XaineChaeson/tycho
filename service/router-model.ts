@@ -49,6 +49,7 @@ export function routerModelPlan(
   if (
     !login ||
     !isRouterExecutor(login.executor) ||
+    (selection?.executor && selection.executor !== login.executor) ||
     login.poolId ||
     login.credential === 'missing' ||
     !ledger.loginPool({ project_id: project }, true).ids.includes(login.id) ||

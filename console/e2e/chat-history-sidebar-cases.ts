@@ -43,7 +43,7 @@ test('read earlier messages, organize agents and repair unavailable logins', asy
     const earlier = page.getByRole('button', {name:'加载更早消息'});
     const text = (topic:string, index:number) => page.getByText(topic + '记录 ' + index + ' · 核对本轮控制台验收结果', {exact:true});
     for (const topic of ['上线','交接']) {
-      if (topic === '交接') await page.getByRole('combobox', {name:'切换历史对话'}).first().selectOption(first);
+      if (topic === '交接') await page.goto(url + '/#/agents/'+team+'/chat?segment='+first);
       await expect(text(topic,60)).toBeVisible();
       await expect(text(topic,1)).toHaveCount(0);
       await scroller.focus();
@@ -54,7 +54,8 @@ test('read earlier messages, organize agents and repair unavailable logins', asy
       const anchor = text(topic,11);
       if (topic === '上线') await shot('v141-chat-load-earlier');
       const y = (await anchor.boundingBox())!.y;
-      await earlier.click();
+      if (topic === '上线') await earlier.click();
+      else await scroller.dispatchEvent('wheel', {deltaY:-80});
       await expect(text(topic,1)).toBeAttached();
       await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - y)).toBeLessThan(2);
       await expect(earlier).toHaveCount(0);

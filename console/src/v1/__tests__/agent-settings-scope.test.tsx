@@ -242,17 +242,3 @@ test('both account fields expose a saved login missing from the current placemen
   await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
   await check(await screen.findByRole('dialog'));
 });
-
-test('a model and its advertised effort save without creating an account override', async () => {
-  const {user,calls} = openAgent({runtime:{source:'global', executor:'codex', model_view:{
-    selection:null, inherited:{model:'small'},requested:{model:'small'}, models:[{id:'small'},{id:'wide',efforts:['deep']}],
-  }}});
-  await openSection(user,'执行与模型');
-  const model = await screen.findByRole('combobox',{name:'模型'});
-  const effort = screen.getByRole('combobox',{name:'推理强度'});
-  expect(effort).toBeDisabled();
-  await user.selectOptions(model,'wide');
-  await user.selectOptions(effort,'deep');
-  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
-  await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toEqual({router_model:{model:'wide',effort:'deep'}}));
-});

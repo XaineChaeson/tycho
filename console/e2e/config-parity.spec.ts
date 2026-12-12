@@ -405,10 +405,10 @@ test('old proposals stay in history while new receipts scroll with the conversat
   await page.emulateMedia({colorScheme:'light'});
   await page.setViewportSize({width:1920,height:1080});
   if (shots) await page.screenshot({path:join(shots,'chat-timeline-settled-light.png')});
-  const topic = composer.getByRole('combobox',{name:'切换历史对话'});
+  const topic = page.getByRole('button',{name:'历史话题'});
   await composer.getByRole('button',{name:'新对话',exact:true}).click();
   await page.getByRole('button',{name:'开启新对话',exact:true}).click();
-  await expect(topic.locator('option:checked')).toContainText('#2');
+  await expect(topic).toBeVisible();
   await expect(log).not.toContainText('今天的交接清单已核对完毕。');
   await expect(proposal).toHaveCount(0);
   await expect(action).toHaveCount(0);

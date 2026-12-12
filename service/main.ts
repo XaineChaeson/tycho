@@ -399,6 +399,7 @@ export async function startService(options: ServiceOptions) {
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: LedgerOptions['onOAuthLeaseAuthFailure'];
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
+      workerReport: (machine,executor) => reported(machine,executor),
       localRouteModels: (login, tier) => localRouteModels?.(login, tier) ?? [],
       healthyHistoryFallback: (...args) => healthyHistoryFallback?.(...args) ?? false,
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
@@ -1203,9 +1204,7 @@ export async function startService(options: ServiceOptions) {
       const leadOverride = projectId !== undefined && Boolean(leadId) && ledger.findLead(leadId!)?.router_account !== null;
       const projectOverride = leadOverride || (projectId !== undefined && ledger.getProject(projectId).router_account !== null);
       const identity = account ? { loginGeneration: ledger.quotaGeneration(account), target: selected.target } : {};
-      const fix = projectOverride
-        ? '在项目设置中换一个负责人账号，或到账号页恢复登录'
-        : ROUTER_FIX;
+      const fix = projectOverride ? '在项目设置中换一个负责人账号，或到账号页恢复登录' : ROUTER_FIX;
       if (problem) throw new RouterUnavailable(problem + '。' + fix);
       const hostId = ledger.hostMachine();
       const hostExecVersion = hostId ? reported(hostId, executor)?.version ?? null : null;
@@ -1325,8 +1324,7 @@ export async function startService(options: ServiceOptions) {
 
     const remoteLeadTurns = createRemoteLeadTurns({
       ledger, logins,
-      nodes: routerNodes,
-      leadTurnAuth,
+      nodes: routerNodes, leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
       commandTimeoutMs: () => settings.get('node.commandTimeoutMs'),

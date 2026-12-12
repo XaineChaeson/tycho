@@ -18,7 +18,7 @@ const models = [
 ];
 const tiers = { standard: claudeTier('fixture-base') };
 
-test('same global login tier update takes effect on the next input without a manual restart', async t => {
+test('same global login tier update takes effect on the next input without a manual restart', async (t) => {
   const localFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) =>
     String(url).startsWith('https:') ? Response.json({ data: [] }) : localFetch(url, init),
@@ -49,22 +49,22 @@ test('same global login tier update takes effect on the next input without a man
   const starts = readFileSync(join(s.dataDir, 'fake.log'), 'utf8')
     .trim()
     .split('\n')
-    .map(s => JSON.parse(s))
-    .filter(x => x.argv);
+    .map((s) => JSON.parse(s))
+    .filter((x) => x.argv);
   const argv = starts.at(-1).argv;
   assert.equal(JSON.parse(readFileSync(argv[argv.indexOf('--settings') + 1], 'utf8')).model, choice.model);
   assert.equal(
-    service.ledger.routerTurnTrace(project, id, null).exchanges.filter(x => x.phase === 'request').length,
+    service.ledger.routerTurnTrace(project, id, null).exchanges.filter((x) => x.phase === 'request').length,
     1,
   );
 });
 
-test('scope selection is durable, independent of login inheritance, and filters subscription machines on every read', t => {
+test('scope selection is durable, independent of login inheritance, and filters subscription machines on every read', (t) => {
   const f = fixture(t, {}, false);
   const { ledger, projectId } = f;
   const identity = { quotaOwner: 'fixture-owner' };
   const reports = new Map<string, NodeExecutorReport>();
-  const ids = ['here', 'near', 'far'].map(id => {
+  const ids = ['here', 'near', 'far'].map((id) => {
     ledger.joinMachine(
       {
         id,
@@ -102,7 +102,7 @@ test('scope selection is durable, independent of login inheritance, and filters 
     supportsLeadTurns: () => true,
     reportedExecutors: (id: string) => reports.get(id)!,
   };
-  const ref = projectRouterCandidates(ledger, store, projectId).find(row => row.subscription)!.id;
+  const ref = projectRouterCandidates(ledger, store, projectId).find((row) => row.subscription)!.id;
   ledger.setProjectRouter(projectId, ref, 'standard', USER);
   const lead = ledger.createLead(projectId, { name: '资料', charter: '整理' }, USER);
   const read = routerTargetReader(ledger, store, nodes);
@@ -129,7 +129,7 @@ test('scope selection is durable, independent of login inheritance, and filters 
   assert.equal(target().problem, null);
 });
 
-test('console applies a model alone atomically, scoped to the next input, and can clear without a catalog', async t => {
+test('console applies a model alone atomically, scoped to the next input, and can clear without a catalog', async (t) => {
   const s = stage(t, {});
   const release = join(s.dataDir, 'release');
   process.env.FAKE_CLAUDE_RELEASE_TURN = release;
@@ -166,12 +166,21 @@ test('console applies a model alone atomically, scoped to the next input, and ca
     });
   await s.greet(service);
   const ctx = ledger.currentContext(project)!;
+  const stale = await fetch(signed.base + '/api/messages', {
+    method: 'POST',
+    headers: { Cookie: signed.cookie, Origin: signed.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: project, topic: 'stale', text: '不要送到新话题' }),
+  });
+  assert.equal(stale.status, 409);
   const running = s.say(service, '长回合');
   await until(
-    () => ledger.listMessages({ projectId: project, limit: 10 }).some(row => row.text.includes('开始做')),
+    () => ledger.listMessages({ projectId: project, limit: 10 }).some((row) => row.text.includes('开始做')),
     '当前回合已经输出',
   );
-  assert.equal((await put({ router_model: choice })).status, 200);
+  assert.equal((await put({ router_model: { model: 'not-listed' } })).status, 400);
+  const updated = await put({ topic: ctx.segment_id, selection: choice }, '/chat-model');
+  assert.equal(updated.status, 200);
+  assert.deepEqual(((await updated.json()) as { selection: unknown }).selection, choice);
   assert.equal((await put({ router_model: { effort: 'low' } }, '/leads/' + lead.id)).status, 200);
   assert.equal(ledger.findLead(lead.id)?.router_account, null);
   const first = s.say(service, '新值');
@@ -180,7 +189,7 @@ test('console applies a model alone atomically, scoped to the next input, and ca
   await until(() => ledger.getMessage(first).state === 'processed', '主负责人新值');
   assert.equal(ledger.currentContext(project)?.id, ctx.id);
   assert.equal(ledger.routerReceipts([running]).get(running)?.requested.model, 'fixture-base');
-  assert.equal(s.turnsSeen().filter(text => text === '新值').length, 1);
+  assert.equal(s.turnsSeen().filter((text) => text === '新值').length, 1);
   assert.deepEqual(ledger.routerReceipts([first]).get(first)?.requested, choice);
   assert.deepEqual(ledger.routerReceipts([first]).get(first)?.confirmed, {});
   const second = ledger.receiveMessage({
@@ -203,21 +212,25 @@ test('console applies a model alone atomically, scoped to the next input, and ca
   report.at = '2000-01-01T00:00:00Z';
   const waiting = s.say(service, '恢复');
   await until(
-    () => service.session.status().projects.some(row => row.remote_notice?.message.includes('刷新')),
+    () => service.session.status().projects.some((row) => row.remote_notice?.message.includes('刷新')),
     '等探测',
   );
   assert.equal(ledger.getMessage(waiting).state, 'received');
   assert.equal((await put({ router_model: null })).status, 200);
-  await until(() => ledger.getMessage(waiting).state === 'processed', '恢复默认后回答');
-  assert.equal(ledger.routerReceipts([waiting]).get(waiting)?.requested.model, 'fixture-base');
+  assert.equal(ledger.getMessage(waiting).state, 'received');
+  report.at = new Date().toISOString();
+  const following = s.say(service, '恢复后新输入');
+  await until(() => ledger.getMessage(following).state === 'processed', '恢复默认后新输入回答');
+  assert.deepEqual(ledger.routerReceipts([waiting]).get(waiting)?.requested, choice);
+  assert.equal(ledger.routerReceipts([following]).get(following)?.requested.model, 'fixture-base');
   assert.equal(ledger.currentContext(project)?.segment_id, ctx.segment_id);
   assert.notEqual(ledger.currentContext(project)?.id, ctx.id);
-  assert.equal(s.turnsSeen().filter(text => text === '恢复').length, 1);
+  assert.equal(s.turnsSeen().filter((text) => text === '恢复').length, 1);
   assert.equal(ledger.getMachineLogin('here', 'claude')?.tiers.standard?.text, tiers.standard.text);
 });
 
 for (const when of ['before', 'after'] as const)
-  test('recover a model edit after a crash ' + when + ' commit', async t => {
+  test('recover a model edit after a crash ' + when + ' commit', async (t) => {
     const s = stage(t, {});
     const live = await s.start();
     const project = s.project(live);
@@ -231,7 +244,7 @@ for (const when of ['before', 'after'] as const)
     assert.equal(next.ledger.routerModel(project, null), null);
   });
 
-test('exhaustion keeps the pin or finds an authorized compatible backup without changing slot order', t => {
+test('exhaustion keeps the pin or finds an authorized compatible backup without changing slot order', (t) => {
   const { ledger, projectId } = fixture(t, {}, false);
   ledger.joinMachine(
     {
@@ -274,4 +287,154 @@ test('exhaustion keeps the pin or finds an authorized compatible backup without 
   assert.match(target().problem ?? '', /候补/);
   ledger.setRouterModel(projectId, null, null, USER);
   assert.equal(target().account_id, 'incompatible');
+});
+
+test('a later selection cannot retarget accepted inputs or merge two distinct requests', (t) => {
+  const { ledger, projectId: p } = fixture(t, {}, false);
+  ledger.setWhitelist({ console: ['console'] }, USER);
+  const send = (text: string) =>
+    ledger.receiveMessage({ projectId: p, channel: 'console', actor: 'console', externalId: text, text }).id;
+  const first = send('默认');
+  ledger.setRouterModel(p, null, { executor: 'claude', ...choice }, USER);
+  const second = send('换模型');
+  ledger.setRouterModel(p, null, null, USER);
+  assert.equal(ledger.turnModel(p, null), null);
+  ledger.takeNextTurn(p);
+  assert.equal(ledger.turnModel(p, null), null);
+  assert.equal(ledger.peekSteerableMessages(p, null).length, 0);
+  ledger.finishMessage(first, 'processed');
+  assert.deepEqual(ledger.turnModel(p, null), { executor: 'claude', ...choice });
+  assert.equal(ledger.takeNextTurn(p)?.message.id, second);
+});
+
+test('joining old topics is scoped, paged, reversible and never moves the original messages', (t) => {
+  const { ledger, projectId: p } = fixture(t, {}, false);
+  ledger.setWhitelist({ console: ['console'] }, USER);
+  const first = ledger.ensureSegment(p).id;
+  const send = (text: string) => {
+    const id = ledger.receiveMessage({ projectId: p, channel: 'console', actor: 'console', externalId: text, text }).id;
+    ledger.takeNextTurn(p);
+    ledger.finishMessage(id, 'processed');
+    return id;
+  };
+  const before = send('更正，先等确认');
+  ledger.setRouterModel(p, null, choice, USER);
+  const current = ledger.newTopic(p, USER).id;
+  assert.equal(ledger.routerModel(p, null), null);
+  const after = send('继续');
+  const other = ledger.ensureSegment(ledger.createProject({ name: '另一项目' }, USER)).id;
+  assert.throws(() => ledger.linkTopic(p, null, current, other, true, USER));
+  assert.equal(ledger.countMessages({ segmentId: current }), 1);
+  ledger.linkTopic(p, null, current, first, true, USER);
+  assert.equal(ledger.countMessages({ segmentId: current }), 2);
+  assert.equal(ledger.findTopicMessages(p, null, '先等确认')[0]?.id, before);
+  assert.deepEqual(ledger.findTopicMessages(p, 'another', '先等确认'), []);
+  assert.deepEqual(
+    ledger.listMessages({ segmentId: current, limit: 1, before: after }).map((m) => m.id),
+    [before],
+  );
+  assert.equal(ledger.getMessage(before).segment_id, first);
+  assert.equal(ledger.recoveryChatRows(p, current, null, 10, 4096).length, 2);
+  assert.equal(ledger.evidenceText({ projectId: p, leadId: null, segmentId: current }, before), '更正，先等确认');
+  ledger.linkTopic(p, null, current, first, false, USER);
+  assert.equal(ledger.countMessages({ segmentId: current }), 1);
+  assert.equal(ledger.evidenceText({ projectId: p, leadId: null, segmentId: current }, before), undefined);
+});
+
+test('worker inputs keep the choice at acceptance and split consecutive batches without changing login defaults', (t) => {
+  const { ledger, projectId } = fixture(t, {}, false);
+  const { id } = ledger.createTask({ projectId, title: '验证', goal: '验证', acceptance: '完成' }, USER);
+  const first = ledger.addInput(id, '旧输入', USER);
+  const selection = { ...choice, executor: 'claude' };
+  ledger.setWorkerModel(id, selection, USER);
+  const next = ledger.addInput(id, '新输入', USER);
+  ledger.setWorkerModel(id, null, USER);
+  ledger.addInput(id, '默认', USER);
+  assert.deepEqual(
+    ledger.workerBatch(id).inputs.map((x) => x.id),
+    [first],
+  );
+  ledger.voidInput(first, USER);
+  assert.deepEqual(
+    ledger.workerBatch(id).inputs.map((x) => x.id),
+    [next],
+  );
+  assert.deepEqual(ledger.workerBatch(id).selection, selection);
+  ledger.voidInput(next, USER);
+  assert.equal(ledger.workerBatch(id).selection, null);
+});
+
+test('only an inherited default can cross executors and the accepted selection never pins a login', (t) => {
+  const { ledger, projectId } = fixture(t, {}, false);
+  ledger.joinMachine(
+    {
+      id: 'here',
+      nodeId: 'here',
+      host: 'here',
+      local: true,
+      platform: 'linux',
+      tokenHash: 'fixture',
+      ephemeral: false,
+      source: null,
+    },
+    USER,
+  );
+  ledger.putMachineLogin({ machine: 'here', executor: 'claude', tiers }, USER);
+  ledger.putMachineLogin(
+    {
+      machine: 'here',
+      executor: 'gemini',
+      tiers: { standard: { kind: 'content', text: JSON.stringify({ model: 'fixture-base' }) } },
+    },
+    USER,
+  );
+  const list = ['claude', 'gemini'].map((e) => ledger.getMachineLogin('here', e)!);
+  const store = { list: () => list, get: (id: string) => list.find((l) => l.id === id) };
+  const read = routerTargetReader(ledger, store, {
+    reportedExecutors: () => ({
+      at: new Date().toISOString(),
+      executors: list.map((l) => ({
+        executor: l.executor,
+        installed: true,
+        logged_in: true,
+        version: '9.9.9',
+        models: { list: models },
+      })),
+    }),
+  });
+  const binding = { account: list[0]!.id, tier: 'standard', source: 'global' as const };
+  ledger.setRouterModel(projectId, null, { executor: 'gemini', model: 'fixture-base' }, USER);
+  assert.equal(read(projectId, null, binding).executor, 'gemini');
+  assert.ok(read(projectId, null, { ...binding, source: 'project' }).problem);
+  assert.equal(ledger.getProject(projectId).router_account, null);
+});
+
+test('Worker Run freezes only the matching input, renders the selected tier and rechecks the probe', (t) => {
+  const report = {
+    executor: 'claude',
+    installed: true,
+    logged_in: true,
+    asked_at: new Date().toISOString(),
+    version: '2.1.309',
+  };
+  const f = fixture(t, { localRouteModels: () => models, workerReport: () => report });
+  const { ledger } = f;
+  const task = f.queuedTask();
+  const selection = { executor: 'claude', ...choice };
+  ledger.setWorkerModel(task.id, selection, USER);
+  const first = ledger.addInput(task.id, '先做这条', USER);
+  ledger.setWorkerModel(task.id, null, USER);
+  const next = ledger.addInput(task.id, '换回默认', USER);
+  const login = ledger.routeLogins(task, [f.login.login])[0]!;
+  assert.ok(login);
+  const snapshot = { ...f.login.snapshot, tier_origin_key: 'standard', tier_value: login.tiers.standard };
+  const launch = () => ledger.createRun(task.id, { ...f.login, login, snapshot }, USER);
+  report.asked_at = '2001-01-01T00:00:00Z';
+  assert.throws(launch, /路由/);
+  report.asked_at = new Date().toISOString();
+  const run = JSON.parse(launch().snapshot_json);
+  assert.deepEqual(run.worker_model, selection);
+  assert.equal(JSON.parse(run.tier_value.text).model, choice.model);
+  assert.deepEqual(run.inputs, [{ id: first, text: '先做这条' }]);
+  assert.deepEqual(ledger.workerBatch(task.id).inputs, [{ id: next, text: '换回默认' }]);
 });
