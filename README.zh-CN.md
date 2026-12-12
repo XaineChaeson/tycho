@@ -68,6 +68,8 @@ DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选�
 
 节点输出容量无法核实时，可在「机器节点」和 `node.log` 查看出错环节。清点会跳过 `.DS_Store` 等桌面元数据。超过保留期后，仍可续接的冷线程保留 Codex 会话，仅回收可重建的缓存。
 
+在「机器节点」确认目标机器和版本后，主机重启仍保留 CLI 升级队列。安装位置相互独立时，其他执行器可以继续接活。共用位置会等空闲，断连后会找原节点核对回执。
+
 dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/dsh@latest`。桌面版内置的 dsh 请在 DeepSeek Harness 桌面应用里更新。[节点操作指南](https://xainechaeson.github.io/tycho/zh/how/connect-machine/#更新-dsh)
 
 ## 使用文档
