@@ -125,6 +125,10 @@ export interface ExecutorFleetStatus {
   upstream: Record<string, UpstreamVersionInfo>;
   jobs: ExecutorUpdateJobView[];
   active_by_key: Record<string, ExecutorUpdateJobView>;
+  admission: {
+    host_block: 'recovering' | 'restore_pending' | 'unavailable' | null;
+    unverified_by_machine: Record<string, number>;
+  };
 }
 
 // Compare an installed CLI version string against a reference version (fleet max or upstream latest).

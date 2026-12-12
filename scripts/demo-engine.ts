@@ -332,7 +332,8 @@ export default function activateDemo(INITIAL, locale) {
       return jsonRes(deepClone(db['/api/quota'] || { logins: [], refreshed_at: new Date().toISOString() }));
     }
     if (method === 'POST' && parsed.pathname === '/api/executors/updates/check') {
-      return jsonRes(deepClone(db['/api/executors/updates'] || { machines: [], checked_at: new Date().toISOString() }));
+      const fleet = db['/api/executors/updates'];
+      return fleet ? jsonRes(deepClone(fleet)) : unsupported();
     }
     const apMatch = method === 'POST' && /^\\/api\\/approvals\\/([^/]+)\\/answer$/.exec(parsed.pathname);
     if (apMatch) {

@@ -456,7 +456,7 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
 
   // Recovery verification detects reported_unknown === 1 -> `部分已知` & locks destructive actions!
   expect(await screen.findByText('部分已知')).toBeInTheDocument();
-  expect(screen.getByText(/已禁用一切破坏性写入操作/)).toBeInTheDocument();
+  expect(screen.getByText(/接入审批和移除机器暂不可用/)).toBeInTheDocument();
 
   const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
   expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
@@ -1021,6 +1021,67 @@ test('a local-only version does not claim to be the upstream stable release', as
   const fleet = (await screen.findByRole('heading', { name: '机器与执行器版本' })).closest('section')!;
   expect(await within(fleet).findByText('机群最高版本 · 0.172.0')).toBeVisible();
   expect(within(fleet).queryByText('已是最新稳定版')).toBeNull();
+});
+
+test('executor upgrade controls follow the Host gate and keep eligible machines actionable during local uncertainty', async () => {
+  const data = machinesFixture();
+  const template = data.machines[0]!;
+  let hostBlock: 'recovering' | null = 'recovering';
+  let readFailed = false;
+  const { user, calls } = open('#/compute?tab=machines', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { ...data, machines: ['待核实机', '空闲机', '另一台空闲机', '离线机'].map((host, i) => ({
+      ...template, id: 'machine-' + i, uid: 'uid-' + i, host, note: host,
+      node: { ...template.node, connected: i < 3, reported_unknown: i === 0 ? 1 : 0,
+        executors: { executors: [{ executor: 'codex', installed: true, version: '0.173.0', update_supported: true }] } },
+    })) };
+    if (call.path === '/api/executors/updates') {
+      if (readFailed) throw refusal('暂时不可用', 503);
+      return {
+        admission: { host_block: hostBlock, unverified_by_machine: { 'machine-0': 1 } },
+        policy: { enabled: false }, upstream: { codex: { latest: '0.177.3' } }, jobs: [], active_by_key: {},
+      };
+    }
+    if (call.path === '/api/executors/updates/run') return { queued: [{}] };
+  });
+  const fleet = within((await screen.findByRole('heading', { name: '机器与执行器版本' })).closest('section')!);
+  const single = await fleet.findByRole('button', { name: '发起升级 空闲机 · Codex' });
+  expect(single).toBeDisabled();
+  expect(fleet.getByText('主机正在恢复清点，请稍后再升级。')).toBeVisible();
+
+  hostBlock = null;
+  act(() => shellStream().emit('changed', { domain: 'machines' }));
+  await waitFor(() => expect(single).toBeEnabled());
+  const blocked = fleet.getByRole('row', { name: /待核实机/ });
+  expect(within(blocked).getByText('1 个轮次待核实')).toBeVisible();
+  expect(within(blocked).getByRole('button', { name: '发起升级 待核实机 · Codex' })).toHaveAccessibleDescription('1 个轮次待核实');
+  expect(within(blocked).getByRole('button', { name: '发起升级 待核实机 · Codex' })).toBeDisabled();
+  expect(fleet.queryByRole('button', { name: '发起升级 离线机 · Codex' })).toBeNull();
+
+  await user.click(single);
+  let dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('将向 空闲机 派发升级，节点空闲时执行。')).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: '确认升级' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls).toContainEqual({ method: 'POST', path: '/api/executors/updates/run',
+    body: { executor: 'codex', machine_ids: ['machine-1'], outdated_only: true } });
+
+  const batch = fleet.getByRole('button', { name: '升级落后节点（2）' });
+  await waitFor(() => expect(batch).toBeEnabled());
+  await user.click(batch);
+  dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('将向 空闲机, 另一台空闲机 派发升级，节点空闲时执行。')).toBeVisible();
+  readFailed = true;
+  act(() => shellStream().emit('changed', { domain: 'machines' }));
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认升级' })).toBeDisabled());
+  expect(calls.filter(call => call.path === '/api/executors/updates/run')).toHaveLength(1);
+  readFailed = false;
+  act(() => shellStream().emit('changed', { domain: 'machines' }));
+  const confirm = within(dialog).getByRole('button', { name: '确认升级' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  await waitFor(() => expect(calls).toContainEqual({ method: 'POST', path: '/api/executors/updates/run',
+    body: { executor: 'codex', machine_ids: ['machine-1', 'machine-2'], outdated_only: true } }));
 });
 
 test('a reported zero list price stays distinct from missing pricing in the total and chart', async () => {

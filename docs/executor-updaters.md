@@ -1,6 +1,8 @@
 # Executor CLI Updaters (`~/.tycho/executor-updaters.json`)
 
-Tycho supports remote, idle-safe upgrades of installed executor CLIs (such as `codex`, `claude`, `gemini`, `dsh`) across all connected machines from the **Machines › CLI Updates** tab, as well as optional scheduled auto-updates.
+The **Machine Nodes** version table can queue remote upgrades for installed executor CLIs (such as `codex`, `claude`, `gemini` and `dsh`) on eligible permanent nodes. You can also schedule automatic updates. Tycho Host and node releases use the separate system update process.
+
+The Host checks eligibility before queueing a request and checks again before sending a waiting job. A live node report or an active ledger run with an unknown process state holds upgrades on that machine. Host recovery, an unconfirmed backup restore and an unreadable ledger block sends fleet-wide. After verification, existing queued jobs can resume. Busy machines with confirmed active rounds wait for idle.
 
 ## How Built-in Auto-Detection Works
 
