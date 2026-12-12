@@ -1,31 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
 import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
-import { privatePost as post } from '@/lib/api';
+import { ApiError, privatePost as post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, executorUpdatesQuery, projectsQuery } from '@/lib/queries';
-import type { AccountsAndMachines, Machine, Placement, Project, RouterCandidate } from '@/lib/types';
+import type { AccountsAndMachines, Machine, MachineExecutor, MachineLogin, Placement, Project, RepairInheritance, RouterCandidate } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineLabel } from '../compute/machine-status';
 
 interface Target {
   projectId: string;
   machine: Machine;
-  executor: string;
+  login?: MachineLogin;
   selected: RouterCandidate;
   placement: Placement;
+  inherit?: RepairInheritance;
+  scope?: object;
   disabled?: boolean;
 }
 
 type Receipt = {queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
 
-function Install({ projectId, machine, executor, selected, placement, disabled, plan, refresh, both, pending, begin, finish }: Target & {
+function Install({ projectId, machine, selected, placement, inherit, scope, disabled, report, plan, refresh, both, pending, begin, finish }: Target & {
+  report?: MachineExecutor;
   plan: ExecutorInstallPlan;
   both: boolean;
   pending: boolean;
@@ -35,6 +38,7 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const {executor} = selected;
   const fleet = useQuery({...executorUpdatesQuery, retry:false});
   const admission = fleet.data?.admission;
   const current = fleet.data?.active_by_key?.[jobKey(machine.id, executor)];
@@ -50,8 +54,12 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
     // Never park a write to send after reconnect, when the owner may have changed targets.
     networkMode: 'always', retry: false, gcTime: 0,
     mutationFn: () => post<Receipt>('/api/executors/updates/run', {
-      executor, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
+      executor, inherit, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
       ...(both && {authorize:{account:selected.id, mode:placement.placement_mode, access:placement.local_access}}),
+    }).catch(async error => {
+      if (!(error instanceof ApiError && error.status === 400)) throw error;
+      await refresh(true);
+      return {queued:[]} as Receipt;
     }),
     onSettled: async () => { if (onlineManager.isOnline()) await fleet.refetch(); },
   });
@@ -59,15 +67,15 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
   const queued = receipt?.queued?.[0];
   const requested = queued?.id;
   const refused = receipt?.queued?.length === 0;
-  const uncertain = install.isError || (install.isSuccess && !refused && (!requested || requested !== job?.id || fleet.isError));
+  const uncertain = !refused && (install.isError || (install.isSuccess && (!requested || requested !== job?.id || fleet.isError)));
   const blocked = !admission || admission.host_block || admission.unverified_by_machine[machine.id] || fleet.isError;
   const succeeded = job?.state === 'succeeded' && requested === job.id;
-  const report = machine.node.executors?.executors.find(item => item.executor === executor);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!pending) return;
     const offline = onlineManager.subscribe(online => { if (!online) cancel(); });
     window.addEventListener('pagehide', cancel);
     return () => { intent.current = null; offline(); window.removeEventListener('pagehide', cancel); };
-  }, [plan]);
+  }, [pending, plan, scope]);
   useEffect(() => {
     if (!pending) return;
     if (!both || disabled || blocked || !report || (report.installed ? !signedOut(report) : report.update_plan?.key !== plan.key) ||
@@ -86,7 +94,9 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
     const reported = cached?.status === 'success' && cached.fetchStatus === 'idle' && !cached.isInvalidated &&
       !!job.install_report_at && job.install_report_at === machine.node.executors?.at &&
       !!report?.installed && report.version === job.after_version;
+    let active = true;
     void refresh(reported).then(ok => {
+      if (!active) return;
       const at = intent.current;
       intent.current = null;
       const bound = (j: ExecutorUpdateJobView) => j.machine_uid === machine.uid && j.machine_id === machine.id &&
@@ -100,6 +110,8 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
       const item = fresh?.executors?.executors.find(e => e.executor === executor);
       const project = client.getQueryData<Project[]>(projectsQuery.queryKey)?.find(p => p.id === projectId);
       const account = project?.router_candidates?.find(c => c.id === selected.id && c.executor === executor);
+      const source = project?.router_inheritance?.[inherit?.lead_id ? 'lead' : 'router'];
+      if (inherit && (source?.account !== inherit.account || source.source !== inherit.source || source.tier !== inherit.tier)) return finish();
       if (!account?.can_route || account.blocked_reason || !account.machine_refs.length || !fresh?.connected ||
         JSON.stringify(account.member_ids) !== JSON.stringify(selected.member_ids) ||
         fresh.node_id !== job.node_id || fresh.executors?.at !== job.install_report_at || !signedOut(item) ||
@@ -107,6 +119,7 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
         return finish();
       finish({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
     });
+    return () => { active = false; };
   }, [succeeded, uncertain, current?.id, current?.state]);
   const progress = job && !job.finished_at;
   const message = install.isPending ? t('mach.repair.requesting')
@@ -129,17 +142,23 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
   </>;
 }
 
-export function RouterRepair({ machine, executor, disabled, matched, needLogin, projectId, selected, placement, verified = true }: Target & {
+export function RouterRepair({ matched, needLogin, verified = true, ...target }: Target & {
   matched: boolean;
   needLogin: boolean;
   verified?: boolean;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const {machine, login, disabled, projectId, selected, inherit, scope} = target;
+  const {executor} = selected;
   // The settings page already observes this snapshot. Avoid an observer per target.
   const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
-  const [open, setOpen] = useState<RepairSignIn>();
-  const [pending, setPending] = useState<{plan: ExecutorInstallPlan; both: boolean}>();
+  type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn});
+  const [step, setStep] = useState<Step>();
+  if (step && step.scope !== scope) setStep(undefined);
+  const pending = step && 'plan' in step ? step : undefined;
+  const open = step && 'proof' in step ? step.proof : undefined;
+  const setOpen = (proof?: RepairSignIn) => setStep(proof && {scope, proof});
   const status = useRef<HTMLParagraphElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [read, setRead] = useState<'checking' | 'failed' | null>(null);
@@ -157,18 +176,19 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
   };
   if (!machine.node.connected || !isPermanentActiveMachine(machine)) return null;
   const report = machine.node.executors?.executors.find(item => item.executor === executor);
-  const login = machine.logins?.find(item => item.executor === executor);
   const name = providerLabelOf(executor);
   const version = report?.version && versionOf(report.version);
   const offer = page?.account_logins?.[executor]?.find(item => item.way === 'machine');
   const auth = executorAuthState(report, { rejected: login?.refused });
   const plan = report?.installed === false && report.update_supported && report.update_plan;
-  const needsAuth = needLogin && (auth !== 'signed_in' || !matched);
+  const live = report?.subscription_id;
+  const needsAuth = needLogin && (auth !== 'signed_in' || !matched || (selected.subscription && (inherit || live) && live !== selected.id));
   const both = needLogin && !!offer?.available && (pending?.both ?? true);
   const targetName = selected.subscription ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount');
   const replace = !signedOut(report);
   const installPlan = pending?.plan || plan;
-  const signIn = !pending && needsAuth && report?.installed && auth !== 'unusable' && offer?.available;
+  const unknown = inherit && replace && (!live || live === selected.id);
+  const signIn = !unknown && !pending && needsAuth && report?.installed && auth !== 'unusable' && offer?.available;
   const info = open || (pending && report?.installed) || read === 'checking' ? t('mach.repair.verifying')
     : read === 'failed' ? t('mach.repair.readFailed')
     : !pending && both && plan ? t('mach.repair.notice', {name:targetName})
@@ -176,6 +196,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
     : !report.installed ? t(plan ? 'mach.exec.notInstalled' : 'mach.repair.manual')
     : auth === 'unusable' ? t('mach.repair.unsupported')
     : !needLogin ? t('mach.repair.managed')
+    : needsAuth && unknown ? t('v1.router.unknown')
     : needsAuth ? !signIn ? t('mach.repair.local')
       : replace ? t('mach.repair.mismatch') : t('mach.repair.authorizeHint')
     : !login?.configured || !login.usable_here || login.can_route === false ? t('mach.repair.unavailable')
@@ -185,11 +206,10 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
     <p role="status" ref={status} tabIndex={-1} className="min-w-0 wrap-anywhere">
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
-    {installPlan && <Install {...{projectId, machine, executor, selected, placement, refresh, both, disabled}}
-      plan={installPlan} pending={!!pending} begin={authorize => setPending({plan:installPlan,both:authorize})}
-      finish={proof => { setPending(undefined); if (proof) setOpen(proof); }} />}
+    {installPlan && <Install {...target} report={report} refresh={refresh} both={both} plan={installPlan} pending={!!pending}
+      begin={authorize => setStep({scope,plan:installPlan,both:authorize})} finish={setOpen} />}
     {(signIn || open || read) && <Dialog open={!!open} onOpenChange={show =>
-      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace} : undefined)}>
+      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace, inherit} : undefined)}>
       {signIn && <DialogTrigger asChild>
         <Button ref={trigger} className="min-h-10" disabled={disabled || !!read}>{t(replace ? 'mach.repair.replace' : 'mach.repair.authorize')}</Button>
       </DialogTrigger>}
@@ -208,7 +228,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
       </DialogContent>}
     </Dialog>}
     {(read || !report?.installed || needsAuth || auth === 'unusable' || (needLogin && !verified)) &&
-      <Button variant="ghost" className="min-h-10" disabled={read === 'checking' || disabled} onClick={() => { if (pending) setPending({...pending,both:false}); void refresh(); }}>
+      <Button variant="ghost" className="min-h-10" disabled={read === 'checking' || disabled} onClick={() => { if (pending) setStep({...pending,both:false}); void refresh(); }}>
         {t('mach.repair.refresh')}
       </Button>}
   </div>;

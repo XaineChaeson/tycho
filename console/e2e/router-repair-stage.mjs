@@ -5,8 +5,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { openLedger } from '../../service/ledger.ts';
+import { routerSubscriptions } from '../../service/router-subscriptions.ts';
 import { startService } from '../../service/main.ts';
 
+const inherited = ['inherit', 'changed'].includes(process.argv[3]);
 const owner = { actor: 'console' };
 const machine = 'workstation-b';
 const nodeToken = randomUUID();
@@ -38,7 +40,7 @@ try {
       }, owner);
       if (id === machine) { uid = row.uid; continue; }
       db.putMachineLogin({ machine: id, executor, tiers: { standard: { kind: 'content', text: '' } } }, owner);
-      db.noteMachineIdentity(db.getMachineLogin(id, executor).id, identity);
+      db.noteMachineIdentity(db.getMachineLogin(id, executor).id, inherited && id.endsWith('-0') ? wrong : identity);
     }
     const placement = { placement_mode: 'machine', placement_machines: [machine] };
     if (process.argv[2] === 'lead') lead = db.createLead(project, { name: '发布分管', charter: '验收', ...placement }, owner).id;
@@ -50,6 +52,12 @@ try {
 const host = await startService({
   dataDir, consoleDir: process.env.TYCHO_REPAIR_DIST, port: 0, claude: [process.execPath, '-e', 'process.exit(0)'],
 });
+function bindUpstream(user) {
+  const group = [...routerSubscriptions(host.ledger, project).values()].find(row => row.name === user.accountLabel);
+  if (lead) host.ledger.setProjectRouter(project, group.id, null, owner);
+  else host.settings.set('router.account', group.id, owner);
+}
+if (inherited) bindUpstream(identity);
 const abort = new AbortController();
 async function gate(event) {
   const reply = once(process, 'message', { signal: abort.signal });
@@ -71,6 +79,7 @@ async function serve() {
       assert.equal(cmd.plan_key, plan.key);
       assert.equal(cmd.before_version, null);
       assert.equal(await gate('install'), 'installed');
+      if (process.argv[3] === 'changed') bindUpstream(wrong);
       report = status(true);
       host.nodes.report(machine, cmd.id, true, {
         ok: true, updated: true, executor, attempt_id: cmd.attempt_id, plan_key: plan.key,
@@ -90,6 +99,11 @@ async function serve() {
       assert.equal(cmd.lead_id, lead);
       assert.equal(cmd.executor, executor);
       assert.equal(report.executors[0].identity?.quotaOwner, identity.quotaOwner);
+      if (inherited) {
+        const row = lead ? host.ledger.findLead(lead) : host.ledger.getProject(project);
+        assert.equal(row.router_account, null);
+        assert.equal(row.router_tier, null);
+      }
       const login = host.ledger.getMachineLogin(machine, executor);
       assert.equal(host.ledger.currentContext(project, lead)?.login_id, login.id);
       const response = await fetch(`http://127.0.0.1:${host.port}/api/node/lead-turns/${cmd.turn_id}/credential`, {

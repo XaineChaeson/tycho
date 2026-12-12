@@ -75,7 +75,8 @@ const placementOf = (project: Project): Placement => ({
 
 function placementPatch(project: Project, draft: ProjectDraft) {
   return Object.fromEntries(Object.entries(placementOf(project)).filter(([key, saved]) =>
-    JSON.stringify(draft[key as keyof Placement]) !== JSON.stringify(saved)).map(([key]) => [key, draft[key as keyof Placement]]));
+    Array.isArray(saved) ? !sameNames(draft.placement_machines, saved) : draft[key as keyof Placement] !== saved)
+    .map(([key]) => [key, draft[key as keyof Placement]]));
 }
 
 export const draftOf = (project: Project): ProjectDraft => ({

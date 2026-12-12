@@ -22,6 +22,11 @@ function subscriptionId(executor: string, identity: ExecutorIdentity | undefined
   return 'subscription:' + createHash('sha256').update(JSON.stringify(keys)).digest('hex');
 }
 
+export function reportedSubscription(item: NodeExecutorStatus, auth = reportedAuthState(item)) {
+  if (auth !== 'signed_in' || item.error || !isRouterExecutor(item.executor)) return;
+  return subscriptionId(item.executor, item.identity, item.identity?.routeLabel ?? null) ?? undefined;
+}
+
 export interface RouterSubscription { id: string; name: string; executor: string; members: Login[] }
 
 export type SubscriptionLedger = Pick<Ledger, 'loginPool' | 'listAccounts' | 'listMachineLogins' | 'loginStates'>;

@@ -9,10 +9,10 @@ import { join } from 'node:path';
 test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
-  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown']) {
+  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown', 'inherit', 'changed']) {
     test(role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
-      const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role], {
+      const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role, scenario], {
         stdio: ['pipe', 'ignore', 'inherit', 'ipc'],
         env: { ...process.env, HOME: temp, TYCHO_DATA: temp, TYCHO_PREFIX: join(temp, 'prefix') },
       });
@@ -43,7 +43,16 @@ test.describe('Repair on a touch screen', () => {
         const account = page.locator('select[name="router_account"]');
         const option = account.locator('option').filter({ hasText: 'reader@example.test' });
         const ref = await option.getAttribute('value');
-        await account.selectOption(ref!);
+        const inherited = ['inherit', 'changed'].includes(scenario);
+        const value = inherited ? '' : ref!;
+        const source = page.locator('.router-fields').getByText(lead ? /继承项目总控/ : /继承全局设置/);
+        const policy = page.getByRole('combobox', { name: '候选机器全部离线时' });
+        if (inherited) {
+          await expect(account).toHaveValue('');
+          await expect(source).toContainText('reader@example.test');
+          await expect(account).toHaveAccessibleDescription(/reader@example\.test/);
+          await policy.selectOption('fallback_host');
+        } else await account.selectOption(value);
         const start = button('安装并授权');
         await expect(start).toBeEnabled();
         await expect(page.getByText(/需你本人确认/)).toContainText('reader@example.test');
@@ -57,13 +66,26 @@ test.describe('Repair on a touch screen', () => {
         const posted = page.waitForRequest(install);
         const response = scenario === 'unknown' ? null : page.waitForResponse(install);
         await start.tap();
-        expect((await posted).postDataJSON()).toMatchObject({
+        const body = (await posted).postDataJSON();
+        expect(body.inherit).toEqual(inherited
+          ? { source: lead ? 'project' : 'global', account: ref, tier: '', own: null, lead_id: lead }
+          : undefined);
+        expect(body).toMatchObject({
           machine_ids: ['workstation-b'], executor: 'codex', approvals: [[uid, null, 'a'.repeat(64), 'install', project]],
           authorize: { account: ref, mode: 'machine', access: 'readonly' },
         });
         await expect.poll(() => events).toEqual(['install']);
         if (scenario !== 'unknown') await expect(button('取消后续授权')).toBeVisible();
         child.send('installed');
+        if (scenario === 'changed') {
+          await expect(source).toContainText('other@example.test');
+          await expect(button('在此机授权')).toBeVisible();
+          await expect(account).toHaveValue('');
+          await expect(policy).toHaveValue('fallback_host');
+          expect(requests).toEqual([install]);
+          expect(events).toEqual(['install']);
+          return;
+        }
         if (scenario === 'unknown') {
           await expect.poll(async () => {
             const status = await page.request.get(url + '/api/executors/updates');
@@ -71,7 +93,7 @@ test.describe('Repair on a touch screen', () => {
           }).toBe('succeeded');
           await button('重新核对').tap();
           await expect(button('在此机授权')).toBeVisible();
-          await expect(account).toHaveValue(ref!);
+          await expect(account).toHaveValue(value);
           expect(requests).toEqual([install]);
           expect(events).toEqual(['install']);
           return;
@@ -88,21 +110,27 @@ test.describe('Repair on a touch screen', () => {
         expect(scope).toMatchObject({
           project_id: project, machine_uid: uid, machine: 'workstation-b', executor: 'codex', install_job: result.authorize_job,
         });
-        child.send(scenario);
+        child.send(scenario === 'wrong' ? 'wrong' : 'success');
         if (scenario === 'wrong') {
           await expect(button('替换本机登录')).toBeVisible();
-          await expect(account).toHaveValue(ref!);
+          await expect(account).toHaveValue(value);
           expect(requests).toEqual([install, url + '/api/sign-ins']);
           return;
         }
-        await expect(page.getByText(/已核实所选账号/)).toContainText('2.1.0');
-        await expect(account).toHaveValue(ref!);
+        const verified = page.getByText(/已核实所选账号/);
+        await expect(verified).toContainText('2.1.0');
+        await expect(verified).toBeFocused();
+        await expect(account).toHaveValue(value);
         const save = lead ? button('保存') : page.locator('[data-slot="agent-settings-save-bar"] button').last();
         await save.tap();
         await expect(save).toBeHidden();
         await page.reload();
         if (lead) await edit.tap();
-        await expect(account).toHaveValue(ref!);
+        await expect(account).toHaveValue(value);
+        if (inherited) {
+          await expect(source).toContainText('reader@example.test');
+          await expect(policy).toHaveValue('fallback_host');
+        }
         if (lead) {
           await page.getByText('托管、权限与派发', {exact:true}).tap();
           for (const name of ['单独设置交付权限', '常驻置顶（不自动转入休眠）']) {

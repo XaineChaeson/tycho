@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { confirmedSignedOut, jobKey, type ExecutorUpdateJobView } from '../shared/executor-updates.ts';
 import type { HttpOptions } from './http.ts';
-import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
+import { inheritedRouter, sameSubscriptionMembers } from './router-accounts.ts';
+import { isSubscription, reportedSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import { isRouterExecutor } from '../adapters/all.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
@@ -27,8 +28,25 @@ export function checkRepairSignIn(ledger: Ledger, project: unknown, machine: unk
 
 // A browser may continue only the install it just requested. The short-lived approval
 // never travels to the node, enters the ledger, or survives an HTTP service restart.
-export function createRepairRequests({ ledger, nodes, executorUpdates, signIns }: Pick<HttpOptions, 'ledger' | 'nodes' | 'executorUpdates' | 'signIns'>) {
+export function createRepairRequests({ ledger, nodes, settings, executorUpdates, signIns }: Pick<HttpOptions, 'ledger' | 'nodes' | 'settings' | 'executorUpdates' | 'signIns'>) {
   const approvals = new Map<string, (job: ExecutorUpdateJobView, proof: unknown) => boolean>();
+  function inheritedGroup(raw: unknown, project: unknown, executor: unknown) {
+    const stale = new InputError('继承的账号或授权已变化，请重新核对。');
+    if (typeof project !== 'string' || !project) throw stale;
+    const {lead_id, own, account, source, tier} = (raw ?? {}) as Record<string, unknown>;
+    const row = ledger.getProject(project);
+    const lead = typeof lead_id === 'string' && ledger.findLead(lead_id);
+    if (row.archived_at || (lead_id !== null && lead_id !== true &&
+        (!lead || lead.project_id !== project || lead.state === 'retired'))) throw stale;
+    const saved = lead_id === null ? row.router_account : lead ? lead.router_account : null;
+    const choice = inheritedRouter(settings, lead_id === null ? undefined : row);
+    if (!choice || own !== saved || choice.account !== account || choice.source !== source || choice.tier !== tier) throw stale;
+    const group = routerSubscriptions(ledger, project).get(choice.account);
+    if (!group || group.executor !== executor || (choice.tier && !sameSubscriptionMembers(
+      group.members.map(m => m.id), routerSubscriptions(ledger, project, choice.tier).get(choice.account)?.members))) throw stale;
+    return group;
+  }
+
   function run(updates: NonNullable<HttpOptions['executorUpdates']>, body: Record<string, unknown>) {
     const executor = typeof body.executor === 'string' ? body.executor.trim() : '';
     if (!executor) throw new InputError('请指定要更新的执行器');
@@ -37,13 +55,21 @@ export function createRepairRequests({ ledger, nodes, executorUpdates, signIns }
     const machineIds = body.machine_ids as string[] | undefined;
     const trigger = () => updates.triggerUpdate({ executor, expectedVersion: body.target_version, approvals: body.approvals,
       machineIds, outdatedOnly: body.outdated_only === true, trigger: 'manual' });
-    if (body.authorize === undefined) return { queued: trigger(), status: updates.status() };
     const machine = machineIds?.[0];
     const approval = Array.isArray(body.approvals) && body.approvals[0];
-    const { account, mode, access } = (body.authorize ?? {}) as Record<string, unknown>;
-    if (!signIns || !machine || machineIds?.length !== 1 || !Array.isArray(approval) || approval[3] !== 'install' ||
-        typeof account !== 'string' || (access !== 'readonly' && access !== 'controller')) throw new InputError('请核对安装和授权目标');
+    const { inherit, authorize } = body;
+    const update = () => ({ queued: trigger(), status: updates.status() });
+    if (authorize === undefined && inherit === undefined) return update();
+    if (!machine || machineIds?.length !== 1 || !Array.isArray(approval) || approval[3] !== 'install')
+      throw new InputError('请核对安装目标');
     const [uid,, key,, project] = approval;
+    if (authorize === undefined) {
+      inheritedGroup(inherit, project, executor);
+      return update();
+    }
+    const { account, mode, access } = (authorize ?? {}) as Record<string, unknown>;
+    if (!signIns || typeof account !== 'string' || (access !== 'readonly' && access !== 'controller'))
+      throw new InputError('请核对安装和授权目标');
     const before = updates.status();
     const prior = before.active_by_key[jobKey(machine, executor)];
     const at = nodes.reportedExecutors(machine)?.at;
@@ -55,15 +81,16 @@ export function createRepairRequests({ ledger, nodes, executorUpdates, signIns }
         mode !== 'machine' || !caps?.lead_turns || (access === 'controller' && !caps.controller_turns))) return;
       const row = ledger.getProject(project);
       const login = ledger.getMachineLogin(machine, executor);
-      const group = isSubscription(account) ? routerSubscriptions(ledger, project).get(account) : null;
-      if (group ? group.executor !== executor || group.members.some(member => !member.machine) : login?.id !== account) return;
+      const group = inherit !== undefined ? inheritedGroup(inherit, project, executor)
+        : isSubscription(account) ? routerSubscriptions(ledger, project).get(account) : null;
+      if (group ? group.id !== account || group.executor !== executor || group.members.some(m => !m.machine)
+        : isSubscription(account) || login?.id !== account) return;
       return JSON.stringify([row.login_mode, row.logins_json, row.grants_json, ledger.projectMachines(project).machines.map(m => m.uid),
         group?.members.map(m => m.id), login?.id]);
     };
     const allowed = scope();
     if (!allowed || !at || (prior && !prior.finished_at)) return { queued: [], status: before };
-    const queued = trigger();
-    const status = updates.status();
+    const { queued, status } = update();
     const job = queued[0];
     if (!job || job.id === prior?.id || job.install_project !== project || job.machine_uid !== uid || job.plan?.key !== key)
       return { queued, status };
@@ -94,12 +121,19 @@ export function createRepairRequests({ ledger, nodes, executorUpdates, signIns }
       if (!valid || !done || done.id !== id || done.install_project !== project_id || done.machine_uid !== machine_uid ||
         status?.admission.host_block || status?.admission.unverified_by_machine[done.machine_id] || !valid(done, body.install_once))
         throw new InputError('安装或登录状态已变化。请关闭窗口，重新核对。');
-    } else if (project_id !== undefined || body.report_at !== undefined || body.replace !== undefined) {
+    } else if (project_id !== undefined || body.report_at !== undefined || body.replace !== undefined || body.inherit !== undefined) {
       checkRepairSignIn(ledger, project_id, machine, machine_uid, executor);
       const report = nodes.reportedExecutors(String(machine));
       const item = report?.executors.find(e => e.executor === executor);
       if (!report || body.report_at !== report.at || !item?.installed || signIns?.busy(String(machine), item.executor) ||
           body.replace !== !confirmedSignedOut(item)) throw new InputError('本机登录状态已变化。请关闭窗口，重新核对。');
+      if (body.inherit !== undefined) {
+        const group = inheritedGroup(body.inherit, project_id, executor);
+        const live = reportedSubscription(item);
+        if (!nodes.connected(String(machine)) || group.members.some(member => !member.machine) ||
+            (body.replace && (!live || live === group.id)))
+          throw new InputError('请重新核对目标机上的账号和登录状态。');
+      }
     }
     return body;
   }

@@ -1,8 +1,9 @@
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
+import { reportedSubscription } from './router-subscriptions.ts';
 import { createRepairRequests } from './router-repair.ts';
-import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
+import { routerPreferences, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
@@ -2466,11 +2467,11 @@ export function createHttp(options: HttpOptions) {
       loginPool: (task, restricted) => ledger.loginPool(task, restricted, inventory),
     };
     const logins = { ...options.logins, list: fixed(options.logins.list()) };
-    return { facts, logins, runtime: runtimeReader(facts, logins, inventory) };
+    return { facts, preferences: routerPreferences(facts, logins, options.settings), runtime: runtimeReader(facts, logins, inventory) };
   }
 
   function projectView(row: ProjectRow, context: ReturnType<typeof projectContext>) {
-    const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
+    const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, category, pinned, sort_order } = row;
     const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, context.identities[id] ?? null);
     const own = context.byProject.get(id) ?? [];
     const attentionCtx = context.attention;
@@ -2503,9 +2504,8 @@ export function createHttp(options: HttpOptions) {
       unfinished,
     };
     if (!context.detail) return summary;
-    const { facts, logins, runtime } = context.detail;
+    const { facts, preferences, runtime } = context.detail;
     const placement = facts.agentPlacement(id);
-    const router_candidates = projectRouterCandidates(facts, logins, id, placement);
     const pool = facts.loginPool({ project_id: id }).ids;
     const sources = ledger.projectSourceViews(id);
     const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
@@ -2523,18 +2523,13 @@ export function createHttp(options: HttpOptions) {
       // running: what may be deleted, why not when it may not, and what would go with it.
       deletable: ledger.projectDeletable(id),
       grants: grantsOf(grants_json),
-      router: {
-        account: router_account,
-        account_name: router_candidates.find(c => c.id === router_account)?.name ?? null,
-        tier: router_tier,
-      },
+      ...preferences(row, placement),
       // Where this project's Router runs and what it may do there (v70), read through the one
       // placement model rather than off the row type.
       ...placement,
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
       effective_runtime: runtime(id, null),
-      router_candidates,
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -3939,9 +3934,8 @@ export function createHttp(options: HttpOptions) {
     const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
       const item = judgedExecutor(entry);
       const auth_state = reportedAuthState(item);
-      if (!item.identity) return { ...item, auth_state };
-      const { quotaOwner: _owner, ...identity } = item.identity;
-      return { ...item, identity, auth_state };
+      const { quotaOwner: _owner, ...identity } = item.identity ?? {};
+      return { ...item, identity: item.identity && identity, auth_state, subscription_id: reportedSubscription(item, auth_state) };
     }) };
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).

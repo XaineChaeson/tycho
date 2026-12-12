@@ -11,12 +11,13 @@ import { ADAPTERS } from '../adapters/all.ts';
 import type { Machine } from '../runner/snapshot.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
+import { subscriptionChoices } from '../service/router-accounts.ts';
 import { createSignIns } from '../service/sign-ins.ts';
 import { createNodes } from '../service/nodes.ts';
 import { NODE_HOLD_HEADER, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { SignInView } from '../shared/sign-in.ts';
 import { consoleApp } from './console-helpers.ts';
-import { fixture, memoryMachines, NODES_TUNED, USER } from './helpers.ts';
+import { fixture, holdMachine, memoryMachines, NODES_TUNED, testMachine, USER } from './helpers.ts';
 
 const MACHINES: Record<string, Machine> = { m1: { id: 'm1', host: 'm1', nodeId: 'a1a1a1a1a1a1a1a1' } };
 const URL = 'https://auth.openai.com/codex/device';
@@ -201,7 +202,7 @@ test('项目内授权要核对当下的机器登记、执行器和登录范围',
   assert.equal((await start(open)).status, 400);
 });
 
-for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revoked', 'disconnected', 'reconciled', 'stale']) {
+for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revoked', 'disconnected', 'reconciled', 'stale', 'inherited', 'global changed', 'project changed', 'member lost']) {
   test('only one fresh, uninterrupted and approved first install can open sign-in: ' + change, async t => {
     const f = fixture(t);
     const {ledger,projectId} = f;
@@ -230,8 +231,22 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     }});
     t.after(()=>executorUpdates.stop());
     const {app} = await bench(t,f,{nodes,executorUpdates});
-    const response = await app.send('POST','/api/executors/updates/run',{executor,machine_ids:['m1'],
-      approvals:[[machine.uid,null,plan.key,'install',projectId]], authorize:{account, mode:'machine',access:'readonly'}});
+    const install = {executor,machine_ids:['m1'], approvals:[[machine.uid,null,plan.key,'install',projectId]]};
+    let inherit;
+    if (['inherited','global changed','project changed','member lost'].includes(change)) {
+      ledger.noteIdentity(account, {quotaOwner:'fixture', planLabel:'Plus'});
+      const ref = subscriptionChoices(ledger)[0]!.id;
+      app.settings.set('router.account', ref, USER);
+      const lead = change === 'project changed';
+      if (lead) ledger.setProjectRouter(projectId, ref, null, USER);
+      inherit = {account:ref, source:lead ? 'project' : 'global', tier:'', own:null, lead_id:lead ? true : null};
+      const stale = {...inherit,tier:'light'};
+      assert.equal((await app.send('POST','/api/executors/updates/run',{...install,inherit:stale})).status,400);
+      assert.equal((await app.send('POST','/api/executors/updates/run',{...install,inherit,machine_ids:['m1','other']})).status,400);
+      assert.equal(executorUpdates.status().jobs.length,0);
+    }
+    const response = await app.send('POST','/api/executors/updates/run',{...install, inherit,
+      authorize:{account:inherit?.account ?? account, mode:'machine',access:'readonly'}});
     assert.equal(response.status,200);
     const body = await response.json() as {queued:{id:string}[]; authorize_job?: string; authorize_once?: string};
     assert.equal(body.authorize_job,body.queued[0]!.id);
@@ -239,12 +254,15 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     assert.ok(!JSON.stringify(executorUpdates.status()).includes(body.authorize_once));
     await executorUpdates.pumpWaitingJobs();
     assert.equal(executorUpdates.status().jobs[0]?.state,'succeeded');
+    if (change === 'global changed') app.settings.set('router.tier', 'light', USER);
+    if (change === 'project changed') ledger.setProjectRouter(projectId,null,null,USER);
+    if (change === 'member lost') ledger.noteIdentity(account, {quotaOwner:null});
     if (change === 'revoked') ledger.setProjectLogins(projectId,[],USER,'selected');
     if (change === 'reconnected') connection = Symbol();
     if (change === 'disconnected') online = false;
     const start = () => app.send('POST','/api/sign-ins',{machine:'m1',machine_uid:machine.uid,executor,
       project_id:projectId,install_job:body.authorize_job,install_once:change === 'no proof'?undefined:body.authorize_once});
-    assert.equal((await start()).status,change === 'none'?201:400);
+    assert.equal((await start()).status,change === 'none' || change === 'inherited'?201:400);
     online = true;
     assert.equal((await start()).status,400);
     if (change === 'wrong identity') {
@@ -256,3 +274,62 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     }
   });
 }
+
+test('inherited manual sign-in rechecks the saved lead, grant and live identity', async t => {
+  const f = fixture(t);
+  const {ledger,projectId} = f;
+  const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
+  const executor = 'codex';
+  const item = {executor,installed:true,logged_in:false,version:'1.2.3',subscription_id:'untrusted'};
+  nodes.reportedExecutors = () => ({at:'latest',executors:[item]});
+  nodes.connected = () => true;
+  const {app} = await bench(t, f, {nodes});
+  ledger.putMachineLogin({machine:'m1',executor,tiers:{}},USER);
+  const login = ledger.getMachineLogin('m1',executor)!;
+  const identity = {quotaOwner:'fixture', planLabel:'Plus'};
+  ledger.noteIdentity(login.id, identity);
+  const account = subscriptionChoices(ledger)[0]!.id;
+  ledger.setProjectRouter(projectId,account,null,USER);
+  const lead = ledger.createLead(projectId, {name:'资料',charter:'整理'}, USER);
+  const inherit = {lead_id:lead.id, own:null, account, source:'project', tier:''};
+  const start = (binding:unknown, replace=false) => app.send('POST','/api/sign-ins',{machine:'m1',
+    machine_uid:ledger.getMachine('m1')!.uid, executor, project_id:projectId, report_at:'latest', replace, inherit:binding});
+  for (const patch of [{lead_id:'missing'}, {own:account}, {source:'global'}, {tier:'light'}, {account:login.id}])
+    assert.equal((await start({...inherit,...patch})).status,400);
+  ledger.setProjectLogins(projectId,[],USER,'selected');
+  assert.equal((await start(inherit)).status,400);
+  ledger.setProjectLogins(projectId,[],USER,'all');
+  ledger.noteIdentity(login.id, {quotaOwner:null});
+  assert.equal((await start(inherit)).status,400);
+  ledger.noteIdentity(login.id,identity);
+  holdMachine(ledger,testMachine('peer'));
+  ledger.putMachineLogin({machine:'peer',executor,tiers:{}},USER);
+  ledger.noteIdentity(ledger.getMachineLogin('peer',executor)!.id,identity);
+  ledger.setProjectRouter(projectId,account,'light',USER);
+  const projected = async () => (await (await app.get('/api/projects/' + projectId)).json() as {
+    project:{router_inheritance:{lead:unknown}}}).project.router_inheritance.lead;
+  const selected = {account,source:'project',tier:'light'};
+  assert.deepEqual(await projected(),selected);
+  ledger.putMachineLogin({machine:'peer',executor,tiers:{
+    light:{kind:'content',text:'provider=other'}, standard:{kind:'content',text:'provider=default'},
+  }},USER);
+  assert.equal(await projected(),null);
+  assert.equal((await start({...inherit,...selected})).status,400,'one remaining member cannot authorize a split group');
+  ledger.setProjectRouter(projectId,account,null,USER);
+  const live = async () => {
+    const {machines} = await (await app.get('/api/machines')).json() as {
+      machines:{id:string;node:{executors:{executors:{subscription_id?:string}[]}}}[]};
+    const status = machines.find(m => m.id === 'm1')!.node.executors.executors[0];
+    assert.ok(!JSON.stringify(status).includes('quotaOwner'));
+    return status.subscription_id;
+  };
+  item.logged_in = true;
+  assert.equal(await live(),undefined);
+  assert.equal((await start(inherit,true)).status,400);
+  Object.assign(item,{identity});
+  assert.equal(await live(),account);
+  assert.equal((await start(inherit,true)).status,400);
+  Object.assign(item,{identity:{...identity,quotaOwner:'wrong'}});
+  assert.notEqual(await live(),account);
+  assert.equal((await start(inherit,true)).status,201);
+});

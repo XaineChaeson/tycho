@@ -299,7 +299,7 @@ test('project and lead saves enforce the same own-machine scope and reject Worke
 });
 
 test('project view reuses the subscription candidates for the saved name without a second identity scan', async t => {
-  const { f, get } = await consoleApp(t);
+  const { f, get, settings } = await consoleApp(t);
   const { ledger, projectId } = f;
   const owner = { actor: 'test' };
   ledger.joinMachine({ id: 'desk', host: 'desk', nodeId: 'desk', tokenHash: 'hash',
@@ -309,7 +309,7 @@ test('project view reuses the subscription candidates for the saved name without
   ledger.noteIdentity(login.id, { quotaOwner: 'test-subscription', accountLabel: 'desk@e***.test' });
   const scans = t.mock.method(ledger, 'loginStates');
   const read = async () => (await (await get('/api/projects/' + projectId)).json() as {
-    project: { router_candidates: { id: string; name: string; subscription?: boolean }[]; router: { account_name: string } };
+    project: { router_inheritance: unknown; router_candidates: { id: string; name: string; subscription?: boolean }[]; router: { account_name: string } };
   }).project;
   const choice = (await read()).router_candidates.find(c => c.subscription && c.name.startsWith('desk@'));
   assert.ok(choice);
@@ -318,4 +318,22 @@ test('project view reuses the subscription candidates for the saved name without
   scans.mock.resetCalls();
   assert.equal((await read()).router.account_name, choice.name);
   assert.equal(scans.mock.callCount(), 1);
+  const inherited = async () => (await read()).router_inheritance;
+  assert.deepEqual(await inherited(), {router:null, lead:{account:choice.id, source:'project', tier:''}});
+  settings.set('router.account', choice.id, owner);
+  settings.set('router.tier', 'light', owner);
+  const global = {account:choice.id, source:'global', tier:'light'};
+  assert.deepEqual(await inherited(), {router:global, lead:{account:choice.id, source:'project', tier:''}});
+  ledger.setProjectRouter(projectId, null, null, owner);
+  assert.deepEqual(await inherited(), {router:global, lead:global});
+  ledger.setProjectRouter(projectId, login.id, null, owner);
+  assert.deepEqual(await inherited(), {router:global, lead:null}, 'a fixed login blocks fallback');
+  ledger.putMachineLogin({machine:'desk', executor:'gemini', tiers:{
+    light:{kind:'content', text:'provider=other'}, standard:{kind:'content', text:'provider=default'},
+  }}, owner);
+  assert.deepEqual(await inherited(), {router:null, lead:null}, 'the selected tier no longer resolves the same identity');
+  settings.set('router.tier', '', owner);
+  assert.equal((await read()).router_candidates.some(c => c.id === choice.id), true);
+  ledger.setProjectLogins(projectId, [], owner, 'selected');
+  assert.deepEqual(await inherited(), {router:null, lead:null});
 });

@@ -22,7 +22,7 @@ import { humanizeDisplayPath } from '@/v1/primitives';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, PAGE } from '@/lib/queries';
 import { isTychoDesktop, openExternalUrl } from '@/lib/utils';
-import type { AccountsAndMachines, Machine } from '@/lib/types';
+import type { AccountsAndMachines, Machine, RepairInheritance } from '@/lib/types';
 
 function renderWithMono(template: string, value: string): ReactNode {
   const idx = template.indexOf('\u0000');
@@ -41,11 +41,13 @@ const REPORT_WAIT_MS = 45_000;
 
 // The permanent active machines it can be done on now: here, and with the executor's command there.
 // Excludes pool pods and ephemeral nodes so Add Account never creates per-pod `machine_login` sprawl.
-export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string): Machine[] =>
-  page.machines.filter((machine) => isPermanentActiveMachine(machine) && machine.node.connected
-    && (machine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined));
+const available = (machine: Machine, executor: string) => machine.node.connected &&
+  machine.node.executors?.executors.some(each => each.executor === executor && each.installed && each.unusable === undefined);
 
-export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean});
+export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string): Machine[] =>
+  page.machines.filter(machine => isPermanentActiveMachine(machine) && available(machine, executor));
+
+export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean; inherit?: RepairInheritance});
 
 export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false, repair }: {
   executor: string;
@@ -62,9 +64,8 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const id = useId();
   const client = useQueryClient();
   const isPoolTarget = poolMember || Boolean(fixedMachine?.pool_id);
-  const machines = isPoolTarget && fixedMachine
-    ? (fixedMachine.node.connected && (fixedMachine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined) ? [fixedMachine] : [])
-    : signInMachines(page, executor).filter((machine) => !fixedMachine || machine.uid === fixedMachine.uid);
+  const machines = isPoolTarget && fixedMachine ? [fixedMachine].filter(m => available(m, executor))
+    : signInMachines(fixedMachine ? {machines:[fixedMachine]} : page, executor);
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
   const [signIn, setSignIn] = useState<string | null>(null);
   useEffect(() => { onSession?.(signIn); }, [signIn, onSession]);
@@ -136,24 +137,19 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     started.current = true;
     void start();
   }, [repair, fixedMachine, machines.length, busy]);
-  const verified = useRef(false);
-  useEffect(() => {
-    if (!repair || !done || !fresh || verified.current) return;
-    verified.current = true;
-    onDone();
-  }, [repair, done, fresh, onDone]);
   // The machine's login as it stands is where the form starts: a login the host adopted from
   // the machine's report already has its tiers, and the owner edits those. Only a machine
   // that reports no login for this executor starts from a blank form.
   const [form, setForm] = useState<AccountForm>(() => (own ? { ...formOf(own), executor } : newAccountForm(executor)));
-  const seeded = useRef(false);
+  const handled = useRef(false);
   // The report that carries the login arrives after the sign-in ends: what the host adopted
   // is what the form then shows, once.
   useEffect(() => {
-    if (repair || !done || !own?.configured || seeded.current) return;
-    seeded.current = true;
-    setForm({ ...formOf(own), executor });
-  }, [done, own, executor, repair]);
+    if (!done || handled.current || (repair ? !fresh : !own?.configured)) return;
+    handled.current = true;
+    if (repair) onDone();
+    else if (own) setForm({ ...formOf(own), executor });
+  }, [done, own, executor, repair, fresh, onDone]);
 
   async function start(): Promise<void> {
     if (repair && (busy || !machines.length)) return setError(t('mach.repair.lostSession'));

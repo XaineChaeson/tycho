@@ -8,6 +8,7 @@ import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
+import { routerSubscriptions } from '../service/router-subscriptions.ts';
 import { requestedModel } from '../service/router-model.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
@@ -758,6 +759,10 @@ status: draft
         seedMap[`/api/usage/performance/${days}/${project}`] = await apiGet(`/api/usage/performance?${params}`, true);
       }
     }
+    const inherited = [...routerSubscriptions(ledger, p2).values()].find(group => group.executor === primaryLogin.executor);
+    if (!inherited) throw Error('Missing demo subscription');
+    service.settings.set('router.account', inherited.id, USER);
+    ledger.setProjectRouter(p2, inherited.id, null, USER);
     await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, tzOffset);
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;

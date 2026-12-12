@@ -1,6 +1,8 @@
 import { t } from './i18n.ts';
 import type { AgentPlacementMode } from './project-lead.ts';
 
+export type InheritedRouter = { account: string; source: 'global' | 'project'; tier: string };
+
 export interface RouterCandidate {
   id: string;
   name: string;

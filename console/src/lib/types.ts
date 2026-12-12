@@ -835,6 +835,7 @@ export interface SettingsPage {
 // line it printed, and whether it is signed in. `logged_in` is null when the executor has no
 // such command, or that command could not be run — `error` says which, in the owner's words.
 export interface MachineExecutor {
+  subscription_id?: string;
   update_supported?: boolean;
   update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
   executor: string;
@@ -1115,9 +1116,12 @@ export interface EffectiveRuntime extends Partial<Placement> {
   tool_count: number;
 }
 
+import type { InheritedRouter } from '@shared/router-candidates.ts';
 export type { RouterCandidate } from '@shared/router-candidates.ts';
+export type RepairInheritance = InheritedRouter & {lead_id: string | true | null; own: string | null};
 
 export interface Project extends Partial<Placement> {
+  router_inheritance?: Record<'router' | 'lead', InheritedRouter | null>;
   router_candidates?: import('@shared/router-candidates.ts').RouterCandidate[];
   home?: ProjectHome | null;
   id: string;

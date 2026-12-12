@@ -65,6 +65,10 @@ On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and 
 
 In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Numbers show machine priority. The machine you just unchecked stays below the selected machines. Press Space to select it again.
 
+You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.
+
+If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. Inherited actions appear only for a verified subscription chosen upstream and allowed by the project. Automatic dispatch still chooses an account per turn. If the identity is unknown, recheck the machine. Before replacing a different login, check who relies on it.
+
 After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 
 1. Check the project allows this machine and login. For a restricted project, include the target login first.

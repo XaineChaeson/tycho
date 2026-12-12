@@ -5,11 +5,12 @@ import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tans
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
-import { accountsQuery, projectsQuery } from '@/lib/queries';
-import type { Machine, MachineExecutor } from '@/lib/types';
-import { deferred, holdClock, pass, serve, type Handler } from '@/test/harness';
+import { accountsQuery, projectsQuery, executorUpdatesQuery } from '@/lib/queries';
+import type { Machine, MachineExecutor, Project } from '@/lib/types';
+import { deferred, holdClock, pass, refusal, serve, type Handler } from '@/test/harness';
 import { ACCOUNTS_PAGE, nodeMachine, own } from '@/test/logins';
 import { RouterRepair } from './router-repair';
+import { RouterFields } from './router-account-field';
 
 const executor = 'codex';
 const first = '2026-12-01T00:00:00Z';
@@ -51,7 +52,7 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
   function Field() {
     const { data } = useQuery(accountsQuery);
     const { data: projects } = useQuery(projectsQuery);
-    return <RouterRepair selected={selected} placement={placement} projectId="project" machine={data!.machines[0]!} executor={executor}
+    return <RouterRepair selected={selected} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
       needLogin={needLogin} verified={verified} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
   const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
@@ -301,4 +302,59 @@ test('a verified target reuses its editor’s machine data without mounting anot
   const { client } = setup(signedMachine(), undefined, true, true);
   expect(screen.getByText(/已核实所选账号/)).toBeVisible();
   expect(client.getQueryCache().find({ queryKey: accountsQuery.queryKey })?.getObserversCount()).toBe(1);
+});
+
+// The account in the form is deliberately empty. Never promote a preview to a saved binding.
+test.each([null, 'lead'])('inheritance on %s uses the saved upstream choice and keeps existing machine rows', async lead => {
+  const client = new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}});
+  const machine = target();
+  const machines = [machine, {...machine, id:'other', uid:'uid-other', node:{...machine.node,connected:false}}];
+  const upstream = {source:lead ? 'project' : 'global', account:selected.id, tier:'standard'};
+  const key = lead ? 'lead' : 'router';
+  const { calls } = serve(call => call.path.startsWith('/api/sign-ins') ? {sign_in:waiting} : undefined);
+  client.setQueryData(accountsQuery.queryKey, {...ACCOUNTS_PAGE, machines, account_logins:{codex:[{way:'machine',available:true}]}});
+  client.setQueryData(executorUpdatesQuery.queryKey, fleet);
+  const form = (binding: typeof upstream | null, refs = placement.placement_machines, current = machine) =>
+    <QueryClientProvider client={client}>
+      <RouterFields lead={lead ?? undefined} agent={{...project,router_inheritance:{[key]:binding}} as unknown as Project}
+        placement={{...placement,placement_machines:refs}} machines={[current,machines[1]!]} account={null} tier={null}
+        disabled={false} edit={() => {}} onChange={() => {throw Error('unexpected edit');}}/>
+    </QueryClientProvider>;
+  const user = userEvent.setup();
+  const {rerender,container} = render(form(null));
+  const authorize = () => screen.queryByRole('button',{name:'在此机授权'});
+  expect(authorize()).toBeNull();
+  rerender(form({...upstream,account:'unknown'}));
+  expect(authorize()).toBeNull();
+  rerender(form(upstream));
+  expect(screen.getByText(lead ? /继承项目总控.*Owner/ : /继承全局设置.*Owner/)).toBeVisible();
+  expect(container.querySelector('[name=router_account]')).toHaveValue('');
+  expect(container.querySelector('[name=router_tier]')).toBeDisabled();
+  const button = authorize()!;
+  expect(button).toBeVisible();
+  rerender(form(upstream,['test','other']));
+  expect(authorize()).toBe(button);
+  await user.click(button);
+  expect(await screen.findByText('ABCD')).toBeVisible();
+  expect(calls[0]?.body).toMatchObject({inherit:{...upstream,lead_id:lead,own:null}});
+  rerender(form(null));
+  await waitFor(() => expect(calls.at(-1)?.path).toBe('/api/sign-ins/s/cancel'));
+  expect(authorize()).toBeNull();
+  const old = signedMachine();
+  old.logins![0]!.id = 'source';
+  rerender(form(upstream,['test'],old));
+  expect(screen.queryByText(/已核实所选账号/)).toBeNull();
+  expect(screen.queryByRole('button',{name:'替换本机登录'})).toBeNull();
+  rerender(form(upstream,['test'],{...target({logged_in:true,subscription_id:'other'}),logins:old.logins}));
+  expect(screen.getByRole('button',{name:'替换本机登录'})).toBeVisible();
+});
+
+test('an explicit preflight refusal rechecks the project without replaying installation', async () => {
+  const {user, calls, reads} = setup(target(missing), call => {
+    if (call.path === run) throw refusal('继承的账号或授权已变化，请重新核对。');
+  });
+  await user.click(await screen.findByRole('button', {name:'安装并授权'}));
+  expect(await screen.findByText(/未获准安装/)).toBeVisible();
+  expect(reads).toContain('/api/projects');
+  expect(calls).toHaveLength(1);
 });

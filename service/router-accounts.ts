@@ -1,4 +1,7 @@
 import { isSubscription, routerSubscriptions, subscriptionCandidate, subscriptionChoice, subscriptionGroups, type SubscriptionLedger } from './router-subscriptions.ts';
+import type { InheritedRouter } from '../shared/router-candidates.ts';
+import type { Settings } from './settings.ts';
+import { resolveRouterBinding } from './router-binding.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import { writeChange, type Db } from './db.ts';
@@ -21,15 +24,58 @@ export function projectRouterWriter(db: Db, write: <T>(fn: () => T) => T) {
 }
 
 export function projectRouterCandidates(ledger: Ledger, logins: LoginStore, projectId: string,
-  placement = ledger.agentPlacement(projectId)) {
+  placement = ledger.agentPlacement(projectId), allowed = new Set(ledger.loginPool({project_id: projectId}, true).ids)) {
   const host = ledger.hostMachine();
   const machines = new Map(ledger.listMachines().map(m => [m.id, m.uid]));
-  const allowed = new Set(ledger.loginPool({ project_id: projectId }, true).ids);
   const all = logins.list();
   const groups = subscriptionGroups(all, ledger.loginStates(), allowed);
   return [...groups.values()].map(group => subscriptionCandidate(group, machines, host, placement))
     .concat(all.map(login => routerCandidate(login, placement.placement_mode, placement.placement_machines,
       host, login.machine ? machines.get(login.machine) : null, allowed.has(login.id))));
+}
+
+type RouterFields = { router_account: string | null; router_tier: string | null };
+
+// Omit the edited level so that switching an unsaved draft back to inheritance
+// uses the upstream choice, even if the current placement cannot run it.
+export function inheritedRouter(settings: Pick<Settings, 'get'>, project?: RouterFields): InheritedRouter | null {
+  const { account, tier, source } = resolveRouterBinding({project,
+    globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier')});
+  return source !== 'lead' && isSubscription(account) && (!tier || isTierId(tier)) ? {account, tier, source} : null;
+}
+
+// A provider override may split or merge an otherwise verified subscription.
+export function sameSubscriptionMembers(ids: string[], members: Login[] | undefined) {
+  const expected = new Set(ids);
+  return members?.length === expected.size && members.every(m => expected.has(m.id));
+}
+
+// Only the unfiltered, tier-specific identity index can be shared across projects in one response.
+export function routerPreferences(ledger: Ledger, logins: LoginStore, settings: Pick<Settings, 'get'>) {
+  const global = inheritedRouter(settings);
+  const tiers = new Map<string, ReturnType<typeof routerSubscriptions>>();
+  return (row: RouterFields & {id: string}, placement: ReturnType<Ledger['agentPlacement']>) => {
+    const allowed = new Set(ledger.loginPool({project_id: row.id}, true).ids);
+    const candidates = projectRouterCandidates(ledger, logins, row.id, placement, allowed);
+    function available(choice: InheritedRouter | null) {
+      if (!choice) return null;
+      const candidate = candidates.find(c => c.id === choice.account);
+      if (!candidate?.subscription || !candidate.can_route || candidate.blocked_reason || !candidate.member_ids?.length) return null;
+      if (choice.tier) {
+        if (!tiers.has(choice.tier)) tiers.set(choice.tier, routerSubscriptions(ledger, undefined, choice.tier));
+        const members = tiers.get(choice.tier)!.get(choice.account)?.members.filter(m => allowed.has(m.id));
+        if (!sameSubscriptionMembers(candidate.member_ids, members)) return null;
+      }
+      return choice;
+    }
+    const account = row.router_account;
+    const router = available(global);
+    return {
+      router_candidates: candidates,
+      router: {account, account_name: candidates.find(c => c.id === account)?.name ?? null, tier:row.router_tier},
+      router_inheritance: {router, lead: account === null ? router : available(inheritedRouter(settings, row))},
+    };
+  };
 }
 
 type SelectionLedger = SubscriptionLedger & Pick<Ledger, 'getMachine' | 'hostMachine' | 'agentPlacement'>;

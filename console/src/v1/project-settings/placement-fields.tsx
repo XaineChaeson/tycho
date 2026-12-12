@@ -56,6 +56,18 @@ const PlacementControls = memo(function PlacementControls({mode, policy, access,
   </div>;
 });
 
+export function revealFocused(input: HTMLElement, target = input) {
+  if (input !== document.activeElement) return;
+  const reveal = () => target.scrollIntoView({block:'nearest', inline:'nearest'});
+  if (typeof IntersectionObserver === 'undefined') return reveal();
+  // Check after native layout, including clipping by the outer settings pane.
+  const observer = new IntersectionObserver(([entry]) => {
+    observer.disconnect();
+    if (entry && entry.intersectionRatio < 1 && input === document.activeElement) reveal();
+  }, {threshold:1});
+  observer.observe(target);
+}
+
 type Toggle = (input: HTMLInputElement, id: string) => void;
 const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {
   id: string; machine?: Machine; rank: number; toggle: React.RefObject<Toggle>;
@@ -88,15 +100,7 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
     const input = moved.current;
     moved.current = null;
     const label = input?.closest('label');
-    if (!label || input !== document.activeElement) return;
-    const reveal = () => label.scrollIntoView({block:'nearest', inline:'nearest'});
-    if (typeof IntersectionObserver === 'undefined') return reveal();
-    // Check after native layout, including clipping by the outer settings pane.
-    const observer = new IntersectionObserver(([entry]) => {
-      observer.disconnect();
-      if (entry && entry.intersectionRatio < 1 && input === document.activeElement) reveal();
-    }, {threshold:1});
-    observer.observe(label);
+    if (input && label) revealFocused(input, label);
   });
   const selected = new Set(refs);
   // Keep the last cleared row next to the priorities. Moving a focused DOM node

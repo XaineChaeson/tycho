@@ -86,7 +86,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsCharterLabel')}</span>
         <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
-      <RouterFields lead={lead?.id ?? true} agent={agent} machines={machines} host={data?.host_machine} placement={shown}
+      <RouterFields lead={lead?.id ?? true} savedAccount={lead?.router_account} agent={agent} machines={machines} host={data?.host_machine} placement={shown}
         account={shown.router_account} tier={shown.router_tier} disabled={busy} edit={edit}
         onChange={({account,tier}) => {
           if (shown.router_account !== account) edit('router_account',account);
