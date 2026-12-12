@@ -10,7 +10,7 @@ import { useI18n } from '@/lib/i18n';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, executorUpdatesQuery, projectsQuery } from '@/lib/queries';
-import type { Machine } from '@/lib/types';
+import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { machineLabel } from '../compute/machine-status';
 
 interface Target {
@@ -70,8 +70,8 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
-  // Both editors already observe accountsQuery. Subscribe to the same offers without another poll.
-  const { data: page } = useQuery({ ...accountsQuery, enabled: false });
+  // Both editors already observe this snapshot. Avoid an observer per target.
+  const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
   const [open, setOpen] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -113,7 +113,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
     {plan && <Install {...{projectId, machine, executor, plan, refresh}} disabled={disabled || !!read} />}
-    <Dialog open={open} onOpenChange={setOpen}>
+    {(signIn || open || read) && <Dialog open={open} onOpenChange={setOpen}>
       {signIn && <DialogTrigger asChild>
         <Button ref={trigger} className="min-h-10" disabled={disabled || !!read}>{t('mach.repair.authorize')}</Button>
       </DialogTrigger>}
@@ -129,7 +129,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
         <MachineSignInSteps repair={projectId} executor={executor} fixedMachine={machine} busy={Boolean(disabled)}
           page={page} onBack={() => setOpen(false)} onDone={() => void refresh(true).then(() => setOpen(false))}/>
       </DialogContent>}
-    </Dialog>
+    </Dialog>}
     {(read || !report?.installed || needsAuth || auth === 'unusable' || (needLogin && !verified)) &&
       <Button variant="ghost" className="min-h-10" disabled={read === 'checking' || disabled} onClick={() => void refresh()}>
         {t('mach.repair.refresh')}

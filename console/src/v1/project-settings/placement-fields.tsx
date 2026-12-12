@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { moveItem } from '@/lib/projects';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, Placement } from '@/lib/types';
@@ -60,26 +60,27 @@ const MachineList = memo(function MachineList({refs, machines, edit}: {
   edit: (key: 'placement_machines', value: string[]) => void;
 }) {
   const {t} = useI18n();
+  const byRef = useMemo(() => new Map(machines.flatMap(m => [[m.id,m], [m.uid,m]] as const)), [machines]);
+  const selected = new Set(refs);
+  const ordered = refs.concat(machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid));
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
     <legend className="px-1 text-xs font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
-    <div className="grid max-h-56 min-w-0 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2">
-    {refs.map((ref, index) => {
-      const machine = machines.find(m => m.id === ref || m.uid === ref);
-      return <div key={ref} className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
-          <input type="checkbox" checked onChange={() => edit('placement_machines', refs.filter(id => id !== ref))}/>
-          <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
-          <span className="tabular-nums text-[var(--fg-secondary)]">#{index + 1}</span>
-        </label>
-        {index > 0 && <button type="button" className="min-h-10 px-2 text-[var(--accent)]" onClick={() =>
-          edit('placement_machines', moveItem(refs, index, index - 1))}>{t('v1.placement.moveUp')}</button>}
-      </div>;
-    })}
-    {machines.filter(m => !refs.includes(m.id) && !refs.includes(m.uid)).map(m =>
-      <label key={m.uid} className="inline-flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
-        <input type="checkbox" checked={false} onChange={() => edit('placement_machines', [...refs, m.uid])}/>
-        <span className="min-w-0 wrap-anywhere">{machineDisplayLabel(m)}</span>
-      </label>)}
+    <div className={`grid min-w-0 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
+      ordered.length > 12 ? 'h-56 [contain:strict]' : 'max-h-56'}`}>
+      {ordered.map((ref, index) => {
+        const machine = byRef.get(ref);
+        const checked = index < refs.length;
+        return <div key={ref} className="flex min-w-0 flex-wrap items-center gap-2">
+          <label className="inline-flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
+            <input type="checkbox" checked={checked} onChange={() =>
+              edit('placement_machines', checked ? refs.filter(id => id !== ref) : [...refs, ref])}/>
+            <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
+            {checked && <span className="tabular-nums text-[var(--fg-secondary)]">#{index + 1}</span>}
+          </label>
+          {checked && index > 0 && <button type="button" className="min-h-10 px-2 text-[var(--accent)]" onClick={() =>
+            edit('placement_machines', moveItem(refs, index, index - 1))}>{t('v1.placement.moveUp')}</button>}
+        </div>;
+      })}
     </div>
   </fieldset>;
 });

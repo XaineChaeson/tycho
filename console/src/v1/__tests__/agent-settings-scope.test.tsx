@@ -267,3 +267,17 @@ test('switching through inheritance preserves the explicitly chosen tier and nev
   await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
   await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({router:{account:'sub',tier:'standard'}}));
 });
+
+test('moving a machine into and out of the ordered selection keeps keyboard focus', async () => {
+  const { user } = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const machine = await screen.findByRole('checkbox', {name:'node-1'});
+  machine.focus();
+  await user.keyboard(' ');
+  expect(machine).toHaveFocus();
+  expect(machine).toBeChecked();
+  await user.keyboard(' ');
+  expect(machine).toHaveFocus();
+  expect(machine).not.toBeChecked();
+});

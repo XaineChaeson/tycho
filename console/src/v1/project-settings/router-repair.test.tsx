@@ -45,7 +45,7 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
       needLogin={needLogin} verified={verified} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
   const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
-  return { ...service, ...view, user: userEvent.setup() };
+  return { ...service, ...view, client, user: userEvent.setup() };
 }
 
 test('one click starts the existing private sign-in on the target and Escape restores focus', async () => {
@@ -207,4 +207,10 @@ test('a click during a disconnect cannot queue a delayed install on reconnection
     onlineManager.setOnline(true);
   }
   expect(calls).toHaveLength(1);
+});
+
+test('a verified target reuses its editor’s machine data without mounting another observer', () => {
+  const { client } = setup(signedMachine(), undefined, true, true);
+  expect(screen.getByText(/已核实所选账号/)).toBeVisible();
+  expect(client.getQueryCache().find({ queryKey: accountsQuery.queryKey })?.getObserversCount()).toBe(1);
 });
