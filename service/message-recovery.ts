@@ -1,6 +1,13 @@
+import { OWNER_CHANNELS, type ProjectMessageOrigin } from '../shared/triggers.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { MessageRow } from './messages.ts';
+
+export type RecoveryChatRow = Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'> & {
+  text: string | null;
+  reply_id: string | null;
+  reply_text: string | null;
+};
 
 export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessage: (id: string) => MessageRow,
   noteRequeue: (id: string, detail: object) => void) {
@@ -11,6 +18,38 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
   }
 
   return {
+    // Match the ledger's final reply key inside the same scope. Bound the bodies copied out
+    // of SQLite as well as the number of candidates, since oversized turns cannot be fitted.
+    recoveryChatRows(projectId: string, segmentId: string, leadId: string | null, limit: number, maxBytes: number): RecoveryChatRow[] {
+      return db.all<RecoveryChatRow>(
+        `SELECT m.id, m.direction, m.state, m.project_id, m.segment_id, m.lead_id,
+                CASE WHEN length(CAST(m.text AS BLOB)) <= ? THEN m.text END AS text,
+                r.id AS reply_id, CASE WHEN length(CAST(r.text AS BLOB)) <= ? THEN r.text END AS reply_text
+         FROM message m
+         LEFT JOIN message r ON r.channel = m.channel AND r.external_id = 'reply:' || m.id
+           AND r.actor = 'router' AND r.direction = 'out' AND r.final = 1
+           AND r.project_id = m.project_id AND r.segment_id = m.segment_id AND r.lead_id IS m.lead_id
+         WHERE m.segment_id = ? AND m.project_id = ? AND m.lead_id IS ?
+           AND m.direction = 'in' AND m.state = 'processed' AND m.basis IS NOT 'legacy'
+           AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
+         ORDER BY m.id DESC LIMIT ?`,
+        maxBytes, maxBytes, segmentId, projectId, leadId, ...OWNER_CHANNELS, limit,
+      );
+    },
+
+    // An operation commits work, not every constraint in the owner's request. Keep the
+    // original messages reachable from their causal Task after a context is rebuilt.
+    taskOwnerRequests(taskId: string, scope?: { leadId: string | null; origin?: ProjectMessageOrigin; pendingIds?: ReadonlySet<string> }): MessageRow[] {
+      if (scope?.origin === 'external') return [];
+      return db.all<MessageRow>(
+        `SELECT m.* FROM message m JOIN task t ON t.id = ? AND t.project_id = m.project_id
+         WHERE m.direction = 'in'
+           AND EXISTS (SELECT 1 FROM change c WHERE c.task_id = t.id AND c.message_id = m.id)
+         ORDER BY m.id`, taskId,
+      ).filter(row => (OWNER_CHANNELS as readonly string[]).includes(row.channel)
+        && (!scope || (row.lead_id ?? null) === scope.leadId && !scope.pendingIds?.has(row.id)));
+    },
+
     // The unfinished draft of a reply, dropped before its message is taken up again. A retried
     // turn streams a fresh draft under the same `reply:<message>` key, so a leftover half-sentence
     // would be shown once and then overwritten anyway — and, while the retry waits its backoff, it

@@ -35,6 +35,12 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
 
+## Keep chatting after changing a lead’s login or model
+
+Save an eligible login and tier in the agent’s **Execution & Models** settings, then send a message in the current chat. A turn already in progress finishes with its original configuration. The next turn uses the new configuration and resumes the native session when supported.
+
+If Tycho needs a fresh native session, it brings up to 12 messages in complete exchanges from the current topic, usually the last six exchanges. This uses at most 12 KiB and a quarter of the recovery budget. Active tasks, their linked requests and pending decisions remain available in the ledger. Load earlier messages at the top of the chat. Open the context inspector in **Memory** to see what a fresh session would receive. **Usage & Performance** shows models reported by executors.
+
 ## When a chat runs out of quota
 
 A project router or domain lead can continue on the Host or its assigned machine. To enable failover, use an inherited login and enable an independently funded login in the project’s P1 or P2 slots for that tier. Machine logins stay on their own machine. The executor must support lead turns. Logins verified to share a subscription and route share its quota. A lead with an explicit login waits for that login to recover.

@@ -8,7 +8,7 @@ import type { LedgerPolicy } from './ledger-policy.ts';
 import { serializeMessagePayload } from '../shared/composer-references.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
 import type { TierId } from '../shared/tiers.ts';
-import { fromOwner, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
+import { OWNER_CHANNELS, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
 import { scopeKey, type RouterScope } from './leads.ts';
 import { createApprovalReads } from './approval-reads.ts';
@@ -1263,23 +1263,12 @@ export function createMessages(
       const leadClause = leadId === undefined ? '' : leadId === null ? 'AND m.lead_id IS NULL' : 'AND m.lead_id = ?';
       const leadParams = typeof leadId === 'string' ? [leadId] : [];
       return db.all<MessageRow>(
-        `SELECT m.* FROM message m WHERE m.project_id = ? ${leadClause} AND m.direction = 'in' AND m.channel NOT IN ('internal', 'trigger')
+        `SELECT m.* FROM message m WHERE m.project_id = ? ${leadClause} AND m.direction = 'in' AND m.channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
            AND m.state IN ('processed', 'unverified') AND m.id > ?
            AND NOT EXISTS (SELECT 1 FROM change c WHERE c.message_id = m.id AND c.action NOT LIKE 'message.%' AND c.action NOT LIKE 'router.%')
          ORDER BY m.id LIMIT ?`,
-        projectId, ...leadParams, after ?? '', limit,
+        projectId, ...leadParams, ...OWNER_CHANNELS, after ?? '', limit,
       );
-    },
-
-    // An operation commits work, not every constraint in the owner's request. Keep the
-    // original messages reachable from their causal Task after a context is rebuilt.
-    taskOwnerRequests(taskId: string): MessageRow[] {
-      return db.all<MessageRow>(
-        `SELECT m.* FROM message m JOIN task t ON t.id = ? AND t.project_id = m.project_id
-         WHERE m.direction = 'in'
-           AND EXISTS (SELECT 1 FROM change c WHERE c.task_id = t.id AND c.message_id = m.id)
-         ORDER BY m.id`, taskId,
-      ).filter(({ channel }) => fromOwner(channel));
     },
 
     // The requests of a project/scope whose turn did not end as it should (§3): every one, oldest first,
@@ -1288,8 +1277,9 @@ export function createMessages(
       const leadClause = leadId === undefined ? '' : leadId === null ? 'AND lead_id IS NULL' : 'AND lead_id = ?';
       const leadParams = typeof leadId === 'string' ? [leadId] : [];
       return db.all<MessageRow>(
-        `SELECT * FROM message WHERE project_id = ? ${leadClause} AND direction = 'in' AND state = 'unverified' AND id > ? ORDER BY id LIMIT ?`,
-        projectId, ...leadParams, after ?? '', limit,
+        `SELECT * FROM message WHERE project_id = ? ${leadClause} AND direction = 'in' AND channel IN (${OWNER_CHANNELS.map(() => '?').join(', ')})
+           AND state = 'unverified' AND id > ? ORDER BY id LIMIT ?`,
+        projectId, ...leadParams, ...OWNER_CHANNELS, after ?? '', limit,
       );
     },
 
