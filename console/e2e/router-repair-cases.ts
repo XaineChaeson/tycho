@@ -103,6 +103,15 @@ test.describe('Repair on a touch screen', () => {
         await page.reload();
         if (lead) await edit.tap();
         await expect(account).toHaveValue(ref!);
+        if (lead) {
+          await page.getByText('托管、权限与派发', {exact:true}).tap();
+          for (const name of ['单独设置交付权限', '常驻置顶（不自动转入休眠）']) {
+            const row = page.getByRole('checkbox', {name, exact:true}).locator('..');
+            await row.scrollIntoViewIfNeeded();
+            await expect(row).toBeVisible();
+            expect(await row.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(40);
+          }
+        }
         await page.goto(base + '/chat' + (lead ? '?lead=' + lead : ''));
         for (const state of ['新会话', '续接']) {
           const composer = page.locator('[data-slot="v1-chat-composer"]');

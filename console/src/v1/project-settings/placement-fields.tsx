@@ -15,7 +15,7 @@ export function SelectField({label, value, options, onChange}: {label:string; va
   const {t} = useI18n();
   return <label className="grid min-w-0 content-start gap-1.5 text-xs text-[var(--fg-secondary)]">
     <span>{label}</span>
-    <Select className="min-h-10 whitespace-normal wrap-anywhere leading-normal text-xs" value={value ?? ''} onChange={e=>onChange(e.target.value)}>
+    <Select className="min-h-10 whitespace-normal wrap-anywhere text-xs leading-6" value={value ?? ''} onChange={e=>onChange(e.target.value)}>
       {value && !options.some(o=>o.id===value) && <option value={value}>{t('w3b.agent.unavailable')}</option>}
       {options.map(o=><option key={o.id} value={o.id} disabled={o.disabled}>{o.name}</option>)}
     </Select>
@@ -87,8 +87,16 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
     toggle.current = change;
     const input = moved.current;
     moved.current = null;
-    if (input && input === document.activeElement)
-      input.closest('label')?.scrollIntoView({block:'nearest', inline:'nearest'});
+    const label = input?.closest('label');
+    if (!label || input !== document.activeElement) return;
+    const reveal = () => label.scrollIntoView({block:'nearest', inline:'nearest'});
+    if (typeof IntersectionObserver === 'undefined') return reveal();
+    // Check after native layout, including clipping by the outer settings pane.
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect();
+      if (entry && entry.intersectionRatio < 1 && input === document.activeElement) reveal();
+    }, {threshold:1});
+    observer.observe(label);
   });
   const selected = new Set(refs);
   // Keep the last cleared row next to the priorities. Moving a focused DOM node

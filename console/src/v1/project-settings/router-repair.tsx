@@ -23,16 +23,15 @@ interface Target {
   disabled?: boolean;
 }
 
-type Proof = {install_job: string; install_once: string};
 type Receipt = {queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
 
 function Install({ projectId, machine, executor, selected, placement, disabled, plan, refresh, both, pending, begin, finish }: Target & {
   plan: ExecutorInstallPlan;
   both: boolean;
   pending: boolean;
-  refresh: () => Promise<boolean>;
-  begin: () => void;
-  finish: (proof?: Proof) => void;
+  refresh: (reported?: boolean) => Promise<boolean>;
+  begin: (authorize: boolean) => void;
+  finish: (proof?: RepairSignIn) => void;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -40,11 +39,12 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
   const admission = fleet.data?.admission;
   const current = fleet.data?.active_by_key?.[jobKey(machine.id, executor)];
   const job = current?.machine_uid === machine.uid ? current : undefined;
-  const [continuing, setContinuing] = useState(false);
+  // The ref invalidates an in-flight read synchronously, even before React renders the cancellation.
   const intent = useRef<string | null>(null);
   function cancel() {
+    if (!intent.current) return;
     intent.current = null;
-    setContinuing(false);
+    begin(false);
   }
   const install = useMutation({
     // Never park a write to send after reconnect, when the owner may have changed targets.
@@ -58,9 +58,8 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
   const receipt = install.data;
   const queued = receipt?.queued?.[0];
   const requested = queued?.id;
-  const missing = requested && requested !== job?.id;
   const refused = receipt?.queued?.length === 0;
-  const uncertain = install.isError || (install.isSuccess && !refused && (!requested || missing || fleet.isError));
+  const uncertain = install.isError || (install.isSuccess && !refused && (!requested || requested !== job?.id || fleet.isError));
   const blocked = !admission || admission.host_block || admission.unverified_by_machine[machine.id] || fleet.isError;
   const succeeded = job?.state === 'succeeded' && requested === job.id;
   const report = machine.node.executors?.executors.find(item => item.executor === executor);
@@ -68,29 +67,32 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
     const offline = onlineManager.subscribe(online => { if (!online) cancel(); });
     window.addEventListener('pagehide', cancel);
     return () => { intent.current = null; offline(); window.removeEventListener('pagehide', cancel); };
-  }, []);
+  }, [plan]);
   useEffect(() => {
-    if (!pending) return cancel();
+    if (!pending) return;
     if (!both || disabled || blocked || !report || (report.installed ? !signedOut(report) : report.update_plan?.key !== plan.key) ||
       job?.state === 'reconciling' || (job?.wait_reason && job.wait_reason !== 'occupied')) cancel();
     if (uncertain || refused || (requested && requested === job?.id && job.finished_at && !succeeded)) {
-      cancel();
+      intent.current = null;
       finish();
     }
   }, [pending, both, disabled, blocked, uncertain, report, job, requested, refused]);
-  // A lost response permits a read, even if an unrelated job later succeeds.
   useEffect(() => {
-    if (uncertain && current?.state === 'succeeded') void refresh();
-  }, [uncertain, current?.id, current?.state]);
-  useEffect(() => {
-    if (!pending || !succeeded || uncertain) return;
-    void refresh().then(ok => {
+    if (current?.state !== 'succeeded') return;
+    if (uncertain) return void refresh();
+    if (!pending || !succeeded) return;
+    // A live update can deliver this install's report before its receipt. Always recheck the project.
+    const cached = client.getQueryState(accountsQuery.queryKey);
+    const reported = cached?.status === 'success' && cached.fetchStatus === 'idle' && !cached.isInvalidated &&
+      !!job.install_report_at && job.install_report_at === machine.node.executors?.at &&
+      !!report?.installed && report.version === job.after_version;
+    void refresh(reported).then(ok => {
       const at = intent.current;
-      cancel();
+      intent.current = null;
       const bound = (j: ExecutorUpdateJobView) => j.machine_uid === machine.uid && j.machine_id === machine.id &&
         j.node_id === machine.node.node_id && j.executor === executor && j.install_project === projectId &&
         j.plan?.key === plan.key && j.plan.method === plan.method && j.before_version === null && j.trigger === 'manual';
-      if (!ok || !at || !job || !queued || receipt?.queued.length !== 1 || !receipt.authorize_once ||
+      if (!ok || !at || !queued || receipt?.queued.length !== 1 || !receipt.authorize_once ||
         receipt.authorize_job !== job.id || !bound(job) || !bound(queued) || !job.updated || job.method !== plan.method ||
         !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return finish();
       const data = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
@@ -103,9 +105,9 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
         fresh.node_id !== job.node_id || fresh.executors?.at !== job.install_report_at || !signedOut(item) ||
         !job.after_version || job.after_version !== item?.version || !data?.account_logins?.[executor]?.some(o => o.way === 'machine' && o.available))
         return finish();
-      finish({install_job:job.id, install_once:receipt.authorize_once});
+      finish({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
     });
-  }, [pending, succeeded, uncertain, current?.id]);
+  }, [succeeded, uncertain, current?.id, current?.state]);
   const progress = job && !job.finished_at;
   const message = install.isPending ? t('mach.repair.requesting')
     : progress && job.wait_reason ? t('v1b3.compute.updateWait.' + job.wait_reason)
@@ -116,13 +118,12 @@ function Install({ projectId, machine, executor, selected, placement, disabled, 
     : blocked ? t('mach.repair.blocked')
     : job?.state === 'failed' || job?.state === 'unsupported' ? t('mach.repair.failed') : null;
   return <>
-    {continuing && <Button variant="ghost" className="min-h-10" onClick={cancel}>{t('mach.repair.cancel')}</Button>}
+    {pending && both && <Button variant="ghost" className="min-h-10" onClick={cancel}>{t('mach.repair.cancel')}</Button>}
     {message && <span role="status">{message}</span>}
     {!progress && !install.isPending && !uncertain && !succeeded && !blocked &&
       <Button className="min-h-10" disabled={disabled || pending} onClick={() => {
         intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
-        setContinuing(!!intent.current);
-        begin();
+        begin(!!intent.current);
         install.mutate();
       }}>{t(both ? 'mach.repair.both' : 'mach.repair.install')}</Button>}
   </>;
@@ -135,7 +136,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
-  // Both editors already observe this snapshot. Avoid an observer per target.
+  // The settings page already observes this snapshot. Avoid an observer per target.
   const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
   const [open, setOpen] = useState<RepairSignIn>();
   const [pending, setPending] = useState<{plan: ExecutorInstallPlan; both: boolean}>();
@@ -145,7 +146,6 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
   const refresh = async (reported = false) => {
     setRead('checking');
     try {
-      // A completed sign-in has already waited for accountsQuery to see a new report.
       await Promise.all((reported ? [projectsQuery] : [accountsQuery, projectsQuery]).map(query =>
         client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { throwOnError: true })));
       setRead(null);
@@ -166,6 +166,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
   const needsAuth = needLogin && (auth !== 'signed_in' || !matched);
   const both = needLogin && !!offer?.available && (pending?.both ?? true);
   const targetName = selected.subscription ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount');
+  const replace = !signedOut(report);
   const installPlan = pending?.plan || plan;
   const signIn = !pending && needsAuth && report?.installed && auth !== 'unusable' && offer?.available;
   const info = open || (pending && report?.installed) || read === 'checking' ? t('mach.repair.verifying')
@@ -176,7 +177,7 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
     : auth === 'unusable' ? t('mach.repair.unsupported')
     : !needLogin ? t('mach.repair.managed')
     : needsAuth ? !signIn ? t('mach.repair.local')
-      : signedOut(report) ? t('mach.repair.authorizeHint') : t('mach.repair.mismatch')
+      : replace ? t('mach.repair.mismatch') : t('mach.repair.authorizeHint')
     : !login?.configured || !login.usable_here || login.can_route === false ? t('mach.repair.unavailable')
     : !verified ? t('mach.repair.pinned')
     : t('mach.repair.matched');
@@ -185,12 +186,12 @@ export function RouterRepair({ machine, executor, disabled, matched, needLogin, 
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
     {installPlan && <Install {...{projectId, machine, executor, selected, placement, refresh, both, disabled}}
-      plan={installPlan} pending={!!pending} begin={() => setPending({plan:installPlan,both})}
-      finish={proof => { setPending(undefined); if (proof) setOpen({project_id: projectId, ...proof}); }} />}
+      plan={installPlan} pending={!!pending} begin={authorize => setPending({plan:installPlan,both:authorize})}
+      finish={proof => { setPending(undefined); if (proof) setOpen(proof); }} />}
     {(signIn || open || read) && <Dialog open={!!open} onOpenChange={show =>
-      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace: !signedOut(report)} : undefined)}>
+      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace} : undefined)}>
       {signIn && <DialogTrigger asChild>
-        <Button ref={trigger} className="min-h-10" disabled={disabled || !!read}>{t(signedOut(report) ? 'mach.repair.authorize' : 'mach.repair.replace')}</Button>
+        <Button ref={trigger} className="min-h-10" disabled={disabled || !!read}>{t(replace ? 'mach.repair.replace' : 'mach.repair.authorize')}</Button>
       </DialogTrigger>}
       {open && page && <DialogContent
         title={t('mach.signIn.dialogTitle', { machine: machineLabel(machine), executor: name })}

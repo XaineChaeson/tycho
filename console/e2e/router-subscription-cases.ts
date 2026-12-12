@@ -83,6 +83,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await page.setViewportSize({ width, height });
       await field.scrollIntoViewIfNeeded();
       await field.focus();
+      expect(await field.evaluate(el => parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThanOrEqual(24);
       await shot('selected-' + width);
     }
     await page.goto(url + '/#/agents/' + project + '/chat');

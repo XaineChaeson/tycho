@@ -63,7 +63,7 @@ On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and 
 
 ## Choose an account and machine for an agent or lead
 
-In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in.
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Numbers show machine priority. The machine you just unchecked stays below the selected machines. Press Space to select it again.
 
 After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 

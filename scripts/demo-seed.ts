@@ -710,7 +710,7 @@ status: draft
           } };
           if (status.executor === 'claude') return { ...status, identity: {
             quotaOwner: 'v1:' + (id === gpuMachine.id ? 'c' : 'd').repeat(64),
-            accountLabel: 'design.review.and.release.coordination@e***.test',
+            accountLabel: 'design.review.and.release.coordination.for.remote.workstations@e***.test',
           } };
           return status;
         }) },

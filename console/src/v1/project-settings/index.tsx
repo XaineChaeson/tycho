@@ -660,7 +660,7 @@ function AgentSettings({ agent }: { agent: Project }) {
             {activeSection === 'team' ? (
               <div className="flex min-w-0 flex-col divide-y divide-[var(--border-subtle)]">
                 <section className="min-w-0 pb-6">
-                  <AgentLeadsSection agent={agent} />
+                  <AgentLeadsSection agent={agent} data={accountsPage} machines={targets} />
                 </section>
 
                 <section className="py-5">

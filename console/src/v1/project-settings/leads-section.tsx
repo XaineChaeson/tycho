@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, PowerOff, Users } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { LeadEditor } from './lead-editor';
+import { LeadEditor, type LeadTargets } from './lead-editor';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -16,7 +16,7 @@ import {
   V1ConfirmDialog,
 } from '../primitives.tsx';
 
-export function AgentLeadsSection({ agent }: { agent: Project }) {
+export function AgentLeadsSection({ agent, ...targets }: LeadTargets & { agent: Project }) {
   const agentId=agent.id;
   const { t } = useI18n();
   const client = useQueryClient();
@@ -103,7 +103,7 @@ export function AgentLeadsSection({ agent }: { agent: Project }) {
         </div>
       )}
 
-      {editing && <LeadEditor agent={agent} lead={editing === 'new' ? null : editing}
+      {editing && <LeadEditor {...targets} agent={agent} lead={editing === 'new' ? null : editing}
         onClose={()=>setEditing(null)} onSaved={async lead=>{if(editing==='new') setCreated(lead); await refresh();}}/>}
 
       <V1ConfirmDialog

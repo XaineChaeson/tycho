@@ -23,7 +23,7 @@ type Props = Binding & {
   onChange: (value: Binding) => void;
 };
 
-const selectClass = 'min-h-10 whitespace-normal wrap-anywhere leading-normal py-1.5 text-xs';
+const selectClass = 'min-h-10 whitespace-normal wrap-anywhere py-1.5 text-xs leading-6';
 
 function RefreshMachine() {
   const {t} = useI18n();

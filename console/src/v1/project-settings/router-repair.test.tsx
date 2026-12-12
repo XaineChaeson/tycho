@@ -153,6 +153,39 @@ test('only an explicit new installation continues once, even if the machine repo
   expect(screen.getByRole('dialog')).toHaveTextContent('Owner');
   expect(task.calls.map(c => c.path)).toEqual([run, '/api/sign-ins']);
   expect(task.calls[1]!.body).toEqual({machine:'test', machine_uid:'uid-test', executor, project_id:'project', install_job:queued.id, install_once:'one'});
+  expect(task.reads.filter(path => ['/api/accounts', '/api/machines', '/api/projects'].includes(path))).toEqual(['/api/projects']);
+});
+
+test('an invalidated machine report is read again even when the install timestamp matches', async () => {
+  const task = installing(signedMachine());
+  await task.start();
+  task.client.setQueryData(accountsQuery.queryKey, prev => ({...prev!, machines:[target({}, second)]}));
+  await task.client.invalidateQueries({ queryKey: accountsQuery.queryKey, refetchType:'none' });
+  task.finish();
+  await screen.findByRole('button', {name:'替换本机登录'});
+  expect(task.reads).toContain('/api/machines');
+  expect(task.calls.map(c => c.path)).toEqual([run]);
+});
+
+test('the same new report cannot substitute for a fresh project membership check', async () => {
+  const task = installing(target({}, second), done, undefined, {...project,router_candidates:[]});
+  await task.start();
+  task.client.setQueryData(accountsQuery.queryKey, prev => ({...prev!, machines:[target({}, second)]}));
+  task.finish();
+  await screen.findByRole('button', {name:'在此机授权'});
+  expect(task.reads).toContain('/api/projects');
+  expect(task.calls.map(c => c.path)).toEqual([run]);
+});
+
+test('a cancelled continuation stays cancelled through later reports and manual refresh', async () => {
+  const task = installing();
+  await task.start();
+  await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
+  await task.user.click(screen.getByRole('button', {name:'重新核对'}));
+  task.client.setQueryData(accountsQuery.queryKey, prev => ({...prev!, machines:[target({}, second)]}));
+  task.finish();
+  await screen.findByRole('button', {name:'在此机授权'});
+  expect(task.calls.map(c => c.path)).toEqual([run]);
 });
 
 test.each(['cancel','refresh','offline','changed','plan','old','earlier','members','unknown','reconciled','revoked','managed','another','unverified'])(

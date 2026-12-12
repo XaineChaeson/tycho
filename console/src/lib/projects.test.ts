@@ -196,3 +196,13 @@ test('placement changes preserve machine preference and only send edited owner g
   expect(projectBody(p, {...draft, local_access:'controller', placement_machines:['lab','desk']}))
     .toEqual({local_access:'controller', placement_machines:['lab','desk']});
 });
+
+test('dirty checks agree with the submitted router and ordered machine patch', () => {
+  const p = project({placement_mode:'machine', placement_machines:['old-name','uid-2']});
+  const draft = draftOf(p);
+  for (const edit of [{}, {router:{account:'sub',tier:null}}, {placement_machines:['uid-2','old-name']}]) {
+    const next = {...draft,...edit};
+    expect(changed(p,next)).toBe(Object.keys(edit).length > 0);
+    expect(changed(p,next)).toBe(Object.keys(projectBody(p,next)).length > 0);
+  }
+});

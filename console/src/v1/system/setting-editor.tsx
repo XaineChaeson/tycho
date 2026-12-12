@@ -108,7 +108,7 @@ export function SettingEditor({ setting, inline = false, logins = [], tierForms 
         {setting.choices.map(choice => <option key={choice}>{choice}</option>)}
       </select> : setting.key === 'router.account' ? <span className="router-fields grid min-w-0 gap-1">
         <Select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}
-          className="min-h-10 whitespace-normal wrap-anywhere text-xs leading-normal">
+          className="min-h-10 whitespace-normal wrap-anywhere text-xs leading-6">
         <option value="">{t('w3b.system.inherit')}</option>
         {field && !logins.some(l => l.id === field) && <option disabled value={String(field)}>{t('set.value.deletedLogin')}</option>}
         {logins.filter(l => showMembers || l.id === field || !members?.has(l.id)).map(login =>

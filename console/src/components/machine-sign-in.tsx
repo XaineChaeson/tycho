@@ -134,10 +134,6 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   useEffect(() => {
     if (!repair || started.current || !fixedMachine) return;
     started.current = true;
-    if (busy || !machines.length) {
-      setError(t('mach.repair.lostSession'));
-      return;
-    }
     void start();
   }, [repair, fixedMachine, machines.length, busy]);
   const verified = useRef(false);
@@ -154,13 +150,14 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   // The report that carries the login arrives after the sign-in ends: what the host adopted
   // is what the form then shows, once.
   useEffect(() => {
-    if (!done || !own?.configured || seeded.current) return;
+    if (repair || !done || !own?.configured || seeded.current) return;
     seeded.current = true;
     setForm({ ...formOf(own), executor });
-  }, [done, own, executor]);
+  }, [done, own, executor, repair]);
 
   async function start(): Promise<void> {
-    if (machineId === null || starting || (repair && (busy || !machines.length))) return;
+    if (repair && (busy || !machines.length)) return setError(t('mach.repair.lostSession'));
+    if (machineId === null || starting) return;
     reportAtBefore.current = page.machines.find((each) => each.id === machineId)?.node.executors?.at;
     setStarting(true);
     if (codeField.current) codeField.current.value = '';

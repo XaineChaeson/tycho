@@ -125,14 +125,7 @@ const normalizedCategory = (raw: string | null | undefined): string | null => {
 // Nothing to save when nothing moved, the code sources included. What is sent is what the
 // service reads back; an empty source list clears them all, exactly as the ledger holds it.
 export const changed = (project: Project, draft: ProjectDraft): boolean =>
-  draft.name.trim() !== project.name
-  || normalizedCategory(draft.category) !== normalizedCategory(project.category)
-  || draft.pinned !== Boolean(project.pinned)
-  || sourcesMoved(project, draft) || draft.loginMode !== project.login_mode || !sameNames(project.logins, draft.logins)
-  || Object.keys(placementPatch(project, draft)).length > 0
-  || machinesMoved(project, draft)
-  || draft.spawnMachines !== project.spawn_machines
-  || !sameSet(draft.grants, project.grants ?? []) || routerMoved(project, draft);
+  Object.keys(projectBody(project, draft)).length > 0;
 
 // One source as the service takes it: an existing item goes with the id it is pinned by,
 // and a new one without, so the service makes its ULID. Only what the shape holds is sent.

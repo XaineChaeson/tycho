@@ -14,9 +14,9 @@ const members = Array.from({length: 7}, (_, i) => ({
     account_label: '研究订阅', tiers: {}, signed_in: true, status: { usage: [], active_runs: 0 } }],
 }));
 const slots = { standard: { p1: ['billing'], off: ['other'], p2: [] }, light: { off: ['billing'], p1: ['other'], p2: [] } };
-function openAgent(options: {stale?: string; offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
+function openAgent(options: {priority?: string[]; stale?: string; offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
   return open('#/agents/a/settings', call => {
-    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
+    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', placement_mode:options.priority ? 'machine' : 'host', placement_machines:options.priority, router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
       sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
       category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
     if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
@@ -286,6 +286,60 @@ test('moving a machine into and out of the ordered selection keeps keyboard focu
   expect(machine).toHaveFocus();
   expect(machine).not.toBeChecked();
   expect(scroll).toHaveBeenCalledWith({block:'nearest', inline:'nearest'});
+});
+
+test('only a clipped focused machine needs scrolling after a priority edit', async () => {
+  const { user } = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const target = screen.getByRole('checkbox', {name:'node-5'});
+  const label = target.closest('label')!;
+  const scroll = vi.spyOn(label, 'scrollIntoView').mockClear();
+  let report: (ratio: number) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: (entries: {intersectionRatio:number}[])=>void) {
+      report = ratio => callback([{intersectionRatio:ratio}]);
+    }
+    observe(element: Element) {expect(element).toBe(label);}
+    disconnect = disconnect;
+  });
+  try {
+    await user.click(target);
+    expect(scroll).not.toHaveBeenCalled();
+    report!(1);
+    await user.keyboard(' ');
+    report!(1);
+    expect(scroll).not.toHaveBeenCalled();
+    await user.keyboard(' ');
+    report!(0.4);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(target).toHaveFocus();
+    await user.keyboard(' ');
+    target.blur();
+    report!(0);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(disconnect).toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('a legacy name and a UID keep their own priority through move and undo', async () => {
+  const { user, calls } = openAgent({priority:['node-1', 'uid-1', 'uid-2']});
+  await openSection(user, '执行与模型');
+  const rows = () => screen.getAllByRole('checkbox', {name:/^node-[12]#/});
+  expect(rows().map(row => row.closest('label')!.textContent)).toEqual(['node-1#1', 'node-1#2', 'node-2#3']);
+  await user.click(screen.getAllByRole('button', {name:'提高优先级'})[0]!);
+  const target = rows()[2]!;
+  await user.click(target);
+  expect(target).toHaveFocus();
+  await user.keyboard(' ');
+  expect(target).toBeChecked();
+  await user.click(screen.getByRole('button', {name:'应用 1 项更改'}));
+  await waitFor(() => expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({
+    placement_machines:['uid-1', 'node-1', 'uid-2'],
+  }));
 });
 
 test('clearing the last priority keeps the focused row attached and ready for undo', async () => {
