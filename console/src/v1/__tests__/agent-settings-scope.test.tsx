@@ -1,6 +1,6 @@
 // Guard against writing a representative login, resetting global tier roles, or widening machine scope silently.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, expect, test } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { open } from '@/test/harness';
 // Finish cold route transforms before the first DOM query starts its timeout.
 import '../project-settings/index.tsx';
@@ -277,7 +277,9 @@ test('moving a machine into and out of the ordered selection keeps keyboard focu
   await user.keyboard(' ');
   expect(machine).toHaveFocus();
   expect(machine).toBeChecked();
+  const scroll = vi.spyOn(machine.closest('label')!, 'scrollIntoView').mockClear();
   await user.keyboard(' ');
   expect(machine).toHaveFocus();
   expect(machine).not.toBeChecked();
+  expect(scroll).toHaveBeenCalledWith({block:'nearest', inline:'nearest'});
 });

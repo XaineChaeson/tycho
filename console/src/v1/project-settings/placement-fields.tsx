@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { moveItem } from '@/lib/projects';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, Placement } from '@/lib/types';
@@ -61,6 +61,13 @@ const MachineList = memo(function MachineList({refs, machines, edit}: {
 }) {
   const {t} = useI18n();
   const byRef = useMemo(() => new Map(machines.flatMap(m => [[m.id,m], [m.uid,m]] as const)), [machines]);
+  const moved = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    const input = moved.current;
+    moved.current = null;
+    if (input && input === document.activeElement)
+      input.closest('label')?.scrollIntoView({block:'nearest', inline:'nearest'});
+  }, [refs]);
   const selected = new Set(refs);
   const ordered = refs.concat(machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid));
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
@@ -72,10 +79,12 @@ const MachineList = memo(function MachineList({refs, machines, edit}: {
         const checked = index < refs.length;
         return <div key={ref} className="flex min-w-0 flex-wrap items-center gap-2">
           <label className="inline-flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
-            <input type="checkbox" checked={checked} onChange={() =>
-              edit('placement_machines', checked ? refs.filter(id => id !== ref) : [...refs, ref])}/>
+            <input type="checkbox" checked={checked} onChange={event => {
+              moved.current = event.currentTarget;
+              edit('placement_machines', checked ? refs.filter(id => id !== ref) : [...refs, ref]);
+            }}/>
             <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
-            {checked && <span className="tabular-nums text-[var(--fg-secondary)]">#{index + 1}</span>}
+            {checked && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{index + 1}</span>}
           </label>
           {checked && index > 0 && <button type="button" className="min-h-10 px-2 text-[var(--accent)]" onClick={() =>
             edit('placement_machines', moveItem(refs, index, index - 1))}>{t('v1.placement.moveUp')}</button>}
