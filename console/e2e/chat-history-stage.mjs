@@ -26,15 +26,19 @@ try {
       ledger.finishMessage(msg.id, 'processed');
     }
   }
+  const early=[];
+  for(let i=0;i<7;i++){
   const legacy = ledger.receiveMessage({ projectId:team, channel:'console', actor:'console',
-    externalId:'pre-segments', text:'分段前的交接记录' });
+    externalId:'pre-segments'+i, text:'分段前的交接记录'+(i?' '+i:'') });
   ledger.takeNextTurn(team);
   ledger.finishMessage(legacy.id, 'processed');
+  early.push(legacy.id);
+  }
   ledger.close();
   const db = new DatabaseSync(path);
   db.prepare('UPDATE project SET router_account=? WHERE id=?').run('build-station/gemini', team);
   db.prepare('UPDATE project_lead SET router_account=? WHERE id=?').run('build-station/gemini', lead.id);
-  db.prepare("UPDATE message SET basis='legacy', segment_id=NULL WHERE id=?").run(legacy.id);
+  for(const id of early) db.prepare("UPDATE message SET basis='legacy', segment_id=NULL WHERE id=?").run(id);
   db.close();
   const host = await startService({dataDir, port:0, claude:[process.execPath,'-e','process.exit(0)']});
   try {

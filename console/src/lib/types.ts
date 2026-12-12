@@ -64,6 +64,7 @@ export interface ProjectFileSummary {
 export type DraftAttachment = ProjectFileSummary & { catalogId?: string };
 
 export interface Message {
+  router_receipt?: import('@shared/router-model.ts').RouterModelReceipt;
   id: string;
   direction: 'in' | 'out';
   channel?: string;
@@ -124,6 +125,7 @@ export type LeadLocalAccess = 'readonly' | 'controller';
 export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {
+  model_view?: import('@shared/router-model.ts').RouterModelView;
   paused_at?: string | null;
   pause_epoch?: number;
   id: string;
@@ -234,6 +236,7 @@ export interface Approval {
 export interface ExecutionModel { name: string; source: 'reported' | 'configured'; }
 
 export interface Run {
+  worker_receipt?:import('@shared/router-model.ts').RouterModelReceipt;
   model?: ExecutionModel | null;
   id: string;
   task_id: string;
@@ -1096,6 +1099,7 @@ export interface ProjectHome {
 
 export type Placement = Pick<ProjectLead, 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access'>;
 export interface EffectiveRuntime extends Partial<Placement> {
+  model_view?: import('@shared/router-model.ts').RouterModelView;
   account_id: string | null;
   account_name: string | null;
   executor: string | null;
@@ -1304,6 +1308,7 @@ export interface Conversation {
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
   lead_id?: string | null;
   segments: Segment[];
+  linked?:string[];
   segment: string | null;
   writable: boolean;
   messages_total?: number;

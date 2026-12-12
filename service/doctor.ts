@@ -481,6 +481,7 @@ export function deploymentFacts(facts: Pick<DoctorInput, 'dataDir' | 'claude'> &
   const exec = shown.executor ?? 'claude';
   const savedExec = saved.executor ?? 'claude';
   const bridged = exec === 'codex' || exec === 'gemini';
+  const tierOnly = launched?.account && savedExec === exec && saved.cli === shown.cli && saved.account === shown.account;
   const pending = [
     (savedExec !== exec || saved.cli !== shown.cli) && `${cliNameOf(savedExec)}：${saved.cli ?? cliMissingOf(savedExec)}`,
     saved.account !== shown.account && `账号：${saved.account || NO_ACCOUNT}`,
@@ -502,7 +503,7 @@ export function deploymentFacts(facts: Pick<DoctorInput, 'dataDir' | 'claude'> &
     { title: `${which} ${cliNameOf(exec)}`, value: cliShown },
     { title: `${which}账号`, value: shown.account || NO_ACCOUNT },
     { title: `${which}档位`, value: tierShown(shown.tier, exec) },
-    ...(pending.length > 0 ? [{ title: '已保存，重启负责人后生效', value: pending.join('；') }] : []),
+    ...(pending.length > 0 ? [{ title: tierOnly ? '已保存，下一轮对话生效' : '已保存，重启负责人后生效', value: pending.join('；') }] : []),
     { title: `负责人的 ${loginLabelOf(exec)} 登录`, value: login },
   ];
 }

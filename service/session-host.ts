@@ -6,6 +6,9 @@ import { hider } from '../runner/redact.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { routerMessageEvidence } from './router-model-store.ts';
+import { requestedModel, runtimeReceipt } from './router-model.ts';
+import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { routerTurnText } from './router-call-text.ts';
 import { ulid } from './ids.ts';
 import { once } from 'node:events';
@@ -17,7 +20,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
-import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
@@ -135,6 +137,7 @@ export interface TurnObserver {
 
 // What one Router process is started with.
 export interface RouterLaunch {
+  modelSelection?: RouterModel;
   target?: import('./router-placement.ts').RouterTarget;
   // The CLI, plus any leading arguments.
   claude: string[];
@@ -195,6 +198,7 @@ export interface SessionHostOptions {
   ledger: Ledger;
   dataDir: string;
   // No project ID asks about the service default. Projects and domain leads may supply their own binding.
+  globalTierChanged?: (launch: RouterLaunch) => boolean;
   quotaTarget?: (projectId: string, leadId: string | null) => { account_id: string | null; problem: string | null } | undefined;
   launchWith: (projectId?: string, leadId?: string | null) => Promise<RouterLaunch>;
   // Null inherits the default. A changed key replaces the scope process between turns.
@@ -396,6 +400,7 @@ interface Proc {
   // said. The session is then unusable however well it did before, and the context goes with it
   // whether or not it was ever confirmed.
   poisoned: boolean;
+  runtime?: RouterModel;
   initSeen: boolean;
   gone: boolean;
   // It can no longer be driven, whether or not it is still running.
@@ -688,10 +693,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (event === 'message' && data !== null && typeof data === 'object' && !Array.isArray(data)) {
       const row = data as unknown as MessageRow;
       if (row.direction === 'in' && typeof row.id === 'string' && !Object.hasOwn(row, 'turn_message_id')) {
-        options.publish('message', {
-          ...row,
-          turn_message_id: ledger.confirmedTurnMessageIds([row]).get(row.id) ?? null,
-        });
+        options.publish('message', { ...row, ...routerMessageEvidence(ledger, [row])(row) });
         return;
       }
     }
@@ -1118,6 +1120,7 @@ export function createSessionHost(options: SessionHostOptions) {
   function onInit(current: Proc, event: Record<string, any>): void {
     const d = current.driver;
     current.initSeen = true;
+    current.runtime = modelFields(event.model,event.effort);
     if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
       current.executorVersion = event.executor_version.trim();
     }
@@ -1394,21 +1397,6 @@ export function createSessionHost(options: SessionHostOptions) {
         ...(resume ? { resume: context.session_ref! } : {}),
       });
       const proxy = { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } };
-      const tierValues = codexSettings(tier?.text ?? '');
-      const tierValue = (key: string): string | undefined => {
-        const value = tierValues.find((item) => item.key.trim() === key)?.value.trim();
-        if (!value) return undefined;
-        try { return JSON.parse(value) as string; } catch { return value; }
-      };
-      let geminiTier: Record<string, unknown> = {};
-      if (gemini && tier?.text?.trim()) {
-        try {
-          const parsed: unknown = JSON.parse(tier.text);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) geminiTier = parsed as Record<string, unknown>;
-        } catch { /* validated by checkTier */ }
-      }
-      const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
-      const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
       const mount = toolMount(d);
       const scopeTools = mount.mountedNames;
       const config = codex ? {
@@ -1416,8 +1404,7 @@ export function createSessionHost(options: SessionHostOptions) {
         tools: scopeTools,
         mcp: proxy,
         ...(home ? { managedHome: home } : {}),
-        ...(tierValue('model') ? { model: tierValue('model') } : {}),
-        ...(tierValue('model_reasoning_effort') ? { effort: tierValue('model_reasoning_effort') } : {}),
+        ...requestedModel('codex', tier),
       } : gemini ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
         tools: scopeTools,
@@ -1425,8 +1412,7 @@ export function createSessionHost(options: SessionHostOptions) {
         cwd: cwd !== emptyDir ? cwd : null,
         ...(geminiHome ? { managedHome: geminiHome } : {}),
         ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
-        ...(geminiModel ? { model: geminiModel } : {}),
-        ...(geminiEffort ? { effort: geminiEffort } : {}),
+        ...requestedModel('gemini', tier),
       } : { mcpServers: { [MCP_SERVER]: proxy } };
       const configFd = openSync(mcpConfig, 'w', 0o600);
       try { fchmodSync(configFd, 0o600); writeFileSync(configFd, JSON.stringify(config)); } finally { closeSync(configFd); }
@@ -1650,6 +1636,8 @@ export function createSessionHost(options: SessionHostOptions) {
         rebuildReason = '换了执行器';
       } else if (loginChanged(context, spec)) {
         rebuildReason = '换了登录';
+      } else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) {
+        rebuildReason = '清除原生会话沿用的模型或推理强度';
       } else if (tooLong(now) && !startsLarge(now)) {
         rebuildReason = TOO_LONG;
       } else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) {
@@ -1950,6 +1938,7 @@ export function createSessionHost(options: SessionHostOptions) {
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
     const result = await exchange(d, input, handlers);
+    if (phase === 'request' && result.kind === 'result') ledger.recordRouterModel(turn.message.id,d.projectId,runtimeReceipt(proc.launch,proc.runtime,proc.executorVersion));
     const outcome = turn.interrupted ? 'interrupted' : result.kind === 'result'
       ? result.isError ? 'failed' : 'completed'
       : result.kind === 'not_sent' ? 'not_sent' : 'exited';
@@ -2360,6 +2349,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const binding = bindingOf(d);
       if (binding !== d.binding) {
         d.binding = binding;
+        if (d.remoteNotice?.kind === 'failed') d.remoteNotice = undefined;
         d.error = d.errorDetail = undefined;
         if (d.proc) {
           d.acceptingTools = false;
@@ -2432,6 +2422,7 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (!context.session_ref) closeReason = '上一次没有起来';
             else if ((held.executor ?? 'claude') !== executor) closeReason = '换了执行器';
             else if (remoteLoginChanged) closeReason = '换了登录';
+            else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) closeReason = '清除原生会话沿用的模型或推理强度';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
             else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
@@ -2624,6 +2615,7 @@ export function createSessionHost(options: SessionHostOptions) {
             remoteTurn.ending = true;
             if (d.steeringPromise) await d.steeringPromise;
             recordRemoteUsage(remoteTurn, context.id, res);
+            if (res.ok) ledger.recordRouterModel(taken.message.id,d.projectId,runtimeReceipt(spec,res.confirmed,res.version));
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
               context.session_ref = res.sessionRef;
@@ -2814,11 +2806,12 @@ export function createSessionHost(options: SessionHostOptions) {
       // or knowledge that no longer holds — never in the middle of a turn.
       if (d.proc) {
         const leaseExp = d.proc.launch.leaseExpiresAt;
-        if (leaseExp !== undefined && Date.now() >= leaseExp - 5 * 60_000) {
+        const tierChanged = binding === null && options.globalTierChanged?.(d.proc.launch);
+        if (tierChanged || (leaseExp !== undefined && Date.now() >= leaseExp - 5 * 60_000)) {
           if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
           const live = d.proc;
           d.acceptingTools = false;
-          log(`项目 ${d.projectId} 的负责人租约即将到期，换新租约续接上下文`);
+          if (!tierChanged) log(`项目 ${d.projectId} 的负责人租约即将到期，换新租约续接上下文`);
           await reap(live);
           continue;
         }
@@ -2840,7 +2833,7 @@ export function createSessionHost(options: SessionHostOptions) {
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
         if (!d.proc || heldBack()) return;
-        if (d.binding !== bindingOf(d)) continue;
+        if (d.binding !== bindingOf(d) || (binding === null && options.globalTierChanged?.((d.proc as Proc).launch))) continue;
       }
       // The account this process was started under may be gone: none of what it answers
       // belongs to anybody, and the next start has nothing to bind to. The turn under way
@@ -2972,6 +2965,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (d.steering || stopped || halted || restarting || ledger.dispatchConditions().degraded) {
       return d.steeringPromise ?? Promise.resolve();
     }
+    if (d.binding !== bindingOf(d) || (d.binding === null && d.proc && options.globalTierChanged?.(d.proc.launch))) return Promise.resolve();
     const isRemote = Boolean(d.remoteActive && d.remoteTurn && !d.remoteTurn.ending && d.leadId && options.remoteLeadTurn?.steerTurn);
     const localTurn = d.turn;
     const localExecutor = d.proc?.launch.executor;

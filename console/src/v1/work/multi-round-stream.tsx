@@ -6,6 +6,7 @@
 //   status/duration/steps + receipt summary) and lazily loads `/api/runs/:id/events` only on expand.
 // - Connects smoothly with Wave 2F ThreadCockpit round capsules (`expand + scrollIntoView`) and
 //   renders unconsumed queued inputs as a calm `待下一轮接棒` tail handoff block.
+import { RouterReceipt } from '../chat/router-receipt';
 import { useQuery } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronRight, Clock, CornerDownRight, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -391,6 +392,7 @@ function RoundTurnCard({
 
           <RoundInstructionBlock model={model} projectId={projectId} />
         </header>
+        {model.run.worker_receipt&&<RouterReceipt receipt={model.run.worker_receipt}/>}
 
         {/* Compact receipt summary strip when historical round steps are collapsed */}
         {!expanded && showReceiptInline && model.receiptPreview ? (

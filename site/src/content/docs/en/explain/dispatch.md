@@ -54,6 +54,14 @@ Either setting may be proposed by an agent (`agent.placement.set`), but a `contr
 
 [Connect a node](/tycho/en/how/connect-machine/) · [Diagnose waiting work](/tycho/en/how/diagnose/)
 
+## Switch models in a conversation
+
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.
+
+Browsing an executor does not apply it. Login pins, subscription membership, explicit task routes and machine permissions still apply. If a catalog expires, access changes or no quota fallback supports the selected combination, refresh login and machine reports. Accepted messages wait for a compatible route even if you reset the default. When speed choices cannot be verified, the existing billing policy stays in effect.
+
+Expand the receipt under a message to compare requested and confirmed values. Missing runtime evidence appears as **Unconfirmed**. Queued messages have yet to reach the executor.
+
 ## Quota cooldown
 
 A measured zero, a missing reading and a cooling login mean different things. In Accounts & Nodes check the subscription and route of the reading. Quota exhaustion can wait or move to another available login. An authentication failure needs a new sign-in.

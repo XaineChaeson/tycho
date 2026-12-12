@@ -48,17 +48,18 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
       assert.equal(await page.locator('.triage-scroll').evaluate(el => el.scrollTop), 0);
       await page.getByRole('link', {name: en ? 'Daily companion' : '养生小天才', exact:true}).click();
-      const picker = page.getByRole('combobox', {name: en ? 'Switch past chat' : '切换历史对话'});
+      const picker = page.getByRole('button', {name: en ? 'Topic history' : '历史话题'});
+      const previous = page.getByRole('button', {name: en ? /View topic/ : /查看话题/});
+      const currentUrl = page.url();
       const composer = page.locator('[data-slot="v1-chat-composer"] textarea:enabled');
       const draft = en ? 'Plan tomorrow’s walk' : '安排明天的散步';
       await composer.fill(draft);
       if (en) {
-        await picker.press('p');
+        await picker.press('Enter');
+        await previous.press('Enter');
       } else {
-        // Keep the option in the page so it receives a real pointer click.
-        await page.addStyleTag({content: 'select[aria-label="切换历史对话"], select[aria-label="切换历史对话"]::picker(select) { appearance: base-select }'});
         await picker.click();
-        await picker.getByRole('option', {name: '历史对话 #1', exact: true}).click();
+        await previous.click();
       }
       await page.getByText(en ? 'Yesterday I walked for half an hour.' : '昨天散步了半小时。', {exact:true}).waitFor();
       const resume = page.getByRole('link', {name: en ? 'Back to current chat' : '返回当前对话'});
@@ -67,7 +68,18 @@ test('The browser opens the independent review, original run report and schedule
       else await resume.click();
       await composer.waitFor();
       assert.equal(await composer.inputValue(), draft);
-      assert.equal(await picker.locator('option:checked').textContent(), en ? 'Current chat #2' : '当前对话 #2');
+      assert.equal(page.url(), currentUrl);
+      const old = page.getByText(en ? 'Yesterday I walked for half an hour.' : '昨天散步了半小时。', {exact:true});
+      for (const link of [true, false]) {
+        await picker.click();
+        await previous.click();
+        const name = link ? (en ? /Link to current topic/ : /接到当前话题/) : (en ? /Unlink topic/ : /撤销接续/);
+        await page.getByRole('button', {name}).click();
+        await page.waitForURL(currentUrl);
+        await composer.waitFor();
+        await old.waitFor({state: link ? 'visible' : 'detached'});
+        assert.equal(await composer.inputValue(), draft);
+      }
       const rejected = await page.evaluate(async () => {
         const requests = [
           ['/api/state?uncaptured=1','GET'],

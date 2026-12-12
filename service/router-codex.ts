@@ -255,9 +255,11 @@ async function main(): Promise<void> {
     });
     threadId = thread?.thread?.id;
     if (!threadId || (config.resume && threadId !== config.resume)) throw new Error('thread policy verification failed');
+    if ((config.model && thread.model && thread.model !== config.model)
+      || (config.effort && thread.reasoningEffort && thread.reasoningEffort !== config.effort)) throw new Error('requested model or effort unavailable');
     model = thread.model ?? model;
     initialized = true;
-    emit({ type: 'system', subtype: 'init', tools: config.tools.map(name => `mcp__tycho__${name}`), session_id: threadId });
+    emit({ type: 'system', subtype: 'init', model:thread.model, effort:thread.reasoningEffort, tools: config.tools.map(name => `mcp__tycho__${name}`), session_id: threadId });
     handleInput = line => {
       let msg: Json; try { msg = JSON.parse(line); } catch { return; }
       if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') {
@@ -324,7 +326,7 @@ async function main(): Promise<void> {
       }
       toolActivity = false;
       starting = true; interrupting = false; baseline = total; last = undefined; finalText = '';
-      void call('turn/start', { threadId, input: turnInput }).then(result => {
+      void call('turn/start', { threadId, input: turnInput, model:config.model, effort:config.effort }).then(result => {
         if (!starting) return;
         turnId = result.turn?.id;
         if (!turnId) throw new Error('missing turn id');
@@ -353,4 +355,4 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => { process.stderr.write(`Codex bridge: ${error instanceof Error && /^(configuration read failed|thread policy verification failed|MCP status incomplete|MCP verification failed|app-server request rejected: [a-zA-Z/]+(?: \(-?[0-9]+\))?|app-server closed|app-server failed to start|missing bridge arguments|invalid bridge configuration)$/.test(error.message) ? error.message : 'initialization failed'}\n`); process.exitCode = 1; });
+main().catch((error: unknown) => { process.stderr.write(`Codex bridge: ${error instanceof Error && /^(requested model or effort unavailable|configuration read failed|thread policy verification failed|MCP status incomplete|MCP verification failed|app-server request rejected: [a-zA-Z/]+(?: \(-?[0-9]+\))?|app-server closed|app-server failed to start|missing bridge arguments|invalid bridge configuration)$/.test(error.message) ? error.message : 'initialization failed'}\n`); process.exitCode = 1; });

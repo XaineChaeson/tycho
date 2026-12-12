@@ -15,7 +15,7 @@ const MAX_CHANGES = 8;
 
 export const requestView = ({ id, at, channel, actor, state, text }: MessageRow) => ({ id, at, channel, actor, state, text: redactRecoveryText(text) });
 
-const RULE = '账本历史，按时间核对最新更正和撤销。quoted 是明确引用，preceding 只是相邻答复，均不代表授权。核对拍板原件和已提交操作，勿重复执行。task_state 是任务现状，receipt 只指工具返回是否收讫，unknown 须先核实。附件 file_ids 用 read_project_file 核实文本。';
+const RULE = '账本历史，按时间核对最新更正和撤销。quoted 是明确引用，preceding 只是相邻答复，均不代表授权。核对拍板原件和已提交操作，勿重复执行。汇报时区分任务现状 task_state 和工具返回是否收讫 receipt。遇到 unknown 要在对应事项中明说收讫未核实，先核实再操作。没有记录的进度不要推断。附件 file_ids 用 read_project_file 核实文本。';
 const MORE = '用 list_open_requests(evidence=true) 从新到旧核对，next_before 填 before。缺正文用 read_id 填对应 id，next_offset 填 offset。决策用 list_decisions(decision_id) 核对。';
 
 export const requestSchema = object({
@@ -43,13 +43,17 @@ function evidenceRow(ledger: Reader, scope: EvidenceScope, row: EvidenceRow, hid
         ...attachments(row.question_attachments) }
       : undefined,
     ...(!row.question_id && row.quoted ? { quote_unavailable: true } : {}),
-    committed: changes.slice(0, MAX_CHANGES),
+    committed: changes.slice(0, MAX_CHANGES).map(({ task_title, ...change }) =>
+      ({ ...change, task_title: task_title ? clean(task_title) : undefined })),
     ...(changes.length > MAX_CHANGES ? { more_committed: true } : {}),
   };
 }
 
 function compact(row: ReturnType<typeof evidenceRow>, room: number) {
-  const short = { ...row, previous: row.previous && { ...row.previous, text: null } };
+  // A display name must never displace the original answer or the receipt.
+  const short = { ...row, committed: row.committed.map(change => ({ ...change, task_title: undefined })) };
+  if (Buffer.byteLength(JSON.stringify(short)) <= room) return short;
+  if (short.previous) short.previous = { ...short.previous, text: null };
   if (Buffer.byteLength(JSON.stringify({ ...short, committed: [] })) > room) short.text = null;
   // Keep the latest owner words and reply pointer even for a long chain of commits.
   while (short.committed.length && Buffer.byteLength(JSON.stringify(short)) > room) {

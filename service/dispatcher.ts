@@ -618,7 +618,7 @@ export function createDispatcher(options: DispatcherOptions) {
       return all;
     })();
     const failover = ledger.earlyFailoverPlacement(task);
-    const scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task)
+    const scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task) && ledger.workerFits(task.id,login,machine.id)
       && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
@@ -1181,7 +1181,7 @@ export function createDispatcher(options: DispatcherOptions) {
     }
     const readers = [...candidates, ...fallback];
     if (readers.length === 0) {
-      if (parseTaskPrefer(task.prefer_json)?.route) return wait('任务路由中暂时没有获准且支持所选模型和档位的登录');
+      if (parseTaskPrefer(task.prefer_json)?.route || ledger.workerSelection(task.id)) return wait('任务路由中暂时没有获准且支持所选模型和档位的登录');
       const fix = fixOf(task, pin);
       if (failover) return hold(failover.failureReason ?? '启动失败，同一算力池内没有可换用的合格登录');
       const reason = task.login_id === null

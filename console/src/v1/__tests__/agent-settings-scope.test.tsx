@@ -211,7 +211,7 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
 });
 
 test.each([
-  ['machine', 'machine_folder', '/srv/code', '/srv/code'],
+  ['machine', 'machine_folder', '/srv/code', 'code'],
   ['machine', 'router_empty', null, '该托管机器没有项目目录，本轮使用空目录。'],
   ['queue', 'router_empty', null, '托管机器已离线'],
   ['host', 'router_empty', null, '已回退到主机空会话目录。'],
@@ -220,6 +220,11 @@ test.each([
     executor: 'codex', account_name: 'Build', tool_count: 3, problem: mode === 'queue' ? expected : null } });
   await openSection(user, '执行与模型');
   expect(await screen.findByText(expected!)).toBeVisible();
+  if (cwd_path) {
+    expect(screen.getByText(cwd_path)).not.toBeVisible();
+    await user.click(screen.getByText(expected!));
+    expect(screen.getByText(cwd_path)).toBeVisible();
+  }
 });
 
 test('both account fields expose a saved login missing from the current placement', async () => {

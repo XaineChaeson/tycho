@@ -1,4 +1,5 @@
 // Guards session resume and failed starts against lost messages, unsafe tools and stale drivers.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -70,16 +71,25 @@ test('a resume whose first turn fails marks that message and opens a new session
 });
 
 test('a resume with no init in time counts as failed too, and the retry answers the message', options, async (t) => {
-  // Short only for the process that is never going to init: the fresh context the retry opens has
-  // to start under whatever load the machine has, and a limit it could miss would fail the wrong
-  // message.
-  const { f, host, send, settled, starts } = setup(t, { FAKE_CLAUDE_RESUME: 'silent' }, { initTimeoutMs: () => 300 });
+  const { f, host, send, settled, starts, users } = setup(t, { FAKE_CLAUDE_RESUME: 'silent' });
   const ref = existingSession(f);
   await host.start(1);
+  // Only expire the silent resume after it has actually received the input. A real startup
+  // deadline on the fresh process would measure host load instead of failed resume handling.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const id = send('第一条');
+  host.kick();
+  try {
+    await until(() => users().includes('第一条'), '静默续接收到原消息');
+    assert.ok(starts()[0]?.argv?.includes('--resume'));
+    t.mock.timers.tick(ROUTER_TUNED.initTimeoutMs());
+  } finally {
+    t.mock.timers.reset();
+  }
   // The silent resume is not a refusal the CLI reported: it is a turn with no answer at all, so it
   // goes on the transient ladder. The retry opens a fresh context, and the fake answers one that is
   // not resumed — the owner's message is answered rather than left unverified.
-  assert.equal(await settled(send('第一条')), 'processed');
+  assert.equal(await settled(id), 'processed');
   assert.equal(starts()[1]?.argv?.includes('--resume'), false);
   assert.notEqual(f.ledger.currentContext(f.projectId)?.marker, ref);
 });

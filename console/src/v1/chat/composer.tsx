@@ -4,7 +4,7 @@
 // - Full reuse of `/` `@` reference completion (`ComposerReferenceMenu` + `ComposerReferenceTray`),
 //   `QuoteTray`, `uploadProjectFile`, large-paste-to-file, and `live.send(taskIntent)` which
 //   preserves `POST /api/messages` idempotency header (`x-tycho-message-request`) & `pendingSends`.
-// - Side-Ask drawer trigger, Segment switcher, and New Chat via native `<dialog>`.
+// - Side-Ask drawer trigger, model picker, and New Chat via native `<dialog>`.
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
@@ -37,7 +37,6 @@ import {
 import { createPastedLogFile, LARGE_PASTE_THRESHOLD } from '@/components/composer-triggers';
 import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment.tsx';
-import { useLocation, useNavigate } from 'react-router';
 import { QuoteTray } from '@/components/quote-tray';
 import { messageOf, post, uploadProjectFile } from '@/lib/api';
 import { useConsoleCopy } from '@/lib/console-copy';
@@ -47,7 +46,6 @@ import { useLive, useLiveState } from '@/lib/live-context';
 import { projectFilesQuery } from '@/lib/queries';
 import { useFileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
-import type { Segment } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
 
@@ -65,45 +63,12 @@ export interface V1ChatComposerProps {
   enabled: boolean;
   activity: ReactNode;
   focusSignal: number;
-  segments: readonly Segment[];
+  choice: ReactNode;
   currentSegmentId: string | null;
-  legacyCount?: number;
   canStartNewTopic: boolean;
   sideAskOpen: boolean;
-  onSelectSegment: (segmentId: string | null) => void;
   onRequestNewTopic: () => void;
   onToggleSideAsk: () => void;
-}
-
-export function SegmentSelect({ agentId, segments, currentSegmentId, onSelectSegment, legacyCount = 0 }: Pick<V1ChatComposerProps, 'agentId' | 'legacyCount' | 'segments' | 'currentSegmentId' | 'onSelectSegment'>) {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const { key, state } = useLocation();
-  const ref = useRef<HTMLSelectElement>(null);
-  useEffect(() => {
-    if (state?.focusTopicPicker) ref.current?.focus({ preventScroll: true });
-  }, [key, state]);
-  if (!legacyCount && segments.length < 2) return null;
-  return (
-    <select ref={ref}
-      aria-label={t('v1.chat.composerSegmentSelect')}
-      value={currentSegmentId ?? ''}
-      onChange={(event) => {
-        if (event.target.value === 'legacy') void navigate(`/legacy?project=${encodeURIComponent(agentId)}`, { state: { fromTopicPicker: true } });
-        else onSelectSegment(event.target.value || null);
-      }}
-      className="h-7 max-w-full min-w-0 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] pointer-coarse:min-h-10"
-    >
-      {segments.map((seg, idx) => (
-        <option key={seg.id} value={seg.id}>
-          {seg.state === 'current'
-            ? t('v1.chat.composerSegmentCurrent', { seq: seg.seq ?? idx + 1 })
-            : t('v1.chat.composerSegmentClosed', { seq: seg.seq ?? idx + 1 })}
-        </option>
-      ))}
-      {legacyCount > 0 && <option value="legacy">{t('w3a.chat.legacySegment')} · {legacyCount}</option>}
-    </select>
-  );
 }
 
 export function V1ChatComposer({
@@ -114,12 +79,9 @@ export function V1ChatComposer({
   enabled,
   activity,
   focusSignal,
-  segments,
-  currentSegmentId,
-  legacyCount,
+  choice, currentSegmentId,
   canStartNewTopic,
   sideAskOpen,
-  onSelectSegment,
   onRequestNewTopic,
   onToggleSideAsk,
 }: V1ChatComposerProps) {
@@ -500,7 +462,7 @@ export function V1ChatComposer({
             </button>
           </div>
 
-          {/* Bottom Utility Bar: Attachments, Side-Ask, Segments, New Chat */}
+          {/* Bottom Utility Bar: Attachments, Side-Ask, model, New Chat */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--fg-tertiary)]">
             <div className="flex flex-wrap items-center gap-1">
               <V1Button size="xs" variant="ghost" aria-label={t('v1.files.pickRecent')} title={t('v1.files.pickRecent')}
@@ -538,8 +500,8 @@ export function V1ChatComposer({
                 <span className="hidden sm:inline">{t('v1.chat.composerSideAsk')}</span>
               </V1Button>
 
-              <SegmentSelect agentId={agentId} legacyCount={legacyCount} segments={segments} currentSegmentId={currentSegmentId} onSelectSegment={onSelectSegment} />
 
+              {choice}
               {canStartNewTopic ? (
                 <V1Button size="xs" variant="ghost" aria-label={t('v1.chat.composerNewTopic')} onClick={onRequestNewTopic}>
                   <MessageSquarePlus className="size-3" aria-hidden="true" />

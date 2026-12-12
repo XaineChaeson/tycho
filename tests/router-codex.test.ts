@@ -74,13 +74,16 @@ test('bridge verifies and translates a resumed turn and interrupt', async () => 
   const dir = mkdtempSync(join(tmpdir(), 'router-codex-'));
   try {
     const server = join(dir, 'server.cjs'); const config = join(dir, 'config.json');
-    writeFileSync(server, fake);
-    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: 'instructions', resume: 't', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
+    writeFileSync(server, fake.replace("model:'test'", "model:'test',reasoningEffort:'high'")
+      .replace("if(m.method==='thread/start'", "if(m.method==='thread/resume' && (m.params.model!=='test'||m.params.config.model_reasoning_effort!=='high'))process.exit(8);if(m.method==='turn/start' && (m.params.model!=='test'||m.params.effort!=='high'))process.exit(9);if(m.method==='thread/start'"));
+    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: 'instructions', resume: 't', model:'test', effort:'high', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
     const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     const read = async () => JSON.parse((await lines.next()).value!);
     child.stdin.write(JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'question' }] } }) + '\n');
-    assert.equal((await read()).session_id, 't');
+    const init = await read();
+    assert.equal(init.session_id, 't');
+    assert.deepEqual([init.model,init.effort],['test','high']);
     assert.equal((await read()).event.delta.text, 'hi');
     assert.equal((await read()).message.content[0].name, 'mcp__tycho__hello');
     child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'r', request: { subtype: 'interrupt' } }) + '\n');

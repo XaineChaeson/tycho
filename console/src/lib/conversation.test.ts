@@ -239,6 +239,7 @@ test('out-of-order SSE: draft before steer ACK shifts smoothly once ACK arrives,
 
   // Before steer ACK: m2 is still queued, so draft stays under m1 and m2 stays after it.
   const beforeAck = items([m1, draft, m2Queued], { approvals: [approval] });
+  expect(beforeAck[3]).toMatchObject({ kind: 'mine', queued: true });
   expect(shape(beforeAck)).toEqual([
     ['mine', '主问'],
     ['reply', '正在回复...'],

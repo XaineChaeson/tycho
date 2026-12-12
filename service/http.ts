@@ -1,3 +1,4 @@
+import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
 import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
@@ -15,7 +16,8 @@ import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-id
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
-import { leadFields, projectPlacementPatch } from './placement-form.ts';
+import { routerModelForm } from './router-model-form.ts';
+import { projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
 import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
@@ -1218,8 +1220,7 @@ export function createHttp(options: HttpOptions) {
         }
       }
       const result = ledger.receiveMessage({
-        channel: 'console',
-        externalId: externalId ?? ulid(),
+        channel: 'console', externalId: externalId ?? ulid(),
         actor: CONSOLE_ACTOR,
         text,
         ...(projectId === undefined ? {} : { projectId }),
@@ -1229,6 +1230,7 @@ export function createHttp(options: HttpOptions) {
         ...(Object.keys(taskIntent).length > 0 ? { taskIntent } : {}),
       });
       if (!result.fresh) return result;
+      if (body.topic !== undefined && (!projectId || body.topic !== ledger.currentSegment(projectId, leadId)?.id)) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) {
         ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
@@ -2559,8 +2561,10 @@ export function createHttp(options: HttpOptions) {
   // What a project's Router runs as and where, in one read: the same inheritance chain and
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
+  const chatChoice = chatChoiceHttp(options,CONSOLE_ACTOR,requireSteady);
+  const readRouter = routerTargetReader(ledger, options.logins, options.nodes);
   const effectiveRuntimeOf = createEffectiveRouterReader({
-    target: routerTargetReader(ledger, options.logins, options.nodes),
+    target: (project,lead,choice) => readRouter(project,lead,choice,true),
     project: (projectId) => ledger.getProject(projectId),
     lead: (leadId) => ledger.findLead(leadId),
     globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
@@ -2568,6 +2572,7 @@ export function createHttp(options: HttpOptions) {
     placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
   });
 
+  const modelForm = routerModelForm(ledger,effectiveRuntimeOf,CONSOLE_ACTOR);
   function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
     return ledger.projectDispatchOrder?.(projectId) ?? null;
   }
@@ -2645,26 +2650,19 @@ export function createHttp(options: HttpOptions) {
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
     const effectiveAccount = scopeOwnAccount({ lead, project });
+    const {id,name,paused_at,archived_at}=project;
     return {
-      project: {
-        id: project.id,
-        name: project.name,
-        paused_at: project.paused_at,
-        archived_at: project.archived_at,
-        dispatch_order: projectDispatchOrderOf(project.id),
-        dispatch_slots: projectDispatchSlotsOf(project.id),
-        effective_dispatch_order: effectiveProjectDispatchOrderOf(project.id),
-      },
+      project: { id,name,paused_at,archived_at,dispatch_order:projectDispatchOrderOf(projectId),
+        dispatch_slots:projectDispatchSlotsOf(projectId),effective_dispatch_order:effectiveProjectDispatchOrderOf(projectId) },
       ...(lead ? { lead_id: lead.id } : {}),
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
-      segment: shown?.id ?? null,
+      linked: current ? ledger.topicSources(current.id).slice(1) : [], segment: shown?.id ?? null,
       writable: (home === null || home.phase === 'owned')
         && (shown === undefined || shown.state === 'current')
         && (lead === null || lead.state !== 'retired'),
       home,
       messages: hydrateMessages(messages),
-      messages_total: messagesTotal,
-      messages_truncated: metaOnly ? false : messagesTotal > messages.length,
+      messages_total: messagesTotal, messages_truncated: metaOnly ? false : messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
       contexts: shown
         ? ledger.listContexts(projectId).filter(({ segment_id }) => segment_id === shown.id)
@@ -2736,7 +2734,7 @@ export function createHttp(options: HttpOptions) {
       : null;
     return {
       ...lead,
-      router_tier: lead.router_tier,
+      model_view: effectiveRuntimeOf(projectId,lead.id).model_view,
       ...(normalized ?? {}),
       ...(opts?.projectPaused ? { pending_messages: 0 } : {}),
       open_tasks: lead.active_tasks,
@@ -2781,24 +2779,16 @@ export function createHttp(options: HttpOptions) {
   async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('新建分管负责人');
     const body = await readJson(request);
-    const lead = ledger.createLead(projectId, {
-      name: String(body.name ?? ''),
-      charter: String(body.charter ?? ''),
-      ...leadFields(body),
-    }, { actor: CONSOLE_ACTOR });
+    const lead = modelForm.saveLead(projectId, null, body);
     stream.publish('changed', {});
     sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
   }
 
   async function updateProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
     requireSteady('修改分管负责人');
-    const current = requireProjectLead(projectId, leadId);
+    requireProjectLead(projectId, leadId);
     const body = await readJson(request);
-    const lead = ledger.updateLead(leadId, {
-      ...(typeof body.name === 'string' ? { name: body.name } : {}),
-      ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
-      ...leadFields(body),
-    }, { actor: CONSOLE_ACTOR });
+    const lead = modelForm.saveLead(projectId, leadId, body);
     stream.publish('changed', {});
     session.kick();
     sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
@@ -3387,8 +3377,9 @@ export function createHttp(options: HttpOptions) {
         validateProjectRouter(ledger, options.logins, id, router ? router.account : ledger.getProject(id).router_account);
         if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
       }
+      modelForm.save(id,null,body);
     });
-    if (router || Object.keys(placement).length > 0) session.kick();
+    if (router || body.router_model !== undefined || Object.keys(placement).length > 0) session.kick();
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
@@ -6341,6 +6332,11 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/files/:fileId/preview', outside: true, handle: ({ response, params, url }) => getProjectFilePreview(response, params[0]!, params[1]!, url) },
     { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params, url }) => deleteProjectFile(response, params[0]!, params[1]!, url.searchParams.get('only') === 'ephemeral') },
+    { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, handle: async ({request,response,params,url}) => sendJson(response,200,ledger.findTopicMessages(params[0]!,url.searchParams.get('lead')||null,String((await readJson(request)).query??''))) },
+    { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!,await readJson(request))) },
+    { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!)) },
+    { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url,await readJson(request))) },
+    { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url)) },
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/pause', outside: true, handle: ({ request, response, params }) => pauseProject(request, response, params[0]!) },

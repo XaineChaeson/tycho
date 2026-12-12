@@ -930,8 +930,7 @@ export function createLive({
       set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
       try {
         const body = {
-          text,
-          project_id: project,
+          text, project_id: project, ...(segment ? { topic: segment } : {}),
           ...(intent ? { task_intent: intent } : {}),
           ...(lead ? { lead_id: lead } : {}),
           ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),

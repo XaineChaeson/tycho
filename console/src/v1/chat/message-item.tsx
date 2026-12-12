@@ -1,3 +1,4 @@
+import { RouterReceipt } from './router-receipt';
 import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
 import { attachmentReferenceId } from '@/lib/file-reference';
 import { imageThumbnail } from '@/lib/file-reference';
@@ -342,6 +343,8 @@ export function V1MessageItem({
             </div>
           ) : null}
 
+          {item.queued && <span role="status" className="text-xs text-[var(--fg-secondary)]">{t('router.choice.queued')}</span>}
+          {item.receipt && <RouterReceipt receipt={item.receipt} />}
           <div className="flex items-center gap-2">
             {onQuote && item.text.trim() ? (
               <QuoteMessage onClick={() => onQuote({ source: t('v1.chat.speakerOwner'), sourceKey: 'owner', excerpt: item.text })} />

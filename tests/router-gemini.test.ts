@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deploymentFacts, doctor } from '../service/doctor.ts';
+import { applyGeminiModel } from '../service/router-gemini-model.ts';
 import { classifyStopReason, extractReportedTools, shouldAllowPermission } from '../service/router-gemini.ts';
 import { SETTINGS } from '../service/settings.ts';
 
@@ -97,7 +98,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (msg.method === 'session/set_config_option' || msg.method === 'session/set_model') {
     seen.configCalls = (seen.configCalls || []).concat([msg.params]);
-    write({ jsonrpc: '2.0', id: msg.id, result: {} });
+    write({ jsonrpc: '2.0', id: msg.id, result: {configOptions:seen.configCalls.map(row=>({id:row.configId,currentValue:row.value}))} });
     return;
   }
   if (msg.method === 'session/cancel') {
@@ -289,6 +290,13 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
   return { child, finish, lines, waitFor, waitForStderr, getStderr: () => stderr };
 }
 
+test('ACP does not invent a confirmation from an empty acknowledgement or accept a conflicting effort',async () => {
+  assert.deepEqual(await applyGeminiModel('s',{}, {model:'fixture'},async()=>({})),{});
+  await assert.rejects(applyGeminiModel('s',{}, {effort:'high'},async()=>({
+    configOptions:[{id:'thought_level',currentValue:'low'}],
+  })),/requested effort unavailable/);
+});
+
 test('an unsupported requested effort must stop the bridge before the first prompt', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-gemini-effort-'));
   try {
@@ -330,6 +338,7 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
     const init = (await waitFor((list) => list.length >= 1)).find((e) => e.type === 'system')!;
     assert.deepEqual(init.tools, ['mcp__tycho__list_tasks', 'mcp__tycho__reply']);
     assert.equal(init.session_id, 'gem-sess-1');
+    assert.deepEqual([init.model,init.effort],['gemini-3.8-flash','high']);
 
     child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'check tasks' }] } }) + '\n');
     const events = await waitFor((list) => list.some((e) => e.type === 'result'));

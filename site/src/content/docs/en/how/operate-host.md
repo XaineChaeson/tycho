@@ -39,7 +39,7 @@ Check the release notes and pre-upgrade backup before updating in System. After 
 
 ## Keep chatting after changing a lead’s login or model
 
-Save an eligible login and tier in the agent’s **Execution & Models** settings, then send a message in the current chat. A turn already in progress finishes with its original configuration. The next turn uses the new configuration and resumes the native session when supported.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.
 
 If Tycho needs a fresh native session, it brings up to 12 messages in complete exchanges from the current topic, usually the last six exchanges. This uses at most 12 KiB and a quarter of the recovery budget. Active tasks, their linked requests and pending decisions remain available in the ledger. Load earlier messages at the top of the chat. Open the context inspector in **Memory** to see what a fresh session would receive. **Usage & Performance** shows models reported by executors.
 
@@ -88,3 +88,5 @@ On macOS a local supervisor running a resident client directly can keep a Worker
 ## Recover executor upgrades
 
 Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.
+
+Before rolling back to a version without chat choices, stop accepting new requests, let submitted messages finish, unlink topics, restore defaults and back up the ledger.

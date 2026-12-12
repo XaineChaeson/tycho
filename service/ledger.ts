@@ -102,6 +102,8 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
+import { workerModelStore,workerLogins,workerMachineFits } from './worker-model.ts';
+import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
@@ -177,7 +179,7 @@ import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } 
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
 import { catalogVerifiedForRoute, storeModelCatalog } from './models.ts';
-import { type CatalogFor, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
+import { type CatalogFor, tierModelOf, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
@@ -1041,6 +1043,7 @@ export interface LedgerOptions {
   // own adapters unless a test stands in others.
   executors?: Executors;
   localRouteModels?: CatalogFor;
+  workerReport?: import('./executor-status.ts').Reported;
   // The byte budgets one round's Wiki input is fitted to (docs/design/knowledge-and-skills.md
   // §4.1), read at each use. Absent means the defaults.
   // The logins a knowledge Task may run as; empty is every login (knowledge §3). Only which
@@ -1834,18 +1837,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const verified = catalogVerifiedForRoute(db, login, executors, state.models);
     return projectLoginCatalog(login, executors, state.models_at && verified ? state.models : [], options.localRouteModels?.(login, tier) ?? []);
   };
-  const routeLogins = (task: TaskRow, candidates: Login[]): Login[] =>
-    orderedRouteLogins(parseTaskPrefer(task.prefer_json)?.route, candidates, task.tier, executors, routeCatalog);
-  // The model a round's tier asked for, read the way its executor writes a tier: what an
-  // executor that does not name its model ran is that one, and recorded as the tier's word.
-  function tierModelOf(snapshotJson: string): string | undefined {
-    const snapshot = JSON.parse(snapshotJson) as { tier_value?: Tier };
-    const executor = executorOf(snapshotJson);
-    if (executor === undefined || snapshot.tier_value?.kind !== 'content') return undefined;
-    const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
-    return model === undefined || model === '' ? undefined : model;
-  }
-
+  const worker = workerModelStore(db,write);
+  const routeLogins = (task: TaskRow, candidates: Login[], browsing=false): Login[] =>
+    workerLogins(task,candidates,executors,routeCatalog,browsing?null:worker.workerSelection(task.id));
+  const workerFits = (task:string,login:Login,machine:string):boolean => {
+    const selected = worker.workerSelection(task);
+    return !selected || workerMachineFits(api,login,machine,selected,options.workerReport);
+  };
   // A preference as it is stored (roles-and-tiers.md, shared/tasks.ts): the executor to try
   // first, and the retired Router list with its reason. `held` is the preference the Task
   // carries now, so that naming only one of the two keeps the other. Both fields left empty:
@@ -1875,7 +1873,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       id, nowIso(), task.id, note, ctx.actor, ctx.messageId ?? null,
     );
     moveTask(task.id, 'queued');
-    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, revision: task.revision, ...detail });
+    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model:worker.workerModel(task.id)??undefined, revision: task.revision, ...detail });
     return id;
   }
 
@@ -4166,6 +4164,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
       clearProjectConsolidationBookkeeping(db, projectId, taskIds);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
+      db.run('DELETE FROM setting WHERE key = ?', routerModelKey(projectId));
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
       projectOrg.removeProjectIdentity(projectId);
@@ -5004,6 +5003,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     transaction: write,
     resultDelivery: pushes.resultDelivery,
     ...createRouterCalls(db, write),
+    ...routerModelStore(db, write, readSetting, writeSetting),
     // A settled round's historical knowledge titles used to be read back from the ledger's own
     // entry store. That store is gone with the SQLite library, and a Wiki page is not addressed
     // by an entry id, so each reference now resolves to nothing and the search says so.
@@ -6888,14 +6888,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         db.run(
           `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-          id,
-          nowIso(),
-          taskId,
-          note,
-          ctx.actor,
-          ctx.messageId ?? null,
+          id, nowIso(), taskId, note, ctx.actor, ctx.messageId ?? null,
         );
-        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, active: true });
+        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, active: true });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到后续指令，本轮结束后自动续跑，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -7141,7 +7136,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const current = currentLogin(loginId);
         if (!current) throw new InputError(displayLogin(fields.login) + ' 已经不在了，不能派发');
         const routed = routeLogins(task, [current])[0];
-        if (!routed || (parseTaskPrefer(task.prefer_json)?.route && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
+        if (!routed || !workerFits(taskId,current,fields.machine.id) || ((parseTaskPrefer(task.prefer_json)?.route || worker.workerSelection(taskId)) && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
         const held = loginConfig(routed);
         if (!sameConfig(held, loginConfig(fields.login))) throw new InputError(loginName(loginId) + ' 在挑机器、准备快照的这段时间里改过，不能按旧的配置派发');
         const machine = currentMachine(fields.machine.id);
@@ -7197,7 +7192,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const limit = fields.snapshot.timeout_ms;
         if (!Number.isSafeInteger(limit) || (limit as number) <= 0) throw new InputError('任务 ' + taskId + ' 的快照里没有执行时限，快照坏了，不能派发');
         const id = ulid();
-        const inputs = db.all<{ id: string; text: string }>("SELECT id, text FROM input WHERE task_id = ? AND state = 'queued' ORDER BY rowid", taskId);
+        const {inputs,selection:workerModel} = worker.workerBatch(taskId);
         // The number, not the token: it is what says, later, whether this Run's result
         // still speaks for the account. A number, not a secret, so it may sit in a snapshot.
         // An account holds one by definition; a machine's own login never does.
@@ -7258,7 +7253,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...snapshotObjects.freeze(fields.snapshot),
+          ...snapshotObjects.freeze(fields.snapshot), ...(workerModel && {worker_model:workerModel}),
           policy: snapshotPolicy,
           review_of: review?.task_id ?? null, output_capture: (() => {
             const publisher=hostInstanceId(dirname(path));
@@ -7280,7 +7275,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           id, nowIso(), taskId, task.revision, loginId, currentLogin(loginId)!.name, machine.host, machine.id, machine.nodeId, 'tycho-run:' + id,
           JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor,
         );
-        db.run("UPDATE input SET state = 'attached', run_id = ? WHERE task_id = ? AND state = 'queued'", id, taskId);
+        db.run("UPDATE input SET state = 'attached', run_id = ? WHERE task_id = ? AND state = 'queued' AND id IN (SELECT value FROM json_each(?))", id, taskId, JSON.stringify(inputs.map(row=>row.id)));
         moveTask(taskId, 'running');
         writeChange(db, 'run.create', ctx, { taskId, runId: id }, {
           inputs: inputs.map(input => input.id), dispatchConditions: dispatchConditions(),
@@ -7533,7 +7528,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           // used was used all the same: a result that comes after the round was settled without
           // one (lost, then its machine came back) is the only report of it, kept at its end.
           if (opts.usage && opts.usage.length > 0 && !db.get('SELECT 1 FROM usage WHERE run_id = ?', runId)) {
-            const tierModel = tierModelOf(run.snapshot_json);
+            const tierModel = tierModelOf(run.snapshot_json, executors);
             const normalized = normalizeRunUsage(db, run, opts.usage, tierModel);
             insertUsage(db, { run_id: runId }, run.ended_at ?? nowIso(), normalized, tierModel);
           }
@@ -7775,7 +7770,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const receiptUsed = late === undefined && receiptWasUsed(exitCode, effectiveReceipt, stopIntent, opts);
         if (receiptUsed && opts.finalReply !== undefined && (plainProse || hasFinalMessageReport(effectiveReceipt))) saveRunReport(run, opts.finalReply, 'settlement');
         if (opts.usage && opts.usage.length > 0) {
-          const tierModel = tierModelOf(run.snapshot_json);
+          const tierModel = tierModelOf(run.snapshot_json, executors);
           const normalized = normalizeRunUsage(db, run, opts.usage, tierModel);
           insertUsage(db, { run_id: runId }, endedAt, normalized, tierModel);
         }
@@ -8572,14 +8567,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         db.run(
           `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-          id,
-          nowIso(),
-          taskId,
-          text,
-          ctx.actor,
-          ctx.messageId ?? null,
+          id, nowIso(), taskId, text, ctx.actor, ctx.messageId ?? null,
         );
-        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id });
+        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到插话，下一次 Run 启动时送达，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -9799,7 +9789,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // What using the logins has taught the service, by login. A login nothing is known about
     // has no entry.
-    routeCatalog, routeLogins,
+    routeCatalog, routeLogins, ...worker, workerFits,
     loginStates: (): Map<string, LoginState> =>
       new Map(db.all<LoginStateRow & { executor: string | null }>(LOGIN_STATE_SELECT).map((row) => [row.id, stateOf(row, row.executor ?? parsePoolLoginId(row.id)?.executor ?? undefined)])),
 

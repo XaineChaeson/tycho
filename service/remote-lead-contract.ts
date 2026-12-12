@@ -42,6 +42,8 @@ export interface RemoteLeadTurnRunner {
     replied: boolean;
     finalText?: string;
     sessionRef?: string;
+    confirmed?: import('../shared/router-model.ts').RouterModel;
+    version?: string;
     contextTokens?: number;
     initSeen?: boolean;
     resumed?: boolean;

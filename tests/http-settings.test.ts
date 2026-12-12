@@ -3,6 +3,7 @@
 // that loses its reason, secrets reaching the deployment list, a Router being handed a
 // tool that changes configuration, and a stored value this version will not take that
 // the page can neither see nor clear.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -219,13 +220,13 @@ test('the deployment facts are about the Claude the Router runs on, and list apa
   assert.equal(pending['负责人的 Claude 登录'], running['负责人的 Claude 登录']);
   assert.equal(pending['已保存，重启负责人后生效'], 'Claude Code：C:\\new\\claude.exe；账号：new；档位：账号里的档位内容（20 字）');
   assert.equal(rows({ ...base, launched, saved: { ...same, account: '' } })['已保存，重启负责人后生效'], '账号：没有绑定账号，用这台电脑已有的登录和默认档位');
-  assert.equal(rows({ ...base, launched, saved: { ...same, tier: null } })['已保存，重启负责人后生效'], '档位：没有指定，用 Claude Code 自己的默认档位');
+  assert.equal(rows({ ...base, launched, saved: { ...same, tier: null } })['已保存，下一轮对话生效'], '档位：没有指定，用 Claude Code 自己的默认档位');
   assert.equal(rows({ ...base, launched, saved: { ...same, cli: null } })['已保存，重启负责人后生效'], 'Claude Code：在 PATH 里找不到 claude');
   assert.equal(rows({ ...base, launched, saved: { ...same, cli: 'C:\\new\\claude.exe', token: true } })['已保存，重启负责人后生效'], 'Claude Code：C:\\new\\claude.exe');
   // A content tier is the executor's own text, and the file it is written to is the
   // service's business: what is shown is that the account holds content, not a path.
   assert.equal(
-    rows({ ...base, launched, saved: { ...same, tier: { kind: 'content', text: '{"model":"x"}' } } })['已保存，重启负责人后生效'],
+    rows({ ...base, launched, saved: { ...same, tier: { kind: 'content', text: '{"model":"x"}' } } })['已保存，下一轮对话生效'],
     '档位：账号里的档位内容（13 字）',
   );
   // A process started without the file the owner knows it by is named by what was run.

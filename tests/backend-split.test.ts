@@ -27,6 +27,11 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, auth: 'login' },
+    { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     // One project in the shape a save answers with, so a page reading a single project gets the
     // same effective identity the list would give it.
     { method: 'GET', path: '/api/projects/:id', outside: true, auth: 'login' },

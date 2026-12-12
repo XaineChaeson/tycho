@@ -1,3 +1,4 @@
+import './guard.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 // Guards the Router bound to an account, against: an upgrade from a real version 8 ledger
 // failing, or losing what the two settings it replaces named, or moving anything at all
@@ -236,7 +237,7 @@ test('a content tier is written to a settings file of the service\'s own, and th
   const account: Account = { id: 'router', name: 'router', executor: 'claude', tiers: { [TIER]: content(text) } };
   process.env.FAKE_CLAUDE_EXPECT_TOKEN = TOKEN;
   t.after(() => delete process.env.FAKE_CLAUDE_EXPECT_TOKEN);
-  const service = await start({}, {
+  const service = await start({ adapters: { claude: { ...claudeAdapter, listModels: undefined } } }, {
     logins: { router: account },
     credentials: { router: TOKEN },
     settings: { 'router.account': 'router', 'router.tier': TIER },
@@ -260,18 +261,24 @@ test('a content tier is written to a settings file of the service\'s own, and th
   assert.equal(logOf(dataDir).find(({ argv }) => argv)!.token_ok, true, '令牌到了进程环境里');
   assert.equal((await c.facts())['负责人正在用的档位'], `账号里的档位内容（${text.length} 字）`, '页面上说的是内容，不是服务写的那个路径');
 
-  // What is in force is what the ledger held when that process started: changing the
-  // account shows as waiting for a restart, and the restart writes the new text.
+  // The running process keeps its file until the next input or a manual restart.
   const changed = '{"model":"another-model"}';
   // The account is in the ledger already: this changes it, and a change is answered with
   // a 200 (a 201 is an account the console made).
   assert.equal((await c.putAccount('router', { executor: 'claude', tiers: { [TIER]: { kind: 'content', text: changed } } })).status, 200);
-  assert.equal((await c.facts())['已保存，重启负责人后生效'], `档位：账号里的档位内容（${changed.length} 字）`);
+  assert.equal((await c.facts())['已保存，下一轮对话生效'], `档位：账号里的档位内容（${changed.length} 字）`);
   assert.equal(JSON.parse(readFileSync(settings, 'utf8')).model, 'a-model-of-the-router', '还没重启：文件还是上一轮那份');
   await c.restart();
   await greet(service);
   await until(() => routerStarts() === 2, '改档位以后重启');
-  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).model, 'another-model');
+  // Removing an effort may rotate the native session, so inspect the new process's actual file.
+  const next = startsOf(dataDir)[1]!;
+  const path = next[next.indexOf('--settings') + 1]!;
+  assert.equal(dirname(path), join(dataDir, 'router'));
+  const applied = readFileSync(path, 'utf8');
+  assert.deepEqual(JSON.parse(applied), JSON.parse(changed));
+  assert.ok(!applied.includes(TOKEN));
+  assert.equal((await c.facts())['已保存，下一轮对话生效'], undefined);
   assert.equal((await c.facts())['已保存，重启负责人后生效'], undefined, '重启后在用的和保存的一致');
 });
 

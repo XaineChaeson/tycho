@@ -115,7 +115,10 @@ export function AgentRuntimeSection({
               </dt>
               {runtime.cwd_mode !== 'router_empty' && runtime.cwd_path ? (
                 <dd className="min-w-0 font-mono text-[11.5px] leading-relaxed text-[var(--fg-primary)] wrap-anywhere">
-                  {runtime.cwd_path}
+                  <details>
+                    <summary className="cursor-pointer focus-visible:outline-2">{humanizeDisplayPath(runtime.cwd_path.split(/[\\/]/).filter(Boolean).at(-1) || t('v1.agentSettings.runtimeCwdLabel'))}</summary>
+                    <span>{runtime.cwd_path}</span>
+                  </details>
                 </dd>
               ) : (
                 <dd className="text-[11.5px] leading-relaxed text-[var(--fg-secondary)]">
