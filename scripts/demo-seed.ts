@@ -794,9 +794,11 @@ status: draft
     seedMap[choiceUrl] = sample;
     seedMap[choiceUrl + '?lead=' + tyCoreLead.id] = { ...sample };
     // This simulated task has its own catalog and starts without a per-input override.
-    const taskModels = models.map(({ id }, i) => i === 0
-      ? { id, efforts: ['medium', 'high'], requiresEffort: true }
-      : { id, efforts: ['low', 'medium', 'high'] });
+    const taskModels = Array.from({ length: 32 }, (_, i) => ({
+      id: models[i]?.id ?? s('演示选项 ', 'Demo option ') + (i + 1),
+      efforts: i === 0 ? ['medium', 'high'] : ['low', 'medium', 'high'],
+      requiresEffort: i === 0 || undefined,
+    }));
     seedMap['/api/tasks/' + runTask.id + '/chat-model'] = {
       selection: null, requested: {}, inherited: {}, models: [], problem: null,
       groups: [{ executor: secondaryLogin.executor, models: taskModels }],

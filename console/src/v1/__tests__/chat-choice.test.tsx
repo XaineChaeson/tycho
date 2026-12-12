@@ -18,16 +18,22 @@ function stage() {
     { executor: 'gemini', models: [{ id: 'sample' }] },
   ];
   let selection: unknown = null;
+  let rejected = false;
   const { calls } = serve((call) => {
     if (call.path !== url) return;
     if (call.method === 'PUT') {
-      if (!groups.length) throw refusal('所选组合不可用');
+      if (rejected || !groups.length) throw refusal('所选组合不可用');
       selection = (call.body as { selection: unknown }).selection;
     }
     return { selection, requested: selection ?? {}, groups, models: [], inherited: {}, problem: null };
   });
   render(<QueryClientProvider client={query}><ChatChoice url={url} /></QueryClientProvider>);
-  return { user: userEvent.setup(), calls, revoke: () => { groups = []; } };
+  return {
+    user: userEvent.setup(),
+    calls,
+    reject: () => { rejected = true; },
+    revoke: () => { groups = []; },
+  };
 }
 
 test('the keyboard can choose an effort with one atomic write, preserving the saved value on cancel', async () => {
@@ -81,4 +87,14 @@ test('revocation before save removes stale options and keeps the previous select
   expect(screen.queryByRole('button', { name: 'high' })).toBeNull();
   expect(picker()).toHaveTextContent('codex · regular');
   expect(calls).toHaveLength(2);
+});
+
+test('a failed save does not silently switch the executor being browsed', async () => {
+  const { user, reject } = stage();
+  await user.click(picker());
+  await user.click(await screen.findByRole('button', { name: 'gemini' }));
+  reject();
+  await user.click(button('sample'));
+  expect(await screen.findByText('所选组合不可用')).toBeVisible();
+  expect(button('gemini')).toHaveAttribute('aria-pressed', 'true');
 });

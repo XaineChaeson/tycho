@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
 import { api, messageOf, post, put } from '@/lib/api';
@@ -16,7 +16,7 @@ export const chatChoiceUrl = (project: string, lead: string | null) =>
 const option =
   'flex min-h-9 items-center gap-2 rounded-md px-2.5 py-2 text-left wrap-anywhere hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] aria-pressed:bg-[var(--surface-subtle)] aria-pressed:text-[var(--accent)] pointer-coarse:min-h-11';
 const panel =
-  'z-[70] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
+  'z-[70] overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
 
 function ChoicePanel({
   open,
@@ -34,9 +34,11 @@ function ChoicePanel({
   const { t } = useI18n();
   // Native task sheets make body portals inert, including tablet popovers.
   const [container, setContainer] = useState<HTMLDialogElement | null>(null);
-  const attach = useCallback((button: HTMLButtonElement | null) => {
-    if (button) setContainer(button.closest('dialog'));
-  }, []);
+  const button = useRef<HTMLButtonElement>(null);
+  function changeOpen(next: boolean) {
+    if (next) setContainer(button.current?.closest('dialog') ?? null);
+    onOpenChange(next);
+  }
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 639px)');
@@ -46,31 +48,31 @@ function ChoicePanel({
   }, []);
   if (mobile)
     return (
-      <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Trigger asChild ref={attach}>{trigger}</Dialog.Trigger>
+      <Dialog.Root open={open} onOpenChange={changeOpen}>
+        <Dialog.Trigger asChild ref={button}>{trigger}</Dialog.Trigger>
         <Dialog.Portal container={container}>
-          <Dialog.Overlay className="fixed inset-0 z-[69] bg-overlay" />
+          <Dialog.Overlay className="fixed inset-0 z-[69] overflow-hidden overscroll-contain bg-overlay" />
           <Dialog.Content
             aria-describedby={undefined}
             className={
               panel +
-              ' fixed inset-x-0 bottom-0 max-h-[82dvh] rounded-b-none px-3 pb-[max(1rem,env(safe-area-inset-bottom))]'
+              ' fixed inset-x-0 bottom-0 flex max-h-[82dvh] flex-col overflow-hidden rounded-b-none px-3 pb-[max(1rem,env(safe-area-inset-bottom))]'
             }
           >
-            <div className="flex items-center justify-between pl-2">
+            <div className="flex shrink-0 items-center justify-between pl-2">
               <Dialog.Title className="font-semibold">{title}</Dialog.Title>
               <Dialog.Close className={option + ' size-11 shrink-0 justify-center'} aria-label={t('common.close')}>
                 <X size={18} aria-hidden />
               </Dialog.Close>
             </div>
-            {children}
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-0.5">{children}</div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
     );
   return (
-    <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild ref={attach}>{trigger}</Popover.Trigger>
+    <Popover.Root open={open} onOpenChange={changeOpen}>
+      <Popover.Trigger asChild ref={button}>{trigger}</Popover.Trigger>
       <Popover.Portal container={container}>
         <Popover.Content
           side="top"
@@ -78,7 +80,7 @@ function ChoicePanel({
           sideOffset={8}
           collisionPadding={12}
           aria-label={title}
-          className={panel + ' max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)]'}
+          className={panel + ' overflow-y-auto max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)]'}
         >
           {children}
         </Popover.Content>
@@ -87,7 +89,7 @@ function ChoicePanel({
   );
 }
 
-function revealEfforts(el: HTMLDivElement | null) {
+function revealEfforts(el: HTMLFieldSetElement | null) {
   el?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -95,8 +97,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const { t } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [browse, setBrowse] = useState('');
-  const [draft, setDraft] = useState<ModelOption>();
+  const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const queryKey = ['chat-choice', url, topic];
@@ -115,8 +116,9 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       .map((x) => humanizeDisplayPath(x!))
       .join(' · ') || t('router.choice.default');
   const groups = open ? view?.groups ?? [] : [];
-  const group = groups.find((g) => g.executor === (browse || current)) ?? groups[0];
+  const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
   const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
+  const draft = browse?.model;
   const expanded = draft && group?.models.includes(draft) ? draft : undefined;
   const title = t('chat.pick');
   async function select(value: RouterModel | null) {
@@ -130,34 +132,31 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       setOpen(false);
       void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
     } catch (err) {
+      setBrowse((active) => active && { executor: active.executor });
       setError(messageOf(err));
       void query.refetch();
     } finally {
-      setDraft(undefined);
       setPending(false);
     }
   }
-  const effortTitle = useId();
   function effortOptions(model: ModelOption) {
     return (
-      <div ref={expanded ? revealEfforts : undefined} className="border-t border-[var(--border-subtle)] py-2">
-        <p id={effortTitle} className="px-2.5 py-1 text-xs wrap-anywhere text-[var(--fg-secondary)]">
+      <fieldset ref={expanded ? revealEfforts : undefined} className="flex min-w-0 flex-wrap gap-1 py-2">
+        <legend className="w-full border-t border-[var(--border-subtle)] px-2.5 pt-2 text-xs wrap-anywhere text-[var(--fg-secondary)]">
           {expanded ? t('chat.chooseEffortFor', { model: humanizeDisplayPath(model.id) }) : t('router.choice.effort')}
-        </p>
-        <div role="group" aria-labelledby={effortTitle} className="flex flex-wrap gap-1">
-          {model.efforts?.map((effort) => (
-            <button
-              key={effort}
-              type="button"
-              className={option}
-              aria-pressed={model === chosen && effort === view?.requested.effort}
-              onClick={() => void select({ executor: group!.executor, model: model.id, effort })}
-            >
-              {effort}
-            </button>
-          ))}
-        </div>
-      </div>
+        </legend>
+        {model.efforts?.map((effort) => (
+          <button
+            key={effort}
+            type="button"
+            className={option}
+            aria-pressed={model === chosen && effort === view?.requested.effort}
+            onClick={() => void select({ executor: group!.executor, model: model.id, effort })}
+          >
+            {effort}
+          </button>
+        ))}
+      </fieldset>
     );
   }
   return (
@@ -166,8 +165,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       title={title}
       onOpenChange={(next) => {
         setOpen(next);
-        setDraft(undefined);
-        setBrowse('');
+        setBrowse(undefined);
         setError('');
       }}
       trigger={
@@ -182,8 +180,8 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         </button>
       }
     >
-      <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
-      <fieldset disabled={pending} className="min-w-0">
+      {open && <fieldset disabled={pending} className="min-w-0">
+        <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
         {groups.length > 1 && (
           <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
             {groups.map((g) => (
@@ -192,10 +190,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
                 key={g.executor}
                 className={option}
                 aria-pressed={group === g}
-                onClick={() => {
-                  setDraft(undefined);
-                  setBrowse(g.executor);
-                }}
+                onClick={() => setBrowse({ executor: g.executor })}
               >
                 {g.executor}
               </button>
@@ -211,7 +206,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
                 aria-pressed={m === chosen}
                 aria-expanded={m.requiresEffort && m === expanded}
                 onClick={() => {
-                  if (m.requiresEffort) setDraft(m === expanded ? undefined : m);
+                  if (m.requiresEffort) setBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
                   else void select({ executor: group.executor, model: m.id });
                 }}
               >
@@ -248,7 +243,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
           <RotateCcw size={14} aria-hidden />
           {t('chat.reset')}
         </button>
-      </fieldset>
+      </fieldset>}
     </ChoicePanel>
   );
 }

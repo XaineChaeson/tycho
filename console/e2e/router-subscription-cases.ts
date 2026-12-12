@@ -1,4 +1,5 @@
 // The subscription must survive a normal UI save and reload, including the next two chat turns.
+// Closing a long task picker must work without scrolling to its start or changing the task.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -167,9 +168,19 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
         const close = sheet.getByRole('dialog').getByRole('button', { name: '关闭', exact: true });
         const box = await close.boundingBox();
         expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
-        await close.click();
-        await expect(picker).toBeFocused();
-        await picker.click();
+        for (const name of ['choice-20', '跟随默认']) {
+          const row = sheet.getByRole('button', { name, exact: true });
+          await row.scrollIntoViewIfNeeded();
+          await expect(row).toBeInViewport({ ratio: 1 });
+          // A locator click would scroll the close button back into view and hide the regression.
+          await expect(close).toBeInViewport({ ratio: 1 });
+          const { x, y, width, height } = (await close.boundingBox())!;
+          expect(y + height).toBeLessThanOrEqual((await row.boundingBox())!.y);
+          await page.mouse.click(x + width / 2, y + height / 2);
+          await expect(picker).toBeFocused();
+          expect(await stored()).toBeNull();
+          await picker.click();
+        }
       }
       await model.click();
       await expect(picker).toContainText('fixture-next');
