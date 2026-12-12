@@ -150,6 +150,22 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     const stored = async () =>
       (await (await page.request.get(url + '/api/tasks/' + stage.task + '/chat-model')).json()).selection;
     await expect.poll(stored).toBeNull();
+    // A portal outside a native modal is inert even when its buttons have layout boxes.
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 });
+      const sheet = page.locator('dialog[data-slot="task-detail-sheet"][open]');
+      await expect(sheet).toBeVisible();
+      await picker.click();
+      const model = sheet.getByRole('button', { name: 'fixture-next', exact: true });
+      await expect(model).toBeVisible();
+      await model.click();
+      await expect(picker).toContainText('fixture-next');
+      await picker.click();
+      await expect(model).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(picker).toBeFocused();
+      await expect(sheet).toBeVisible();
+    }
   } finally {
     child.stdin.end();
     await closed;

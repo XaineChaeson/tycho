@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type { RouterModel, RouterModelView } from '@shared/router-model';
 import { api, messageOf, post, put } from '@/lib/api';
@@ -32,6 +32,11 @@ function ChoicePanel({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  // Native task sheets make body portals inert, including tablet popovers.
+  const [container, setContainer] = useState<HTMLDialogElement | null>(null);
+  const attach = useCallback((button: HTMLButtonElement | null) => {
+    if (button) setContainer(button.closest('dialog'));
+  }, []);
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 639px)');
@@ -42,8 +47,8 @@ function ChoicePanel({
   if (mobile)
     return (
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
-        <Dialog.Portal>
+        <Dialog.Trigger asChild ref={attach}>{trigger}</Dialog.Trigger>
+        <Dialog.Portal container={container}>
           <Dialog.Overlay className="fixed inset-0 z-[69] bg-overlay" />
           <Dialog.Content
             aria-describedby={undefined}
@@ -65,8 +70,8 @@ function ChoicePanel({
     );
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Trigger asChild ref={attach}>{trigger}</Popover.Trigger>
+      <Popover.Portal container={container}>
         <Popover.Content
           side="top"
           align="start"

@@ -37,7 +37,7 @@ export function chatChoiceHttp(
   };
   const task = (id: string, body?: Record<string, unknown>) => {
     const row = ledger.getTask(id);
-    const view = () => workerView(ledger, logins, row, machineReporter(nodes.reportedExecutors), nodes.connected);
+    const view = () => workerView(ledger, logins, row, machineReporter(nodes.reportedExecutors), nodes.connected, nodes.supportsIndependentReview);
     if (!body) return view();
     steady('调整任务模型');
     return ledger.transaction(() => {

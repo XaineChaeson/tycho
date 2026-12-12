@@ -83,7 +83,12 @@ const B: Account = { id: 'b', name: 'b', executor: 'codex', tiers: { standard: c
 const C: Account = { id: 'c', name: 'c', executor: 'dsh', tiers: { standard: dshTier('standard'), light: dshTier('light') } };
 
 function setup(t: TestContext) {
-  const f = fixture(t);
+  const f = fixture(t, {
+    workerReport: (_machine, executor) => ({
+      executor, installed: true, logged_in: true, version: '9.9.9', asked_at: new Date().toISOString(),
+      models: { list: [{ id: 'probe', efforts: ['high'] }, { id: 'second' }] },
+    }),
+  });
   for (const account of [A, B, C]) f.ledger.putAccount(account, USER, `ref-${account.id}`);
   const store: LoginStore = {
     get: (id) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
@@ -428,4 +433,21 @@ test('each Worker adapter applies a per-run model and effort in its native tier 
     assert.ok(refreshed, executor);
     assert.equal(form.parse(refreshed.tiers.standard!.text)!.effort, '', executor);
   }
+});
+
+test('a machine rejecting the first effort can take a later entry for the same account and model', async t => {
+  const { f, dispatcher, slots } = setup(t);
+  slots([B.id]);
+  f.ledger.noteModels(B.id, [{ id: 'probe', efforts: ['low', 'high'] }], new Date().toISOString());
+  const route = ['low', 'high'].map(effort => ({ account: B.id, model: 'probe', effort }));
+  const task = f.ledger.createTask({ projectId: f.projectId, title: 'route', goal: 'route', route }, USER);
+  f.ledger.queueTask(task.id, USER);
+  f.ledger.setWorkerModel(task.id, { executor: B.executor, model: 'probe' }, USER);
+  f.ledger.addInput(task.id, '只选模型', USER);
+  await dispatcher.tick();
+  const run = f.ledger.listRuns(task.id)[0];
+  assert.ok(run, f.ledger.getTask(task.id).reason ?? 'missing run');
+  const snapshot = JSON.parse(run.snapshot_json);
+  assert.equal(snapshot.worker_route_index, 1);
+  assert.equal(ADAPTERS.codex!.tierForm!.parse(snapshot.tier_value.text)?.effort, 'high');
 });

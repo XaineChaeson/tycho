@@ -64,7 +64,7 @@ import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCod
 import { REVIEW_EXECUTOR_SQL, runMetaOfSnapshot } from './run-meta.ts';
 import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
-import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
+import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource, Snapshot } from '../runner/snapshot.ts';
 import {
   isTerminalTaskState, READY_HANDOFF_GRACE_MS,
   type ExitKind,
@@ -102,7 +102,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
-import { workerModelStore,workerLogins,workerMachineFits } from './worker-model.ts';
+import { parseTaskLabels, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin } from './worker-model.ts';
 import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
@@ -179,7 +179,7 @@ import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } 
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
 import { catalogVerifiedForRoute, storeModelCatalog } from './models.ts';
-import { type CatalogFor, tierModelOf, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
+import { type CatalogFor, tierModelOf, taskPreference, withTaskRoute } from './task-route.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
@@ -1833,17 +1833,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   const executors = options.executors ?? ADAPTERS;
   const routeCatalog: CatalogFor = (login, tier = 'standard') => {
+    if (login.machine || login.poolId) return options.localRouteModels?.(login, tier) ?? [];
+    const declared = login.provider && executors[login.executor]?.provider?.models(login.provider);
+    if (declared) return declared;
     const state = api.loginState(login.id);
-    const verified = catalogVerifiedForRoute(db, login, executors, state.models);
-    return projectLoginCatalog(login, executors, state.models_at && verified ? state.models : [], options.localRouteModels?.(login, tier) ?? []);
+    return state.models_at && catalogVerifiedForRoute(db, login, executors, state.models) ? state.models : [];
   };
   const worker = workerModelStore(db,write);
-  const routeLogins = (task: TaskRow, candidates: Login[], browsing=false): Login[] =>
-    workerLogins(task,candidates,executors,routeCatalog,browsing?null:worker.workerSelection(task.id));
-  const workerFits = (task:string,login:Login,machine:string):boolean => {
-    const selected = worker.workerSelection(task);
-    return !selected || workerMachineFits(api,login,machine,selected,options.workerReport);
-  };
+  const routeLogins = (task: TaskRow, candidates: Login[], accepts?: (login: WorkerLogin) => boolean, selection = worker.workerSelection(task.id)) =>
+    workerLogins(task, candidates, executors, routeCatalog, selection, accepts);
+  const workerFits = (login: WorkerLogin, machine: string): boolean =>
+    !login.workerChoice || workerMachineChecks(api, options.workerReport)(login, machine)(login.workerChoice);
   // A preference as it is stored (roles-and-tiers.md, shared/tasks.ts): the executor to try
   // first, and the retired Router list with its reason. `held` is the preference the Task
   // carries now, so that naming only one of the two keeps the other. Both fields left empty:
@@ -2393,11 +2393,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const login = currentLogin(id);
     return login?.machine === undefined && login?.poolId === undefined ? AUTH_REASON : MACHINE_AUTH_REASON;
   };
-  // The same, in the words a snapshot records it in.
-  function currentConfig(loginId: string | null): LoginConfig | undefined {
-    const login = currentLogin(loginId);
-    return login && loginConfig(login);
-  }
   const loginExists = (loginId: string | null): boolean => currentLogin(loginId) !== undefined;
 
   // The number of the token file the account uses now. A machine's own login has none.
@@ -2591,15 +2586,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const at = nowIso();
     db.run(`UPDATE machine SET ${column} = ? WHERE id = ?`, at, id);
     writeChange(db, action, ctx ?? SERVICE, {}, { machine_id: id, at });
-  }
-  function parseTaskLabels(raw: string | null | undefined): string[] {
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-    } catch {
-      return [];
-    }
   }
   function loginSlotOf(task: TaskRow, login: Login, effective: NonNullable<ReturnType<typeof resolveTaskTier>>): ReturnType<typeof slotForLogin> {
     const tier = task.tier;
@@ -4324,12 +4310,21 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     computePool,
     computeGuardFacts,
     computeAcceptsDispatch,
-    launchAuthorized(taskId: string, loginId: string, machine: Machine) {
+    launchAuthorized(taskId: string, loginId: string, machine: Machine, snapshot: Snapshot): boolean {
       const task = loadTask(taskId);
-      const login = currentConfig(loginId);
+      const login = currentLogin(loginId);
       if (!login || loginRefusal(task, loginId) || !computeAcceptsDispatch(machine)) return false;
+      if (snapshot.worker_model || snapshot.worker_route_index !== undefined || parseTaskPrefer(task.prefer_json)?.route) {
+        const selected = snapshot.worker_model ?? null;
+        const routed = routeLogins(task, [login], entry => entry.routeIndex === snapshot.worker_route_index, selected)[0];
+        if (!routed || !workerFits(routed, machine.id)) return false;
+        const tier = resolveTaskTier(task, routed);
+        if (!tier || snapshot.tier !== task.tier || snapshot.tier_origin_key !== tier.from || !sameConfig(snapshot.tier_value, tier.value) ||
+          snapshot.login_version !== api.loginConfigVersion(loginId) || (snapshot.quota_generation ?? null) !== quotaGeneration(loginId) ||
+          loginSlotOf(task, login, tier) === 'off') return false;
+      }
       try {
-        requireMachine(task, login, machine.id);
+        requireMachine(task, loginConfig(login), machine.id);
         return true;
       } catch (err) {
         if (err instanceof InputError) return false;
@@ -7091,7 +7086,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       // on an executor that wrote the product, and says so (roles-and-tiers.md). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
       fields: {
-        login: Login;
+        login: WorkerLogin;
         machine: Machine;
         snapshot: Record<string, unknown>;
         expectedRevision: number;
@@ -7135,10 +7130,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const loginId = fields.login.id;
         const current = currentLogin(loginId);
         if (!current) throw new InputError(displayLogin(fields.login) + ' 已经不在了，不能派发');
-        const routed = routeLogins(task, [current])[0];
-        if (!routed || !workerFits(taskId,current,fields.machine.id) || ((parseTaskPrefer(task.prefer_json)?.route || worker.workerSelection(taskId)) && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
-        const held = loginConfig(routed);
-        if (!sameConfig(held, loginConfig(fields.login))) throw new InputError(loginName(loginId) + ' 在挑机器、准备快照的这段时间里改过，不能按旧的配置派发');
+        const { inputs, selection: workerModel } = worker.workerBatch(taskId);
+        const routed = routeLogins(task, [current], entry => entry.routeIndex === fields.login.routeIndex, workerModel)[0];
+        if (!routed || !workerFits(routed, fields.machine.id) ||
+          ((routed.routeIndex !== undefined || workerModel) && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
+        const held = loginConfig(current);
+        if (!sameConfig(loginConfig(routed), loginConfig(fields.login))) throw new InputError(loginName(loginId) + ' 在挑机器、准备快照的这段时间里改过，不能按旧的配置派发');
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
         requireMachine(task, held, machine.id);
@@ -7192,7 +7189,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const limit = fields.snapshot.timeout_ms;
         if (!Number.isSafeInteger(limit) || (limit as number) <= 0) throw new InputError('任务 ' + taskId + ' 的快照里没有执行时限，快照坏了，不能派发');
         const id = ulid();
-        const {inputs,selection:workerModel} = worker.workerBatch(taskId);
         // The number, not the token: it is what says, later, whether this Run's result
         // still speaks for the account. A number, not a secret, so it may sit in a snapshot.
         // An account holds one by definition; a machine's own login never does.
@@ -7253,7 +7249,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...snapshotObjects.freeze(fields.snapshot), ...(workerModel && {worker_model:workerModel}),
+          ...snapshotObjects.freeze(fields.snapshot), worker_model: workerModel ?? undefined,
+          worker_route_index: routed.routeIndex,
+          login_version: workerModel || routed.routeIndex !== undefined ? api.loginConfigVersion(loginId) : undefined,
           policy: snapshotPolicy,
           review_of: review?.task_id ?? null, output_capture: (() => {
             const publisher=hostInstanceId(dirname(path));
@@ -7301,7 +7299,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (run.state !== 'launching') throw new InputError('Run ' + runId + ' 状态为 ' + runStateLabels[run.state] + '，不能换机器');
         policy.verifyRunPauseEpoch(run);
         const { session_ref: _session, ...snapshot } = JSON.parse(run.snapshot_json) as Record<string, unknown>;
-        const held = currentConfig(run.login_id);
+        const login = currentLogin(run.login_id);
+        const held = login && loginConfig(login);
         const recorded = snapshot.login as LoginConfig | undefined;
         const current = currentMachine(machine.id);
         if (!held || !recorded || !sameConfig(recorded, held) || !current || current.uid !== machine.uid || !sameConfig(machineConfig(current), machineConfig(machine))) {

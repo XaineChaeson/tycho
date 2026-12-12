@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+## When a login appears more than once
+
+Use the model button beside the task composer to pick a model, then select a reasoning effort if needed. You can do this inside task details on a phone. If the task specifies a machine, the picker only offers combinations available there. A login local to a different machine stays there.
+
+Suppose the first entry for a login requires low effort and the second requires high effort. Choosing high skips the first entry. Your choice applies to new inputs and leaves the shared login’s defaults intact. The host checks the selected entry again before launch. Revoked access or a stale probe blocks the start. If the launch acknowledgment is missing, the host checks the original run first. In the run history, distinguish your request from what the executor confirmed.
+
 ## Why an online machine can still be busy
 
 Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.

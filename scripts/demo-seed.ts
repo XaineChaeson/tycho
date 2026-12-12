@@ -793,7 +793,12 @@ status: draft
     const choiceUrl = '/api/projects/' + p1 + '/chat-model';
     seedMap[choiceUrl] = sample;
     seedMap[choiceUrl + '?lead=' + tyCoreLead.id] = { ...sample };
-    seedMap['/api/tasks/' + runTask.id + '/chat-model'] = { ...sample };
+    // This simulated task has its own catalog and starts without a per-input override.
+    const taskModels = models.map(({ id }) => ({ id, efforts: ['low', 'medium', 'high'] }));
+    seedMap['/api/tasks/' + runTask.id + '/chat-model'] = {
+      selection: null, requested: {}, inherited: {}, models: [], problem: null,
+      groups: [{ executor: secondaryLogin.executor, models: taskModels }],
+    };
     return { projectId: p1, workId: work.id, seedMap };
   } finally {
     await service.stop();
