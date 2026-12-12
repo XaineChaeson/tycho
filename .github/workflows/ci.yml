@@ -86,6 +86,7 @@ jobs:
   native-dsh-lead:
     name: Native dsh lead (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
