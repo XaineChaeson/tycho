@@ -1,5 +1,4 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -213,16 +212,24 @@ export interface Holder {
   machine?: string;
   hostname?: string;
   invalidIdentity?: true;
+  legacyClaimedAt?: string;
 }
 
 // Undefined when the file is not there or names no process.
 export function readHolder(file: string): Holder | undefined {
   try {
-    const { pid, process_start: start, machine, hostname: host } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const { pid, process_start: local, process_start_utc: utc, machine, hostname: host } = raw;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
     // Keep a visible live pid for status checks. A malformed identity is never
     // evidence for taking a lock, even if the pid alone would look stale.
     const holder: Holder = { pid };
+    const start = utc === undefined ? local : utc;
+    if (utc !== undefined && (local !== undefined || typeof utc !== 'string' || !utc.startsWith('UTC:'))) holder.invalidIdentity = true;
+    if (process.platform === 'darwin' && utc === undefined && raw.claim_id === undefined &&
+        typeof raw.started_at === 'string' && typeof local === 'string' && validCalendar(local)) {
+      holder.legacyClaimedAt = raw.started_at;
+    }
     for (const [key, value] of [['start', start], ['machine', machine]] as const) {
       if (value === undefined) continue;
       if (typeof value === 'string' && value.trim()) holder[key] = value;
@@ -279,11 +286,24 @@ function completeStart(start: string | undefined): boolean {
     if (!start.startsWith('UTC:')) return false;
     start = start.slice(4);
   }
+  return validCalendar(start);
+}
+
+function validCalendar(start: string): boolean {
   const date = /^(\w{3}) (\w{3}) ( [1-9]|[12]\d|3[01]) (\d\d:\d\d:\d\d) (\d{4})$/.exec(start);
   if (!date) return false;
   const [, day, month, d, time, year] = date;
   const utc = `${day}, ${d.replace(' ', '0')} ${month} ${year} ${time} GMT`;
   return new Date(utc).toUTCString() === utc;
+}
+
+// This checks the live process clock only. The old local text is never an
+// instant or proof of ownership. Only the release journal can bind the instance.
+export function legacyMacProcessStart(holder: Holder): number | undefined {
+  if (!holder.legacyClaimedAt || holder.invalidIdentity || !holder.machine || lockElsewhere(holder) !== undefined ||
+      pidAlive(holder.pid) !== true) return undefined;
+  const start = lockStart(holder.pid);
+  return start && completeStart(start) ? Date.parse(start.slice(4) + ' GMT') : undefined;
 }
 
 function ownership(holder: Holder, startOf: typeof processStart): 'same' | 'gone' | 'unknown' {
@@ -335,16 +355,22 @@ function reserveReclaim(file: string) {
   }
 }
 
+// Only the acquiring process has the cleanup closure. The sequence also
+// separates acquisitions in the same clock tick. This is not a credential.
+let sequence = 0;
+
 export function tryLock(file: string, log: (line: string) => void): Holder | (() => void) {
   const { id: machine, host } = ownMachine();
   const start = lockStart(process.pid);
   const body = JSON.stringify({
     pid: process.pid,
-    ...(start === undefined ? {} : { process_start: start }),
+    // Old macOS readers compare process_start with local ps text and would
+    // evict a live installer on seeing a UTC prefix. No field means PID-only.
+    ...(process.platform === 'darwin' ? { process_start_utc: start } : { process_start: start }),
     ...(machine === undefined ? {} : { machine }),
     ...(host === undefined ? {} : { hostname: host }),
     started_at: new Date().toISOString(),
-    claim_id: randomUUID(),
+    claim_id: `${process.hrtime.bigint()}-${++sequence}`,
   });
   const create = () => {
     writeFileSync(file, body, { flag: 'wx' });

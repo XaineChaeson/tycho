@@ -328,7 +328,7 @@ async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, ver
     }
     if (!managed || !ours) continue;
     await waitForTurn(cli, service);
-    handoff?.verifyHost(service.pid);
+    if (handoff) await handoff.verifyHost(service);
     if (!(await stopService(service, cli.timing))) {
       throw new Error(`原来的服务（进程 ${service.pid}）没有停下来。等它停了以后运行 tycho doctor --fix，再运行 tycho service start。`);
     }
@@ -813,7 +813,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
         service.pid !== intent.handoff.host.pid || !autostartManages(system, old, resultDir).managed) {
       throw new Error('原服务和授权时的安装不符，未接手');
     }
-    handoff = claimRelease(resultDir, prefix, taskRelease, version, allowLedgerMigration);
+    handoff = claimRelease(resultDir, prefix, taskRelease, version, allowLedgerMigration, service);
   } else if (context?.sha256 || system.env.TYCHO_VERIFIED_RELEASE_SHA256 || dataDirs.some(dir => unresolvedRelease(dir, prefix))) {
     throw new Error('安装交接未核实，不能切换版本');
   }

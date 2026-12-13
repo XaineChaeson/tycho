@@ -131,6 +131,14 @@ export async function instanceAt(port: number, token: string): Promise<Running |
   return found === null ? null : { state: 'running', token, ...found };
 }
 
+// An old handoff has no zoned start. Require the authenticated response
+// to agree with the instance the host published, beyond just its PID.
+export function recordedInstance(dataDir: string, live: Running): boolean {
+  const record = readJson(serviceFile(dataDir));
+  return !!record && !!live.token && record.pid === live.pid && record.port === live.port && record.token === live.token &&
+    record.version === live.version && record.program_dir === live.programDir && record.started_at === live.startedAt;
+}
+
 // Read-only: the lock itself stays the judge of who may start.
 export async function serviceState(dataDir: string): Promise<ServiceState> {
   const service = readJson(serviceFile(dataDir));
