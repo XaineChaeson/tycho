@@ -27,7 +27,7 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.
 
-Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab focused, use Left and Right to switch tabs, then Tab to reach Close. Snoozing or restoring a task with the keyboard returns focus to **Live Threads**. Press Esc inside the companion or choose Close to return focus to the opener.
+Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab focused, use Left and Right to switch tabs, then Tab to reach Close. Snoozing or restoring a task with the keyboard returns focus to **Live Threads**. When composing text in **Recent files**, press Esc to cancel the candidate and keep typing in the same search box. Your previous text stays in place. Once composition ends, press Esc inside the companion or choose Close to return focus to the opener.
 
 <span id="step-chat-history"></span>
 

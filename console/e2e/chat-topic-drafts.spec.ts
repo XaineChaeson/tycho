@@ -1,5 +1,6 @@
 // A reload or topic change must not discard an uploaded draft or attach it to another topic.
 // A portalled companion must keep its own touch targets, keyboard order and focus return.
+// Dismissing an IME candidate must neither dismiss the companion nor erase the committed query.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -87,6 +88,35 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Tab');
     await expect(close).toBeFocused();
+    const cdp = await page.context().newCDPSession(page);
+    const checkComposition = async () => {
+      const search = page.locator('#chat-companion').getByRole('searchbox');
+      await search.fill('交接');
+      await search.press('End');
+      await cdp.send('Input.imeSetComposition', { text: '记录', selectionStart: 2, selectionEnd: 2 });
+      await expect(search).toHaveValue('交接记录');
+      await page.keyboard.press('Escape');
+      // Headless Chromium has no OS candidate window to send the cancellation.
+      await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue('交接');
+      await page.keyboard.insertText('单');
+      await expect(search).toHaveValue('交接单');
+      await page.keyboard.press('Control+k');
+      const palette = page.getByRole('dialog').filter({ has: page.getByRole('combobox') });
+      await expect(palette.getByRole('combobox')).toBeFocused();
+      // The portal receives focus before it takes over pointer and Escape handling.
+      await expect(palette).toHaveCSS('pointer-events', 'auto');
+      await page.keyboard.press('Escape');
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue('交接单');
+      await search.clear();
+      await expect(search).toHaveValue('');
+      await page.keyboard.press('Escape');
+      await expect(toggle).toBeFocused();
+    };
+    await checkComposition();
+    await toggle.tap();
     await close.tap();
     await expect(toggle).toBeFocused();
     await page.keyboard.press('Control+Alt+b');
@@ -101,8 +131,8 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await inline.getByRole('button', { expanded: false }).tap();
     await inline.getByRole('button', { name: '取消静默' }).press('Enter');
     await expect(inline.getByRole('tab').first()).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(toggle).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await checkComposition();
     await page.setViewportSize({ width: 390, height: 844 });
     await toggle.tap();
     await expect(snooze).toBeVisible();

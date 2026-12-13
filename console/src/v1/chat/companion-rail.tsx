@@ -190,7 +190,10 @@ export function V1ChatCompanionRail({
       data-slot="v1-chat-companion"
       aria-label={t('v1.chat.companionTabWork')}
       onKeyDown={event => {
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.currentTarget.closest('[role="dialog"]')) onClose();
+        if (event.key !== 'Escape' || event.defaultPrevented || event.currentTarget.closest('[role="dialog"]')) return;
+        // Chromium otherwise clears the committed text in a search input as well.
+        if (event.nativeEvent.isComposing) event.preventDefault();
+        else onClose();
       }}
       className="flex h-full w-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
