@@ -245,7 +245,7 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
   const info = open || read === 'checking' ? t('mach.repair.verifying')
     : read === 'failed' ? t('mach.repair.readFailed')
     : state === 'offline' ? t('v1.router.offline')
-    : message ? <><span>{message}</span>{pending && needLogin && !continuing && ' · ' + t('mach.repair.noFollowup')}</>
+    : message ? <><span className="break-keep">{message}</span>{pending && needLogin && !continuing && ' · ' + t('mach.repair.noFollowup')}</>
     : state === 'missing' && !plan ? t('mach.repair.manual')
     : state === 'missing' ? !pending && both
       ? t('mach.repair.notice', {name:verified ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount')})

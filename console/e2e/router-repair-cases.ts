@@ -10,7 +10,7 @@ import { join } from 'node:path';
 test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
-  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown', 'inherit', 'changed']) {
+  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel']) {
     test(role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
       const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role, scenario], {
@@ -111,6 +111,25 @@ test.describe('Repair on a touch screen', () => {
         });
         await expect.poll(() => events).toEqual(['install']);
         if (scenario !== 'unknown') await expect(button('取消后续授权')).toBeVisible();
+        if (scenario === 'cancel') {
+          const status = page.getByRole('status').filter({ hasText: 'workstation-b' });
+          await page.addStyleTag({ content: '.router-fields p[role=status] { font-size: 20px }' });
+          const progress = status.getByText('安装中', { exact: true });
+          await expect(progress).toBeVisible();
+          await button('取消后续授权').tap();
+          await expect(status).toBeFocused();
+          await expect(status).toContainText('不再自动打开授权');
+          expect(await progress.evaluate(el => {
+            const word = document.createRange();
+            word.selectNodeContents(el);
+            return word.getClientRects().length;
+          })).toBe(1);
+          child.send('installed');
+          await expect(button('在此机授权')).toBeEnabled();
+          expect(requests).toEqual([install]);
+          expect(events).toEqual(['install']);
+          return;
+        }
         child.send('installed');
         if (scenario === 'changed') {
           await expect(source).toContainText('other@example.test');

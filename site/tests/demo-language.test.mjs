@@ -27,7 +27,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     assert.equal(member('macbook-pro').logged_in, true);
     assert.equal(member('macbook-pro').subscription_id, undefined);
     const topology = Object.values(seedMap).find(page => page?.page_id === 'env/workstation-topology');
-    assert.match(topology.body, lang === 'en' ? /Cancel Follow-up Authorization.*installation continues/ : /取消后续授权.*安装仍会继续/);
+    assert.match(topology.body, lang === 'en' ? /Cancel Follow-up Authorization.*installation continues.*confirmed failure/ : /取消后续授权.*安装仍会继续.*确认失败/);
     const rail = seedMap['/api/projects?view=sidebar'].projects;
     assert.ok(full.some(project => project.name === personal));
     assert.deepEqual(rail.map(p => p.id), full.map(p => p.id));
