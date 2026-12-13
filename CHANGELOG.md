@@ -7,6 +7,15 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-13
+
+- **Project files.** An authorized lead can save a successful run’s registered ZIP before cleanup, even after the task was abandoned or the machine retired. Attach the copy by ID. A missing or changed required copy puts the task on hold. [#212](https://github.com/XaineChaeson/tycho/pull/212)
+- **Inbox and lists.** After undoing a review, press E again once the affected rows refresh. Retrying an interrupted refresh only reads data. Dispatch and thread lists show the first batch immediately and stage arrivals only while earlier rows remain visible. [#206](https://github.com/XaineChaeson/tycho/pull/206) · [#203](https://github.com/XaineChaeson/tycho/pull/203)
+- **Navigation.** Agent and Wiki headers wrap. The companion panel supports touch controls, arrow-key navigation and focus return from the command palette. [#204](https://github.com/XaineChaeson/tycho/pull/204) · [#211](https://github.com/XaineChaeson/tycho/pull/211)
+- **Tests.** The lightbox test checks that opening, zooming and dragging leave the chat scroll position unchanged. [#213](https://github.com/XaineChaeson/tycho/pull/213)
+
+Check pending upgrades, drain work and back up. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Before returning to v1.6.4, drain tasks with imported files because the older version does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the ledger, project files, sessions and `.reclaim` files. Start the old version once.
+
 ## [1.6.4] - 2026-12-13
 
 - **Task follow-ups.** Switching between the side panel and full screen keeps the cursor, selection and in-progress text composition in the same editor. The Send button stays disabled while the request is in progress. Closing the model picker respects focus you moved elsewhere. [#207](https://github.com/XaineChaeson/tycho/pull/207)

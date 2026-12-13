@@ -61,7 +61,7 @@ test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, los
   assert.equal(pkg.version, '1.6');
   assert.equal(pkg.tycho.ledger, 71);
   assert.ok(pkg.tycho.basis.includes('70 → 71'));
-  assert.ok(pkg.tycho.basis.startsWith('v1.6.3 → v1.6.4'));
+  assert.ok(pkg.tycho.basis.startsWith('v1.6.4 → v1.6.5'));
 
   const P1 = '01M9PROJ000000000000000001';
   const legacyItems = [

@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-[v1.6.4](https://xainechaeson.github.io/tycho/zh/notes/releases/#v164) 在任务详情里选中几个字，缩窄或拉宽窗口，再打字就能替换选中的内容。发送中切换布局也不会重复提交。从 v1.6.3 升级无需迁移账本。
+[v1.6.5](https://xainechaeson.github.io/tycho/zh/notes/releases/#v165) 原机已退池，也能把旧任务的 ZIP 交给新任务。请负责人在主机清退原件前转存，再按项目文件编号派发。从 v1.6.4 升级无需迁移账本。
 
 从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。
 

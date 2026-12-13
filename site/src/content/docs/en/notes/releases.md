@@ -13,6 +13,16 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.5
+
+**Reuse a ZIP from an earlier task.** Even if the task was later abandoned and the original machine retired, an authorized lead can [save a registered file and attach it by ID](/tycho/en/how/trace-run/#reuse-file) while the Host still has it. Pick the successful run and full path to distinguish files with the same name. The copy survives cleanup of the original. A missing or changed copy puts the new task on hold before launch.
+
+**Review decisions and tasks.** Press E to mark AI decisions as read. You have five seconds to undo. If the refresh stops, retrying only reads the list again. Dispatch and thread lists show existing tasks on first load. They offer to merge new tasks only while earlier rows are still visible.
+
+**Use touch and keyboard controls.** Agent and global Wiki headers wrap on narrow screens. On touchscreens, tap the mute button directly in the companion panel. Use the arrow keys to switch tabs. Open the command palette from file search and press Esc to return to the search box. During text composition, Esc leaves the palette open.
+
+**Upgrading from v1.6.4.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Drain tasks that rely on imported files before returning to v1.6.4, which does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the current ledger, project files, sessions and adjacent `.reclaim` files. Start the old version once.
+
 ## v1.6.4
 
 **Keep editing a task follow-up.** Switch between the side panel and full screen without losing the cursor or selection. Press Esc to close the model picker, then Tab to return to the draft. If you already clicked another control, it keeps focus. [Try replacing a selection](/tycho/en/how/trace-run/#follow-up)

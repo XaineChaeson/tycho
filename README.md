@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.6.4](https://xainechaeson.github.io/tycho/en/notes/releases/#v164) Select text in a task follow-up, resize the window and type to replace the selection. Resizing while a follow-up is being sent won’t submit it twice. Upgrading from v1.6.3 needs no ledger migration.
+[v1.6.5](https://xainechaeson.github.io/tycho/en/notes/releases/#v165) Reuse a ZIP after the original machine leaves the pool. Ask the lead to save it before Host cleanup and attach the copy by ID. Upgrading from v1.6.4 needs no ledger migration.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
