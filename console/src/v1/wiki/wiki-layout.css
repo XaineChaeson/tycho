@@ -48,6 +48,7 @@
 }
 
 @media (pointer: coarse) {
+  :where([data-wiki-mode="global"]) > header :is(button, a, select),
   [data-wiki-mode="global"] [role="tab"],
   [data-slot="v1-wiki-patrol"] :is(button, input, a) {
     min-inline-size: 40px;

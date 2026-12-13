@@ -305,15 +305,15 @@ dialog.v1-drawer-dialog {
   align-items: center;
 }
 
-/* On short screens the entire sheet below the sticky header shares one scrollport. */
-@container drawer (height < 720px) {
+/* On short screens the sidebar below the sticky header shares one scrollport. */
+@container sidebar (height < 720px) {
   .v1-sidebar-body {
     flex: none;
   }
 }
 
 .v1-drawer-dialog > :first-child {
-  container: drawer / size;
+  container: sidebar / size;
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--surface-chrome);
 }

@@ -182,7 +182,7 @@ function V1Banner({
 }
 
 const NAV_ROW = [
-  'group/v1nav flex h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-5',
+  'group/v1nav flex min-h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-snug',
   'text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms]',
   'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
   'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
@@ -217,7 +217,7 @@ export function V1Shell() {
   const [groupDialog, setGroupDialog] = useState<SidebarGroupDialogState | null>(null);
   const [dissolveTarget, setDissolveTarget] = useState<{ category: string; count: number } | null>(null);
   const overlayOpen = paletteOpen || creatingAgent || identityTarget !== null || groupDialog !== null || dissolveTarget !== null;
-  const { inDrawer, drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef } = useNavigationDrawer(overlayOpen);
+  const { inDrawer, drawerOpen, setDrawerOpen, drawerRef } = useNavigationDrawer(overlayOpen);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const sidebarOrg = useSidebarOrganization();
 
@@ -465,7 +465,7 @@ export function V1Shell() {
           </button>
           {inDrawer ? (
             <button
-              ref={closeDrawerBtnRef}
+              id="close-navigation"
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label={t('v1.shell.closeNav')}
@@ -609,7 +609,7 @@ export function V1Shell() {
         <aside
           data-slot="v1-sidebar"
           style={{ width: `${sidebarWidth}px` }}
-          className="hidden h-full flex-none flex-col overflow-clip shell:flex"
+          className="hidden h-full flex-none flex-col overflow-clip pointer-coarse:[container:sidebar/size] shell:flex"
         >
           {!inDrawer && sidebar}
         </aside>

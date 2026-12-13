@@ -168,7 +168,7 @@
   }
 
   /* A modal in the top layer handles its own insets. */
-  @media (display-mode: standalone), (width < 840px) {
+  @media (display-mode: standalone), (width < 840px), (pointer: coarse) {
     #root {
       padding-top: env(safe-area-inset-top);
       padding-right: env(safe-area-inset-right);

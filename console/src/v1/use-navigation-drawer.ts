@@ -20,7 +20,6 @@ export function useNavigationDrawer(overlayOpen: boolean) {
   // Changing a portal container remounts its form and loses unsaved edits.
   const inDrawer = narrow || (drawerOpen && overlayOpen);
   const drawerRef = useRef<HTMLDialogElement>(null);
-  const closeDrawerBtnRef = useRef<HTMLButtonElement>(null);
   const language = location.pathname === '/system' && new URLSearchParams(location.search).get('setting') === 'ui.locale';
 
   useLayoutEffect(() => {
@@ -32,10 +31,16 @@ export function useNavigationDrawer(overlayOpen: boolean) {
     const el = drawerRef.current;
     if (!el) return;
     if (drawerOpen && inDrawer) {
-      if (!el.open) el.showModal();
-      (language ? document.getElementById('sidebar-language') : closeDrawerBtnRef.current)?.focus();
+      const target = el.querySelector<HTMLElement>(language ? '#sidebar-language' : '#close-navigation');
+      if (el.open) target?.focus();
+      else {
+        // Native dialog focus runs inside showModal, before a subsequent focus() can redirect it.
+        target?.setAttribute('autofocus', '');
+        el.showModal();
+        target?.removeAttribute('autofocus');
+      }
     } else if (el.open) el.close();
   }, [drawerOpen, language, inDrawer]);
 
-  return { inDrawer, drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef };
+  return { inDrawer, drawerOpen, setDrawerOpen, drawerRef };
 }

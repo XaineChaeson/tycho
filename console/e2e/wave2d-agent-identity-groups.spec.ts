@@ -382,6 +382,25 @@ test('Wave 2D interactive persistence: identity (icon & emoji + color), groups l
   expect(errors, 'Zero uncaught page errors').toEqual([]);
 });
 
+async function checkTargets(page: Page, selector: string) {
+  const failures = await page.locator(selector).evaluateAll(roots => {
+    const misses = [];
+    for (const el of roots.flatMap(root => [...root.querySelectorAll<HTMLElement>('button,a,select,summary,[role=menuitem]')])) {
+      if (!el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) continue;
+      el.scrollIntoView({ block: 'center' });
+      const { left, top, width, height } = el.getBoundingClientRect();
+      const x = left + width / 2;
+      const y = top + height / 2;
+      const points = [[x, y], [left + 2, y], [left + width - 2, y], [x, top + 2], [x, top + height - 2]];
+      if (width < 40 || height < 40 || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
+        misses.push([el.getAttribute('aria-label') ?? el.textContent, width, height]);
+      }
+    }
+    return misses;
+  });
+  expect(failures).toEqual([]);
+}
+
 // A tall child inside a compact row can overlap its neighbour even when its box passes.
 test('mobile navigation keeps tab and drawer edges tappable at large type', async ({ playwright }) => {
   const browser = await playwright.chromium.launch({
@@ -392,24 +411,6 @@ test('mobile navigation keeps tab and drawer edges tappable at large type', asyn
     baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true,
     viewport: { width: 360, height: 800 },
   });
-  async function checkTargets(selector: string) {
-    const failures = await page.locator(selector).evaluateAll(roots => {
-      const misses = [];
-      for (const el of roots.flatMap(root => [...root.querySelectorAll<HTMLElement>('button,a,summary,[role=menuitem]')])) {
-        if (!el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) continue;
-        el.scrollIntoView({ block: 'center' });
-        const { left, top, width, height } = el.getBoundingClientRect();
-        const x = left + width / 2;
-        const y = top + height / 2;
-        const points = [[x, y], [left + 2, y], [left + width - 2, y], [x, top + 2], [x, top + height - 2]];
-        if (width < 40 || height < 40 || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
-          misses.push([el.getAttribute('aria-label') ?? el.textContent, width, height]);
-        }
-      }
-      return misses;
-    });
-    expect(failures).toEqual([]);
-  }
   try {
     await page.goto('/#/agents/' + stage.ids.core + '/chat');
     await expect(page.locator('[aria-controls=chat-companion]')).toBeVisible();
@@ -426,15 +427,15 @@ test('mobile navigation keeps tab and drawer edges tappable at large type', asyn
       await page.keyboard.press('Escape');
       await expect(create).toBeFocused();
     }
-    await checkTargets('dialog[open]');
+    await checkTargets(page, 'dialog[open]');
     await drawer.locator('[data-agent-actions]').last().tap();
     await expect(drawer.getByRole('menu')).toBeVisible();
-    await checkTargets('dialog [role=menu]');
+    await checkTargets(page, 'dialog [role=menu]');
     await page.keyboard.press('Escape');
     await expect(drawer.getByRole('menu')).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(open).toBeFocused();
-    await checkTargets('[data-slot=v1-topbar]');
+    await checkTargets(page, '[data-slot=v1-topbar]');
     await expect(page.locator('[data-v1-agent-tab]')).toHaveCount(6);
     for (const tab of await page.locator('[data-v1-agent-tab]').all()) {
       await expect(tab).toBeInViewport({ ratio: 1 });
@@ -447,7 +448,7 @@ test('mobile navigation keeps tab and drawer edges tappable at large type', asyn
       await drawer.locator(`a[href="#/${route}"]`).tap();
       await page.waitForFunction(element => !element.isConnected, previous);
       await expect(open).toBeVisible();
-      await checkTargets('[data-slot=v1-topbar]');
+      await checkTargets(page, '[data-slot=v1-topbar]');
     }
     await open.tap();
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -520,3 +521,61 @@ for (const name of ['新建分组', '新建智能体']) {
     }
   });
 }
+
+// A landscape touch device can use the permanent sidebar and still need full hit areas.
+test('global Wiki keeps touch targets across the sidebar breakpoint', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true });
+  try {
+    await page.goto('/#/wiki');
+    const header = '[data-wiki-mode="global"] > header';
+    const select = page.locator(header + ' select');
+    await expect(select).toBeVisible();
+    await select.selectOption({ label: '跨区域协同与交接记录 OperationsLongIdentifier' });
+    await expect(page.locator(header + ' a')).toHaveCount(2);
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, left: 36, right: 36 } });
+    for (const width of [839, 840, 915, 1024]) {
+      await page.setViewportSize({ width, height: 412 });
+      await expect(page.locator('[data-slot=v1-sidebar]')).toBeVisible({ visible: width >= 840 });
+      await checkTargets(page, header);
+      if (width >= 840) {
+        const agent = page.locator('[data-slot=v1-sidebar] [data-sidebar-agent] a').first();
+        await agent.scrollIntoViewIfNeeded();
+        expect(await agent.evaluate(el => {
+          const b = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+        })).toBe(true);
+      }
+      const box = await page.locator(header).boundingBox();
+      expect(box!.y).toBeGreaterThanOrEqual(24);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width - 36);
+      expect(await page.locator(header).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test('native drawer focuses the intended action directly, including the language bookmark', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const open = page.getByRole('button', { name: '打开导航' });
+    const drawer = page.locator('dialog.v1-drawer-dialog');
+    await open.focus();
+    await drawer.evaluate(el => el.addEventListener('focusin', event => {
+      el.dataset.focusPath = (el.dataset.focusPath ?? '') + (event.target as HTMLElement).ariaLabel;
+    }));
+    await page.keyboard.press('Enter');
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    expect(await drawer.getAttribute('data-focus-path')).toBe('关闭导航');
+    await page.keyboard.press('Escape');
+    await expect(open).toBeFocused();
+    await page.goto('/#/system?setting=ui.locale');
+    await expect(drawer.locator('#sidebar-language')).toBeFocused();
+    expect(await drawer.getAttribute('data-focus-path')).toBe('关闭导航切换语言');
+  } finally {
+    await page.close();
+  }
+});

@@ -323,7 +323,7 @@ export default function V1WikiPage() {
               ))}
             </select>
           ) : selectedVault ? (
-            <span className="hidden text-xs text-[var(--fg-tertiary)] sm:inline">{selectedVault.name}</span>
+            <span title={selectedVault.name} className="hidden max-w-[200px] truncate text-xs text-[var(--fg-tertiary)] sm:inline">{selectedVault.name}</span>
           ) : null}
 
             <V1Button size="xs" variant="secondary" onClick={() => setAddVaultOpen(true)}>

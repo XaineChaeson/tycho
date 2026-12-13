@@ -39,6 +39,8 @@ If you started another topic just to switch executors, preview the old topic and
 
 On a phone, tap **Open navigation** at the top left. Scroll the agent list, tap a group name to expand or collapse it, or use the row menu to move an agent up or down. Switching agents keeps the current tab. For example, if you start in Files, you land in Files. The six workspace tabs wrap as needed at larger text sizes.
 
+Opening the drawer puts focus on Close. A language settings bookmark focuses the language switcher directly. On a short landscape touchscreen, scroll the entire sidebar to reach agents and management links. In the global Wiki toolbar, tap the vault name to switch between vaults or **Add vault** to connect another one.
+
 Tap the close button or the area outside the drawer, or press Esc to return to the page. On short screens, scroll from the global links through the agents to the management links in one continuous list. Close stays at the top. If you resize the window while creating a group or agent, your text stays in the form. Press Esc to cancel and return to the corresponding sidebar button or, if the drawer is closed, to **Open navigation**.
 
 Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.

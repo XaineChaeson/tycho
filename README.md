@@ -12,7 +12,7 @@ Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 
-On a phone, open navigation at the top left and scroll the agent list to switch projects. On short screens the whole list scrolls while Close stays at the top. At larger text sizes, workspace tabs wrap so you can reach Settings without swiping sideways.
+On a phone, open navigation at the top left and scroll the agent list to switch projects. On short screens the whole list scrolls while Close stays at the top. At larger text sizes, workspace tabs wrap so you can reach Settings without swiping sideways. On a tablet or landscape phone, the Wiki toolbar keeps touch-sized controls even when the sidebar is visible.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
