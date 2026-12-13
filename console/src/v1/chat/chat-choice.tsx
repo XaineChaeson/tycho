@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from 'react-router';
 import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
 import { api, ApiError, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { PAGE } from '@/lib/queries';
+import { PAGE, POLL_MS } from '@/lib/queries';
 import type { Conversation } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 
@@ -110,7 +110,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const task = topic === undefined;
   const requestedCheck = useRef<string | undefined>(undefined);
   const queryKey = ['chat-choice', url, topic];
-  const query = useQuery({
+  const query = useQuery<RouterModelView>({
     queryKey,
     queryFn: async ({ signal }) => {
       if (task) return api<RouterModelView>(url, { signal });
@@ -127,7 +127,13 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       return data;
     },
     enabled: open || task,
-    ...(!task && { staleTime: 0, gcTime: 0, networkMode: 'always' as const }),
+    ...(!task && {
+      staleTime: query => {
+        const data = query.state.data;
+        return data?.topic === topic && data?.problem === null && data.groups?.length ? POLL_MS : 0;
+      },
+      gcTime: 0, networkMode: 'always' as const,
+    }),
     retry: false,
   });
   const view = task ? query.data ?? initial : query.isSuccess && !query.isFetching ? query.data : undefined;

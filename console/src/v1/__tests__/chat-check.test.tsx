@@ -121,3 +121,16 @@ test('a timed out response cannot restore options and retry only reads', async (
     timeout.mockRestore();
   }
 });
+
+test('opening a healthy menu twice reuses the current topic read', async () => {
+  const { reads, calls } = serve(() => ({ ...ready, topic: 'a' }));
+  const { user } = mount();
+  for (let i = 0; i < 2; ++i) {
+    await user.click(picker());
+    await screen.findByRole('button', { name: 'sample' });
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(picker()).toHaveFocus());
+  }
+  expect(reads).toEqual([url]);
+  expect(calls).toEqual([]);
+});
