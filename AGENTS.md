@@ -40,7 +40,7 @@
 - **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。负责人和任务在[原聊天](docs/design/chat-continuity.md)选模，受理冻结、运行复验。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
+- `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。[原聊天选模](docs/design/chat-continuity.md)按话题或任务，受理冻结、运行复验。新话题只认本话题选择，缺证显示未确认。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
@@ -63,15 +63,15 @@
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
-同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。伴随栏窄屏/粗指针触区≥44×44。栏与面板组词Esc不关，逐层回焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
+同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。伴随栏窄屏/粗指针触区≥44×44。栏与面板组词Esc不关，逐层回焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。历史 Wiki 按授权提交读取。
 
 ## 软件与文档同一 PR 交付
 
 影响用户操作或契约时，同一 PR 更新两份根 README 和 `site/src/content/docs/{zh,en}/` 的对应页面。控制台改教程、操作指南、机制解释或双语首页；控制面改指南、解释或参考；安装部署改上手、远程接入、运维或 CLI。源码参考的共用生成器可同时更新两语。路由同步 `docs/design/console.md`，部署入口同步 `docs/deploy.md`，界面配图从隔离的发行版控制台拍摄。
 
-运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用自己的锁文件；`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流将已验成品交给 PR 预览或 Pages 发布。旧书签清单在 `site/legacy-bookmarks.json`，运行包按原白名单打包。
+运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用自己的锁文件。`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流用已验成品预览或发布。旧书签见 `site/legacy-bookmarks.json`，运行包按原白名单打包。
 
-路径门禁和本地复现方法见 [站点维护说明](CONTRIBUTING.md)。历史证据标明版本并限在明确的历史段落，当前操作说明须可用。
+[站点维护](CONTRIBUTING.md)。历史证据限标明版本的历史段落，当前说明须可用。
 
 原生会话的续接命令前缀由每个适配器的 `manualResumePrefix` 声明，任务详情按原机与该会话的可续状态展示。
 

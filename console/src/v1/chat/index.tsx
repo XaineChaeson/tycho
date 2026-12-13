@@ -295,11 +295,11 @@ function AgentConversation() {
     setNewTopicBusy(true);
     setProblem(null);
     try {
-      const { segment } = await post<{ segment: Segment }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const { segment, model_selection } = await post<{ segment: Segment; model_selection?: Conversation['model_selection'] }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
       const current = conversationMetaQuery(agentId, activeLeadId);
       await client.cancelQueries({ queryKey: current.queryKey, exact: true });
-      client.setQueryData<Conversation>(current.queryKey, previous => previous && ({
-        ...previous, segment: segment.id, writable: true, linked:[],
+      client.setQueryData<Conversation>(current.queryKey, previous => previous?.segment !== shownSegment ? previous : ({
+        ...previous, segment: segment.id, model_selection, writable: true, linked: [],
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
@@ -409,7 +409,6 @@ function AgentConversation() {
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
   const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
     : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
-  const modelView = activeLeadId ? activeLead?.model_view : agent?.effective_runtime?.model_view;
   const choiceUrl=chatChoiceUrl(agentId,activeLeadId);
   const [linking,setLinking]=useState(false);
   const linked=!!askedSegment&&meta.data?.linked?.includes(askedSegment);
@@ -773,7 +772,8 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <div ref={setCompactNode} className={inlineVisible ? 'min-w-0 max-[839px]:hidden' : 'min-w-0'} /> : null}
               focusSignal={focusSignal}
-              choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
+              choice={<ChatChoice key={JSON.stringify([choiceUrl, shownSegment])} url={choiceUrl} topic={shownSegment}
+                selection={meta.isSuccess && writable ? meta.data.model_selection : undefined} />}
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}

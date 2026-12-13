@@ -25,6 +25,16 @@ test('The browser opens the independent review, original run report and schedule
       assert.equal(await createGroup.evaluate(el => getComputedStyle(el).opacity), '1');
       const scene = await (await page.request.get(url + 'demo/scene-' + lang + '.json')).json();
       await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const modelPicker = page.getByRole('button', { name: en ? /Choose executor and model/ : /选择执行器和模型/ });
+      const follow = en ? 'Follow default' : '跟随默认';
+      await modelPicker.getByText(follow, { exact: true }).waitFor();
+      await modelPicker.click();
+      const selected = scene.seedMap['/api/projects/' + scene.projectId + '/chat-model'].groups[0].models[0].id;
+      await page.getByRole('button', { name: selected, exact: true }).click();
+      await modelPicker.filter({ hasText: selected }).waitFor();
+      await modelPicker.click();
+      await page.getByRole('button', { name: follow, exact: true }).click();
+      await modelPicker.getByText(follow, { exact: true }).waitFor();
       await page.getByRole('log').getByRole('button', { name: en ? /^1 steps/ : /^执行 1 步/ }).first().click();
       const tool = page.getByRole('dialog').locator('[data-tool]');
       await tool.locator('summary').click();

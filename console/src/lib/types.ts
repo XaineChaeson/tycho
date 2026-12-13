@@ -1304,6 +1304,7 @@ export interface Segment {
 }
 
 export interface Conversation {
+  model_selection?: import('@shared/router-model.ts').RouterModel | null;
   home?: ProjectHome | null;
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
   lead_id?: string | null;

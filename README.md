@@ -16,7 +16,7 @@ On a phone, the six agent tabs wrap so you can reach **Settings** even with larg
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
-Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. The previous topic keeps its draft and execution receipts in history. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
 
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
 

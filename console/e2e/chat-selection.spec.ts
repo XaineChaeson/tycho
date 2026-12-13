@@ -6,15 +6,15 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-test('two models on the same executor keep one conversation until the owner starts a topic', async ({ browser }) => {
+for (const role of ['root', 'lead']) test(role + ' keeps the topic across model changes and shows the new choice before opening the picker', async ({ browser }) => {
   const host = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
-    env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_CHOICE_STAGE: '1' },
+    env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_CHOICE_STAGE: '1', TYCHO_TRACE_STAGE: '1' },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const exit = once(host, 'exit');
   try {
-    let stage: { login: string; url: string; choiceProbe: string; wave2: { chatId: string } } | undefined;
+    let stage: { login: string; url: string; choiceProbe: string; wave2: { chatId: string; traceLead: string } } | undefined;
     for await (const line of createInterface({ input: host.stdout })) {
       if (line.startsWith('{')) { stage = JSON.parse(line); break; }
     }
@@ -22,7 +22,7 @@ test('two models on the same executor keep one conversation until the owner star
     const page = await browser.newPage({ baseURL: stage.url, reducedMotion: 'reduce' });
     await page.goto(stage.login);
     await page.getByRole('button', { name: '进入' }).click();
-    await page.goto('/#/agents/' + stage.wave2.chatId + '/chat');
+    await page.goto('/#/agents/' + stage.wave2.chatId + '/chat' + (role === 'lead' ? '?lead=' + stage.wave2.traceLead : ''));
     const input = page.locator('[data-slot=v1-chat-composer] textarea');
     const log = page.getByRole('log');
     const picker = page.getByRole('button', { name: /选择执行器和模型/ });
@@ -32,7 +32,7 @@ test('two models on the same executor keep one conversation until the owner star
     for (const [index, text] of ['第一份样本', '继续核对'].entries()) {
       await input.fill(text);
       await picker.click();
-      const saved = page.waitForResponse(r => r.url().endsWith('/chat-model') && r.request().method() === 'PUT');
+      const saved = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/chat-model') && r.request().method() === 'PUT');
       await page.getByRole('button', { name: models[index]!, exact: true }).click();
       const response = await saved;
       expect(response.ok()).toBe(true);
@@ -63,16 +63,46 @@ test('two models on the same executor keep one conversation until the owner star
       }
     };
     await checkHistory();
+    await expect(picker).toContainText('fixture-B');
+    // Observe the replacement trigger from its first DOM commit, before a catalog read can repair it.
+    await picker.evaluate(old => {
+      const watch = new MutationObserver(() => {
+        if (old.isConnected) return;
+        const button = document.querySelector<HTMLButtonElement>('[data-slot=v1-chat-composer] button[aria-label^="选择执行器和模型"]');
+        if (!button) return;
+        button.dataset.firstChoice = button.textContent ?? '';
+        watch.disconnect();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
     await page.getByRole('button', { name: '新对话', exact: true }).click();
+    const reads: string[] = [];
+    page.on('request', r => {
+      if (new URL(r.url()).pathname.endsWith('/chat-model')) reads.push(r.method());
+    });
+    const refreshed = page.waitForResponse(r => r.url().includes('/conversation?meta_only=1') && r.ok());
     await page.getByRole('button', { name: '开启新对话', exact: true }).click();
     await expect(input).toHaveValue('');
-    const reset = page.waitForResponse(r => r.url().endsWith('/chat-model') && r.request().method() === 'GET');
-    await picker.click();
-    expect((await (await reset).json()).selection).toBeNull();
-    await page.keyboard.press('Escape');
+    const latest = await (await refreshed).json();
+    await expect(picker).toHaveAttribute('data-first-choice', /^跟随默认/);
+    expect(latest.segment).toBeTruthy();
+    expect(topics.has(latest.segment)).toBe(false);
+    expect(latest.model_selection).toBeNull();
+    await expect(picker).toContainText('跟随默认');
     await expect(picker).not.toContainText('fixture-B');
     await expect(receipt).toHaveCount(0);
     await expect(log.getByText('继续核对', { exact: true })).toHaveCount(0);
+    await input.fill('第一份样本');
+    await input.press('Enter');
+    await expect(log.getByText('回复：第一份样本', { exact: true })).toHaveCount(1);
+    await page.reload();
+    await expect(receipt).toHaveCount(1);
+    await expect(receipt.first().locator('dd').nth(1)).not.toContainText('fixture-B');
+    await expect(picker).toContainText('跟随默认');
+    await expect(log.getByText('继续核对', { exact: true })).toHaveCount(0);
+    const delivered = readFileSync(stage.choiceProbe, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(delivered).toEqual([...seen, { resumed: false }]);
+    expect(reads).toEqual([]);
     await page.getByRole('button', { name: '历史话题' }).click();
     await page.getByRole('button', { name: /查看话题/ }).first().click();
     await expect(page).toHaveURL(new RegExp('segment=' + [...topics][0]));

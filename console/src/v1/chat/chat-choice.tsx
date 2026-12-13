@@ -100,44 +100,57 @@ function revealEfforts(el: HTMLFieldSetElement | null) {
   el?.scrollIntoView({ block: 'nearest' });
 }
 
-export function ChatChoice({ url, topic, initial }: { url: string; topic?: string | null; initial?: RouterModelView }) {
+export function ChatChoice({ url, topic, selection: saved }: { url: string; topic?: string | null; selection?: RouterModel | null }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const task = topic === undefined;
+  const ready = task || saved !== undefined;
   const queryKey = ['chat-choice', url, topic];
   const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api<RouterModelView>(url, { signal }),
-    enabled: open || topic === undefined,
+    queryFn: async ({ signal }) => {
+      const result = await api<RouterModelView & { topic?: string | null }>(url, { signal });
+      if (!task && result.topic !== topic) throw new Error(t('router.choice.unknown'));
+      return result;
+    },
+    enabled: task || (ready && open),
+    ...(!task && { staleTime: 0, gcTime: 0 }),
     retry: false,
   });
-  const view = query.data ?? initial;
+  // A catalog is for browsing. Only the conversation proves what the next input will use.
+  const view = task || (ready && query.isSuccess && !query.isFetching) ? query.data : undefined;
   const selection = view?.selection;
   const current = selection?.executor ?? view?.executor;
-  const label =
-    [current, view?.requested?.model, view?.requested?.effort]
+  const label = !ready || (!task && query.isError) ? t('router.choice.unknown')
+    : !task && saved === null ? t('chat.reset')
+    : (task ? [current, view?.requested?.model, view?.requested?.effort] : [saved?.executor, saved?.model, saved?.effort])
       .filter(Boolean)
       .map((x) => humanizeDisplayPath(x!))
       .join(' · ') || t('router.choice.default');
   const groups = open ? view?.groups ?? [] : [];
   const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
   const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
+  const marked = task || selection?.model ? chosen : undefined;
   const draft = browse?.model;
   const expanded = draft && group?.models.includes(draft) ? draft : undefined;
   const title = t('chat.pick');
   async function select(value: RouterModel | null) {
-    if (pending) return;
+    if (pending || (!task && !view)) return;
     setPending(true);
     setError('');
     try {
       const next = await put<RouterModelView>(url, { topic, selection: value });
-      await client.cancelQueries({ queryKey });
-      client.setQueryData(queryKey, next);
+      if (task) {
+        await client.cancelQueries({ queryKey });
+        client.setQueryData(queryKey, next);
+      }
+      const refresh = client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
+      if (!task) await refresh;
       setOpen(false);
-      void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
     } catch (err) {
       setBrowse((active) => active && { executor: active.executor });
       setError(messageOf(err));
@@ -157,7 +170,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
             key={effort}
             type="button"
             className={option}
-            aria-pressed={model === chosen && effort === view?.requested.effort}
+            aria-pressed={model === chosen && effort === (task ? view?.requested.effort : selection?.effort)}
             onClick={() => void select({ executor: group!.executor, model: model.id, effort })}
           >
             {effort}
@@ -178,6 +191,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       trigger={
         <button
           type="button"
+          disabled={!ready}
           aria-label={title + ' · ' + label}
           title={label}
           className="inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 pointer-coarse:min-h-10"
@@ -187,7 +201,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         </button>
       }
     >
-      {open && <fieldset disabled={pending} className="min-w-0">
+      {open && <fieldset disabled={pending || (!task && !view)} className="min-w-0">
         <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
         {groups.length > 1 && (
           <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
@@ -210,7 +224,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
               <button
                 className={option + ' justify-between'}
                 type="button"
-                aria-pressed={m === chosen}
+                aria-pressed={m === marked}
                 aria-expanded={m.requiresEffort && m === expanded}
                 onClick={() => {
                   if (m.requiresEffort) setBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
@@ -218,7 +232,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
                 }}
               >
                 {humanizeDisplayPath(m.id)}
-                {m === chosen && <Check size={15} aria-hidden />}
+                {m === marked && <Check size={15} aria-hidden />}
                 {m.requiresEffort && (
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
                     {t('chat.chooseEffort')}
@@ -245,6 +259,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         <button
           className={option + ' mt-1 w-full text-[var(--accent)]'}
           type="button"
+          aria-pressed={task ? undefined : selection === null}
           onClick={() => void select(null)}
         >
           <RotateCcw size={14} aria-hidden />

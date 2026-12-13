@@ -2647,15 +2647,15 @@ export function createHttp(options: HttpOptions) {
     const status = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
     const effectiveAccount = scopeOwnAccount({ lead, project });
     const {id,name,paused_at,archived_at}=project;
+    const writable = (home === null || home.phase === 'owned')
+      && (!shown || shown.state === 'current') && lead?.state !== 'retired';
     return {
       project: { id, name, paused_at, archived_at, ...dispatchView(projectId) },
       ...(lead ? { lead_id: lead.id } : {}),
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
       linked: current ? ledger.topicSources(current.id).slice(1) : [], segment: shown?.id ?? null,
-      writable: (home === null || home.phase === 'owned')
-        && (shown === undefined || shown.state === 'current')
-        && (lead === null || lead.state !== 'retired'),
-      home,
+      writable, home,
+      ...(writable ? { model_selection: ledger.routerModel(projectId, leadId) } : {}),
       messages: hydrateMessages(messages),
       messages_total: messagesTotal, messages_truncated: metaOnly ? false : messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
@@ -2955,7 +2955,7 @@ export function createHttp(options: HttpOptions) {
     if (leadId !== null) requireProjectLead(projectId, leadId);
     const segment = ledger.newTopic(projectId, { actor: CONSOLE_ACTOR }, leadId);
     session.kick();
-    sendJson(response, 201, { segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
+    sendJson(response, 201, { model_selection: ledger.routerModel(projectId, leadId), segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
   }
 
   async function sideAskProject(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {

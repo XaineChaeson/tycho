@@ -23,7 +23,7 @@ export function chatChoiceHttp(
     if (lead && (!member || member.project_id !== id || member.state === 'retired'))
       throw new InputError('负责人不可用');
     const view = () => read(id, lead, routerScopeChoice(ledger, id, lead), true, true).model_view!;
-    if (!body) return view();
+    if (!body) return { ...view(), topic: ledger.currentSegment(id, lead)?.id ?? null };
     steady('调整话题');
     const result = ledger.transaction(() => {
       const current = ledger.currentSegment(id, lead)?.id ?? null;

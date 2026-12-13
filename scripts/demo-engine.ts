@@ -313,14 +313,17 @@ export default function activateDemo(INITIAL, locale) {
 
     if (parsed.pathname.endsWith('/chat-model')) {
       const view=db[pathWithQuery];
-      if(method==='GET')return jsonRes(view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null});
-      if (method !== 'PUT') return unsupported();
+      const lead = parsed.searchParams.get('lead');
+      const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
+      const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
+      const meta = db[prefix + scope];
+      if (method === 'GET') {
+        const catalog = view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null};
+        return jsonRes(meta ? { ...catalog, topic: meta.segment } : catalog);
+      }
+      if (method !== 'PUT' || (meta && body.topic !== meta.segment)) return unsupported();
       if (body.history !== undefined) {
-        const lead = parsed.searchParams.get('lead');
-        const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
-        const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
-        const meta = db[prefix + scope];
-        if (!meta || body.topic !== meta.segment || typeof body.link !== 'boolean' ||
+        if (!meta || typeof body.link !== 'boolean' ||
             !meta.segments.some(seg => seg.id === body.history && seg.state === 'closed')) return unsupported();
         const linked = new Set(meta.linked || []);
         if (body.link) linked.add(body.history);
@@ -342,6 +345,7 @@ export default function activateDemo(INITIAL, locale) {
       const choice=body.selection;
       if (choice && !view.groups.some(g => g.executor === choice.executor && g.models.some(m =>
         m.id === choice.model && (choice.effort ? m.efforts.includes(choice.effort) : !m.requiresEffort)))) return unsupported();
+      if (meta) meta.model_selection = choice;
       view.selection=choice;
       view.requested=choice||view.inherited;
       return jsonRes(view);
