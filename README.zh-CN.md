@@ -40,6 +40,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 新开终端，先运行 `tycho version`，再用 `tycho run --open` 打开控制台。跟着[首轮教程](https://xainechaeson.github.io/tycho/zh/tutorial/first-run/)登录、接入节点、核对文件和回执。手机或桌面端要从外网连接，可按[远程放行指南](https://xainechaeson.github.io/tycho/zh/how/remote-access/)配置 HTTPS。
 
+异常退出后，两份程序同时启动，只有一份能接管旧锁。遇到“正在接管”时，先用 `tycho status` 核对，再决定是否重试。身份无法核实时，Tycho 保留原锁，本机接入需要放行。在 macOS 上从旧版控制台升级时，请让原服务保持运行，安装器会在接手和停服前核实同一份服务。[按维护指南排查](https://xainechaeson.github.io/tycho/zh/how/operate-host/)。
+
 ## 谁接着做
 
 主机把来件、要求和结果记入 SQLite。项目负责人可以直接回答，也可以选可用的机器和登录派活，节点上的原生执行器负责执行。关闭浏览器后主机和节点继续工作。回来打开智能体的「线程」，可以核对某一轮的报告和独立复核结论。

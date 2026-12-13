@@ -21,6 +21,8 @@ Open the report and registered artifacts. An independent reviewer receives a fro
 
 ## Read uncertainty after a restart
 
+The host and restore command share a lock. Because a process ID can be reused, Tycho also checks the machine and process start time when recorded. Older locks without a machine ID still use local checks. A damaged machine ID or incomplete start information for a live PID makes ownership uncertain. Tycho keeps the lock and requires approval for local joins. New macOS locks store UTC separately so older versions still protect a live PID. Console upgrades check the original installation, the approved attempt and a fresh response from the running service. A local timestamp alone cannot establish ownership. Only one process at a time can recheck and reclaim a stale lock. Each new acquisition has its own ID so a delayed cleanup leaves the next owner's lock intact. The installer and each node client apply the same rule to their own locks.
+
 The host records intent before launch, permits one active run per task and settles a result once. After a disconnect it reconciles the process, ledger and external state. A resumed worker first checks existing changes to avoid duplicating side effects.
 ## How upgrade receipts work
 

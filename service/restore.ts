@@ -107,7 +107,7 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
   // A restore onto a new machine starts from nothing, as a first start does.
   mkdirSync(dataDir, { recursive: true });
   const lock = lockFile(dataDir);
-  acquireLock(lock, log);
+  const unlock = acquireLock(lock, log);
   try {
     const current = join(dataDir, 'ledger.db');
     const prepared = join(dataDir, 'ledger.restoring.db');
@@ -119,7 +119,7 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
     hooks.afterReplace?.();
     return { ...counts, kept };
   } finally {
-    rmSync(lock, { force: true });
+    unlock();
   }
 }
 
