@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { serve } from '../scripts/serve.mjs';
 
-test('The browser opens the independent review, original run report and scheduled wake in both languages', async () => {
+test('The browser opens the independent review, original run report and scheduled wake in both languages', async t => {
   const { url, close } = await serve(resolve(process.env.TYCHO_DOCS_CHECK_DIST ?? fileURLToPath(new URL('../dist', import.meta.url))));
   const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
   try {
@@ -53,8 +53,15 @@ test('The browser opens the independent review, original run report and schedule
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});
-      await report.first().click();
-      await panel.getByText(/P99.{0,16}42\s?ms/i).first().waitFor();
+      await report.click();
+      // The receipt summary also mentions P99. Check the expanded report's visible prose.
+      const paragraphs = report.locator('..').locator('p:visible');
+      await paragraphs.filter({ hasText: /P99.{0,16}42\s?ms/i }).first().waitFor();
+      const body = (await paragraphs.allInnerTexts()).join('\n');
+      assert.match(body, en
+        ? /Before cleanup.*successful run.*registered file.*same project.*required copy is missing.*on hold/
+        : /清退前.*成功轮次.*登记文件.*转存到同一项目.*缺少必需的副本.*挂起/);
+      t.diagnostic(`${lang} — ${body}`);
       await page.goto(demo + '/schedule?kind=wakes');
       const wake = en ? 'Recheck retries after the canary' : '复查灰度部署的重试率';
       await page.getByRole('link').filter({hasText:wake}).click();

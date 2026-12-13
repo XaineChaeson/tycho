@@ -356,10 +356,15 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       loginId: primaryLogin.id, }, USER);
     ledger.queueTask(doneTask.id, USER);
     const runDone = await launched(doneTask.id);
+    const benchmarkReport = [
+      s('Webhook 压测通过：P99 = 42ms。', 'Webhook load test passed: P99 42 ms.'),
+      s('请在清退前指定成功轮次和登记文件的完整路径，让负责人转存到同一项目。派发时若缺少必需的副本，新任务会挂起。',
+        'Before cleanup, give the lead the successful run ID and the registered file path. Ask them to save a copy in the same project. If a required copy is missing, the new task goes on hold.'),
+    ].join('\n\n');
     Object.assign(remote.runOf(runDone.id), {
       stdout: said(s('运行 10,000 并发 Webhook 压测基线，P99 = 42ms，内存曲线平稳。', "At 10k concurrent callbacks, P99 was 42 ms with stable memory usage."))
         + toolCall('b1', 'Bash', { command: 'node scripts/bench-webhook.ts --concurrency=10000' }) + toolDone('b1')
-        + ndjson({ type: 'result', is_error: false, result: s('Webhook 压测通过：P99 = 42ms。\n\n```receipt\n', "Webhook load test passed: P99 42 ms.\n\n```receipt\n") + JSON.stringify({
+        + ndjson({ type: 'result', is_error: false, result: benchmarkReport + '\n\n```receipt\n' + JSON.stringify({
           status: 'done', summary: s('10k 并发压测通过（P99 42ms），基线已固化。', "10k concurrent requests passed with P99 of 42 ms."),
           artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }],
         }) + '\n```', session_id: 'demo-s2' }),

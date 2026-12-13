@@ -1,4 +1,3 @@
-import { isUtf8 } from 'node:buffer';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
@@ -7,12 +6,11 @@ import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/r
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
-import type { CheckSite, Snapshot, SnapshotProjectFileInput, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
+import type { CheckSite, Snapshot, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
 import {
   authorizeNodeExecution,
   buildSnapshotWorkspace,
   prepareSnapshot,
-  extractProjectFileIds,
   runMachineUid,
   workspaceAuthDomainOf,
   workspaceResumeCompatible,
@@ -25,7 +23,7 @@ import {
   type NodeIsolationCapabilities,
   type RequestOrigin,
 } from './execution-isolation.ts';
-import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
+import { snapshotAttachments } from './task-project-files.ts';
 import { InputError } from './errors.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
 import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
@@ -472,46 +470,6 @@ export function createDispatcher(options: DispatcherOptions) {
     const checkSite: CheckSite | undefined = left === 'lost' || left === 'quota' || left === 'auth'
       ? left
       : resumedAfterRun(ledger.listChanges({ taskId: task.id })) ? 'resumed' : undefined;
-    const projectFiles: SnapshotProjectFileInput[] = [];
-    if (task.project_id !== null && options.dataDir) {
-      const maxFiles = Math.max(1, Math.floor(options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT));
-      const maxBytes = Math.max(1, Math.floor(options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT)) * 1024 * 1024;
-      const fileIds = extractProjectFileIds(task.scope).slice(0, maxFiles);
-      if (fileIds.length > 0) {
-        const rowsById = new Map(
-          ledger.listProjectFilesByIds(task.project_id, fileIds).map((row) => [row.id, row]),
-        );
-        let totalBytes = 0;
-        for (const fileId of fileIds) {
-          const file = rowsById.get(fileId);
-          if (!file) {
-            log(`任务 ${task.id} 引用的项目文件 ${fileId} 已不存在，跳过写入快照`);
-            continue;
-          }
-          let bytes: Buffer | null = null;
-          try {
-            bytes = readProjectFileBytes(options.dataDir, task.project_id, file.id);
-          } catch (err) {
-            log(`任务 ${task.id} 读取项目文件 ${file.id} 失败，跳过：${String(err)}`);
-            continue;
-          }
-          if (bytes === null) {
-            log(`任务 ${task.id} 引用的项目文件 ${file.id} 磁盘缺失，跳过写入快照`);
-            continue;
-          }
-          if (totalBytes + bytes.length > maxBytes) {
-            log(`任务 ${task.id} 附带的项目文件超出 ${maxBytes} 字节上限，跳过 ${file.name}`);
-            continue;
-          }
-          totalBytes += bytes.length;
-          projectFiles.push(
-            isTextFileMime(file.mime) && isUtf8(bytes)
-              ? { id: file.id, name: file.name, mime: file.mime, text: bytes.toString('utf8'), bytes: bytes.length }
-              : { id: file.id, name: file.name, mime: file.mime, data: bytes, bytes: bytes.length },
-          );
-        }
-      }
-    }
     const wikiVaults = task.project_id === null || independent
       ? []
       : ledger.wiki.listProjectVaults(task.project_id)
@@ -527,6 +485,9 @@ export function createDispatcher(options: DispatcherOptions) {
       projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
       pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent,
     }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
+    const projectFiles = snapshotAttachments(ledger, task, options.dataDir, log,
+      options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT,
+      options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT);
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
       ...(wiki ? { wiki } : {}),
@@ -1058,7 +1019,7 @@ export function createDispatcher(options: DispatcherOptions) {
     };
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
+      run = ledger.createRun(task.id, { login, machine, snapshot, expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
         failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived

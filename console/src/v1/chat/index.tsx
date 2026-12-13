@@ -25,7 +25,7 @@ import type { Conversation, Message, Segment, Task, ProjectFileSummary } from '@
 import { useV1Agent } from '../agent-workspace.tsx';
 import { humanizeDisplayPath, V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
-import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
+import { AttachmentPreviewGroup, AttachmentPreviewLog } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment';
 import { RouterActivity } from './router-activity.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
@@ -606,7 +606,7 @@ function AgentConversation() {
             ) : null}
 
             {focused && ready && <EarlierMessages key={location.key} anchor={location.state?.message} />}
-            <div role="log" aria-label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
+            <AttachmentPreviewLog label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
               {writable && summary ? (
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>
               ) : null}
@@ -656,8 +656,7 @@ function AgentConversation() {
                   <div className="h-20 w-4/5 rounded-xl bg-[var(--surface-subtle)]" />
                 </div>
               )}
-
-            </div>
+            </AttachmentPreviewLog>
           </div>
         </PageScroll>
         </div>
