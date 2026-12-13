@@ -471,6 +471,9 @@ test('short navigation scrolls continuously from global links to the last agent 
       const last = list.locator('[data-sidebar-agent] a').last();
       await expect(last).toBeAttached();
       expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      // Elastic overscroll can move the sticky close button even when DOM hit tests pass.
+      const sheet = drawer.locator('[data-slot=v1-sidebar-topbar]').locator('..');
+      await expect(sheet).toHaveCSS('overscroll-behavior-y', 'none');
       await last.scrollIntoViewIfNeeded();
       await expect(last).toBeInViewport({ ratio: 1 });
       await drawer.locator('#sidebar-language').scrollIntoViewIfNeeded();

@@ -425,7 +425,7 @@ export function V1Shell() {
 
   const container = drawerOpen ? drawerRef.current : undefined;
   const sidebar = (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto scroll-pt-12 overscroll-contain bg-[var(--surface-chrome)] text-[var(--fg-primary)]">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto scroll-pt-12 overscroll-none shell:overscroll-contain bg-[var(--surface-chrome)] text-[var(--fg-primary)]">
       {/* Top chrome: strictly locked to site-wide 48px baseline (`h-12`) */}
       <div
         data-slot="v1-sidebar-topbar"
