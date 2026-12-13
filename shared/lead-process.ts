@@ -88,10 +88,6 @@ export function isTychoMcpToolName(name: string): boolean {
   return TYCHO_MCP_PREFIX.test(name.trim());
 }
 
-export function stripTychoMcpPrefix(name: string): string {
-  return name.trim().replace(TYCHO_MCP_PREFIX, '');
-}
-
 export function utf8ByteLength(text: string): number {
   return UTF8_ENCODER.encode(text).byteLength;
 }
@@ -303,8 +299,6 @@ export interface SanitizedLeadEvent {
 
 export interface LeadPublicTracker {
   ingest(events: readonly NormalizedEvent[], rawLine?: Record<string, unknown>): SanitizedLeadEvent[];
-  isNativeTool(id: string): boolean;
-  isTychoTool(id: string): boolean;
   stats(): { nativeTools: number; tychoTools: number };
 }
 
@@ -334,8 +328,6 @@ export function createLeadPublicTracker(options: {
   const tychoTools = new Set<string>();
 
   return {
-    isNativeTool: (id) => nativeTools.has(id),
-    isTychoTool: (id) => tychoTools.has(id),
     stats: () => ({ nativeTools: nativeTools.size, tychoTools: tychoTools.size }),
     ingest(events, rawLine) {
       const out: SanitizedLeadEvent[] = [];

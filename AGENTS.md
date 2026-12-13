@@ -59,7 +59,7 @@
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；代码注释用英文，只写代码看不出来的原因。
 
-- **总控调用、公开过程与已提交操作分开记录。** 工具入口记项目、回合及脱敏参数返回，账本变更随调用号同事务提交，建任务同事务记幂等摘要。总控、托管分管与 Worker 共用 `NormalizedEvent`（含合成 `tool.progress`）与 `projectSite` 顺序；Host 内存有界 `LeadProcessStore`（零新表、不落盘）统一分 `seq`、按来源序号去重，`/api/messages/:id/process` 授权补齐与按需读原生结果（含 `lead_turn_output`），缺史报 `history_missing`，禁广播思维链或结果正文。[终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
+- **总控调用、公开过程与已提交操作分开记录。** 工具入口记项目、回合及脱敏参数返回，账本变更随调用号同事务提交，建任务同事务记幂等摘要。总控、托管分管与 Worker 共用 `NormalizedEvent`（含合成 `tool.progress` 与 Codex 桥 `codexItemEvents`）与 `projectSite` 顺序；Host 有界 `LeadProcessStore`（零新表、不落盘）按连续游标补齐、显式记驱逐空洞并封顶辅助集合，`/api/messages/:id/process` 授权补齐与按需读原生结果（含 `lead_turn_output`），缺史报 `history_missing`，禁广播思维链或结果正文。[终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 

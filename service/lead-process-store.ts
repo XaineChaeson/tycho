@@ -484,62 +484,46 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
 
     async readResult(scope, callId) {
       evictIfNeeded();
+      const reply = (
+        available: boolean,
+        extra: { output?: ToolOutput; reasonText?: string; reason?: LeadProcessResultRead['reason'] } = {},
+      ): LeadProcessResultRead => ({
+        message_id: scope.messageId,
+        call_id: callId,
+        source: 'native',
+        available,
+        ...(extra.output ? { output: extra.output } : {}),
+        ...(extra.reasonText ? { reason_text: extra.reasonText } : {}),
+        ...(extra.reason ? { reason: extra.reason } : {}),
+      });
       const entry = turns.get(scope.messageId);
       if (entry) {
-        if (!scopeMatches(entry, scope)) {
-          return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'not_found' };
-        }
+        if (!scopeMatches(entry, scope)) return reply(false, { reason: 'not_found' });
         const local = entry.results.get(callId);
-        if (local) {
-          return {
-            message_id: scope.messageId,
-            call_id: callId,
-            source: 'native',
-            available: true,
-            ...(local.output ? { output: local.output } : {}),
-            ...(local.reasonText ? { reason_text: local.reasonText } : {}),
-          };
-        }
-        if (entry.results.isEvicted(callId)) {
-          return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'evicted' };
-        }
+        if (local) return reply(true, local);
+        if (entry.results.isEvicted(callId)) return reply(false, { reason: 'evicted' });
         if (entry.remoteTurnId && entry.remoteMachineId && options.remoteOutputReader) {
           try {
             const remote = await options.remoteOutputReader(entry.remoteMachineId, entry.remoteTurnId, callId);
-            if (!remote) return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'node_offline' };
-            if (!remote.found) return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: remote.reason ?? 'not_found' };
-            const safeOut = sanitizeToolOutput(remote.output, { limits })?.output;
-            const safeReason = typeof remote.reason_text === 'string' && remote.reason_text !== ''
+            if (!remote) return reply(false, { reason: 'node_offline' });
+            if (!remote.found) return reply(false, { reason: remote.reason ?? 'not_found' });
+            const output = sanitizeToolOutput(remote.output, { limits })?.output;
+            const reasonText = typeof remote.reason_text === 'string' && remote.reason_text !== ''
               ? clipUtf8Text(redactPublicText(remote.reason_text), limits.maxReasonBytes).text
               : undefined;
-            return {
-              message_id: scope.messageId,
-              call_id: callId,
-              source: 'native',
-              available: true,
-              ...(safeOut ? { output: safeOut } : {}),
-              ...(safeReason ? { reason_text: safeReason } : {}),
-            };
+            return reply(true, { output, reasonText });
           } catch {
-            return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'unsupported' };
+            return reply(false, { reason: 'unsupported' });
           }
         }
-        return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'no_output' };
+        return reply(false, { reason: 'no_output' });
       }
       const saved = persistence?.load(scope.messageId);
       if (saved && scopeMatches(saved, scope)) {
         const item = saved.results?.[callId];
-        return item
-          ? { message_id: scope.messageId, call_id: callId, source: 'native', available: true, ...(item.output ? { output: item.output } : {}), ...(item.reasonText ? { reason_text: item.reasonText } : {}) }
-          : { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'no_output' };
+        return item ? reply(true, item) : reply(false, { reason: 'no_output' });
       }
-      return {
-        message_id: scope.messageId,
-        call_id: callId,
-        source: 'native',
-        available: false,
-        reason: evicted.has(scope.messageId) ? 'evicted' : 'history_missing',
-      };
+      return reply(false, { reason: evicted.has(scope.messageId) ? 'evicted' : 'history_missing' });
     },
 
     clearProject(projectId) {
