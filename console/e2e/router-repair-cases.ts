@@ -52,11 +52,13 @@ test.describe('Repair on a touch screen', () => {
                 box.right > nav.right + 1 || el.scrollWidth > el.clientWidth + 1;
             }).map(el => el.textContent));
             expect.soft(clipped, 'Navigation at ' + width).toEqual([]);
-          }
-          if (!lead) {
-            const shortcuts = page.locator('[data-slot="v1-settings-runtime"] a');
-            await expect(shortcuts).toHaveCount(4);
-            expect.soft(await shortcuts.evaluateAll(items => items.every(el => el.getBoundingClientRect().height >= 40))).toBe(true);
+            if (!lead) {
+              const shortcuts = page.locator('[data-slot="v1-settings-runtime"] a');
+              await expect(shortcuts).toHaveCount(4);
+              const small = await shortcuts.evaluateAll(items => items.filter(el =>
+                el.getBoundingClientRect().height < 40).map(el => el.textContent));
+              expect.soft(small, 'Runtime links at ' + width).toEqual([]);
+            }
           }
           await page.setViewportSize({ width: 390, height: 844 });
         }
