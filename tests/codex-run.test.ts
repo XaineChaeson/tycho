@@ -67,6 +67,7 @@ test('a account changed to Codex still settles its old Claude Run as Claude, fro
   const service = await start();
   assert.equal(service.ledger.getAccount('t1')!.executor,'codex');
   assert.equal(service.accounts.credentialOf('t1')?.ref,credential.ref);
+  await until(() => service.ledger.getRun(run.id).state === 'ended', `切换执行器后原轮 ${run.id} 结算`);
   const settled = service.ledger.getRun(run.id);
   assert.equal(settled.exit_kind, 'completed', '§5.5：旧 Run 被新执行器的解析器读成了没有回执');
   assert.equal((JSON.parse(settled.receipt_json!) as { summary: string }).summary, 'Claude 做完的');
