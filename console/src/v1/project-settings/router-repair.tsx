@@ -14,7 +14,6 @@ import { accountsQuery, executorUpdatesQuery, projectsQuery } from '@/lib/querie
 import type { AccountsAndMachines, Machine, MachineExecutor, MachineLogin, Placement, Project, RepairInheritance, RouterCandidate } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineLabel } from '../compute/machine-status';
-import { revealFocused } from './placement-fields';
 
 // One observer and polling timer per editor, subscribed only while a target has an install plan.
 export function useRepairFleet() {
@@ -352,8 +351,9 @@ export function RouterRepair(target: Target) {
     : denied ? t('mach.repair.blocked')
     : job?.state === 'failed' || job?.state === 'unsupported' ? t('mach.repair.failed') : null;
 
-  useEffect(() => {
-    if (message) revealFocused(status.current, 'update');
+  // Reveal before the return link measures this layout. Adding it would shrink the pane.
+  useLayoutEffect(() => {
+    if (message && status.current === document.activeElement) focusResult(status.current);
   }, [message]);
 
   const {watchResult} = target;

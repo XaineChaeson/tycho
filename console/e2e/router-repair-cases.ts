@@ -349,10 +349,24 @@ test.describe('Repair on a touch screen', () => {
             pane.scrollTop += el.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 2;
           });
           await expect(status).toBeInViewport({ratio:1});
+          // The first failure layout must be readable before the return link measures it.
+          const first = await status.evaluateHandle(el => {
+            let gap: number | undefined;
+            const observer = new MutationObserver(() => {
+              if (!el.textContent?.includes('上次安装未成功')) return;
+              observer.disconnect();
+              const pane = el.closest('[data-slot="agent-settings-layout"]')!;
+              gap = pane.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
+            });
+            observer.observe(el, {subtree:true, childList:true, characterData:true});
+            return () => gap;
+          });
           child.send('failed');
           await expect(status).toContainText('上次安装未成功');
           await expect(status).toBeFocused();
           await expect(status).toBeInViewport({ratio:1});
+          await expect(button('查看安装失败的机器')).toHaveCount(0);
+          expect(await first.evaluate(read => read())).toBeGreaterThanOrEqual(4);
           expect(requests).toEqual([install]);
           expect(events).toEqual(['install']);
           return;

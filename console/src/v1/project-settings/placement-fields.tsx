@@ -60,7 +60,7 @@ const PlacementControls = memo(function PlacementControls({mode, policy, access,
   </div>;
 });
 
-export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'keyboard' | 'update' = 'focus') {
+export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'keyboard' = 'focus') {
   if (!input || input !== document.activeElement) return;
   // Native focus can leave the field name above the pane even when the value fits.
   const target = input.closest<HTMLElement>('[data-slot="placement-fields"] label') ?? input;
@@ -78,15 +78,11 @@ export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'keyb
     if (clipped) reveal();
     return;
   }
-  if (typeof IntersectionObserver === 'undefined') {
-    if (reason === 'focus') reveal();
-    return;
-  }
+  if (typeof IntersectionObserver === 'undefined') return reveal();
   const observer = new IntersectionObserver(([entry]) => {
     observer.disconnect();
     if (!entry || entry.intersectionRatio === 1 || input !== document.activeElement) return;
-    // A late status change must not pull someone back after they scrolled away.
-    if (reason === 'focus' || entry.intersectionRect.height > 0) reveal();
+    reveal();
   }, {threshold:1});
   observer.observe(target);
 }
