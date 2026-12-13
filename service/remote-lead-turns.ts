@@ -29,6 +29,7 @@ import type {
   NodeLeadTurnSteerResult,
   NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
+import { addBoundedSet, createContiguousSeqTracker, LEAD_PROCESS_LIMITS } from '../shared/lead-process.ts';
 import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
 import type { LeadPollOutcome } from './db.ts';
 import { ulid } from './ids.ts';
@@ -288,7 +289,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return status;
   }
 
-  async function stoppedStatus(active: ActiveRemoteTurn, projectId: string, observe: (status: NodeLeadTurnStatusResult) => void) {
+  async function stoppedStatus(active: ActiveRemoteTurn, projectId: string, observe: (status: NodeLeadTurnStatusResult) => void, cursor?: () => number | undefined) {
     let sent = await active.stopping;
     let immediateRetry = true;
     const remaining = () => (active.stopDeadline ?? 0) - performance.now();
@@ -298,7 +299,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         sent = await active.stopping;
       }
       if (remaining() <= 0) break;
-      const status = await pollStatus(active, projectId, Math.max(1, remaining()));
+      const status = await pollStatus(active, projectId, Math.max(1, remaining()), cursor?.());
       if (remaining() <= 0) break;
       if (status) {
         observe(status);
@@ -540,26 +541,37 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           if (!Array.isArray(receipts)) return;
           for (const callId of receipts) {
             if (typeof callId !== 'string' || !callId || confirmedReceipts.has(callId)) continue;
-            confirmedReceipts.add(callId);
+            addBoundedSet(confirmedReceipts, callId, 2048);
             try { ledger.confirmRouterCall(args.projectId, args.message.id, args.context.id, callId); } catch { /* best-effort */ }
           }
         };
 
         let lastDraft = '';
-        let lastEventSeq = -1;
         let runningReplies = 0;
-        const deliverEvents = (update: NodeLeadTurnStatusResult): boolean => {
-          if (!update.events || update.events.length === 0) return false;
-          const fresh = update.events.filter((each) => each.seq > lastEventSeq);
-          for (const each of fresh) if (each.seq > lastEventSeq) lastEventSeq = each.seq;
-          if (fresh.length === 0) return false;
+        const seqTracker = createContiguousSeqTracker<NodeLeadTurnProcessEvent>({ maxPending: LEAD_PROCESS_LIMITS.maxEventsPerTurn });
+        let terminalGapRetriedCursor: number | undefined;
+        const deliverEvents = (update: NodeLeadTurnStatusResult, flush = false): boolean => {
+          const hasBatch = (update.events?.length ?? 0) > 0;
+          const hasWindowMeta = update.events_first_seq !== undefined || (update.events_dropped ?? 0) > 0;
+          if (!hasBatch && !hasWindowMeta && !flush) return false;
+          const pushed = seqTracker.push(
+            (update.events ?? []).map((each) => ({ seq: each.seq, value: each })),
+            {
+              ...(update.events_first_seq !== undefined ? { firstSeq: update.events_first_seq } : {}),
+              ...(update.events_dropped !== undefined ? { initialDropped: update.events_dropped } : {}),
+              ...(flush ? { flush: true } : {}),
+            },
+          );
+          if (pushed.ready.length === 0 && pushed.droppedGaps === 0 && !flush) return false;
           args.onProcessEvents?.({
             turnId,
             machineId: active.machineId,
-            events: fresh,
+            events: pushed.ready.map((each) => each.value),
+            ...(update.events_first_seq !== undefined ? { firstSeq: update.events_first_seq } : {}),
             ...(update.events_dropped ? { dropped: update.events_dropped } : {}),
+            ...(flush ? { flush: true } : {}),
           });
-          return true;
+          return pushed.ready.length > 0 || pushed.droppedGaps > 0;
         };
         // What the turn has reported using so far: the machine adds it up, so the last status
         // seen is the fullest. It rides home with whatever ends the turn — a completed turn, an
@@ -570,7 +582,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           const wake = active.pollWake.signal;
           const askedAt = performance.now();
           const status = await Promise.race([cancelled, pollStatus(active, args.projectId,
-            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)), lastEventSeq >= 0 ? lastEventSeq : undefined)]);
+            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)), seqTracker.cursor())]);
           if (active.cancel.signal.aborted) break;
           // A missing turn can follow a restart or an as-yet unprocessed start.
           if (!status || status.state === 'missing') {
@@ -620,6 +632,15 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;
             args.onDraft(lastDraft);
+          }
+
+          if (status.state !== 'running' && seqTracker.hasGap()) {
+            const retryCursor = seqTracker.cursor() ?? -1;
+            if (terminalGapRetriedCursor !== retryCursor) {
+              terminalGapRetriedCursor = retryCursor;
+              continue;
+            }
+            deliverEvents(status, true);
           }
 
           if (status.state === 'completed') {
@@ -679,11 +700,14 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
         const toolsAdmitted = leadTurnAuth.admittedCount(turnId);
         if (active.cancel.signal.aborted) {
+          let lastStopUpdate: NodeLeadTurnStatusResult | undefined;
           const status = await stoppedStatus(active, args.projectId, update => {
+            lastStopUpdate = update;
             confirmNewReceipts(update.confirmed_receipts);
             deliverEvents(update);
             reportedUsage = update.usage ?? reportedUsage;
-          });
+          }, () => seqTracker.cursor());
+          if (seqTracker.hasGap() && lastStopUpdate) deliverEvents(lastStopUpdate, true);
           const interrupted = status?.state === 'interrupted' && status.exit_observed === true;
           return {
             ok: false,

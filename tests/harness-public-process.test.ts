@@ -7,10 +7,11 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
+import { codexAdapter } from '../adapters/codex.ts';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { bounded } from '../runner/display.ts';
 import { createLeadProcessStore } from '../service/lead-process-store.ts';
@@ -18,7 +19,8 @@ import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { createSessionHost } from '../service/session-host.ts';
-import type { LeadProcessResultRead, LeadProcessSnapshot } from '../shared/lead-process.ts';
+import { createNodeTurnProcessBuffer, type LeadProcessResultRead, type LeadProcessSnapshot } from '../shared/lead-process.ts';
+import type { NodeLeadTurnStatusResult } from '../shared/node-protocol.ts';
 import { createClient } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
@@ -445,4 +447,634 @@ test('Remote Lead end-to-end over real Node reverse channel: node-first settleme
   const sseWire = JSON.stringify(published.filter((p) => p.event === 'router_step'));
   assert.doesNotMatch(sseWire, new RegExp(HIDDEN_THOUGHT));
   assert.doesNotMatch(sseWire, new RegExp(SYNTHETIC_READ_OUTPUT.split('\n')[0]!));
+});
+
+const CODEX_READ_CMD = '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command "Get-Content -Raw -LiteralPath \'synthetic/codex-brief.md\'"';
+const CODEX_READ_OUTPUT = 'CODEX_SYNTHETIC_BRIEF_OUTPUT_OK';
+const CODEX_FAIL_SECRET = 'sk-codex-fail-secret-9988776655';
+
+function writeSyntheticCodexAppServer(dir: string, rpcLogPath?: string): string {
+  const script = join(dir, 'synthetic-codex-app-server.cjs');
+  writeFileSync(script, `
+const fs = require('node:fs');
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rpcLogPath = ${JSON.stringify(rpcLogPath ?? '')};
+const logRpc = (entry) => { if (rpcLogPath) fs.appendFileSync(rpcLogPath, JSON.stringify(entry) + '\\n'); };
+let threadId = 'codex-thread-1';
+let turnSeq = 0;
+let activeTurn = null;
+let lastPrompt = '';
+let resumedFrom = null;
+const readCmd = ${JSON.stringify(CODEX_READ_CMD)};
+const readOutput = ${JSON.stringify(CODEX_READ_OUTPUT)};
+const secretOut = 'fatal: auth error Bearer ' + ${JSON.stringify(CODEX_FAIL_SECRET)};
+rl.on('line', (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === undefined) return;
+  if (msg.method === 'initialize') { send({ id: msg.id, result: {} }); return; }
+  if (msg.method === 'thread/start') {
+    logRpc({ method: 'thread/start', threadId });
+    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } });
+    return;
+  }
+  if (msg.method === 'thread/resume') {
+    threadId = msg.params.threadId || threadId;
+    resumedFrom = threadId;
+    logRpc({ method: 'thread/resume', threadId });
+    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } });
+    return;
+  }
+  if (msg.method === 'turn/interrupt') {
+    logRpc({ method: 'turn/interrupt', threadId, turnId: activeTurn });
+    send({ id: msg.id, result: {} });
+    if (activeTurn) {
+      const tid = activeTurn;
+      activeTurn = null;
+      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'cmd_cancel', type: 'commandExecution', command: 'sleep 30', aggregatedOutput: '', exitCode: null, status: 'failed' } } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'interrupted' } } });
+    }
+    return;
+  }
+  if (msg.method === 'turn/start') {
+    const tid = 'codex-turn-' + (++turnSeq);
+    const prompt = (msg.params.input || []).map((p) => p.text || '').join('');
+    logRpc({ method: 'turn/start', threadId, turnId: tid, resumedFrom, prompt: prompt.slice(0, 80) });
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    if (prompt.includes('CANCEL_ME')) {
+      activeTurn = tid;
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: '准备执行可取消操作' } });
+      send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_cancel', type: 'commandExecution', command: 'sleep 30', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+      return;
+    }
+    if (prompt.includes('POST_CANCEL_RESUME')) {
+      const ok = resumedFrom === 'codex-thread-1';
+      const reply = ok ? '取消后同话题续接成功' : '取消后未续接原话题';
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: reply } });
+      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_post_cancel', type: 'agentMessage', text: reply } } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
+      return;
+    }
+    if (prompt.includes('RESUME_CHECK')) {
+      const remembered = lastPrompt.includes('CODEX_NATIVE_PARITY');
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: remembered ? '已续接原话题' : '未续接' } });
+      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_resume', type: 'agentMessage', text: remembered ? '已续接原话题' : '未续接' } } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
+      return;
+    }
+    lastPrompt = prompt;
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'r_hidden', type: 'reasoning', text: 'CODEX_HIDDEN_REASONING_NEVER_LEAK' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: 'Codex 片段 A' } });
+    send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: readOutput, exitCode: 0, status: 'completed' } } });
+    send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_fail', type: 'commandExecution', command: 'git status --short', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'cmd_fail', type: 'commandExecution', command: 'git status --short', aggregatedOutput: secretOut, exitCode: 1, status: 'failed' } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'fc_1', type: 'fileChange', status: 'completed', changes: [{ path: 'src/a.ts', kind: 'update' }, { path: 'src/b.ts', kind: 'add' }] } } });
+    send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'ws_1', type: 'webSearch', query: 'codex parity' } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'ws_1', type: 'webSearch', query: 'codex parity' } } });
+    send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'mcp_tycho_1', type: 'mcpToolCall', server: 'tycho', tool: 'list_tasks', arguments: {} } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'mcp_tycho_1', type: 'mcpToolCall', server: 'tycho', tool: 'list_tasks', result: { content: [{ type: 'text', text: '[]' }], _meta: { tycho_receipt: '01M9QWTD8P91DRQMB8EPJBSN5P' } }, error: null, status: 'completed' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: 'Codex 片段 B' } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_final', type: 'agentMessage', text: 'Codex 单一终稿 F' } } });
+    send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
+    return;
+  }
+  send({ id: msg.id, result: {} });
+});
+`, 'utf8');
+  return script;
+}
+
+test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex.ts bridge: native ops, redaction, no MCP duplicates, cancel, resume', async (t) => {
+  // Register async teardowns BEFORE fixture(t) so FIFO cleanup always stops background servers/clients before DB close.
+  let stopLocal = async () => {};
+  let stopClient = async () => {};
+  t.after(async () => {
+    await stopClient();
+    await stopLocal();
+  });
+  const f = fixture(t);
+  const rpcLogPath = join(f.dir, 'codex-rpc.jsonl');
+  const codexServer = writeSyntheticCodexAppServer(f.dir, rpcLogPath);
+  const binDir = join(f.dir, 'codex-bin');
+  mkdirSync(binDir, { recursive: true });
+  const codexBin = join(binDir, 'codex');
+  writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "${codexServer}" "$@"\n`, 'utf8');
+  chmodSync(codexBin, 0o755);
+
+  // 1) Worker baseline via codexAdapter.parse on matching codex exec --json lines
+  const workerEvents = [
+    JSON.stringify({ type: 'item.started', item: { id: 'cmd_read', type: 'command_execution', command: CODEX_READ_CMD, aggregated_output: '', exit_code: null, status: 'in_progress' } }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'cmd_read', type: 'command_execution', command: CODEX_READ_CMD, aggregated_output: CODEX_READ_OUTPUT, exit_code: 0, status: 'completed' } }),
+    JSON.stringify({ type: 'item.started', item: { id: 'cmd_fail', type: 'command_execution', command: 'git status --short', aggregated_output: '', exit_code: null, status: 'in_progress' } }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'cmd_fail', type: 'command_execution', command: 'git status --short', aggregated_output: `fatal: auth error Bearer ${CODEX_FAIL_SECRET}`, exit_code: 1, status: 'failed' } }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'fc_1', type: 'file_change', status: 'completed', changes: [{ path: 'src/a.ts', kind: 'update' }, { path: 'src/b.ts', kind: 'add' }] } }),
+    JSON.stringify({ type: 'item.started', item: { id: 'ws_1', type: 'web_search', query: 'codex parity' } }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'ws_1', type: 'web_search', query: 'codex parity' } }),
+  ].flatMap((line) => codexAdapter.parse(line));
+
+  // 2) Local Lead via real createSessionHost -> service/router-codex.ts -> synthetic app-server
+  const localPublished: { event: string; data: Record<string, unknown> }[] = [];
+  const localProcess = createLeadProcessStore({
+    publish: (event, data) => localPublished.push({ event, data: data as unknown as Record<string, unknown> }),
+  });
+  const localDir = join(f.dir, 'local-codex');
+  mkdirSync(localDir, { recursive: true });
+  const localLogs: string[] = [];
+  const localHost = createSessionHost({
+    ...ROUTER_TUNED,
+    ledger: f.ledger,
+    dataDir: localDir,
+    leadProcess: localProcess,
+    toolNames: ['list_tasks'],
+    pollMs: 20,
+    turnTimeoutMs: () => 10_000,
+    launchWith: async () => ({ claude: [process.execPath, codexServer], executor: 'codex', tier: { kind: 'content', text: '' } }),
+    publish: (event, data) => localPublished.push({ event, data: data as Record<string, unknown> }),
+    log: (line) => { localLogs.push(line); },
+  });
+  let localStopped = false;
+  stopLocal = async () => {
+    if (localStopped) return;
+    localStopped = true;
+    await localHost.stop();
+  };
+  await localHost.start(1);
+
+  const localMsg1 = f.ledger.receiveMessage({ channel: 'console', externalId: 'codex-local-1', actor: 'user', text: 'CODEX_NATIVE_PARITY', projectId: f.projectId });
+  localHost.kick();
+  const waitProcessed = async (id: string) => {
+    const end = Date.now() + 8_000;
+    while (Date.now() < end) {
+      const m = f.ledger.getMessage(id);
+      if (m.state === 'processed' || m.state === 'unverified') return m;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`timeout waiting for message ${id}; msg=${JSON.stringify(f.ledger.getMessage(id))} status=${JSON.stringify(localHost.status())} logs=${localLogs.join(' | ')}`);
+  };
+  assert.equal((await waitProcessed(localMsg1.id)).state, 'processed');
+
+  // Verify single final reply F on local Codex Lead
+  const localFinals1 = f.ledger.listMessages({ projectId: f.projectId, limit: 20 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(localFinals1.length, 1);
+  assert.equal(localFinals1[0]?.text, 'Codex 单一终稿 F');
+
+  // Verify native operation parity against Worker, zero hidden reasoning, zero Tycho MCP duplicate, redacted on-demand output!
+  const localSnap = localProcess.snapshot({ messageId: localMsg1.id, projectId: f.projectId, leadId: null });
+  assert.equal(localSnap.available, true);
+  assert.equal(localSnap.ended, true);
+  assert.equal(localSnap.final_reply_present, true);
+  const localToolStarts = localSnap.events.filter((e) => e.event.kind === 'tool.start');
+  assert.deepEqual(
+    localToolStarts.map((e) => {
+      const ev = e.event as Extract<typeof e.event, { kind: 'tool.start' }>;
+      return [ev.id, ev.category, ev.name, ev.title];
+    }),
+    workerEvents
+      .filter((e): e is Extract<typeof e, { kind: 'tool.start' }> => e.kind === 'tool.start')
+      .map((ev) => [ev.id, ev.category, ev.name, ev.title]),
+  );
+  // Completion-only file_change must be present with changes & call
+  const localFc = localSnap.events.find((e) => e.event.kind === 'tool.end' && e.event.id === 'fc_1');
+  assert.ok(localFc && localFc.event.kind === 'tool.end');
+  assert.deepEqual(localFc.event.changes, [{ path: 'src/a.ts', op: 'update' }, { path: 'src/b.ts', op: 'add' }]);
+  // Tycho MCP call must NOT enter native stream (suppresses duplicate; Host router_call owns it)
+  assert.ok(!localSnap.events.some((e) => (e.event.kind === 'tool.start' || e.event.kind === 'tool.end') && e.event.id === 'mcp_tycho_1'));
+  // Failed command must keep exitCode=1 and redacted on-demand output (never leaked in SSE!)
+  const localFail = localSnap.events.find((e) => e.event.kind === 'tool.end' && e.event.id === 'cmd_fail');
+  assert.ok(localFail && localFail.event.kind === 'tool.end');
+  assert.equal(localFail.event.isError, true);
+  assert.equal(localFail.event.exitCode, 1);
+  assert.equal(localFail.has_output, true);
+  const localReadRes = await localProcess.readResult({ messageId: localMsg1.id, projectId: f.projectId, leadId: null }, 'cmd_read');
+  assert.equal(localReadRes.available, true);
+  assert.equal(localReadRes.output?.text, CODEX_READ_OUTPUT);
+  const localFailRes = await localProcess.readResult({ messageId: localMsg1.id, projectId: f.projectId, leadId: null }, 'cmd_fail');
+  assert.equal(localFailRes.available, true);
+  assert.doesNotMatch(localFailRes.output?.text ?? '', new RegExp(CODEX_FAIL_SECRET));
+  assert.match(localFailRes.output?.text ?? '', /\[REDACTED\]/);
+  const localSse = JSON.stringify(localPublished.filter((p) => p.event === 'router_step'));
+  assert.doesNotMatch(localSse, /CODEX_HIDDEN_REASONING_NEVER_LEAK/);
+  assert.doesNotMatch(localSse, new RegExp(CODEX_READ_OUTPUT));
+  assert.doesNotMatch(localSse, new RegExp(CODEX_FAIL_SECRET));
+
+  // Verify Turn 2 original topic resume on the same Codex session
+  const localMsg2 = f.ledger.receiveMessage({ channel: 'console', externalId: 'codex-local-2', actor: 'user', text: 'RESUME_CHECK', projectId: f.projectId });
+  localHost.kick();
+  assert.equal((await waitProcessed(localMsg2.id)).state, 'processed');
+  const localFinals2 = f.ledger.listMessages({ projectId: f.projectId, limit: 30 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(localFinals2.length, 2);
+  assert.equal(localFinals2.at(-1)?.text, '已续接原话题');
+
+  // Verify Turn 3 interrupt / cancel honors the exact settlement contract (`unverified`, never `processed`,
+  // never replayed, zero final reply written, child reaped cleanly after `turn/interrupt`, process ends with `interrupted`).
+  const localMsg3 = f.ledger.receiveMessage({ channel: 'console', externalId: 'codex-local-3', actor: 'user', text: 'CANCEL_ME', projectId: f.projectId });
+  localHost.kick();
+  const waitToolStart = Date.now() + 5_000;
+  while (Date.now() < waitToolStart) {
+    const snap = localProcess.snapshot({ messageId: localMsg3.id, projectId: f.projectId, leadId: null });
+    if (snap.events.some((e) => e.event.kind === 'tool.start' && e.event.id === 'cmd_cancel')) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(localHost.interrupt(f.projectId, null), true);
+  const cancelledRow = await waitProcessed(localMsg3.id);
+  assert.equal(cancelledRow.state, 'unverified', 'interrupted local turn must settle strictly as unverified');
+  const finalsAfterCancel = f.ledger.listMessages({ projectId: f.projectId, limit: 30 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(finalsAfterCancel.length, 2, 'interrupted turn must not emit a duplicate or stray final reply');
+  const cancelledSnap = localProcess.snapshot({ messageId: localMsg3.id, projectId: f.projectId, leadId: null });
+  assert.equal(cancelledSnap.ended, true);
+  assert.equal(cancelledSnap.final_reply_present, false);
+  assert.equal(cancelledSnap.events.at(-1)?.event.kind, 'interrupted');
+
+  // Verify Turn 4 after interrupt resumes the same topic cleanly via `thread/resume` without replaying `CANCEL_ME`
+  // or misattributing events across messages.
+  const localMsg4 = f.ledger.receiveMessage({ channel: 'console', externalId: 'codex-local-4', actor: 'user', text: 'POST_CANCEL_RESUME', projectId: f.projectId });
+  localHost.kick();
+  assert.equal((await waitProcessed(localMsg4.id)).state, 'processed');
+  assert.equal(f.ledger.getMessage(localMsg3.id).state, 'unverified', 'cancelled message must stay unverified and never replay');
+  const finalsAfterResume = f.ledger.listMessages({ projectId: f.projectId, limit: 40 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(finalsAfterResume.length, 3);
+  assert.equal(finalsAfterResume.at(-1)?.text, '取消后同话题续接成功');
+  const resumeSnap = localProcess.snapshot({ messageId: localMsg4.id, projectId: f.projectId, leadId: null });
+  assert.equal(resumeSnap.ended, true);
+  assert.equal(resumeSnap.final_reply_present, true);
+  assert.ok(!resumeSnap.events.some((e) => (e.event.kind === 'tool.start' || e.event.kind === 'tool.end') && e.event.id === 'cmd_cancel'), 'cancelled turn events must not leak into next turn');
+  const rpcLog = readFileSync(rpcLogPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+  assert.ok(rpcLog.some((e) => e.method === 'turn/interrupt' && e.threadId === 'codex-thread-1'), 'bridge must forward turn/interrupt');
+  assert.ok(rpcLog.some((e) => e.method === 'thread/resume' && e.threadId === 'codex-thread-1'), 'post-cancel turn must resume original thread');
+  assert.equal(rpcLog.filter((e) => e.method === 'turn/start' && String(e.prompt ?? '').includes('CANCEL_ME')).length, 1, 'cancelled input must never be replayed');
+
+  // Stop local session host cleanly before starting the isolated Remote Lead phase.
+  await stopLocal();
+
+  // 3) Remote Lead via real node/lead-turn.ts -> service/router-codex.ts -> synthetic app-server over loopback
+  // Uses a dedicated project so it has its own clean context and proves cross-project isolation.
+  const remoteProjectId = f.ledger.createProject({ name: 'codex-remote-proj', loginMode: 'all' }, USER);
+  const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 5_000, commandTimeoutMs: () => 10_000, joinTtlMs: () => 60_000, gapSlackMs: () => 5_000, log: () => {} });
+  const leadTurnAuth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: (id) => nodes.connected(id) });
+  const remoteLeadTurns = createRemoteLeadTurns({
+    ledger: f.ledger,
+    nodes,
+    leadTurnAuth,
+    toolNamesFor: () => ['list_tasks'],
+    pollIntervalMs: 60,
+    commandTimeoutMs: 10_000,
+    log: () => {},
+  });
+  const remotePublished: { event: string; data: Record<string, unknown> }[] = [];
+  const remoteProcess = createLeadProcessStore({
+    publish: (event, data) => remotePublished.push({ event, data: data as unknown as Record<string, unknown> }),
+    remoteOutputReader: remoteLeadTurns.readTurnOutput,
+  });
+  const app = await consoleApp(t, { f, nodes, leadTurnAuth, remoteLeadTurns, leadProcess: remoteProcess });
+  const nodeToken = 'd'.repeat(64);
+  f.ledger.joinMachine({
+    id: 'node-codex',
+    host: 'node-codex.local',
+    nodeId: 'node-id-codex',
+    tokenHash: createHash('sha256').update(nodeToken, 'utf8').digest('hex'),
+    platform: process.platform,
+    source: null,
+    ephemeral: false,
+  }, USER);
+  const client = createClient({
+    origin: app.url,
+    dataDir: join(f.dir, 'node-codex-data'),
+    token: nodeToken,
+    facts: { node_id: 'node-id-codex', name: 'node-codex', platform: process.platform, hostname: 'node-codex.local' },
+    procs: IDLE_PROCS,
+    lookupEnv: async () => ({ env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }, exclude: [] }),
+    log: () => {},
+  });
+  const abort = new AbortController();
+  const loop = client.run(abort.signal);
+  let clientStopped = false;
+  stopClient = async () => {
+    if (clientStopped) return;
+    clientStopped = true;
+    abort.abort();
+    await loop.catch(() => {});
+  };
+  const readyDeadline = Date.now() + 5_000;
+  while (!nodes.connected('node-codex') && Date.now() < readyDeadline) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(nodes.connected('node-codex'), true);
+
+  const machine = f.ledger.getMachine('node-codex')!;
+  const remoteMsg = f.ledger.receiveMessage({ channel: 'console', externalId: 'codex-remote-1', actor: 'console', text: 'CODEX_NATIVE_PARITY', projectId: remoteProjectId });
+  const seg = f.ledger.ensureSegment(remoteProjectId);
+  const ctx = f.ledger.openContext({ projectId: remoteProjectId, segmentId: seg.id, marker: 'm-codex-remote', launch: {}, knowledge: [] });
+  const remoteScope = { messageId: remoteMsg.id, projectId: remoteProjectId, leadId: null, segmentId: seg.id };
+  remoteProcess.beginTurn(remoteScope, { machineId: machine.id });
+  const remoteOutcome = await remoteLeadTurns.runner.runTurn({
+    projectId: remoteProjectId,
+    leadId: null,
+    machineId: machine.id,
+    machineUid: machine.uid,
+    localAccess: 'readonly',
+    context: ctx,
+    message: f.ledger.getMessage(remoteMsg.id),
+    attached: [],
+    prompt: 'system',
+    material: null,
+    knowledgeCatalog: '',
+    inputText: 'CODEX_NATIVE_PARITY',
+    spec: { claude: ['codex'], executor: 'codex', tier: { kind: 'content', text: '' } },
+    turnTimeoutMs: 15_000,
+    onDraft: () => {},
+    onProcessEvents: (batch) => {
+      remoteProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, {
+        ...(batch.firstSeq !== undefined ? { firstSeq: batch.firstSeq } : {}),
+        ...(batch.dropped ? { dropped: batch.dropped } : {}),
+        ...(batch.flush ? { flush: true } : {}),
+      });
+    },
+  });
+  assert.equal(remoteOutcome.ok, true);
+  assert.equal(remoteOutcome.finalText, 'Codex 单一终稿 F');
+  remoteProcess.markEnded(remoteMsg.id, { finalReplyPresent: true });
+
+  const remoteRes = await app.get(`/api/messages/${remoteMsg.id}/process`);
+  const remoteSnap = await remoteRes.json() as LeadProcessSnapshot;
+  assert.equal(remoteRes.status, 200, JSON.stringify(remoteSnap));
+  assert.deepEqual(
+    remoteSnap.events.filter((e) => e.event.kind === 'tool.start').map((e) => {
+      const ev = e.event as Extract<typeof e.event, { kind: 'tool.start' }>;
+      return [ev.id, ev.category, ev.name, ev.title];
+    }),
+    localToolStarts.map((e) => {
+      const ev = e.event as Extract<typeof e.event, { kind: 'tool.start' }>;
+      return [ev.id, ev.category, ev.name, ev.title];
+    }),
+  );
+  const remoteRead = await (await app.get(`/api/messages/${remoteMsg.id}/process?call=cmd_read`)).json() as LeadProcessResultRead;
+  assert.equal(remoteRead.available, true);
+  assert.equal(remoteRead.output?.text, CODEX_READ_OUTPUT);
+  const remoteFail = await (await app.get(`/api/messages/${remoteMsg.id}/process?call=cmd_fail`)).json() as LeadProcessResultRead;
+  assert.equal(remoteFail.available, true);
+  assert.doesNotMatch(remoteFail.output?.text ?? '', new RegExp(CODEX_FAIL_SECRET));
+  assert.match(remoteFail.output?.text ?? '', /\[REDACTED\]/);
+  const remoteSse = JSON.stringify(remotePublished.filter((p) => p.event === 'router_step'));
+  assert.doesNotMatch(remoteSse, /CODEX_HIDDEN_REASONING_NEVER_LEAK/);
+  assert.doesNotMatch(remoteSse, new RegExp(CODEX_READ_OUTPUT));
+  assert.doesNotMatch(remoteSse, new RegExp(CODEX_FAIL_SECRET));
+  // Cross-project isolation: remoteProjectId turn cannot be read under f.projectId!
+  assert.equal(remoteProcess.snapshot({ messageId: remoteMsg.id, projectId: f.projectId, leadId: null }).available, false);
+  await stopClient();
+});
+
+test('Remote Lead contiguous cursor: fills [1,3]+[2,3] in order, marks mid-stream eviction, adapts to non-zero first_seq, settles node-first, and validates public event fields', async (t) => {
+  const f = fixture(t);
+  const published: { event: string; data: Record<string, unknown> }[] = [];
+  const store = createLeadProcessStore({
+    publish: (event, data) => published.push({ event, data: data as unknown as Record<string, unknown> }),
+  });
+
+  // (a) Direct store test: Batch 1 delivers [1, 3], Batch 2 fills [2, 3] -> exact order [1, 2, 3] with zero duplicates!
+  const scopeA = { messageId: 'm-gap-fill', projectId: f.projectId, leadId: null };
+  store.beginTurn(scopeA, { remoteTurnId: 'rt-a', machineId: 'm-1' });
+  const a1 = store.recordRemoteBatch(scopeA, 'rt-a', 'm-1', [
+    { seq: 1, event: { kind: 'text', text: 'step-1' } },
+    { seq: 3, event: { kind: 'text', text: 'step-3' } },
+  ], { firstSeq: 1 });
+  assert.deepEqual(a1.map((e) => (e.event as { text: string }).text), ['step-1'], 'must hold seq 3 until gap 2 arrives');
+  const a2 = store.recordRemoteBatch(scopeA, 'rt-a', 'm-1', [
+    { seq: 2, event: { kind: 'text', text: 'step-2' } },
+    { seq: 3, event: { kind: 'text', text: 'step-3' } },
+  ], { firstSeq: 1 });
+  assert.deepEqual(a2.map((e) => (e.event as { text: string }).text), ['step-2', 'step-3'], 'must emit 2 then held 3 and ignore duplicate 3');
+  const snapA = store.snapshot(scopeA);
+  assert.deepEqual(snapA.events.map((e) => (e.event as { text: string }).text), ['step-1', 'step-2', 'step-3']);
+  assert.equal(snapA.dropped, 0);
+
+  // (b) Cross-batch mid-stream truncation/eviction: [0, 1, 3] then firstSeq=4 with [4] -> marks 2 dropped once, preserves 3 before 4!
+  const scopeB = { messageId: 'm-evict-mid', projectId: f.projectId, leadId: null };
+  store.beginTurn(scopeB, { remoteTurnId: 'rt-b', machineId: 'm-1' });
+  store.recordRemoteBatch(scopeB, 'rt-b', 'm-1', [
+    { seq: 0, event: { kind: 'text', text: 'e0' } },
+    { seq: 1, event: { kind: 'text', text: 'e1' } },
+    { seq: 3, event: { kind: 'text', text: 'e3' } },
+  ], { firstSeq: 0 });
+  store.recordRemoteBatch(scopeB, 'rt-b', 'm-1', [
+    { seq: 4, event: { kind: 'text', text: 'e4' } },
+  ], { firstSeq: 4, dropped: 4 });
+  const snapB = store.snapshot(scopeB);
+  assert.deepEqual(snapB.events.map((e) => (e.event as { text: string }).text), ['e0', 'e1', 'e3', 'e4']);
+  assert.equal(snapB.dropped, 1, 'only missing seq 2 must be counted as dropped, never double-counted as 4');
+
+  // (c) Strict remote public event field validation & redaction on store + broadcast
+  const scopeSec = { messageId: 'm-sec-valid', projectId: f.projectId, leadId: null };
+  store.beginTurn(scopeSec, { remoteTurnId: 'rt-sec', machineId: 'm-1' });
+  store.recordRemoteBatch(scopeSec, 'rt-sec', 'm-1', [
+    { seq: 0, event: { kind: 'thinking', text: 'HIDDEN_REMOTE_THOUGHT' } as any },
+    { seq: 1, event: { kind: 'tool.end', id: 'call_sec', isError: false, output: { text: 'LEAKED_BODY' }, extraSecret: 'BAD_EXTRA', reason: 'Bearer sk-remote-secret-1234567890' } as any, has_output: true, output_bytes: 11 },
+    { seq: 2, event: { kind: 'unknown_kind', payload: 'evil' } as any },
+    { seq: 3, event: { kind: 'text', text: 'ok Bearer sk-remote-secret-1234567890', leakedField: 'STRIP_ME' } as any },
+  ], { firstSeq: 0 });
+  const snapSec = store.snapshot(scopeSec);
+  assert.deepEqual(snapSec.events.map((e) => e.event.kind), ['tool.end', 'text']);
+  const secWire = JSON.stringify({ snap: snapSec, sse: published.filter((p) => p.data.message_id === 'm-sec-valid') });
+  assert.doesNotMatch(secWire, /HIDDEN_REMOTE_THOUGHT|LEAKED_BODY|BAD_EXTRA|STRIP_ME|sk-remote-secret-1234567890/);
+  assert.match(secWire, /\[REDACTED\]/);
+
+  // (d) End-to-end createRemoteLeadTurns poll cursor tests:
+  //   (d1) [1,3] -> asks event_after=1 -> [2,3] -> asks event_after=3 -> mid-stream eviction -> completes cleanly
+  //   (d2) Non-zero first_seq=5 & node-first completed with gap [5,7] -> 1 bounded catch-up poll at event_after=5 -> fills 6 or flushes without loop
+  const machineToken = 'e'.repeat(64);
+  f.ledger.joinMachine({
+    id: 'mock-cursor-node',
+    host: 'mock.local',
+    nodeId: 'mock-node-uid',
+    tokenHash: createHash('sha256').update(machineToken, 'utf8').digest('hex'),
+    platform: process.platform,
+    source: null,
+    ephemeral: false,
+  }, USER);
+  const machine = f.ledger.getMachine('mock-cursor-node')!;
+
+  async function runScriptedPolls(
+    externalId: string,
+    responses: (req: { turn_id: string; event_after?: number }, pollIndex: number) => NodeLeadTurnStatusResult,
+  ) {
+    const requestedAfter: (number | undefined)[] = [];
+    let pollIdx = 0;
+    const fakeNodes = {
+      connected: () => true,
+      reportedCapabilities: () => ({ controller_turns: true }),
+      reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
+      reportedIsolation: () => null,
+      send: async (_machineId: string, cmd: Record<string, any>) => {
+        if (cmd.kind === 'lead_turn_start') return { started: true, turn_id: cmd.turn_id, pid: 1234 };
+        if (cmd.kind === 'lead_turn_status') {
+          requestedAfter.push(cmd.event_after);
+          return responses({ turn_id: cmd.turn_id, event_after: cmd.event_after }, pollIdx++);
+        }
+        return { stopped: true, state: 'interrupted' };
+      },
+    } as any;
+    const leadTurnAuth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: () => true });
+    const remote = createRemoteLeadTurns({
+      ledger: f.ledger,
+      nodes: fakeNodes,
+      leadTurnAuth,
+      toolNamesFor: () => [],
+      pollIntervalMs: 50,
+      commandTimeoutMs: 5_000,
+      log: () => {},
+    });
+    const msg = f.ledger.receiveMessage({ channel: 'console', externalId, actor: 'console', text: externalId, projectId: f.projectId });
+    const seg = f.ledger.ensureSegment(f.projectId);
+    const ctx = f.ledger.currentContext(f.projectId) ?? f.ledger.openContext({ projectId: f.projectId, segmentId: seg.id, marker: `m-${externalId}`, launch: {}, knowledge: [] });
+    const scope = { messageId: msg.id, projectId: f.projectId, leadId: null, segmentId: seg.id };
+    const localStore = createLeadProcessStore();
+    localStore.beginTurn(scope, { machineId: machine.id });
+    const outcome = await remote.runner.runTurn({
+      projectId: f.projectId,
+      leadId: null,
+      machineId: machine.id,
+      machineUid: machine.uid,
+      localAccess: 'readonly',
+      context: ctx,
+      message: f.ledger.getMessage(msg.id),
+      attached: [],
+      prompt: 'sys',
+      material: null,
+      knowledgeCatalog: '',
+      inputText: externalId,
+      spec: { claude: ['claude'], executor: 'claude', tier: claudeTier('tier.json') },
+      turnTimeoutMs: 10_000,
+      onDraft: () => {},
+      onProcessEvents: (batch) => {
+        localStore.recordRemoteBatch(scope, batch.turnId, batch.machineId, batch.events, {
+          ...(batch.firstSeq !== undefined ? { firstSeq: batch.firstSeq } : {}),
+          ...(batch.dropped ? { dropped: batch.dropped } : {}),
+          ...(batch.flush ? { flush: true } : {}),
+        });
+      },
+    });
+    localStore.markEnded(msg.id, { finalReplyPresent: Boolean(outcome.replied) });
+    return { requestedAfter, outcome, snap: localStore.snapshot(scope) };
+  }
+
+  // (d1) [1,3] -> asks event_after=1 -> [2,3] -> asks event_after=3 -> mid-stream eviction first_seq=6, events=[6] -> completes
+  const d1 = await runScriptedPolls('cursor-d1', (req, idx) => {
+    if (idx === 0) return { turn_id: req.turn_id, state: 'running', events_first_seq: 1, events: [{ seq: 1, event: { kind: 'text', text: 's1' } }, { seq: 3, event: { kind: 'text', text: 's3' } }] };
+    if (idx === 1) return { turn_id: req.turn_id, state: 'running', events_first_seq: 1, events: [{ seq: 2, event: { kind: 'text', text: 's2' } }, { seq: 3, event: { kind: 'text', text: 's3' } }] };
+    if (idx === 2) return { turn_id: req.turn_id, state: 'running', events_first_seq: 6, events_dropped: 5, events: [{ seq: 6, event: { kind: 'text', text: 's6' } }] };
+    return { turn_id: req.turn_id, state: 'completed', final_text: 'done-d1', events_first_seq: 6, events_dropped: 5, events: [{ seq: 7, event: { kind: 'text', text: 's7' } }] };
+  });
+  assert.equal(d1.outcome.ok, true);
+  assert.deepEqual(d1.requestedAfter, [undefined, 1, 3, 6], 'poll cursor must stay contiguous at 1 until 2 arrives, then 3, then 6');
+  assert.deepEqual(d1.snap.events.map((e) => (e.event as { text: string }).text), ['s1', 's2', 's3', 's6', 's7']);
+  assert.equal(d1.snap.dropped, 2, 'seqs 4 and 5 evicted mid-stream must be recorded as dropped=2');
+
+  // (d2) Node-first settled on Poll 1 with non-zero first_seq=5, dropped=5, gap [5,7] -> 1 catch-up poll at event_after=5 fills 6!
+  const d2 = await runScriptedPolls('cursor-d2-recover', (req, idx) => {
+    if (idx === 0) return { turn_id: req.turn_id, state: 'completed', final_text: 'done-d2', events_first_seq: 5, events_dropped: 5, events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }] };
+    return { turn_id: req.turn_id, state: 'completed', final_text: 'done-d2', events_first_seq: 5, events_dropped: 5, events: [{ seq: 6, event: { kind: 'text', text: 's6' } }, { seq: 7, event: { kind: 'text', text: 's7' } }] };
+  });
+  assert.equal(d2.outcome.ok, true);
+  assert.deepEqual(d2.requestedAfter, [undefined, 5]);
+  assert.deepEqual(d2.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's6', 's7']);
+  assert.equal(d2.snap.dropped, 5);
+
+  // (d3) Node-first settled with permanently missing seq 6 -> max 1 bounded retry (no infinite loop!), marks 6 dropped, flushes 7!
+  const d3 = await runScriptedPolls('cursor-d3-unrecoverable', (req) => ({
+    turn_id: req.turn_id,
+    state: 'completed',
+    final_text: 'done-d3',
+    events_first_seq: 5,
+    events_dropped: 5,
+    events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }],
+  }));
+  assert.equal(d3.outcome.ok, true);
+  assert.deepEqual(d3.requestedAfter, [undefined, 5], 'must stop after 1 bounded retry without looping');
+  assert.deepEqual(d3.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(d3.snap.dropped, 6, '5 pre-attach + 1 unrecoverable missing seq 6');
+});
+
+test('Long-turn auxiliary collection bounds: seenKeys, seenSourceSeq, nativeTools, tychoTools, evictedOutputs, and pendingRemote stay strictly bounded', () => {
+  const cap = 48;
+  const maxEvents = 24;
+  const store = createLeadProcessStore({
+    limits: {
+      maxEventsPerTurn: maxEvents,
+      maxTurnBytes: 16 * 1024,
+      maxTurnResultsBytes: 1024,
+      maxAuxEntries: cap,
+    },
+  });
+  const scope = { messageId: 'm-long-aux', projectId: 'p-1', leadId: null };
+  store.beginTurn(scope, { sourceKey: 'ctx-long' });
+  for (let i = 0; i < 600; i += 1) {
+    // Interleave native tool calls, Tycho MCP calls, explicit dedupe keys, distinct source keys, and remote gaps
+    store.ingestLocalLine(scope, 'ctx-long', JSON.stringify({
+      type: 'assistant',
+      message: { content: [
+        { type: 'tool_use', id: `nat_${i}`, name: 'Read', input: { file_path: `f-${i}.txt` } },
+        { type: 'tool_use', id: `ty_${i}`, name: 'mcp__tycho__list_tasks', input: {} },
+      ] },
+    }));
+    store.ingestLocalLine(scope, 'ctx-long', JSON.stringify({
+      type: 'user',
+      message: { content: [
+        { type: 'tool_result', tool_use_id: `nat_${i}`, content: `OUTPUT_${i}_${'x'.repeat(120)}`, is_error: false },
+        { type: 'tool_result', tool_use_id: `ty_${i}`, content: '[]', is_error: false },
+      ] },
+    }));
+    store.recordNativeEvent(
+      scope,
+      { event: { kind: 'text', text: `k-${i}` }, source: 'native' },
+      { sourceKey: `src-${i}`, sourceSeq: 1, dedupeKey: `dedupe-${i}` },
+    );
+  }
+  // Also flood remote gap pending buffer without filling seq 0
+  store.recordRemoteBatch(
+    scope,
+    'rt-flood',
+    'm-1',
+    Array.from({ length: 200 }, (_, i) => ({ seq: i + 1, event: { kind: 'text' as const, text: `gap-${i}` } })),
+    { firstSeq: 0 },
+  );
+  const st = store.stats();
+  assert.ok(st.totalEvents <= maxEvents, `events ${st.totalEvents} > ${maxEvents}`);
+  assert.ok(st.totalSeenKeys <= cap, `seenKeys ${st.totalSeenKeys} > ${cap}`);
+  assert.ok(st.totalSeenSources <= cap, `seenSources ${st.totalSeenSources} > ${cap}`);
+  assert.ok(st.totalPendingRemote <= cap, `pendingRemote ${st.totalPendingRemote} > ${cap}`);
+  assert.ok(st.totalTrackedTools <= cap * 2, `trackedTools ${st.totalTrackedTools} > ${cap * 2}`);
+  assert.ok(st.totalResults <= cap, `results ${st.totalResults} > ${cap}`);
+  assert.ok(st.totalResultBytes <= 1024, `resultBytes ${st.totalResultBytes} > 1024`);
+
+  // Node turn process buffer auxiliary bounds (`evictedOutputs`, `outputs`, `nativeTools`, `tychoTools`)
+  const nodeBuf = createNodeTurnProcessBuffer({
+    limits: {
+      maxEventsPerTurn: maxEvents,
+      maxTurnBytes: 16 * 1024,
+      maxTurnResultsBytes: 512,
+      maxAuxEntries: cap,
+    },
+  });
+  for (let i = 0; i < 600; i += 1) {
+    nodeBuf.ingest(claudeAdapter.parse(JSON.stringify({
+      type: 'assistant',
+      message: { content: [
+        { type: 'tool_use', id: `n_${i}`, name: 'Read', input: { file_path: `n-${i}.txt` } },
+        { type: 'tool_use', id: `t_${i}`, name: 'mcp__tycho__list_tasks', input: {} },
+      ] },
+    })));
+    nodeBuf.ingest(claudeAdapter.parse(JSON.stringify({
+      type: 'user',
+      message: { content: [
+        { type: 'tool_result', tool_use_id: `n_${i}`, content: `NODE_OUT_${i}_${'y'.repeat(120)}`, is_error: false },
+        { type: 'tool_result', tool_use_id: `t_${i}`, content: '[]', is_error: false },
+      ] },
+    })));
+  }
+  const nst = nodeBuf.stats();
+  assert.ok(nst.events <= maxEvents, `node events ${nst.events} > ${maxEvents}`);
+  assert.ok(nst.outputs <= cap, `node outputs ${nst.outputs} > ${cap}`);
+  assert.ok(nst.outputsBytes <= 512, `node outputsBytes ${nst.outputsBytes} > 512`);
+  assert.ok(nst.evictedOutputs <= cap, `node evictedOutputs ${nst.evictedOutputs} > ${cap}`);
+  assert.ok(nst.trackedNativeTools <= cap, `node nativeTools ${nst.trackedNativeTools} > ${cap}`);
+  assert.ok(nst.trackedTychoTools <= cap, `node tychoTools ${nst.trackedTychoTools} > ${cap}`);
 });

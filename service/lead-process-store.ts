@@ -1,15 +1,26 @@
 // Ephemeral, strictly bounded per-turn public process store for Local & Remote Leads on Host.
 // No SQLite tables and no disk persistence are enabled in production (`persistence` defaults to undefined).
 // Native Harness events (`claudeAdapter.parse`) and Host-admitted Tycho MCP `router_call` steps
-// share one monotonic per-turn `seq`, deduplicated by verifiable source keys/sequences, while
-// native tool outputs stay behind authorized on-demand reads and never travel over SSE.
+// share one monotonic per-turn `seq`, deduplicated and ordered via bounded contiguous sequence tracking,
+// while native tool outputs stay behind authorized on-demand reads and never travel over SSE.
 import { claudeAdapter } from '../adapters/claude.ts';
 import type { NormalizedEvent, ToolOutput } from '../shared/adapter-types.ts';
 import type { SseRouterStepPayload } from '../shared/contracts/sse.ts';
 import {
+  addBoundedSet,
+  clipUtf8Text,
+  createBoundedEventRing,
+  createBoundedResultCache,
+  createContiguousSeqTracker,
   createLeadPublicTracker,
   LEAD_PROCESS_LIMITS,
-  utf8ByteLength,
+  redactPublicText,
+  sanitizePublicProcessEvent,
+  sanitizeToolOutput,
+  setBoundedMap,
+  type BoundedEventRing,
+  type BoundedResultCache,
+  type ContiguousSeqTracker,
   type LeadProcessEvent,
   type LeadProcessLimits,
   type LeadProcessResultRead,
@@ -44,8 +55,7 @@ export interface LeadProcessPersistenceRecord {
 }
 
 // Optional persistence hook — ALWAYS `undefined` in product runtime (Storage Gate).
-// Used solely by isolated temporary fixture prototypes to verify persistence capacity,
-// redaction, truncation, legacy missing history, cleanup, and rollback without touching production.
+// Used solely by isolated temporary fixture prototypes without touching production.
 export interface LeadProcessPersistenceHook {
   save(record: LeadProcessPersistenceRecord): void;
   load(messageId: string): LeadProcessPersistenceRecord | null;
@@ -59,31 +69,22 @@ export type RemoteOutputReader = (
   callId: string,
 ) => Promise<NodeLeadTurnOutputResult | null>;
 
-interface StoredResult {
-  output?: ToolOutput;
-  reasonText?: string;
-  bytes: number;
-}
-
 interface TurnEntry {
   messageId: string;
   projectId: string;
   leadId: string | null;
   segmentId: string | null;
-  events: LeadProcessEvent[];
-  eventBytes: number;
-  firstSeq: number;
+  ring: BoundedEventRing<LeadProcessEvent>;
+  results: BoundedResultCache;
   nextSeq: number;
-  dropped: number;
   toolCount: number;
   ended: boolean;
   endedAt: number | null;
   finalReplyPresent: boolean;
   terminalMarked: boolean;
   seenSourceSeq: Map<string, number>;
+  remoteTrackers: Map<string, ContiguousSeqTracker<NodeLeadTurnProcessEvent>>;
   seenKeys: Set<string>;
-  results: Map<string, StoredResult>;
-  resultsBytes: number;
   remoteTurnId: string | null;
   remoteMachineId: string | null;
   tracker?: LeadPublicTracker;
@@ -98,11 +99,30 @@ export interface LeadProcessStoreOptions {
   persistence?: LeadProcessPersistenceHook;
 }
 
+export interface LeadProcessStoreStats {
+  turns: number;
+  evictedTurns: number;
+  totalEvents: number;
+  totalEventBytes: number;
+  totalResults: number;
+  totalResultBytes: number;
+  totalSeenKeys: number;
+  totalSeenSources: number;
+  totalPendingRemote: number;
+  totalTrackedTools: number;
+}
+
 export interface LeadProcessStore {
   beginTurn(scope: LeadTurnScope, opts?: { sourceKey?: string; hide?: (s: string) => string; remoteTurnId?: string; machineId?: string }): void;
   ingestLocalLine(scope: LeadTurnScope, sourceKey: string, line: string, hide?: (s: string) => string): void;
   recordNativeEvent(scope: LeadTurnScope, item: SanitizedLeadEvent, opts?: { sourceKey?: string; sourceSeq?: number; dedupeKey?: string }): LeadProcessEvent | null;
-  recordRemoteBatch(scope: LeadTurnScope, remoteTurnId: string, machineId: string, batch: readonly NodeLeadTurnProcessEvent[], opts?: { dropped?: number }): LeadProcessEvent[];
+  recordRemoteBatch(
+    scope: LeadTurnScope,
+    remoteTurnId: string,
+    machineId: string,
+    batch: readonly NodeLeadTurnProcessEvent[],
+    opts?: { firstSeq?: number; dropped?: number; flush?: boolean },
+  ): LeadProcessEvent[];
   recordTychoStep(row: RouterStepRow, phase: 'start' | 'end', opts?: { turnCount?: number }): LeadProcessEvent | null;
   markEnded(messageId: string, opts: { finalReplyPresent: boolean; interrupted?: boolean; abnormalError?: string }): void;
   summary(messageId: string, scope?: { projectId: string; leadId: string | null }): LeadProcessSummary | undefined;
@@ -116,14 +136,10 @@ export interface LeadProcessStore {
   ): Promise<LeadProcessResultRead>;
   clearProject(projectId: string): void;
   evictExpired(at?: number): void;
-  stats(): { turns: number; totalEvents: number; totalEventBytes: number; totalResultBytes: number };
+  stats(): LeadProcessStoreStats;
 }
 
 const EVICTED_HISTORY_CAP = 256;
-
-function approxEventBytes(item: LeadProcessEvent): number {
-  return utf8ByteLength(JSON.stringify(item));
-}
 
 function scopeMatches(entry: { projectId: string; leadId: string | null }, scope: { projectId: string; leadId: string | null }): boolean {
   return entry.projectId === scope.projectId && entry.leadId === scope.leadId;
@@ -136,23 +152,15 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   const persistence = options.persistence;
   const turns = new Map<string, TurnEntry>();
   const evicted = new Set<string>();
-
-  function rememberEvicted(messageId: string): void {
-    evicted.delete(messageId);
-    evicted.add(messageId);
-    while (evicted.size > EVICTED_HISTORY_CAP) {
-      const oldest = evicted.values().next().value;
-      if (oldest === undefined) break;
-      evicted.delete(oldest);
-    }
-  }
+  const maxPendingPerRemote = Math.min(limits.maxEventsPerTurn, limits.maxAuxEntries);
+  const maxRemoteTrackersPerTurn = Math.min(limits.maxAuxEntries, 64);
 
   function evictIfNeeded(at = now()): void {
     const cutoff = at - limits.endedTtlMs;
     for (const [id, entry] of turns) {
       if (entry.ended && entry.endedAt !== null && entry.endedAt <= cutoff) {
         turns.delete(id);
-        rememberEvicted(id);
+        addBoundedSet(evicted, id, EVICTED_HISTORY_CAP);
       }
     }
     if (turns.size <= limits.maxTurns) return;
@@ -162,7 +170,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     while (turns.size > limits.maxTurns && endedEntries.length > 0) {
       const oldest = endedEntries.shift()!;
       turns.delete(oldest.messageId);
-      rememberEvicted(oldest.messageId);
+      addBoundedSet(evicted, oldest.messageId, EVICTED_HISTORY_CAP);
     }
   }
 
@@ -175,20 +183,17 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         projectId: scope.projectId,
         leadId: scope.leadId,
         segmentId: scope.segmentId ?? null,
-        events: [],
-        eventBytes: 0,
-        firstSeq: 0,
+        ring: createBoundedEventRing<LeadProcessEvent>(limits),
+        results: createBoundedResultCache(limits),
         nextSeq: 0,
-        dropped: 0,
         toolCount: 0,
         ended: false,
         endedAt: null,
         finalReplyPresent: false,
         terminalMarked: false,
         seenSourceSeq: new Map(),
+        remoteTrackers: new Map(),
         seenKeys: new Set(),
-        results: new Map(),
-        resultsBytes: 0,
         remoteTurnId: null,
         remoteMachineId: null,
       };
@@ -200,31 +205,10 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     return entry;
   }
 
-  function storeResult(entry: TurnEntry, callId: string, output?: ToolOutput, reasonText?: string): void {
-    const bytes = (output ? utf8ByteLength(output.text) : 0) + (reasonText ? utf8ByteLength(reasonText) : 0);
-    if (bytes <= 0) return;
-    const existing = entry.results.get(callId);
-    if (existing) {
-      entry.resultsBytes -= existing.bytes;
-      entry.results.delete(callId);
-    }
-    while (entry.resultsBytes + bytes > limits.maxTurnResultsBytes && entry.results.size > 0) {
-      const oldestKey = entry.results.keys().next().value;
-      if (oldestKey === undefined) break;
-      const oldest = entry.results.get(oldestKey)!;
-      entry.resultsBytes -= oldest.bytes;
-      entry.results.delete(oldestKey);
-    }
-    if (bytes <= limits.maxTurnResultsBytes) {
-      entry.results.set(callId, { ...(output ? { output } : {}), ...(reasonText ? { reasonText } : {}), bytes });
-      entry.resultsBytes += bytes;
-    }
-  }
-
   function persistTurn(entry: TurnEntry): void {
     if (!persistence) return;
     const results: Record<string, { output?: ToolOutput; reasonText?: string }> = {};
-    for (const [id, rec] of entry.results) {
+    for (const [id, rec] of entry.results.entries()) {
       results[id] = { ...(rec.output ? { output: rec.output } : {}), ...(rec.reasonText ? { reasonText: rec.reasonText } : {}) };
     }
     persistence.save({
@@ -232,12 +216,12 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       projectId: entry.projectId,
       leadId: entry.leadId,
       segmentId: entry.segmentId,
-      firstSeq: entry.firstSeq,
+      firstSeq: entry.ring.firstSeq(),
       nextSeq: entry.nextSeq,
-      dropped: entry.dropped,
+      dropped: entry.ring.dropped(),
       ended: entry.ended,
       finalReplyPresent: entry.finalReplyPresent,
-      events: [...entry.events],
+      events: [...entry.ring.items()],
       ...(Object.keys(results).length > 0 ? { results } : {}),
     });
   }
@@ -250,26 +234,18 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     const seq = entry.nextSeq;
     entry.nextSeq += 1;
     if (event.kind === 'tool.start') entry.toolCount += 1;
+    const hasOutput = meta.hasOutput === true && event.kind === 'tool.end';
+    const outputBytes = hasOutput && typeof meta.outputBytes === 'number' && Number.isSafeInteger(meta.outputBytes) && meta.outputBytes >= 0
+      ? meta.outputBytes
+      : undefined;
     const item: LeadProcessEvent = {
       seq,
       event,
       source: meta.source,
-      ...(meta.hasOutput ? { has_output: true as const } : {}),
-      ...(meta.outputBytes !== undefined ? { output_bytes: meta.outputBytes } : {}),
+      ...(hasOutput ? { has_output: true as const } : {}),
+      ...(outputBytes !== undefined ? { output_bytes: outputBytes } : {}),
     };
-    const size = approxEventBytes(item);
-    entry.events.push(item);
-    entry.eventBytes += size;
-    while (
-      entry.events.length > 1
-      && (entry.events.length > limits.maxEventsPerTurn || entry.eventBytes > limits.maxTurnBytes)
-    ) {
-      const removed = entry.events.shift()!;
-      entry.eventBytes = Math.max(0, entry.eventBytes - approxEventBytes(removed));
-      entry.dropped += 1;
-      entry.firstSeq = entry.events[0]!.seq;
-    }
-    if (entry.events.length === 1 && entry.dropped === 0) entry.firstSeq = item.seq;
+    entry.ring.push(item);
 
     const turnCount = meta.turnCountOverride !== undefined
       ? Math.max(meta.turnCountOverride, entry.toolCount)
@@ -287,6 +263,43 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     });
     persistTurn(entry);
     return item;
+  }
+
+  function appendValidatedRemote(entry: TurnEntry, ready: readonly { seq: number; value: NodeLeadTurnProcessEvent }[]): LeadProcessEvent[] {
+    const added: LeadProcessEvent[] = [];
+    for (const { value } of ready) {
+      const safe = sanitizePublicProcessEvent(value.event, { limits });
+      if (!safe) continue;
+      added.push(appendEvent(entry, safe, {
+        source: 'native',
+        hasOutput: value.has_output === true,
+        outputBytes: value.output_bytes,
+      }));
+    }
+    return added;
+  }
+
+  function makeSnapshot(
+    scope: { messageId: string; turnMessageId?: string },
+    rec: { firstSeq: number; nextSeq: number; dropped: number; ended: boolean; finalReplyPresent: boolean; events: readonly LeadProcessEvent[] },
+    opts?: { afterSeq?: number; ended?: boolean; finalReplyPresent?: boolean },
+  ): LeadProcessSnapshot {
+    const turnId = scope.turnMessageId ?? scope.messageId;
+    const events = opts?.afterSeq === undefined
+      ? [...rec.events]
+      : rec.events.filter((e) => e.seq > opts.afterSeq!);
+    return {
+      message_id: scope.messageId,
+      turn_message_id: turnId,
+      available: true,
+      persisted: persistence !== undefined,
+      first_seq: rec.firstSeq,
+      next_seq: rec.nextSeq,
+      dropped: rec.dropped,
+      ended: Boolean(opts?.ended || rec.ended),
+      final_reply_present: Boolean(opts?.finalReplyPresent || rec.finalReplyPresent),
+      events,
+    };
   }
 
   return {
@@ -318,10 +331,9 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         entry.trackerKey = sourceKey;
         entry.tracker = createLeadPublicTracker({ ...(hide ? { hide } : {}), limits });
       }
-      const sanitized = entry.tracker.ingest(parsed, raw);
-      for (const item of sanitized) {
+      for (const item of entry.tracker.ingest(parsed, raw)) {
         if (item.event.kind === 'tool.end' && item.nativeOutput) {
-          storeResult(entry, item.event.id, item.nativeOutput, item.event.reason);
+          entry.results.set(item.event.id, item.nativeOutput, item.event.reason);
         }
         appendEvent(entry, item.event, {
           source: item.source,
@@ -336,19 +348,23 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       if (opts?.sourceKey !== undefined && opts.sourceSeq !== undefined) {
         const seen = entry.seenSourceSeq.get(opts.sourceKey) ?? -1;
         if (opts.sourceSeq <= seen) return null;
-        entry.seenSourceSeq.set(opts.sourceKey, opts.sourceSeq);
+        const cap = Math.max(1, limits.maxAuxEntries - entry.remoteTrackers.size);
+        setBoundedMap(entry.seenSourceSeq, opts.sourceKey, opts.sourceSeq, cap);
       }
       if (opts?.dedupeKey) {
         if (entry.seenKeys.has(opts.dedupeKey)) return null;
-        entry.seenKeys.add(opts.dedupeKey);
+        addBoundedSet(entry.seenKeys, opts.dedupeKey, limits.maxAuxEntries);
       }
-      if (item.event.kind === 'tool.end' && item.nativeOutput) {
-        storeResult(entry, item.event.id, item.nativeOutput, item.event.reason);
+      const safe = sanitizePublicProcessEvent(item.event, { limits });
+      if (!safe) return null;
+      const outRes = safe.kind === 'tool.end' ? sanitizeToolOutput(item.nativeOutput, { limits }) : undefined;
+      if (safe.kind === 'tool.end' && outRes) {
+        entry.results.set(safe.id, outRes.output, safe.reason);
       }
-      return appendEvent(entry, item.event, {
+      return appendEvent(entry, safe, {
         source: item.source,
-        hasOutput: item.nativeOutput !== undefined,
-        outputBytes: item.outputBytes,
+        hasOutput: outRes !== undefined,
+        outputBytes: item.outputBytes ?? outRes?.rawBytes,
       });
     },
 
@@ -356,41 +372,36 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = ensureTurn(scope);
       entry.remoteTurnId = remoteTurnId;
       entry.remoteMachineId = machineId;
-      if (opts?.dropped && opts.dropped > 0 && entry.seenSourceSeq.get(remoteTurnId) === undefined) {
-        entry.dropped += opts.dropped;
-      }
-      const added: LeadProcessEvent[] = [];
-      const sorted = [...batch].sort((a, b) => a.seq - b.seq);
-      for (const item of sorted) {
-        if (!Number.isSafeInteger(item.seq) || item.seq < 0) continue;
-        const seen = entry.seenSourceSeq.get(remoteTurnId) ?? -1;
-        if (item.seq <= seen) continue;
-        entry.seenSourceSeq.set(remoteTurnId, item.seq);
-        if (item.event.kind === 'thinking' || item.event.kind === 'usage' || item.event.kind === 'quota') continue;
-        // Defense-in-depth: strip any unexpected `output` body from remote broadcast events.
-        let safeEvent: NormalizedEvent = item.event;
-        if (safeEvent.kind === 'tool.end' && safeEvent.output !== undefined) {
-          const { output: _dropped, ...rest } = safeEvent;
-          safeEvent = rest;
+      let tracker = entry.remoteTrackers.get(remoteTurnId);
+      if (!tracker) {
+        tracker = createContiguousSeqTracker<NodeLeadTurnProcessEvent>({ maxPending: maxPendingPerRemote });
+        setBoundedMap(entry.remoteTrackers, remoteTurnId, tracker, maxRemoteTrackersPerTurn);
+        while (entry.seenSourceSeq.size + entry.remoteTrackers.size > limits.maxAuxEntries && entry.seenSourceSeq.size > 0) {
+          const oldest = entry.seenSourceSeq.keys().next().value;
+          if (oldest === undefined) break;
+          entry.seenSourceSeq.delete(oldest);
         }
-        added.push(appendEvent(entry, safeEvent, {
-          source: 'native',
-          hasOutput: item.has_output === true,
-          outputBytes: item.output_bytes,
-        }));
       }
-      return added;
+      const pushed = tracker.push(
+        batch.map((each) => ({ seq: each.seq, value: each })),
+        {
+          ...(opts?.firstSeq !== undefined ? { firstSeq: opts.firstSeq } : {}),
+          ...(opts?.dropped !== undefined ? { initialDropped: opts.dropped } : {}),
+          ...(opts?.flush ? { flush: true } : {}),
+        },
+      );
+      if (pushed.droppedGaps > 0) {
+        entry.ring.addDropped(pushed.droppedGaps);
+        persistTurn(entry);
+      }
+      return appendValidatedRemote(entry, pushed.ready);
     },
 
     recordTychoStep(row, phase, opts) {
       const key = `tycho:${row.id}:${phase}`;
-      const entry = ensureTurn({
-        messageId: row.message_id,
-        projectId: row.project_id,
-        leadId: row.lead_id,
-      });
+      const entry = ensureTurn({ messageId: row.message_id, projectId: row.project_id, leadId: row.lead_id });
       if (entry.seenKeys.has(key)) return null;
-      entry.seenKeys.add(key);
+      addBoundedSet(entry.seenKeys, key, limits.maxAuxEntries);
       const wire = routerStepEvent(row, phase);
       return appendEvent(entry, wire.event, {
         source: 'tycho',
@@ -401,18 +412,25 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     markEnded(messageId, opts) {
       const entry = turns.get(messageId);
       if (!entry) return;
+      for (const tracker of entry.remoteTrackers.values()) {
+        if (!tracker.hasGap()) continue;
+        const flushed = tracker.push([], { flush: true });
+        if (flushed.droppedGaps > 0) entry.ring.addDropped(flushed.droppedGaps);
+        appendValidatedRemote(entry, flushed.ready);
+      }
       if (!entry.terminalMarked) {
         entry.terminalMarked = true;
         if (opts.interrupted) {
           appendEvent(entry, { kind: 'interrupted' }, { source: 'native' });
         } else if (opts.abnormalError) {
-          appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: opts.abnormalError }, { source: 'native' });
+          appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: clipUtf8Text(redactPublicText(opts.abnormalError), limits.maxReasonBytes).text }, { source: 'native' });
         }
       }
       entry.ended = true;
       entry.endedAt = now();
       entry.finalReplyPresent = opts.finalReplyPresent;
       entry.tracker = undefined;
+      // Keep flushed remote trackers' contiguous watermarks until turn eviction so late replays remain deduplicated.
       persistTurn(entry);
       evictIfNeeded();
     },
@@ -422,15 +440,13 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = turns.get(messageId);
       if (entry) {
         if (scope && !scopeMatches(entry, scope)) return undefined;
-        if (entry.events.length === 0 && entry.dropped === 0) return undefined;
-        return { count: entry.events.length + entry.dropped, tool_count: entry.toolCount, available: true };
+        const total = entry.ring.items().length + entry.ring.dropped();
+        return total === 0 ? undefined : { count: total, tool_count: entry.toolCount, available: true };
       }
-      if (persistence) {
-        const saved = persistence.load(messageId);
-        if (saved && (!scope || scopeMatches(saved, scope))) {
-          const toolCount = saved.events.filter((e) => e.event.kind === 'tool.start').length;
-          return { count: saved.events.length + saved.dropped, tool_count: toolCount, available: true };
-        }
+      const saved = persistence?.load(messageId);
+      if (saved && (!scope || scopeMatches(saved, scope))) {
+        const toolCount = saved.events.filter((e) => e.event.kind === 'tool.start').length;
+        return { count: saved.events.length + saved.dropped, tool_count: toolCount, available: true };
       }
       return undefined;
     },
@@ -440,44 +456,17 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const turnId = scope.turnMessageId ?? scope.messageId;
       const entry = turns.get(turnId);
       if (entry && scopeMatches(entry, scope)) {
-        const afterSeq = opts?.afterSeq;
-        const events = afterSeq === undefined
-          ? [...entry.events]
-          : entry.events.filter((e) => e.seq > afterSeq);
-        return {
-          message_id: scope.messageId,
-          turn_message_id: turnId,
-          available: true,
-          persisted: persistence !== undefined,
-          first_seq: entry.firstSeq,
-          next_seq: entry.nextSeq,
-          dropped: entry.dropped,
-          ended: Boolean(opts?.ended || entry.ended),
-          final_reply_present: Boolean(opts?.finalReplyPresent || entry.finalReplyPresent),
-          events,
-        };
+        return makeSnapshot(scope, {
+          firstSeq: entry.ring.firstSeq(),
+          nextSeq: entry.nextSeq,
+          dropped: entry.ring.dropped(),
+          ended: entry.ended,
+          finalReplyPresent: entry.finalReplyPresent,
+          events: entry.ring.items(),
+        }, opts);
       }
-      if (persistence) {
-        const saved = persistence.load(turnId);
-        if (saved && scopeMatches(saved, scope)) {
-          const afterSeq = opts?.afterSeq;
-          const events = afterSeq === undefined
-            ? [...saved.events]
-            : saved.events.filter((e) => e.seq > afterSeq);
-          return {
-            message_id: scope.messageId,
-            turn_message_id: turnId,
-            available: true,
-            persisted: true,
-            first_seq: saved.firstSeq,
-            next_seq: saved.nextSeq,
-            dropped: saved.dropped,
-            ended: opts?.ended ?? saved.ended,
-            final_reply_present: opts?.finalReplyPresent ?? saved.finalReplyPresent,
-            events,
-          };
-        }
-      }
+      const saved = persistence?.load(turnId);
+      if (saved && scopeMatches(saved, scope)) return makeSnapshot(scope, saved, opts);
       return {
         message_id: scope.messageId,
         turn_message_id: turnId,
@@ -511,22 +500,25 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
             ...(local.reasonText ? { reason_text: local.reasonText } : {}),
           };
         }
+        if (entry.results.isEvicted(callId)) {
+          return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'evicted' };
+        }
         if (entry.remoteTurnId && entry.remoteMachineId && options.remoteOutputReader) {
           try {
             const remote = await options.remoteOutputReader(entry.remoteMachineId, entry.remoteTurnId, callId);
-            if (!remote) {
-              return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'node_offline' };
-            }
-            if (!remote.found) {
-              return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: remote.reason ?? 'not_found' };
-            }
+            if (!remote) return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'node_offline' };
+            if (!remote.found) return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: remote.reason ?? 'not_found' };
+            const safeOut = sanitizeToolOutput(remote.output, { limits })?.output;
+            const safeReason = typeof remote.reason_text === 'string' && remote.reason_text !== ''
+              ? clipUtf8Text(redactPublicText(remote.reason_text), limits.maxReasonBytes).text
+              : undefined;
             return {
               message_id: scope.messageId,
               call_id: callId,
               source: 'native',
               available: true,
-              ...(remote.output ? { output: remote.output } : {}),
-              ...(remote.reason_text ? { reason_text: remote.reason_text } : {}),
+              ...(safeOut ? { output: safeOut } : {}),
+              ...(safeReason ? { reason_text: safeReason } : {}),
             };
           } catch {
             return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'unsupported' };
@@ -534,22 +526,12 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         }
         return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'no_output' };
       }
-      if (persistence) {
-        const saved = persistence.load(scope.messageId);
-        if (saved && scopeMatches(saved, scope)) {
-          const item = saved.results?.[callId];
-          if (item) {
-            return {
-              message_id: scope.messageId,
-              call_id: callId,
-              source: 'native',
-              available: true,
-              ...(item.output ? { output: item.output } : {}),
-              ...(item.reasonText ? { reason_text: item.reasonText } : {}),
-            };
-          }
-          return { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'no_output' };
-        }
+      const saved = persistence?.load(scope.messageId);
+      if (saved && scopeMatches(saved, scope)) {
+        const item = saved.results?.[callId];
+        return item
+          ? { message_id: scope.messageId, call_id: callId, source: 'native', available: true, ...(item.output ? { output: item.output } : {}), ...(item.reasonText ? { reason_text: item.reasonText } : {}) }
+          : { message_id: scope.messageId, call_id: callId, source: 'native', available: false, reason: 'no_output' };
       }
       return {
         message_id: scope.messageId,
@@ -572,13 +554,37 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     stats() {
       let totalEvents = 0;
       let totalEventBytes = 0;
+      let totalResults = 0;
       let totalResultBytes = 0;
+      let totalSeenKeys = 0;
+      let totalSeenSources = 0;
+      let totalPendingRemote = 0;
+      let totalTrackedTools = 0;
       for (const entry of turns.values()) {
-        totalEvents += entry.events.length;
-        totalEventBytes += entry.eventBytes;
-        totalResultBytes += entry.resultsBytes;
+        totalEvents += entry.ring.items().length;
+        totalEventBytes += entry.ring.bytes();
+        totalResults += entry.results.size();
+        totalResultBytes += entry.results.bytes();
+        totalSeenKeys += entry.seenKeys.size;
+        totalSeenSources += entry.seenSourceSeq.size + entry.remoteTrackers.size;
+        for (const rt of entry.remoteTrackers.values()) totalPendingRemote += rt.pendingCount();
+        if (entry.tracker) {
+          const ts = entry.tracker.stats();
+          totalTrackedTools += ts.nativeTools + ts.tychoTools;
+        }
       }
-      return { turns: turns.size, totalEvents, totalEventBytes, totalResultBytes };
+      return {
+        turns: turns.size,
+        evictedTurns: evicted.size,
+        totalEvents,
+        totalEventBytes,
+        totalResults,
+        totalResultBytes,
+        totalSeenKeys,
+        totalSeenSources,
+        totalPendingRemote,
+        totalTrackedTools,
+      };
     },
   };
 }

@@ -38,7 +38,9 @@ export interface RemoteLeadTurnRunner {
       turnId: string;
       machineId: string;
       events: readonly NodeLeadTurnProcessEvent[];
+      firstSeq?: number;
       dropped?: number;
+      flush?: boolean;
     }) => void;
     onStatusUnknown?: (unknown: boolean) => void;
     onSteerOutcomes?: (outcomes: readonly NodeLeadTurnSteerSettlement[]) => void;

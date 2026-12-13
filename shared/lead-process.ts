@@ -2,7 +2,7 @@
 // Shared across Host (`service/`), Node (`node/`), and Console (`console/`) with zero runtime deps.
 // Only authorized public facts enter this stream: never hidden reasoning (`thinking`), raw logs,
 // system prompts, credentials, or tool output bodies (native tool outputs stay behind on-demand reads).
-import type { FileChange, NormalizedEvent, ToolCall, ToolOutput } from './adapter-types.ts';
+import type { DiagnosticLevel, FileChange, NormalizedEvent, ReadingError, ToolCall, ToolCategory, ToolOutput } from './adapter-types.ts';
 import { t } from './i18n.ts';
 import { ROUTER_RECEIPT } from './trajectory.ts';
 
@@ -57,6 +57,7 @@ export interface LeadProcessLimits {
   maxReasonBytes: number;
   maxOutputBytes: number;
   maxTurnResultsBytes: number;
+  maxAuxEntries: number;
   endedTtlMs: number;
 }
 
@@ -71,12 +72,17 @@ export const LEAD_PROCESS_LIMITS: LeadProcessLimits = {
   maxReasonBytes: 600,
   maxOutputBytes: 16 * 1024,
   maxTurnResultsBytes: 64 * 1024,
+  maxAuxEntries: 1024,
   endedTtlMs: 30 * 60_000,
 };
 
 const TYCHO_MCP_PREFIX = /^mcp__?tycho__?/i;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
+const VALID_CATEGORIES = new Set<ToolCategory>(['read', 'edit', 'run', 'search', 'other']);
+const VALID_FILE_OPS = new Set<NonNullable<FileChange['op']>>(['add', 'update', 'delete']);
+const VALID_DIAG_LEVELS = new Set<DiagnosticLevel>(['recovering', 'warning', 'fatal']);
+const VALID_CAUSES = new Set<ReadingError['kind']>(['quota', 'auth', 'network', 'other']);
 
 export function isTychoMcpToolName(name: string): boolean {
   return TYCHO_MCP_PREFIX.test(name.trim());
@@ -88,6 +94,29 @@ export function stripTychoMcpPrefix(name: string): string {
 
 export function utf8ByteLength(text: string): number {
   return UTF8_ENCODER.encode(text).byteLength;
+}
+
+// FIFO/LRU bounded Set & Map helpers so auxiliary tracking collections stay O(1)-capped on long turns.
+export function addBoundedSet<T>(set: Set<T>, value: T, cap: number): void {
+  const limit = Math.max(1, cap);
+  set.delete(value);
+  set.add(value);
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+export function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, cap: number): void {
+  const limit = Math.max(1, cap);
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
 }
 
 // UTF-8 safe head/tail clipping (25% head, 75% tail), mirroring `runner/display.ts` without Buffer.
@@ -123,6 +152,148 @@ export function redactPublicText(text: string, hide?: (s: string) => string): st
   return out;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function sanitizeToolCall(raw: unknown, redact: (s: string) => string, limits: LeadProcessLimits): ToolCall | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const category = typeof raw.category === 'string' && VALID_CATEGORIES.has(raw.category as ToolCategory)
+    ? (raw.category as ToolCategory)
+    : undefined;
+  const name = nonEmptyString(raw.name);
+  const title = nonEmptyString(raw.title);
+  if (!category || !name || !title) return undefined;
+  const input = nonEmptyString(raw.input);
+  const paths = Array.isArray(raw.paths)
+    ? raw.paths.filter((p): p is string => typeof p === 'string' && p !== '').slice(0, 16).map((p) => clipStr(redact(p), limits.maxTitleBytes))
+    : [];
+  return {
+    category,
+    name: clipStr(redact(name), 120),
+    title: clipStr(redact(title), limits.maxTitleBytes),
+    ...(input === undefined ? {} : { input: clipStr(redact(input), limits.maxInputBytes) }),
+    ...(paths.length === 0 ? {} : { paths }),
+  };
+}
+
+function stripPatchChanges(raw: unknown, redact: (s: string) => string, limits: LeadProcessLimits): FileChange[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cleaned: FileChange[] = [];
+  for (const entry of raw.slice(0, 32)) {
+    if (!isPlainRecord(entry)) continue;
+    const path = nonEmptyString(entry.path);
+    if (!path) continue;
+    const op = typeof entry.op === 'string' && VALID_FILE_OPS.has(entry.op as NonNullable<FileChange['op']>)
+      ? (entry.op as NonNullable<FileChange['op']>)
+      : undefined;
+    cleaned.push({ path: clipStr(redact(path), limits.maxTitleBytes), ...(op ? { op } : {}) });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+// Strict whitelist & field validator for public Lead process events. Always builds a fresh object
+// containing only verified public fields (strips extra fields, output bodies, patches, thinking, usage, quota).
+export function sanitizePublicProcessEvent(
+  raw: unknown,
+  opts: { redact?: (s: string) => string; limits?: LeadProcessLimits } = {},
+): NormalizedEvent | null {
+  if (!isPlainRecord(raw) || typeof raw.kind !== 'string') return null;
+  const limits = opts.limits ?? LEAD_PROCESS_LIMITS;
+  const redact = opts.redact ?? ((s: string) => redactPublicText(s));
+  switch (raw.kind) {
+    case 'text': {
+      const text = nonEmptyString(raw.text);
+      if (!text) return null;
+      const safe = clipStr(redact(text), limits.maxTextBytes);
+      return safe ? { kind: 'text', text: safe } : null;
+    }
+    case 'tool.start': {
+      const id = nonEmptyString(raw.id);
+      const call = sanitizeToolCall(raw, redact, limits);
+      return id && call ? { kind: 'tool.start', id: clipStr(id, 128), ...call } : null;
+    }
+    case 'tool.progress': {
+      const id = nonEmptyString(raw.id);
+      const name = nonEmptyString(raw.name);
+      const text = nonEmptyString(raw.text);
+      const elapsedSeconds = typeof raw.elapsedSeconds === 'number' && Number.isFinite(raw.elapsedSeconds) && raw.elapsedSeconds >= 0
+        ? raw.elapsedSeconds
+        : undefined;
+      if (id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) return null;
+      return {
+        kind: 'tool.progress',
+        ...(id === undefined ? {} : { id: clipStr(id, 128) }),
+        ...(name === undefined ? {} : { name: clipStr(redact(name), 120) }),
+        ...(text === undefined ? {} : { text: clipStr(redact(text), limits.maxProgressBytes) }),
+        ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
+      };
+    }
+    case 'tool.end': {
+      const id = nonEmptyString(raw.id);
+      if (!id || typeof raw.isError !== 'boolean') return null;
+      const call = raw.call === undefined ? undefined : sanitizeToolCall(raw.call, redact, limits);
+      const exitCode = typeof raw.exitCode === 'number' && Number.isInteger(raw.exitCode) ? raw.exitCode : undefined;
+      const reason = nonEmptyString(raw.reason);
+      const changes = stripPatchChanges(raw.changes, redact, limits);
+      return {
+        kind: 'tool.end',
+        id: clipStr(id, 128),
+        isError: raw.isError,
+        ...(call === undefined ? {} : { call }),
+        ...(exitCode === undefined ? {} : { exitCode }),
+        ...(reason === undefined ? {} : { reason: clipStr(redact(reason), limits.maxReasonBytes) }),
+        ...(changes === undefined ? {} : { changes }),
+      };
+    }
+    case 'diagnostic': {
+      if (typeof raw.level !== 'string' || !VALID_DIAG_LEVELS.has(raw.level as DiagnosticLevel)) return null;
+      if (typeof raw.message !== 'string') return null;
+      const cause = typeof raw.cause === 'string' && VALID_CAUSES.has(raw.cause as ReadingError['kind'])
+        ? (raw.cause as ReadingError['kind'])
+        : undefined;
+      const attempt = typeof raw.attempt === 'number' && Number.isSafeInteger(raw.attempt) && raw.attempt >= 0 ? raw.attempt : undefined;
+      const maxRetries = typeof raw.maxRetries === 'number' && Number.isSafeInteger(raw.maxRetries) && raw.maxRetries >= 0 ? raw.maxRetries : undefined;
+      return {
+        kind: 'diagnostic',
+        level: raw.level as DiagnosticLevel,
+        message: clipStr(redact(raw.message), limits.maxReasonBytes),
+        ...(cause === undefined ? {} : { cause }),
+        ...(attempt === undefined ? {} : { attempt }),
+        ...(maxRetries === undefined ? {} : { maxRetries }),
+      };
+    }
+    case 'interrupted':
+      return { kind: 'interrupted' };
+    default:
+      return null;
+  }
+}
+
+export function sanitizeToolOutput(
+  output: ToolOutput | undefined,
+  opts: { redact?: (s: string) => string; limits?: LeadProcessLimits } = {},
+): { output: ToolOutput; rawBytes: number } | undefined {
+  if (!output || typeof output.text !== 'string' || output.text === '') return undefined;
+  const limits = opts.limits ?? LEAD_PROCESS_LIMITS;
+  const redact = opts.redact ?? ((s: string) => redactPublicText(s));
+  const redacted = redact(output.text);
+  const rawBytes = utf8ByteLength(redacted);
+  const clipped = clipUtf8Text(redacted, limits.maxOutputBytes);
+  return {
+    rawBytes,
+    output: {
+      text: clipped.text,
+      ...(output.executorTruncated ? { executorTruncated: true } : {}),
+      ...(clipped.omittedBytes > 0 ? { omittedBytes: clipped.omittedBytes } : output.omittedBytes ? { omittedBytes: output.omittedBytes } : {}),
+    },
+  };
+}
+
 export interface SanitizedLeadEvent {
   event: NormalizedEvent;
   source: LeadProcessSource;
@@ -134,6 +305,7 @@ export interface LeadPublicTracker {
   ingest(events: readonly NormalizedEvent[], rawLine?: Record<string, unknown>): SanitizedLeadEvent[];
   isNativeTool(id: string): boolean;
   isTychoTool(id: string): boolean;
+  stats(): { nativeTools: number; tychoTools: number };
 }
 
 function rawResultHasTychoReceipt(rawLine: Record<string, unknown> | undefined, toolUseId: string): boolean {
@@ -150,24 +322,6 @@ function rawResultHasTychoReceipt(rawLine: Record<string, unknown> | undefined, 
   return false;
 }
 
-function sanitizeToolCall(call: ToolCall, redact: (s: string) => string, limits: LeadProcessLimits): ToolCall {
-  return {
-    category: call.category,
-    name: clipStr(redact(call.name), 120),
-    title: clipStr(redact(call.title), limits.maxTitleBytes),
-    ...(call.input === undefined ? {} : { input: clipStr(redact(call.input), limits.maxInputBytes) }),
-    ...(call.paths === undefined ? {} : { paths: call.paths.slice(0, 16).map((p) => clipStr(redact(p), limits.maxTitleBytes)) }),
-  };
-}
-
-function stripPatchChanges(changes: readonly FileChange[] | undefined, redact: (s: string) => string, limits: LeadProcessLimits): FileChange[] | undefined {
-  if (!changes || changes.length === 0) return undefined;
-  return changes.slice(0, 32).map((c) => ({
-    path: clipStr(redact(c.path), limits.maxTitleBytes),
-    ...(c.op === undefined ? {} : { op: c.op }),
-  }));
-}
-
 // Stateful per-turn filter for Harness stdout NormalizedEvents. Reliably separates Tycho MCP
 // calls (which enter from Host-admitted `router_call`s) from native tools without guessing by name+time.
 export function createLeadPublicTracker(options: {
@@ -182,117 +336,262 @@ export function createLeadPublicTracker(options: {
   return {
     isNativeTool: (id) => nativeTools.has(id),
     isTychoTool: (id) => tychoTools.has(id),
+    stats: () => ({ nativeTools: nativeTools.size, tychoTools: tychoTools.size }),
     ingest(events, rawLine) {
       const out: SanitizedLeadEvent[] = [];
       for (const event of events) {
-        switch (event.kind) {
-          // Never collect hidden reasoning, accounting frames, adapter truncations, or redundant turn.end.
-          case 'thinking':
-          case 'usage':
-          case 'quota':
-          case 'truncated':
-          case 'turn.end':
-            break;
-          case 'text': {
-            if (event.text === '') break;
-            const text = clipStr(redact(event.text), limits.maxTextBytes);
-            if (text !== '') out.push({ event: { kind: 'text', text }, source: 'native' });
-            break;
+        if (event.kind === 'tool.start') {
+          if (isTychoMcpToolName(event.name)) {
+            addBoundedSet(tychoTools, event.id, limits.maxAuxEntries);
+            continue;
           }
-          case 'tool.start': {
-            if (isTychoMcpToolName(event.name)) {
-              tychoTools.add(event.id);
-              break;
-            }
-            nativeTools.add(event.id);
-            const { kind: _k, id, ...call } = event;
-            out.push({
-              event: { kind: 'tool.start', id, ...sanitizeToolCall(call, redact, limits) },
-              source: 'native',
-            });
-            break;
+          addBoundedSet(nativeTools, event.id, limits.maxAuxEntries);
+        } else if (event.kind === 'tool.progress') {
+          if ((event.id && tychoTools.has(event.id)) || (event.name && isTychoMcpToolName(event.name))) continue;
+        } else if (event.kind === 'tool.end') {
+          if (tychoTools.has(event.id) || rawResultHasTychoReceipt(rawLine, event.id) || (event.call && isTychoMcpToolName(event.call.name))) {
+            addBoundedSet(tychoTools, event.id, limits.maxAuxEntries);
+            continue;
           }
-          case 'tool.progress': {
-            if ((event.id && tychoTools.has(event.id)) || (event.name && isTychoMcpToolName(event.name))) break;
-            const name = event.name === undefined ? undefined : clipStr(redact(event.name), 120);
-            const text = event.text === undefined ? undefined : clipStr(redact(event.text), limits.maxProgressBytes);
-            const elapsedSeconds = typeof event.elapsedSeconds === 'number' && Number.isFinite(event.elapsedSeconds) && event.elapsedSeconds >= 0
-              ? event.elapsedSeconds
-              : undefined;
-            if (event.id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) break;
-            out.push({
-              event: {
-                kind: 'tool.progress',
-                ...(event.id === undefined ? {} : { id: event.id }),
-                ...(name === undefined ? {} : { name }),
-                ...(text === undefined ? {} : { text }),
-                ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
-              },
-              source: 'native',
-            });
-            break;
-          }
-          case 'tool.end': {
-            if (tychoTools.has(event.id) || rawResultHasTychoReceipt(rawLine, event.id)) {
-              tychoTools.add(event.id);
-              break;
-            }
-            if (event.call && isTychoMcpToolName(event.call.name)) {
-              tychoTools.add(event.id);
-              break;
-            }
-            // Strip output body from broadcast event; keep bounded redacted output for on-demand reads only.
-            let nativeOutput: ToolOutput | undefined;
-            let outputBytes: number | undefined;
-            if (event.output && event.output.text !== '') {
-              const redacted = redact(event.output.text);
-              outputBytes = utf8ByteLength(redacted);
-              const clipped = clipUtf8Text(redacted, limits.maxOutputBytes);
-              nativeOutput = {
-                text: clipped.text,
-                ...(event.output.executorTruncated ? { executorTruncated: true } : {}),
-                ...(clipped.omittedBytes > 0 ? { omittedBytes: clipped.omittedBytes } : event.output.omittedBytes ? { omittedBytes: event.output.omittedBytes } : {}),
-              };
-            }
-            const reason = event.reason === undefined ? undefined : clipStr(redact(event.reason), limits.maxReasonBytes);
-            const call = event.call ? sanitizeToolCall(event.call, redact, limits) : undefined;
-            const changes = stripPatchChanges(event.changes, redact, limits);
-            out.push({
-              event: {
-                kind: 'tool.end',
-                id: event.id,
-                isError: event.isError,
-                ...(call === undefined ? {} : { call }),
-                ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
-                ...(reason === undefined ? {} : { reason }),
-                ...(changes === undefined ? {} : { changes }),
-              },
-              source: 'native',
-              ...(nativeOutput === undefined ? {} : { nativeOutput, outputBytes }),
-            });
-            break;
-          }
-          case 'diagnostic': {
-            const message = clipStr(redact(event.message), limits.maxReasonBytes);
-            out.push({
-              event: {
-                kind: 'diagnostic',
-                level: event.level,
-                message,
-                ...(event.cause === undefined ? {} : { cause: event.cause }),
-                ...(event.attempt === undefined ? {} : { attempt: event.attempt }),
-                ...(event.maxRetries === undefined ? {} : { maxRetries: event.maxRetries }),
-              },
-              source: 'native',
-            });
-            break;
-          }
-          case 'interrupted':
-            out.push({ event: { kind: 'interrupted' }, source: 'native' });
-            break;
+        }
+        const safe = sanitizePublicProcessEvent(event, { redact, limits });
+        if (!safe) continue;
+        if (event.kind === 'tool.end') {
+          const outRes = sanitizeToolOutput(event.output, { redact, limits });
+          out.push({
+            event: safe,
+            source: 'native',
+            ...(outRes ? { nativeOutput: outRes.output, outputBytes: outRes.rawBytes } : {}),
+          });
+        } else {
+          out.push({ event: safe, source: 'native' });
         }
       }
       return out;
+    },
+  };
+}
+
+export interface StoredProcessResult {
+  output?: ToolOutput;
+  reasonText?: string;
+  bytes: number;
+}
+
+export interface BoundedResultCache {
+  set(callId: string, output?: ToolOutput, reasonText?: string): void;
+  get(callId: string): StoredProcessResult | undefined;
+  isEvicted(callId: string): boolean;
+  entries(): IterableIterator<[string, StoredProcessResult]>;
+  size(): number;
+  bytes(): number;
+  evictedCount(): number;
+}
+
+// Byte- and count-bounded LRU cache for on-demand native tool outputs (shared by Host & Node).
+export function createBoundedResultCache(limits: LeadProcessLimits): BoundedResultCache {
+  const results = new Map<string, StoredProcessResult>();
+  const evicted = new Set<string>();
+  let totalBytes = 0;
+
+  return {
+    set(callId, output, reasonText) {
+      const bytes = (output ? utf8ByteLength(output.text) : 0) + (reasonText ? utf8ByteLength(reasonText) : 0);
+      if (bytes <= 0) return;
+      const existing = results.get(callId);
+      if (existing) {
+        totalBytes -= existing.bytes;
+        results.delete(callId);
+      }
+      while (
+        results.size > 0
+        && (totalBytes + bytes > limits.maxTurnResultsBytes || results.size >= limits.maxAuxEntries)
+      ) {
+        const oldestKey = results.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = results.get(oldestKey)!;
+        totalBytes -= oldest.bytes;
+        results.delete(oldestKey);
+        addBoundedSet(evicted, oldestKey, limits.maxAuxEntries);
+      }
+      if (bytes <= limits.maxTurnResultsBytes) {
+        evicted.delete(callId);
+        results.set(callId, { ...(output ? { output } : {}), ...(reasonText ? { reasonText } : {}), bytes });
+        totalBytes += bytes;
+      } else {
+        addBoundedSet(evicted, callId, limits.maxAuxEntries);
+      }
+    },
+    get: (callId) => results.get(callId),
+    isEvicted: (callId) => evicted.has(callId),
+    entries: () => results.entries(),
+    size: () => results.size,
+    bytes: () => totalBytes,
+    evictedCount: () => evicted.size,
+  };
+}
+
+export interface BoundedEventRing<T extends { seq: number }> {
+  push(item: T): void;
+  addDropped(count: number): void;
+  items(): readonly T[];
+  sliceAfter(afterSeq?: number): T[];
+  firstSeq(): number;
+  dropped(): number;
+  bytes(): number;
+}
+
+// Count- and byte-bounded FIFO ring buffer for per-turn process events (shared by Host & Node).
+export function createBoundedEventRing<T extends { seq: number }>(limits: LeadProcessLimits): BoundedEventRing<T> {
+  const events: T[] = [];
+  let totalBytes = 0;
+  let firstSeq = 0;
+  let dropped = 0;
+
+  return {
+    push(item) {
+      const size = utf8ByteLength(JSON.stringify(item));
+      events.push(item);
+      totalBytes += size;
+      while (events.length > 1 && (events.length > limits.maxEventsPerTurn || totalBytes > limits.maxTurnBytes)) {
+        const removed = events.shift()!;
+        totalBytes = Math.max(0, totalBytes - utf8ByteLength(JSON.stringify(removed)));
+        dropped += 1;
+        firstSeq = events[0]!.seq;
+      }
+      if (events.length === 1 && dropped === 0) firstSeq = item.seq;
+    },
+    addDropped(count) {
+      if (count > 0) dropped += count;
+    },
+    items: () => events,
+    sliceAfter: (afterSeq) => (afterSeq === undefined ? [...events] : events.filter((item) => item.seq > afterSeq)),
+    firstSeq: () => firstSeq,
+    dropped: () => dropped,
+    bytes: () => totalBytes,
+  };
+}
+
+export interface ContiguousSeqPushResult<T> {
+  ready: { seq: number; value: T }[];
+  droppedGaps: number;
+  cursor: number | undefined;
+  hasGap: boolean;
+}
+
+export interface ContiguousSeqTracker<T> {
+  push(
+    items: readonly { seq: number; value: T }[],
+    opts?: { firstSeq?: number; initialDropped?: number; flush?: boolean },
+  ): ContiguousSeqPushResult<T>;
+  cursor(): number | undefined;
+  hasGap(): boolean;
+  pendingCount(): number;
+}
+
+// Contiguous sequence reassembly tracker for remote Lead status batches (shared by Host poller & store).
+// Holds out-of-order future sequences in a bounded map so recoverable gaps fill in exact order without
+// advancing the poll cursor past missing items, while advancing past permanently evicted ranges (`firstSeq`)
+// in O(pending log pending) without infinite refetch loops or misordering.
+export function createContiguousSeqTracker<T>(options: { maxPending?: number } = {}): ContiguousSeqTracker<T> {
+  const maxPending = Math.max(1, options.maxPending ?? LEAD_PROCESS_LIMITS.maxEventsPerTurn);
+  let initialized = false;
+  let nextExpected = 0;
+  let contiguousSeq = -1;
+  const pending = new Map<number, T>();
+
+  const drain = (ready: { seq: number; value: T }[]): void => {
+    while (pending.has(nextExpected)) {
+      ready.push({ seq: nextExpected, value: pending.get(nextExpected)! });
+      pending.delete(nextExpected);
+      contiguousSeq = nextExpected;
+      nextExpected += 1;
+    }
+  };
+
+  return {
+    cursor: () => (contiguousSeq >= 0 ? contiguousSeq : undefined),
+    hasGap: () => pending.size > 0,
+    pendingCount: () => pending.size,
+    push(items, opts) {
+      const ready: { seq: number; value: T }[] = [];
+      let droppedGaps = 0;
+      const valid = items.filter((item) => Number.isSafeInteger(item.seq) && item.seq >= 0);
+      const validFirst = opts?.firstSeq !== undefined && Number.isSafeInteger(opts.firstSeq) && opts.firstSeq >= 0
+        ? opts.firstSeq
+        : undefined;
+
+      if (!initialized) {
+        if (validFirst !== undefined) {
+          nextExpected = validFirst;
+          contiguousSeq = validFirst - 1;
+          initialized = true;
+        } else if (valid.length > 0) {
+          let minSeq = valid[0]!.seq;
+          for (const each of valid) if (each.seq < minSeq) minSeq = each.seq;
+          nextExpected = minSeq;
+          contiguousSeq = minSeq - 1;
+          initialized = true;
+        }
+        if (initialized && opts?.initialDropped !== undefined && Number.isSafeInteger(opts.initialDropped) && opts.initialDropped > 0) {
+          droppedGaps += opts.initialDropped;
+        }
+      }
+
+      if (initialized) {
+        for (const item of valid) {
+          if (item.seq < nextExpected || pending.has(item.seq)) continue;
+          pending.set(item.seq, item.value);
+        }
+        drain(ready);
+
+        // Mid-stream eviction: Node's oldest retained seq moved past `nextExpected`, proving the gap is permanent.
+        if (validFirst !== undefined && validFirst > nextExpected) {
+          const below = [...pending.keys()].filter((seq) => seq < validFirst).sort((a, b) => a - b);
+          for (const seq of below) {
+            if (seq > nextExpected) droppedGaps += seq - nextExpected;
+            ready.push({ seq, value: pending.get(seq)! });
+            pending.delete(seq);
+            contiguousSeq = seq;
+            nextExpected = seq + 1;
+          }
+          if (validFirst > nextExpected) {
+            droppedGaps += validFirst - nextExpected;
+            contiguousSeq = validFirst - 1;
+            nextExpected = validFirst;
+          }
+          drain(ready);
+        }
+
+        // Hard memory bound: if an adversarial/buggy source withholds a seq forever, advance past the oldest gap.
+        while (pending.size > maxPending) {
+          let minPending = Infinity;
+          for (const seq of pending.keys()) if (seq < minPending) minPending = seq;
+          if (!Number.isFinite(minPending)) break;
+          if (minPending > nextExpected) droppedGaps += minPending - nextExpected;
+          nextExpected = minPending;
+          drain(ready);
+        }
+
+        // Terminal flush: turn settled with unrecoverable gaps; mark missing gaps dropped and release held items in order.
+        if (opts?.flush && pending.size > 0) {
+          const rest = [...pending.keys()].sort((a, b) => a - b);
+          for (const seq of rest) {
+            if (seq > nextExpected) droppedGaps += seq - nextExpected;
+            ready.push({ seq, value: pending.get(seq)! });
+            pending.delete(seq);
+            contiguousSeq = seq;
+            nextExpected = seq + 1;
+          }
+        }
+      }
+
+      return {
+        ready,
+        droppedGaps,
+        cursor: contiguousSeq >= 0 ? contiguousSeq : undefined,
+        hasGap: pending.size > 0,
+      };
     },
   };
 }
@@ -315,6 +614,15 @@ export interface NodeTurnProcessBuffer {
     output?: ToolOutput;
     reason_text?: string;
   };
+  stats(): {
+    events: number;
+    eventBytes: number;
+    outputs: number;
+    outputsBytes: number;
+    evictedOutputs: number;
+    trackedNativeTools: number;
+    trackedTychoTools: number;
+  };
 }
 
 // Bounded per-turn buffer used on remote Nodes (`node/lead-turn.ts`): keeps public process
@@ -326,14 +634,9 @@ export function createNodeTurnProcessBuffer(options: {
 } = {}): NodeTurnProcessBuffer {
   const limits: LeadProcessLimits = { ...LEAD_PROCESS_LIMITS, ...options.limits };
   const tracker = createLeadPublicTracker({ ...(options.hide ? { hide: options.hide } : {}), limits });
-  const events: NodeTurnProcessEventItem[] = [];
-  const outputs = new Map<string, { output?: ToolOutput; reasonText?: string; bytes: number }>();
-  const evictedOutputs = new Set<string>();
-  let eventBytes = 0;
-  let outputsBytes = 0;
-  let firstSeq = 0;
+  const ring = createBoundedEventRing<NodeTurnProcessEventItem>(limits);
+  const outputs = createBoundedResultCache(limits);
   let nextSeq = 0;
-  let dropped = 0;
 
   return {
     ingest(parsed, rawLine) {
@@ -341,55 +644,19 @@ export function createNodeTurnProcessBuffer(options: {
         const seq = nextSeq;
         nextSeq += 1;
         if (item.event.kind === 'tool.end' && item.nativeOutput) {
-          const bytes = utf8ByteLength(item.nativeOutput.text) + (item.event.reason ? utf8ByteLength(item.event.reason) : 0);
-          const prev = outputs.get(item.event.id);
-          if (prev) {
-            outputsBytes -= prev.bytes;
-            outputs.delete(item.event.id);
-          }
-          while (outputsBytes + bytes > limits.maxTurnResultsBytes && outputs.size > 0) {
-            const oldestKey = outputs.keys().next().value;
-            if (oldestKey === undefined) break;
-            const oldest = outputs.get(oldestKey)!;
-            outputsBytes -= oldest.bytes;
-            outputs.delete(oldestKey);
-            evictedOutputs.add(oldestKey);
-          }
-          if (bytes <= limits.maxTurnResultsBytes) {
-            outputs.set(item.event.id, {
-              output: item.nativeOutput,
-              ...(item.event.reason ? { reasonText: item.event.reason } : {}),
-              bytes,
-            });
-            outputsBytes += bytes;
-          } else {
-            evictedOutputs.add(item.event.id);
-          }
+          outputs.set(item.event.id, item.nativeOutput, item.event.reason);
         }
-        const wire: NodeTurnProcessEventItem = {
+        ring.push({
           seq,
           event: item.event,
           ...(item.nativeOutput ? { has_output: true as const } : {}),
           ...(item.outputBytes !== undefined ? { output_bytes: item.outputBytes } : {}),
-        };
-        const size = utf8ByteLength(JSON.stringify(wire));
-        events.push(wire);
-        eventBytes += size;
-        while (events.length > 1 && (events.length > limits.maxEventsPerTurn || eventBytes > limits.maxTurnBytes)) {
-          const removed = events.shift()!;
-          eventBytes = Math.max(0, eventBytes - utf8ByteLength(JSON.stringify(removed)));
-          dropped += 1;
-          firstSeq = events[0]!.seq;
-        }
-        if (events.length === 1 && dropped === 0) firstSeq = wire.seq;
+        });
       }
     },
 
     sliceAfter(eventAfter) {
-      const sliced = eventAfter === undefined
-        ? [...events]
-        : events.filter((item) => item.seq > eventAfter);
-      return { events: sliced, firstSeq, dropped };
+      return { events: ring.sliceAfter(eventAfter), firstSeq: ring.firstSeq(), dropped: ring.dropped() };
     },
 
     readOutput(turnId, callId) {
@@ -407,7 +674,20 @@ export function createNodeTurnProcessBuffer(options: {
         turn_id: turnId,
         call_id: callId,
         found: false,
-        reason: evictedOutputs.has(callId) ? 'evicted' : 'not_found',
+        reason: outputs.isEvicted(callId) ? 'evicted' : 'not_found',
+      };
+    },
+
+    stats() {
+      const tr = tracker.stats();
+      return {
+        events: ring.items().length,
+        eventBytes: ring.bytes(),
+        outputs: outputs.size(),
+        outputsBytes: outputs.bytes(),
+        evictedOutputs: outputs.evictedCount(),
+        trackedNativeTools: tr.nativeTools,
+        trackedTychoTools: tr.tychoTools,
       };
     },
   };

@@ -2556,11 +2556,7 @@ export function createSessionHost(options: SessionHostOptions) {
                   }
                 }
               },
-              onProcessEvents: (batch) => {
-                leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, {
-                  ...(batch.dropped ? { dropped: batch.dropped } : {}),
-                });
-              },
+              onProcessEvents: (batch) => { leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, batch); },
               onDraft: (chunk) => {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
