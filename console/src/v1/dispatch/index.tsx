@@ -337,7 +337,7 @@ export default function V1DispatchPage() {
   const filterKey = `${scope}|${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
-    filterKey,
+    listing ? filterKey : null,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,
