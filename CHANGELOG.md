@@ -7,10 +7,11 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
-## [1.6.5] - 2026-12-13
+## [1.6.5] - 2026-12-14
 
 - **Project files.** An authorized lead can save a successful run’s registered ZIP before cleanup, even after the task was abandoned or the machine retired. Attach the copy by ID. A missing or changed required copy puts the task on hold. [#212](https://github.com/XaineChaeson/tycho/pull/212)
 - **Inbox and lists.** After undoing a review, press E again once the affected rows refresh. Retrying an interrupted refresh only reads data. Dispatch and thread lists show the first batch immediately and stage arrivals only while earlier rows remain visible. [#206](https://github.com/XaineChaeson/tycho/pull/206) · [#203](https://github.com/XaineChaeson/tycho/pull/203)
+- **Keyboard selection.** Press Space on an Inbox checkbox to select the row. When the bulk action bar appears, the Inbox scrolls just enough to keep the row and focus ring in view. Tapping the checkbox leaves the list in place. [#218](https://github.com/XaineChaeson/tycho/pull/218)
 - **Navigation.** Agent and Wiki headers wrap. The companion panel supports touch controls, arrow-key navigation and focus return from the command palette. [#204](https://github.com/XaineChaeson/tycho/pull/204) · [#211](https://github.com/XaineChaeson/tycho/pull/211)
 - **Tests.** The lightbox test checks that opening, zooming and dragging leave the chat scroll position unchanged. [#213](https://github.com/XaineChaeson/tycho/pull/213)
 

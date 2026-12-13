@@ -19,6 +19,8 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 **Review decisions and tasks.** Press E to mark AI decisions as read. You have five seconds to undo. If the refresh stops, retrying only reads the list again. Dispatch and thread lists show existing tasks on first load. They offer to merge new tasks only while earlier rows are still visible.
 
+**Select Inbox rows with the keyboard.** Tab to a checkbox and press Space. If the bulk action bar would cover the row or its focus ring, the list scrolls just enough to show both. Tapping the checkbox on a touchscreen leaves the list in place.
+
 **Use touch and keyboard controls.** Agent and global Wiki headers wrap on narrow screens. On touchscreens, tap the mute button directly in the companion panel. Use the arrow keys to switch tabs. Open the command palette from file search and press Esc to return to the search box. During text composition, Esc leaves the palette open.
 
 **Upgrading from v1.6.4.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Drain tasks that rely on imported files before returning to v1.6.4, which does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the current ledger, project files, sessions and adjacent `.reclaim` files. Start the old version once.
