@@ -488,9 +488,9 @@ function AgentConversation() {
           aria-label={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           title={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           aria-keyshortcuts="Control+Alt+B Meta+Alt+B" onClick={toggleCompanion}
-          className="inline-flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
           {companionOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          <span className="hidden shell:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
+          <span className="hidden @[800px]/header:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
         </button>, headerActions)}
       {/* Center Primary Conversation Column (strictly >= 420px) */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
@@ -556,7 +556,7 @@ function AgentConversation() {
         ) : null}
 
         {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
-        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] min-w-0 flex-1 flex-col">
+        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] [@media(height<600px)]:min-h-20 min-w-0 flex-1 flex-col">
         <PageScroll follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
