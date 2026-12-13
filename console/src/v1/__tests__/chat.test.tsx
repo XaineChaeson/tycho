@@ -11,7 +11,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { PROJECT_MESSAGE_CHANNEL, projectMessageText } from '@shared/triggers.ts';
-import { deferred, IDLE_STATE, open, refusal, sources } from '@/test/harness';
+import { deferred, holdClock, IDLE_STATE, open, pass, refusal, sources } from '@/test/harness';
 // Load the lazy chat route during collection so cold module transforms don't consume findBy's DOM timeout.
 import '../chat/index.tsx';
 
@@ -627,4 +627,100 @@ test('an open turn can recover a missing live frame, retry a denied read and mer
   await user.click(document.querySelector('[data-tool] summary')!);
   expect(await screen.findByText('saved first')).toBeVisible();
   expect(calls.some(call => call.path.startsWith(path))).toBe(false);
+});
+
+test('a fresh disclosure cannot flash old results, and retry reads the page that failed', async () => {
+  const id = 'fresh-read', path = '/api/messages/' + id + '/trajectory';
+  const page = { calls: [{ id: 'x', name: 'list_tasks', request: '{}', result: 'previous text', result_state: 'returned' }], next_call: 'x' };
+  const gate = deferred();
+  let opens = 0, next = 0;
+  const { user, calls } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], [{
+    direction: 'in', id, project_id: 'p-live', channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: NOW_ISO, text: 'Reopen', state: 'processing',
+  }], call => {
+    if (call.path === path + '?calls_only=1') return ++opens === 1 ? page : gate.promise;
+    if (call.path === path + '?after=x') {
+      if (++next === 1) throw refusal('Page unavailable', 503);
+      return { calls: [{ ...page.calls[0], id: 'y', result: 'second text' }], next_call: null };
+    }
+    return undefined;
+  }));
+  const trigger = await screen.findByRole('button', { name: /已 0 步/ });
+  await user.click(trigger);
+  await screen.findByText('previous text');
+  await user.click(await screen.findByRole('button', { name: '更多调用' }));
+  await user.click(await screen.findByRole('button', { name: '重试' }));
+  await screen.findByText('second text');
+  expect(next).toBe(2);
+  await user.click(trigger);
+  await user.click(trigger);
+  await waitFor(() => expect(opens).toBe(2));
+  expect(screen.queryByText('previous text')).toBeNull();
+  expect(screen.queryByText('second text')).toBeNull();
+  gate.reject(refusal('Denied again', 403));
+  await screen.findByText('Denied again');
+  expect(calls.some(c => c.path.startsWith(path))).toBe(false);
+});
+
+test('a stale poll cannot undo a terminal record, but a denial removes it even before a failed retry', async () => {
+  holdClock();
+  const id = 'poll-turn';
+  const step = { id: 'record', name: 'list_tasks', request: '{}', result_state: 'returned', result: 'saved body' };
+  let reads = 0;
+  const { user } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], [{
+    direction: 'in', id, project_id: 'p-live', channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: NOW_ISO, text: 'Watch', state: 'processing',
+  }], call => {
+    if (call.path !== '/api/messages/' + id + '/trajectory?calls_only=1') return undefined;
+    if (++reads >= 3) throw refusal('Revoked', 403);
+    return { calls: [reads === 1 ? step : { ...step, result_state: null, result: null }], next_call: null };
+  }));
+  await user.click(await screen.findByRole('button', { name: /已 0 步/ }));
+  await screen.findByText('saved body');
+  await pass(1500);
+  expect(reads).toBe(2);
+  expect(screen.getByText('saved body')).toBeInTheDocument();
+  await pass(1500);
+  await screen.findByText('Revoked');
+  expect(screen.queryByText('saved body')).toBeNull();
+  await pass(3000);
+  expect(reads).toBe(3);
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(reads).toBe(4));
+  expect(screen.queryByText('saved body')).toBeNull();
+});
+
+test('a missing end can be resolved alone and a denied single read hides other saved bodies', async () => {
+  const id = 'tail-turn', path = '/api/messages/' + id + '/trajectory?calls_only=1';
+  const a = { id: 'a', name: 'list_tasks', request: '{}', result: 'first body', result_state: 'returned' };
+  let single = 0;
+  const { user, reads, calls } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], [{
+    direction: 'in', id, project_id: 'p-live', channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: NOW_ISO, text: 'Missing end', state: 'processing',
+  }], call => {
+    if (call.path === path) return { calls: [a], next_call: 'a' };
+    if (call.path === path + '&call=z') {
+      if (++single === 1) return { calls: [] };
+      if (single === 2) throw refusal('Denied single', 403);
+      return { calls: [{ ...a, id: 'z', result: 'last body' }] };
+    }
+    return undefined;
+  }));
+  await screen.findByText('Missing end');
+  act(() => sources.findLast(s => !s.closed)!.emit('router_step', { message_id: id, project_id: 'p-live', lead_id: null,
+    event: { kind: 'tool.start', id: 'z', category: 'other', name: 'list_tasks', title: 'tail' } }));
+  await user.click(screen.getByRole('button', { name: /已 1 步/ }));
+  await screen.findByText('first body');
+  await user.click(document.querySelector('[data-group] summary')!);
+  expect(single).toBe(0);
+  await user.click(document.querySelector('[data-status="running"][data-tool] summary')!);
+  await screen.findByText('这轮没有找到这次调用的记录。');
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByText('Denied single');
+  expect(screen.queryByText('first body')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByText('last body');
+  expect(document.querySelectorAll('[data-tool][data-status="completed"]')).toHaveLength(2);
+  expect(reads.some(r => r.includes('trajectory?after='))).toBe(false);
+  expect(calls.some(c => c.path.startsWith(path))).toBe(false);
 });

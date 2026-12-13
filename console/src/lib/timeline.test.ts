@@ -328,3 +328,23 @@ test('a late or repeated start cannot duplicate a tool or undo its result, even 
     ['a', 'completed', 'first'], ['b', 'failed', 'denied'],
   ]);
 });
+
+test('late frames fill missing input and paths without reopening tools or replacing errors, edits or a retry', () => {
+  const edit = { name: 'edit', category: 'edit', title: 'edit' } as const;
+  const early = done('a', false, { call: edit, output: { text: 'kept' }, changes: [{ path: 'a', patch: '+a' }] });
+  const site = projectSite([
+    early, { kind: 'text', text: 'between' },
+    done('b', true, { call: edit, reason: 'denied', output: { text: 'error' } }),
+    { kind: 'diagnostic', level: 'recovering', message: 'retry', attempt: 2 },
+    { kind: 'tool.start', ...edit, id: 'a', input: 'first', paths: ['a'] },
+    { kind: 'tool.start', ...edit, id: 'a', input: 'stale' },
+    { kind: 'tool.start', ...edit, id: 'b', input: 'second' },
+    done('b'), done('a', false, { changes: [], output: { text: 'older' } }),
+  ]);
+  expect(tools(site.rows).map(r => [r.id, r.call.input, r.call.paths, r.status, r.output?.text, r.reason])).toEqual([
+    ['a', 'first', ['a'], 'completed', 'kept', undefined], ['b', 'second', undefined, 'failed', 'error', 'denied'],
+  ]);
+  expect(site.rows.map(r => r.kind)).toEqual(['tool', 'text', 'tool']);
+  expect(site.changes).toEqual([{ path: 'a', patch: '+a' }]);
+  expect(site.retrying?.attempt).toBe(2);
+});

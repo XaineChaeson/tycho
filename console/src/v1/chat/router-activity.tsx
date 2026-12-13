@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { NormalizedEvent } from '@shared/adapter-types.ts';
 import { TraceControls, useRouterTrace } from '@/components/router-trajectory';
-import { SiteRows } from '@/components/run-site';
+import { SiteRows, ToolSupplement } from '@/components/run-site';
 import { useI18n } from '@/lib/i18n';
 import { formatElapsedCompact } from '../primitives.tsx';
 
@@ -18,13 +18,13 @@ interface Props {
 export function RouterActivity({ messageId, steps, count, since, replying, compact }: Props) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
-  const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!since) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [since]);
-  const { query: trace, site, tools } = useRouterTrace(messageId, open && !compact, true, steps?.events);
+  const trace = useRouterTrace(messageId, true, steps?.events);
+  const { open, setOpen, query, site, tools } = trace;
   const running = tools.filter(row => row.status === 'running');
   const current = running.at(-1);
   const total = Math.max(count, steps?.count ?? 0, site.calls);
@@ -47,10 +47,10 @@ export function RouterActivity({ messageId, steps, count, since, replying, compa
             {line}<ChevronRight aria-hidden="true" size={14} className={open ? 'rotate-90' : ''} />
           </button>
           {open && <div className="mt-2">
-            {trace.isPending && !tools.length && <p role="status">{t('proj.traj.loading')}</p>}
-            <SiteRows site={site} id={messageId} />
-            {trace.isSuccess && !tools.length && <p className="text-xs">{t('proj.traj.noCalls')}</p>}
-            <TraceControls query={trace} />
+            {query.isPending && !tools.length && <p role="status">{t('proj.traj.loading')}</p>}
+            <ToolSupplement.Provider value={trace.supplement}><SiteRows site={site} id={messageId} /></ToolSupplement.Provider>
+            {query.isSuccess && !trace.denied && !tools.length && <p className="text-xs">{t('proj.traj.noCalls')}</p>}
+            <TraceControls trace={trace} />
           </div>}
         </>
       )}

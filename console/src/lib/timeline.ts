@@ -59,7 +59,7 @@ const later: Schedule = (fn, delay) => setTimeout(fn, delay);
 const forget: Cancel = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>);
 
 function endTool(row: ToolRow, event: Extract<NormalizedEvent, { kind: 'tool.end' }>): void {
-  row.status = toolOutcome(event.isError, event.exitCode, event.exitCode === 1 && expectedExitOne(event.call ?? row.call));
+  row.status = toolOutcome(event.isError, event.exitCode, event.exitCode === 1 && expectedExitOne(row.call));
   if (event.output) row.output = event.output;
   if (event.exitCode !== undefined) row.exitCode = event.exitCode;
   if (event.reason !== undefined) row.reason = event.reason;
@@ -106,7 +106,7 @@ function changesOf(tools: ToolRow[]): FileChange[] {
 export function projectSite(events: readonly NormalizedEvent[], ended = false): Site {
   const rows: TimelineRow[] = [];
   const tools = new Map<string, ToolRow>();
-  const pending = new Map<string, Extract<NormalizedEvent, { kind: 'tool.end' }>>();
+  const ends = new Map<string, Extract<NormalizedEvent, { kind: 'tool.end' }>>();
   const said = new Map<string, Diagnostic>();
   const fatal = new Map<string, Extract<TimelineRow, { kind: 'fatal' }>>();
   // The last event the page shows something for: what the round is doing now (still
@@ -114,6 +114,21 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
   let latest: NormalizedEvent | undefined;
   let previousKind: string | undefined;
   for (const event of events) {
+    // A repeated frame can fill gaps, but cannot move the tool past a subsequent retry.
+    if (event.kind === 'tool.start' || event.kind === 'tool.end') {
+      const known = tools.get(event.id);
+      const detail = event.kind === 'tool.start' ? event : event.call;
+      if (known && detail) {
+        if (known.call.input === undefined && detail.input !== undefined) known.call.input = detail.input;
+        if (!known.call.paths && detail.paths) known.call.paths = detail.paths;
+      }
+      if (event.kind === 'tool.start' && known) continue;
+      if (event.kind === 'tool.end') {
+        const first = ends.get(event.id);
+        ends.set(event.id, first ? { ...event, ...first } : event);
+        if (first && (known || !event.call)) continue;
+      }
+    }
     const consecutive = previousKind === event.kind;
     previousKind = event.kind;
     if (event.kind === 'usage' || event.kind === 'quota') continue;
@@ -137,14 +152,11 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
     }
     if (event.kind === 'turn.end') continue;
     if (event.kind === 'tool.end') {
-      let row = tools.get(event.id);
-      if (!row && event.call) {
-        row = { kind: 'tool', id: event.id, call: event.call, status: 'completed' };
+      if (!tools.has(event.id) && event.call) {
+        const row: ToolRow = { kind: 'tool', id: event.id, call: { ...event.call }, status: 'completed' };
         tools.set(event.id, row);
         rows.push(row);
       }
-      if (row) endTool(row, event);
-      else pending.set(event.id, event);
       continue;
     }
     const previous = rows.at(-1);
@@ -153,13 +165,10 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
       continue;
     }
     if (event.kind === 'tool.start') {
-      if (tools.has(event.id)) continue;
       const { kind: _kind, id, ...call } = event;
       const row: ToolRow = { kind: 'tool', id, call, status: ended ? 'incomplete' : 'running' };
       rows.push(row);
       tools.set(id, row);
-      const early = pending.get(id);
-      if (early) endTool(row, early);
     } else if (event.kind === 'thinking') rows.push({ kind: 'thinking', text: event.text, live: false });
     else rows.push({ ...event });
   }
@@ -168,6 +177,11 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
   const retrying = !ended && latest?.kind === 'diagnostic' && latest.level === 'recovering'
     ? { attempt: latest.attempt, maxRetries: latest.maxRetries }
     : undefined;
+  // Exit classification may depend on input supplied by a late start.
+  for (const [id, end] of ends) {
+    const row = tools.get(id);
+    if (row) endTool(row, end);
+  }
   const calls = [...tools.values()];
   return {
     rows: group(rows),

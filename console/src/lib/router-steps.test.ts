@@ -43,3 +43,14 @@ test('only an unambiguous single text result is decoded and missing or invalid t
   expect(tools.map(row => row.output?.text)).toEqual([text.text, ...other]);
   expect(tools.every(row => row.durationMs === undefined)).toBe(true);
 });
+
+test('partial records never erase an earlier error, saved text or live input for the same call', () => {
+  const complete = call('b', 'returned', 'first');
+  const { tools } = projectRouterSteps([{ ...start('a'), input: 'live' }], [
+    { ...call('a', 'interrupted'), request: null }, { ...call('a', null), request: null }, complete,
+    { ...complete, result: 'stale', finished_at: null }, call('b', null),
+  ], true);
+  expect(tools.map(r => [r.call.input, r.status, r.output?.text, r.durationMs])).toEqual([
+    ['live', 'failed', undefined, 130], ['{}', 'completed', 'first', 130],
+  ]);
+});

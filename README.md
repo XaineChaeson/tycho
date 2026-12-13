@@ -48,7 +48,7 @@ If two starts race after a crash, only one can take over the old lock. If Tycho 
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
 
-In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.
+In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Open a recent live step directly to read its result without paging through earlier calls. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.
 
 DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
 

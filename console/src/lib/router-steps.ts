@@ -22,12 +22,21 @@ function resultText(raw: string): string {
   return raw;
 }
 
+// Successive reads can confirm a receipt, but a tool finishes only once.
+export function mergeCall(previous: RouterCallTrace | undefined, call: RouterCallTrace): RouterCallTrace {
+  if (!previous || previous.id !== call.id) return call;
+  const best = previous.result_state ? previous : call;
+  const other = best === previous ? call : previous;
+  const same = best.result_state === other.result_state;
+  return { ...best, request: best.request ?? other.request,
+    result: best.result ?? (same ? other.result : null), finished_at: best.finished_at ?? (same ? other.finished_at : null),
+    receipt_confirmed: best.receipt_confirmed || other.receipt_confirmed,
+    committed: best.committed?.length ? best.committed : other.committed };
+}
+
 export function projectRouterSteps(live: readonly NormalizedEvent[], calls: readonly RouterCallTrace[], ended: boolean) {
   const saved = new Map<string, RouterCallTrace>();
-  for (const call of calls) {
-    const previous = saved.get(call.id);
-    if (!previous?.result_state || (call.result_state && (call.result !== null || previous.result === null))) saved.set(call.id, call);
-  }
+  for (const call of calls) saved.set(call.id, mergeCall(saved.get(call.id), call));
   const events: Extract<NormalizedEvent, { kind: 'tool.start' | 'tool.end' }>[] = [];
   for (const call of saved.values()) {
     events.push({ kind: 'tool.start', id: call.id, ...routerStepCall(call) });
@@ -41,7 +50,7 @@ export function projectRouterSteps(live: readonly NormalizedEvent[], calls: read
   for (const event of live) {
     if (event.kind !== 'tool.start' && event.kind !== 'tool.end') continue;
     const call = saved.get(event.id);
-    if (!call || (!call.result_state && event.kind === 'tool.end')) events.push(event);
+    if (event.kind === 'tool.start' || !call?.result_state) events.push(event);
   }
   // The server pages by monotonically increasing call ID, including concurrent calls.
   events.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

@@ -2,6 +2,7 @@
 // per call with its short title and how it ended, the whole input and output a click
 // away; neighbouring reads and searches folded into one line; what the executor said
 // about itself folded into one line; and the files it reports it changed.
+import { createContext, useContext, type ReactNode } from 'react';
 import { BookOpen, Pencil, Search, Terminal, type LucideIcon } from 'lucide-react';
 import { t as translate } from '@shared/i18n.ts';
 import { Markdown } from '@/components/markdown';
@@ -45,7 +46,9 @@ function Status({ status }: { status: ToolStatus }) {
   );
 }
 
-function ToolDetail({ row }: { row: ToolRow }) {
+export const ToolSupplement = createContext<((id: string) => ReactNode) | null>(null);
+
+function ToolDetail({ row, extra }: { row: ToolRow; extra: ReactNode }) {
   const { t } = useI18n();
   const { call, output, reason, exitCode } = row;
   return (
@@ -67,13 +70,15 @@ function ToolDetail({ row }: { row: ToolRow }) {
         </>
       ) : null}
       {row.outputMissing ? <Note className="text-xs">{t('proj.traj.noOutput')}</Note> : null}
-      {!row.outputMissing && !call.input && !output && !reason ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
+      {extra}
+      {!extra && !row.outputMissing && !call.input && !output && !reason ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
     </div>
   );
 }
 
 export function ToolLine({ row, id }: { row: ToolRow; id: string }) {
   const { t } = useI18n();
+  const extra = useContext(ToolSupplement)?.(row.id);
   const Icon = TOOL_ICONS[row.call.category] ?? Terminal;
   const running = row.status === 'running';
   // Why it failed: the executor's reason, else its exit code, else the first line it printed.
@@ -82,7 +87,7 @@ export function ToolLine({ row, id }: { row: ToolRow; id: string }) {
   return (
     <div data-tool={row.call.category} data-status={row.status} className="min-w-0 text-sm">
       <Details
-        id={`tool:${id}`}
+        id={`tool:${id}`} lazy={!!extra}
         summaryClassName={cn(LINE, running && '-mx-1.5 rounded-md px-1.5 animate-shimmer-subtle')}
         title={(
           <>
@@ -92,7 +97,7 @@ export function ToolLine({ row, id }: { row: ToolRow; id: string }) {
           </>
         )}
       >
-        <ToolDetail row={row} />
+        <ToolDetail row={row} extra={extra} />
       </Details>
       {why ? <p className="ml-[42px] truncate text-xs text-destructive" title={why}>{why.split('\n').find((line) => line.trim()) ?? why}</p> : null}
     </div>
