@@ -4,9 +4,9 @@
 
 ## 原则
 
-负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限由机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与书签共用 `console/src/lib/setting-destination.ts`，`dispatch.presets` 只留内部兼容。
+负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限由机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与书签共用 `console/src/lib/setting-destination.ts`，`dispatch.presets` 只作内部兼容。
 
-- 一次交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接收短回执。原生 Harness 压缩长上下文，完成后可取消置顶用 `conclude_thread` 归档。
+- 一次交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接收短回执。原生 Harness 压缩长上下文，完成可取消置顶用 `conclude_thread` 归档。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭区 ≥44×44，列表单独滚动。工作区与全局 Wiki 顶栏按需换行，窄屏与粗指针入口含伴随栏至少 40×40，安全区只留一次。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
@@ -26,18 +26,18 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts`、 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标明并限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。拒装回读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，位置接焦显字段名，点机名排序保焦，快滚保候选。账号接焦保留焦点环，安装接焦标已选机。仅补显聚焦半露提示，本次失败卷出时共用返回按钮。进度按机器域刷新，另有机器报告仍全读。保存条对齐正文，避开焦点框。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
+- 列表每次共读机器与登录，逐项目核池和限机，侧栏不读机器。负责人与工具共用 `service/router-binding.ts`、`resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标明并限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，完整显示「安装中」。仅停后续授权。凭任务号与一次性证明回读项目，核机名、登记、连接、计划、权限、账号和新报告。拒装回读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，位置接焦显字段名，点机名排序保焦，快滚保候选。账号留焦点环，安装接焦标已选机。只补显聚焦半露提示，本次失败卷出共用返回键。进度刷机器域，新报告仍全读。保存条齐正文避焦点框。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
 
-- **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版本仅在 `engines.node` 声明，安装、命令、自检据此比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
+- **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
 - 派发与线程共用图、泳道、列表，按父子与复核绑定连线。列表按首份正式数据定序，仍有旧行可读时才暂存新项。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
-- **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
+- **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
 - 进程锁归 `service/lock.ts`，保留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。见[进程锁](docs/design/phase1-design.md)。
 
 - **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。根版本只写主次，正式工作流用 `--build` 传补丁号。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
-- **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
+- **主线只合 PR。** 受管树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。负责人和任务在[原聊天](docs/design/chat-continuity.md)选模，受理冻结、运行复验。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
@@ -57,7 +57,7 @@
 - **内外监听隔离。** `service/http.ts` 路由每行一个，`http.port` 有全部接口。同机反代 `http.reverseProxyPort` 与 SSH 门牌 `gateway.localPort` 只绑回环，提供页面及标记 `outside: true` 的主人登录接口。本机令牌路由类型禁止外放。唯一入站 `POST /inbound/<来源编号>` 标 `inbound: true`，只认签名，登录和令牌均无效。外部监听无论对端都按互联网处理，会话内外不通用，Cookie 带 `Secure`，写来源只认 `http.publicUrl`。门牌受信任，断开或端口被占不影响服务。可信通道设置 HTTPS 和专用端口，重启后接 Nginx，新设备经 Web 六位码放行。[远程接入](docs/guide/remote-access.md)
 - **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 仅在 consoleSession 兼容旧 Host，服务和原生登录除外。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
-- 面向用户的文字用中文大白话；代码注释用英文，只写代码看不出来的原因。
+- 面向用户的文字用中文大白话；英文注释只写隐含原因。
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
@@ -98,14 +98,14 @@ Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试�
 
 ## 布局
 
-- 路由能力由适配器声明；主机持有可刷新身份，托管登录不得降级为本机登录。服务与节点自启按安装标识隔离；移动、升级和卸载先校归属。 [完整约束](docs/design/maintenance-contracts.md#登录与安装维护)
+- 适配器声明路由能力。主机持可刷新身份，托管登录禁降为本机登录。服务与节点自启按安装标识隔离；移动、升级和卸载先校归属。 [完整约束](docs/design/maintenance-contracts.md#登录与安装维护)
 
 | 目录 | 放什么 |
 |---|---|
 | `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
 | `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
 | `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
-| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。旧检出保留，复核独立克隆并销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。保留旧检出，复核独立克隆销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次 |
 | `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
 | `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
 | `shared/` | 两端共享纯数据和纯函数 |

@@ -155,6 +155,7 @@ export async function consoleApp(
   // alike: the same implementation the service runs.
   const accept = createAcceptor({ ledger: f.ledger, runner, dataDir: f.dir });
   const tools = createTools({
+    dataDir: f.dir,
     ledger: f.ledger,
     runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
     logins,
