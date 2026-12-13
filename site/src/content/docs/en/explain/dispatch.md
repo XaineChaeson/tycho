@@ -47,7 +47,7 @@ The account list shows the route type and gateway balance. Select the account na
 
 ## What the Router runs on
 
-When you rename a lead in agent settings, the current page reads the team again after saving. On another device, visible Chat, Threads and team settings pages refresh the list as soon as the first notification in a burst affects the team. Later changes are grouped for a follow-up read. Background tabs keep their usual refresh schedule, and the console reads again after reconnecting. Changing project permissions also refreshes the permissions each lead inherits.
+When you rename a lead in agent settings, the current page reads the team again after saving. On another device, visible Chat, Threads and team settings pages refresh the list as soon as the first notification in a burst affects the team. If the page is already refreshing an existing list, for example after you click Save, it groups the first notification with later changes. This gives the save time to finish and still checks for a later rename or permission change. Background tabs keep their usual refresh schedule, and the console reads again after reconnecting. Changing project permissions also refreshes the permissions each lead inherits.
 
 The Host counts work separately for the Router and each lead, including dormant leads. Pausing a project clears the pending message count on screen. Messages already received stay in the ledger. The Host reads grants again when checking which tools are available.
 

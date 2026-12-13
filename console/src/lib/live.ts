@@ -359,11 +359,13 @@ export function createLive({
     // read, even when an identical frame replaces this entry during a slow request.
     const first = !pendingChanges.size;
     const received = now();
-    const quiet = received - lastChange >= GATHER_MS;
-    lastChange = received;
-    const early = first && quiet && payload && !document.hidden
+    // Replacing a refetch makes an outstanding save wait for its replacement.
+    // Leave it in the batch so later changes are still checked at collection.
+    const early = first && received - lastChange >= GATHER_MS && payload && !document.hidden
       ? client.getQueryCache().findAll({ queryKey: [PAGE, 'project-leads'], type: 'active', predicate: matches })
+        .filter(query => query.state.data === undefined || query.state.fetchStatus === 'idle')
       : [];
+    lastChange = received;
     pendingChanges.set(JSON.stringify({ domains, project, lead }), query => !early.includes(query) && matches(query));
     if (!first) return;
     if (early.length) reread(query => early.includes(query));

@@ -29,6 +29,7 @@ import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
 import { stateQuery } from './queries.ts';
+import { invalidateDomains } from './query-bus.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
 import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
@@ -1096,6 +1097,41 @@ test('unknown and empty frames coalesce subsequent team revocations and reject a
   expect(team.data()).toEqual([]);
 });
 
+test('a save can finish its team read before the collected notification checks for a revocation', async () => {
+  const f = await teamFixture();
+  const settings = f.team('p1', 'all');
+  const live = f.team('p2');
+  const save = invalidateDomains(f.client, ['leads', 'projects'], { projectId: 'p1' });
+  f.stream().emit('changed', {});
+  expect(settings.reads).toHaveLength(1);
+  expect(live.reads).toHaveLength(1);
+  settings.reads[0]!.resolve(['accept', 'release']);
+  await save;
+  expect(settings.data()).toEqual(['accept', 'release']);
+  f.gather();
+  expect(live.reads).toHaveLength(1);
+  expect(settings.reads).toHaveLength(2);
+  settings.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(settings.data()).toEqual([]));
+});
+
+test('a refetch still pending at collection cannot overwrite later changes', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'all');
+  const save = invalidateDomains(f.client, ['leads', 'projects'], { projectId: 'p1' });
+  f.stream().emit('changed', {});
+  f.stream().emit('changed', { domains: ['projects', 'leads'], project_id: 'p1' });
+  expect(team.reads).toHaveLength(1);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[1]!.resolve([]);
+  await save;
+  expect(team.data()).toEqual([]);
+  team.reads[0]!.resolve(['release']);
+  await team.reads[0]!.promise;
+  expect(team.data()).toEqual([]);
+});
+
 test('an old team snapshot still loading at the first change cannot stand in for a fresh read', async () => {
   const f = await teamFixture();
   const team = f.team('p1', 'all', false);
@@ -1128,6 +1164,7 @@ test('background team waits for the ordinary collection window', async () => {
 test('continuous team changes use one trailing read per window until quiet', async () => {
   const f = await teamFixture();
   const team = f.team('p1');
+  const pending = f.team('p1', 'all');
   f.stream().emit('changed', { domain: 'leads' });
   expect(team.reads).toHaveLength(1);
   f.advance(200);
@@ -1143,11 +1180,15 @@ test('continuous team changes use one trailing read per window until quiet', asy
   f.advance(50);
   f.gather();
   expect(team.reads).toHaveLength(3);
+  team.reads[2]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
   f.advance(300);
   f.stream().emit('changed', { domain: 'leads' });
   expect(team.reads).toHaveLength(4);
+  expect(pending.reads).toHaveLength(3);
   f.gather();
   expect(team.reads).toHaveLength(4);
+  expect(pending.reads).toHaveLength(4);
 });
 
 test('reconnect supersedes a team request begun before the disconnect', async () => {
