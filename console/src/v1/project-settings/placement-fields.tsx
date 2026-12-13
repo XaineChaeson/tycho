@@ -109,12 +109,15 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
   const selected = new Set(refs);
   // Keep the last cleared row next to the priorities. Moving a focused DOM node
   // back across the entire list forces the browser to blur and restore focus.
-  const available = machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid);
-  const ordered = refs.concat(cleared ? moveItem(available, available.indexOf(cleared), 0) : available);
+  const ordered = refs.slice();
+  for (const {id, uid} of machines) {
+    if (selected.has(id) || selected.has(uid)) continue;
+    if (uid === cleared) ordered.splice(refs.length, 0, uid);
+    else ordered.push(uid);
+  }
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
     <legend className="px-1 text-xs text-balance font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
-    <div className={`grid min-w-0 px-1 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
-      ordered.length > 12 ? 'h-56 [contain:strict]' : 'max-h-56'}`}>
+    <div className="grid max-h-56 min-w-0 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain px-1 sm:grid-cols-2">
       {ordered.map((ref, index) => {
         const machine = byRef.get(ref);
         const checked = index < refs.length;

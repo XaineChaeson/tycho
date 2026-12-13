@@ -38,7 +38,11 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   const [expanded, setExpanded] = useState(false);
   const inherited = t(lead ? 'w3b.agent.inherit' : 'v1b3.agentSettings.routerAccountDefault');
   const {placement_mode:mode, placement_machines:refs, local_access:access} = placement;
-  const byRef = useMemo(() => new Map(machines.flatMap(m => [[m.id,m], [m.uid,m]] as const)), [machines]);
+  const byRef = useMemo(() => {
+    const index = new Map<string, Machine>();
+    for (const machine of machines) index.set(machine.id, machine).set(machine.uid, machine);
+    return index;
+  }, [machines]);
   const binding = account === null ? agent.router_inheritance?.[lead ? 'lead' : 'router'] : null;
   const own = (lead ? savedAccount : agent.router?.account) ?? null;
   const inherit = binding ? {...binding, lead_id:lead ?? null, own} : undefined;
@@ -74,8 +78,11 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   // Only active repairs need cancelling when the draft or project permissions change.
   const scope = useMemo(() => ({}), [agent.id, lead, own, account, tier, mode, refs, access, placement.offline_policy,
     agent.login_mode, agent.logins, agent.machines, agent.grants, binding?.account, binding?.tier, binding?.source]);
-  const locations = mode === 'host' ? [host] : refs;
-  const targets = !stale && (account || preview) && new Set(locations.map(ref => ref && byRef.get(ref)));
+  const targets = new Set<Machine>();
+  if (!stale && (account || preview)) for (const ref of mode === 'host' ? [host] : refs) {
+    const machine = ref && byRef.get(ref);
+    if (machine) targets.add(machine);
+  }
   function target(machine: Machine) {
     if (!selected) return null;
     const { node, uid } = machine;
@@ -157,7 +164,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
         </Select>}
       </div>}
       <PlacementFields byRef={byRef} shown={placement} machines={machines} edit={edit}>
-        {targets && Array.from(targets, machine => machine && <Fragment key={machine.uid}>{target(machine)}</Fragment>)}
+        {Array.from(targets, machine => <Fragment key={machine.uid}>{target(machine)}</Fragment>)}
       </PlacementFields>
     </div>
   </fieldset>;

@@ -257,7 +257,7 @@ export function RouterRepair(target: Target) {
         cancel();
       }}>{t('mach.repair.cancel')}</Button>
     </>}
-    {plan && canStart && <Button className="min-h-10" disabled={unavailable || !!read || pending} onClick={() => {
+    {plan && canStart && <Button className="min-h-10 scroll-my-2" disabled={unavailable || !!read || pending} onClick={() => {
       status.current?.focus();
       intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
       setStep({scope, plan, both:!!intent.current});

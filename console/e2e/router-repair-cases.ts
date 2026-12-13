@@ -1,5 +1,6 @@
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
 // Also guards against unreachable settings links and undersized fields inside the lead sheet.
+// Fast focus must keep the list painted and the install focus ring above the save bar.
 // A single edit must read as singular and keep the save controls beside the edited column.
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
@@ -59,6 +60,41 @@ test.describe('Repair on a touch screen', () => {
             expect.soft((await status.boundingBox())!.x).toBeCloseTo(panel!.x, 0);
             expect.soft(right!.x + right!.width).toBeCloseTo(panel!.x + panel!.width, 0);
           }
+          const account = page.locator('select[name="router_account"]');
+          const ref = await account.locator('option').filter({ hasText: 'reader@example.test' }).getAttribute('value');
+          await account.selectOption(ref!);
+          const start = button('Install and Authorize');
+          await expect(start).toBeEnabled();
+          await start.focus();
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Shift+Tab');
+          await expect(start).toBeFocused();
+          const ring = await start.evaluate(el => {
+            el.scrollIntoView({block:'end', behavior:'instant'});
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const edge = document.querySelector('[data-slot="agent-settings-save-bar"]')!.getBoundingClientRect().top;
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 1);
+            return {visible:el.matches(':focus-visible'), hit:el.contains(hit),
+              clearance:edge - rect.bottom - parseFloat(style.outlineWidth) - parseFloat(style.outlineOffset)};
+          });
+          expect(ring.visible && ring.hit).toBe(true);
+          expect.soft(ring.clearance).toBeGreaterThanOrEqual(0);
+          await page.setViewportSize({width:360, height:800});
+          await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
+          const rows = page.locator('[data-slot="placement-fields"] input[type="checkbox"]');
+          await expect(rows).toHaveCount(34);
+          const list = await rows.evaluateAll(items => {
+            const pane = items[0].closest('fieldset')!.querySelector('div')!;
+            pane.scrollTop = pane.scrollHeight;
+            (items.at(-1) as HTMLElement).focus();
+            // Paint containment can leave a blank composited frame even when hit testing succeeds.
+            const box = items.at(-1)!.getBoundingClientRect();
+            return {paint:getComputedStyle(pane).contain, hit:document.elementFromPoint(box.x + 2, box.y + 2) === items.at(-1)};
+          });
+          expect(list.hit).toBe(true);
+          expect(list.paint).not.toMatch(/strict|paint|content/);
+          expect(requests).toEqual([]);
           return;
         }
         const edit = button('编辑发布分管');

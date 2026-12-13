@@ -4,7 +4,7 @@
 
 ## 原则
 
-负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限依赖机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与书签共用 `console/src/lib/setting-destination.ts`，`dispatch.presets` 只留内部兼容。
+负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限由机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与书签共用 `console/src/lib/setting-destination.ts`，`dispatch.presets` 只留内部兼容。
 
 - 一次交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接收短回执。原生 Harness 压缩长上下文，完成后可取消置顶用 `conclude_thread` 归档。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
@@ -26,7 +26,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 列表共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts` 和 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标原机且限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。安装被拒后重读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，点机名排序保焦，保存条对齐正文。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重复发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目配色默认按名称推导（`shared/agent-identity.ts`）。
+- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts` 和 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标原机且限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。安装被拒后重读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，点机名排序保焦，快滚保留候选，安装焦点框避开保存条，保存条对齐正文。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重复发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版本仅在 `engines.node` 声明，安装、命令、自检据此比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -69,7 +69,7 @@
 
 影响用户操作或契约时，同一 PR 更新两份根 README 和 `site/src/content/docs/{zh,en}/` 的对应页面。控制台改教程、操作指南、机制解释或双语首页；控制面改指南、解释或参考；安装部署改上手、远程接入、运维或 CLI。源码参考的共用生成器可同时更新两语。路由同步 `docs/design/console.md`，部署入口同步 `docs/deploy.md`，界面配图从隔离的发行版控制台拍摄。
 
-运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用自己的锁文件；`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流将已验成品交给 PR 预览或 Pages 发布。旧书签清单在 `site/legacy-bookmarks.json`，运行包按原白名单打包。
+运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用独立锁文件；`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流用已验成品预览 PR 或发布 Pages。旧书签清单在 `site/legacy-bookmarks.json`，运行包按原白名单打包。
 
 路径门禁和复现见 [站点维护说明](CONTRIBUTING.md)。历史证据标明版本并限在明确的历史段落，当前操作说明须可用。
 
@@ -94,7 +94,7 @@ Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试�
 - 加账本 schema 版本时，除了版本的表清单，还要在 `tests/fixtures/ledger/` 留一份上一版本的 schema（用当时的程序建库导出），迁移测试对着它建旧账本。
 - 故障验收以设计 §11 的七组公共结果为准，覆盖提交前后的崩溃点，不只跑正常路径。
 - 改同一个约定时一起改代码、设计文档和 AGENTS.md。
-- 跑 `node scripts/check-architecture.ts`。受检运行时代码每文件最多 800 SLOC，存量超限文件只降不升；拆分保持依赖方向、无环与入口兼容。仓库指引目标 ≤24,000 字节，`docs:check` 在超过 26,000 字节时失败。
+- 跑 `node scripts/check-architecture.ts`。受检运行时代码每文件最多 800 SLOC，存量超限文件只降不升；拆分保持依赖方向、无环与入口兼容。仓库指引目标 ≤24,000 字节，`docs:check` 在超 26,000 字节时失败。
 
 ## 布局
 

@@ -7,7 +7,7 @@ Choose a starting point by the result you need. These guides follow the v1.3.0 c
 
 In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Host fallback requires all candidates to be confirmed offline. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
 
-[Choose an account, set machine priority and verify installation and sign-in before saving](../how/connect-machine/). With an inherited standalone managed account, install a missing harness in place without signing in on each machine.
+[Choose an account, select machines by keyboard or touch and verify installation and sign-in before saving](../how/connect-machine/). With an inherited standalone managed account, install a missing harness in place without signing in on each machine.
 
 [Read older conversations, organize sidebar groups or repair a saved login](../how/clients/).
 
