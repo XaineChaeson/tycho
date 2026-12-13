@@ -5,7 +5,6 @@ import { useI18n } from '@/lib/i18n';
 import type { AccountsAndMachines, Machine, Placement, Project, ProjectLead } from '@/lib/types';
 import { Inspector } from '../inspector';
 import { machineDisplayLabel, SelectField } from './placement-fields';
-export { machineDisplayLabel } from './placement-fields';
 import { humanizeDisplayPath } from '../primitives';
 
 type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access' |
@@ -14,8 +13,7 @@ type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placeme
 const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue', local_access:'readonly',
   wiki_prefixes:[], grants_override:null, default_source_id:null, default_machine_id:null, default_pool_id:null,
   router_account:null, router_tier:null, dormant_after_days:null, pinned:false };
-const inputClass = 'h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
-const textareaClass = 'w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-2 text-xs leading-5 text-[var(--fg-primary)]';
+const inputClass = 'min-h-10 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs leading-6 text-[var(--fg-primary)]';
 export type LeadTargets = { data?: AccountsAndMachines; machines: Machine[] };
 export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: LeadTargets & {
   agent: Project; lead: ProjectLead | null; onClose:()=>void; onSaved:(result:ProjectLead)=>Promise<void>;
@@ -76,15 +74,15 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
     onSave={() => void save()}
     onDiscard={discard}
   >
-    <div data-slot="v1-lead-editor" className="grid gap-4 text-xs">
-      <p className="leading-5 text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
+    <div data-slot="v1-lead-editor" className="grid min-w-0 grid-cols-1 gap-4 text-xs leading-6 wrap-anywhere">
+      <p className="text-balance text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
       <label className="grid gap-1.5 text-[var(--fg-secondary)]">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsNameLabel')}</span>
         <input className={inputClass} name="lead-name" autoComplete="off" value={shown.name} onChange={e=>edit('name',e.target.value)}/>
       </label>
       <label className="grid gap-1.5 text-[var(--fg-secondary)]">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsCharterLabel')}</span>
-        <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
+        <textarea className={inputClass + " py-2"} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
       <RouterFields lead={lead?.id ?? true} savedAccount={lead?.router_account} agent={agent} machines={machines} host={data?.host_machine} placement={shown}
         account={shown.router_account} tier={shown.router_tier} disabled={busy} edit={edit}
@@ -93,16 +91,16 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
           if (shown.router_tier !== tier) edit('router_tier',tier);
         }}/>
       <details className="border-t border-[var(--border-subtle)] pt-3">
-        <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
-        <div className="grid gap-3.5 pt-3">
+        <summary className="min-h-10 cursor-pointer py-2 text-xs leading-6 font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
+        <div className="grid grid-cols-1 gap-3.5 pt-3">
           <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 leading-6 text-[var(--fg-primary)]">
             <input type="checkbox" className="accent-[var(--cta-bg)]" checked={shown.grants_override!=null}
               onChange={e=>edit('grants_override',e.target.checked ? [...agent.grants ?? []] : null)}/>
             <span>{t('w3b.agent.customGrants')}</span>
           </label>
-          {shown.grants_override && <fieldset className="flex flex-wrap gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
+          {shown.grants_override && <fieldset className="flex min-w-0 flex-wrap gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
             <legend className="sr-only">{t('proj.leads.fieldGrants')}</legend>
-            {(['accept','integrate','release'] as const).map((id,i)=><label key={id} className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--fg-primary)]">
+            {(['accept','integrate','release'] as const).map((id,i)=><label key={id} className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 leading-6 text-[var(--fg-primary)]">
               <input type="checkbox" className="accent-[var(--cta-bg)]"
                 checked={shown.grants_override!.includes(id)} onChange={e=>edit('grants_override',e.target.checked ?
                   [...shown.grants_override!,id] : shown.grants_override!.filter(v=>v!==id))}/>

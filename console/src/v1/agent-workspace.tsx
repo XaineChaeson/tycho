@@ -63,6 +63,7 @@ export function V1AgentWorkspace() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
   const { pathname, search } = useLocation();
+  const settings = /\/settings\/?$/.test(pathname);
   const lead = new URLSearchParams(search).get('lead');
   const nav = useRef<HTMLElement>(null);
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
@@ -112,10 +113,11 @@ export function V1AgentWorkspace() {
       data-has-sources={contextValue.hasCodeSources ? 'true' : 'false'}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip"
     >
-      {/* Single-row 48px header bar sharing exact horizontal baseline with left rail */}
+      {/* Settings wraps instead of clipping the active tab at large font sizes. */}
       <header
         data-slot="v1-topbar"
-        className="flex h-12 min-w-0 flex-none items-center gap-1 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-1.5 sm:px-4"
+        className={cn('flex min-w-0 flex-none items-center border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] sm:gap-3 sm:px-4',
+          settings ? 'min-h-12 px-1 [&>button]:min-h-10 [&>button]:min-w-10' : 'h-12 gap-1 px-1.5')}
       >
         <button
           type="button"
@@ -147,7 +149,8 @@ export function V1AgentWorkspace() {
         <nav
           ref={nav}
           aria-label={t('v1.project.tabsAria')}
-          className="flex h-full min-w-0 flex-1 flex-nowrap items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+          className={cn('flex min-w-0 flex-1 items-stretch',
+            settings ? 'flex-wrap justify-evenly self-stretch sm:justify-start' : 'h-full flex-nowrap gap-0.5 overflow-x-auto [scrollbar-width:none]')}
         >
           {tabs.map((tab) => (
             <NavLink
@@ -155,7 +158,8 @@ export function V1AgentWorkspace() {
               to={{ pathname: tab.to, search: tab.search }}
               data-v1-agent-tab=""
               className={cn(
-                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
+                'v1-workspace-tab inline-flex flex-none items-center gap-1 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
+                settings ? 'min-h-10 min-w-10 justify-center' : 'h-full px-1',
                 'text-[var(--fg-secondary)] transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]',
                 'aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
               )}

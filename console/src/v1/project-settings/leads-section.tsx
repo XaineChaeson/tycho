@@ -62,13 +62,13 @@ export function AgentLeadsSection({ agent, ...targets }: LeadTargets & { agent: 
           <h3 className="text-xs font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsTitle')}</h3>
           <p className="text-[11.5px] text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
         </div>
-        <V1Button size="xs" variant="secondary" onClick={() => setEditing('new')}>
+        <V1Button size="xs" className="min-h-10" variant="secondary" onClick={() => setEditing('new')}>
           <Plus className="size-3" aria-hidden="true" />
           <span>{t('v1b3.agentSettings.leadsAddBtn')}</span>
         </V1Button>
       </div>
 
-      {created && <Link className="w-fit text-xs underline" to={'/agents/'+encodeURIComponent(agentId)+'/chat?lead='+encodeURIComponent(created.id)}>
+      {created && <Link className="inline-flex min-h-10 w-fit items-center text-xs underline" to={'/agents/'+encodeURIComponent(agentId)+'/chat?lead='+encodeURIComponent(created.id)}>
         {t('w3b.agent.leadChat',{name:created.name})}
       </Link>}
       {error ? (
@@ -93,8 +93,8 @@ export function AgentLeadsSection({ agent, ...targets }: LeadTargets & { agent: 
                   <p className="text-[11.5px] text-[var(--fg-secondary)] wrap-anywhere">{humanizeDisplayPath(lead.charter)}</p>
                 ) : null}
               </div>
-              <V1Button size="xs" variant="secondary" aria-label={t('w3b.agent.leadEdit',{name:lead.name})} onClick={()=>setEditing(lead)}>{t('proj.leads.editBtn')}</V1Button>
-              <V1Button size="xs" variant="ghost" onClick={() => {setMigrate('');setReason('');setRetireTarget(lead);}}>
+              <V1Button size="xs" className="min-h-10" variant="secondary" aria-label={t('w3b.agent.leadEdit',{name:lead.name})} onClick={()=>setEditing(lead)}>{t('proj.leads.editBtn')}</V1Button>
+              <V1Button size="xs" className="min-h-10" variant="ghost" onClick={() => {setMigrate('');setReason('');setRetireTarget(lead);}}>
                 <PowerOff className="size-3" aria-hidden="true" />
                 <span>{t('v1b3.agentSettings.leadsRetireBtn')}</span>
               </V1Button>

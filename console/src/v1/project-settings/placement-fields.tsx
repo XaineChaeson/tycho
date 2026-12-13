@@ -15,7 +15,7 @@ export function SelectField({label, value, options, onChange}: {label:string; va
   const {t} = useI18n();
   return <label className="grid min-w-0 content-start gap-1.5 text-xs text-[var(--fg-secondary)]">
     <span>{label}</span>
-    <Select className="min-h-10 whitespace-normal wrap-anywhere text-xs leading-6" value={value ?? ''} onChange={e=>onChange(e.target.value)}>
+    <Select className="min-h-10 text-balance whitespace-normal wrap-anywhere text-xs leading-6" value={value ?? ''} onChange={e=>onChange(e.target.value)}>
       {value && !options.some(o=>o.id===value) && <option value={value}>{t('w3b.agent.unavailable')}</option>}
       {options.map(o=><option key={o.id} value={o.id} disabled={o.disabled}>{o.name}</option>)}
     </Select>
@@ -75,7 +75,7 @@ const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {
   const {t} = useI18n();
   return <label className="flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
     <input type="checkbox" checked={rank > 0} onChange={event => toggle.current(event.currentTarget, id)}/>
-    <span className="min-w-0 wrap-anywhere">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
+    <span className="min-w-0 text-balance break-all">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
     {rank > 0 && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{rank}</span>}
   </label>;
 });
@@ -108,7 +108,7 @@ const MachineList = memo(function MachineList({refs, machines, byRef, edit}: {
   const available = machines.filter(m => !selected.has(m.id) && !selected.has(m.uid)).map(m => m.uid);
   const ordered = refs.concat(cleared ? moveItem(available, available.indexOf(cleared), 0) : available);
   return <fieldset className="grid min-w-0 gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
-    <legend className="px-1 text-xs font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
+    <legend className="px-1 text-xs text-balance font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
     <div className={`grid min-w-0 px-1 auto-rows-max gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 ${
       ordered.length > 12 ? 'h-56 [contain:strict]' : 'max-h-56'}`}>
       {ordered.map((ref, index) => {

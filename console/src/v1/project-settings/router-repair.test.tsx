@@ -53,8 +53,9 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
   function Field() {
     const { data } = useQuery(accountsQuery);
     const { data: projects } = useQuery(projectsQuery);
-    return <RouterRepair selected={selected} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
-      needLogin={needLogin} verified={verified} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
+    const account = {...selected, subscription:verified, machine_refs:needLogin ? selected.machine_refs : []};
+    return <RouterRepair selected={account} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
+      matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
   const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
   return { ...service, ...view, client, user: userEvent.setup() };

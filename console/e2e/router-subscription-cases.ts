@@ -44,9 +44,14 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await expect(field.locator('option:checked')).toContainText('已固定登录');
       await expect(field.locator('option:checked')).toContainText('reader@example.test');
       await expect(field).not.toContainText('host-a');
+      await expect(field).toHaveAccessibleDescription(/host-a/);
       await page.getByRole('button', { name: '指定一份登录' }).click();
       const pin = page.getByRole('combobox', { name: '指定一份登录' });
       await expect(pin.locator('option:checked')).toContainText('host-a');
+      await pin.click();
+      await expect(pin.locator('option:checked')).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(pin).toBeFocused();
       await page.getByRole('button', { name: '指定一份登录' }).click();
       await field.click();
       const checked = field.locator('option:checked');

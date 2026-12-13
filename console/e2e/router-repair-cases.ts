@@ -1,4 +1,5 @@
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
+// Also guards against unreachable settings links and undersized fields inside the lead sheet.
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -39,7 +40,39 @@ test.describe('Repair on a touch screen', () => {
         const base = url + '/#/agents/' + project;
         await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
         const edit = button('编辑发布分管');
+        if (scenario === 'inherit') {
+          const links = page.locator('[data-v1-agent-tab], [data-settings-section]');
+          await expect(links).toHaveCount(13);
+          for (const width of [360, 390, 1024, 1440]) {
+            await page.setViewportSize({ width, height: 844 });
+            const clipped = await links.evaluateAll(items => items.filter(el => {
+              const box = el.getBoundingClientRect();
+              const nav = el.closest('nav')!.getBoundingClientRect();
+              return box.height < 40 || box.width < 40 || box.left < nav.left - 1 ||
+                box.right > nav.right + 1 || el.scrollWidth > el.clientWidth + 1;
+            }).map(el => el.textContent));
+            expect.soft(clipped, 'Navigation at ' + width).toEqual([]);
+          }
+          if (!lead) {
+            const shortcuts = page.locator('[data-slot="v1-settings-runtime"] a');
+            await expect(shortcuts).toHaveCount(4);
+            expect.soft(await shortcuts.evaluateAll(items => items.every(el => el.getBoundingClientRect().height >= 40))).toBe(true);
+          }
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
         if (lead) await edit.tap();
+        if (lead && scenario === 'inherit') {
+          const editor = page.locator('[data-slot="v1-lead-editor"]');
+          const advanced = editor.locator('details > summary').filter({ hasText: '托管、权限与派发' });
+          await advanced.tap();
+          const permissions = editor.getByRole('checkbox', { name: '单独设置交付权限' });
+          await permissions.check();
+          const inputs = editor.locator('summary:visible, input[name^="lead-"], details[open] label, details[open] select');
+          expect.soft(await inputs.evaluateAll(items => items.filter(el => el.getBoundingClientRect().height < 40)
+            .map(el => el.getAttribute('name') || el.tagName))).toEqual([]);
+          await permissions.uncheck();
+          await advanced.tap();
+        }
         const account = page.locator('select[name="router_account"]');
         const option = account.locator('option').filter({ hasText: 'reader@example.test' });
         const ref = await option.getAttribute('value');

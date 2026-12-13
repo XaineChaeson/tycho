@@ -142,15 +142,12 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
   </>;
 }
 
-export function RouterRepair({ matched, needLogin, verified = true, ...target }: Target & {
-  matched: boolean;
-  needLogin: boolean;
-  verified?: boolean;
-}) {
+export function RouterRepair({ matched, ...target }: Target & {matched: boolean}) {
   const { t } = useI18n();
   const client = useQueryClient();
   const {machine, login, disabled, projectId, selected, inherit, scope} = target;
-  const {executor} = selected;
+  const {executor, subscription:verified} = selected;
+  const needLogin = selected.machine_refs.length > 0;
   // The settings page already observes this snapshot. Avoid an observer per target.
   const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
   type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn});
@@ -182,9 +179,9 @@ export function RouterRepair({ matched, needLogin, verified = true, ...target }:
   const auth = executorAuthState(report, { rejected: login?.refused });
   const plan = report?.installed === false && report.update_supported && report.update_plan;
   const live = report?.subscription_id;
-  const needsAuth = needLogin && (auth !== 'signed_in' || !matched || (selected.subscription && (inherit || live) && live !== selected.id));
+  const needsAuth = needLogin && (auth !== 'signed_in' || !matched || (verified && (inherit || live) && live !== selected.id));
   const both = needLogin && !!offer?.available && (pending?.both ?? true);
-  const targetName = selected.subscription ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount');
+  const targetName = verified ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount');
   const replace = !signedOut(report);
   const installPlan = pending?.plan || plan;
   const unknown = inherit && replace && (!live || live === selected.id);
@@ -203,7 +200,7 @@ export function RouterRepair({ matched, needLogin, verified = true, ...target }:
     : !verified ? t('mach.repair.pinned')
     : t('mach.repair.matched');
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[1.5] text-[var(--fg-secondary)]">
-    <p role="status" ref={status} tabIndex={-1} className="min-w-0 wrap-anywhere">
+    <p role="status" ref={status} tabIndex={-1} className="min-w-0 text-balance wrap-anywhere">
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
     {installPlan && <Install {...target} report={report} refresh={refresh} both={both} plan={installPlan} pending={!!pending}
@@ -222,7 +219,7 @@ export function RouterRepair({ matched, needLogin, verified = true, ...target }:
             status.current?.focus();
           }
         }}>
-        {selected.subscription && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:targetName})}</p>}
+        {verified && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:targetName})}</p>}
         <MachineSignInSteps repair={open} executor={executor} fixedMachine={machine} busy={Boolean(disabled)}
           page={page} onBack={() => setOpen(undefined)} onDone={() => void refresh(true).then(() => setOpen(undefined))}/>
       </DialogContent>}

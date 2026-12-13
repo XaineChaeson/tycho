@@ -254,6 +254,10 @@
       white-space: normal;
     }
 
+    .router-fields select[name="router_pin"]::picker(select) {
+      max-block-size: min(28rem, 60dvh);
+    }
+
     .router-fields select[data-slot="select"] option {
       min-block-size: 2.75rem;
       white-space: normal;
@@ -592,6 +596,11 @@
   line-height: normal;
 }
 [data-slot="v1-agent-effective-runtime"] dt > span { height: auto; white-space: normal; }
+
+[data-slot="sheet"]:has([data-slot="v1-lead-editor"]) button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
 
 @media (pointer: coarse), (max-width: 640px) {
   :is([data-slot="secure-action-card"], [data-slot="config-proposal-card"], [data-pool-id]) :is(button, summary),

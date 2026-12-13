@@ -37,7 +37,7 @@ import { AgentIdentityEditor } from '../sidebar/agent-identity-picker.tsx';
 import { GroupBindings } from '../system/group-bindings';
 import { CategoryRename } from './category-rename';
 import { DeleteAgent } from './delete-agent';
-import { machineDisplayLabel } from './lead-editor.tsx';
+import { machineDisplayLabel } from './placement-fields';
 import { AgentLeadsSection } from './leads-section.tsx';
 import { MemberSelection } from './member-selection';
 import { PersonalSettings } from './personal-settings';
@@ -101,7 +101,9 @@ function AgentSettings({ agent }: { agent: Project }) {
   }, [storageKey, draft]);
 
   useLayoutEffect(() => {
-    if (contentRef.current) contentRef.current.scrollTop = 0;
+    const pane = contentRef.current;
+    if (pane) pane.scrollTop = 0;
+    if (pane?.parentElement) pane.parentElement.scrollTop = 0;
   }, [activeSection]);
 
   const [slotTier, setSlotTier] = useState<TierId>('standard');
@@ -154,8 +156,8 @@ function AgentSettings({ agent }: { agent: Project }) {
 
   const navBadges = useMemo(() => ({
     sources: agent.sources.length,
-    team: leads.filter((l) => l.state !== 'retired').length,
-  }), [agent.sources.length, leads]);
+    team: leads.length,
+  }), [agent.sources.length, leads.length]);
 
   const edit = useCallback((patch: Partial<ProjectDraft>) => {
     setDraft(previous => {
@@ -269,7 +271,7 @@ function AgentSettings({ agent }: { agent: Project }) {
     >
       <div
         data-slot="agent-settings-layout"
-        className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] wide:grid-cols-[216px_minmax(0,1fr)] wide:grid-rows-1"
+        className="grid min-h-0 min-w-0 flex-1 content-start overflow-y-auto overscroll-contain wide:overflow-hidden wide:grid-cols-[216px_minmax(0,1fr)] wide:grid-rows-1"
       >
         <AgentSettingsNav
           active={activeSection}
@@ -281,7 +283,7 @@ function AgentSettings({ agent }: { agent: Project }) {
         <div
           ref={contentRef}
           data-slot="agent-settings-content"
-          className="min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-4 pt-5 pb-12 sm:px-6 wide:px-10"
+          className="min-h-0 min-w-0 wide:overflow-y-auto wide:overscroll-contain wide:[scrollbar-gutter:stable] px-4 pt-5 pb-12 sm:px-6 wide:px-10"
         >
           <div
             data-slot="agent-settings-panel"
@@ -291,7 +293,7 @@ function AgentSettings({ agent }: { agent: Project }) {
               <h2 className="text-base font-semibold tracking-tight text-[var(--fg-primary)]">
                 {t(currentSpec.labelKey)}
               </h2>
-              <p className="text-xs leading-relaxed text-[var(--fg-secondary)]">
+              <p className="text-xs text-balance leading-relaxed text-[var(--fg-secondary)]">
                 {t(currentSpec.descKey)}
               </p>
             </header>
@@ -750,7 +752,7 @@ function AgentSettings({ agent }: { agent: Project }) {
       {changeCount > 0 ? (
         <div
           data-slot="agent-settings-save-bar"
-          className="flex min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8"
+          className="flex [&_button]:min-h-10 min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8"
         >
           {error ? (
             <span role="alert" className="mr-auto text-xs text-[var(--state-failed)] wrap-anywhere">
