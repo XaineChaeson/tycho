@@ -4,11 +4,31 @@ import { useLocation } from 'react-router';
 // Crossing the breakpoint replaces the trigger, sometimes inside a now-closed drawer.
 export function focusInvoker(trigger: HTMLElement | null, openLabel: string) {
   if (!trigger) return;
-  if (trigger.isConnected) trigger.focus();
-  else {
-    const open = document.querySelector<HTMLElement>(`main button[aria-label="${CSS.escape(openLabel)}"]`);
-    (open?.getClientRects().length ? open : document.getElementById(trigger.id))?.focus();
-  }
+  if (trigger.isConnected) return trigger.focus();
+  const main = document.querySelector('main');
+  const opener = () => main?.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(openLabel)}"]`);
+  const open = opener();
+  if (open?.getClientRects().length) return open.focus();
+  const replacement = document.getElementById(trigger.id);
+  if (replacement?.getClientRects().length) return replacement.focus();
+
+  // The workspace can still be suspended when the form closes. Hand off only
+  // while focus remains on this workspace and the original route is current.
+  const loading = main?.querySelector(':scope > [role="status"]');
+  if (!main || !loading) return;
+  const url = location.href;
+  main.tabIndex = -1;
+  main.focus();
+  const observer = new MutationObserver(() => {
+    if (loading.isConnected) return;
+    observer.disconnect();
+    if (document.activeElement === main && location.href === url) opener()?.focus();
+  });
+  observer.observe(main, { childList: true });
+  main.addEventListener('blur', () => {
+    observer.disconnect();
+    main.removeAttribute('tabindex');
+  }, { once: true });
 }
 
 export function useNavigationDrawer(overlayOpen: boolean) {

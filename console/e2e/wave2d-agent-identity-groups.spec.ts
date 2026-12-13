@@ -579,8 +579,12 @@ test('agent menu on a phone can edit icons and move an agent without dragging', 
 // A width change must not replay a bookmark and reparent the open form.
 test('resizing on the language bookmark leaves the desktop form intact', async ({ browser }) => {
   const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, viewport: { width: 840, height: 800 } });
+  // The shell can show and dismiss the form before the workspace chunk arrives.
+  let release!: () => void;
+  const loading = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/assets/system-*.js', async route => { await loading; await route.continue(); });
   try {
-    await page.goto('/#/system?setting=ui.locale');
+    await page.goto('/#/system?setting=ui.locale', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#sidebar-language')).toBeFocused();
     await page.getByRole('button', { name: '新建智能体', exact: true }).click();
     const input = page.locator('#new-project-name');
@@ -592,8 +596,11 @@ test('resizing on the language bookmark leaves the desktop form intact', async (
     expect(await field.evaluate(el => el.isConnected)).toBe(true);
     await expect(input).toBeFocused();
     await page.keyboard.press('Escape');
+    await expect(page.getByRole('main')).toBeFocused();
+    release();
     await expect(page.getByRole('button', { name: '打开导航' })).toBeFocused();
   } finally {
+    release();
     await page.close();
   }
 });
