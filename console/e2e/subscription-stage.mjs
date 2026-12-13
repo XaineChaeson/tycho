@@ -5,6 +5,13 @@ import { join } from 'node:path';
 import { openLedger } from '../../service/ledger.ts';
 import { startService } from '../../service/main.ts';
 
+// A real registry lookup at startup can broadcast an unrelated change while the menu opens.
+globalThis.fetch = async input => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.origin === 'https://registry.npmjs.org') return Response.json({ version: '1.6.0' });
+  throw new Error('Unexpected network request in the simulated host');
+};
+
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-subscription-'));
 const owner = { actor:'console' };
 const identity = { quotaOwner:'v1:' + 'b'.repeat(64), accountLabel:'reader@example.test' };

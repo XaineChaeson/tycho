@@ -109,22 +109,33 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const [error, setError] = useState('');
   const task = topic === undefined;
   const requestedCheck = useRef<string | undefined>(undefined);
+  const probe = useRef<Promise<RouterModelView> | undefined>(undefined);
   const queryKey = ['chat-choice', url, topic];
   const query = useQuery<RouterModelView>({
     queryKey,
     queryFn: async ({ signal }) => {
       if (task) return api<RouterModelView>(url, { signal });
-      // Consume this intent once. Reconnects, focus and later opens are always reads.
+      // A live invalidation restarts the query. Join the user's probe until the server has
+      // rechecked its grant, instead of racing it with a read of the previous report.
+      if (probe.current) return probe.current;
       const key = requestedCheck.current;
       requestedCheck.current = undefined;
       const timeout = AbortSignal.timeout(30_000);
-      const data = await api<RouterModelView>(url, {
-        signal: AbortSignal.any([signal, timeout]), cache: 'no-store',
+      const answer = api<RouterModelView>(url, {
+        signal: key ? timeout : AbortSignal.any([signal, timeout]), cache: 'no-store',
         ...(key && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic, key }) }),
+      }).then(data => {
+        timeout.throwIfAborted();
+        if (data.topic !== undefined && data.topic !== topic) throw new Error(t('chat.changed'));
+        return data;
       });
-      timeout.throwIfAborted();
-      if (data.topic !== undefined && data.topic !== topic) throw new Error(t('chat.changed'));
-      return data;
+      if (!key) return answer;
+      probe.current = answer;
+      try {
+        return await answer;
+      } finally {
+        if (probe.current === answer) probe.current = undefined;
+      }
     },
     enabled: open || task,
     ...(!task && {
@@ -218,7 +229,10 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       open={open}
       title={title}
       onOpenChange={(next) => {
-        if (!task && !next) void client.cancelQueries({ queryKey });
+        if (!task && !next) {
+          probe.current = undefined;
+          void client.cancelQueries({ queryKey });
+        }
         setOpen(next);
         setBrowse(undefined);
         setError('');

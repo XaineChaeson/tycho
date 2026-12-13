@@ -17,7 +17,7 @@ function mount() {
     <ChatChoice key={path + topic} url={path} topic={topic} initial={empty} />
   </QueryClientProvider>;
   const view = render(show(url, 'a'));
-  return { user: userEvent.setup(), switchTo: (path: string, topic: string) => view.rerender(show(path, topic)) };
+  return { client, user: userEvent.setup(), switchTo: (path: string, topic: string) => view.rerender(show(path, topic)) };
 }
 
 test('recheck uses one scoped probe and restores choices without saving', async () => {
@@ -133,4 +133,20 @@ test('opening a healthy menu twice reuses the current topic read', async () => {
   }
   expect(reads).toEqual([url]);
   expect(calls).toEqual([]);
+});
+
+test('a live invalidation during a probe does not replace its result with an earlier report', async () => {
+  const pending = deferred();
+  const { calls, reads } = serve(c => c.method === 'POST' ? pending.promise :
+    { ...empty, topic: 'a', check: { kind: 'machine', key: 'stamp' } });
+  const { user, client } = mount();
+  await user.click(picker());
+  await user.click(await screen.findByRole('button', { name: '刷新机器报告' }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  const refresh = client.invalidateQueries({ queryKey: ['chat-choice'] });
+  pending.resolve({ ...ready, topic: 'a' });
+  await refresh;
+  expect(reads).toEqual([url]);
+  expect(calls).toHaveLength(1);
+  expect(await screen.findByRole('button', { name: 'high' })).toHaveAttribute('aria-pressed', 'true');
 });
