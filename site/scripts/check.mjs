@@ -203,7 +203,13 @@ async function checkDemo() {
     await toggle.click();
     const companion = page.locator('#chat-companion');
     await companion.getByRole('tab', { name: lang === 'en' ? 'Recent files' : '最近文件' }).click();
-    await companion.getByRole('searchbox').fill(lang === 'en' ? 'notes' : '记录');
+    const query = lang === 'en' ? 'notes' : '记录';
+    await companion.getByRole('searchbox').fill(query);
+    await page.keyboard.press('Control+k');
+    await page.locator('[role="dialog"] [role="combobox"]:focus').waitFor();
+    await page.keyboard.press('Escape');
+    await companion.locator('input[type="search"]:focus').waitFor();
+    assert.equal(await companion.getByRole('searchbox').inputValue(), query);
     await page.keyboard.press('Escape');
     await page.locator('[aria-controls="chat-companion"]:focus').waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });

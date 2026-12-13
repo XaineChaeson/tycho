@@ -1,12 +1,13 @@
 // A reload or topic change must not discard an uploaded draft or attach it to another topic.
 // A portalled companion must keep its own touch targets, keyboard order and focus return.
+// A palette focused before the sheet hands over Escape must close on the first key.
 // Dismissing an IME candidate must neither dismiss the companion nor erase the committed query.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test('refresh restores attachments, new topics isolate drafts, and the mobile header keeps quota and threads in reach', async ({ playwright }) => {
   const browser = await playwright.chromium.launch(!process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? { channel: 'msedge' } : {});
@@ -89,27 +90,37 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await page.keyboard.press('Tab');
     await expect(close).toBeFocused();
     const cdp = await page.context().newCDPSession(page);
-    const checkComposition = async () => {
-      const search = page.locator('#chat-companion').getByRole('searchbox');
-      await search.fill('交接');
-      await search.press('End');
+    const cancelCandidate = async (input: Locator) => {
+      await input.fill('交接');
+      await input.press('End');
       await cdp.send('Input.imeSetComposition', { text: '记录', selectionStart: 2, selectionEnd: 2 });
-      await expect(search).toHaveValue('交接记录');
+      await expect(input).toHaveValue('交接记录');
       await page.keyboard.press('Escape');
       // Headless Chromium has no OS candidate window to send the cancellation.
       await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-      await expect(search).toBeFocused();
-      await expect(search).toHaveValue('交接');
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue('交接');
+    };
+    const checkComposition = async () => {
+      const search = page.locator('#chat-companion').getByRole('searchbox');
+      await cancelCandidate(search);
       await page.keyboard.insertText('单');
       await expect(search).toHaveValue('交接单');
-      await page.keyboard.press('Control+k');
       const palette = page.getByRole('dialog').filter({ has: page.getByRole('combobox') });
-      await expect(palette.getByRole('combobox')).toBeFocused();
-      // The portal receives focus before it takes over pointer and Escape handling.
-      await expect(palette).toHaveCSS('pointer-events', 'auto');
-      await page.keyboard.press('Escape');
-      await expect(search).toBeFocused();
-      await expect(search).toHaveValue('交接单');
+      const command = palette.getByRole('combobox');
+      for (const phase of ['focused', 'interactive', 'composing']) {
+        await page.keyboard.press('Control+k');
+        await expect(command).toBeFocused();
+        if (phase !== 'focused') await expect(palette).toHaveCSS('pointer-events', 'auto');
+        if (phase === 'composing') await cancelCandidate(command);
+        await page.keyboard.press('Escape');
+        await expect(palette).toHaveCount(0);
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue('交接单');
+        await page.keyboard.insertText('据');
+        await expect(search).toHaveValue('交接单据');
+        await page.keyboard.press('Backspace');
+      }
       await search.clear();
       await expect(search).toHaveValue('');
       await page.keyboard.press('Escape');
