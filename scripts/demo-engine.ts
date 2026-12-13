@@ -20,6 +20,10 @@ export default function activateDemo(INITIAL, locale) {
     return jsonRes({ error: 'This action is unavailable in the offline demo', code: 'demo_unsupported' }, 501);
   }
   const deepClone = (v) => JSON.parse(JSON.stringify(v));
+  // Keep the demo's spot check inside the 72-hour window on older static builds.
+  for (const card of INITIAL.seedMap['/api/approvals']?.approvals ?? []) {
+    if (card.answered_via === 'advisory') card.decided_at = new Date().toISOString();
+  }
   let db = deepClone(INITIAL.seedMap);
   const inboxReviewBatches = new Map();
   const DEFAULT_PROJECT = INITIAL.projectId;
@@ -699,7 +703,7 @@ export default function activateDemo(INITIAL, locale) {
   if (window.self === window.top) {
     const mountBar = () => {
       const styles = document.createElement('style');
-      styles.textContent = ':root{--demo-strip:36px}[data-v1-tree-toggle]{min-width:24px;min-height:24px}#root .h-dvh:has(>[data-slot="v1-sidebar"]){height:calc(100dvh - var(--demo-strip))}.demo-strip{box-sizing:border-box;position:fixed;inset:auto 0 0;z-index:10;height:var(--demo-strip);display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;border-top:1px solid var(--border-section);background:var(--surface-subtle);color:var(--fg-secondary);font:12px/1.35 system-ui,sans-serif}.demo-strip span{margin-right:auto}.demo-strip a,.demo-strip button{color:var(--accent);font:inherit;display:inline-flex;align-items:center;min-height:100%;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.demo-strip :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}@media(max-width:600px){:root{--demo-strip:44px}.demo-strip{gap:.85rem;padding-inline:.7rem}}';
+      styles.textContent = ':root{--demo-strip:36px}[data-v1-tree-toggle]{min-width:24px;min-height:24px}#root .h-dvh:has(>[data-slot="v1-sidebar"]){height:calc(100dvh - var(--demo-strip))}.demo-strip{box-sizing:border-box;position:fixed;inset:auto 0 0;z-index:10;height:var(--demo-strip);display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;border-top:1px solid var(--border-section);background:var(--surface-subtle);color:var(--fg-secondary);font:12px/1.35 system-ui,sans-serif}body:has(.v1-fit-header) .demo-strip{bottom:env(safe-area-inset-bottom)}.demo-strip span{margin-right:auto}.demo-strip a,.demo-strip button{color:var(--accent);font:inherit;display:inline-flex;align-items:center;min-height:100%;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.demo-strip :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}@media(max-width:600px){:root{--demo-strip:44px}.demo-strip{gap:.85rem;padding-inline:.7rem}}';
       document.head.appendChild(styles);
       const bar = document.createElement('nav');
       bar.className = 'demo-strip';
