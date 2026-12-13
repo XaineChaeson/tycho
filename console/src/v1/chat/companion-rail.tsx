@@ -1,3 +1,4 @@
+import './companion-rail.css';
 import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -10,7 +11,7 @@ import {
   Pin,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
@@ -39,7 +40,10 @@ const COMPANION_TONE: Record<CockpitTone, string> = {
   ended: 'text-[var(--fg-tertiary)]',
 };
 
-type CompanionTab = 'work' | 'files';
+const tabs = [
+  ['work', Activity, 'v1.chat.companionTabWork'],
+  ['files', FolderOpen, 'v1.chat.companionTabFiles'],
+] as const;
 
 function SingleLineLiveStep({ task }: { task: Task }) {
   const { t } = useI18n();
@@ -91,7 +95,8 @@ export function V1ChatCompanionRail({
   const fileDesk = useFileDeskUrl(agentId);
   const { t } = useI18n();
   const copy = useWorkCopy();
-  const [tab, setTab] = useState<CompanionTab>('work');
+  const [tab, setTab] = useState<typeof tabs[number][0]>('work');
+  const workTab = useRef<HTMLButtonElement>(null);
   const [snoozedOpen, setSnoozedOpen] = useState(false);
 
   const [filter, setFilter] = useState('');
@@ -124,6 +129,7 @@ export function V1ChatCompanionRail({
     const identity = taskExecutionLabel(task);
     const elapsed = taskElapsed(task, Date.now());
     const micro = deriveTaskMicroProjection(task, copy);
+    const action = t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze');
     return (
       <div
         key={task.id}
@@ -164,10 +170,14 @@ export function V1ChatCompanionRail({
         <V1Button
           size="icon"
           variant="ghost"
-          className="size-6 flex-none opacity-0 transition-opacity duration-[75ms] group-hover/item:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-          aria-label={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-          title={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-          onClick={() => toggleSnooze(task)}
+          className="size-6 opacity-0 group-hover/item:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+          aria-label={action}
+          title={action}
+          onClick={event => {
+            // Moving between groups unmounts the focused button.
+            if (event.detail === 0) workTab.current?.focus();
+            toggleSnooze(task);
+          }}
         >
           {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
         </V1Button>
@@ -179,60 +189,43 @@ export function V1ChatCompanionRail({
     <aside
       data-slot="v1-chat-companion"
       aria-label={t('v1.chat.companionTabWork')}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.currentTarget.closest('[role="dialog"]')) onClose();
+      }}
       className="flex h-full w-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
-      {/* Compact 38px Header matching lead capsule strip */}
-      <header className="flex h-[38px] flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
-        <div role="tablist" aria-label={t('v1.chat.companionToggle')} onKeyDown={moveTabFocus} className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'work'} tabIndex={tab === 'work' ? 0 : -1}
-            onClick={() => setTab('work')}
-            className={cn(
-              'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11.5px] font-medium transition-colors duration-[75ms]',
-              tab === 'work'
-                ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-            )}
-          >
-            <Activity className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.chat.companionTabWork')}</span>
-            {activeCount > 0 ? (
-              <span className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">{activeCount}</span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'files'} tabIndex={tab === 'files' ? 0 : -1}
-            onClick={() => setTab('files')}
-            className={cn(
-              'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11.5px] font-medium transition-colors duration-[75ms]',
-              tab === 'files'
-                ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-            )}
-          >
-            <FolderOpen className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.chat.companionTabFiles')}</span>
-
-          </button>
+      <header className="flex min-h-[38px] flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
+        <div role="tablist" aria-label={t('v1.chat.companionToggle')} onKeyDown={moveTabFocus}
+          className="inline-flex min-w-0 items-stretch rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5">
+          {tabs.map(([key, Icon, label]) => (
+            <button key={key} type="button" role="tab" ref={key === 'work' ? workTab : undefined}
+              id={`companion-${key}`} aria-controls="companion-panel"
+              aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
+              onClick={() => setTab(key)}
+              className={cn(
+                'inline-flex min-h-6 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11.5px] leading-tight font-medium transition-colors duration-[75ms]',
+                tab === key ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]' : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+              )}
+            >
+              <Icon className="size-3 shrink-0" strokeWidth={1.65} aria-hidden="true" />
+              <span className="text-balance">{t(label)}</span>
+              {key === 'work' && activeCount > 0 && <span className="font-mono text-[10px] whitespace-nowrap text-[var(--fg-tertiary)] tabular-nums">{activeCount}</span>}
+            </button>
+          ))}
         </div>
-
         <V1Button
           size="icon"
           variant="ghost"
           className="size-6"
-          aria-label={t('v1.chat.companionToggle')}
+          aria-label={t('common.close')}
           onClick={onClose}
         >
           <X className="size-3.5" aria-hidden="true" />
         </V1Button>
       </header>
 
-      {/* Scrollable Rail Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2.5">
+      <div id="companion-panel" role="tabpanel" aria-labelledby={`companion-${tab}`}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-py-1 [scrollbar-gutter:stable] p-2.5">
         {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{listing ? t('v1.w2.stale', { reason: tasksError.message }) : tasksError.message}</p>}
         {tab === 'work' ? (
           loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 && !hasMoreHistory ? (
@@ -282,22 +275,16 @@ export function V1ChatCompanionRail({
         ) : <CompanionFiles agentId={agentId} />}
       </div>
 
-      {/* Footer shortcuts */}
-      <footer className="flex flex-none items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
-        <Link
-          to={`/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`}
-          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
-        >
-          <span>{t('v1.chat.companionOpenWork')}</span>
-          <ArrowUpRight className="size-3" aria-hidden="true" />
-        </Link>
-        <Link
-          to={fileDesk()}
-          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
-        >
-          <span>{t('v1.chat.companionOpenFiles')}</span>
-          <ArrowUpRight className="size-3" aria-hidden="true" />
-        </Link>
+      <footer className="flex flex-none items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
+        {([
+          [`/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`, 'v1.chat.companionOpenWork'],
+          [fileDesk(), 'v1.chat.companionOpenFiles'],
+        ] as const).map(([to, label]) => (
+          <Link key={label} to={to} className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]">
+            <span>{t(label)}</span>
+            <ArrowUpRight className="size-3" aria-hidden="true" />
+          </Link>
+        ))}
       </footer>
     </aside>
   );
@@ -315,7 +302,7 @@ function CompanionFiles({ agentId }: { agentId: string }) {
       <input type="search" aria-label={t('v1.files.searchAria')} placeholder={t('v1.files.searchAria')} value={search} onChange={event => setSearch(event.target.value)}
         className="mb-2 w-full rounded border border-[var(--border-input)] px-2 py-1 text-xs" />
       {search.trim() && catalogRes.data?.total !== undefined && <p role="status" className="mb-2 px-2 text-xs">
-        <Link className="underline" to={fileDesk({ q: search.trim() })}>
+        <Link className="inline-flex items-center underline" to={fileDesk({ q: search.trim() })}>
           {t('w3a.files.matches', { n: catalogRes.data.total })} · {t('v1.chat.artifactOpenFiles')}
         </Link>
       </p>}

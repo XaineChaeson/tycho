@@ -196,6 +196,17 @@ async function checkDemo() {
     await page.waitForURL(/#\/system\/settings$/);
     await page.locator('[data-setting-row="router.tier"]').waitFor();
     assert.equal(await page.locator('[data-setting-row="dispatch.presets"]').count(), 0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + 'demo/?lang=' + lang + '&go=project');
+    const toggle = page.locator('[aria-controls="chat-companion"]');
+    await toggle.click();
+    const companion = page.locator('#chat-companion');
+    await companion.getByRole('tab', { name: lang === 'en' ? 'Recent files' : '最近文件' }).click();
+    await companion.getByRole('searchbox').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('[aria-controls="chat-companion"]:focus').waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
   }
   assert.deepEqual(escaped, []);
   console.log('Explicit Demo: real dispatch graph and timeline; 3 denied probes; zero host/API network requests');

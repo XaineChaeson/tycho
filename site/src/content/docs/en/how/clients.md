@@ -21,6 +21,14 @@ Scroll up while the reply streams. On a phone, touch and hold a passage to selec
 
 In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
 
+<span id="step-companion"></span>
+
+## Check tasks and files in chat
+
+Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.
+
+Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab focused, use Left and Right to switch tabs, then Tab to reach Close. Snoozing or restoring a task with the keyboard returns focus to **Live Threads**. Press Esc inside the companion or choose Close to return focus to the opener.
+
 <span id="step-chat-history"></span>
 
 ## Resume your draft after reading history
