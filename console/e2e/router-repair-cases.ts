@@ -228,6 +228,7 @@ test.describe('Repair on a touch screen', () => {
           await expect(status).toBeFocused();
           expect(await pane.evaluate(el => el.scrollTop)).toBe(0);
           await expect(account).toHaveValue(value);
+          expect.soft(await jump.evaluate(el => innerHeight - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(4);
           await jump.tap();
           await expect(status).toBeFocused();
           await expect(status).toBeInViewport({ratio:1});

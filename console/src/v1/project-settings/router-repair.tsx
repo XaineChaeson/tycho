@@ -37,16 +37,16 @@ export function useFailureLink() {
       setUnseen(items => items.includes(item) ? items.filter(i => i !== item) : items);
     };
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting)) stop();
+      if (entries.some(e => e.intersectionRatio > 0)) stop();
       else setUnseen(items => items.includes(item) ? items : [...items, item]);
-    });
+    }, {threshold:Number.EPSILON});
     observer.observe(item);
     return stop;
   }, []);
   const item = unseen[0];
   const panel = item?.closest('[data-slot="sheet"],[data-slot="v1-agent-settings"]');
   const link = item && panel && createPortal(
-    <Button variant="ghost" className="min-h-11 max-w-full shrink-0 self-center whitespace-normal text-xs text-[var(--state-failed)]"
+    <Button variant="ghost" className="my-1 min-h-11 max-w-[calc(100%-0.5rem)] self-center whitespace-normal text-xs text-[var(--state-failed)]"
       onClick={() => {
         item.focus({preventScroll:true});
         item.scrollIntoView({block:'center', inline:'nearest'});
