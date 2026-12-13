@@ -323,7 +323,6 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     const run1 = await launched(readyTask.id);
     const report1 = [
       s('# Webhook 重试抖动修复交付报告', "# Webhook retry report"),
-      s('复用压测数据时，请在清退前告诉负责人要转存哪一轮的哪个登记文件。新任务按清单核对编号、长度和 SHA-256，缺件时会挂起。', 'To reuse benchmark data, tell the lead which run and registered file to save before cleanup. The new task can check each ID, length and SHA-256. Missing copies put it on hold.'),
       s('根因定位：`src/webhooks/retry.ts:84` 在 `attempt > 12` 时未对 `Math.pow(2, attempt) * jitter` 做上限截断，导致重试延迟飙升并引发回调队列堆积。', "The retry calculation exceeded the intended cap after attempt 12. Capping the delay prevents the callback queue from growing."),
       s('| 验证项 | 执行节点 | 结果 |\n|---|---|---|\n| 边界单测 `tests/retry-backoff.test.ts` | `linux-gpu-01` | 18 / 18 通过 |\n| 10k 并发压测回归 | `linux-gpu-01` | P99 延迟恢复至 42ms |', "| Check | Node | Result |\n|---|---|---|\n| Boundary tests | linux-gpu-01 | 18 of 18 passed |\n| 10k concurrent requests | linux-gpu-01 | P99 42 ms |"),
       '```ts\nconst MAX_BACKOFF_MS = 300_000;\nexport function nextDelay(attempt: number): number {\n  const raw = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(attempt, 16));\n  return Math.round(raw * (0.85 + Math.random() * 0.3));\n}\n```',
@@ -355,10 +354,15 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       loginId: primaryLogin.id, }, USER);
     ledger.queueTask(doneTask.id, USER);
     const runDone = await launched(doneTask.id);
+    const benchmarkReport = [
+      s('Webhook 压测通过：P99 = 42ms。', 'Webhook load test passed: P99 42 ms.'),
+      s('请在清退前指定成功轮次和登记文件的完整路径，让负责人转存到同一项目。派发时若缺少必需的副本，新任务会挂起。',
+        'Before cleanup, give the lead the successful run ID and the registered file path. Ask them to save a copy in the same project. If a required copy is missing, the new task goes on hold.'),
+    ].join('\n\n');
     Object.assign(remote.runOf(runDone.id), {
       stdout: said(s('运行 10,000 并发 Webhook 压测基线，P99 = 42ms，内存曲线平稳。', "At 10k concurrent callbacks, P99 was 42 ms with stable memory usage."))
         + toolCall('b1', 'Bash', { command: 'node scripts/bench-webhook.ts --concurrency=10000' }) + toolDone('b1')
-        + ndjson({ type: 'result', is_error: false, result: s('Webhook 压测通过：P99 = 42ms。\n\n```receipt\n', "Webhook load test passed: P99 42 ms.\n\n```receipt\n") + JSON.stringify({
+        + ndjson({ type: 'result', is_error: false, result: benchmarkReport + '\n\n```receipt\n' + JSON.stringify({
           status: 'done', summary: s('10k 并发压测通过（P99 42ms），基线已固化。', "10k concurrent requests passed with P99 of 42 ms."),
           artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }],
         }) + '\n```', session_id: 'demo-s2' }),
