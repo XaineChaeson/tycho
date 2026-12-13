@@ -2,7 +2,7 @@
 // zero-active blank canvases, floating top-left Load More, and row jumping on pagination.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { IDLE_STATE, open, shellStream } from '@/test/harness';
+import { deferred, go, IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
 
 const HOUR = 3600_000;
 
@@ -212,4 +212,77 @@ test('list pagination renders Load More inside v1-list-footer, keeps rendered pr
   expect(afterIds).toEqual(['active-1', 'hist-1', 'hist-2', 'hist-3', 'hist-4']);
   // Pending live arrival banner is still intact!
   expect(screen.getByRole('button', { name: '新增 1 条任务 · 并入列表' })).toBeInTheDocument();
+});
+
+for (const first of ['overview', 'listing', 'failed listing'] as const) {
+  test(`cold list starts with the complete ordered snapshot after ${first}, then holds only live arrivals`, async () => {
+    const late = deferred();
+    const a = makeTask('a', '概览已有', 'running', 2);
+    const b = makeTask('b', '同组较新', 'running', 1);
+    const child = makeTask('c', '同批子项', 'running', 1, { parent_id: 'a' });
+    let snapshot = { tasks: [a, b], children: [child] };
+    const overview = { moving: [a], recent: [], state: IDLE_STATE };
+    let ready = false;
+    open('#/dispatch?view=list', ({ path }) => {
+      if (path === '/api/overview') return first === 'listing' && !ready ? late.promise : overview;
+      if (path === '/api/tasks?top=1') {
+        if (first === 'failed listing' && !ready) throw refusal('列表暂时不可读', 503);
+        return first === 'overview' && !ready ? late.promise : snapshot;
+      }
+    });
+    const ids = () => [...document.querySelectorAll<HTMLElement>('[data-slot=v1-dispatch-row] [data-task-open]')].map(el => el.dataset.taskOpen);
+    if (first === 'listing') await screen.findByText('同组较新');
+    else await waitFor(() => expect(document.querySelector('[data-slot=v1-inline-metrics] button')).toHaveTextContent('1'));
+    if (first === 'failed listing') await screen.findByText('列表暂时不可读');
+    ready = true;
+    await act(async () => {
+      if (first === 'failed listing') shellStream().emit('changed', {});
+      else late.resolve(first === 'listing' ? overview : snapshot);
+    });
+    await screen.findByText('概览已有');
+    expect(ids()).toEqual(['b', 'a']);
+    expect(screen.queryByText(/并入列表/)).toBeNull();
+    const list = document.querySelector('[data-slot=v1-dispatch-list]')!;
+    list.scrollTop = 44;
+    snapshot = { tasks: [makeTask('live', '新增线程', 'running', 0), a, b], children: [child] };
+    await act(async () => shellStream().emit('changed', {}));
+    await screen.findByText('新增 1 条任务 · 并入列表');
+    expect(ids()).toEqual(['b', 'a']);
+    expect(list.scrollTop).toBe(44);
+  });
+}
+
+test('project switches reuse the shell snapshot, while a failed refresh preserves the reading order', async () => {
+  const a = makeTask('a', '一号任务', 'running', 2);
+  const b = makeTask('b', '二号任务', 'running', 1, { project_id: 'p2' });
+  const projects = ['p1', 'p2'].map(id => ({ id, name: id, sources: [], logins: [], machines: [], moving: 1 }));
+  let tasks = [a, b];
+  let failed = false;
+  open('#/dispatch?view=list', ({ path }) => {
+    if (path === '/api/projects') return { projects };
+    if (path === '/api/tasks?top=1') {
+      if (failed) throw refusal('暂时不能刷新', 503);
+      return { tasks };
+    }
+  });
+  await screen.findByText('二号任务');
+  failed = true;
+  for (const [id, title] of [['p1', '一号任务'], ['p2', '二号任务']] as const) {
+    await go(`#/agents/${id}/work?view=list`);
+    await waitFor(() => {
+      const rows = document.querySelectorAll('[data-slot=v1-work-row]');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveTextContent(title);
+    });
+    expect(screen.queryByText(/并入列表/)).toBeNull();
+  }
+  await act(async () => shellStream().emit('changed', {}));
+  await screen.findByText(/暂时不能刷新/);
+  expect(document.querySelector('[data-slot=v1-work-row]')).toHaveTextContent('二号任务');
+  failed = false;
+  tasks = [makeTask('c', '二号新到', 'running', 0, { project_id: 'p2' }), b, a];
+  await act(async () => shellStream().emit('changed', {}));
+  await screen.findByText(/并入列表/);
+  expect(document.querySelector('[data-slot=v1-work-row]')).toHaveTextContent('二号任务');
+  expect(screen.queryByText('二号新到')).toBeNull();
 });

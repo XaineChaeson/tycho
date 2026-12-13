@@ -137,3 +137,18 @@ it('merges thousands of rows without rereading every prefix for every retained t
   expect(result.current.visibleTasks.map(item => item.id)).toEqual(['new', ...rows.map(item => item.id)]);
   expect(reads).toBeLessThan(20 * rows.length);
 });
+
+it('uses a cached snapshot immediately and releases even selected positions on a project switch', () => {
+  const cached = [task('a'), task('b')];
+  const { result, rerender } = renderHook(({ items, key }: { items: Task[]; key: string | null }) =>
+    useStableTasks(items, key, 'a'), { initialProps: { items: cached, key: 'p1' as string | null } });
+  rerender({ items: [task('c'), task('b', 'held')], key: 'p1' });
+  expect(result.current.visibleTasks).toEqual([task('b', 'held')]);
+  expect(result.current.pendingNewCount).toBe(1);
+  rerender({ items: [task('b'), task('a')], key: 'p1' });
+  expect(result.current.visibleTasks).toEqual(cached);
+  rerender({ items: [task('history')], key: null });
+  rerender({ items: [task('new'), task('history')], key: 'p2' });
+  expect(result.current.visibleTasks).toEqual([task('new'), task('history')]);
+  expect(result.current.pendingNewCount).toBe(0);
+});

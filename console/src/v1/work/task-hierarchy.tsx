@@ -20,7 +20,7 @@ export function taskForest(tasks: readonly Task[]) {
 
 export function useListClock(tasks: readonly Task[] | undefined) {
   const [now, setNow] = useState(0);
-  const live = useMemo(() => tasks?.some(task => task.state === 'running'), [tasks]);
+  const live = useMemo(() => tasks?.some(task => task.state === 'running' || task.state === 'stopping'), [tasks]);
   const started = useMemo(Date.now, [live]);
   useEffect(() => {
     if (!live) return;

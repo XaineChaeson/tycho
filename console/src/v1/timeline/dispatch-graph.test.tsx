@@ -1,7 +1,7 @@
 // Prevent parent-child vertical drift, top-pinned root/parent regressions, uncollapsed dense batches, card-crossing SVG paths, and lying timeline aria-pressed states.
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { BATCH_COLLAPSE_THRESHOLD, dispatchForest, routeOrthogonalEdge, type NodeBox } from './dispatch-forest';
@@ -330,4 +330,61 @@ describe('V1TimelinePanel aria-pressed honesty', () => {
     expect(rows[1]!.dataset.related).toBe('true');
     expect(rows[2]!.dataset.muted).toBe('true');
   });
+});
+
+it('resizes the ruler and inline clocks without rebuilding task metadata', () => {
+  const now = Date.now();
+  const start = new Date(now - 3600_000).toISOString();
+  const item = task('a', '测量时间', { run_spans: [{
+    id: 'r', created_at: start, started_at: start, ended_at: new Date(now).toISOString(),
+    state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null,
+  }] });
+  let reads = 0;
+  Object.defineProperty(item, 'assignment', { get() { reads++; } });
+  let resize!: (width: number) => void;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: (entries: unknown[]) => void) {
+      resize = width => callback([{ contentRect: { width } }]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const { container } = render(<I18nProvider initialLocale="zh-CN">
+      <V1TimelinePanel tasks={[item]} agentById={new Map()} scope="global" selectedTaskId={null}
+        onSelectTask={() => {}} complete fromMs={now - 3600_000} toMs={now} />
+    </I18nProvider>);
+    const before = reads;
+    expect(before).toBeGreaterThan(0);
+    act(() => resize(60));
+    expect(container.querySelector('.execution-span-label')).toBeNull();
+    const ticks = container.querySelectorAll('time').length;
+    act(() => resize(1200));
+    expect(container.querySelectorAll('time').length).toBeGreaterThan(ticks);
+    const label = container.querySelector('.execution-span-label')!;
+    expect(label.closest('button')!.getAttribute('aria-label')).toContain(label.textContent);
+    expect(reads).toBe(before);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps a selected grandchild visible and collapses its batch again on return', () => {
+  const tasks = [
+    task('parent', '总单'),
+    ...Array.from({ length: BATCH_COLLAPSE_THRESHOLD }, (_, i) => task(String(i), '子项', { parent_id: 'parent' })),
+    task('target', '复核', { parent_id: '0' }),
+  ];
+  const view = (id: string | null) => <I18nProvider initialLocale="zh-CN">
+    <DispatchGraph tasks={tasks} agentById={new Map()} scope="global" selectedTaskId={id}
+      onSelectTask={() => {}} complete />
+  </I18nProvider>;
+  const { container, rerender } = render(view(null));
+  const target = () => container.querySelector('[data-task-open="target"]');
+  expect(target()).toBeNull();
+  rerender(view('target'));
+  expect(target()).toHaveAttribute('aria-current', 'true');
+  rerender(view('parent'));
+  expect(target()).toBeNull();
+  expect(container.querySelector('[data-task-open="parent"]')).toHaveAttribute('aria-current', 'true');
 });

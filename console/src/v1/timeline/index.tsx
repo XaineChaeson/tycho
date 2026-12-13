@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { exitKindLabel, runStateLabel, taskStateLabel } from '@shared/labels.ts';
 import { toneOf } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
@@ -10,6 +10,7 @@ import type { ExecutionPanelProps } from './dispatch-graph';
 import { useTimelineCopy } from './timeline-copy';
 import './execution.css';
 
+const RulerWidth = createContext(360);
 const HOUR = 3600_000;
 const windows = [
   { hours: 1, label: 'proj.graph.ganttZoom1h' },
@@ -144,12 +145,9 @@ export function V1TimelinePanel({
     return () => observer.disconnect();
   }, [Boolean(lanes.length)]);
 
-  const time = new Intl.DateTimeFormat(locale, {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  });
-  const clockFormat = new Intl.DateTimeFormat(locale, {
+  const clockFormat = useMemo(() => new Intl.DateTimeFormat(locale, {
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
+  }), [locale]);
   const dayLabels = new Date(start).toDateString() !== new Date(end).toDateString();
   const tickFormat = new Intl.DateTimeFormat(locale, {
     month: dayLabels ? '2-digit' : undefined,
@@ -164,25 +162,227 @@ export function V1TimelinePanel({
   const showNow = (live || hasQueued) && now >= start && now <= end;
   const nowPct = showNow ? Math.max(0, Math.min(100, axis.project(now) * 100)) : null;
 
-  const breaks = axis.breaks.map(gap => {
-    const left = axis.project(gap.start);
-    const right = axis.project(gap.end);
-    const duration = formatDurationCompact(gap.end - gap.start);
-    return (
-      <i
-        key={gap.start}
-        title={t('v1.dispatch.idleBreak', { duration })}
-        className="pointer-events-auto absolute inset-y-0 border-x border-dashed border-[var(--border-section)] bg-[var(--surface-subtle)]"
-        style={{ left: left * 100 + '%', width: (right - left) * 100 + '%' }}
-      />
-    );
-  });
+  // Ruler measurements affect round labels, not lane metadata or timestamps.
+  const rows = useMemo(() => {
+    const time = new Intl.DateTimeFormat(locale, {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    const breaks = axis.breaks.map(gap => {
+      const left = axis.project(gap.start);
+      const right = axis.project(gap.end);
+      const duration = formatDurationCompact(gap.end - gap.start);
+      return (
+        <i
+          key={gap.start}
+          title={t('v1.dispatch.idleBreak', { duration })}
+          className="pointer-events-auto absolute inset-y-0 border-x border-dashed border-[var(--border-section)] bg-[var(--surface-subtle)]"
+          style={{ left: left * 100 + '%', width: (right - left) * 100 + '%' }}
+        />
+      );
+    });
 
-  function position(span: Interval) {
-    const left = axis.project(span.start) * 100;
-    const right = axis.project(span.end) * 100;
-    return { left: `min(${left}%, calc(100% - 2px))`, width: `max(2px,${right - left}%)` };
-  }
+    function position(span: Interval) {
+      const left = axis.project(span.start) * 100;
+      const right = axis.project(span.end) * 100;
+      return { left: `min(${left}%, calc(100% - 2px))`, width: `max(2px,${right - left}%)` };
+    }
+
+    return lanes.map(({ task, spans, bracket, elapsedMs, sequence, displayDepth, parentStartMs }) => {
+      const rowTone = task.review_of_json ? 'review' : toneOf(task.summary?.dot ?? task.state);
+      const metadata = [scope === 'global' && agentById.get(task.project_id ?? '')?.name, taskExecutionLabel(task)].filter(Boolean).join(' · ');
+      const rounds = roundsOf(spans);
+      const isRelated = Boolean(lineage && lineage.has(task.id));
+      const isMuted = Boolean(lineage && !isRelated);
+      const isHighlighted = activeId === task.id;
+
+      const ownFirstStart = spans[0]?.start ?? null;
+      const showParentLead = displayDepth > 0
+        && parentStartMs !== null
+        && ownFirstStart !== null
+        && ownFirstStart > parentStartMs
+        && ownFirstStart >= start;
+      const leadLeftPct = showParentLead ? axis.project(Math.max(start, parentStartMs!)) * 100 : 0;
+      const leadRightPct = showParentLead ? axis.project(ownFirstStart!) * 100 : 0;
+      const leadWidthPct = Math.max(0, leadRightPct - leadLeftPct);
+
+      const showLifecycleRail = rounds.length > 1 && spans.length > 1;
+      const lifecycleInterval: Interval | null = showLifecycleRail
+        ? { start: spans[0]!.start, end: spans.at(-1)!.end }
+        : null;
+
+      return (
+        <div
+          key={task.id}
+          data-lane-id={task.id}
+          data-depth={displayDepth}
+          data-tone={rowTone}
+          data-selected={selectedTaskId === task.id || undefined}
+          data-related={isRelated || undefined}
+          data-highlighted={isHighlighted || undefined}
+          data-muted={isMuted || undefined}
+          onPointerEnter={() => setHoveredId(task.id)}
+          onPointerLeave={() => setHoveredId(cur => (cur === task.id ? null : cur))}
+          onFocus={() => setFocusedId(task.id)}
+          onBlur={() => setFocusedId(cur => (cur === task.id ? null : cur))}
+          style={{
+            '--lane-ink': `var(--state-${rowTone})`,
+            '--lane-mark': `var(--state-${rowTone}-mark)`,
+            '--lane-indent': `${Math.min(displayDepth, 4) * 16}px`,
+          } as CSSProperties}
+          className="execution-lane execution-lane-row relative z-[1] border-b border-[var(--border-subtle)]"
+        >
+          <button
+            type="button"
+            onClick={() => onSelectTask(task.id)}
+            className="lane-label flex min-w-0 cursor-pointer items-center gap-1.5 py-2 pr-3 text-left"
+          >
+            {/* Keep task title first in DOM so accessible button names always start with the title. */}
+            <span className="lane-text min-w-0 flex-1">
+              <span className="lane-title block truncate text-xs font-semibold text-[var(--fg-primary)]" title={task.title}>
+                {task.title}
+              </span>
+              <span className="lane-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-[var(--fg-secondary)]">
+                {metadata && <span className="min-w-0 truncate" title={metadata}>{metadata}</span>}
+                {metadata && <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>}
+                <span className="lane-state-label flex-none font-medium">
+                  {taskStateLabel(task.state, locale)}
+                </span>
+                {rounds.length > 1 && (
+                  <>
+                    <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>
+                    <span className="flex-none font-mono text-[10.5px] tabular-nums">
+                      {t('proj.graph.ganttRounds', { count: rounds.length })}
+                    </span>
+                  </>
+                )}
+              </span>
+            </span>
+            {displayDepth > 0 && (
+              <span aria-hidden="true" className="lane-tree-branch font-mono text-[10.5px] leading-none text-[var(--fg-faint)]">
+                └─
+              </span>
+            )}
+            {sequence !== null && <span className="trace-order">#{sequence}</span>}
+            <V1StatusGlyph state={task.summary?.dot ?? task.state} className="lane-glyph size-3.5 shrink-0" />
+          </button>
+
+          <div className="track lane-track relative h-9">
+            {breaks}
+            {showParentLead && leadWidthPct > 0.4 && (
+              <span
+                aria-hidden="true"
+                data-lane-lead={task.id}
+                className="lane-parent-lead pointer-events-none absolute top-[20px]"
+                style={{ left: `${leadLeftPct}%`, width: `${leadWidthPct}%` }}
+              />
+            )}
+            {lifecycleInterval && (
+              <span
+                aria-hidden="true"
+                data-lane-lifecycle={task.id}
+                className="lane-lifecycle-rail pointer-events-none absolute top-[19px]"
+                style={{ ...position(lifecycleInterval), background: 'var(--lane-mark)' }}
+              />
+            )}
+            {bracket && (
+              <span
+                role="img"
+                aria-label={[t('proj.graph.traceEnvelope'), time.format(bracket.start), time.format(bracket.end)].join(' · ')}
+                className="trace-bracket absolute top-0.5 h-[6px] rounded-t-[2px]"
+                style={position(bracket)}
+              />
+            )}
+            {rounds.map(roundSpans => {
+              const first = roundSpans[0]!;
+              const last = roundSpans.at(-1)!;
+              const { run, round } = first;
+              const width = axis.project(last.end) - axis.project(first.start);
+              const hasQueue = roundSpans.some(s => s.phase === 'queue');
+              const descriptions = roundSpans.map(({ phase, start: segStart, end: segEnd }) =>
+                [t('w3b.work.' + phase), task.title, time.format(segStart) + ' – ' + time.format(segEnd)].join(' · '));
+              const segmentMeta = roundSpans.map((seg) => {
+                const segFrac = axis.project(seg.end) - axis.project(seg.start);
+                const inlineClock = rounds.length > 1
+                  ? `R${round} · ${clockFormat.format(seg.start)}`
+                  : clockFormat.format(seg.start);
+                return { seg, segFrac, inlineClock, clippedLeft: seg.start < start };
+              });
+              const baseText = [
+                ...descriptions,
+                run.exit_kind ? exitKindLabel(run.exit_kind, locale) : runStateLabel(run.state, locale),
+                t('w3b.work.round') + ' ' + round,
+                run.login_name && !isBareUlid(run.login_name) && run.login_name,
+                run.host && !isBareUlid(run.host) && run.host,
+              ].filter(Boolean).join(' · ');
+              return (
+                <RulerWidth.Consumer key={run.id}>
+                  {widthPx => {
+                    const segments = segmentMeta.map(m => ({
+                      ...m, showInlineClock: m.seg.phase !== 'queue' && m.segFrac * widthPx >= 68,
+                    }));
+                    // WCAG 2.5.3 (Label in Name): ensure any visible inline round clock text is included verbatim in aria-label.
+                    const missingVisibleLabels = segments
+                      .filter((m) => m.showInlineClock && !baseText.includes(m.inlineClock))
+                      .map((m) => m.inlineClock);
+                    const text = missingVisibleLabels.length > 0
+                      ? `${baseText} · ${missingVisibleLabels.join(' · ')}`
+                      : baseText;
+                    return (
+                      <button
+                        type="button"
+                        title={text}
+                        aria-label={text}
+                        onClick={() => onSelectTask(task.id, run.id)}
+                        className="execution-round-btn absolute top-[11px] flex h-[18px] cursor-pointer items-center"
+                        style={position({ start: first.start, end: last.end })}
+                      >
+                        {segments.map(({ seg: { phase, tone, retry }, segFrac, showInlineClock, inlineClock, clippedLeft }, index) => {
+                          const radiusClass = clippedLeft
+                            ? 'rounded-r-[3px]'
+                            : phase === 'queue'
+                              ? (roundSpans.length > 1 ? 'rounded-l-[3px] border-r-0' : 'rounded-[3px]')
+                              : hasQueue
+                                ? 'rounded-r-[3px]'
+                                : 'rounded-[3px]';
+                          return (
+                            <i
+                              key={phase}
+                              aria-hidden="true"
+                              title={descriptions[index]}
+                              data-phase={phase}
+                              data-tone={tone}
+                              data-retry={retry || undefined}
+                              data-clipped-left={clippedLeft || undefined}
+                              data-live={phase !== 'queue' && run.state === 'running' || undefined}
+                              className={`execution-span flex h-[18px] min-w-px items-center ${radiusClass}`}
+                              style={{ flexGrow: width ? 100 * segFrac / width : 1 }}
+                            >
+                              {showInlineClock && (
+                                <span className="execution-span-label truncate px-1.5 font-mono text-[10px] leading-none font-medium not-italic tabular-nums">
+                                  {inlineClock}
+                                </span>
+                              )}
+                            </i>
+                          );
+                        })}
+                      </button>
+                    );
+                  }}
+                </RulerWidth.Consumer>
+              );
+            })}
+          </div>
+
+          <span
+            data-empty={elapsedMs === null || undefined}
+            className="lane-duration pr-3 text-right font-mono text-xs font-medium whitespace-nowrap tabular-nums"
+          >
+            {elapsedMs === null ? '—' : formatDurationCompact(elapsedMs)}
+          </span>
+        </div>
+      );
+    });
+  }, [lanes, axis, start, scope, agentById, lineage, activeId, selectedTaskId, onSelectTask, t, locale, clockFormat]);
 
   return (
     <section data-slot="v1-timeline-panel" className="execution-lanes flex min-h-0 min-w-0 flex-1 flex-col">
@@ -284,195 +484,7 @@ export function V1TimelinePanel({
                 <span />
               </div>
 
-              {lanes.map(({ task, spans, bracket, elapsedMs, sequence, displayDepth, parentStartMs }) => {
-                const rowTone = task.review_of_json ? 'review' : toneOf(task.summary?.dot ?? task.state);
-                const metadata = [scope === 'global' && agentById.get(task.project_id ?? '')?.name, taskExecutionLabel(task)].filter(Boolean).join(' · ');
-                const rounds = roundsOf(spans);
-                const isRelated = Boolean(lineage && lineage.has(task.id));
-                const isMuted = Boolean(lineage && !isRelated);
-                const isHighlighted = activeId === task.id;
-
-                const ownFirstStart = spans[0]?.start ?? null;
-                const showParentLead = displayDepth > 0
-                  && parentStartMs !== null
-                  && ownFirstStart !== null
-                  && ownFirstStart > parentStartMs
-                  && ownFirstStart >= start;
-                const leadLeftPct = showParentLead ? axis.project(Math.max(start, parentStartMs!)) * 100 : 0;
-                const leadRightPct = showParentLead ? axis.project(ownFirstStart!) * 100 : 0;
-                const leadWidthPct = Math.max(0, leadRightPct - leadLeftPct);
-
-                const showLifecycleRail = rounds.length > 1 && spans.length > 1;
-                const lifecycleInterval: Interval | null = showLifecycleRail
-                  ? { start: spans[0]!.start, end: spans.at(-1)!.end }
-                  : null;
-
-                return (
-                  <div
-                    key={task.id}
-                    data-lane-id={task.id}
-                    data-depth={displayDepth}
-                    data-tone={rowTone}
-                    data-selected={selectedTaskId === task.id || undefined}
-                    data-related={isRelated || undefined}
-                    data-highlighted={isHighlighted || undefined}
-                    data-muted={isMuted || undefined}
-                    onPointerEnter={() => setHoveredId(task.id)}
-                    onPointerLeave={() => setHoveredId(cur => (cur === task.id ? null : cur))}
-                    onFocus={() => setFocusedId(task.id)}
-                    onBlur={() => setFocusedId(cur => (cur === task.id ? null : cur))}
-                    style={{
-                      '--lane-ink': `var(--state-${rowTone})`,
-                      '--lane-mark': `var(--state-${rowTone}-mark)`,
-                      '--lane-indent': `${Math.min(displayDepth, 4) * 16}px`,
-                    } as CSSProperties}
-                    className="execution-lane execution-lane-row relative z-[1] border-b border-[var(--border-subtle)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectTask(task.id)}
-                      className="lane-label flex min-w-0 cursor-pointer items-center gap-1.5 py-2 pr-3 text-left"
-                    >
-                      {/* Keep task title first in DOM so accessible button names always start with the title. */}
-                      <span className="lane-text min-w-0 flex-1">
-                        <span className="lane-title block truncate text-xs font-semibold text-[var(--fg-primary)]" title={task.title}>
-                          {task.title}
-                        </span>
-                        <span className="lane-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-[var(--fg-secondary)]">
-                          {metadata && <span className="min-w-0 truncate" title={metadata}>{metadata}</span>}
-                          {metadata && <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>}
-                          <span className="lane-state-label flex-none font-medium">
-                            {taskStateLabel(task.state, locale)}
-                          </span>
-                          {rounds.length > 1 && (
-                            <>
-                              <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>
-                              <span className="flex-none font-mono text-[10.5px] tabular-nums">
-                                {t('proj.graph.ganttRounds', { count: rounds.length })}
-                              </span>
-                            </>
-                          )}
-                        </span>
-                      </span>
-                      {displayDepth > 0 && (
-                        <span aria-hidden="true" className="lane-tree-branch font-mono text-[10.5px] leading-none text-[var(--fg-faint)]">
-                          └─
-                        </span>
-                      )}
-                      {sequence !== null && <span className="trace-order">#{sequence}</span>}
-                      <V1StatusGlyph state={task.summary?.dot ?? task.state} className="lane-glyph size-3.5 shrink-0" />
-                    </button>
-
-                    <div className="track lane-track relative h-9">
-                      {breaks}
-                      {showParentLead && leadWidthPct > 0.4 && (
-                        <span
-                          aria-hidden="true"
-                          data-lane-lead={task.id}
-                          className="lane-parent-lead pointer-events-none absolute top-[20px]"
-                          style={{ left: `${leadLeftPct}%`, width: `${leadWidthPct}%` }}
-                        />
-                      )}
-                      {lifecycleInterval && (
-                        <span
-                          aria-hidden="true"
-                          data-lane-lifecycle={task.id}
-                          className="lane-lifecycle-rail pointer-events-none absolute top-[19px]"
-                          style={{ ...position(lifecycleInterval), background: 'var(--lane-mark)' }}
-                        />
-                      )}
-                      {bracket && (
-                        <span
-                          role="img"
-                          aria-label={[t('proj.graph.traceEnvelope'), time.format(bracket.start), time.format(bracket.end)].join(' · ')}
-                          className="trace-bracket absolute top-0.5 h-[6px] rounded-t-[2px]"
-                          style={position(bracket)}
-                        />
-                      )}
-                      {rounds.map(roundSpans => {
-                        const first = roundSpans[0]!;
-                        const last = roundSpans.at(-1)!;
-                        const { run, round } = first;
-                        const width = axis.project(last.end) - axis.project(first.start);
-                        const hasQueue = roundSpans.some(s => s.phase === 'queue');
-                        const descriptions = roundSpans.map(({ phase, start: segStart, end: segEnd }) =>
-                          [t('w3b.work.' + phase), task.title, time.format(segStart) + ' – ' + time.format(segEnd)].join(' · '));
-                        const segmentMeta = roundSpans.map((seg) => {
-                          const segFrac = axis.project(seg.end) - axis.project(seg.start);
-                          const segPx = segFrac * rulerWidth;
-                          const showInlineClock = seg.phase !== 'queue' && segPx >= 68;
-                          const inlineClock = rounds.length > 1
-                            ? `R${round} · ${clockFormat.format(seg.start)}`
-                            : clockFormat.format(seg.start);
-                          return { seg, segFrac, showInlineClock, inlineClock, clippedLeft: seg.start < start };
-                        });
-                        const baseText = [
-                          ...descriptions,
-                          run.exit_kind ? exitKindLabel(run.exit_kind, locale) : runStateLabel(run.state, locale),
-                          t('w3b.work.round') + ' ' + round,
-                          run.login_name && !isBareUlid(run.login_name) && run.login_name,
-                          run.host && !isBareUlid(run.host) && run.host,
-                        ].filter(Boolean).join(' · ');
-                        // WCAG 2.5.3 (Label in Name): ensure any visible inline round clock text is included verbatim in aria-label.
-                        const missingVisibleLabels = segmentMeta
-                          .filter((m) => m.showInlineClock && !baseText.includes(m.inlineClock))
-                          .map((m) => m.inlineClock);
-                        const text = missingVisibleLabels.length > 0
-                          ? `${baseText} · ${missingVisibleLabels.join(' · ')}`
-                          : baseText;
-                        return (
-                          <button
-                            type="button"
-                            key={run.id}
-                            title={text}
-                            aria-label={text}
-                            onClick={() => onSelectTask(task.id, run.id)}
-                            className="execution-round-btn absolute top-[11px] flex h-[18px] cursor-pointer items-center"
-                            style={position({ start: first.start, end: last.end })}
-                          >
-                            {segmentMeta.map(({ seg: { phase, tone, retry }, segFrac, showInlineClock, inlineClock, clippedLeft }, index) => {
-                              const radiusClass = clippedLeft
-                                ? 'rounded-r-[3px]'
-                                : phase === 'queue'
-                                  ? (roundSpans.length > 1 ? 'rounded-l-[3px] border-r-0' : 'rounded-[3px]')
-                                  : hasQueue
-                                    ? 'rounded-r-[3px]'
-                                    : 'rounded-[3px]';
-                              return (
-                                <i
-                                  key={phase}
-                                  aria-hidden="true"
-                                  title={descriptions[index]}
-                                  data-phase={phase}
-                                  data-tone={tone}
-                                  data-retry={retry || undefined}
-                                  data-clipped-left={clippedLeft || undefined}
-                                  data-live={phase !== 'queue' && run.state === 'running' || undefined}
-                                  className={`execution-span flex h-[18px] min-w-px items-center ${radiusClass}`}
-                                  style={{ flexGrow: width ? 100 * segFrac / width : 1 }}
-                                >
-                                  {showInlineClock && (
-                                    <span className="execution-span-label truncate px-1.5 font-mono text-[10px] leading-none font-medium not-italic tabular-nums">
-                                      {inlineClock}
-                                    </span>
-                                  )}
-                                </i>
-                              );
-                            })}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <span
-                      data-empty={elapsedMs === null || undefined}
-                      className="lane-duration pr-3 text-right font-mono text-xs font-medium whitespace-nowrap tabular-nums"
-                    >
-                      {elapsedMs === null ? '—' : formatDurationCompact(elapsedMs)}
-                    </span>
-                  </div>
-                );
-              })}
+              <RulerWidth.Provider value={rulerWidth}>{rows}</RulerWidth.Provider>
             </div>
           </div>
         </div>

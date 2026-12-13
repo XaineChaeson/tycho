@@ -165,10 +165,16 @@ export function orderTraceLanes(visibleLanes: readonly TraceLane[]): OrderedTrac
 }
 
 export function traceLineage(lanes: readonly TraceLane[]) {
-  const links = causalIndex(new Set(lanes.map(lane => lane.task.id)));
-  for (const lane of lanes) {
-    if (lane.parentId) links.add(lane.parentId, lane.task.id);
-    if (lane.reviewedId) links.add(lane.reviewedId, lane.task.id);
-  }
-  return links.related;
+  let links: ReturnType<typeof causalIndex> | undefined;
+  return (id: string | null) => {
+    if (!id) return null;
+    if (!links) {
+      links = causalIndex(new Set(lanes.map(lane => lane.task.id)));
+      for (const { task, parentId, reviewedId } of lanes) {
+        if (parentId) links.add(parentId, task.id);
+        if (reviewedId) links.add(reviewedId, task.id);
+      }
+    }
+    return links.related(id);
+  };
 }

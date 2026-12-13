@@ -9,7 +9,7 @@ export interface StableTasksResult {
 
 export function useStableTasks(
   incoming: readonly Task[],
-  filterKey: string,
+  filterKey: string | null,
   selectedTaskId: string | null,
   holdNewRows = true,
   appendedIds?: ReadonlySet<string>,
@@ -33,7 +33,8 @@ export function useStableTasks(
     }
     // Explicit history belongs at the tail. Live arrivals wait only while
     // reading a nonempty list, never on the graph or timeline.
-    const hold = holdNewRows && kept.length > 0;
+    // Overview and history can precede the first usable (possibly cached) listing.
+    const hold = filterKey !== null && holdNewRows && kept.length > 0;
     const ids = hold ? kept : [...fresh, ...kept];
     const changed = ids.length !== order.ids.length || ids.some((id, i) => id !== order.ids[i]);
     return { next: changed ? { filterKey, ids } : order, pending: hold ? fresh : [] };

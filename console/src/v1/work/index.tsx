@@ -243,7 +243,7 @@ export default function V1AgentWorkPage() {
   const filterKey = `${agentId}|${scope}|${from}|${to}|${memberFilter}|${search.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
-    filterKey,
+    listing ? filterKey : null,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,

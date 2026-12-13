@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, ChevronRight, GitFork, Layers, Network } from 'lucide-react';
 import { taskStateLabel } from '@shared/labels.ts';
 import { toneOf } from '@/components/bits';
@@ -60,12 +60,15 @@ function cardBorderToken(tone: string): string {
 }
 
 export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelectTask, complete }: ExecutionPanelProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const copy = useTimelineCopy();
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(() => new Set());
+  // Only descendants can open a collapsed batch. Root selection just highlights a card.
+  const batchTarget = selectedTaskId && tasks.some(task => task.id === selectedTaskId && (task.parent_id || task.review_of_json))
+    ? selectedTaskId : null;
   const graph = useMemo(
-    () => dispatchForest(tasks, { expandedBatches, selectedTaskId }),
-    [tasks, expandedBatches, selectedTaskId],
+    () => dispatchForest(tasks, { expandedBatches, selectedTaskId: batchTarget }),
+    [tasks, expandedBatches, batchTarget],
   );
   const [hover, setHover] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
@@ -85,7 +88,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     edges: [],
   });
 
-  const live = tasks.some(task => task.state === 'running');
+  const live = tasks.some(task => task.state === 'running' || task.state === 'stopping');
   useEffect(() => {
     if (!live) return;
     const timer = window.setInterval(() => setNow(Date.now()), 10_000);
@@ -459,14 +462,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                 onClick={() => { setOwnerSelection(null); onSelectTask(task.id); }}
                 className="graph-node flex flex-col justify-center gap-1 px-3 py-2 text-left"
               >
-                <span className="graph-node-status text-[var(--graph-ink)]">
-                  <V1StatusGlyph state={task.state} className="size-3.5 shrink-0 text-[var(--graph-ink)]" />
-                  {task.review_of_json && <GitFork className="size-3 shrink-0" aria-label={t('w3b.work.review')} />}
-                  <span className="truncate">{taskStateLabel(task.state, locale)}</span>
-                  {elapsed !== '—' && <span className="ms-auto shrink-0 text-[var(--fg-tertiary)] tabular-nums">{elapsed}</span>}
-                </span>
-                <span className="graph-node-title">{task.title}</span>
-                <span className="graph-node-meta">{execution}</span>
+                <TaskLabel task={task} elapsed={elapsed} execution={execution} />
                 {compact && node.reviewedId && (
                   <span className="mt-1 grid gap-0.5 text-xs wrap-anywhere text-[var(--fg-secondary)]">
                     {task.parent_id && <span>{parentTitle ? t('proj.graph.dispatchedBy', { title: parentTitle }) : t('proj.graph.dispatchParentOutside')}</span>}
@@ -481,3 +477,19 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     </div>
   );
 }
+
+const TaskLabel = memo(function TaskLabel({ task, elapsed, execution }: { task: Task; elapsed: string; execution: string }) {
+  const { t, locale } = useI18n();
+  return (
+    <>
+      <span className="graph-node-status text-[var(--graph-ink)]">
+        <V1StatusGlyph state={task.state} className="size-3.5 shrink-0 text-[var(--graph-ink)]" />
+        {task.review_of_json && <GitFork className="size-3 shrink-0" aria-label={t('w3b.work.review')} />}
+        <span className="truncate">{taskStateLabel(task.state, locale)}</span>
+        {elapsed !== '—' && <span className="ms-auto shrink-0 text-[var(--fg-tertiary)] tabular-nums">{elapsed}</span>}
+      </span>
+      <span className="graph-node-title">{task.title}</span>
+      <span className="graph-node-meta">{execution}</span>
+    </>
+  );
+});

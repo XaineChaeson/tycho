@@ -51,6 +51,9 @@ test('The browser opens the independent review, original run report and schedule
       ]) {
         await page.getByRole('tab', { name, exact: true }).click();
         await page.locator(surface).first().waitFor();
+        if (surface.includes('dispatch-row')) {
+          assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
+        }
         assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       }
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';

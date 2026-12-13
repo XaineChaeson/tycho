@@ -53,23 +53,6 @@ function reviewedTask(task: Task): string | undefined {
   try { return JSON.parse(task.review_of_json)?.task_id; } catch { return; }
 }
 
-function hasSubtreeTarget(
-  children: ReadonlyMap<string, ForestNode[]>,
-  startNodes: readonly ForestNode[],
-  targetId: string,
-): boolean {
-  const stack = [...startNodes];
-  const visited = new Set<string>();
-  while (stack.length) {
-    const cur = stack.pop()!;
-    if (cur.id === targetId) return true;
-    if (visited.has(cur.id)) continue;
-    visited.add(cur.id);
-    for (const next of children.get(cur.id) ?? []) stack.push(next);
-  }
-  return false;
-}
-
 function collectSubtreeIds(
   children: ReadonlyMap<string, ForestNode[]>,
   startNodes: readonly ForestNode[],
@@ -131,13 +114,8 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
     if (hiddenIds.has(parentId)) continue;
 
     const batchTasks = directChildren.map(child => child.task!).filter(Boolean);
-    const isExpanded = Boolean(
-      expandedBatches?.has(parentId)
-      || (selectedTaskId && hasSubtreeTarget(children, directChildren, selectedTaskId)),
-    );
-
-    if (!isExpanded) {
-      const subtree = collectSubtreeIds(children, directChildren);
+    const subtree = expandedBatches?.has(parentId) ? null : collectSubtreeIds(children, directChildren);
+    if (subtree && !(selectedTaskId && subtree.has(selectedTaskId))) {
       for (const id of subtree) {
         hiddenIds.add(id);
         byId.delete(id);

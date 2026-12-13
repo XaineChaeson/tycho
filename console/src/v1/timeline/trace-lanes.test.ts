@@ -87,3 +87,17 @@ test('a clipped parent cannot connect visible siblings, and cycles terminate', (
   expect(traceLineage(lanes.slice(1))('a')).toEqual(new Set(['a']));
   expect(traceLineage(lanes)('x')).toEqual(new Set(['x', 'y']));
 });
+
+test('only builds the visible lineage on first interaction and reuses it across targets', () => {
+  const lanes = traceLanes([task('a', null, []), task('b', 'a', [])], 0);
+  let reads = 0;
+  const input = lanes.map(lane => ({ ...lane, get parentId() { reads++; return lane.parentId; } }));
+  const related = traceLineage(input);
+  expect(related(null)).toBeNull();
+  expect(reads).toBe(0);
+  expect(related('b')).toEqual(new Set(['a', 'b']));
+  const built = reads;
+  expect(built).toBeGreaterThan(0);
+  expect(related('a')).toEqual(new Set(['a', 'b']));
+  expect(reads).toBe(built);
+});
