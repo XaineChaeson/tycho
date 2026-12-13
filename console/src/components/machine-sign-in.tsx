@@ -44,8 +44,8 @@ const REPORT_WAIT_MS = 45_000;
 const available = (machine: Machine, executor: string) => machine.node.connected &&
   machine.node.executors?.executors.some(each => each.executor === executor && each.installed && each.unusable === undefined);
 
-export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string): Machine[] =>
-  page.machines.filter(machine => isPermanentActiveMachine(machine) && available(machine, executor));
+export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string, fixed?: Machine): Machine[] =>
+  page.machines.filter(m => (!fixed || (m.uid === fixed.uid && m.id === fixed.id)) && isPermanentActiveMachine(m) && available(m, executor));
 
 export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean; inherit?: RepairInheritance});
 
@@ -66,7 +66,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const isPoolTarget = poolMember || Boolean(fixedMachine?.pool_id);
   // The cache can already contain the installation report while the parent still renders the old row.
   const machines = isPoolTarget && fixedMachine ? [fixedMachine].filter(m => available(m, executor))
-    : signInMachines(page, executor).filter(m => !fixedMachine || (m.uid === fixedMachine.uid && m.id === fixedMachine.id));
+    : signInMachines(page, executor, fixedMachine);
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
   const [signIn, setSignIn] = useState<string | null>(null);
   useEffect(() => { onSession?.(signIn); }, [signIn, onSession]);
@@ -200,7 +200,11 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
       setError(messageOf(refused));
       return undefined;
     });
-    if (answer) client.setQueryData([PAGE, 'sign-in', view.id], answer);
+    if (!answer) return;
+    const queryKey = [PAGE, 'sign-in', view.id];
+    // A poll started before cancellation must not restore the old confirmation code.
+    await client.cancelQueries({ queryKey, exact: true });
+    client.setQueryData(queryKey, answer);
   }
 
   // The machine's own login of this executor: its tiers, saved under its machine.

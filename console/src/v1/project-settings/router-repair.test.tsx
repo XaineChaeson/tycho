@@ -1,5 +1,6 @@
 // Guards against a repair affecting the wrong registration, silently swapping a login,
 // starting a second install on a lost receipt, or treating an OAuth exit as proof of identity.
+import { I18nProvider } from '@/lib/i18n';
 import { StrictMode } from 'react';
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -366,7 +367,9 @@ test.each(['installed','replaced','missing','offline'])('sign-in uses the newly 
   const fresh = target(state === 'missing' ? missing : {}, second);
   if (state === 'replaced') fresh.uid = 'new-uid';
   if (state === 'offline') fresh.node.connected = false;
-  const page = {...ACCOUNTS_PAGE, invites:[], machines:[fresh]} as unknown as AccountsAndMachines;
+  let unrelatedReports = 0;
+  const other = {...target(), id:'other', uid:'uid-other', get node(){ unrelatedReports++; return fresh.node; }};
+  const page = {...ACCOUNTS_PAGE, invites:[], machines:[other,fresh]} as unknown as AccountsAndMachines;
   const {calls} = serve(call => call.path.startsWith('/api/sign-ins') ? {sign_in:waiting} : undefined);
   render(<StrictMode><QueryClientProvider client={new QueryClient()}>
     <MachineSignInSteps executor={executor} page={page} fixedMachine={state === 'installed' ? target(missing) : target()}
@@ -374,9 +377,70 @@ test.each(['installed','replaced','missing','offline'])('sign-in uses the newly 
   </QueryClientProvider></StrictMode>);
   if (state === 'installed') {
     expect(await screen.findByText('ABCD')).toBeVisible();
+    expect(unrelatedReports).toBe(0);
     expect(calls.map(c => c.body)).toEqual([{machine:'test', machine_uid:'uid-test', executor, project_id:project.id, install_job:'job', install_once:'one'}]);
   } else {
     expect(await screen.findByRole('alert')).toHaveTextContent(/登录进度暂时未知/);
     expect(calls).toHaveLength(0);
   }
+});
+
+test('moving the draft changes pin eligibility without rereading unrelated subscription labels', () => {
+  const client = new QueryClient();
+  let labels = 0;
+  const group = {...selected, get name() { labels++; return 'Owner'; }};
+  const pin = {...selected,id:'pin',subscription:false,member_ids:undefined,machine_refs:['test'],name:'fixed'};
+  const agent = {...project,router_candidates:[group,pin]} as unknown as Project;
+  const form = (refs:string[]) => <I18nProvider><QueryClientProvider client={client}>
+    <RouterFields agent={agent} machines={[]} placement={{...placement,placement_machines:refs}} account="pin"
+      tier={null} disabled={false} edit={()=>{}} onChange={()=>{}} />
+  </QueryClientProvider></I18nProvider>;
+  const {container,rerender} = render(form(['test']));
+  const option = () => container.querySelector<HTMLOptionElement>('[name=router_account] option[value=pin]')!;
+  expect(option().disabled).toBe(false);
+  const initial = labels;
+  expect(initial).toBeGreaterThan(0);
+  rerender(form(['other']));
+  expect(option().disabled).toBe(true);
+  rerender(form(['test']));
+  expect(option().disabled).toBe(false);
+  expect(labels).toBe(initial);
+});
+
+
+test('a cancelled repair cannot be replaced by a late waiting session read', async () => {
+  holdClock();
+  const pending = deferred();
+  const { calls, reads, user } = setup(target(), call => {
+    if (call.path === '/api/sign-ins') return {sign_in:{...waiting,state:'starting',code:null,url:null}};
+    if (call.path === '/api/sign-ins/s') return pending.promise;
+    if (call.path.endsWith('/cancel')) return {sign_in:{...waiting,state:'cancelled',code:null,url:null}};
+  });
+  await user.click(screen.getByRole('button', {name:'在此机授权'}));
+  await pass(1000);
+  expect(reads.filter(path => path.startsWith('/api/sign-ins/'))).toEqual(['/api/sign-ins/s']);
+  await user.click(screen.getByRole('button',{name:'取消这次登录'}));
+  await pass();
+  expect(calls.map(c=>c.path)).toEqual(['/api/sign-ins','/api/sign-ins/s/cancel']);
+  expect(screen.queryByText('ABCD')).toBeNull();
+  pending.resolve({sign_in:waiting});
+  await pass();
+  expect(screen.queryByText('ABCD')).toBeNull();
+});
+
+test('offline targets only inspect local logins when project scope depends on them', () => {
+  const client = new QueryClient();
+  const offline = target();
+  let reads = 0;
+  const machine = {...offline, node:{...offline.node,connected:false}, get logins(){ reads++; return []; }};
+  const form = (login_mode:Project['login_mode']) => <QueryClientProvider client={client}>
+    <RouterFields agent={{...project,login_mode,logins:[]} as unknown as Project} machines={[machine]}
+      placement={{...placement}} account={selected.id} tier="standard" disabled={false} edit={()=>{}} onChange={()=>{}} />
+  </QueryClientProvider>;
+  const {rerender} = render(form('all'));
+  expect(screen.getByRole('button',{name:'重新核对'})).toBeVisible();
+  expect(reads).toBe(0);
+  rerender(form('selected'));
+  expect(screen.getByText(/项目未允许这台机器/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:'重新核对'})).toBeNull();
 });

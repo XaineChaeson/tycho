@@ -763,6 +763,7 @@ status: draft
     if (!inherited) throw Error('Missing demo subscription');
     service.settings.set('router.account', inherited.id, USER);
     ledger.setProjectRouter(p2, inherited.id, null, USER);
+    ledger.updateLead(clusterScheduleLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
     ledger.setProjectPlacement(p2, { placement_mode: 'machine', placement_machines: [gpuMachine.id, macMachine.id] }, USER);
     await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, tzOffset);
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
