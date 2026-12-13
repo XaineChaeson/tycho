@@ -296,6 +296,22 @@ dialog.v1-drawer-dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+[data-slot="v1-main"]:has(> * > .v1-fit-header) {
+  margin-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+}
+
+.v1-fit-header :focus-visible {
+  outline-offset: -2px;
+}
+
+@media (width < 840px), (pointer: coarse) {
+  .v1-fit-header :is(button, select, a) {
+    min-inline-size: clamp(40px, 100vw / 9, 44px);
+    min-block-size: 44px;
+    touch-action: manipulation;
+  }
+}
+
 /* Active workspace tab bottom ink hairline via border-block-end so Forced Colors preserves it
    and zero layout shift occurs when switching tabs. */
 .v1-workspace-tab {

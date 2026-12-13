@@ -301,9 +301,9 @@ export default function V1WikiPage() {
     <div data-slot="v1-wiki-page" data-wiki-mode="global" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
       <header
         data-slot="v1-topbar"
-        className="flex min-h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
+        className="v1-fit-header flex min-h-12 flex-none flex-wrap items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-4 py-1 sm:gap-3 sm:py-0"
       >
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1 sm:gap-3">
           <button
             type="button"
             onClick={mobileNav.openDrawer}
@@ -312,27 +312,27 @@ export default function V1WikiPage() {
           >
             <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
           </button>
-        <MobileQuotaButton />
+          <MobileQuotaButton />
           <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {t('v1b3.wiki.title')}
           </h1>
           <KnowledgeNav />
         </div>
 
-        <div className="flex flex-none items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {vaults.length > 1 && selectedVault ? (
             <select
               aria-label={t('v1b3.wiki.vaultSelectAria')}
               value={selectedVault.id}
               onChange={(event) => updateParams({ vault: event.target.value, page: null, commit: null })}
-              className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+              className="h-7 min-w-0 max-w-[min(200px,45vw)] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
             >
               {vaults.map((v) => (
                 <option key={v.id} value={v.id}>{v.name}</option>
               ))}
             </select>
           ) : selectedVault ? (
-            <span className="hidden text-xs text-[var(--fg-tertiary)] sm:inline">{selectedVault.name}</span>
+            <span title={selectedVault.name} className="min-w-0 max-w-[min(200px,45vw)] truncate text-xs text-[var(--fg-secondary)]">{selectedVault.name}</span>
           ) : null}
 
             <V1Button size="xs" variant="secondary" onClick={() => setAddVaultOpen(true)}>

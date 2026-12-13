@@ -17,6 +17,10 @@ Open the v1.3.0 release assets, select the Windows, macOS or Linux installer for
 
 Open the HTTPS console and approve this browser. On iOS use Safari’s Share → Add to Home Screen. On Android use the browser’s install action.
 
+The six agent tabs wrap when space runs short. In Chat, use the panel icon at the top right or press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. On a narrow screen, `Esc` closes the overlay and returns focus to the button. In landscape, scroll the center column to reach the controls below the message box.
+
+Open **Wiki** to switch vaults in the header. With just one vault, its name appears in place of the selector. Long names shorten to keep **Add vault** in reach.
+
 Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
 
 In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
