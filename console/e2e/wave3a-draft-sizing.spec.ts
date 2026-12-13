@@ -287,3 +287,81 @@ test('Chinese composition spans dispatch layout changes and a shorter touch view
   await expect(box).toBeFocused();
   await page.close();
 });
+
+test('desktop keyboard and accessibility tree reach the editor, and an open picker follows the sheet', async ({ page, stage }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(stage.url + stage.login);
+  await page.getByRole('button', { name: '进入' }).click();
+  await page.goto(stage.url + '/#/agents/' + stage.wave2.chatId + '/work?view=list&task=' + stage.wave2.cardId);
+  const box = page.getByRole('textbox', { name: /向该线程补充/ });
+  const trigger = box.locator('xpath=ancestor::form').locator('button[aria-haspopup=dialog]');
+  const panel = page.locator('[role=dialog][data-state=open]');
+  const cdp = await page.context().newCDPSession(page);
+  await trigger.focus();
+  await page.keyboard.press('Tab');
+  await expect(box).toBeFocused();
+  const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+  expect(nodes.some(n => !n.ignored && n.role?.value === 'textbox' && n.properties?.some(p => p.name === 'focused' && p.value.value))).toBe(true);
+  await page.keyboard.insertText('键盘草稿');
+  await page.keyboard.press('Shift+Tab');
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Enter');
+  for (const width of [1440, 720, 390, 720, 1920, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.locator('dialog:modal')).toHaveCount(width <= 720 ? 1 : 0);
+    await expect(panel.locator('button').first()).toBeVisible();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => panel.evaluate(el => {
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      return [left + 16, right - 16].every(x => [top + 16, bottom - 16].every(y => el.contains(document.elementFromPoint(x, y))));
+    })).toBe(true);
+    await expect.soft(panel.locator(':focus')).toHaveCount(1);
+  }
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('键盘草稿');
+  await trigger.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('dialog:modal [role=dialog][data-state=open]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(box).toBeVisible();
+});
+
+test('the picker cannot reclaim focus after the user has moved to another control', async ({ page, stage }) => {
+  await page.goto(stage.url + stage.login);
+  await page.getByRole('button', { name: '进入' }).click();
+  const base = stage.url + '/#/agents/' + stage.wave2.chatId;
+  for (const route of ['/work?task=' + stage.wave2.cardId, '/chat']) {
+    await page.goto(base + route);
+    const box = page.getByRole('textbox', { name: route === '/chat' ? /发消息给/ : /向该线程补充/ });
+    const form = box.locator('xpath=ancestor::form');
+    await box.fill('保留输入');
+    const trigger = form.locator('button[aria-haspopup=dialog]').filter({ hasText: /.+/ }).first();
+    const panel = page.locator('[role=dialog][data-state=open]');
+    await trigger.click();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    for (const target of [box, form.locator('button[type=submit]')]) {
+      await trigger.click();
+      await panel.evaluate((content, next) => {
+        const removed = new MutationObserver(() => {
+          if (content.isConnected) return;
+          removed.disconnect();
+          next.focus();
+        });
+        removed.observe(document.body, { childList: true, subtree: true });
+        content.addEventListener('focusScope.autoFocusOnUnmount', () => { next.dataset.returned = 'yes'; });
+      }, await target.elementHandle());
+      await page.keyboard.press('Escape');
+      await expect(target).toHaveAttribute('data-returned', 'yes');
+      expect.soft(await target.evaluate(el => document.activeElement === el), route + ' ' + await target.evaluate(el => el.tagName)).toBe(true);
+      await expect(box).toHaveValue('保留输入');
+    }
+  }
+});
