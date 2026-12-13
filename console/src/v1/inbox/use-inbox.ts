@@ -91,6 +91,7 @@ export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarA
   const queries = [cards, overview, listing, joins, proposals, actions, ...(page ? [messages, projects] : []), ...(includeHistory ? [history] : [])];
   return {
     ...lanes,
+    cards, overview,
     projects: projects.data ?? [],
     unassigned,
     loading: queries.some(q => q.isPending),

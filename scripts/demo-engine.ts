@@ -20,6 +20,10 @@ export default function activateDemo(INITIAL, locale) {
     return jsonRes({ error: 'This action is unavailable in the offline demo', code: 'demo_unsupported' }, 501);
   }
   const deepClone = (v) => JSON.parse(JSON.stringify(v));
+  // Keep the demo's spot check inside the 72-hour window on older static builds.
+  for (const card of INITIAL.seedMap['/api/approvals']?.approvals ?? []) {
+    if (card.answered_via === 'advisory') card.decided_at = new Date().toISOString();
+  }
   let db = deepClone(INITIAL.seedMap);
   const inboxReviewBatches = new Map();
   const DEFAULT_PROJECT = INITIAL.projectId;
