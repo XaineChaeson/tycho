@@ -160,13 +160,14 @@ export function DetailSurface({ sheet, taskId, title, onClose, children }: {
     }
 
     // Never stack the sheet above a confirmation. Cancel can unmount it without a close event.
-    if (!el.querySelector('dialog[open]')) return promote(el);
+    const workspace = el.parentElement ?? el;
+    if (!workspace.querySelector('dialog[open]')) return promote(el);
     const observer = new MutationObserver(() => {
-      if (el.querySelector('dialog[open]')) return;
+      if (workspace.querySelector('dialog[open]')) return;
       observer.disconnect();
       promote(el);
     });
-    observer.observe(el, { subtree: true, childList: true, attributeFilter: ['open'] });
+    observer.observe(workspace, { subtree: true, childList: true, attributeFilter: ['open'] });
     return () => observer.disconnect();
   }, [sheet, taskId]);
 

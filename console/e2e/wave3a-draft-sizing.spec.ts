@@ -171,20 +171,24 @@ test('task editing follows both breakpoints without stealing focus, crossing tas
 
   const abandon = page.locator('[data-slot="v1-work-inspector"]').getByRole('button', { name: '放弃任务' });
   const cancel = page.getByRole('button', { name: '取消', exact: true });
-  await abandon.click();
-  await expect(cancel).toBeFocused();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => page.locator('[data-slot="v1-work-inspector"]').evaluate(node => node.style.width)).toBe('100%');
-  await expect(cancel).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(cancel).toHaveCount(0);
-  await expect(sheet.locator('textarea')).toBeVisible();
-  await abandon.click();
-  await expect(cancel).toBeFocused();
-  await page.setViewportSize({ width: 1440, height: 844 });
-  await expect(cancel).toBeFocused();
-  await cancel.click();
-  await expect(sheet).toHaveCount(0);
+  const interrupt = page.locator('[data-slot="v1-work-row"]').getByRole('button', { name: '中断' });
+  for (const action of [abandon, interrupt]) {
+    await resize(1800);
+    await action.click();
+    await expect(cancel).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => page.locator('[data-slot="v1-work-inspector"]').evaluate(node => node.style.width)).toBe('100%');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(cancel).toHaveCount(0);
+    await expect(sheet.locator('textarea')).toBeVisible();
+    await abandon.click();
+    await expect(cancel).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 844 });
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(sheet).toHaveCount(0);
+  }
 
   await send.focus();
   await resize(390);
