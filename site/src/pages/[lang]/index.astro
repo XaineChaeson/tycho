@@ -18,7 +18,7 @@ const description = zh
 const sections = zh ? [
   ['跑通你的第一轮', '从一份对话笔记开始，再委派一次机器检查。', 'tutorial/first-run/'],
   ['建立个人助手', '用两次回答建立个人助手，让它记住你的偏好。', 'tutorial/personal-assistant/'],
-  ['追踪一次派发', '缩窄窗口或用手机查看时，滚回去也能读完标题。沿派发图看复核，在泳道选「近 6h」，点执行条看对应轮次。', 'how/trace-run/'],
+  ['追踪一次派发', '沿泳道找到执行轮次、独立复核和最后的回执。', 'how/trace-run/'],
   ['在原聊天切换模型', '从下一条消息起切换，也能搜索和接续旧话题。', 'how/clients/#step-chat-history'],
   ['查收办理回执', '在对话中办理提案和安全卡，在话题时间线或收件箱历史查看回执。', 'how/inbox/#step-history'],
   ['管理账号与机器', '核对账号额度和两档优先级，查看各机执行器版本与升级条件。', 'how/connect-machine/'],
@@ -26,7 +26,7 @@ const sections = zh ? [
 ] : [
   ['Run your first thread', 'Start with a note in chat, then delegate a machine check.', 'tutorial/first-run/'],
   ['Create a personal assistant', 'Create a personal assistant in two answers and give it a standing preference.', 'tutorial/personal-assistant/'],
-  ['Trace a dispatch', 'Scroll back to read full titles on a phone or in a narrow window. Follow reviews in the graph. In Swimlanes, select 6h and open a run from its bar.', 'how/trace-run/'],
+  ['Trace a dispatch', 'Follow the lanes from execution to independent review and the final receipt.', 'how/trace-run/'],
   ['Switch models in chat', 'Apply a choice to new messages, search history and link earlier topics.', 'how/clients/#step-chat-history'],
   ['Read an action receipt', 'Handle a proposal or security card in chat. Find its receipt in the topic or Inbox history.', 'how/inbox/#step-history'],
   ['Manage accounts and machines', 'Check quota and slot priorities, then see which machines can upgrade their Harnesses.', 'how/connect-machine/'],
@@ -85,7 +85,7 @@ const sections = zh ? [
       <section class="product-tour" aria-labelledby="console-title">
         <div class="product-heading">
           <h2 id="console-title">{zh ? '看看控制台里的现场' : 'Inside the Console'}</h2>
-          <a href={page('how/trace-run/')}>{zh ? '读懂派发图' : 'Read the dispatch graph'} <span aria-hidden="true">→</span></a>
+          <a href={page('how/trace-run/')}>{zh ? '查看派发图、泳道与列表' : 'Explore the graph, swimlanes and list'} <span aria-hidden="true">→</span></a>
         </div>
         <figure class="product-shot">
           <picture>
