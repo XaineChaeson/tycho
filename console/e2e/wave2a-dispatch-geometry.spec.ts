@@ -16,6 +16,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 
+import { signedPage } from './signed-page.ts';
+
 const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
 const channel = preferEdge ? 'msedge' : undefined;
 test.use({ channel });
@@ -725,8 +727,7 @@ test.afterAll(async () => {
 });
 
 test('G11: 默认仅看未关闭（派发图/泳道/列表联动、短图纵横居中、零活跃空态一键切换与 390px 手机端三段切换）', async ({ browser }) => {
-  const desktop = await browser.newPage({
-    storageState: signedIn,
+  const { page: desktop, firstGoto: openDesktop } = await signedPage(browser, stage.url, signedIn, {
     viewport: { width: 1920, height: 1080 },
     colorScheme: 'light',
     reducedMotion: 'reduce',
@@ -737,7 +738,7 @@ test('G11: 默认仅看未关闭（派发图/泳道/列表联动、短图纵横�
 
   try {
     // 1. Default `/#/dispatch?view=graph` opens in `未关闭`: only 7 running tasks + 1 owner hub, zero done/abandoned noise, short graph centered on both axes.
-    await desktop.goto(`${stage.url}/#/dispatch?view=graph`);
+    await openDesktop(`${stage.url}/#/dispatch?view=graph`);
     const topScope = desktop.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]');
     await expect(topScope.getByRole('button', { name: '未关闭', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(topScope.getByRole('button', { name: '最近 48h', exact: true })).toHaveAttribute('aria-pressed', 'false');
@@ -790,8 +791,7 @@ test('G11: 默认仅看未关闭（派发图/泳道/列表联动、短图纵横�
   }
 
   // 4. 390x844 Mobile default open-only: top-bar 3-way scope switch visible, zero horizontal overflow, zero done noise.
-  const mobile = await browser.newPage({
-    storageState: signedIn,
+  const { page: mobile, firstGoto: openMobile } = await signedPage(browser, stage.url, signedIn, {
     viewport: { width: 390, height: 844 },
     colorScheme: 'light',
     hasTouch: true,
@@ -803,7 +803,7 @@ test('G11: 默认仅看未关闭（派发图/泳道/列表联动、短图纵横�
   mobile.on('console', (msg) => { if (msg.type() === 'error') mobileErrors.push(msg.text()); });
 
   try {
-    await mobile.goto(`${stage.url}/#/dispatch?view=graph`);
+    await openMobile(`${stage.url}/#/dispatch?view=graph`);
     const topScope = mobile.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]');
     await expect(topScope.getByRole('button', { name: '未关闭', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(topScope.getByRole('button', { name: '最近 48h', exact: true })).toBeVisible();
@@ -832,8 +832,7 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
   ];
 
   for (const c of cases) {
-    const page = await browser.newPage({
-      storageState: signedIn,
+    const { page, firstGoto: openCase } = await signedPage(browser, stage.url, signedIn, {
       viewport: { width: c.width, height: c.height },
       colorScheme: c.scheme,
       hasTouch: c.width === 390,
@@ -845,7 +844,7 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
     page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
 
     try {
-      await page.goto(`${stage.url}/#/dispatch?view=graph&window=48h`);
+      await openCase(`${stage.url}/#/dispatch?view=graph&window=48h`);
       const graph = page.locator('[data-slot="dispatch-graph"]');
       await expect(graph.locator('.graph-node').first()).toBeVisible();
 
