@@ -23,6 +23,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     const prefix = `/api/projects/${project}`;
     const schedule = seedMap[prefix + '/triggers'] as { recent?: { id: string }[] } | undefined;
     for (const fire of schedule?.recent ?? []) await snapshot(prefix + '/wiki-runs/' + fire.id);
+    await snapshot(`${prefix}/leads?include_retired=1`);
     const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
     for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
       const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';

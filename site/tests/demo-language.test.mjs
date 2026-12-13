@@ -27,6 +27,8 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     }
     for (const project of full) {
       const team = seedMap[`/api/projects/${project.id}/leads`];
+      const settings = seedMap[`/api/projects/${project.id}/leads?include_retired=1`];
+      assert.deepEqual(settings.leads.filter(lead => lead.state !== 'retired').map(lead => lead.id), team.leads.map(lead => lead.id));
       assert.equal(team.leads.length === 0, project.name === personal);
       for (const member of [team.root, ...team.leads]) {
         assert.ok(Number.isInteger(member.active_tasks));

@@ -1028,3 +1028,137 @@ test('a failed earlier read retries its cursor and a late page cannot enter a re
   expect(f.live.getState().messages.has('01')).toBe(false);
   expect(f.live.getState().loadingEarlier).toBe(false);
 });
+
+// A second change can revoke inherited access while the first team response is in flight.
+async function teamFixture() {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  function team(project: string, variant = 'live', initial = true, lasting = false) {
+    const queryKey = ['page', 'project-leads', project, 'team', variant];
+    const reads: ReturnType<typeof deferred<string[]>>[] = [];
+    if (initial) f.client.setQueryData(queryKey, ['accept']);
+    const observer = new QueryObserver(f.client, {
+      queryKey, meta: { lasting }, staleTime: Infinity,
+      queryFn: () => {
+        const gate = deferred<string[]>();
+        reads.push(gate);
+        return gate.promise;
+      },
+    });
+    onTestFinished(observer.subscribe(() => {}));
+    return { reads, data: () => f.client.getQueryData(queryKey) };
+  }
+  return { ...f, team };
+}
+
+test('a visible team reads the first matching frame once, without advancing unrelated domains', async () => {
+  const f = await teamFixture();
+  const live = f.team('p1');
+  const all = f.team('p1', 'all');
+  const other = f.team('p2');
+  const conversation = ['page', 'conversation', 'p1', null, null];
+  f.client.setQueryData(conversation, {});
+  f.stream().emit('changed', { project_id: 'p1', domains: ['projects', 'leads'] });
+  expect(live.reads).toHaveLength(1);
+  expect(all.reads).toHaveLength(1);
+  expect(f.client.getQueryState(conversation)?.isInvalidated).toBe(false);
+  f.stream().emit('changed', { domain: 'leads', project_id: 'p2' });
+  f.stream().emit('changed', { domains: ['tasks'], project_id: 'p1' });
+  expect(other.reads).toHaveLength(0);
+  f.gather();
+  expect(f.client.getQueryState(conversation)?.isInvalidated).toBe(true);
+  expect(other.reads).toHaveLength(1);
+  expect(live.reads).toHaveLength(1);
+  expect(all.reads).toHaveLength(1);
+});
+
+test('unknown and empty frames coalesce subsequent team revocations and reject a late response', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  const lasting = f.team('p2', 'live', true, true);
+  const cold = ['page', 'project-leads', 'p3'];
+  f.client.setQueryData(cold, {});
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(1);
+  f.stream().emit('changed', { domain: 'leads,new-domain' });
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(1);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  expect(lasting.reads).toHaveLength(0);
+  expect(f.client.getQueryState(cold)?.isInvalidated).toBe(true);
+  team.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+  team.reads[0]!.resolve(['release']);
+  await team.reads[0]!.promise;
+  expect(team.data()).toEqual([]);
+});
+
+test('an old team snapshot still loading at the first change cannot stand in for a fresh read', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'all', false);
+  expect(team.reads).toHaveLength(1);
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(2);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[0]!.resolve(['release']);
+  team.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect(team.reads).toHaveLength(3);
+});
+
+test('background team waits for the ordinary collection window', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  onTestFinished(() => hidden.mockRestore());
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(0);
+  f.gather();
+  expect(team.reads).toHaveLength(1);
+});
+
+test('continuous team changes use one trailing read per window until quiet', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  f.stream().emit('changed', { domain: 'leads' });
+  expect(team.reads).toHaveLength(1);
+  f.advance(200);
+  f.stream().emit('changed', { domain: 'leads' });
+  f.advance(50);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  f.advance(150);
+  f.stream().emit('changed', {});
+  f.advance(200);
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(2);
+  f.advance(50);
+  f.gather();
+  expect(team.reads).toHaveLength(3);
+  f.advance(300);
+  f.stream().emit('changed', { domain: 'leads' });
+  expect(team.reads).toHaveLength(4);
+  f.gather();
+  expect(team.reads).toHaveLength(4);
+});
+
+test('reconnect supersedes a team request begun before the disconnect', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'live', false);
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[1]!.resolve([]);
+  team.reads[0]!.resolve(['accept']);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+});

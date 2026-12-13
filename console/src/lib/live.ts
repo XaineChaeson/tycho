@@ -6,7 +6,7 @@ import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // screen is read again, the rest is marked stale). The stream is best effort: after a
 // break the page reads the snapshot again and says when it last heard anything; it keeps
 // no cursor.
-import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
+import type { Query, QueryClient } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, postMessage } from './api.ts';
@@ -61,22 +61,8 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
   if (!rawDomain) return null;
   const tokens = rawDomain.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
   if (tokens.length === 0) return null;
-  const resolved: QueryDomain[] = [];
-  for (const token of tokens) {
-    if (token === 'all' || token === 'allpage') return null;
-    if (!Object.hasOwn(SSE_DOMAIN_MAP, token)) return null;
-    const mapped = SSE_DOMAIN_MAP[token]!;
-    for (const domain of mapped) {
-      if (!resolved.includes(domain)) resolved.push(domain);
-    }
-  }
-  return resolved.length > 0 ? resolved : null;
-}
-
-function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
-  const extra: QueryKey[] = [];
-  if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
-  return extra;
+  if (tokens.some(token => !Object.hasOwn(SSE_DOMAIN_MAP, token))) return null;
+  return [...new Set(tokens.flatMap(token => SSE_DOMAIN_MAP[token]!))];
 }
 
 function loadTaskDrafts(): Map<string, string> {
@@ -301,9 +287,8 @@ export function createLive({
   const refusals = new Map<string, string>();
   // What was last shown of each conversation read since the console opened (bounded LRU).
   const kept = new Map<string, Pick<LiveState, 'messages' | 'changes'>>();
-  let gathering = false;
-  let pendingAll = false;
-  const pendingChanges = new Map<string, { keys: QueryKey[]; project?: string; lead?: string | null }>();
+  const pendingChanges = new Map<string, (query: Query) => boolean>();
+  let lastChange = -Infinity;
   let subscribedBefore = false;
   let openingSummary: Promise<void> = Promise.resolve();
 
@@ -357,32 +342,45 @@ export function createLive({
   // non-lasting invalidation so nothing ever stays stale.
   function invalidate(payload?: SseChangedPayload): void {
     const domains = resolveChangedDomains(payload?.domains?.join(',') ?? payload?.domain);
-    if (domains === null) pendingAll = true;
-    else {
-      const project = payload?.project_id ?? undefined;
-      const lead = payload?.lead_id;
-      const keys = [...collectDomainQueryKeys(domains, { projectId: project, leadId: lead }), ...v1DomainExtraKeys(domains)];
-      pendingChanges.set(JSON.stringify({ domains, project, lead }), { keys, project, lead });
+    const project = payload?.project_id ?? undefined;
+    const lead = payload?.lead_id;
+    const keys = domains && collectDomainQueryKeys(domains, { projectId: project, leadId: lead });
+    if (domains?.includes('quota') || domains?.includes('accounts')) keys?.push([PAGE, 'v1-quota']);
+    function matches(query: Query): boolean {
+      if (query.meta?.lasting === true) return false;
+      if (!keys) return true;
+      if (!keys.some(key => key.every((part, index) => part === query.queryKey[index]))) return false;
+      const [page, name, id] = query.queryKey;
+      if (!project || page !== PAGE || (name !== 'task' && name !== 'v1-dispatch-diagnostics')) return true;
+      const task = client.getQueryData<{ task: Task }>([PAGE, 'task', id])?.task;
+      return !task || (task.project_id === project && (lead === undefined || (task.lead_id ?? null) === lead));
     }
-    if (gathering) return;
-    gathering = true;
+    // The Host already gathered the first frame. Keep subsequent frames on the trailing
+    // read, even when an identical frame replaces this entry during a slow request.
+    const first = !pendingChanges.size;
+    const received = now();
+    const quiet = received - lastChange >= GATHER_MS;
+    lastChange = received;
+    const early = first && quiet && payload && !document.hidden
+      ? client.getQueryCache().findAll({ queryKey: [PAGE, 'project-leads'], type: 'active', predicate: matches })
+      : [];
+    pendingChanges.set(JSON.stringify({ domains, project, lead }), query => !early.includes(query) && matches(query));
+    if (!first) return;
+    if (early.length) reread(query => early.includes(query));
     gather(() => {
-      gathering = false;
-      const full = pendingAll;
       const changes = [...pendingChanges.values()];
-      pendingAll = false;
       pendingChanges.clear();
-      void client.invalidateQueries({ predicate: (query) => {
-        if (query.meta?.lasting === true) return false;
-        if (full) return true;
-        const [page, name, id] = query.queryKey;
-        const detail = page === PAGE && (name === 'task' || name === 'v1-dispatch-diagnostics');
-        const task = detail ? client.getQueryData<{ task: Task }>([PAGE, 'task', id])?.task : undefined;
-        return changes.some(({ keys, project, lead }) =>
-          (!project || !task || (task.project_id === project && (lead === undefined || (task.lead_id ?? null) === lead)))
-          && keys.some((key) => key.every((part, index) => part === query.queryKey[index])));
-      } });
+      reread(query => changes.some(matches => matches(query)));
     });
+  }
+
+  function reread(predicate: (query: Query) => boolean): void {
+    // TanStack otherwise shares the pre-change request when the first snapshot has no data yet.
+    void client.cancelQueries({
+      queryKey: [PAGE, 'project-leads'], type: 'active', fetchStatus: 'fetching',
+      predicate: query => query.state.data === undefined && predicate(query),
+    });
+    void client.invalidateQueries({ predicate });
   }
 
   async function refreshChanges(id: string): Promise<void> {
@@ -431,8 +429,8 @@ export function createLive({
       // being opened was pushed to nobody.
       if (connecting && (priorReads || mine.checkingState)) {
         gather(() => {
-          if (mine === round) void client.invalidateQueries({ predicate: (query) => (!priorReads || priorReads.has(query)) && query.meta?.lasting !== true
-            && !(mine.checkingState && query.queryKey[0] === stateQuery.queryKey[0]) });
+          if (mine === round) reread(query => (!priorReads || priorReads.has(query)) && query.meta?.lasting !== true
+            && !(mine.checkingState && query.queryKey[0] === stateQuery.queryKey[0]));
         });
       } else if (connecting) invalidate();
       return true;

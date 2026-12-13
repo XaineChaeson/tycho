@@ -47,7 +47,9 @@ The account list shows the route type and gateway balance. Select the account na
 
 ## What the Router runs on
 
-Chat, Threads and the team section of agent settings refresh the team list. The Host counts work separately for the Router and each lead, including dormant leads. Pausing a project clears the pending message count on screen. Messages already received stay in the ledger. The Host reads grants again when checking which tools are available.
+When you rename a lead in agent settings, the current page reads the team again after saving. On another device, visible Chat, Threads and team settings pages refresh the list as soon as the first notification in a burst affects the team. Later changes are grouped for a follow-up read. Background tabs keep their usual refresh schedule, and the console reads again after reconnecting. Changing project permissions also refreshes the permissions each lead inherits.
+
+The Host counts work separately for the Router and each lead, including dormant leads. Pausing a project clears the pending message count on screen. Messages already received stay in the ledger. The Host reads grants again when checking which tools are available.
 
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 

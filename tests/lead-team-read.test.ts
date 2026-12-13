@@ -103,3 +103,25 @@ test('remote routing reads the latest source after choosing a machine and keeps 
   });
   assert.equal(target(projectId, lead.id, choice).cwd.path, '/second');
 });
+
+test('saving project grants notifies team readers of inherited revocation only after commit', async t => {
+  const { f, get, send, stream } = await consoleApp(t);
+  const { projectId, ledger } = f;
+  ledger.setProjectGrants(projectId, ['accept'], USER);
+  ledger.createLead(projectId, { name: '继承' }, USER);
+  ledger.createLead(projectId, { name: '独立', grants_override: ['release'] }, USER);
+  const path = '/api/projects/' + projectId;
+  const read = async () => {
+    const { leads } = await (await get(path + '/leads')).json() as { leads: { name: string; effective_grants: string[] }[] };
+    return Object.fromEntries(leads.map(lead => [lead.name, lead.effective_grants]));
+  };
+  assert.deepEqual(await read(), { 继承: ['accept'], 独立: ['release'] });
+  const publish = t.mock.method(stream, 'publish');
+  assert.equal((await send('PUT', path, { grants: ['missing'] })).ok, false);
+  assert.equal(publish.mock.callCount(), 0);
+  assert.equal((await send('PUT', path, { grants: [] })).status, 200);
+  assert.deepEqual(publish.mock.calls.map(call => call.arguments), [['changed', {
+    domains: ['projects', 'tasks', 'state', 'leads'], domain: 'projects,tasks,state,leads',
+  }]]);
+  assert.deepEqual(await read(), { 继承: [], 独立: ['release'] });
+});
