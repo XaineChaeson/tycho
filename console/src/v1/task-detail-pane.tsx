@@ -26,16 +26,15 @@ import {
   isBareUlid,
   humanizeDisplayPath,
   V1Button,
-  V1ConfirmDialog,
   V1SectionLabel,
 } from './primitives.tsx';
 import { dispatchDiagnosticsQuery } from './queries.ts';
+import { readStorage, TaskQuickActionDialog, useTaskQuickAction, writeStorage } from './work/execution-shared';
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
-import { ThreadCockpit, type CockpitAction } from './work/thread-cockpit';
+import { ThreadCockpit } from './work/thread-cockpit';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
-type InspectorAction = CockpitAction;
 
 function extractCheckpointCommits(runs: readonly Run[]): V1CheckpointCommit[] {
   const out: V1CheckpointCommit[] = [];
@@ -199,19 +198,12 @@ function Detail({
     else next.delete('run');
     setParams(next, { replace: true });
   }
-  const [pendingAction, setPendingAction] = useState<InspectorAction | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const quickAction = useTaskQuickAction(undefined, (id) =>
+    client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(id).queryKey }),
+  );
   const draftKey = `tycho.task.draft.${taskId}`;
-  const [followUp, setFollowUp] = useState(() => {
-    try { return localStorage.getItem(draftKey) ?? ''; } catch { return ''; }
-  });
-  useEffect(() => {
-    try {
-      if (followUp) localStorage.setItem(draftKey, followUp);
-      else localStorage.removeItem(draftKey);
-    } catch { /* Storage can be unavailable in private browsing. */ }
-  }, [draftKey, followUp]);
+  const [followUp, setFollowUp] = useState(() => readStorage(draftKey) ?? '');
+  useEffect(() => { writeStorage(draftKey, followUp || null); }, [draftKey, followUp]);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
@@ -383,25 +375,6 @@ function Detail({
     return isBareUlid(loginId) ? t('v1.dispatch.deletedLogin') : loginId;
   }
 
-  async function runAction(): Promise<void> {
-    if (!task || !pendingAction || actionBusy) return;
-    setActionBusy(true);
-    setActionError(null);
-    try {
-      await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
-        taskId: task.id,
-        ...(task.project_id ? { projectId: task.project_id } : {}),
-      });
-      await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
-      setPendingAction(null);
-    } catch (err) {
-      setActionError(messageOf(err));
-    } finally {
-      setActionBusy(false);
-    }
-  }
-
   async function submitFollowUp(): Promise<void> {
     const text = followUp.trim();
     if (!task || !text || sendingFollowUp) return;
@@ -422,44 +395,6 @@ function Detail({
       setSendingFollowUp(false);
     }
   }
-
-  const dialogSpec = (() => {
-    if (!task || !pendingAction) return null;
-    if (pendingAction === 'abandon') return {
-      title: t('tsk.actions.abandonTask'), description: t('tsk.actions.abandonConfirm'),
-      confirmLabel: t('tsk.actions.abandonBtn'), destructive: true,
-    };
-    if (pendingAction === 'interrupt') {
-      return {
-        title: t('v1.dispatch.confirmInterruptTitle'),
-        description: t('v1.dispatch.confirmInterruptDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
-        destructive: true,
-      };
-    }
-    if (pendingAction === 'resume') {
-      return {
-        title: t('v1.dispatch.confirmResumeTitle'),
-        description: t('v1.dispatch.confirmResumeDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
-        destructive: false,
-      };
-    }
-    if (pendingAction === 'hold') {
-      return {
-        title: t('v1.dispatch.confirmHoldTitle'),
-        description: t('v1.dispatch.confirmHoldDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmHoldBtn'),
-        destructive: false,
-      };
-    }
-    return {
-      title: t('v1.dispatch.confirmAcceptTitle'),
-      description: t('v1.dispatch.confirmAcceptDesc', { title: task.title }),
-      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
-      destructive: false,
-    };
-  })();
 
   const diag = diagQuery.data;
   const showDispatchSettings = Boolean(
@@ -503,7 +438,7 @@ function Detail({
           activeTab={activeTab}
           onSelectTab={selectTab}
           onSelectRun={handleSelectRunFromCockpit}
-          onAction={(action) => { setActionError(null); setPendingAction(action); }}
+          onAction={(action) => { if (task) quickAction.requestAction(task, action); }}
           onToggleMaximize={onToggleMaximize}
           onClose={onClose}
           onJumpToLive={() => {
@@ -694,19 +629,7 @@ function Detail({
         )}
       </aside>
 
-      {dialogSpec ? (
-        <V1ConfirmDialog
-          open={pendingAction !== null}
-          title={dialogSpec.title}
-          description={dialogSpec.description}
-          confirmLabel={dialogSpec.confirmLabel}
-          destructive={dialogSpec.destructive}
-          busy={actionBusy}
-          error={actionError}
-          onConfirm={runAction}
-          onClose={() => { if (!actionBusy) setPendingAction(null); }}
-        />
-      ) : null}
+      <TaskQuickActionDialog state={quickAction} />
     </>
   );
 }

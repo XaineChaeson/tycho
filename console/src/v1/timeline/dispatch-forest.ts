@@ -1,5 +1,6 @@
 import { isTerminalTaskState } from '@shared/task-semantics.ts';
 import type { Task } from '@/lib/types';
+import { buildLineageIndex, collectLineage, parseReviewedTaskId, type LineageIndex } from '../task-presentation';
 
 export const BATCH_COLLAPSE_THRESHOLD = 8;
 
@@ -48,11 +49,6 @@ export interface RoutedEdge {
   points: [number, number][];
 }
 
-function reviewedTask(task: Task): string | undefined {
-  if (!task.review_of_json) return;
-  try { return JSON.parse(task.review_of_json)?.task_id; } catch { return; }
-}
-
 function hasSubtreeTarget(
   children: ReadonlyMap<string, ForestNode[]>,
   startNodes: readonly ForestNode[],
@@ -94,7 +90,7 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
   const roots: ForestNode[] = [];
 
   for (const task of tasks) {
-    const review = reviewedTask(task);
+    const review = parseReviewedTaskId(task) ?? undefined;
     const node: ForestNode = { id: task.id, task, reviewedId: review, depth: 0, row: 0, rowStart: 1, rowSpan: 1 };
     byId.set(task.id, node);
     const source = review && ids.has(review) && review !== task.id ? review : undefined;
@@ -202,20 +198,31 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
       if (visit(child, depth + 1)) placed.push(child);
     }
     if (placed.length > 0) {
-      const bounds = placed.map(c => subtreeBounds.get(c.id)!);
-      const fullStart = Math.min(...bounds.map(b => b.start));
-      const fullEnd = Math.max(...bounds.map(b => b.end));
+      let fullStart = Infinity;
+      let fullEnd = -Infinity;
+      let minStart = Infinity;
+      let maxEnd = -Infinity;
+      let firstAnchor: ForestNode | null = null;
+      let lastAnchor: ForestNode | null = null;
+      for (const c of placed) {
+        const b = subtreeBounds.get(c.id)!;
+        fullStart = Math.min(fullStart, b.start);
+        fullEnd = Math.max(fullEnd, b.end);
+        // Align a parent with its actual task/batch children (excluding the synthetic expanded collapse bar).
+        if (!c.batch?.expanded) {
+          minStart = Math.min(minStart, b.start);
+          maxEnd = Math.max(maxEnd, b.end);
+          firstAnchor ??= c;
+          lastAnchor = c;
+        }
+      }
       subtreeBounds.set(node.id, { start: fullStart, end: fullEnd });
-      // Align a parent with its actual task/batch children (excluding the synthetic expanded collapse bar)
-      // so the parent aligns flush with its first real child rather than drifting above it.
-      const realPlaced = placed.filter(c => !c.batch?.expanded);
-      const anchorNodes = realPlaced.length > 0 ? realPlaced : placed;
-      const anchorBounds = anchorNodes.map(c => subtreeBounds.get(c.id)!);
-      const minStart = Math.min(...anchorBounds.map(b => b.start));
-      const maxEnd = Math.max(...anchorBounds.map(b => b.end));
+      if (!firstAnchor) {
+        [minStart, maxEnd, firstAnchor, lastAnchor] = [fullStart, fullEnd, placed[0]!, placed.at(-1)!];
+      }
       node.rowStart = minStart;
       node.rowSpan = Math.max(1, maxEnd - minStart + 1);
-      node.row = (anchorNodes[0]!.row + anchorNodes.at(-1)!.row) / 2;
+      node.row = (firstAnchor.row + lastAnchor!.row) / 2;
     } else {
       const r = nextRow++;
       node.row = r;
@@ -256,31 +263,12 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
   return { nodes, edges, byId, rows: nextRow, columns: nodes.reduce((max, n) => Math.max(max, n.depth + 1), 0) };
 }
 
+export function buildEdgeAdjacency(edges: readonly ForestEdge[]): LineageIndex {
+  return buildLineageIndex(edges.map(edge => [edge.from, edge.to] as const));
+}
+
 export function relatedNodes(edges: readonly ForestEdge[], id: string) {
-  const related = new Set([id]);
-  function walk(start: string, backwards: boolean) {
-    const neighbors = new Map<string, string[]>();
-    for (const edge of edges) {
-      const source = backwards ? edge.to : edge.from;
-      const targets = neighbors.get(source) ?? [];
-      targets.push(backwards ? edge.from : edge.to);
-      neighbors.set(source, targets);
-    }
-    const seen = new Set([start]);
-    const queue = [start];
-    while (queue.length) {
-      const current = queue.pop()!;
-      for (const next of neighbors.get(current) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        related.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  walk(id, true);
-  walk(id, false);
-  return related;
+  return collectLineage(buildEdgeAdjacency(edges), id);
 }
 
 function simplifyOrthogonal(points: readonly [number, number][]): [number, number][] {
@@ -374,6 +362,7 @@ export function routeOrthogonalEdge(
   toBox: NodeBox,
   allBoxes: readonly NodeBox[],
   colBounds: ReadonlyMap<number, { left: number; right: number }>,
+  boxesByDepth?: ReadonlyMap<number, readonly NodeBox[]>,
 ): RoutedEdge {
   const x1 = fromBox.right;
   const y1 = fromBox.cy;
@@ -399,9 +388,20 @@ export function routeOrthogonalEdge(
   const gap2X = (gap2Left + gap2Right) / 2;
   const radius = Math.max(0, Math.min(12, (gap1Right - gap1Left) / 3, (gap2Right - gap2Left) / 3));
 
-  const obstacles = allBoxes.filter(
-    box => box.id !== fromBox.id && box.id !== toBox.id && box.depth > fromBox.depth && box.depth < toBox.depth,
-  );
+  const obstacles: NodeBox[] = [];
+  if (boxesByDepth) {
+    for (let depth = fromBox.depth + 1; depth < toBox.depth; depth++) {
+      for (const box of boxesByDepth.get(depth) ?? []) {
+        if (box.id !== fromBox.id && box.id !== toBox.id) obstacles.push(box);
+      }
+    }
+  } else {
+    for (const box of allBoxes) {
+      if (box.id !== fromBox.id && box.id !== toBox.id && box.depth > fromBox.depth && box.depth < toBox.depth) {
+        obstacles.push(box);
+      }
+    }
+  }
   const aisleY = findClearAisle(y1, y2, obstacles);
   return roundedOrthogonalPath(
     [[x1, y1], [gap1X, y1], [gap1X, aisleY], [gap2X, aisleY], [gap2X, y2], [x2, y2]],

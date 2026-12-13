@@ -8,7 +8,7 @@ import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Task } from '@/lib/types';
 
-export function WorkInlineStream({ task }: { task: Task }) {
+export function WorkInlineStream({ task, idPrefix = 'v1-work-inline' }: { task: Task; idPrefix?: string }) {
   const { t } = useI18n();
   const { data: detail, isPending, error } = useQuery(taskQuery(task.id));
   const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
@@ -22,7 +22,10 @@ export function WorkInlineStream({ task }: { task: Task }) {
   const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
 
   return (
-    <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs">
+    <div
+      data-slot="v1-inline-stream"
+      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs"
+    >
       <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
         <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
         {site.failures > 0 ? (
@@ -40,7 +43,7 @@ export function WorkInlineStream({ task }: { task: Task }) {
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
       ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
         <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
-          <SiteRows site={site} id={`v1-work-inline:${task.id}:${latestRun?.id ?? 'none'}`} />
+          <SiteRows site={site} id={`${idPrefix}:${task.id}:${latestRun?.id ?? 'none'}`} />
         </div>
       ) : (
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
