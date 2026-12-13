@@ -18,7 +18,7 @@ On a phone, all seven sections appear at the top of agent settings. Open **Execu
 
 The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
 
-If the original controls disappear, look below the list for the result by priority number. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
+If the original controls disappear, look below the list for the result by priority number. If you cannot see the whole result, tap **View this result** or Tab to the button and press Enter. You can scroll up without being pulled back. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
 
 Watch progress beside the target machine. Wait for a confirmed failure before retrying manually. If you choose **Cancel Follow-up Authorization**, the submitted installation continues. When the outcome is unclear, **Check Again** reads the current status without sending another installation request or opening sign-in.
 

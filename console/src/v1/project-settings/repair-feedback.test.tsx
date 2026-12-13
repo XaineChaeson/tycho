@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { test, expect } from 'vitest';
+import { test, expect, vi } from 'vitest';
 import { accountsQuery, executorUpdatesQuery } from '@/lib/queries';
 import type { Machine, Project } from '@/lib/types';
 import { deferred, holdClock, pass, refusal, serve, type Handler } from '@/test/harness';
@@ -34,7 +34,7 @@ function form(handler: Handler, machines=[machine('one')], subscription=false) {
       machines={current} placement={{placement_mode:'machine',placement_machines:ids,offline_policy:'fallback_host',local_access:'readonly'}}
       account={null} tier={null} disabled={false} edit={()=>{}} onChange={()=>{}}/></QueryClientProvider>;
   };
-  const view=render(draw());
+  const view=render(draw(), {wrapper:({children})=><div data-slot="v1-agent-settings">{children}</div>});
   const user=userEvent.setup();
   const click=async(index=0)=>user.click((await screen.findAllByRole('button',{name:subscription?'安装并授权':'安装 Harness'}))[index]!);
   return {client,click,calls,update:(...args:Parameters<typeof draw>)=>view.rerender(draw(...args))};
@@ -134,4 +134,63 @@ test('a job for another registration cannot prove a successful installation',asy
   f.update(false);
   expect(await screen.findByText(/安装请求是否送达/)).toBeVisible();
   expect(screen.queryByText(/原机已安装/)).toBeNull();
+});
+
+// Fake only viewport observations. Browser coverage checks the actual scroll and focus boundaries.
+function clippedResults() {
+  const active = new Set<Element>();
+  vi.stubGlobal('IntersectionObserver', class {
+    element?: Element;
+    notify: (entries: {intersectionRatio:number;intersectionRect:{height:number}}[]) => void;
+    constructor(notify: (entries: {intersectionRatio:number;intersectionRect:{height:number}}[]) => void) { this.notify=notify; }
+    observe(element:Element) {
+      this.element=element;
+      active.add(element);
+      this.notify([{intersectionRatio:0.04,intersectionRect:{height:4}}]);
+    }
+    disconnect() { if (this.element) active.delete(this.element); }
+    takeRecords() { return []; }
+  });
+  return active;
+}
+
+test('two lost targets return in receipt order without announcing an unknown outcome as a failure', async()=>{
+  const active=clippedResults();
+  const a=deferred(), b=deferred();
+  const f=form(c=>c.path===run?((c.body as {machine_ids:string[]}).machine_ids[0]==='one'?a:b).promise:undefined,
+    [machine('one'),machine('two')]);
+  await f.click();
+  await f.click();
+  f.update(false);
+  expect(screen.queryByRole('button',{name:'查看本次结果'})).toBeNull();
+  b.resolve({queued:[]});
+  const second=await screen.findByText(/未获准安装/);
+  const back=await screen.findByRole('button',{name:'查看本次结果'});
+  a.reject(new Error('lost'));
+  const first=await screen.findByText(/安装请求是否送达/);
+  await waitFor(()=>expect(active.size).toBe(2));
+  expect(screen.getAllByRole('button',{name:'查看本次结果'})).toHaveLength(1);
+  expect(screen.queryByText('查看安装失败的机器')).toBeNull();
+  const user=userEvent.setup();
+  await user.click(back);
+  expect(second).toHaveFocus();
+  await user.click(screen.getByRole('button',{name:'查看本次结果'}));
+  expect(first).toHaveFocus();
+  expect(screen.queryByText('查看本次结果')).toBeNull();
+  expect(active.size).toBe(0);
+  expect(f.calls.map(c=>c.path)).toEqual([run,run]);
+});
+
+test('removing a target clears its unseen result and observer even if the same target returns', async()=>{
+  const active=clippedResults();
+  const f=form(c=>c.path===run?{queued:[]}:undefined);
+  await f.click();
+  await screen.findByText(/未获准安装/);
+  f.update(false);
+  await screen.findByRole('button',{name:'查看本次结果'});
+  f.update(false,undefined,[]);
+  f.update(false);
+  expect(screen.queryByText('查看本次结果')).toBeNull();
+  expect(active.size).toBe(0);
+  expect(f.calls).toHaveLength(1);
 });

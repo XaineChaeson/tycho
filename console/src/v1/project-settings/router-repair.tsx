@@ -25,40 +25,59 @@ export function useRepairFleet() {
 
 const inactive = () => () => {};
 
-// Keep one return action outside the scroller. The original status remains the only live region.
-export function useFailureLink() {
+// The original status remains the only live region. A sliver is not a readable result.
+export function useResultLink() {
   const {t} = useI18n();
-  const [unseen, setUnseen] = useState<HTMLElement[]>([]);
-  const watchFailure = useCallback((item: HTMLElement) => {
+  type Entry = {item: HTMLElement; failed: boolean; stop: () => void};
+  const [unseen, setUnseen] = useState<Entry[]>([]);
+  const watchResult = useCallback((item: HTMLElement, failed = false) => {
     if (typeof IntersectionObserver === 'undefined') return;
-    const stop = () => {
+    const entry: Entry = {item, failed, stop() {
       observer.disconnect();
       observer.takeRecords();
-      setUnseen(items => items.includes(item) ? items.filter(i => i !== item) : items);
-    };
+      setUnseen(items => items.includes(entry) ? items.filter(i => i !== entry) : items);
+    }};
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(e => e.intersectionRatio > 0)) stop();
-      else setUnseen(items => items.includes(item) ? items : [...items, item]);
-    }, {threshold:Number.EPSILON});
+      if (entries.some(e => e.intersectionRatio >= 1)) entry.stop();
+      else setUnseen(items => items.includes(entry) ? items : [...items, entry]);
+    }, {threshold:1});
     observer.observe(item);
-    return stop;
+    return entry.stop;
   }, []);
-  const item = unseen[0];
-  const panel = item?.closest('[data-slot="sheet"],[data-slot="v1-agent-settings"]');
-  const link = item && panel && createPortal(
-    <Button variant="ghost" className="my-1 min-h-11 max-w-[calc(100%-0.5rem)] self-center whitespace-normal text-xs text-[var(--state-failed)]"
+  const first = unseen[0];
+  const panel = first?.item.closest('[data-slot="sheet"],[data-slot="v1-agent-settings"]');
+  const link = first && panel && createPortal(
+    <Button variant="ghost" className={`my-1 min-h-11 max-w-[calc(100%-0.5rem)] self-center whitespace-normal text-xs ${first.failed ? 'text-[var(--state-failed)]' : 'text-[var(--accent)]'}`}
       onClick={() => {
-        item.focus({preventScroll:true});
-        item.scrollIntoView({block:'center', inline:'nearest'});
-      }}>{t('mach.repair.viewFailure')}</Button>, panel);
-  return {watchFailure, link};
+        focusResult(first.item, true);
+        first.stop();
+      }}>{t(first.failed ? 'mach.repair.viewFailure' : 'mach.repair.viewResult')}</Button>, panel);
+  return {watchResult, link};
+}
+
+// A delayed handoff may reveal the rest of the line, but must not reverse a deliberate scroll.
+function focusResult(item: HTMLElement | null, requested = false) {
+  if (!item?.isConnected || (!requested && document.activeElement !== document.body && document.activeElement !== item)) return;
+  const box = item.getBoundingClientRect();
+  let top = 0, bottom = window.innerHeight;
+  for (let pane = item.parentElement; pane; pane = pane.parentElement) {
+    if (!/auto|scroll|hidden|clip/.test(getComputedStyle(pane).overflowY)) continue;
+    const start = pane.getBoundingClientRect().top + pane.clientTop;
+    top = Math.max(top, start);
+    bottom = Math.min(bottom, start + pane.clientHeight);
+  }
+  const exposed = Math.min(bottom, box.bottom) - Math.max(top, box.top);
+  const style = getComputedStyle(item);
+  if (!requested && exposed < Math.min(box.height, parseFloat(style.lineHeight) || parseFloat(style.fontSize))) return;
+  item.focus({preventScroll:true});
+  item.scrollIntoView({block:requested ? box.height > bottom - top ? 'start' : 'center' : 'nearest', inline:'nearest'});
 }
 
 interface Target {
   track?: (request: string, plan: ExecutorInstallPlan, both: boolean) => RecordOutcome;
   transfer?: React.RefObject<boolean>;
   fallback?: React.RefObject<HTMLParagraphElement | null>;
-  watchFailure?: ReturnType<typeof useFailureLink>['watchFailure'];
+  watchResult?: ReturnType<typeof useResultLink>['watchResult'];
   matched: boolean;
   updates: ReturnType<typeof useRepairFleet>;
   projectId: string;
@@ -81,7 +100,7 @@ type Attempt = Outcome & {
 };
 
 // A draft reference survives an involuntary loss of eligibility. The machine and its permissions do not.
-export function RepairSlot({position, machine, row}: {position: number; machine?: Machine; row: Target | string | null}) {
+export function RepairSlot({position, machine, row, watchResult}: {watchResult: Target['watchResult']; position: number; machine?: Machine; row: Target | string | null}) {
   const [last, setLast] = useState<Attempt>();
   const transfer = useRef(false);
   const fallback = useRef<HTMLParagraphElement>(null);
@@ -96,22 +115,19 @@ export function RepairSlot({position, machine, row}: {position: number; machine?
     return change => setLast(prev => prev?.request !== request ? prev : change ? {...prev,...change} : undefined);
   };
   return <>
-    {last && !last.rowKey && <PreviousAttempt attempt={last} position={position} transfer={transfer} status={fallback}
+    {last && !last.rowKey && <PreviousAttempt attempt={last} watchResult={watchResult} position={position} transfer={transfer} status={fallback}
       changed={!!machine && (machine.uid !== last.uid || machine.node?.node_id !== last.node)}/>}
-    {target ? <RouterRepair key={rowKey} {...target} track={track} transfer={transfer} fallback={fallback}/>
+    {target ? <RouterRepair key={rowKey} {...target} watchResult={watchResult} track={track} transfer={transfer} fallback={fallback}/>
       : typeof row === 'string' && <p role="status" className="text-balance">{row}</p>}
   </>;
 }
 
-function PreviousAttempt({attempt:a, position, changed, transfer, status}: {
+function PreviousAttempt({attempt:a, position, changed, transfer, status, watchResult}: {
+  watchResult: Target['watchResult'];
   attempt: Attempt; position: number; changed: boolean; transfer: React.RefObject<boolean>;
   status: React.RefObject<HTMLParagraphElement | null>;
 }) {
   const {t} = useI18n();
-  useLayoutEffect(() => {
-    if (transfer.current) status.current?.focus({preventScroll:true});
-    transfer.current = false;
-  }, [transfer, status]);
   // Read only the existing cache. Losing the last eligible row must also stop its polling timer.
   const {data} = useQuery({...executorUpdatesQuery, enabled:false});
   const current = data?.active_by_key?.[jobKey(a.id, a.executor)];
@@ -124,6 +140,13 @@ function PreviousAttempt({attempt:a, position, changed, transfer, status}: {
   const message = a.refused ? 'declined' : installed ? !a.both ? 'installed' : a.opened ? 'checkAuth' : 'stopped'
     : job?.state === 'failed' || job?.state === 'unsupported' ? 'failed'
     : a.job || job ? 'checkInstall' : a.settled ? 'unknown' : 'requesting';
+  useLayoutEffect(() => {
+    if (transfer.current || status.current === document.activeElement) focusResult(status.current);
+    transfer.current = false;
+  }, [transfer, status, message, changed]);
+  useEffect(() => {
+    if (message !== 'requesting' && status.current) return watchResult?.(status.current);
+  }, [message, changed, status, watchResult]);
   return <p ref={status} tabIndex={0} role="status" className="min-w-0 scroll-my-2 text-balance text-xs leading-[1.5]">
     #{position} · {changed && t('mach.repair.changed') + ' '}{t('mach.repair.' + message)}
   </p>;
@@ -333,12 +356,12 @@ export function RouterRepair(target: Target) {
     if (message) revealFocused(status.current, 'update');
   }, [message]);
 
-  const {watchFailure} = target;
+  const {watchResult} = target;
   const failed = own && !pending && fresh && connected && permanent && !denied && !uncertain &&
     (job.state === 'failed' || job.state === 'unsupported');
   useEffect(() => {
-    if (failed && status.current) return watchFailure?.(status.current);
-  }, [failed, watchFailure]);
+    if (failed && status.current) return watchResult?.(status.current, true);
+  }, [failed, watchResult]);
 
   if (connected && !permanent) return null;
   const name = providerLabelOf(executor);
@@ -389,8 +412,7 @@ export function RouterRepair(target: Target) {
         onCloseAutoFocus={event => {
           if (!trigger.current || trigger.current.disabled) {
             event.preventDefault();
-            if (status.current) status.current.focus();
-            else if (document.activeElement === document.body) target.fallback?.current?.focus({preventScroll:true});
+            focusResult(status.current ?? target.fallback?.current ?? null);
           }
         }}>
         {verified && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:humanizeDisplayPath(selected.name)})}</p>}

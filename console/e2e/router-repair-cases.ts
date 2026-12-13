@@ -1,3 +1,4 @@
+// A withdrawn target must keep its result reachable without pulling the user back or clipping focus.
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
 // Also guards against unreachable settings links and undersized fields inside the lead sheet.
 // Fast focus must keep the list painted and the install focus ring above the save bar.
@@ -16,8 +17,8 @@ import { join } from 'node:path';
 test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
-  const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel', 'away'];
-  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english', 'failure', 'offline'] : repairs) {
+  const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel', 'away', 'decline-away'];
+  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english', 'failure', 'offline', 'decline', 'decline-edge', 'decline-sliver', 'decline-moved', 'decline-tall'] : repairs) {
     const english = scenario === 'english' || scenario === 'offline';
     test(scenario === 'english' ? 'English save bar follows the settings column' : role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
@@ -47,6 +48,83 @@ test.describe('Repair on a touch screen', () => {
         await page.waitForURL(u => u.pathname === '/');
         const base = url + '/#/agents/' + project;
         await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
+        if (scenario.startsWith('decline')) {
+          if (lead) await button('编辑发布分管').tap();
+          await page.addStyleTag({content:'.router-fields p[role=status] {font-size:20px}'});
+          const pane = lead ? page.locator('[data-slot=sheet] > .overflow-y-auto') : page.locator('[data-slot=agent-settings-layout]');
+          const policy = page.getByRole('combobox', {name:'候选机器全部离线时'});
+          await policy.selectOption('fallback_host');
+          const rows = page.locator('[data-slot=placement-fields] input[type=checkbox]');
+          await expect(rows).toHaveCount(34);
+          await rows.last().focus();
+          await page.keyboard.press('Tab');
+          const start = button('安装 Harness');
+          await expect(start).toBeFocused();
+          const edge = scenario === 'decline-edge';
+          const sliver = scenario === 'decline-sliver';
+          const moved = scenario === 'decline-moved';
+          const tall = scenario === 'decline-tall';
+          if (tall) await page.addStyleTag({content:'.router-fields p[tabindex="0"] {font-size:72px}'});
+          const away = !edge && scenario !== 'decline';
+          if (edge) await page.addStyleTag({content:'.router-fields p[tabindex="0"] {font-size:36px}'});
+          if (edge) await start.evaluate(el => {
+            const bottom = document.querySelector('[data-slot=agent-settings-layout]')!.getBoundingClientRect().bottom;
+            el.closest('[data-slot=agent-settings-layout]')!.scrollTop += el.getBoundingClientRect().bottom - bottom + 5;
+          });
+          const pending = page.getByRole('status').filter({hasText:'正在提交安装请求'});
+          const result = page.getByRole('status').filter({hasText:'原请求未获准安装'});
+          const jump = button('查看本次结果');
+          await page.route(install, async route => {
+            await expect(pending).toBeFocused();
+            if (away) await pane.evaluate(el => {el.scrollTop = 0;});
+            if (moved) await page.locator('[data-slot=agent-settings-save-bar] button').first().focus();
+            const ack = once(child,'message');
+            child.send('revoke');
+            await ack;
+            await route.continue();
+          });
+          const response = page.waitForResponse(install);
+          await page.keyboard.press('Enter');
+          expect((await response).status()).toBe(400);
+          await expect(result).toContainText('核对项目权限、登录和档位');
+          if (away) {
+            await expect.soft(result).not.toBeFocused();
+            expect(await pane.evaluate(el => el.scrollTop)).toBe(0);
+            if (moved) await expect(page.locator('[data-slot=agent-settings-save-bar] button').first()).toBeFocused();
+            await expect(jump).toBeInViewport({ratio:1});
+            if (sliver) {
+              // The result, rather than its shorter predecessor, must remain reachable at 8px exposure.
+              await result.evaluate(el => {
+                const pane = el.closest('[data-slot=agent-settings-layout]')!;
+                pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().bottom + 8;
+              });
+              await expect(result).toBeInViewport({ratio:0.05});
+              await expect(result).not.toBeInViewport({ratio:0.2});
+              await expect(jump).toBeInViewport({ratio:1});
+            }
+            if (lead) await jump.tap();
+            else {
+              await page.locator('[data-slot=agent-settings-save-bar] button').last().focus();
+              await page.keyboard.press('Tab');
+              await expect(jump).toBeFocused();
+              await page.keyboard.press('Enter');
+            }
+          }
+          await expect(result).toBeFocused();
+          await expect(jump).toHaveCount(0);
+          await expect.poll(() => result.evaluate((el, oversized) => {
+            const box = el.getBoundingClientRect();
+            const pane = el.closest('[data-slot=agent-settings-layout], [data-slot=sheet] > .overflow-y-auto')!.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const ring = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            if (oversized) return box.height > pane.height && box.top < pane.top+32 ? box.top-pane.top-ring : -1;
+            return Math.min(box.top-pane.top,pane.bottom-box.bottom)-ring;
+          }, tall)).toBeGreaterThanOrEqual(0);
+          await expect(policy).toHaveValue('fallback_host');
+          expect(events).toEqual(['revoked']);
+          expect(requests).toEqual([install]);
+          return;
+        }
         if (scenario === 'offline') {
           const badge = page.getByText('Waiting for a hosted machine', {exact:true});
           const tile = badge.locator('xpath=ancestor::dt/..');

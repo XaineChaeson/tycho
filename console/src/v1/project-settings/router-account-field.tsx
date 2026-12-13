@@ -7,7 +7,7 @@ import { routerChoices } from '@/lib/project-router-accounts';
 import type { Machine, Placement, Project } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineDisplayLabel, PlacementFields, revealFocused } from './placement-fields';
-import { RepairSlot, useFailureLink, useRepairFleet } from './router-repair';
+import { RepairSlot, useResultLink, useRepairFleet } from './router-repair';
 
 type Binding = { account: string | null; tier: string | null };
 type Props = Binding & {
@@ -32,7 +32,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   const {t} = useI18n();
   const generated = useId();
   const updates = useRepairFleet();
-  const {watchFailure, link} = useFailureLink();
+  const {watchResult, link} = useResultLink();
   const field = lead ? generated : 'v1-agent-router-account';
   const input = useRef<HTMLSelectElement>(null);
   const priorTier = useRef<string | null>(null);
@@ -99,7 +99,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
     const upgrade = node?.connected && mode === 'machine' &&
       (!node.capabilities?.lead_turns || (access === 'controller' && !node.capabilities.controller_turns));
     if (blocked || upgrade) return machineDisplayLabel(machine) + ' · ' + t(blocked ? 'v1.router.scope' : 'v1.router.upgrade');
-    return {watchFailure, updates, selected, inherit, scope, placement, projectId:agent.id, machine, login:member, matched, disabled};
+    return {updates, selected, inherit, scope, placement, projectId:agent.id, machine, login:member, matched, disabled};
   }
   function choose(value: string) {
     if (!value) priorTier.current = tier;
@@ -166,7 +166,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
         {Array.from(targets.values(), ({ref, position}) => {
           const machine = byRef.get(ref);
           return <RepairSlot key={JSON.stringify([agent.id, lead, mode, ref, account, tier])}
-            position={position} machine={machine} row={target(machine)}/>;
+            position={position} machine={machine} watchResult={watchResult} row={target(machine)}/>;
         })}
       </PlacementFields>
     </div>

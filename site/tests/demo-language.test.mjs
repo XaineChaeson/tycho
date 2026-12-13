@@ -33,6 +33,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     assert.match(topology.body, lang === 'en' ? /long machine names.*priority number.*new registration/ : /长机名.*按编号.*换了登记/);
     assert.match(topology.body, lang === 'en' ? /Tab.*installation button/i : /Tab.*安装按钮/);
     assert.match(topology.body, lang === 'en' ? /Execution placement.*field name/i : /运行位置.*字段名/);
+    assert.ok(topology.body.includes(lang === 'en' ? 'View this result' : '查看本次结果'));
     assert.ok(topology.body.includes(lang === 'en' ? 'View failed installation' : '查看安装失败的机器'));
     const ty = full.find(p => p.name === 'ty');
     const managed = ty.router_candidates.find(c => c.name === 'Demo Codex');

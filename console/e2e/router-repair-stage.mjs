@@ -61,6 +61,17 @@ function bindUpstream(user) {
 }
 if (inherited) bindUpstream(identity);
 if (['english', 'offline'].includes(process.argv[3])) host.settings.set('ui.locale', 'en', owner);
+if (process.argv[3].startsWith('decline')) {
+  const {account} = host.accounts.put({name:'办公室托管账号',executor,credential:randomUUID(),
+    tiers:{standard:{kind:'content',text:''}}},owner);
+  if (lead) host.ledger.setProjectRouter(project,account.id,'standard',owner);
+  else host.settings.set('router.account',account.id,owner);
+  process.once('message', command => {
+    assert.equal(command,'revoke');
+    host.ledger.setProjectLogins(project,[],owner,'selected');
+    process.send('revoked');
+  });
+}
 const abort = new AbortController();
 async function gate(event) {
   const reply = once(process, 'message', { signal: abort.signal });
