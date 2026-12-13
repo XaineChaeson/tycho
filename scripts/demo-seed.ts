@@ -719,7 +719,7 @@ status: draft
     }
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
-      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations."),
+      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it."),
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 

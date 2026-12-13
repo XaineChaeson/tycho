@@ -116,10 +116,6 @@ export function DetailSurface({ sheet, taskId, title, onClose, children }: {
   useLayoutEffect(() => {
     const opener = document.activeElement;
     const el = dialog.current;
-    if (el && !el.open) {
-      if (typeof el.showModal === 'function') el.showModal();
-      else el.setAttribute('open', '');
-    }
     return () => {
       if (el?.open) el.close?.();
       const row = [...document.querySelectorAll<HTMLElement>('[data-task-open]')].find(candidate => candidate.dataset.taskOpen === taskId);
@@ -127,22 +123,70 @@ export function DetailSurface({ sheet, taskId, title, onClose, children }: {
       target?.focus({ preventScroll: true });
       row?.scrollIntoView?.({ block: 'nearest' });
     };
+  }, [taskId]);
+
+  // Resizing is not dismissal. Keep one DOM subtree, including the native editor.
+  const invoker = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el || el.open === Boolean(sheet)) return;
+    if (!sheet) {
+      const active = document.activeElement;
+      const inside = active instanceof HTMLElement && el.contains(active) ? active : null;
+      // Native focus return can commit an unfinished IME preedit before focus comes back.
+      const prior = invoker.current;
+      const suppress = inside && prior && !prior.contains(inside) && !prior.inert;
+      if (suppress) prior.inert = true;
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
+      if (suppress) prior.inert = false;
+      if (inside && document.activeElement !== inside) inside.focus({ preventScroll: true });
+      invoker.current = null;
+      return;
+    }
+
+    function promote(surface: HTMLDialogElement) {
+      if (document.activeElement === document.body) {
+        // With no invoker the browser blurs the editor on close even in an inline layout.
+        surface.querySelector<HTMLElement>('[data-slot="task-detail-close"]')?.focus({ preventScroll: true });
+      }
+      const target = document.activeElement;
+      invoker.current = target instanceof HTMLElement ? target : null;
+      const keep = target instanceof HTMLElement && surface.contains(target) && !target.autofocus;
+      if (keep) target.autofocus = true;
+      if (typeof surface.showModal === 'function') surface.showModal();
+      else surface.setAttribute('open', '');
+      if (keep) target.autofocus = false;
+    }
+
+    // Never stack the sheet above a confirmation. Cancel can unmount it without a close event.
+    if (!el.querySelector('dialog[open]')) return promote(el);
+    const observer = new MutationObserver(() => {
+      if (el.querySelector('dialog[open]')) return;
+      observer.disconnect();
+      promote(el);
+    });
+    observer.observe(el, { subtree: true, childList: true, attributeFilter: ['open'] });
+    return () => observer.disconnect();
   }, [sheet, taskId]);
-  return sheet ? (
+
+  return (
     <dialog
-      data-slot="task-detail-sheet"
+      data-slot={sheet ? 'task-detail-sheet' : undefined}
+      role={sheet ? undefined : 'none'}
       ref={dialog}
-      aria-label={title}
+      aria-label={sheet ? title : undefined}
       onCancel={event => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
         onClose();
       }}
+      style={{ display: sheet ? 'block' : 'contents' }}
       className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none border-0 bg-[var(--surface-primary)] p-0 text-[var(--fg-primary)]"
     >
       {children}
     </dialog>
-  ) : children;
+  );
 }
 
 function Detail({
@@ -642,9 +686,9 @@ function Detail({
                     onChange={(event) => setFollowUp(event.target.value)}
                     placeholder={t('v1.work.inspectorFollowUpPlaceholder')}
                     aria-label={t('v1.work.inspectorFollowUpPlaceholder')}
-                    className="min-h-8 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                    className="min-h-8 pointer-coarse:min-h-11 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
                   />
-                  <V1Button size="xs" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
+                  <V1Button size="xs" className="pointer-coarse:min-h-11" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
                     <Send className="size-3" aria-hidden="true" />
                     <span>{canContinueTaskState(task.state) ? t('tsk.brief.continue') : t('v1.work.inspectorFollowUpSend')}</span>
                   </V1Button>

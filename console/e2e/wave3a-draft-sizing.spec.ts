@@ -112,7 +112,10 @@ test('a late workspace measurement cannot move the next keystroke to the start o
       constructor(callback: ResizeObserverCallback) {
         super((entries, observer) => {
           if (entries[0].target.matches('[data-slot="v1-work-page"]')) {
-            window.addEventListener('measure-work', () => callback(entries, observer), { once: true });
+            window.addEventListener('measure-work', () => {
+              callback(entries, observer);
+              callback(entries, observer);
+            }, { once: true });
             document.body.dataset.measured = 'true';
           } else callback(entries, observer);
         });
@@ -165,6 +168,23 @@ test('task editing follows both breakpoints without stealing focus, crossing tas
   await expect(box).toHaveJSProperty('selectionDirection', 'forward');
   await page.keyboard.press('a');
   await expect(box).toHaveValue('甲中a');
+
+  const abandon = page.locator('[data-slot="v1-work-inspector"]').getByRole('button', { name: '放弃任务' });
+  const cancel = page.getByRole('button', { name: '取消', exact: true });
+  await abandon.click();
+  await expect(cancel).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.locator('[data-slot="v1-work-inspector"]').evaluate(node => node.style.width)).toBe('100%');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(cancel).toHaveCount(0);
+  await expect(sheet.locator('textarea')).toBeVisible();
+  await abandon.click();
+  await expect(cancel).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await expect(cancel).toBeFocused();
+  await cancel.click();
+  await expect(sheet).toHaveCount(0);
 
   await send.focus();
   await resize(390);
@@ -230,5 +250,36 @@ test('Chinese composition spans dispatch layout changes and a shorter touch view
     await cdp.send('Input.insertText', { text: '你' });
     await expect(box).toHaveValue(width === 390 ? '前你后' : '前你你后');
   }
+  // A different invoker was focused when the modal opened. Native close normally
+  // returns to that button, which would commit the unfinished preedit text.
+  await box.locator('xpath=ancestor::form').locator('button[type=submit]').focus();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(sheet).toHaveCount(1);
+  for (const target of [box, sheet.getByRole('button', { name: '关闭检视器' }), sheet.locator('button[type=submit]')]) {
+    expect.soft(await target.evaluate(node => Math.min(node.getBoundingClientRect().width, node.getBoundingClientRect().height))).toBeGreaterThanOrEqual(40);
+  }
+  await box.focus();
+  await box.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
+  await cdp.send('Input.imeSetComposition', { text: 'ma', selectionStart: 2, selectionEnd: 2 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(sheet).toHaveCount(0);
+  await cdp.send('Input.insertText', { text: '吗' });
+  await expect(box).toHaveValue('前你你后吗');
+  // Re-enter the draft after the picker disappears, before its queued focus return.
+  await box.locator('xpath=ancestor::form').locator('button[aria-haspopup=dialog]').click();
+  const picker = page.locator('[role=dialog][data-state=open]');
+  await picker.evaluate(panel => {
+    const draft = document.querySelector<HTMLTextAreaElement>('[data-slot="v1-dispatch-inspector"] textarea')!;
+    const observer = new MutationObserver(() => {
+      if (panel.isConnected) return;
+      observer.disconnect();
+      draft.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    panel.addEventListener('focusScope.autoFocusOnUnmount', () => { draft.dataset.pickerClosed = 'true'; });
+  });
+  await page.keyboard.press('Escape');
+  await expect(box).toHaveAttribute('data-picker-closed', 'true');
+  await expect(box).toBeFocused();
   await page.close();
 });
