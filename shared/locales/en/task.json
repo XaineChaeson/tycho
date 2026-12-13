@@ -103,6 +103,7 @@
   "tsk.site.fileOp.update": "Edit",
   "tsk.site.fileOp.delete": "Delete",
   "tsk.site.fileOp.write": "Write",
+  "tsk.site.toolDuration": "{ms} ms",
   "tsk.site.toolHeader": "Tool: {name}",
   "tsk.site.toolHeaderWithExit": "Tool: {name} · Exit code {exitCode}",
   "tsk.site.input": "Input",

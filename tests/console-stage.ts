@@ -48,7 +48,9 @@ const USER = { actor: 'test' };
 const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
 const said = (text: string): string => line({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const toolCall = (id: string, name: string, input: object = {}): string => line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
-const toolDone = (id: string, failed = false): string => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok', is_error: failed }] } });
+const lineOfResult = (id: string, content: string, failed = false): string => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: failed }] } });
+
+const toolDone = (id: string, failed = false): string => lineOfResult(id, 'ok', failed);
 
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-console-e2e-'));
 const remote = fakeRemote();
@@ -316,7 +318,15 @@ try {
         seedSettledChat(chatId, null, `mobile-shift-${index}`, `请核对${subject}。`, answer!);
       }
     }
-    return { historyId, chatId, reportId, olderFile, cardId: card.id };
+    const traceLead = process.env.TYCHO_TRACE_STAGE
+      ? ledger.createLead(chatId, { name: '采样复核', charter: '复查交接记录' }, USER).id : null;
+    if (traceLead && process.env.TYCHO_TRACE_STAGE === '1') {
+      for (const role of [null, traceLead]) {
+        for (let i = 1; i <= 40; i++) seedSettledChat(chatId, role, 'trace-' + role + '-' + i,
+          '核对第 ' + i + ' 批采样。', '该批采样已登记。' + (i % 5 ? '' : ' release-window-' + 'sampling'.repeat(14)));
+      }
+    }
+    return { historyId, chatId, reportId, olderFile, cardId: card.id, traceLead };
   }) : null;
 
   // A work with two tasks: one has reported and waits to be accepted, one waits for the owner.
@@ -733,20 +743,30 @@ try {
         writeFileSync(join(dataDir, line), '');
         return;
       }
-      if (line !== 'wave2-step') return;
+      if (line !== 'wave2-step' && line !== 'lead-step') return;
+      const leadId = line === 'lead-step' ? wave2.traceLead : null;
       // The processing row appears before the fake CLI receives its turn. Its first draft proves delivery.
       await until(() => ledger.listMessages({ projectId: wave2.chatId, limit: 1 }).some(
         row => row.direction === 'out' && row.final === 0 && row.text.length > 0,
       ), '值班回合写入首段回复');
-      const token = service.session.toolTokens().find(key => service.session.projectOfToken(key) === wave2.chatId);
+      const token = service.session.toolTokens().find(key => {
+        const scope = service.session.scopeOfToken(key);
+        return scope?.projectId === wave2.chatId && scope.leadId === leadId;
+      });
       if (!token) throw new Error('值班回合尚未启动');
       const result = await fetch(`http://127.0.0.1:${service.port}/tools/call`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'list_tasks', arguments: {} }),
       });
       if (!result.ok) throw new Error(`值班工具返回 ${result.status}`);
-      const reply = await result.json() as { isError?: boolean };
+      const reply = await result.json() as { isError?: boolean; content: { text: string }[] };
       if (reply.isError) throw new Error('值班工具调用被拒绝');
+      if (wave2.traceLead && !leadId) {
+        // Feed the same public result through the native Worker's event reader.
+        remote.runOf(inspection.id).stdout += toolDone('latency-2') + said('开始做')
+          + toolCall('trace-list', 'list_tasks')
+          + lineOfResult('trace-list', reply.content[0]!.text) + said('采样图已核对，交接记录已更新。');
+      }
     });
   }
 

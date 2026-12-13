@@ -263,6 +263,7 @@ function AgentConversation() {
   }, [inlineActivityNode]);
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
+    replying: rows.some(row => row.direction === 'out' && row.external_id === 'reply:' + turnId && row.final === 0 && row.text),
     count: changes.get(turnId)?.steps?.count ?? 0,
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
@@ -647,7 +648,7 @@ function AgentConversation() {
                       )}
                     />
                     {activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                      ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : null}
+                      ? <div ref={setInlineActivityNode}><RouterActivity key={activity.messageId} {...activity} /></div> : null}
                   </Fragment>
                 );
               }}</ConversationTranscript> : meta.error ? null : (
@@ -768,7 +769,7 @@ function AgentConversation() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
+              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity key={activity.messageId} {...activity} compact /></div> : null}
               focusSignal={focusSignal}
               choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
               currentSegmentId={shownSegment}

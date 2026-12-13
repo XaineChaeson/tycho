@@ -132,11 +132,15 @@ export function routerStepTitle(name: string, request: string | null): string {
   return t('sh.trajectory.step.callPlain', { name });
 }
 
+export function routerStepCall(row: Pick<RouterStepRow, 'name' | 'request'>) {
+  const title = routerStepTitle(row.name, row.request);
+  return { category: 'other' as const, name: row.name, title, ...(row.request === null ? {} : { input: row.request }) };
+}
+
 // The `router_step` payload for one call, at its start or its end. `input` is the redacted
 // request the ledger already holds; a result body is never part of a step.
 export function routerStepEvent(row: RouterStepRow, phase: 'start' | 'end'): SseRouterStepPayload {
-  const title = routerStepTitle(row.name, row.request);
-  const call = { category: 'other' as const, name: row.name, title, ...(row.request === null ? {} : { input: row.request }) };
+  const call = routerStepCall(row);
   const event: NormalizedEvent = phase === 'start'
     ? { kind: 'tool.start', id: row.id, ...call }
     : { kind: 'tool.end', id: row.id, isError: row.result_state !== 'returned', call };

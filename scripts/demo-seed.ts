@@ -318,7 +318,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       ledger.queueTask(t.id, rctx);
       return t;
     });
-    ledger.finishRouterCall(tc1, 'returned', null);
+    ledger.finishRouterCall(tc1, 'returned', s('已创建任务，等待核对重试上限。', 'Task created to verify the retry cap.'));
 
     const run1 = await launched(readyTask.id);
     const report1 = [

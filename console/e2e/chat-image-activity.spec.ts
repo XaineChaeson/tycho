@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 let host: ChildProcessWithoutNullStreams;
 let browser: Browser;
 let storage: Awaited<ReturnType<BrowserContext['storageState']>>;
-let stage: { url: string; login: string; wave2: { chatId: string }; imageInputLog: string };
+let stage: { url: string; login: string; wave2: { chatId: string; traceLead: string; cardId: string }; imageInputLog: string };
 let page: Page;
 const editor = () => page.locator('[data-slot="v1-chat-composer"] textarea');
 const log = () => page.getByRole('log');
@@ -34,7 +34,7 @@ async function capture(name: string) {
 
 test.beforeAll(async ({ playwright }) => {
   host = spawn(process.execPath, ['tests/console-stage.ts'], {
-    cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_MOBILE_SCROLL_STAGE: '1', TYCHO_CHAT_IMAGES_STAGE: '1' },
+    cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_MOBILE_SCROLL_STAGE: '1', TYCHO_CHAT_IMAGES_STAGE: '1', TYCHO_TRACE_STAGE: 'roles' },
   });
   host.stderr.pipe(process.stderr);
   for await (const line of createInterface({ input: host.stdout })) {
@@ -88,8 +88,13 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   host.stdin.write('first-delta\n');
   const draft = log().getByText('开始做', { exact: true });
   await expect(draft).toBeVisible();
+  await expect(activity).toContainText('正在回复');
+  await expect(activity).toContainText('已 0 步');
   host.stdin.write('wave2-step\n');
+  const detail = page.waitForResponse(r => r.url().endsWith('/trajectory?calls_only=1') && r.ok());
   await activity.getByRole('button', { name: /已 1 步/ }).click();
+  const { calls: [call] } = await (await detail).json();
+  expect(call.result).toContain('复查发布窗口内的请求延迟');
   const tool = activity.locator('summary').filter({ hasText: 'list_tasks' });
   await expect(tool).toBeVisible();
   for (const width of widths) {
@@ -107,6 +112,9 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
     await tool.scrollIntoViewIfNeeded();
     if (width !== 1920) await capture('assistant-activity-' + width + '.png');
   }
+  await tool.press('Enter');
+  await expect(activity.locator('pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await expect(activity.locator('[data-tool]')).toHaveCount(1);
   host.stdin.write('finish-chat\n');
   const final = log().getByText('采样图已核对，交接记录已更新。', { exact: true });
   await expect(final).toBeVisible();
@@ -116,6 +124,35 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
     expect(finalLeft).toBeCloseTo(baselineLeft, 0);
   }
   await expect(activity).toHaveCount(0);
+  await page.reload();
+  await log().getByRole('button', { name: /执行 1 步/ }).last().click();
+  const sheet = page.getByRole('dialog');
+  await sheet.locator('[data-tool] summary').filter({ hasText: 'list_tasks' }).click();
+  await expect(sheet.locator('[data-tool] pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await resize(1440);
+  const { chatId, cardId, traceLead } = stage.wave2;
+  await page.goto('/#/agents/' + chatId + '/work?view=list&task=' + cardId);
+  const worker = page.locator('[data-slot="v1-work-inspector"]');
+  const workerCall = worker.locator('[data-tool]').filter({ hasText: 'list_tasks' });
+  await expect(workerCall).toHaveCount(1);
+  await workerCall.locator('summary').click();
+  await expect(workerCall.locator('pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await page.goto('/#/agents/' + chatId + '/chat?lead=' + traceLead);
+  await editor().fill('长回合，请单独检查分管的采样任务。');
+  await editor().press('Enter');
+  await expect(log().getByText('开始做', { exact: true })).toBeVisible();
+  host.stdin.write('lead-step\n');
+  const leadRead = page.waitForResponse(r => r.url().endsWith('/trajectory?calls_only=1') && r.ok());
+  await activity.getByRole('button', { name: /已 1 步/ }).click();
+  const { calls: [leadCall] } = await (await leadRead).json();
+  expect(leadCall.id).not.toBe(call.id);
+  await tool.click();
+  await expect(activity.locator('pre').last()).toHaveText(JSON.parse(leadCall.result).content[0].text);
+  await expect(activity).not.toContainText('复查发布窗口内的请求延迟');
+  host.stdin.write('finish-chat\n');
+  await expect(final).toBeVisible();
 });
 
 test('reference owner and run images from chat, recent files, picker and file desk, then deliver both originals', async () => {

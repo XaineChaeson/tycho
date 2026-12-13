@@ -594,3 +594,37 @@ test('closed tasks keep their decision records while only the active task accept
     }
   }
 });
+
+test('an open turn can recover a missing live frame, retry a denied read and merge overlapping pages', async () => {
+  const id = 'read-turn';
+  const path = '/api/messages/' + id + '/trajectory';
+  const first = { id: 'a', name: 'list_tasks', request: '{}', result: 'saved first', result_state: 'returned' };
+  let denied = true;
+  const { user, reads, calls } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], [{
+    direction: 'in', id, project_id: 'p-live', channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: NOW_ISO, text: 'Recover this turn', state: 'processing',
+  }], call => {
+    if (call.path === path + '?calls_only=1') {
+      if (denied) throw refusal('Read denied', 403);
+      return { calls: [first], next_call: 'a' };
+    }
+    if (call.path === path + '?after=a') return { calls: [
+      { ...first, result: null, result_state: null },
+      { ...first, id: 'b', result_state: 'interrupted', result: null },
+    ], next_call: null };
+    return undefined;
+  }));
+  const button = await screen.findByRole('button', { name: /已 0 步/ });
+  expect(reads.some(read => read.startsWith(path))).toBe(false);
+  await user.click(button);
+  expect(await screen.findByText('Read denied')).toBeVisible();
+  expect(screen.queryByText('saved first')).toBeNull();
+  denied = false;
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await user.click(await screen.findByRole('button', { name: '更多调用' }));
+  await screen.findByText('连接中断，返回未确认。', { selector: 'p' });
+  expect(document.querySelectorAll('[data-tool]')).toHaveLength(2);
+  await user.click(document.querySelector('[data-tool] summary')!);
+  expect(await screen.findByText('saved first')).toBeVisible();
+  expect(calls.some(call => call.path.startsWith(path))).toBe(false);
+});

@@ -69,7 +69,7 @@ export function createRouterCalls(db: Db, write: <T>(fn: () => T) => T) {
       ));
     },
 
-    routerTurnTrace(projectId: string, messageId: string, after: string | null): RouterTurnTrace {
+    routerTurnTrace(projectId: string, messageId: string, after: string | null, callsOnly = false): RouterTurnTrace {
       const internal = db.get('SELECT 1 FROM message WHERE id = ? AND project_id = ? AND channel = ?', messageId, projectId, 'internal');
       const shared = internal ? db.get<{ message_id: string }>(`
         WITH last_take AS (
@@ -84,7 +84,7 @@ export function createRouterCalls(db: Db, write: <T>(fn: () => T) => T) {
       if (after !== null && !db.get('SELECT 1 FROM router_call WHERE id = ? AND project_id = ? AND message_id = ?', after, projectId, anchor)) {
         throw new InputError('调用游标无效，或不属于当前回合');
       }
-      const exchanges = after === null ? db.all<Omit<RouterTurnTrace['exchanges'][number], 'tool_catalog'>>(`
+      const exchanges = !callsOnly && after === null ? db.all<Omit<RouterTurnTrace['exchanges'][number], 'tool_catalog'>>(`
         SELECT x.id, x.phase, x.started_at, x.input, t.text AS template, x.output, x.outcome, x.finished_at
         FROM router_exchange x JOIN router_context c ON c.id = x.context_id JOIN router_template t ON t.hash = x.template_hash
         JOIN message m ON m.id = x.message_id

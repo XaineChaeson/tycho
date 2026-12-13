@@ -103,6 +103,7 @@
   "tsk.site.fileOp.update": "修改",
   "tsk.site.fileOp.delete": "删除",
   "tsk.site.fileOp.write": "写入",
+  "tsk.site.toolDuration": "用时 {ms} 毫秒",
   "tsk.site.toolHeader": "工具：{name}",
   "tsk.site.toolHeaderWithExit": "工具：{name} · 退出码 {exitCode}",
   "tsk.site.input": "输入",

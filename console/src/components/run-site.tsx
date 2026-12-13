@@ -33,7 +33,7 @@ const OP_TEXT_KEYS: Record<string, string> = {
 const OUT = cn(PRE, 'my-1 max-h-80 overflow-auto p-2.5');
 const LABEL = 'mt-2 text-xs text-faint';
 // A line that folds: the title one line long, cut at the end; the state never shrinks.
-const LINE = 'min-h-7 gap-2 text-foreground';
+const LINE = 'min-h-7 pointer-coarse:min-h-hit gap-2 text-foreground';
 
 function Status({ status }: { status: ToolStatus }) {
   const { t } = useI18n();
@@ -49,11 +49,12 @@ function ToolDetail({ row }: { row: ToolRow }) {
   const { t } = useI18n();
   const { call, output, reason, exitCode } = row;
   return (
-    <div className="mb-2 ml-[22px] min-w-0">
+    <div className="mb-2 ml-[22px] min-w-0 pt-1.5">
       <Note className="text-xs">
         {exitCode === undefined
           ? t('tsk.site.toolHeader', { name: call.name })
           : t('tsk.site.toolHeaderWithExit', { name: call.name, exitCode })}
+        {row.durationMs !== undefined && <> · {t('tsk.site.toolDuration', { ms: row.durationMs })}</>}
       </Note>
       {call.input ? <><p className={LABEL}>{t('tsk.site.input')}</p><pre className={OUT}>{call.input}</pre></> : null}
       {reason ? <><p className={LABEL}>{t('tsk.site.reason')}</p><pre className={cn(OUT, row.status === 'failed' && 'text-destructive')}>{reason}</pre></> : null}
@@ -65,7 +66,8 @@ function ToolDetail({ row }: { row: ToolRow }) {
           {output.omittedBytes ? <Note className="text-xs">{t('tsk.site.omittedBytes', { bytes: output.omittedBytes })}</Note> : null}
         </>
       ) : null}
-      {!call.input && !output && !reason ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
+      {row.outputMissing ? <Note className="text-xs">{t('proj.traj.noOutput')}</Note> : null}
+      {!row.outputMissing && !call.input && !output && !reason ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
     </div>
   );
 }

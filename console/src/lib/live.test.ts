@@ -863,6 +863,9 @@ test('router activity keeps the latest 64 events of the focused processing turn 
   await f.connected();
   f.stream().emit('message', { ...inbound('m', 'work', 'processing'), project_id: 'p1', segment_id: 's1' });
   const frame = { message_id: 'm', project_id: 'p1', lead_id: null, event: { kind: 'tool.start', id: 'x', name: 'read', title: 'Read', category: 'read' } };
+  f.stream().emit('router_step', frame);
+  f.stream().emit('router_step', frame);
+  expect(f.live.getState().routerSteps.get('m')?.count).toBe(1);
   for (let i = 0; i < 70; i++) f.stream().emit('router_step', { ...frame, event: { ...frame.event, id: String(i) }, turn_count: i + 1 });
   f.stream().emit('router_step', { ...frame, lead_id: 'other', turn_count: 99 });
   expect(f.live.getState().routerSteps.get('m')?.count).toBe(70);

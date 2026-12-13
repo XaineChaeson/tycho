@@ -1263,7 +1263,7 @@ export function createHttp(options: HttpOptions) {
     if (message.direction !== 'in' || message.project_id === null) throw new HttpError(404, '没有这条项目消息的回合');
     const after = url.searchParams.get('after');
     if (after !== null && !/^[0-9A-Z]{26}$/.test(after)) throw new InputError('无效的调用游标');
-    sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after));
+    sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after, url.searchParams.get('calls_only') === '1'));
   }
 
   function changesOf(messageId: string, url: URL): unknown {

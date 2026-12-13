@@ -9,6 +9,14 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
+## Check a tool call
+
+In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.
+
+Live updates carry summaries. Opening the steps fetches saved results with redaction and size limits applied. **Retry** reads the record again without running the tool. After the turn ends, reopen the step count to check committed changes and acknowledgments separately. Missing outputs cannot be reconstructed.
+
+Expand individual calls in a task’s live stream too. Errors, file changes and retries reported by the executor stay with the run. Switching models keeps you in the same topic or task thread.
+
 <span id="step-graph"></span>
 
 ## Follow the edges

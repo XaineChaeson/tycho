@@ -1,3 +1,5 @@
+// Live detail must not repeatedly fetch the turn input, template or tool catalog.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ulid } from '../service/ids.ts';
@@ -25,6 +27,13 @@ test('owner trajectory returns the stored trusted tool schema while tool bearer 
   assert.equal(trace.exchanges[0]!.template, '固定模板保持原样');
   assert.deepEqual(trace.exchanges[0]!.tool_catalog, { basis: 'service_available', tools });
   assert.equal(trace.calls.length, 0);
+  const live = path + '?calls_only=1';
+  ledger.startRouterCall({ id: ulid(), projectId, messageId: message.id, messageIds: [message.id], contextId: context.id, name: 'list_tasks', request: '{}' });
+  assert.equal((await app.get(live, headers)).status, 401);
+  assert.equal((await fetch(app.url + live)).status, 401);
+  const calls = await (await app.get(live)).json() as RouterTurnTrace;
+  assert.deepEqual(calls.exchanges, []);
+  assert.equal(calls.calls.length, 1);
   assert.equal((await app.get(path, headers)).status, 401);
   assert.equal((await fetch(app.url + path)).status, 401);
 });

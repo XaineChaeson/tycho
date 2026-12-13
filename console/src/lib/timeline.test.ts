@@ -320,3 +320,11 @@ test('what a running round is doing now comes from its last shown event alone', 
   expect(now([retry, { kind: 'diagnostic', level: 'fatal', message: '停了', cause: 'other' }])).toEqual({ live: false, retrying: false });
   expect(now([thinking, { kind: 'diagnostic', level: 'warning', message: '告警' }])).toEqual({ live: false, retrying: false });
 });
+
+test('a late or repeated start cannot duplicate a tool or undo its result, even when the end arrived alone', () => {
+  const events = [done('a', false, { output: { text: 'first' } }), call('a', 'run'), call('a', 'run'),
+    done('b', true, { call: { category: 'run', name: 'run', title: 'b' }, reason: 'denied' }), call('b', 'run')];
+  expect(tools(projectSite(events).rows).map(r => [r.id, r.status, r.output?.text ?? r.reason])).toEqual([
+    ['a', 'completed', 'first'], ['b', 'failed', 'denied'],
+  ]);
+});

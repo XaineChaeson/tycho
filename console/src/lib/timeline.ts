@@ -15,6 +15,8 @@ export interface ToolRow {
   call: ToolCall;
   status: ToolStatus;
   output?: ToolOutput;
+  durationMs?: number;
+  outputMissing?: boolean;
   exitCode?: number;
   reason?: string;
   changes?: FileChange[];
@@ -104,6 +106,7 @@ function changesOf(tools: ToolRow[]): FileChange[] {
 export function projectSite(events: readonly NormalizedEvent[], ended = false): Site {
   const rows: TimelineRow[] = [];
   const tools = new Map<string, ToolRow>();
+  const pending = new Map<string, Extract<NormalizedEvent, { kind: 'tool.end' }>>();
   const said = new Map<string, Diagnostic>();
   const fatal = new Map<string, Extract<TimelineRow, { kind: 'fatal' }>>();
   // The last event the page shows something for: what the round is doing now (still
@@ -141,6 +144,7 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
         rows.push(row);
       }
       if (row) endTool(row, event);
+      else pending.set(event.id, event);
       continue;
     }
     const previous = rows.at(-1);
@@ -149,10 +153,13 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
       continue;
     }
     if (event.kind === 'tool.start') {
+      if (tools.has(event.id)) continue;
       const { kind: _kind, id, ...call } = event;
       const row: ToolRow = { kind: 'tool', id, call, status: ended ? 'incomplete' : 'running' };
       rows.push(row);
       tools.set(id, row);
+      const early = pending.get(id);
+      if (early) endTool(row, early);
     } else if (event.kind === 'thinking') rows.push({ kind: 'thinking', text: event.text, live: false });
     else rows.push({ ...event });
   }
