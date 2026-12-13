@@ -267,11 +267,11 @@ function AgentSettings({ agent }: { agent: Project }) {
       data-slot="v1-agent-settings"
       data-agent-mode={isDirectPersonalAgent ? 'direct' : 'orchestrated'}
       data-section={activeSection}
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-primary)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-primary)] [--settings-nav:216px] [--settings-panel:820px]"
     >
       <div
         data-slot="agent-settings-layout"
-        className="grid min-h-0 min-w-0 flex-1 content-start overflow-y-auto overscroll-contain wide:overflow-hidden wide:grid-cols-[216px_minmax(0,1fr)] wide:grid-rows-1"
+        className="grid min-h-0 min-w-0 flex-1 content-start overflow-y-auto overscroll-contain wide:overflow-hidden wide:grid-cols-[var(--settings-nav)_minmax(0,1fr)] wide:grid-rows-1"
       >
         <AgentSettingsNav
           active={activeSection}
@@ -287,7 +287,7 @@ function AgentSettings({ agent }: { agent: Project }) {
         >
           <div
             data-slot="agent-settings-panel"
-            className="flex w-full min-w-0 max-w-[820px] flex-col gap-6"
+            className="flex w-full min-w-0 max-w-[var(--settings-panel)] flex-col gap-6"
           >
             <header className="flex flex-col gap-1 border-b border-[var(--border-subtle)] pb-4">
               <h2 className="text-base font-semibold tracking-tight text-[var(--fg-primary)]">
@@ -752,33 +752,35 @@ function AgentSettings({ agent }: { agent: Project }) {
       {changeCount > 0 ? (
         <div
           data-slot="agent-settings-save-bar"
-          className="flex [&_button]:min-h-10 min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8"
+          className="flex-none border-t border-[var(--border-section)] px-4 py-2 sm:px-6 wide:px-10"
         >
-          {error ? (
-            <span role="alert" className="mr-auto text-xs text-[var(--state-failed)] wrap-anywhere">
-              {humanizeDisplayPath(error)}
-            </span>
-          ) : (
-            <span role="status" className="mr-auto text-xs font-medium text-[var(--fg-secondary)] tabular-nums">
-              {t('v1.agentSettings.unsavedCount', { count: changeCount })}
-            </span>
-          )}
-          <V1Button
-            size="sm"
-            variant="secondary"
-            disabled={Boolean(busy)}
-            onClick={() => { setDraft({}); setEditingSlots(false); setError(null); }}
-          >
-            {t('w3b.agent.discard')}
-          </V1Button>
-          <V1Button
-            size="sm"
-            variant="primary"
-            disabled={Boolean(busy) || invalidPlacement || !shown.name.trim()}
-            onClick={() => void handleSave()}
-          >
-            {busy === 'save' ? t('common.saving') : t('w3b.agent.apply', { count: changeCount })}
-          </V1Button>
+          <div className="flex max-w-[var(--settings-panel)] flex-wrap items-center justify-end gap-2 wide:ml-[var(--settings-nav)] [&_button]:min-h-10">
+            {error ? (
+              <span role="alert" className="mr-auto text-xs text-[var(--state-failed)] wrap-anywhere">
+                {humanizeDisplayPath(error)}
+              </span>
+            ) : (
+              <span role="status" className="mr-auto text-xs font-medium text-[var(--fg-secondary)] tabular-nums">
+                {t(changeCount === 1 ? 'v1.agentSettings.unsavedOne' : 'v1.agentSettings.unsavedCount', { count: changeCount })}
+              </span>
+            )}
+            <V1Button
+              size="sm"
+              variant="secondary"
+              disabled={Boolean(busy)}
+              onClick={() => { setDraft({}); setEditingSlots(false); setError(null); }}
+            >
+              {t('w3b.agent.discard')}
+            </V1Button>
+            <V1Button
+              size="sm"
+              variant="primary"
+              disabled={Boolean(busy) || invalidPlacement || !shown.name.trim()}
+              onClick={() => void handleSave()}
+            >
+              {busy === 'save' ? t('common.saving') : t(changeCount === 1 ? 'w3b.agent.applyOne' : 'w3b.agent.apply', { count: changeCount })}
+            </V1Button>
+          </div>
         </div>
       ) : null}
 

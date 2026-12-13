@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { notifyManager, onlineManager, QueryObserver, useMutation, useQueryClient } from '@tanstack/react-query';
+import { notifyManager, onlineManager, QueryObserver, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
 import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
@@ -24,6 +24,7 @@ export function useRepairFleet() {
 const inactive = () => () => {};
 
 interface Target {
+  matched: boolean;
   updates: ReturnType<typeof useRepairFleet>;
   projectId: string;
   machine: Machine;
@@ -37,18 +38,88 @@ interface Target {
 
 type Receipt = {status?: ExecutorFleetStatus; queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
 
-function useInstall({ updates, projectId, machine, selected, placement, inherit, scope, disabled, report, plan, refresh, both, pending, begin, finish }: Target & {
-  report?: MachineExecutor;
-  plan?: ExecutorInstallPlan;
-  both: boolean;
-  pending: boolean;
-  refresh: (reported?: boolean) => Promise<boolean>;
-  begin: (authorize: boolean) => void;
-  finish: (proof?: RepairSignIn) => void;
-}) {
+// Read both snapshots after the refresh. The initiating render may still describe the previous registration.
+function stillEligible(client: QueryClient, {machine, selected, projectId, inherit}: Target, job: ExecutorUpdateJobView) {
+  const {executor} = selected;
+  const data = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
+  const fresh = data?.machines.find(m => m.uid === machine.uid && m.id === machine.id)?.node;
+  const item = fresh?.executors?.executors.find(e => e.executor === executor);
+  const project = client.getQueryData<Project[]>(projectsQuery.queryKey)?.find(p => p.id === projectId);
+  const account = project?.router_candidates?.find(c => c.id === selected.id && c.executor === executor);
+  const source = project?.router_inheritance?.[inherit?.lead_id ? 'lead' : 'router'];
+  if (inherit && (source?.account !== inherit.account || source.source !== inherit.source || source.tier !== inherit.tier)) return false;
+  return account?.can_route && !account.blocked_reason && account.machine_refs.length > 0 &&
+    JSON.stringify(account.member_ids) === JSON.stringify(selected.member_ids) &&
+    fresh?.connected && fresh.executors?.fresh && fresh.node_id === job.node_id &&
+    fresh.executors.at === job.install_report_at && signedOut(item) && job.after_version === item?.version &&
+    !!job.after_version && data?.account_logins?.[executor]?.some(o => o.way === 'machine' && o.available);
+}
+
+// Identity and permission are separate. An old member or a failed probe can prove neither a match nor a mismatch.
+function targetState(selected: RouterCandidate, report: MachineExecutor | undefined, fresh: boolean,
+  login: MachineLogin | undefined, matched: boolean) {
+  if (!report) return 'noReport';
+  if (!fresh) return 'staleReport';
+  if (!report.installed) return 'missing';
+  const auth = executorAuthState(report);
+  if (auth === 'unusable') return 'unsupported';
+  const usable = matched && auth === 'signed_in' && !login?.refused && login?.configured && login.usable_here && login.can_route;
+  const live = auth === 'signed_in' && !report.error ? report.subscription_id : undefined;
+  if (!selected.machine_refs.length) {
+    if (report.credential?.adopted !== false) return 'managed';
+    return selected.subscription && usable && live === selected.id ? 'matched' : 'managedBlocked';
+  }
+  if (signedOut(report)) return 'authorizeHint';
+  if (!selected.subscription) return usable ? 'pinned' : 'unavailable';
+  if (!live || (live === selected.id && !matched)) return 'unknown';
+  if (live !== selected.id) return 'mismatch';
+  return usable ? 'matched' : 'unavailable';
+}
+
+export function RouterRepair(target: Target) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const {executor} = selected;
+  const {machine, login, matched, disabled, projectId, selected, inherit, scope, placement, updates} = target;
+  const {executor, subscription:verified} = selected;
+  const connected = !!machine.node?.connected;
+  const needLogin = selected.machine_refs.length > 0;
+  // The settings page already observes this snapshot. Avoid an observer per target.
+  const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
+  type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn} | {read:'checking' | 'failed'});
+  const [step, setStep] = useState<Step>();
+  if (step && (step.scope !== scope || (!connected && !('read' in step)))) setStep(undefined);
+  const installing = step && 'plan' in step ? step : undefined;
+  const pending = !!installing;
+  const open = step && 'proof' in step ? step.proof : undefined;
+  const setOpen = (proof?: RepairSignIn) => setStep(proof && {scope, proof});
+  const status = useRef<HTMLParagraphElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const read = step && 'read' in step ? step.read : null;
+  const refresh = async (reported = false, installation = false) => {
+    const queries = !connected ? [accountsQuery] : reported ? [projectsQuery] : [accountsQuery, projectsQuery];
+    return Promise.all([...queries, ...(installation ? [executorUpdatesQuery] : [])].map(query =>
+      client.invalidateQueries({queryKey:query.queryKey, exact:true}, {throwOnError:true}))).then(() => true, () => false);
+  };
+  function check(installation: boolean) {
+    if (pending) return void refresh(false, true);
+    const current = open ? step : {scope,read:'checking'} as const;
+    if (!open) {
+      status.current?.focus();
+      setStep(current);
+    }
+    void refresh(!!open, installation).then(ok => {
+      setStep(prev => prev !== current ? prev : ok ? undefined : {scope,read:'failed'});
+    });
+  }
+  const report = machine.node?.executors?.executors.find(item => item.executor === executor);
+  const offer = page?.account_logins?.[executor]?.find(item => item.way === 'machine');
+  const fresh = machine.node?.executors?.fresh === true;
+  const plan = installing?.plan ?? (connected && report?.installed === false && report.update_supported ? report.update_plan ?? undefined : undefined);
+  const both = needLogin && !!offer?.available && (installing?.both ?? true);
+  const permanent = isPermanentActiveMachine(machine);
+  const unavailable = disabled || !fresh || !connected || !permanent;
+  const description = useId();
+
   // Match useMutation's notification batch for a receipt that also supplies fleet data.
   const subscribe = useCallback((notify: () => void) => updates.subscribe(notifyManager.batchCalls(notify)), [updates]);
   const fleet = useSyncExternalStore(plan ? subscribe : inactive, () => updates.getCurrentResult());
@@ -64,7 +135,7 @@ function useInstall({ updates, projectId, machine, selected, placement, inherit,
   function cancel() {
     if (!intent.current) return;
     intent.current = null;
-    begin(false);
+    if (plan) setStep({scope, plan, both:false});
   }
   const bound = (j: ExecutorUpdateJobView) => j.machine_uid === machine.uid && j.machine_id === machine.id &&
     j.node_id === machine.node?.node_id && j.executor === executor && j.install_project === projectId &&
@@ -92,33 +163,34 @@ function useInstall({ updates, projectId, machine, selected, placement, inherit,
       else await updates.refetch();
     },
   });
+  const settled = install.isError || install.isSuccess;
   useEffect(() => {
-    if (!pending && machine.node?.executors?.fresh && report?.installed && (install.isError || install.isSuccess)) install.reset();
-  }, [pending, machine.node?.executors, report, install.isError, install.isSuccess]);
+    if (settled && !pending && fresh && report?.installed) install.reset();
+  }, [pending, fresh, report, settled]);
   const receipt = install.data;
   const queued = receipt?.queued?.[0];
   const refused = receipt?.queued?.length === 0;
   // Observing the job cannot replace the original response or its single-use approval.
   const own = job && bound(job) && (queued?.id ? queued.id === job.id
     : install.isError && !!install.variables && install.variables.install_request === job.install_request);
-  const uncertain = !refused && (install.isError || install.isSuccess) && (!own || fleet.isError);
+  const uncertain = !refused && settled && (!own || fleet.isError);
   const denied = blocked();
   const succeeded = own && job.state === 'succeeded';
   useLayoutEffect(() => {
-    if (!pending || !plan) return;
+    if (!pending) return;
     const offline = onlineManager.subscribe(online => { if (!online) cancel(); });
     window.addEventListener('pagehide', cancel);
     return () => { intent.current = null; offline(); window.removeEventListener('pagehide', cancel); };
   }, [pending, plan, scope]);
   useEffect(() => {
     if (!pending || !plan) return;
-    if (!both || disabled || denied || !report || (report.installed ? !signedOut(report) : report.update_plan?.key !== plan.key) ||
+    if (!both || unavailable || denied || !report || (report.installed ? !signedOut(report) : report.update_plan?.key !== plan.key) ||
       job?.state === 'reconciling' || (job?.wait_reason && job.wait_reason !== 'occupied')) cancel();
     if (uncertain || refused || install.isError || (own && job.finished_at && !succeeded)) {
       intent.current = null;
-      finish();
+      setOpen();
     }
-  }, [pending, both, disabled, denied, uncertain, report, job, own, succeeded, install.isError, refused]);
+  }, [pending, both, unavailable, denied, uncertain, report, job, own, succeeded, install.isError, refused]);
   useEffect(() => {
     if (!pending || !plan || current?.state !== 'succeeded') return;
     if (uncertain || install.isError) return void refresh();
@@ -136,25 +208,16 @@ function useInstall({ updates, projectId, machine, selected, placement, inherit,
       if (!ok || !at || blocked() || updates.getCurrentResult().data?.active_by_key[key] !== job ||
         !queued || receipt.queued.length !== 1 || !receipt.authorize_once ||
         receipt.authorize_job !== job.id || !bound(queued) || !job.updated || job.method !== plan.method ||
-        !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return finish();
-      const data = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
-      const fresh = data?.machines.find(m => m.uid === machine.uid && m.id === machine.id)?.node;
-      const item = fresh?.executors?.executors.find(e => e.executor === executor);
-      const project = client.getQueryData<Project[]>(projectsQuery.queryKey)?.find(p => p.id === projectId);
-      const account = project?.router_candidates?.find(c => c.id === selected.id && c.executor === executor);
-      const source = project?.router_inheritance?.[inherit?.lead_id ? 'lead' : 'router'];
-      if (inherit && (source?.account !== inherit.account || source.source !== inherit.source || source.tier !== inherit.tier)) return finish();
-      if (!account?.can_route || account.blocked_reason || !account.machine_refs.length || !fresh?.connected ||
-        JSON.stringify(account.member_ids) !== JSON.stringify(selected.member_ids) ||
-        !fresh.executors?.fresh || fresh.node_id !== job.node_id || fresh.executors.at !== job.install_report_at || !signedOut(item) ||
-        !job.after_version || job.after_version !== item?.version || !data?.account_logins?.[executor]?.some(o => o.way === 'machine' && o.available))
-        return finish();
-      finish({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
+        !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return setOpen();
+      if (!stillEligible(client, target, job)) return setOpen();
+      setOpen({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
     });
     return () => { active = false; };
   }, [succeeded, uncertain, install.isError, current?.id, current?.state]);
   const progress = job && !job.finished_at;
-  const message = progress && job.wait_reason ? t('v1b3.compute.updateWait.' + job.wait_reason)
+  const canStart = !progress && !install.isPending && !uncertain && !succeeded && !denied;
+  const message = !plan || !fresh ? null
+    : progress && job.wait_reason ? t('v1b3.compute.updateWait.' + job.wait_reason)
     : progress ? t(job.state === 'updating' ? 'mach.cli.stateInstalling' : 'w3b.compute.' + job.state)
     : install.isPending || (pending && install.isIdle) ? t('mach.repair.requesting')
     : refused ? t('mach.repair.refused')
@@ -163,85 +226,15 @@ function useInstall({ updates, projectId, machine, selected, placement, inherit,
     : fleet.isPending ? t('mach.repair.verifying')
     : denied ? t('mach.repair.blocked')
     : job?.state === 'failed' || job?.state === 'unsupported' ? t('mach.repair.failed') : null;
-  return {message, cancel, start:plan && !progress && !install.isPending && !uncertain && !succeeded && !denied ? () => {
-    intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
-    begin(!!intent.current);
-    install.mutate({install_request:operationKey(), plan});
-  } : undefined};
-}
 
-// Identity and permission are separate. An old member or a failed probe can prove neither a match nor a mismatch.
-function targetState(selected: RouterCandidate, report: MachineExecutor | undefined, fresh: boolean,
-  login: MachineLogin | undefined, matched: boolean) {
-  if (!report) return 'noReport';
-  if (!fresh) return 'staleReport';
-  if (!report.installed) return 'missing';
-  const auth = executorAuthState(report);
-  if (auth === 'unusable') return 'unsupported';
-  const usable = matched && auth === 'signed_in' && !login?.refused && login?.configured && login.usable_here && login.can_route;
-  const live = auth === 'signed_in' && !report.error ? report.subscription_id : undefined;
-  if (!selected.machine_refs.length) {
-    if (report.credential?.adopted !== false) return 'managed';
-    return selected.subscription && usable && live === selected.id ? 'matched' : 'managedBlocked';
-  }
-  if (signedOut(report)) return 'authorizeHint';
-  if (!selected.subscription) return usable ? 'pinned' : 'unavailable';
-  if (!live || (live === selected.id && !matched)) return 'unknown';
-  if (live !== selected.id) return 'mismatch';
-  return usable ? 'matched' : 'unavailable';
-}
-
-export function RouterRepair({ matched, ...target }: Target & {matched: boolean}) {
-  const { t } = useI18n();
-  const client = useQueryClient();
-  const {machine, login, disabled, projectId, selected, inherit, scope} = target;
-  const {executor, subscription:verified} = selected;
-  const needLogin = selected.machine_refs.length > 0;
-  // The settings page already observes this snapshot. Avoid an observer per target.
-  const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
-  type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn} | {read:'checking' | 'failed'});
-  const [step, setStep] = useState<Step>();
-  if (step && (step.scope !== scope || (!machine.node?.connected && !('read' in step)))) setStep(undefined);
-  const pending = step && 'plan' in step ? step : undefined;
-  const open = step && 'proof' in step ? step.proof : undefined;
-  const setOpen = (proof?: RepairSignIn) => setStep(proof && {scope, proof});
-  const status = useRef<HTMLParagraphElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const read = step && 'read' in step ? step.read : null;
-  const refresh = async (reported = false, installation = false) => {
-    const queries = !machine.node?.connected ? [accountsQuery] : reported ? [projectsQuery] : [accountsQuery, projectsQuery];
-    return Promise.all([...queries, ...(installation ? [executorUpdatesQuery] : [])].map(query =>
-      client.invalidateQueries({queryKey:query.queryKey, exact:true}, {throwOnError:true}))).then(() => true, () => false);
-  };
-  function check(installation: boolean) {
-    if (pending) return void refresh(false, true);
-    const current = open ? step : {scope,read:'checking'} as const;
-    if (!open) {
-      status.current?.focus();
-      setStep(current);
-    }
-    void refresh(!!open, installation).then(ok => {
-      setStep(prev => prev !== current ? prev : ok ? undefined : {scope,read:'failed'});
-    });
-  }
-  const connected = !!machine.node?.connected;
-  const report = machine.node?.executors?.executors.find(item => item.executor === executor);
+  if (connected && !permanent) return null;
   const name = providerLabelOf(executor);
   const version = report?.version && versionOf(report.version);
-  const offer = page?.account_logins?.[executor]?.find(item => item.way === 'machine');
-  const fresh = machine.node?.executors?.fresh === true;
   const state = connected ? targetState(selected, report, fresh, login, matched) : 'offline';
-  const plan = pending?.plan ?? (connected && report?.installed === false && report.update_supported ? report.update_plan ?? undefined : undefined);
-  const both = needLogin && !!offer?.available && (pending?.both ?? true);
-  const description = useId();
-  const install = useInstall({...target, disabled:disabled || !fresh || !connected || !isPermanentActiveMachine(machine), report, refresh, both, plan, pending:!!pending,
-    begin:authorize => plan && setStep({scope,plan,both:authorize}), finish:setOpen});
-  if (connected && !isPermanentActiveMachine(machine)) return null;
-  const continuing = !!pending && both;
+  const continuing = pending && both;
   const replace = state === 'mismatch';
   const action = replace || state === 'authorizeHint';
   const signIn = !pending && action && offer?.available;
-  const message = plan && fresh && install.message;
   const info = open || read === 'checking' ? t('mach.repair.verifying')
     : read === 'failed' ? t('mach.repair.readFailed')
     : state === 'offline' ? t('v1.router.offline')
@@ -261,12 +254,14 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
       <span id={description}>{t('mach.repair.continueInstall')}</span>
       <Button variant="ghost" className="min-h-10 max-w-full whitespace-normal" aria-describedby={description} onClick={() => {
         status.current?.focus();
-        install.cancel();
+        cancel();
       }}>{t('mach.repair.cancel')}</Button>
     </>}
-    {install.start && <Button className="min-h-10" disabled={disabled || !!read || !fresh || !!pending} onClick={() => {
+    {plan && canStart && <Button className="min-h-10" disabled={unavailable || !!read || pending} onClick={() => {
       status.current?.focus();
-      install.start?.();
+      intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
+      setStep({scope, plan, both:!!intent.current});
+      install.mutate({install_request:operationKey(), plan});
     }}>{t(both ? 'mach.repair.both' : 'mach.repair.install')}</Button>}
     {(signIn || open || read) && <Dialog open={!!open} onOpenChange={show =>
       setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace, inherit, account:verified && !inherit ? selected.id : undefined} : undefined)}>

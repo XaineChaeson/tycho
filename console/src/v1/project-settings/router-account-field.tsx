@@ -68,13 +68,13 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   const pinned = saved && group && byRef.get(saved.machine_refs[0] ?? '');
   const info = preview && label ? t(preview.source === 'project' ? 'v1.router.project' : 'v1.router.global', {name:label})
     : stale ? reason ?? t('v1.agentSettings.staleAccountHint')
-    : account && selected && label && !selected.subscription ? group ? label : t('v1.router.individual', {name:label})
+    : account && label && !selected?.subscription ? group ? label : t('v1.router.individual', {name:label})
     : null;
   // Only active repairs need cancelling when the draft or project permissions change.
   const scope = useMemo(() => ({}), [agent.id, lead, own, account, tier, mode, refs, access, placement.offline_policy,
     agent.login_mode, agent.logins, agent.machines, agent.grants, binding?.account, binding?.tier, binding?.source]);
-  const targets = selected && (account ? !stale : preview)
-    ? new Set((mode === 'host' ? [host] : refs).map(ref => ref && byRef.get(ref))) : null;
+  const locations = mode === 'host' ? [host] : refs;
+  const targets = !stale && (account || preview) && new Set(locations.map(ref => ref && byRef.get(ref)));
   function target(machine: Machine) {
     if (!selected) return null;
     const { node, uid } = machine;

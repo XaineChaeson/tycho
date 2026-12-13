@@ -933,6 +933,7 @@
   "proj.collab.previewExecutor": "执行器（预览按托管账号）",
   "proj.collab.previewFallback": "按逐轮回退预览",
   "proj.collab.unknownMachine": "未知机器",
+  "w3b.agent.applyOne": "应用 {count} 项更改",
   "w3b.agent.apply": "应用 {count} 项更改",
   "w3b.agent.discard": "放弃更改",
   "w3b.agent.machineConfirm": "放宽常驻机器范围？",
@@ -1077,6 +1078,7 @@
   "v1.agentSettings.secTeamDesc": "管理团队分管负责人、定时唤醒入口以及绑定到本智能体的群聊。",
   "v1.agentSettings.secDanger": "危险操作",
   "v1.agentSettings.secDangerDesc": "暂停、归档或永久删除当前智能体，操作立即生效。",
+  "v1.agentSettings.unsavedOne": "有 {count} 项未保存更改",
   "v1.agentSettings.unsavedCount": "有 {count} 项未保存更改",
   "v1.agentSettings.dirtySectionAria": "包含未保存更改",
   "v1.agentSettings.scheduleRowDesc": "查看并编辑本智能体的定时规则、事件触发器与预约唤醒。"

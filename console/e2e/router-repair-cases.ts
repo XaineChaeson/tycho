@@ -1,5 +1,6 @@
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
 // Also guards against unreachable settings links and undersized fields inside the lead sheet.
+// A single edit must read as singular and keep the save controls beside the edited column.
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,8 +11,10 @@ import { join } from 'node:path';
 test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
-  for (const role of ['router', 'lead']) for (const scenario of ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel']) {
-    test(role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
+  const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel'];
+  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english'] : repairs) {
+    const english = scenario === 'english';
+    test(english ? 'English save bar follows the settings column' : role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
       const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role, scenario], {
         stdio: ['pipe', 'ignore', 'inherit', 'ipc'],
@@ -35,10 +38,29 @@ test.describe('Repair on a touch screen', () => {
         await page.context().route('**/*', r => r.request().url().startsWith(url + '/') ? r.continue() : r.abort());
         await page.goto(url + login);
         const button = (name: string) => page.getByRole('button', { name, exact: true });
-        await button('进入').tap();
+        await button(english ? 'Enter' : '进入').tap();
         await page.waitForURL(u => u.pathname === '/');
         const base = url + '/#/agents/' + project;
         await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
+        if (english) {
+          await page.getByRole('combobox', { name: 'When all pool machines are offline' }).selectOption('fallback_host');
+          const bar = page.locator('[data-slot="agent-settings-save-bar"]');
+          const status = bar.getByRole('status');
+          const apply = bar.getByRole('button').last();
+          await expect.soft(status).toHaveText('1 unsaved change');
+          await expect.soft(apply).toHaveText('Apply 1 change');
+          await page.locator('select[name="router_tier"]').selectOption('standard');
+          await expect(status).toHaveText('2 unsaved changes');
+          await expect(apply).toHaveText('Apply 2 changes');
+          for (const width of [390, 1440, 1920]) {
+            await page.setViewportSize({ width, height: 900 });
+            const panel = await page.locator('[data-slot="agent-settings-panel"]').boundingBox();
+            const right = await apply.boundingBox();
+            expect.soft((await status.boundingBox())!.x).toBeCloseTo(panel!.x, 0);
+            expect.soft(right!.x + right!.width).toBeCloseTo(panel!.x + panel!.width, 0);
+          }
+          return;
+        }
         const edit = button('编辑发布分管');
         if (scenario === 'inherit') {
           const links = page.locator('[data-v1-agent-tab], [data-settings-section]');

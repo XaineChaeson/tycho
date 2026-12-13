@@ -58,6 +58,7 @@ function bindUpstream(user) {
   else host.settings.set('router.account', group.id, owner);
 }
 if (inherited) bindUpstream(identity);
+if (process.argv[3] === 'english') host.settings.set('ui.locale', 'en', owner);
 const abort = new AbortController();
 async function gate(event) {
   const reply = once(process, 'message', { signal: abort.signal });

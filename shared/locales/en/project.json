@@ -933,6 +933,7 @@
   "proj.collab.previewExecutor": "Executor (managed login preview)",
   "proj.collab.previewFallback": "Preview per-round fallback",
   "proj.collab.unknownMachine": "Unknown machine",
+  "w3b.agent.applyOne": "Apply {count} change",
   "w3b.agent.apply": "Apply {count} changes",
   "w3b.agent.discard": "Discard changes",
   "w3b.agent.machineConfirm": "Allow more permanent machines?",
@@ -1077,6 +1078,7 @@
   "v1.agentSettings.secTeamDesc": "Manage team sub-leads, schedule entry, and bound IM group chats.",
   "v1.agentSettings.secDanger": "Danger Zone",
   "v1.agentSettings.secDangerDesc": "Pause, archive, or permanently delete this agent. Changes take effect immediately.",
+  "v1.agentSettings.unsavedOne": "{count} unsaved change",
   "v1.agentSettings.unsavedCount": "{count} unsaved changes",
   "v1.agentSettings.dirtySectionAria": "Has unsaved changes",
   "v1.agentSettings.scheduleRowDesc": "View and edit schedules, event triggers, and scheduled wakes for this agent."
