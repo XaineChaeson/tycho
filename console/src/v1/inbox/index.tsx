@@ -52,8 +52,7 @@ type Notice = { id: number; text: string; undo?: () => void | Promise<void>; exp
 // The shell keeps these queries alive across navigation. A cancelled fetch can
 // restore idle success, so only a new result on the same query clears its fence.
 const before = new WeakMap<Query, number>();
-const cardsKey = hashKey(approvalsQuery.queryKey);
-const overviewKey = hashKey(overviewQuery.queryKey);
+const reviewKeys = [approvalsQuery, overviewQuery].map(q => hashKey(q.queryKey));
 const DecisionDetail = memo(InboxDecisionDetail);
 
 export default function V1InboxPage() {
@@ -165,26 +164,24 @@ export default function V1InboxPage() {
       return next;
     });
   }
-  const cache = client.getQueryCache();
+  const reviewQueries = () => reviewKeys.map(key => client.getQueryCache().get(key));
   function refreshReviews() {
-    for (const key of [cardsKey, overviewKey]) {
-      const query = cache.get(key);
-      if (query) before.set(query, query.state.dataUpdateCount);
-    }
+    for (const q of reviewQueries()) if (q) before.set(q, q.state.dataUpdateCount);
     void invalidateDomains(client, ['approvals', 'overview']);
   }
-  function waiting(key: string) {
-    const query = cache.get(key);
-    return query && before.get(query) === query.state.dataUpdateCount;
-  }
-  const cardsPending = waiting(cardsKey);
-  const overviewPending = waiting(overviewKey);
+  const pending = reviewQueries().map(q => q && before.get(q) === q.state.dataUpdateCount);
+  const [cardsPending, overviewPending] = pending;
   const cardIds = useMemo(() => new Set(inbox.cards.data?.map(card => card.id)), [inbox.cards.data]);
   const needsOverview = (item: InboxSelection) => item.kind === 'decision' && !cardIds.has(item.id);
   const checkOverview = track === 'ai' && (overviewPending || !inbox.overview.isSuccess) && matches.some(needsOverview);
-  const interrupted = track === 'ai' && (cardsPending && inbox.cards.fetchStatus === 'idle' ||
-    overviewPending && inbox.overview.fetchStatus === 'idle');
-  const refreshing = !interrupted && (cardsPending || checkOverview && overviewPending);
+  const interrupted = [inbox.cards, inbox.overview].filter((q, i) => track === 'ai' && pending[i] && q.fetchStatus === 'idle');
+  const refreshing = cardsPending && inbox.cards.fetchStatus !== 'idle' ||
+    checkOverview && overviewPending && inbox.overview.fetchStatus !== 'idle';
+  function retry() {
+    if (error || inbox.error) void inbox.refetch();
+    else for (const q of interrupted) void q.refetch({ cancelRefetch: false });
+    setError('');
+  }
   function unavailable(items: InboxSelection[]) {
     return busy || !items.length || !inbox.cards.isSuccess || cardsPending ||
       (checkOverview && (items === matches || items.some(needsOverview)));
@@ -324,7 +321,10 @@ export default function V1InboxPage() {
       {compact ? <Popover><PopoverTrigger asChild><V1Button size="icon" variant="ghost" aria-label={t('w2b.inbox.filters')}><ListFilter aria-hidden="true" /></V1Button></PopoverTrigger>
         <PopoverContent align="end">{agentSelect}</PopoverContent></Popover> : agentSelect}
     </header>
-    {(inbox.error || error || interrupted) && <p role="alert" className="px-4 py-2 text-xs text-[var(--state-failed)]">{humanizeDisplayPath(error || inbox.error?.message || t('inbox.triage.interrupted'))} <V1Button onClick={() => { setError(''); inbox.refetch(); }}>{t('common.retry')}</V1Button></p>}
+    {(inbox.error || error || interrupted.length > 0) && <p role="alert" className="flex items-center gap-2 px-4 py-2 text-xs text-[var(--state-failed)]">
+      {humanizeDisplayPath(error || inbox.error?.message || t('inbox.triage.interrupted'))}
+      <V1Button onClick={retry}>{t('common.retry')}</V1Button>
+    </p>}
     <div ref={workspace} className="relative flex min-h-0 flex-1 overflow-clip">
       <aside data-slot="v1-inbox-queue" aria-label={t('v1b3.inbox.queueAria')} className="triage-queue"
         style={{ width: compact || zero ? '100%' : queueWidth }}>

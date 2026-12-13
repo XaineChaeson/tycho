@@ -376,3 +376,43 @@ test('equal decision timestamps preserve overview ordering but the approval page
   press();
   expect(calls.map(c => c.body)).toEqual([{ ids: ['乙'] }]);
 });
+
+test('retrying an interrupted overview keeps the in-flight undo read and its loading status', async () => {
+  const pending = deferred(), overview = deferred();
+  let phase = 'start', reads = 0, overviews = 0;
+  const { client, cards, calls, user, waiting } = withClient(call => {
+    if (call.path === review) { phase = 'marked'; return { token: 'batch' }; }
+    if (call.path === undo) { phase = 'undo'; return { restored: 1 }; }
+    if (call.path === '/api/approvals' && phase === 'marked') return { approvals: cards.slice(1) };
+    if (phase !== 'undo') return;
+    if (call.path === '/api/approvals') { reads++; return pending.promise; }
+    if (call.path === '/api/overview' && ++overviews === 1) return overview.promise;
+  });
+  await screen.findByRole('heading', { name: '甲的值班记录' });
+  press();
+  await waitFor(() => expect(row('甲的值班记录')).toBeNull());
+  await user.click(screen.getByRole('button', { name: '撤销' }));
+  await waitFor(() => expect(waiting('/api/approvals')).toBe(1));
+  await act(() => client.cancelQueries(overviewQuery));
+  expect(await screen.findByRole('alert')).toHaveTextContent('列表刷新中断');
+  expect(all()).toBeDisabled();
+  press();
+  await pass();
+  expect(calls).toHaveLength(2);
+  const status = document.querySelector('.triage-tools [role=status]');
+  expect(status).toHaveTextContent('加载中');
+  expect(status).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(overviews).toBe(2);
+  expect(reads).toBe(1);
+  expect(all()).toBeDisabled();
+  pending.resolve({ approvals: cards });
+  await waitFor(() => expect(all()).toBeEnabled());
+  expect(status).toBeEmptyDOMElement();
+  expect(calls).toHaveLength(2);
+  await user.click(row('甲的值班记录')!);
+  press();
+  expect(calls.map(c => c.body)).toEqual([{ ids: ['甲'] }, { token: 'batch' }, { ids: ['甲'] }]);
+  overview.resolve({});
+});

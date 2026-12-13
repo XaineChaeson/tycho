@@ -63,6 +63,8 @@ test('The browser opens the independent review, original run report and schedule
         await decision.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: en ? 'Undo' : '撤销', exact: true }).click();
         await decision.waitFor();
+        assert.equal(await page.locator('.triage-tools [role=status]').innerText(), '');
+        assert.equal(await page.getByRole('alert').filter({ hasText: en ? 'Refresh interrupted' : '列表刷新中断' }).count(), 0);
         assert.equal(await page.getByRole('button', { name: en ? 'Mark all as read' : '全部标为已阅', exact: true }).isEnabled(), true);
       }
       const history = page.getByRole('tab', {name: en ? /History/i : /历史/});

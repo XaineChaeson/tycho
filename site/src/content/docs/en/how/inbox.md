@@ -25,7 +25,7 @@ To add a dsh account, ask your agent in chat to open an account card. Start the 
 
 On desktop, use J/K to move and Enter to inspect. Press X to check an item or Shift-click to select a range. In **Handled by AI**, E marks the checked items as read. With nothing checked, E applies only to the current item. On mobile, check items and tap **Mark as read**. The toolbar stays below the queue and leaves the detail actions visible.
 
-Read status syncs across devices. Choose **Undo** within five seconds and continue as soon as the list returns. Pressing E again during a save won’t mark the next item. If some decisions have changed, the notice shows how many were restored. If a refresh fails or stops, the previous list stays visible. **Retry** only reloads data. Check the selection before pressing E again. You can keep reviewing refreshed approvals while the overview loads.
+Read status syncs across devices. Choose **Undo** within five seconds and continue as soon as the list returns. Pressing E again during a save won’t mark the next item. If some decisions have changed, the notice shows how many were restored. If a refresh fails or stops, the previous list stays visible. **Retry** only reloads data. If the overview stops while approvals are still loading, Retry leaves the approval request running. Wait for the loading message to clear. Check the selection before pressing E again. You can keep reviewing refreshed approvals while the overview loads.
 
 Snooze applies only in this browser. Check the exact list in the dialog before confirming a batch of receipts.
 
