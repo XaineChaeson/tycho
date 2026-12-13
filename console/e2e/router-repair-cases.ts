@@ -1,6 +1,7 @@
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
 // Also guards against unreachable settings links and undersized fields inside the lead sheet.
 // Fast focus must keep the list painted and the install focus ring above the save bar.
+// Tabbing into a tall candidate must expose the whole name in either direction.
 // A focused installation failure must not grow underneath the save bar.
 // Returning to a clipped placement select must reveal the field name as well as its value.
 // The queued location must wrap, and an offscreen failure must be reachable without pulling focus.
@@ -130,6 +131,27 @@ test.describe('Repair on a touch screen', () => {
           await expect(placement).toBeInViewport({ratio:1});
           const rows = page.locator('[data-slot="placement-fields"] input[type="checkbox"]');
           await expect(rows).toHaveCount(34);
+          await page.addStyleTag({content:'[data-slot=placement-fields] label:has(input) {font-size:20px}'});
+          const longName = rows.nth(18).locator('..');
+          await expect(longName).toContainText('acceleratedReleaseEngineeringWorkstation');
+          for (const reverse of [true, false]) {
+            const neighbor = rows.nth(reverse ? 19 : 17);
+            await neighbor.focus();
+            await expect(neighbor).toBeInViewport({ratio:1});
+            const before = await longName.evaluate((el, up) => {
+              el.scrollIntoView({block:'center',behavior:'instant'});
+              const pane = el.closest('fieldset')!.querySelector('div')!;
+              const edge = pane.getBoundingClientRect();
+              const box = el.getBoundingClientRect();
+              pane.scrollTop += up ? box.top - edge.top + 52 : box.bottom - edge.bottom - 52;
+              const clipped = el.getBoundingClientRect();
+              return Math.max(edge.top - clipped.top, clipped.bottom - edge.bottom);
+            }, reverse);
+            expect(Math.abs(before - 52)).toBeLessThanOrEqual(1);
+            await page.keyboard.press(reverse ? 'Shift+Tab' : 'Tab');
+            await expect(rows.nth(18)).toBeFocused();
+            await expect.soft(longName).toBeInViewport({ratio:1});
+          }
           const list = await rows.evaluateAll(items => {
             const pane = items[0].closest('fieldset')!.querySelector('div')!;
             pane.scrollTop = pane.scrollHeight;

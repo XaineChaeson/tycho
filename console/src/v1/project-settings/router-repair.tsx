@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { notifyManager, onlineManager, QueryObserver, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
+import { notifyManager, onlineManager, QueryObserver, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
 import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
@@ -55,6 +55,9 @@ export function useFailureLink() {
 }
 
 interface Target {
+  track?: (request: string, plan: ExecutorInstallPlan, both: boolean) => RecordOutcome;
+  transfer?: React.RefObject<boolean>;
+  fallback?: React.RefObject<HTMLParagraphElement | null>;
   watchFailure?: ReturnType<typeof useFailureLink>['watchFailure'];
   matched: boolean;
   updates: ReturnType<typeof useRepairFleet>;
@@ -69,6 +72,62 @@ interface Target {
 }
 
 type Receipt = {status?: ExecutorFleetStatus; queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
+
+type Outcome = {settled?: boolean; refused?: boolean; job?: string; installed?: boolean; opened?: boolean};
+type RecordOutcome = (change: Outcome | null) => void;
+type Attempt = Outcome & {
+  request: string; uid: string; id: string; node: string; project: string; executor: RouterCandidate['executor'];
+  plan: string; method: string; both: boolean; rowKey: string | null;
+};
+
+// A draft reference survives an involuntary loss of eligibility. The machine and its permissions do not.
+export function RepairSlot({position, machine, row}: {position: number; machine?: Machine; row: Target | string | null}) {
+  const [last, setLast] = useState<Attempt>();
+  const transfer = useRef(false);
+  const fallback = useRef<HTMLParagraphElement>(null);
+  const target = typeof row === 'string' ? null : row;
+  const rowKey = target && JSON.stringify([target.machine.uid, target.machine.node?.node_id, target.selected.id, target.selected.executor]);
+  // Reappearing with the same registration creates a fresh mutation observer.
+  if (last?.rowKey && last.rowKey !== rowKey) setLast({...last, rowKey:null});
+  const track = (request: string, plan: ExecutorInstallPlan, both: boolean): RecordOutcome => {
+    const {machine, selected, projectId} = target!;
+    setLast({request, uid:machine.uid, id:machine.id, node:machine.node.node_id, executor:selected.executor,
+      project:projectId, plan:plan.key, method:plan.method, both, rowKey:rowKey!});
+    return change => setLast(prev => prev?.request !== request ? prev : change ? {...prev,...change} : undefined);
+  };
+  return <>
+    {last && !last.rowKey && <PreviousAttempt attempt={last} position={position} transfer={transfer} status={fallback}
+      changed={!!machine && (machine.uid !== last.uid || machine.node?.node_id !== last.node)}/>}
+    {target ? <RouterRepair key={rowKey} {...target} track={track} transfer={transfer} fallback={fallback}/>
+      : typeof row === 'string' && <p role="status" className="text-balance">{row}</p>}
+  </>;
+}
+
+function PreviousAttempt({attempt:a, position, changed, transfer, status}: {
+  attempt: Attempt; position: number; changed: boolean; transfer: React.RefObject<boolean>;
+  status: React.RefObject<HTMLParagraphElement | null>;
+}) {
+  const {t} = useI18n();
+  useLayoutEffect(() => {
+    if (transfer.current) status.current?.focus({preventScroll:true});
+    transfer.current = false;
+  }, [transfer, status]);
+  // Read only the existing cache. Losing the last eligible row must also stop its polling timer.
+  const {data} = useQuery({...executorUpdatesQuery, enabled:false});
+  const current = data?.active_by_key?.[jobKey(a.id, a.executor)];
+  const matches = (j: ExecutorUpdateJobView) => (a.job ? j.id === a.job : j.install_request === a.request) &&
+    j.machine_uid === a.uid && j.machine_id === a.id && j.node_id === a.node && j.executor === a.executor &&
+    j.install_project === a.project && j.trigger === 'manual' && j.before_version === null &&
+    j.plan?.key === a.plan && j.plan.method === a.method;
+  const job = current && matches(current) ? current : data?.jobs?.find(matches);
+  const installed = a.installed || (job?.state === 'succeeded' && job.updated && job.method === a.method);
+  const message = a.refused ? 'declined' : installed ? !a.both ? 'installed' : a.opened ? 'checkAuth' : 'stopped'
+    : job?.state === 'failed' || job?.state === 'unsupported' ? 'failed'
+    : a.job || job ? 'checkInstall' : a.settled ? 'unknown' : 'requesting';
+  return <p ref={status} tabIndex={0} role="status" className="min-w-0 scroll-my-2 text-balance text-xs leading-[1.5]">
+    #{position} · {changed && t('mach.repair.changed') + ' '}{t('mach.repair.' + message)}
+  </p>;
+}
 
 // Read both snapshots after the refresh. The initiating render may still describe the previous registration.
 function stillEligible(client: QueryClient, {machine, selected, projectId, inherit}: Target, job: ExecutorUpdateJobView) {
@@ -125,6 +184,9 @@ export function RouterRepair(target: Target) {
   const open = step && 'proof' in step ? step.proof : undefined;
   const setOpen = (proof?: RepairSignIn) => setStep(proof && {scope, proof});
   const status = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => () => {
+    if (target.transfer) target.transfer.current = !!status.current?.parentElement?.contains(document.activeElement);
+  }, [target.transfer]);
   const trigger = useRef<HTMLButtonElement>(null);
   const read = step && 'read' in step ? step.read : null;
   const refresh = async (reported = false, installation = false) => {
@@ -176,14 +238,16 @@ export function RouterRepair(target: Target) {
     onMutate: () => client.getQueryState(executorUpdatesQuery.queryKey),
     // Never park a write to send after reconnect, when the owner may have changed targets.
     networkMode: 'always', retry: false, gcTime: 0,
-    mutationFn: ({install_request,plan}:{install_request:string; plan:ExecutorInstallPlan}) => post<Receipt>('/api/executors/updates/run', {
+    mutationFn: ({install_request,plan}:{install_request:string; plan:ExecutorInstallPlan; record?:RecordOutcome}) => post<Receipt>('/api/executors/updates/run', {
       executor, inherit, install_request, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
       ...(both && {authorize:{account:selected.id, mode:placement.placement_mode, access:placement.local_access}}),
     }).catch(error => {
       if (!(error instanceof ApiError && error.status === 400)) throw error;
       return {queued:[]} as Receipt;
     }),
-    onSettled: async (answer, _error, _input, before) => {
+    onSettled: async (answer, _error, input, before) => {
+      const queued = answer?.queued;
+      input.record?.({settled:true, refused:queued?.length === 0, job:queued?.length === 1 && bound(queued[0]!) ? queued[0]!.id : undefined});
       if (!onlineManager.isOnline()) return;
       // The POST includes a snapshot. A concurrent read or invalidation takes precedence.
       const status = answer?.status;
@@ -208,6 +272,11 @@ export function RouterRepair(target: Target) {
   const uncertain = !refused && settled && (!own || fleet.isError);
   const denied = blocked();
   const succeeded = own && job.state === 'succeeded';
+  const activeRecord = useRef<RecordOutcome | undefined>(undefined);
+  const record = install.variables?.record;
+  useLayoutEffect(() => {
+    if (succeeded && job.updated && job.method === plan?.method) record?.({installed:true});
+  }, [succeeded, job, plan, record]);
   useLayoutEffect(() => {
     if (!pending) return;
     const offline = onlineManager.subscribe(online => { if (!online) cancel(); });
@@ -242,6 +311,7 @@ export function RouterRepair(target: Target) {
         receipt.authorize_job !== job.id || !bound(queued) || !job.updated || job.method !== plan.method ||
         !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return setOpen();
       if (!stillEligible(client, target, job)) return setOpen();
+      record?.({opened:true});
       setOpen({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
     });
     return () => { active = false; };
@@ -304,7 +374,9 @@ export function RouterRepair(target: Target) {
       status.current?.focus();
       intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
       setStep({scope, plan, both:!!intent.current});
-      install.mutate({install_request:operationKey(), plan});
+      const install_request = operationKey();
+      activeRecord.current = target.track?.(install_request, plan, both);
+      install.mutate({install_request, plan, record:activeRecord.current});
     }}>{t(both ? 'mach.repair.both' : 'mach.repair.install')}</Button>}
     {(signIn || open || read) && <Dialog open={!!open} onOpenChange={show =>
       setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace, inherit, account:verified && !inherit ? selected.id : undefined} : undefined)}>
@@ -317,12 +389,13 @@ export function RouterRepair(target: Target) {
         onCloseAutoFocus={event => {
           if (!trigger.current || trigger.current.disabled) {
             event.preventDefault();
-            status.current?.focus();
+            if (status.current) status.current.focus();
+            else if (document.activeElement === document.body) target.fallback?.current?.focus({preventScroll:true});
           }
         }}>
         {verified && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:humanizeDisplayPath(selected.name)})}</p>}
         <MachineSignInSteps repair={open} executor={executor} fixedMachine={machine} busy={Boolean(disabled)}
-          page={page} onBack={() => setOpen(undefined)} onDone={() => check(false)}/>
+          page={page} onBack={() => setOpen(undefined)} onDone={() => {activeRecord.current?.(null); check(false);}}/>
       </DialogContent>}
     </Dialog>}
     {!open && !continuing && (read || (state !== 'matched' && state !== 'managed')) &&

@@ -1,5 +1,5 @@
 import { Select } from '@/components/ui/select';
-import { Fragment, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { routerCandidateReason } from '@shared/router-candidates.ts';
@@ -7,7 +7,7 @@ import { routerChoices } from '@/lib/project-router-accounts';
 import type { Machine, Placement, Project } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineDisplayLabel, PlacementFields, revealFocused } from './placement-fields';
-import { RouterRepair, useFailureLink, useRepairFleet } from './router-repair';
+import { RepairSlot, useFailureLink, useRepairFleet } from './router-repair';
 
 type Binding = { account: string | null; tier: string | null };
 type Props = Binding & {
@@ -79,13 +79,14 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   // Only active repairs need cancelling when the draft or project permissions change.
   const scope = useMemo(() => ({}), [agent.id, lead, own, account, tier, mode, refs, access, placement.offline_policy,
     agent.login_mode, agent.logins, agent.machines, agent.grants, binding?.account, binding?.tier, binding?.source]);
-  const targets = new Set<Machine>();
-  if (!stale && (account || preview)) for (const ref of mode === 'host' ? [host] : refs) {
-    const machine = ref && byRef.get(ref);
-    if (machine) targets.add(machine);
+  const targets = new Map<string, {ref:string; position:number}>();
+  for (const [index, ref] of (mode === 'host' ? [host] : refs).entries()) {
+    if (!ref) continue;
+    const key = byRef.get(ref)?.uid ?? ref;
+    if (!targets.has(key)) targets.set(key, {ref, position:index + 1});
   }
-  function target(machine: Machine) {
-    if (!selected) return null;
+  function target(machine?: Machine) {
+    if (!machine || !selected || stale || !(account || preview)) return null;
     const { node, uid } = machine;
     const local = selected.machine_refs.length > 0;
     if (local && !selected.subscription && !selected.machine_refs.includes(machine.id) && !selected.machine_refs.includes(uid)) return null;
@@ -97,11 +98,8 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
       (local && agent.login_mode !== 'all' && !matched && (!member?.id || !agent.logins.includes(member.id)));
     const upgrade = node?.connected && mode === 'machine' &&
       (!node.capabilities?.lead_turns || (access === 'controller' && !node.capabilities.controller_turns));
-    if (blocked || upgrade) return <p role="status" className="text-balance">
-      {machineDisplayLabel(machine)} · {t(blocked ? 'v1.router.scope' : 'v1.router.upgrade')}
-    </p>;
-    return <RouterRepair watchFailure={watchFailure} updates={updates} key={selected.id} selected={selected} inherit={inherit} scope={scope} placement={placement}
-      projectId={agent.id} machine={machine} login={member} matched={matched} disabled={disabled}/>;
+    if (blocked || upgrade) return machineDisplayLabel(machine) + ' · ' + t(blocked ? 'v1.router.scope' : 'v1.router.upgrade');
+    return {watchFailure, updates, selected, inherit, scope, placement, projectId:agent.id, machine, login:member, matched, disabled};
   }
   function choose(value: string) {
     if (!value) priorTier.current = tier;
@@ -165,7 +163,11 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
         </Select>}
       </div>}
       <PlacementFields byRef={byRef} shown={placement} machines={machines} edit={edit}>
-        {Array.from(targets, machine => <Fragment key={machine.uid}>{target(machine)}</Fragment>)}
+        {Array.from(targets.values(), ({ref, position}) => {
+          const machine = byRef.get(ref);
+          return <RepairSlot key={JSON.stringify([agent.id, lead, mode, ref, account, tier])}
+            position={position} machine={machine} row={target(machine)}/>;
+        })}
       </PlacementFields>
     </div>
     {link}

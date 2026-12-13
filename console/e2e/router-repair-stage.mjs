@@ -32,7 +32,9 @@ let project, uid, lead = null;
 try {
   db.transaction(() => {
     project = db.createProject({ name: '安装与授权验收', loginMode: 'all' }, owner);
-    for (const id of ['host-a', machine, ...Array.from({ length: 32 }, (_, i) => '研发组-校对工作站-' + i)]) {
+    for (const id of ['host-a', machine, ...Array.from({ length: 32 }, (_, i) => process.argv[3] === 'english' && i === 16
+      ? '研发组-上海校对中心现代数字化产品与服务项目-acceleratedReleaseEngineeringWorkstation-abcdefghij_abcdefghijklmn-16'
+      : '研发组-校对工作站-' + i)]) {
       const row = db.joinMachine({
         id, host: id, nodeId: facts(id).node_id, local: id === 'host-a', tokenHash: id === machine
           ? createHash('sha256').update(nodeToken).digest('hex') : 'fixture-' + id,

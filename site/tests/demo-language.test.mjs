@@ -30,6 +30,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     assert.match(topology.body, lang === 'en' ? /tap the machine name.*priority.*unsaved changes/i : /点机名.*优先级.*未保存更改/);
     assert.match(topology.body, lang === 'en' ? /Cancel Follow-up Authorization.*installation continues.*confirmed failure/ : /取消后续授权.*安装仍会继续.*确认失败/);
     assert.match(topology.body, lang === 'en' ? /standalone managed account.*no local sign-in/i : /独立托管账号.*无需逐机登录/);
+    assert.match(topology.body, lang === 'en' ? /long machine names.*priority number.*new registration/ : /长机名.*按编号.*换了登记/);
     assert.match(topology.body, lang === 'en' ? /Tab.*installation button/i : /Tab.*安装按钮/);
     assert.match(topology.body, lang === 'en' ? /Execution placement.*field name/i : /运行位置.*字段名/);
     assert.ok(topology.body.includes(lang === 'en' ? 'View failed installation' : '查看安装失败的机器'));

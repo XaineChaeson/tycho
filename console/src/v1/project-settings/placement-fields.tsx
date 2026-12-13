@@ -64,7 +64,20 @@ export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'upda
   if (!input || input !== document.activeElement) return;
   // Native focus can leave the field name above the pane even when the value fits.
   const target = input.closest<HTMLElement>('[data-slot="placement-fields"] label') ?? input;
-  const reveal = () => target.scrollIntoView({block:'nearest', inline:'nearest'});
+  const reveal = (item = target) => item.scrollIntoView({block:'nearest', inline:'nearest'});
+  // Reveal keyboard focus before paint. A deferred correction can also undo a manual scroll.
+  if (input instanceof HTMLInputElement) {
+    const box = target.getBoundingClientRect();
+    let clipped = box.top < 0 || box.bottom > window.innerHeight;
+    for (let pane = target.parentElement; pane; pane = pane.parentElement) {
+      if (pane.scrollHeight <= pane.clientHeight || !/auto|scroll/.test(getComputedStyle(pane).overflowY)) continue;
+      if (box.height > pane.clientHeight) return reveal(input);
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      if (box.top < top || box.bottom > top + pane.clientHeight) clipped = true;
+    }
+    if (clipped) reveal();
+    return;
+  }
   if (typeof IntersectionObserver === 'undefined') {
     if (reason === 'focus') reveal();
     return;
@@ -84,7 +97,8 @@ const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {
 }) {
   const {t} = useI18n();
   return <label className="flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
-    <input type="checkbox" checked={rank > 0} onChange={event => toggle.current(event.currentTarget, id)}/>
+    <input type="checkbox" className="scroll-my-1" checked={rank > 0}
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) revealFocused(event.currentTarget); }} onChange={event => toggle.current(event.currentTarget, id)}/>
     <span className="min-w-0 text-balance break-all">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
     {rank > 0 && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{rank}</span>}
   </label>;
