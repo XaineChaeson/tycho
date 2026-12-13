@@ -63,7 +63,7 @@
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
-聊天图片复用附件视觉输入，助手轨迹与回复左对齐。聊天引用可见性、分页和固定提交读取见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
+同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
 
 ## 软件与文档同一 PR 交付
 
@@ -85,7 +85,7 @@ Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试�
 
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
-- 先写测试再实现，文件开头注明防什么。修 bug 先写失败测试复现。
+- 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
 - 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。文件隔离挡不住本机端口请求。[复测方法](CONTRIBUTING.md#test-home-isolation)
 - `npm test` 和 `npm run typecheck` 都要过。全量测试通过本机排队减少多套同时跑（`scripts/test.ts`）；端口被其他程序占用时会说明并直接跑，包装进程被强杀时它起的测试可能仍在跑。只带 Node 选项（如报告器）仍是全量；带值的 Node 选项写成 `--name=value`。只跑几个文件用 `npm test -- tests/x.test.ts`，不排队。改了 `console/` 或 `shared/`，还要过 `npm run test:console` 和 `npm --prefix console run typecheck`（依赖先装：`npm --prefix console ci`）；动了页面的布局或它和服务的往来，再跑一遍浏览器冒烟 `npm --prefix console run e2e`（用本机已装的 Edge，不下载浏览器）。
 - 修随机失败的测试、缩短慢的测试文件、审阅这两类改动，照 [docs/test-stability.md](docs/test-stability.md) 做：在拥有者处找根因、等真实事件，不用重试、调大时限或加等待盖住；复现时序失败的加压脚本是 `scripts/load.ts`。

@@ -59,7 +59,10 @@ export async function pastTheBackup(t: TestContext) {
   // The Worker finishes, and the Task queued in the backup runs on the real timeline.
   remote.finish(run.id, { status: 'done', summary: '备份之后做完的', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
   const second = await start({ dispatchIntervalMs: 20 });
+  // This is an ordinary restart. Machine inventory can finish after start returns.
+  await until(() => second.ledger.getRun(run.id).state === 'ended', `备份后原轮 ${run.id} 结算`);
   assert.equal(second.ledger.getRun(run.id).state, 'ended');
+  assert.equal(second.ledger.getRun(run.id).exit_kind, 'completed');
   second.ledger.acceptTask(task.id, '看过了', USER, { withoutReview: true });
   second.settings.set('dispatch.maxRunsPerMachine', 1, USER);
   second.ledger.setPause(false, USER);
