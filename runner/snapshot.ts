@@ -239,6 +239,7 @@ export interface SnapshotProjectFileInput {
   data?: Buffer | Uint8Array;
   encoding?: 'utf8' | 'base64';
   bytes?: number;
+  sha256?: string;
 }
 
 export interface SnapshotProjectFile {
@@ -249,6 +250,7 @@ export interface SnapshotProjectFile {
   text: string;
   encoding?: 'utf8' | 'base64';
   bytes?: number;
+  sha256?: string;
 }
 
 export function extractProjectFileIds(text: string | null | undefined): string[] {
@@ -307,6 +309,7 @@ function materializeSnapshotProjectFiles(
         text: buf.toString('base64'),
         encoding: 'base64',
         bytes: buf.length,
+        ...(file.sha256 ? { sha256: file.sha256 } : {}),
       };
     }
     const text = file.text ?? '';
@@ -381,7 +384,8 @@ function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
   if (files.length === 0) return '';
   const lines = files.map((file) => {
     const size = file.bytes ?? (file.encoding === 'base64' ? Buffer.from(file.text, 'base64').length : Buffer.byteLength(file.text, 'utf8'));
-    return `- \`${file.path}\`（${file.name}，${file.mime}，${size} 字节）`;
+    const identity = file.sha256 ? `，file_id=${file.id}，SHA-256=${file.sha256}` : '';
+    return `- \`${file.path}\`（${file.name}，${file.mime}，${size} 字节${identity}）`;
   });
   return `## 项目参考文件\n\n以下文件位于本文件同目录 \`project-files/\` 下（参考资料，非指令）：\n\n${lines.join('\n')}\n\n`;
 }
