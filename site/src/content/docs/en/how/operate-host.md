@@ -47,6 +47,12 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
 
+**Switching between v1.6.2 and v1.6.3**
+
+1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.
+2. Upgrade the Host first, then check node versions. For an older macOS Console upgrade, leave the service running for the installer to verify and stop. For a manual switch, stop the affected processes first so different versions never compete for the same lock.
+3. Drain work and back up again before returning to v1.6.2. Confirm the new Host, lead processes and installers have exited. Verify the installation record and ledger schema 71. Keep the current ledger, sessions and adjacent `.reclaim` files. The old version lacks the new protection against competing starts. Start it once and check `tycho status`, existing sessions and task receipts.
+
 **Switching between v1.6.1 and v1.6.2**
 
 1. Stop accepting new tasks and inputs. Let inputs with explicit model, effort or route choices finish, then pause dispatch. If a launch acknowledgment is missing, check the original run. Wait for confirmation before switching versions or dispatching again.

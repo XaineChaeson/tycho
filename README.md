@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.6.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v162) fixes task routing when a later entry for the same login matches your choice. Domain leads can also take their next message after ledger writes recover. Check work in progress and back up before upgrading from v1.6.1. No ledger migration is required.
+[v1.6.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v163) protects the new owner of a stale lock when two processes try to restart after a crash. Before upgrading from v1.6.2, check for unfinished upgrades and back up. No ledger migration is required.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
