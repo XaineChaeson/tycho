@@ -37,7 +37,7 @@ Look for the notification in the original chat. For a long message, check the la
 
 ## Find a prior decision
 
-Each Inbox tab opens at the top of its queue. Search History by type, agent or keyword. Select a security card to read its receipt directly in the detail pane or phone drawer. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
+Each Inbox tab opens at the top of its queue. Search the queue or History by type, agent, or keyword (the search box placeholder stays legible at AA contrast in both light and dark themes while remaining distinct from typed text). Select a security card to read its receipt directly in the detail pane or phone drawer. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
 
 [Inspect a delivery](/tycho/en/how/trace-run/) · [Quiet hours](/tycho/en/how/operate-host/)
 
