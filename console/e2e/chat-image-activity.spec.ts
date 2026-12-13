@@ -219,3 +219,42 @@ test('reference owner and run images from chat, recent files, picker and file de
   await mobileMessage.locator('img').first().tap();
   await expect(page.getByRole('dialog').getByRole('button', { name: '引用此图' })).toBeVisible();
 });
+
+test('loading the first attachment preview leaves the chat and its reading position intact', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = log().getByRole('button', { name: /放大查看图片：值班页面/ });
+  const image = trigger.locator('img');
+  await page.locator('[data-scroll]').filter({ has: log() }).press('Home');
+  await expect(page.getByRole('button', { name: '回到底部' })).toBeVisible();
+  await image.scrollIntoViewIfNeeded();
+  await image.evaluate(async img => {
+    await (img as HTMLImageElement).decode();
+    await document.fonts.ready;
+  });
+  const geometry = () => image.evaluate(img => {
+    const pane = img.closest('[data-scroll]')!;
+    return [pane.scrollTop, pane.scrollHeight, pane.clientHeight, img.getBoundingClientRect().top];
+  });
+  let release!: () => void;
+  const chunk = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/file-preview-*.js', async route => {
+    await chunk;
+    await route.continue();
+  });
+  await trigger.focus();
+  const before = await geometry();
+  await page.keyboard.press('Enter');
+  const loading = page.getByRole('status').filter({ hasText: '加载中…' });
+  try {
+    await expect(loading).toHaveCount(1);
+    expect(await geometry()).toEqual(before);
+    await expect(loading).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(page.locator('dialog[open][data-slot="image-lightbox"]')).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await geometry()).toEqual(before);
+});

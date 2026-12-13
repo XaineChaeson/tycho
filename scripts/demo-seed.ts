@@ -1,4 +1,6 @@
 // Capture actual Console responses from a disposable host and its local Git Wiki.
+import { createHash } from 'node:crypto';
+import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -717,9 +719,17 @@ status: draft
         },
         output_survey_pending: true });
     }
+    const result = s('一万并发请求的 P99 延迟为 42 ms。', 'P99 latency at 10,000 concurrent requests was 42 ms.');
+    const bytes = Buffer.from(result);
+    const file = ledger.createProjectFile({
+      projectId: p1, name: 'webhook.txt', mime: 'text/plain', kind: 'artifact', origin: 'router',
+      size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    writeProjectFileBytes(dataDir, p1, file.id, bytes);
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
-      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft."),
+      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft.")
+        + s(`\n\n打开[压测结果](tycho-file://${file.id})，按 Esc 回到原处。`, `\n\nOpen the [load test results](tycho-file://${file.id}) and press Esc to return to this message.`),
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 
@@ -737,7 +747,7 @@ status: draft
 
     // Give the quota popover a real cooldown without inventing a usage window.
     ledger.restRouterLogin(secondaryLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
-    const seedMap: Record<string, unknown> = {};
+    const seedMap: Record<string, unknown> = { [`/api/projects/${p1}/files/${file.id}/raw`]: result };
     // Use the Console's three supported windows against the isolated ledger. Keep the
     // service timestamps so the offline panel displays when the sample was captured.
     for (const days of [7, 30, 90]) {
