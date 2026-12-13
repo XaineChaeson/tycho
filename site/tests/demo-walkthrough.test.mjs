@@ -51,6 +51,15 @@ test('The browser opens the independent review, original run report and schedule
       ]) {
         await page.getByRole('tab', { name, exact: true }).click();
         await page.locator(surface).first().waitFor();
+        if (surface === '.execution-lane-row') {
+          const zoom = page.getByRole('button', { name: en ? '6h' : '近 6h', exact: true });
+          await zoom.press('Enter');
+          assert.equal(await zoom.getAttribute('aria-pressed'), 'true');
+          await page.locator('.execution-ruler time').first().waitFor();
+          const bar = page.locator('.execution-round-btn').first();
+          await bar.waitFor();
+          assert.match(await bar.getAttribute('aria-label'), /\d{2}:\d{2}:\d{2}/);
+        }
         if (surface.includes('dispatch-row')) {
           assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
           await page.setViewportSize({ width: 390, height: 844 });

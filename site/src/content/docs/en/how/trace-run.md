@@ -5,6 +5,8 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
+In Swimlanes, choose **6h** and read the leftmost tick. Long idle gaps are compressed, so a bar may stay in place. Click the bar, or use Tab to focus it and press Enter, to open that run.
+
 Switch views to keep the same scope. Open List to read the tasks already in scope, even if the overview finishes loading first. Their status updates in place. While rows remain, the banner counts new arrivals until you choose **Merge into list**. Once the last row leaves the scope, new tasks appear immediately, even if you keep the previous task’s details open. On a phone or in a narrow window, titles wrap. Scroll back to an earlier task to read its full title. Tap the left arrow to expand the live stream, the numbered arrow to see subtasks, or the title to open details. History pages appear automatically when you load them. Switch to the graph to see why a closed parent still connects to an open task.
 
 <span id="step-graph"></span>

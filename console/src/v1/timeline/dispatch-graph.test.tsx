@@ -1,4 +1,4 @@
-// Prevent parent-child vertical drift, top-pinned root/parent regressions, uncollapsed dense batches, card-crossing SVG paths, and lying timeline aria-pressed states.
+// Prevent parent-child vertical drift, top-pinned root/parent regressions, uncollapsed dense batches, card-crossing SVG paths, and stale timeline zoom labels and targets.
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -392,4 +392,61 @@ it('keeps a selected grandchild visible and collapses its batch again on return'
   rerender(view('parent'));
   expect(target()).toBeNull();
   expect(container.querySelector('[data-task-open="parent"]')).toHaveAttribute('aria-current', 'true');
+});
+
+it('updates the real left tick and idle duration while keeping identical lane labels and round targets', async () => {
+  const now = Date.now();
+  const start = new Date(now - 20 * 60_000).toISOString();
+  const item = task('a', '时间范围', { run_spans: [{
+    id: 'r', created_at: start, started_at: start, ended_at: new Date(now).toISOString(),
+    state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null,
+  }] });
+  let reads = 0;
+  Object.defineProperty(item, 'assignment', { get() { reads++; } });
+  const user = userEvent.setup();
+  const select = vi.fn();
+  const { container } = render(<I18nProvider initialLocale="zh-CN">
+    <V1TimelinePanel tasks={[item]} agentById={new Map()} scope="global" selectedTaskId={null}
+      onSelectTask={select} complete />
+  </I18nProvider>);
+  const button = container.querySelector<HTMLButtonElement>('.execution-round-btn')!;
+  const gap = () => container.querySelector('.lane-track > i')!.getAttribute('title');
+  const tick = () => container.querySelector('time')!.textContent;
+  const initial = { tick: tick(), gap: gap(), position: button.style.cssText, label: button.ariaLabel, reads };
+  expect(reads).toBeGreaterThan(0);
+  await user.click(screen.getByRole('button', { name: '近 6h' }));
+  expect(tick()).not.toBe(initial.tick);
+  expect(gap()).not.toBe(initial.gap);
+  expect(container.querySelector('.execution-round-btn')).toBe(button);
+  expect(button.style.cssText).toBe(initial.position);
+  expect(button.ariaLabel).toBe(initial.label);
+  expect(reads).toBe(initial.reads);
+  act(() => button.focus());
+  await user.keyboard('{Enter}');
+  expect(select).toHaveBeenCalledWith('a', 'r');
+});
+
+it('restores a queue outside the previous window and preserves one target per run', async () => {
+  const now = Date.now();
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const item = task('a', '队列与执行', { run_spans: [{
+    id: 'r', created_at: at(120), started_at: at(90), ended_at: at(20),
+    state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null,
+  }] });
+  const user = userEvent.setup();
+  const { container } = render(<I18nProvider initialLocale="zh-CN">
+    <V1TimelinePanel tasks={[item]} agentById={new Map()} scope="global" selectedTaskId={null}
+      onSelectTask={() => {}} complete />
+  </I18nProvider>);
+  const bar = container.querySelector<HTMLButtonElement>('.execution-round-btn')!;
+  const first = bar.ariaLabel;
+  expect(bar.querySelector('[data-phase="queue"]')).toBeNull();
+  expect(bar.querySelector('[data-phase="run"]')).toHaveAttribute('data-clipped-left');
+  await user.click(screen.getByRole('button', { name: '近 6h' }));
+  expect(container.querySelectorAll('.execution-round-btn')).toHaveLength(1);
+  expect(bar.querySelector('[data-phase="queue"]')).not.toBeNull();
+  expect(bar.querySelector('[data-phase="run"]')).not.toHaveAttribute('data-clipped-left');
+  expect(bar.ariaLabel).not.toBe(first);
+  await user.click(screen.getByRole('button', { name: '近 1h' }));
+  expect(bar.ariaLabel).toBe(first);
 });
