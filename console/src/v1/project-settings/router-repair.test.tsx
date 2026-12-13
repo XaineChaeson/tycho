@@ -1,7 +1,7 @@
 // Guards against a repair affecting the wrong registration, silently swapping a login,
 // starting a second install on a lost receipt, or treating an OAuth exit as proof of identity.
 import { I18nProvider } from '@/lib/i18n';
-import { StrictMode } from 'react';
+import { Profiler, StrictMode } from 'react';
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -43,7 +43,7 @@ function target(over: Partial<MachineExecutor> = {}, at = first): Machine {
   return { ...machine, node: { ...machine.node, release: null } };
 }
 
-function setup(machine: Machine, handler: Handler = () => undefined, needLogin = true, initialMatch = false, verified = true) {
+function setup(machine: Machine, handler: Handler = () => undefined, needLogin = true, initialMatch = false, verified = true, onCommit?: () => void) {
   const page = { ...ACCOUNTS_PAGE, account_logins: { codex: [{ way: 'machine', available: true }] }};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const service = serve(call => handler(call) ?? (
@@ -58,7 +58,9 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
     return <RouterRepair updates={useRepairFleet()} selected={account} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
       scope={(projects?.[0] as {scope?:object})?.scope} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
-  const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
+  const view = render(<StrictMode><QueryClientProvider client={client}>
+    {onCommit ? <Profiler id="repair" onRender={onCommit}><Field /></Profiler> : <Field />}
+  </QueryClientProvider></StrictMode>);
   return { ...service, ...view, client, user: userEvent.setup() };
 }
 
@@ -966,5 +968,21 @@ test('a live installation replaces submitting while its HTTP receipt is still in
   await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
   task.finish();
   await screen.findByRole('button', {name:'在此机授权'});
+  expect(task.calls.map(c => c.path)).toEqual([run]);
+});
+
+test('the acceptance snapshot and mutation result commit the same progress only once', async () => {
+  holdClock();
+  const pending = deferred();
+  const status = {...fleet, active_by_key:{'test/codex':{...queued, state:'updating'}}};
+  const commits: string[] = [];
+  const task = setup(target(missing), call => call.path === run ? pending.promise : undefined, true, false, true,
+    () => commits.push(document.querySelector('[role=status]')?.textContent ?? ''));
+  await task.user.click(await screen.findByRole('button', {name:'安装并授权'}));
+  await screen.findByText('正在提交安装请求…');
+  pending.resolve({queued:[queued], status});
+  await screen.findByText('安装中');
+  await pass();
+  expect(commits.filter(text => text.includes('安装中'))).toHaveLength(1);
   expect(task.calls.map(c => c.path)).toEqual([run]);
 });

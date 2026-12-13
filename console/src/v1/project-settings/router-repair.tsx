@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { onlineManager, QueryObserver, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { notifyManager, onlineManager, QueryObserver, useMutation, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
 import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
@@ -49,7 +49,9 @@ function useInstall({ updates, projectId, machine, selected, placement, inherit,
   const { t } = useI18n();
   const client = useQueryClient();
   const {executor} = selected;
-  const fleet = useSyncExternalStore(plan ? updates.subscribe : inactive, () => updates.getCurrentResult());
+  // Match useMutation's notification batch for a receipt that also supplies fleet data.
+  const subscribe = useCallback((notify: () => void) => updates.subscribe(notifyManager.batchCalls(notify)), [updates]);
+  const fleet = useSyncExternalStore(plan ? subscribe : inactive, () => updates.getCurrentResult());
   const blocked = () => {
     const {data,isError} = updates.getCurrentResult();
     return isError || !data?.admission || data.admission.host_block || data.admission.unverified_by_machine[machine.id];
