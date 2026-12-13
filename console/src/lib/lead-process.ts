@@ -61,13 +61,15 @@ export function appendSequencedLeadStep(
   payload: SseRouterStepPayload,
 ): LeadStepStreamState {
   const { event, turn_count: turnCount, seq, source, has_output: hasOutput, output_bytes: outputBytes } = payload;
+  const prevEvents = prev?.events ?? [];
+  const unseenStart = event.kind === 'tool.start' && !prevEvents.some((e) => 'id' in e && e.id === event.id);
   const baseCount = Math.max(
     turnCount ?? 0,
-    (prev?.count ?? snapshotCount) + (event.kind === 'tool.start' && turnCount === undefined ? 1 : 0),
+    (prev?.count ?? snapshotCount) + (unseenStart && turnCount === undefined ? 1 : 0),
   );
   // Legacy Host fallback: unsequenced frames stay capped at 64.
   if (seq === undefined) {
-    const events = [...(prev?.events ?? []), event].slice(-UNSEQUENCED_CAP);
+    const events = [...prevEvents, event].slice(-UNSEQUENCED_CAP);
     return {
       events,
       sequenced: prev?.sequenced ?? [],

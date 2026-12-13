@@ -133,6 +133,12 @@ describe('unified Harness public process projection', () => {
     };
     const merged = mergeLeadProcessSnapshot(st, snap);
     expect(merged.events.map((e) => e.seq)).toEqual([0, 1, 2]);
+
+    // Legacy unsequenced fallback deduplicates repeated tool.start counts by event id.
+    const dup = { ...scope, event: { kind: 'tool.start' as const, id: 'dup-1', category: 'read' as const, name: 'Read', title: 'a.txt' } };
+    let legacy = appendSequencedLeadStep(undefined, 0, dup);
+    legacy = appendSequencedLeadStep(legacy, 0, dup);
+    expect(legacy.count).toBe(1);
   });
 
   test('concurrent same-name Read tools preserve disclosure state across ToolLine -> ToolGroup transition', async () => {
