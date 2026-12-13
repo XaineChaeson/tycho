@@ -16,7 +16,7 @@ import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { bounded } from '../runner/display.ts';
 import { createLeadProcessStore } from '../service/lead-process-store.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
-import { createNodes } from '../service/nodes.ts';
+import { createNodes, NodeCommandTimeout } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { createSessionHost } from '../service/session-host.ts';
 import { createNodeTurnProcessBuffer, type LeadProcessResultRead, type LeadProcessSnapshot } from '../shared/lead-process.ts';
@@ -991,6 +991,491 @@ test('Remote Lead contiguous cursor: fills [1,3]+[2,3] in order, marks mid-strea
   assert.deepEqual(d3.requestedAfter, [undefined, 5], 'must stop after 1 bounded retry without looping');
   assert.deepEqual(d3.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
   assert.equal(d3.snap.dropped, 6, '5 pre-attach + 1 unrecoverable missing seq 6');
+});
+
+test('Remote Lead terminal lock: first verified completed/failed/interrupted survives catch-up failures, stale replies, new gaps, budget exhaustion, and preserves cancel/auth cleanup', async (t) => {
+  let stopHost = async () => {};
+  t.after(() => stopHost());
+  const f = fixture(t);
+  const machineToken = 'c'.repeat(64);
+  f.ledger.joinMachine({
+    id: 'mock-terminal-node',
+    host: 'mock-term.local',
+    nodeId: 'mock-term-uid',
+    tokenHash: createHash('sha256').update(machineToken, 'utf8').digest('hex'),
+    platform: process.platform,
+    source: null,
+    ephemeral: false,
+  }, USER);
+  const machine = f.ledger.getMachine('mock-terminal-node')!;
+
+  interface ScriptedOpts {
+    connected?: () => boolean;
+    turnTimeoutMs?: number;
+    disconnectGraceMs?: number;
+    recordRouterCallId?: string;
+    onPollSend?: (pollIdx: number, ctx: {
+      stopTurn: () => Promise<void>;
+      authActiveCount: () => number;
+    }) => void | Promise<void>;
+  }
+
+  async function runTerminalScript(
+    externalId: string,
+    responses: (req: { turn_id: string; event_after?: number; timeoutMs: number }, pollIndex: number) => NodeLeadTurnStatusResult | Promise<NodeLeadTurnStatusResult>,
+    opts: ScriptedOpts = {},
+  ) {
+    const requestedAfter: (number | undefined)[] = [];
+    const pollTimeouts: number[] = [];
+    const sentKinds: string[] = [];
+    const statusUnknownCalls: boolean[] = [];
+    const draftCalls: string[] = [];
+    const authActiveAtPoll: number[] = [];
+    let pollIdx = 0;
+    const leadTurnAuth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: () => opts.connected?.() ?? true });
+    let remoteRef!: ReturnType<typeof createRemoteLeadTurns>;
+    const fakeNodes = {
+      connected: () => opts.connected?.() ?? true,
+      reportedCapabilities: () => ({ controller_turns: true }),
+      reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
+      reportedIsolation: () => null,
+      send: async (_machineId: string, cmd: Record<string, any>, timeoutMs: number) => {
+        sentKinds.push(String(cmd.kind));
+        if (cmd.kind === 'lead_turn_start') return { started: true, turn_id: cmd.turn_id, pid: 2222 };
+        if (cmd.kind === 'lead_turn_status') {
+          const idx = pollIdx++;
+          requestedAfter.push(cmd.event_after);
+          pollTimeouts.push(timeoutMs);
+          authActiveAtPoll.push(leadTurnAuth.activeCount());
+          await opts.onPollSend?.(idx, {
+            stopTurn: () => remoteRef.stopTurn(f.projectId, null),
+            authActiveCount: () => leadTurnAuth.activeCount(),
+          });
+          return await responses({ turn_id: cmd.turn_id, event_after: cmd.event_after, timeoutMs }, idx);
+        }
+        if (cmd.kind === 'lead_turn_stop') return { stopped: true, state: 'interrupted', exit_observed: true, exit_code: 143 };
+        return {};
+      },
+    } as any;
+    remoteRef = createRemoteLeadTurns({
+      ledger: f.ledger,
+      nodes: fakeNodes,
+      leadTurnAuth,
+      toolNamesFor: () => [],
+      pollIntervalMs: 50,
+      commandTimeoutMs: 5_000,
+      disconnectGraceMs: () => opts.disconnectGraceMs ?? 250,
+      log: () => {},
+    });
+    const msg = f.ledger.receiveMessage({ channel: 'console', externalId, actor: 'console', text: externalId, projectId: f.projectId });
+    const seg = f.ledger.ensureSegment(f.projectId);
+    const ctx = f.ledger.currentContext(f.projectId) ?? f.ledger.openContext({ projectId: f.projectId, segmentId: seg.id, marker: `m-${externalId}`, launch: {}, knowledge: [] });
+    if (opts.recordRouterCallId) {
+      f.ledger.startRouterCall({
+        id: opts.recordRouterCallId,
+        projectId: f.projectId,
+        messageId: msg.id,
+        messageIds: [msg.id],
+        contextId: ctx.id,
+        name: 'list_tasks',
+        request: '{}',
+      });
+      f.ledger.finishRouterCall(opts.recordRouterCallId, 'returned', '[]');
+    }
+    const scope = { messageId: msg.id, projectId: f.projectId, leadId: null, segmentId: seg.id };
+    const localStore = createLeadProcessStore();
+    localStore.beginTurn(scope, { machineId: machine.id });
+    const outcome = await remoteRef.runner.runTurn({
+      projectId: f.projectId,
+      leadId: null,
+      machineId: machine.id,
+      machineUid: machine.uid,
+      localAccess: 'readonly',
+      context: ctx,
+      message: f.ledger.getMessage(msg.id),
+      attached: [],
+      prompt: 'sys',
+      material: null,
+      knowledgeCatalog: '',
+      inputText: externalId,
+      spec: { claude: ['claude'], executor: 'claude', tier: claudeTier('tier.json') },
+      turnTimeoutMs: opts.turnTimeoutMs ?? 4_000,
+      onDraft: (d) => draftCalls.push(d),
+      onStatusUnknown: (u) => statusUnknownCalls.push(u),
+      onProcessEvents: (batch) => {
+        localStore.recordRemoteBatch(scope, batch.turnId, batch.machineId, batch.events, {
+          ...(batch.firstSeq !== undefined ? { firstSeq: batch.firstSeq } : {}),
+          ...(batch.dropped ? { dropped: batch.dropped } : {}),
+          ...(batch.flush ? { flush: true } : {}),
+        });
+      },
+    });
+    localStore.markEnded(msg.id, { finalReplyPresent: Boolean(outcome.replied), interrupted: Boolean(outcome.interrupted) });
+    const receiptConfirmed = opts.recordRouterCallId
+      ? Boolean(f.ledger.routerCall(f.projectId, opts.recordRouterCallId)?.receipt_confirmed)
+      : undefined;
+    return {
+      outcome,
+      snap: localStore.snapshot(scope),
+      requestedAfter,
+      pollTimeouts,
+      sentKinds,
+      statusUnknownCalls,
+      draftCalls,
+      authActiveAtPoll,
+      authActiveAfter: leadTurnAuth.activeCount(),
+      receiptConfirmed,
+    };
+  }
+
+  const lockedUsage = [{ inputTokens: 12, outputTokens: 8, cacheReadTokens: 2, cacheWriteTokens: 0, model: 'claude-test' }];
+  const completedWithGap = (turnId: string, extras: Partial<NodeLeadTurnStatusResult> = {}): NodeLeadTurnStatusResult => ({
+    turn_id: turnId,
+    state: 'completed',
+    final_text: 'UNIQUE_FINAL_F',
+    session_ref: 'sess-locked-1',
+    resumed: true,
+    init_seen: true,
+    exit_code: 0,
+    context_tokens: 4321,
+    executor_version: '2.1.332',
+    usage: lockedUsage,
+    events_first_seq: 5,
+    events_dropped: 5,
+    events: [
+      { seq: 5, event: { kind: 'text', text: 's5' } },
+      { seq: 7, event: { kind: 'text', text: 's7' } },
+    ],
+    ...extras,
+  });
+
+  // (1) Catch-up returns missing: must keep first completed F, resume metadata, receipt, usage, flush [5,7], zero stop/unknown, revoke auth BEFORE catch-up.
+  const lockedReceiptId = 'R'.repeat(26);
+  const t1 = await runTerminalScript('term-1-missing', (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id, { confirmed_receipts: [lockedReceiptId] });
+    return { turn_id: req.turn_id, state: 'missing' };
+  }, { recordRouterCallId: lockedReceiptId });
+  assert.equal(t1.outcome.ok, true, 'must preserve first completed even if catch-up returns missing');
+  assert.equal(t1.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.equal(t1.outcome.sessionRef, 'sess-locked-1');
+  assert.equal(t1.outcome.resumed, true);
+  assert.equal(t1.outcome.contextTokens, 4321);
+  assert.deepEqual(t1.outcome.usage, lockedUsage);
+  assert.equal(t1.receiptConfirmed, true);
+  assert.deepEqual(t1.requestedAfter, [undefined, 5]);
+  assert.deepEqual(t1.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t1.snap.dropped, 6, '5 pre-attach + 1 unrecoverable seq 6');
+  assert.equal(t1.sentKinds.filter((k) => k === 'lead_turn_start').length, 1);
+  assert.equal(t1.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+  assert.deepEqual(t1.statusUnknownCalls, []);
+  assert.equal(t1.authActiveAtPoll[1], 0, 'turn auth must be revoked immediately upon terminal lock before auxiliary catch-up');
+  assert.equal(t1.authActiveAfter, 0);
+  assert.ok((t1.pollTimeouts[1] ?? Infinity) <= 1_500, `catch-up poll timeout must be short-bounded, got ${t1.pollTimeouts[1]}`);
+
+  // (2) Node goes offline right after first completed: skip catch-up immediately, flush [5,7], keep F, zero stop/unknown.
+  let online = true;
+  const t2 = await runTerminalScript('term-2-offline', (req) => {
+    online = false;
+    return completedWithGap(req.turn_id);
+  }, { connected: () => online });
+  assert.equal(t2.outcome.ok, true);
+  assert.equal(t2.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.deepEqual(t2.requestedAfter, [undefined], 'offline node must not send a catch-up poll');
+  assert.deepEqual(t2.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t2.snap.dropped, 6);
+  assert.equal(t2.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+  assert.deepEqual(t2.statusUnknownCalls, []);
+
+  // (3) Catch-up poll times out: must keep first completed F, flush [5,7], zero stop/unknown.
+  const t3 = await runTerminalScript('term-3-timeout', (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id);
+    throw new NodeCommandTimeout('catch-up status timeout', 'received');
+  });
+  assert.equal(t3.outcome.ok, true);
+  assert.equal(t3.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.deepEqual(t3.requestedAfter, [undefined, 5]);
+  assert.deepEqual(t3.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t3.snap.dropped, 6);
+  assert.equal(t3.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+  assert.deepEqual(t3.statusUnknownCalls, []);
+
+  // (4) Catch-up returns events only (no final_text, conflicting draft, session_ref & spurious receipt): fills 6 while preserving first F & session_ref with zero extra side effects.
+  const spuriousReceiptId = 'S'.repeat(26);
+  const t4 = await runTerminalScript('term-4-events-only', (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id, { session_ref: 'sess-locked-4' });
+    return {
+      turn_id: req.turn_id,
+      state: 'completed',
+      draft: 'STALE_DRAFT_ONLY',
+      session_ref: 'sess-wrong-overwrite',
+      confirmed_receipts: [spuriousReceiptId],
+      events_first_seq: 5,
+      events_dropped: 5,
+      events: [{ seq: 6, event: { kind: 'text', text: 's6' } }],
+    };
+  }, { recordRouterCallId: spuriousReceiptId });
+  assert.equal(t4.outcome.ok, true);
+  assert.equal(t4.outcome.finalText, 'UNIQUE_FINAL_F', 'must never lose first final_text when catch-up omits it');
+  assert.equal(t4.outcome.sessionRef, 'sess-locked-4');
+  assert.equal(t4.receiptConfirmed, false, 'auxiliary catch-up must not trigger extra receipt-confirmation side effects');
+  assert.ok(!t4.draftCalls.includes('STALE_DRAFT_ONLY'), 'catch-up must not emit post-terminal drafts');
+  assert.deepEqual(t4.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's6', 's7']);
+  assert.equal(t4.snap.dropped, 5);
+  assert.deepEqual(t4.requestedAfter, [undefined, 5]);
+
+  // (5) Catch-up returns stale `running` state with seq 6: must NOT re-enter execution polling; fills 6 and returns first completed F.
+  const t5 = await runTerminalScript('term-5-stale-running', (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id);
+    return {
+      turn_id: req.turn_id,
+      state: 'running',
+      draft: 'STALE_RUNNING_DRAFT',
+      events_first_seq: 5,
+      events_dropped: 5,
+      events: [{ seq: 6, event: { kind: 'text', text: 's6' } }],
+    };
+  });
+  assert.equal(t5.outcome.ok, true);
+  assert.equal(t5.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.deepEqual(t5.requestedAfter, [undefined, 5], 'stale running reply must never re-enter execution polling');
+  assert.ok(!t5.draftCalls.includes('STALE_RUNNING_DRAFT'));
+  assert.deepEqual(t5.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's6', 's7']);
+  assert.equal(t5.snap.dropped, 5);
+
+  // (6) Catch-up fills 6 AND introduces a new gap [8, 10] (missing 9): still capped at 1 catch-up poll; flushes 10 and counts 9 dropped once.
+  const t6 = await runTerminalScript('term-6-new-gap', (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id);
+    return {
+      turn_id: req.turn_id,
+      state: 'completed',
+      events_first_seq: 5,
+      events_dropped: 5,
+      events: [
+        { seq: 6, event: { kind: 'text', text: 's6' } },
+        { seq: 8, event: { kind: 'text', text: 's8' } },
+        { seq: 10, event: { kind: 'text', text: 's10' } },
+      ],
+    };
+  });
+  assert.equal(t6.outcome.ok, true);
+  assert.equal(t6.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.deepEqual(t6.requestedAfter, [undefined, 5], 'new gap after cursor advance must still obey max-1 auxiliary catch-up');
+  assert.deepEqual(t6.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's6', 's7', 's8', 's10']);
+  assert.equal(t6.snap.dropped, 6, '5 pre-attach + 1 missing seq 9');
+
+  // (7) Zero remaining turn budget when first completed arrives: skip catch-up poll completely, mark gap dropped, keep F, zero stop.
+  const t7 = await runTerminalScript('term-7-zero-budget', async (req) => {
+    await new Promise((r) => setTimeout(r, 60));
+    return completedWithGap(req.turn_id);
+  }, { turnTimeoutMs: 40 });
+  assert.equal(t7.outcome.ok, true);
+  assert.equal(t7.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.deepEqual(t7.requestedAfter, [undefined], 'zero remaining budget must flush immediately without extra poll');
+  assert.deepEqual(t7.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t7.snap.dropped, 6);
+  assert.equal(t7.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+
+  // (8a) Locked failed terminal + catch-up returning foreign turn_id: rejects foreign events, preserves failed quota metadata, zero stop.
+  const t8a = await runTerminalScript('term-8a-failed-foreign', (req, idx) => {
+    if (idx === 0) {
+      return {
+        turn_id: req.turn_id,
+        state: 'failed',
+        exit_code: 1,
+        quota_tool_activity: false,
+        error: 'quota exhausted',
+        events_first_seq: 5,
+        events_dropped: 5,
+        events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }],
+      };
+    }
+    return {
+      turn_id: 'foreign-turn-id-must-reject',
+      state: 'completed',
+      final_text: 'FORGED_FINAL',
+      events_first_seq: 5,
+      events_dropped: 5,
+      events: [{ seq: 6, event: { kind: 'text', text: 'FORGED_EVENT' } }],
+    };
+  });
+  assert.equal(t8a.outcome.ok, false);
+  assert.equal(t8a.outcome.errorKind, 'quota');
+  assert.equal(t8a.outcome.toolActivity, false);
+  assert.equal(t8a.outcome.exitCode, 1);
+  assert.equal(t8a.outcome.error, 'quota exhausted');
+  assert.deepEqual(t8a.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t8a.snap.dropped, 6);
+  assert.equal(t8a.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+
+  // (8b) Locked interrupted (exit_observed=true) + catch-up missing -> preserves interrupted: true, exitCode: 143, flushes [5,7].
+  const t8b = await runTerminalScript('term-8b-interrupted-verified', (req, idx) => {
+    if (idx === 0) {
+      return {
+        turn_id: req.turn_id,
+        state: 'interrupted',
+        exit_observed: true,
+        exit_code: 143,
+        error: 'cancelled by owner',
+        events_first_seq: 5,
+        events_dropped: 5,
+        events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }],
+      };
+    }
+    return { turn_id: req.turn_id, state: 'missing' };
+  });
+  assert.equal(t8b.outcome.ok, false);
+  assert.equal(t8b.outcome.interrupted, true);
+  assert.equal(t8b.outcome.outcomeUnknown, undefined);
+  assert.equal(t8b.outcome.exitCode, 143);
+  assert.deepEqual(t8b.snap.events.map((e) => (e.event as { text: string }).text).filter(Boolean), ['s5', 's7']);
+  assert.equal(t8b.snap.dropped, 6);
+  assert.equal(t8b.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+
+  // (8c) Locked interrupted (exit_observed omitted) + catch-up missing -> preserves outcomeUnknown: true without re-polling or stopping.
+  const t8c = await runTerminalScript('term-8c-interrupted-unobserved', (req, idx) => {
+    if (idx === 0) {
+      return {
+        turn_id: req.turn_id,
+        state: 'interrupted',
+        events_first_seq: 5,
+        events_dropped: 5,
+        events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }],
+      };
+    }
+    return { turn_id: req.turn_id, state: 'missing' };
+  });
+  assert.equal(t8c.outcome.ok, false);
+  assert.equal(t8c.outcome.outcomeUnknown, true);
+  assert.equal(t8c.outcome.interrupted, undefined);
+  assert.equal(t8c.snap.dropped, 6);
+  assert.equal(t8c.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0);
+
+  // (9a) Pre-terminal cancel semantics stay intact: stopTurn during running sends lead_turn_stop, flushes gap, returns interrupted: true, revokes auth.
+  const t9a = await runTerminalScript('term-9a-cancel-running', (req, idx) => {
+    if (idx === 0) {
+      return {
+        turn_id: req.turn_id,
+        state: 'running',
+        events_first_seq: 5,
+        events_dropped: 5,
+        events: [{ seq: 5, event: { kind: 'text', text: 's5' } }, { seq: 7, event: { kind: 'text', text: 's7' } }],
+      };
+    }
+    return { turn_id: req.turn_id, state: 'interrupted', exit_observed: true, exit_code: 143 };
+  }, {
+    onPollSend: async (idx, { stopTurn }) => {
+      if (idx === 1) await stopTurn();
+    },
+  });
+  assert.equal(t9a.outcome.ok, false);
+  assert.equal(t9a.outcome.interrupted, true);
+  assert.equal(t9a.sentKinds.filter((k) => k === 'lead_turn_stop').length, 1);
+  assert.equal(t9a.snap.dropped, 6);
+  assert.equal(t9a.authActiveAfter, 0);
+
+  // (9b) Stop requested AFTER first completed is locked (during slow catch-up): aborts wait immediately, sends ZERO lead_turn_stop, preserves F, flushes [5,7].
+  const t9b = await runTerminalScript('term-9b-stop-during-catchup', async (req, idx) => {
+    if (idx === 0) return completedWithGap(req.turn_id);
+    await new Promise((r) => setTimeout(r, 800));
+    return { turn_id: req.turn_id, state: 'missing' };
+  }, {
+    onPollSend: async (idx, { stopTurn }) => {
+      if (idx === 1) queueMicrotask(() => { void stopTurn(); });
+    },
+  });
+  assert.equal(t9b.outcome.ok, true);
+  assert.equal(t9b.outcome.finalText, 'UNIQUE_FINAL_F');
+  assert.equal(t9b.sentKinds.filter((k) => k === 'lead_turn_stop').length, 0, 'stopTurn after terminal lock must never send extra lead_turn_stop');
+  assert.deepEqual(t9b.snap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(t9b.snap.dropped, 6);
+  assert.equal(t9b.authActiveAfter, 0);
+
+  // (9c) SessionHost end-to-end single-final-reply proof: Poll 0 completed (UNIQUE_FINAL_F + [5,7]), Poll 1 missing -> ledger processed with exactly 1 final F.
+  const f2 = fixture(t);
+  f2.ledger.joinMachine({
+    id: 'mock-terminal-node-e2e',
+    host: 'mock-term-e2e.local',
+    nodeId: 'mock-term-e2e-uid',
+    tokenHash: createHash('sha256').update('b'.repeat(64), 'utf8').digest('hex'),
+    platform: process.platform,
+    source: null,
+    ephemeral: false,
+  }, USER);
+  const machine2 = f2.ledger.getMachine('mock-terminal-node-e2e')!;
+  const lead = f2.ledger.createLead(f2.projectId, {
+    name: '终态锁分管',
+    charter: '验证远端终态锁定与单一终稿',
+    placement_mode: 'machine',
+    placement_machines: [machine2.id],
+  }, USER);
+  let e2ePoll = 0;
+  const e2eCmds: string[] = [];
+  const e2eNodes = {
+    connected: () => true,
+    reportedCapabilities: () => ({ controller_turns: true }),
+    reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
+    reportedIsolation: () => null,
+    send: async (_mid: string, cmd: Record<string, any>) => {
+      e2eCmds.push(String(cmd.kind));
+      if (cmd.kind === 'lead_turn_start') return { started: true, turn_id: cmd.turn_id, pid: 3333 };
+      if (cmd.kind === 'lead_turn_status') {
+        if (e2ePoll++ === 0) return completedWithGap(cmd.turn_id, { final_text: 'HOST_SINGLE_FINAL_F' });
+        return { turn_id: cmd.turn_id, state: 'missing' };
+      }
+      return {};
+    },
+  } as any;
+  const e2eAuth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: () => true });
+  const e2eRemote = createRemoteLeadTurns({
+    ledger: f2.ledger,
+    nodes: e2eNodes,
+    leadTurnAuth: e2eAuth,
+    toolNamesFor: () => [],
+    resolveLaunch: async () => ({ claude: ['claude'], executor: 'claude', tier: claudeTier('tier.json') }),
+    pollIntervalMs: 50,
+    commandTimeoutMs: 5_000,
+    disconnectGraceMs: () => 250,
+    log: () => {},
+  });
+  const e2eProcess = createLeadProcessStore();
+  const hostLogs: string[] = [];
+  const host = createSessionHost({
+    ...ROUTER_TUNED,
+    ledger: f2.ledger,
+    dataDir: join(f2.dir, 'term-host-data'),
+    leadProcess: e2eProcess,
+    remoteLeadTurn: {
+      ...e2eRemote.runner,
+      shouldHandle: () => ({ mode: 'machine', machineId: machine2.id, machineUid: machine2.uid, localAccess: 'readonly' }),
+    },
+    toolNames: ['list_tasks'],
+    pollMs: 15,
+    turnTimeoutMs: () => 5_000,
+    launchWith: async () => ({ claude: ['claude'], executor: 'claude', tier: claudeTier('tier.json') }),
+    log: (line) => { hostLogs.push(line); },
+  });
+  stopHost = () => host.stop();
+  await host.start(1);
+  const e2eMsg = f2.ledger.receiveMessage({ channel: 'console', externalId: 'term-e2e-1', actor: 'user', text: 'check', projectId: f2.projectId, leadId: lead.id });
+  host.kick();
+  const end = Date.now() + 5_000;
+  while (Date.now() < end) {
+    const m = f2.ledger.getMessage(e2eMsg.id);
+    if (m.state === 'processed' || m.state === 'unverified') break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(f2.ledger.getMessage(e2eMsg.id).state, 'processed', `logs=${hostLogs.join(' | ')}`);
+  const finals = f2.ledger.listMessages({ projectId: f2.projectId, leadId: lead.id, limit: 20 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(finals.length, 1, 'final reply F must be written exactly once');
+  assert.equal(finals[0]?.text, 'HOST_SINGLE_FINAL_F');
+  assert.equal(e2eCmds.filter((k) => k === 'lead_turn_start').length, 1);
+  assert.equal(e2eCmds.filter((k) => k === 'lead_turn_stop').length, 0);
+  assert.equal(e2eAuth.activeCount(), 0);
+  const e2eSnap = e2eProcess.snapshot({ messageId: e2eMsg.id, projectId: f2.projectId, leadId: lead.id });
+  assert.equal(e2eSnap.ended, true);
+  assert.equal(e2eSnap.final_reply_present, true);
+  assert.deepEqual(e2eSnap.events.map((e) => (e.event as { text: string }).text), ['s5', 's7']);
+  assert.equal(e2eSnap.dropped, 6);
 });
 
 test('Long-turn auxiliary collection bounds: seenKeys, seenSourceSeq, nativeTools, tychoTools, evictedOutputs, and pendingRemote stay strictly bounded', () => {
