@@ -16,7 +16,7 @@ On a phone, scroll a long sign-in title to check the machine. Tap **Cancel sign-
 
 On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead.
 
-You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.
+The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
 
 Watch progress beside the target machine. Wait for a confirmed failure before retrying manually. If you choose **Cancel Follow-up Authorization**, the submitted installation continues. When the outcome is unclear, **Check Again** reads the current status without sending another installation request or opening sign-in.
 

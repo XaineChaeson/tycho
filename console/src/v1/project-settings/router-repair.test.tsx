@@ -229,6 +229,35 @@ test.each(['cancel','refresh','offline','changed','plan','old','earlier','member
     expect(task.calls.map(c => c.path)).toEqual([run]);
   });
 
+test('only a standalone managed login can inherit an install without machine authorization', async () => {
+  const client = new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}});
+  const upstream = {source:'global',account:selected.id,tier:'standard'};
+  const {calls} = serve(call => call.path === run ? {queued:[]} : undefined);
+  client.setQueryData(accountsQuery.queryKey, {...ACCOUNTS_PAGE, machines:[target(missing)], account_logins:{codex:[{way:'machine',available:true}]}});
+  client.setQueryData(executorUpdatesQuery.queryKey, fleet);
+  const form = (machine:Machine, machine_refs:string[] = []) =>
+    <QueryClientProvider client={client}>
+      <RouterFields agent={{...project,router_inheritance:{router:upstream},
+        router_candidates:[{...selected,subscription:false,member_ids:undefined,machine_refs}] } as unknown as Project}
+        placement={placement} machines={[machine]} account={null} tier={null}
+        disabled={false} edit={() => {}} onChange={() => {throw Error('unexpected edit');}}/>
+    </QueryClientProvider>;
+  const {container,rerender} = render(form(target(missing),['test']));
+  expect(screen.queryByRole('button',{name:/安装/})).toBeNull();
+  rerender(form(target(missing)));
+  expect(screen.getByText(/继承全局设置.*Owner/)).toBeVisible();
+  expect(container.querySelector('[name=router_account]')).toHaveValue('');
+  expect(container.querySelector('[name=router_tier]')).toBeDisabled();
+  await userEvent.setup().click(await screen.findByRole('button',{name:'安装 Harness'}));
+  expect(calls[0]?.body).toMatchObject({inherit:{...upstream,lead_id:null,own:null}});
+  expect(calls[0]?.body).not.toHaveProperty('authorize');
+  for (const machine of [target({logged_in:null},second), signedMachine('other')]) {
+    rerender(form(machine));
+    expect(screen.queryByRole('button',{name:/授权|替换/})).toBeNull();
+  }
+  expect(calls.map(c => c.path)).toEqual([run]);
+});
+
 test('managed accounts need the install alone', async () => {
   const {calls,user} = setup(target(missing), call => call.path === run ? {queued:[]} : undefined, false);
   await user.click(await screen.findByRole('button', {name:'安装 Harness'}));

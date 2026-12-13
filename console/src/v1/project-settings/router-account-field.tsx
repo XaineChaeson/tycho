@@ -64,7 +64,8 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   }));
   const reason = selected ? routerCandidateReason(selected, mode, refs) : null;
   const stale = account && (!selected || reason) ? account : null;
-  const preview = binding && selected?.subscription && selected.member_ids?.length && !reason ? binding : null;
+  const preview = binding && selected && !reason &&
+    (selected.subscription ? selected.member_ids?.length : !selected.machine_refs.length) ? binding : null;
   const pinned = saved && group && byRef.get(saved.machine_refs[0] ?? '');
   const info = preview && label ? t(preview.source === 'project' ? 'v1.router.project' : 'v1.router.global', {name:label})
     : stale ? reason ?? t('v1.agentSettings.staleAccountHint')

@@ -1,7 +1,7 @@
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import type { RouterModel } from '../shared/router-model.ts';
 import { routerModelPlan, freshRouterFacts } from './router-model.ts';
-import { hostExecutorAvailable, quotaTarget } from './router-quota-target.ts';
+import { hostExecutorAvailable, quotaTarget, rankedLogins } from './router-quota-target.ts';
 import { EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { inForce } from './settings.ts';
@@ -22,7 +22,6 @@ import {
   routerSubscriptions,
   subscriptionMemberFits,
 } from './router-subscriptions.ts';
-import { blockedBy, loginStandings } from './pick.ts';
 import { resolveRouterBinding, type RouterBindingChoice } from './router-binding.ts';
 
 type NodeFacts = Partial<Pick<Nodes, 'connected' | 'supportsLeadTurns' | 'reportedCapabilities' | 'reportedExecutors'>>;
@@ -35,15 +34,6 @@ export function routerScopeChoice(ledger: Ledger, projectId?: string, leadId?: s
     globalAccount: inForce(settings, 'router.account'),
     globalTier: inForce(settings, 'router.tier'),
   });
-}
-
-function rankedLogins(ledger: Ledger, store: LoginStore, project: string | null, tier: string, members: Login[], now = Date.now()) {
-  if (!members.length) return [];
-  const key = isTierId(tier) ? tier : 'standard';
-  const { slots } = ledger.taskDispatchPolicy(key, project);
-  return loginStandings(ledger, store, members, project, now, key, slots)
-    .filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
-    .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2));
 }
 
 // One placement decision can examine several nodes. Resolve the grant, standings and

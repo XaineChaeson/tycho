@@ -37,7 +37,7 @@ import { AgentIdentityEditor } from '../sidebar/agent-identity-picker.tsx';
 import { GroupBindings } from '../system/group-bindings';
 import { CategoryRename } from './category-rename';
 import { DeleteAgent } from './delete-agent';
-import { machineDisplayLabel } from './placement-fields';
+import { machineDisplayLabel, needsMachine } from './placement-fields';
 import { AgentLeadsSection } from './leads-section.tsx';
 import { MemberSelection } from './member-selection';
 import { PersonalSettings } from './personal-settings';
@@ -144,7 +144,7 @@ function AgentSettings({ agent }: { agent: Project }) {
   const activePatchKeys = Object.keys(patchBody).filter(
     (key) => !(key === 'login_mode' && shown.loginMode === agent.login_mode),
   );
-  const invalidPlacement = shown.placement_mode === 'machine' && !shown.placement_machines.length;
+  const invalidPlacement = needsMachine(shown);
   const changeCount = activePatchKeys.length + Number(slotsDirty);
 
   const dirtySections = new Set<AgentSettingsSectionId>();
@@ -199,7 +199,7 @@ function AgentSettings({ agent }: { agent: Project }) {
 
   async function handleSave(): Promise<void> {
     if (!changeCount || busy) return;
-    if (invalidPlacement) { setError(t('know.catalog.selectMachineHint')); return; }
+    if (invalidPlacement) return;
     setBusy('save');
     setError(null);
     setNotice(null);
@@ -760,8 +760,8 @@ function AgentSettings({ agent }: { agent: Project }) {
                 {humanizeDisplayPath(error)}
               </span>
             ) : (
-              <span role="status" className="mr-auto text-xs font-medium text-[var(--fg-secondary)] tabular-nums">
-                {t(changeCount === 1 ? 'v1.agentSettings.unsavedOne' : 'v1.agentSettings.unsavedCount', { count: changeCount })}
+              <span role="status" className="mr-auto text-xs leading-6 font-medium text-[var(--fg-secondary)] tabular-nums">
+                {invalidPlacement ? t('v1.placement.required') : t(changeCount === 1 ? 'v1.agentSettings.unsavedOne' : 'v1.agentSettings.unsavedCount', { count: changeCount })}
               </span>
             )}
             <V1Button
@@ -775,6 +775,7 @@ function AgentSettings({ agent }: { agent: Project }) {
             <V1Button
               size="sm"
               variant="primary"
+              className="placement-save"
               disabled={Boolean(busy) || invalidPlacement || !shown.name.trim()}
               onClick={() => void handleSave()}
             >

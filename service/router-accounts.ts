@@ -7,6 +7,7 @@ import { isTierId, resolveTier } from '../shared/tiers.ts';
 import { writeChange, type Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
+import { rankedLogins, routerTierProblem } from './router-quota-target.ts';
 import { routerCandidate } from './router-placement.ts';
 
 export function projectRouterWriter(db: Db, write: <T>(fn: () => T) => T) {
@@ -38,14 +39,14 @@ type RouterFields = { router_account: string | null; router_tier: string | null 
 
 // Omit the edited level so that switching an unsaved draft back to inheritance
 // uses the upstream choice, even if the current placement cannot run it.
-export function inheritedRouter(settings: Pick<Settings, 'get'>, project?: RouterFields): InheritedRouter | null {
+function inheritedRouter(settings: Pick<Settings, 'get'>, project?: RouterFields): InheritedRouter | null {
   const { account, tier, source } = resolveRouterBinding({project,
     globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier')});
-  return source !== 'lead' && isSubscription(account) && (!tier || isTierId(tier)) ? {account, tier, source} : null;
+  return source !== 'lead' && account && (!tier || isTierId(tier)) ? {account, tier, source} : null;
 }
 
 // A provider override may split or merge an otherwise verified subscription.
-export function sameSubscriptionMembers(ids: string[], members: Login[] | undefined) {
+function sameSubscriptionMembers(ids: string[], members: Login[] | undefined) {
   const expected = new Set(ids);
   return members?.length === expected.size && members.every(m => expected.has(m.id));
 }
@@ -60,7 +61,18 @@ export function routerPreferences(ledger: Ledger, logins: LoginStore, settings: 
     function available(choice: InheritedRouter | null) {
       if (!choice) return null;
       const candidate = candidates.find(c => c.id === choice.account);
-      if (!candidate?.subscription || !candidate.can_route || candidate.blocked_reason || !candidate.member_ids?.length) return null;
+      if (!candidate?.can_route || candidate.blocked_reason) return null;
+      if (!candidate.subscription) {
+        if (candidate.machine_refs.length || candidates.some(c => c.member_ids?.includes(choice.account))) return null;
+        const login = logins.list().find(l => l.id === choice.account);
+        if (login?.credential !== 'set') return null;
+        if (choice.tier) {
+          const value = resolveTier(choice.tier, login)?.value;
+          if (!value || routerTierProblem(login.executor, choice.tier, value)) return null;
+        }
+        return rankedLogins(ledger, logins, row.id, choice.tier, [login]).length ? choice : null;
+      }
+      if (!candidate.member_ids?.length) return null;
       if (choice.tier) {
         if (!tiers.has(choice.tier)) tiers.set(choice.tier, routerSubscriptions(ledger, undefined, choice.tier));
         const members = tiers.get(choice.tier)!.get(choice.account)?.members.filter(m => allowed.has(m.id));

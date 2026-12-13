@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { confirmedSignedOut, jobKey, type ExecutorUpdateJobView } from '../shared/executor-updates.ts';
 import type { HttpOptions } from './http.ts';
-import { inheritedRouter, sameSubscriptionMembers } from './router-accounts.ts';
-import { isSubscription, reportedSubscription, routerSubscriptions } from './router-subscriptions.ts';
+import { routerPreferences } from './router-accounts.ts';
+import { isSubscription, reportedSubscription, routerSubscriptions, subscriptionChoice } from './router-subscriptions.ts';
 import { freshRouterFacts } from './router-model.ts';
 import { isRouterExecutor } from '../adapters/all.ts';
 import { InputError } from './errors.ts';
@@ -29,9 +29,9 @@ export function checkRepairSignIn(ledger: Ledger, project: unknown, machine: unk
 
 // A browser may continue only the install it just requested. The short-lived approval
 // never travels to the node, enters the ledger, or survives an HTTP service restart.
-export function createRepairRequests({ ledger, nodes, settings, executorUpdates, signIns }: Pick<HttpOptions, 'ledger' | 'nodes' | 'settings' | 'executorUpdates' | 'signIns'>) {
+export function createRepairRequests({ ledger, nodes, logins, settings, executorUpdates, signIns }: Pick<HttpOptions, 'ledger' | 'nodes' | 'logins' | 'settings' | 'executorUpdates' | 'signIns'>) {
   const approvals = new Map<string, (job: ExecutorUpdateJobView, proof: unknown) => boolean>();
-  function inheritedGroup(raw: unknown, project: unknown, executor: unknown) {
+  function inheritedCandidate(raw: unknown, project: unknown, executor: unknown) {
     const stale = new InputError('继承的账号或授权已变化，请重新核对。');
     if (typeof project !== 'string' || !project) throw stale;
     const {lead_id, own, account, source, tier} = (raw ?? {}) as Record<string, unknown>;
@@ -40,12 +40,23 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
     if (row.archived_at || (lead_id !== null && lead_id !== true &&
         (!lead || lead.project_id !== project || lead.state === 'retired'))) throw stale;
     const saved = lead_id === null ? row.router_account : lead ? lead.router_account : null;
-    const choice = inheritedRouter(settings, lead_id === null ? undefined : row);
+    const {router_inheritance, router_candidates} = routerPreferences(ledger, logins, settings)(row, ledger.agentPlacement(project));
+    const choice = lead_id === null ? router_inheritance.router : router_inheritance.lead;
     if (!choice || own !== saved || choice.account !== account || choice.source !== source || choice.tier !== tier) throw stale;
-    const group = routerSubscriptions(ledger, project).get(choice.account);
-    if (!group || group.executor !== executor || (choice.tier && !sameSubscriptionMembers(
-      group.members.map(m => m.id), routerSubscriptions(ledger, project, choice.tier).get(choice.account)?.members))) throw stale;
-    return group;
+    const candidate = router_candidates.find(c => c.id === account);
+    if (!candidate || candidate.executor !== executor) throw stale;
+    return candidate;
+  }
+
+  function machineGroup(inherit: unknown, project: string, executor: unknown, account: unknown) {
+    if (inherit !== undefined) {
+      const candidate = inheritedCandidate(inherit, project, executor);
+      if (!candidate.subscription || !candidate.machine_refs.length) throw new InputError('继承的账号不支持逐机登录。');
+      return candidate;
+    }
+    if (typeof account !== 'string' || !isSubscription(account)) return;
+    const group = routerSubscriptions(ledger, project).get(account);
+    if (group && group.executor === executor && group.members.every(m => m.machine)) return subscriptionChoice(group);
   }
 
   function run(updates: NonNullable<HttpOptions['executorUpdates']>, body: Record<string, unknown>) {
@@ -66,7 +77,8 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
       throw new InputError('请核对安装目标');
     const [uid,, key,, project] = approval;
     if (authorize === undefined) {
-      inheritedGroup(inherit, project, executor);
+      inheritedCandidate(inherit, project, executor);
+      if (!freshRouterFacts(ledger)(nodes.reportedExecutors(machine)?.at)) throw new InputError('请重新核对机器报告。');
       return update();
     }
     const { account, mode, access } = (authorize ?? {}) as Record<string, unknown>;
@@ -83,12 +95,10 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
         mode !== 'machine' || !caps?.lead_turns || (access === 'controller' && !caps.controller_turns))) return;
       const row = ledger.getProject(project);
       const login = ledger.getMachineLogin(machine, executor);
-      const group = inherit !== undefined ? inheritedGroup(inherit, project, executor)
-        : isSubscription(account) ? routerSubscriptions(ledger, project).get(account) : null;
-      if (group ? group.id !== account || group.executor !== executor || group.members.some(m => !m.machine)
-        : isSubscription(account) || login?.id !== account) return;
+      const group = machineGroup(inherit, project, executor, account);
+      if (group ? group.id !== account : isSubscription(account) || login?.id !== account) return;
       return JSON.stringify([row.login_mode, row.logins_json, row.grants_json, ledger.projectMachines(project).machines.map(m => m.uid),
-        group?.members.map(m => m.id), login?.id]);
+        group?.member_ids, login?.id]);
     };
     const allowed = scope();
     if (!allowed || !at || (prior && !prior.finished_at)) return { queued: [], status: before };
@@ -130,11 +140,9 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
       if (!report || body.report_at !== report.at || !freshRouterFacts(ledger)(report.at) || !item?.installed || signIns?.busy(String(machine), item.executor) ||
           body.replace !== !confirmedSignedOut(item)) throw new InputError('本机登录状态已变化。请关闭窗口，重新核对。');
       if (body.inherit !== undefined || body.account !== undefined || body.replace) {
-        const group = body.inherit !== undefined ? inheritedGroup(body.inherit, project_id, executor)
-          : typeof body.account === 'string' && routerSubscriptions(ledger, String(project_id)).get(body.account);
+        const group = machineGroup(body.inherit, String(project_id), executor, body.account);
         const live = reportedSubscription(item);
-        if (!group || group.executor !== executor || !nodes.connected(String(machine)) ||
-            group.members.some(member => !member.machine) || (body.replace && (!live || live === group.id)))
+        if (!group || !nodes.connected(String(machine)) || (body.replace && (!live || live === group.id)))
           throw new InputError('请重新核对目标机上的账号和登录状态。');
       }
     }

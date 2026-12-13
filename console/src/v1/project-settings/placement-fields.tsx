@@ -10,6 +10,10 @@ export function machineDisplayLabel(machine: { id: string; host?: string | null;
   return humanizeDisplayPath(names.find(name => name && !isBareUlid(name)) || names.find(Boolean) || '');
 }
 
+export function needsMachine(shown: Placement) {
+  return shown.placement_mode === 'machine' && !shown.placement_machines.length;
+}
+
 type Choice = {id:string; name:string; disabled?:boolean};
 export function SelectField({label, value, options, onChange}: {label:string; value:string | null | undefined; options:Choice[]; onChange:(value:string)=>void}) {
   const {t} = useI18n();
@@ -33,7 +37,7 @@ export function PlacementFields({shown, byRef, machines, edit, children}: {
     <PlacementControls mode={shown.placement_mode} policy={shown.offline_policy} access={shown.local_access} edit={edit}/>
     {shown.local_access === 'controller' && <p role="status" className="rounded-md bg-[var(--state-waiting-soft)] px-3 py-2 text-[var(--state-waiting)]">{t('v1.placement.warning')}</p>}
     {shown.placement_mode === 'machine' && <MachineList machines={machines} byRef={byRef} refs={shown.placement_machines} edit={edit}/>}
-    {shown.placement_mode === 'machine' && !shown.placement_machines.length && <p role="status">{t('know.catalog.selectMachineHint')}</p>}
+    {needsMachine(shown) && <p>{t('v1.placement.required')}</p>}
     {children}
   </div>;
 }

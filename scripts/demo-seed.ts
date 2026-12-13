@@ -681,7 +681,7 @@ status: draft
     const tzOffset = nowDate.getTimezoneOffset();
 
     // Feed the same account and executor projections as a live Console. The demo key is synthetic.
-    service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
+    const {account} = service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
       tiers: { standard: codexTier('demo') } }, USER);
     for (const machine of [gpuMachine, macMachine, winMachine]) {
       const id = machine.id;
@@ -768,6 +768,9 @@ status: draft
     const inherited = [...routerSubscriptions(ledger, p2).values()].find(group => group.executor === primaryLogin.executor);
     if (!inherited) throw Error('Missing demo subscription');
     service.settings.set('router.account', inherited.id, USER);
+    ledger.setProjectLogins(p1, [primaryLogin.id, secondaryLogin.id, account.id], USER);
+    ledger.setProjectRouter(p1, account.id, 'standard', USER);
+    ledger.updateLead(tyFrontendLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
     ledger.setProjectRouter(p2, inherited.id, null, USER);
     ledger.updateLead(clusterScheduleLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
     ledger.setProjectPlacement(p2, { placement_mode: 'machine', placement_machines: [gpuMachine.id, macMachine.id] }, USER);

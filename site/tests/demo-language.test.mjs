@@ -29,6 +29,15 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     const topology = Object.values(seedMap).find(page => page?.page_id === 'env/workstation-topology');
     assert.match(topology.body, lang === 'en' ? /tap the machine name.*priority.*unsaved changes/i : /点机名.*优先级.*未保存更改/);
     assert.match(topology.body, lang === 'en' ? /Cancel Follow-up Authorization.*installation continues.*confirmed failure/ : /取消后续授权.*安装仍会继续.*确认失败/);
+    assert.match(topology.body, lang === 'en' ? /standalone managed account.*no local sign-in/i : /独立托管账号.*无需逐机登录/);
+    const ty = full.find(p => p.name === 'ty');
+    const managed = ty.router_candidates.find(c => c.name === 'Demo Codex');
+    assert.deepEqual(managed.machine_refs, []);
+    assert.ok(!managed.subscription);
+    assert.deepEqual(ty.router_inheritance.lead, {source:'project', account:managed.id, tier:'standard'});
+    const frontend = seedMap[`/api/projects/${ty.id}/leads`].leads.find(lead => lead.name === (lang === 'en' ? 'Frontend' : '前端架构'));
+    assert.equal(frontend.router_account, null);
+    assert.deepEqual(frontend.placement_machines, ['linux-gpu-01']);
     const rail = seedMap['/api/projects?view=sidebar'].projects;
     assert.ok(full.some(project => project.name === personal));
     assert.deepEqual(rail.map(p => p.id), full.map(p => p.id));

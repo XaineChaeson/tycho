@@ -4,7 +4,7 @@ import { post, put, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountsAndMachines, Machine, Placement, Project, ProjectLead } from '@/lib/types';
 import { Inspector } from '../inspector';
-import { machineDisplayLabel, SelectField } from './placement-fields';
+import { machineDisplayLabel, needsMachine, SelectField } from './placement-fields';
 import { humanizeDisplayPath } from '../primitives';
 
 type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access' |
@@ -25,6 +25,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const shown = {...base,...patch};
+  const invalidPlacement = needsMachine(shown);
   const dirty = Object.keys(patch).length > 0;
   const edit: {
     <K extends keyof Placement>(key: K, value: Placement[K]): void;
@@ -44,13 +45,9 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
   }
   const path='/api/projects/'+encodeURIComponent(agent.id)+'/leads';
   async function save() {
-    if (busy || !dirty) return;
+    if (busy || !dirty || invalidPlacement) return;
     if (!shown.name.trim()) {
       setError(t('acct.alias.emptyError'));
-      return;
-    }
-    if (shown.placement_mode === 'machine' && !shown.placement_machines.length) {
-      setError(t('know.catalog.selectMachineHint'));
       return;
     }
     setBusy(true);
@@ -69,6 +66,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: Le
     title={lead ? t('proj.leads.sheetEditTitle') : t('v1b3.agentSettings.leadsAddBtn')}
     dirty={dirty}
     busy={busy}
+    saveBlocked={invalidPlacement ? t('v1.placement.required') : null}
     error={error}
     onClose={onClose}
     onSave={() => void save()}

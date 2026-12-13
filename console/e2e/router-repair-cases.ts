@@ -160,6 +160,14 @@ test.describe('Repair on a touch screen', () => {
           await expect(policy).toHaveValue('fallback_host');
           expect(requests).toEqual([install]);
           expect(events).toEqual(['install']);
+          const candidate = page.getByRole('checkbox', {name:/workstation-b/});
+          const save = lead ? button('保存') : page.locator('[data-slot="agent-settings-save-bar"] button').last();
+          await candidate.uncheck();
+          await expect(save).toBeDisabled();
+          await expect(page.getByRole('status').filter({hasText:'请至少勾选一台候选机器。'}).first()).toBeVisible();
+          await candidate.check();
+          await expect(save).toBeEnabled();
+          await expect(policy).toHaveValue('fallback_host');
           return;
         }
         if (scenario === 'unknown') {

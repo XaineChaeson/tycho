@@ -7,12 +7,21 @@ import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
 import { quotaUsedUp } from '../shared/labels.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import { isTransientRestReason, restingUntil, usageNow, type Ledger } from './ledger.ts';
-import { candidateLogins, loginStandings, pickLogin } from './pick.ts';
+import { blockedBy, candidateLogins, loginStandings, pickLogin } from './pick.ts';
 import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
 import { inForce } from './settings.ts';
 import { quotaClosed, quotaUnavailable } from './router-quota.ts';
 import type { RouterBindingChoice } from './router-binding.ts';
 import type { RouterTarget } from './router-placement.ts';
+
+export function rankedLogins(ledger: Ledger, store: LoginStore, project: string | null, tier: string, members: Login[], now = Date.now()) {
+  if (!members.length) return [];
+  const key = isTierId(tier) ? tier : 'standard';
+  const { slots } = ledger.taskDispatchPolicy(key, project);
+  return loginStandings(ledger, store, members, project, now, key, slots)
+    .filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
+    .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2));
+}
 
 export function routerTierProblem(executor: string, tier: string, value: Tier): string | undefined {
   if (executor === 'codex' && codexSettings(value.text).some(({ key }) => !['model', 'model_reasoning_effort'].includes(key.trim()))) {

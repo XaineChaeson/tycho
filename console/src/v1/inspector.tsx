@@ -11,6 +11,7 @@ interface InspectorProps {
   dirty: boolean;
   busy?: boolean;
   error?: string | null;
+  saveBlocked?: string | null;
   saveFeedback?: string | null;
   saveLabel?: string | undefined;
   pendingLabel?: string | undefined;
@@ -23,7 +24,7 @@ export function Inspector({ open, ...props }: InspectorProps) {
   return open ? <OpenInspector {...props} /> : null;
 }
 
-function OpenInspector({ title, children, dirty, busy, error, saveFeedback, saveLabel, pendingLabel, onClose, onSave, onDiscard }: Omit<InspectorProps, 'open'>) {
+function OpenInspector({ title, children, dirty, busy, error, saveBlocked, saveFeedback, saveLabel, pendingLabel, onClose, onSave, onDiscard }: Omit<InspectorProps, 'open'>) {
   const { t } = useI18n();
   const [closing, setClosing] = useState(false);
   const blocker = useBlocker(dirty);
@@ -39,11 +40,12 @@ function OpenInspector({ title, children, dirty, busy, error, saveFeedback, save
 
   const saveBar = (dirty || saveFeedback) && <>
     <span role="status" className="me-auto min-w-0 text-xs leading-6 text-muted-foreground">
-      {saveFeedback ?? (dirty && !busy ? t('proj.settings.unsavedBarText') : null)}
+      {saveBlocked ?? saveFeedback ?? (dirty && !busy ? t('proj.settings.unsavedBarText') : null)}
     </span>
     {dirty && <>
       <Button className="pointer-coarse:min-h-10" disabled={busy} onClick={onDiscard}>{t('common.cancel')}</Button>
-      <Button className="pointer-coarse:min-h-10" variant="primary" disabled={busy} onClick={onSave}>
+      <Button className={saveBlocked ? 'pointer-coarse:min-h-10 placement-save' : 'pointer-coarse:min-h-10'}
+        variant="primary" disabled={busy || !!saveBlocked} onClick={onSave}>
         {busy ? pendingLabel ?? t('common.saving') : saveLabel ?? t('common.save')}
       </Button>
     </>}

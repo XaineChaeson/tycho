@@ -348,6 +348,15 @@
   }
 }
 
+@layer utilities {
+  .placement-save:disabled {
+    opacity: 1;
+    color: var(--fg-secondary);
+    background: var(--surface-subtle);
+    border: 1px dashed var(--border-strong);
+  }
+}
+
 @layer components {
   /* Inverted-ink flat button surfaces for shared shadcn/ui Button primitive. */
   .btn-primary {
