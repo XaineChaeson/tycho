@@ -2,20 +2,14 @@ import { createHash } from 'node:crypto';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { inRange } from '../runner/snapshot.ts';
-import { ulid } from './ids.ts';
+import { writeProjectText } from './project-text.ts';
 import {
-  isPreviewableArtifactMime,
-  isProjectFileKind,
   isTextFileMime,
-  normalizeProjectFileMime,
-  normalizeProjectFileName,
   PROJECT_FILE_KINDS,
   readProjectFileBytes,
-  removeProjectFileBytes,
+  readAttachedFile,
   toProjectFileSummary,
   workerDeliverableMatcher,
-  writeProjectFileBytes,
-  type ProjectFileKind,
 } from './project-files.ts';
 import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine } from '../shared/labels.ts';
@@ -308,7 +302,6 @@ interface ToolOptions {
 const DEFAULT_LOG_TAIL = 50;
 const DEFAULT_READ_FILE_CHARS = 32_000;
 const MAX_READ_FILE_CHARS = 65_536;
-const MAX_ROUTER_WRITE_BYTES = 2 * 1024 * 1024;
 const TASK_PROJECT_FILES_LIMIT = 20;
 const TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
 // list_tasks: one page, and what the Router reads without noticing more than this.
@@ -1182,7 +1175,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'get_task',
-      description: '查询本项目单个任务的完整账本详情：各轮 Run 及 report_files、补充输入、提问审批、反馈、交付文件（deliverables）与最近结算。',
+      description: '查询本项目单个任务的完整账本详情：各轮 Run 及 report_files、artifacts_json（其中 registration 供 write_project_file 转存）、补充输入、提问审批、反馈、交付文件（deliverables）与最近结算。',
       inputSchema: object({ task_id: STRING }, ['task_id']),
       run({ task_id }, _ctx, here) {
         const task = ownTask(here, task_id);
@@ -1673,81 +1666,30 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'write_project_file',
-      description: '写入或更新本项目文本/可视化文件（HTML、SVG、Markdown、CSV/JSON 等，上限 2 MiB）。返回的 tycho-file://<id> 可写成 [标题](tycho-file://<id>) 在对话中直接渲染交互预览卡片。',
+      description: '二选一：仅传 from_artifact 将本项目成功轮次当前登记的原件（如 ZIP，最多 15 MiB）长期保存，返回 file.id 供 file_ids 使用；或传 name、content 写入或更新文本（最多 2 MiB）。返回的 tycho-file://<id> 可写成 [标题](tycho-file://<id>) 在对话中直接渲染交互预览卡片。',
       inputSchema: object({
+        from_artifact: {
+          ...object({ task_id: STRING, run_id: STRING, registration_id: STRING, name: STRING, bytes: { type: 'integer' }, sha256: STRING },
+            ['task_id', 'run_id', 'registration_id', 'name', 'bytes', 'sha256']),
+          description: '从 get_task 取任务和轮次 id，解析该轮 artifacts_json 的 registration，照填 id 为 registration_id 和 files 中一项的完整相对路径 name、bytes、sha256。',
+        },
         name: described('文件名（例如 dashboard.html、diagram.svg、notes.md）'),
         content: described('UTF-8 文本内容（上限 2 MiB）。HTML/SVG 运行在离线沙箱（connect-src \'none\'），须内联 CSS/JS 且不引用外部 CDN；可直接使用控制台注入的主题 CSS 变量 --canvas、--background、--raised、--muted、--border、--foreground、--muted-foreground、--primary 及图表色 --series-1 至 --series-5（自动随浅/深色切换）'),
         mime: described('可选 MIME 类型；不填按扩展名推断'),
         kind: { type: 'string', enum: [...PROJECT_FILE_KINDS], description: '可选：artifact（预览产物）、doc（文档）、upload' },
         summary: described('可选一句话摘要'),
-      }, ['name', 'content']),
-      run({ name, content, mime, kind, summary }, _ctx, here) {
+      }),
+      run(args, ctx, here) {
+        const { from_artifact } = args;
         const projectId = requireProjectScope(here);
         const dir = requireFilesDataDir();
-        const normalizedName = normalizeProjectFileName(name);
-        const normalizedMime = normalizeProjectFileMime(mime, normalizedName);
-        if (!isTextFileMime(normalizedMime)) {
-          throw new InputError('write_project_file 仅支持写入文本、HTML、SVG 或文档类文件');
+        if (from_artifact !== undefined) {
+          if (Object.keys(args).length !== 1) throw new InputError('转存产物只能传 from_artifact');
+          ownTask(here, from_artifact.task_id);
+          const row = ledger.importArtifact(dir, projectId, from_artifact, ctx);
+          return json({ file: toProjectFileSummary(row), bytes: row.size, sha256: row.sha256, source: from_artifact, ref: `tycho-file://${row.id}` });
         }
-        if (kind !== undefined && !isProjectFileKind(kind)) {
-          throw new InputError(`不支持的文件类型：${String(kind)}`);
-        }
-        const resolvedKind: ProjectFileKind = kind ?? (isPreviewableArtifactMime(normalizedMime) ? 'artifact' : 'doc');
-        const bytes = Buffer.from(content, 'utf8');
-        if (bytes.length > MAX_ROUTER_WRITE_BYTES) {
-          throw new InputError('写入内容超过 2 MiB 上限，请精简后再写');
-        }
-        const normalizedSummary = typeof summary === 'string'
-          ? (summary.trim() === '' ? null : summary.trim().slice(0, 500))
-          : undefined;
-
-        const existing = ledger.findProjectFileByName(projectId, normalizedName);
-        let row;
-        if (existing && existing.origin === 'router') {
-          const previousBytes = readProjectFileBytes(dir, projectId, existing.id);
-          const written = writeProjectFileBytes(dir, projectId, existing.id, bytes);
-          try {
-            row = ledger.updateProjectFile(projectId, existing.id, {
-              name: normalizedName,
-              mime: normalizedMime,
-              size: written.size,
-              sha256: written.sha256,
-              kind: resolvedKind,
-              ...(normalizedSummary === undefined ? {} : { summary: normalizedSummary }),
-            });
-          } catch (err) {
-            try {
-              if (previousBytes !== null) writeProjectFileBytes(dir, projectId, existing.id, previousBytes);
-            } catch {
-              // Best-effort restore on ledger update failure.
-            }
-            throw err;
-          }
-        } else {
-          const fileId = ulid();
-          const written = writeProjectFileBytes(dir, projectId, fileId, bytes);
-          try {
-            row = ledger.createProjectFile({
-              id: fileId,
-              projectId,
-              name: normalizedName,
-              mime: normalizedMime,
-              size: written.size,
-              sha256: written.sha256,
-              kind: resolvedKind,
-              origin: 'router',
-              summary: normalizedSummary ?? null,
-            });
-          } catch (err) {
-            try {
-              removeProjectFileBytes(dir, projectId, fileId);
-            } catch {
-              // Ignore cleanup error while propagating ledger error.
-            }
-            throw err;
-          }
-        }
-
+        const row = writeProjectText(ledger, dir, projectId, args);
         const fileSummary = toProjectFileSummary(row);
         return json({
           file: fileSummary,
@@ -2200,8 +2142,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     for (const fileId of uniqueIds) {
       const file = ledger.getProjectFile(projectId, fileId);
       if (!file) throw new InputError(`项目里没有这个文件：${fileId}`);
-      const bytes = readProjectFileBytes(dir, projectId, file.id);
-      if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
+      const bytes = readAttachedFile(dir, file);
+      if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在或内容不符`);
       totalBytes += bytes.length;
       if (totalBytes > maxBytes) {
         throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);

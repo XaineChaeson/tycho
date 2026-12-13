@@ -16,7 +16,7 @@
   "service/ledger-consolidation-store.ts": 1741,
   "service/ledger-policy-store.ts": 1092,
   "service/ledger-policy.ts": 1112,
-  "service/ledger.ts": 8591,
+  "service/ledger.ts": 8551,
   "service/main.ts": 1904,
   "service/messages.ts": 1187,
   "service/nodes.ts": 1298,
@@ -24,7 +24,7 @@
   "service/router-gemini.ts": 828,
   "service/session-host.ts": 2934,
   "service/skill-bundles.ts": 835,
-  "service/tools.ts": 2130,
+  "service/tools.ts": 2076,
   "service/triggers.ts": 1446,
   "service/wiki-consolidation.ts": 1225,
   "service/wiki.ts": 2168

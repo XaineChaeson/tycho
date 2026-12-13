@@ -25,7 +25,7 @@ import {
   type NodeIsolationCapabilities,
   type RequestOrigin,
 } from './execution-isolation.ts';
-import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
+import { isTextFileMime, readAttachedFile } from './project-files.ts';
 import { InputError } from './errors.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
 import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
@@ -490,13 +490,13 @@ export function createDispatcher(options: DispatcherOptions) {
           }
           let bytes: Buffer | null = null;
           try {
-            bytes = readProjectFileBytes(options.dataDir, task.project_id, file.id);
+            bytes = readAttachedFile(options.dataDir, file);
           } catch (err) {
             log(`任务 ${task.id} 读取项目文件 ${file.id} 失败，跳过：${String(err)}`);
             continue;
           }
           if (bytes === null) {
-            log(`任务 ${task.id} 引用的项目文件 ${file.id} 磁盘缺失，跳过写入快照`);
+            log(`任务 ${task.id} 引用的项目文件 ${file.id} 磁盘缺失或内容不符，跳过写入快照`);
             continue;
           }
           if (totalBytes + bytes.length > maxBytes) {

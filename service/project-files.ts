@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, realpathSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { PREVIEW_EDITABLE_SELECTOR } from '../shared/preview-keys.ts';
+import { readBoundArtifact } from './artifact-file.ts';
+import { containedArtifactPath } from './releases.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 
@@ -283,27 +285,42 @@ export function writeProjectFileBytes(
   projectId: string,
   fileId: string,
   bytes: Buffer,
+  mode: 'create' | 'replace' = 'replace',
 ): { size: number; sha256: string } {
   if (bytes.length > MAX_PROJECT_FILE_BYTES) {
     throw new InputError(`文件超过大小上限（最大 ${Math.floor(MAX_PROJECT_FILE_BYTES / (1024 * 1024))} MiB）`);
   }
   const dir = projectFilesDir(dataDir, projectId);
+  if (mode === 'create' && !containedArtifactPath(realpathSync(dataDir), `projects/${projectId}/files/${fileId}`, 'create')) {
+    throw new InputError('项目文件目录不安全或无法写入');
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = projectFilePath(dataDir, projectId, fileId);
-  const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  // A new ID is invisible until its row commits. Open exclusively so cleanup never owns an older file.
+  const path = mode === 'create' ? target : join(dir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  const fd = openSync(path, 'wx', 0o600);
   try {
-    writeFileSync(tmp, bytes, { mode: 0o600 });
-    renameSync(tmp, target);
-  } catch (err) {
     try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // Ignore cleanup errors when propagating the primary write error.
+      writeFileSync(fd, bytes);
+    } finally {
+      closeSync(fd);
     }
+    if (mode === 'replace') renameSync(path, target);
+  } catch (err) {
+    rmSync(path, { force: true });
     throw err;
   }
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   return { size: bytes.length, sha256 };
+}
+
+export function readAttachedFile(dataDir: string, row: ProjectFileRow): Buffer | null {
+  if (row.origin !== 'worker' || row.mime !== 'application/octet-stream') {
+    return readProjectFileBytes(dataDir, row.project_id, row.id);
+  }
+  if (row.size > MAX_PROJECT_FILE_BYTES) return null;
+  const path = containedArtifactPath(realpathSync(dataDir), `projects/${row.project_id}/files/${row.id}`);
+  return path ? readBoundArtifact(path, { ...row, bytes: row.size }, true) : null;
 }
 
 export function readProjectFileBytes(dataDir: string, projectId: string, fileId: string): Buffer | null {

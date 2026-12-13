@@ -111,6 +111,7 @@ export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, ty
 import { createRouterCalls } from './router-calls.ts';
 import { createHistoryEvidence } from './history-evidence.ts';
 import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportBinding } from '../shared/report.ts';
+import { projectFileStore } from './ledger-project-files.ts';
 import { projectFileCatalog, type CatalogQuery } from './project-file-catalog.ts';
 import { checkedReport, finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
@@ -186,9 +187,7 @@ import {
   bindProjectFiles,
   isProjectFileKind,
   isEphemeralProjectFile,
-  isProjectFileOrigin,
   type ProjectFileKind,
-  type ProjectFileOrigin,
   type ProjectFileRow,
 } from './project-files.ts';
 import {
@@ -5752,49 +5751,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    createProjectFile(input: {
-      id?: string;
-      projectId: string;
-      name: string;
-      mime: string;
-      size: number;
-      sha256: string;
-      kind: ProjectFileKind;
-      origin: ProjectFileOrigin;
-      retention?: ProjectFileRow['retention'];
-      summary?: string | null;
-      messageId?: string | null;
-    }): ProjectFileRow {
-      return write(() => {
-        if (!db.get('SELECT 1 FROM project WHERE id = ?', input.projectId)) {
-          throw new InputError(`项目不存在：${input.projectId}`);
-        }
-        if (!isProjectFileKind(input.kind)) throw new InputError(`不支持的文件类型：${String(input.kind)}`);
-        if (!isProjectFileOrigin(input.origin)) throw new InputError(`不支持的文件来源：${String(input.origin)}`);
-        if (!Number.isSafeInteger(input.size) || input.size < 0) throw new InputError('文件大小不合法');
-        const id = input.id ?? ulid();
-        const at = nowIso();
-        db.run(
-          `INSERT INTO project_file (id, project_id, name, mime, size, sha256, kind, origin, summary, message_id, created_at, updated_at, retention)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id,
-          input.projectId,
-          input.name,
-          input.mime,
-          input.size,
-          input.sha256,
-          input.kind,
-          input.origin,
-          input.summary ?? null,
-          input.messageId ?? null,
-          at,
-          at,
-          input.retention ?? null,
-        );
-        db.noteNews();
-        return db.get<ProjectFileRow>('SELECT * FROM project_file WHERE id = ?', id)!;
-      });
-    },
+    ...projectFileStore(db, write, heldOf, run => {
+      const use = receiptUseOf(run);
+      return use.kind === 'used' && use.receipt.status === 'done';
+    }),
 
     updateProjectFile(
       projectId: string,

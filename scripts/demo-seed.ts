@@ -323,6 +323,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     const run1 = await launched(readyTask.id);
     const report1 = [
       s('# Webhook 重试抖动修复交付报告', "# Webhook retry report"),
+      s('复用压测数据时，请在清退前告诉负责人要转存哪一轮的哪个登记文件。新任务可以直接核对项目副本的长度和 SHA-256。', 'To reuse benchmark data, tell the lead which run and registered file to save before cleanup. A new task can verify the length and SHA-256 of the project copy.'),
       s('根因定位：`src/webhooks/retry.ts:84` 在 `attempt > 12` 时未对 `Math.pow(2, attempt) * jitter` 做上限截断，导致重试延迟飙升并引发回调队列堆积。', "The retry calculation exceeded the intended cap after attempt 12. Capping the delay prevents the callback queue from growing."),
       s('| 验证项 | 执行节点 | 结果 |\n|---|---|---|\n| 边界单测 `tests/retry-backoff.test.ts` | `linux-gpu-01` | 18 / 18 通过 |\n| 10k 并发压测回归 | `linux-gpu-01` | P99 延迟恢复至 42ms |', "| Check | Node | Result |\n|---|---|---|\n| Boundary tests | linux-gpu-01 | 18 of 18 passed |\n| 10k concurrent requests | linux-gpu-01 | P99 42 ms |"),
       '```ts\nconst MAX_BACKOFF_MS = 300_000;\nexport function nextDelay(attempt: number): number {\n  const raw = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(attempt, 16));\n  return Math.round(raw * (0.85 + Math.random() * 0.3));\n}\n```',

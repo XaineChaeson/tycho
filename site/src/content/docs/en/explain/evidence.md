@@ -11,6 +11,8 @@ A report is useful when you can tie it to the instructions and files for one run
 
 Open the task, select a run and expand its frozen input. The current revision can already contain later edits. Compare the goal, attachments and acceptance criteria for the selected run before judging its result.
 
+The host normally removes registered originals seven days after work ends. Before cleanup a lead can [save a file from a successful run in the same project](/tycho/en/how/trace-run/#reuse-file). The host checks the registration ID, full path, byte count and SHA-256 and records the source. Leads with access to project files can use the copy. Cleanup of the original leaves it intact. Retrying an import cannot restore a deleted copy.
+
 <span id="step-review"></span>
 
 ## Follow the review edge
