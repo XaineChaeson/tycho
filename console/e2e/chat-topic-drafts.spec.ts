@@ -1,10 +1,13 @@
 // A reload or topic change must not discard an uploaded draft or attach it to another topic.
+// A portalled companion must keep its own touch targets, keyboard order and focus return.
+// A palette focused before the sheet hands over Escape must close on the first key.
+// Dismissing an IME candidate must neither dismiss the companion nor erase the committed query.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test('refresh restores attachments, new topics isolate drafts, and the mobile header keeps quota and threads in reach', async ({ playwright }) => {
   const browser = await playwright.chromium.launch(!process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? { channel: 'msedge' } : {});
@@ -19,7 +22,7 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
       if (line.startsWith('{')) { stage = JSON.parse(line); break; }
     }
     if (!stage) throw new Error('Console stage did not start');
-    const page = await browser.newPage({ baseURL: stage.url, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+    const page = await browser.newPage({ baseURL: stage.url, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
     const errors: string[] = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', e => { if (e.type() === 'error') errors.push(e.text()); });
@@ -65,12 +68,85 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await page.keyboard.press('Escape');
     await expect(quota).toBeFocused();
     const toggle = header.getByRole('button', { name: '展开伴随栏' });
-    await toggle.click();
+    await toggle.tap();
     const rail = page.getByRole('dialog', { name: '实时线程' });
     await expect(rail.locator('header:visible')).toHaveCount(1);
-    await expect(rail.getByRole('button', { name: '展开或收起伴随栏' })).toHaveCount(1);
     const first = rail.locator('[data-slot="v1-companion-work-item"]:visible').first();
     await expect(first).toContainText(/claude|codex|dsh|gemini/i);
+    const tabs = rail.getByRole('tab');
+    const close = rail.getByRole('button', { name: '关闭', exact: true });
+    const snooze = first.getByRole('button', { name: '静默' });
+    for (const target of [tabs.first(), tabs.last(), close, first.locator('[data-task-open]'), snooze]) {
+      await expect.poll(() => target.evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return width >= 44 && height >= 44 && getComputedStyle(el).opacity === '1'
+          && [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]]
+            .every(([u, v]) => el.contains(document.elementFromPoint(x + u * width, y + v * height)));
+      })).toBe(true);
+    }
+    await expect(tabs.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    const cdp = await page.context().newCDPSession(page);
+    const cancelCandidate = async (input: Locator) => {
+      await input.fill('交接');
+      await input.press('End');
+      await cdp.send('Input.imeSetComposition', { text: '记录', selectionStart: 2, selectionEnd: 2 });
+      await expect(input).toHaveValue('交接记录');
+      await page.keyboard.press('Escape');
+      // Headless Chromium has no OS candidate window to send the cancellation.
+      await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue('交接');
+    };
+    const checkComposition = async () => {
+      const search = page.locator('#chat-companion').getByRole('searchbox');
+      await cancelCandidate(search);
+      await page.keyboard.insertText('单');
+      await expect(search).toHaveValue('交接单');
+      const palette = page.getByRole('dialog').filter({ has: page.getByRole('combobox') });
+      const command = palette.getByRole('combobox');
+      for (const phase of ['focused', 'interactive', 'composing']) {
+        await page.keyboard.press('Control+k');
+        await expect(command).toBeFocused();
+        if (phase !== 'focused') await expect(palette).toHaveCSS('pointer-events', 'auto');
+        if (phase === 'composing') await cancelCandidate(command);
+        await page.keyboard.press('Escape');
+        await expect(palette).toHaveCount(0);
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue('交接单');
+        await page.keyboard.insertText('据');
+        await expect(search).toHaveValue('交接单据');
+        await page.keyboard.press('Backspace');
+      }
+      await search.clear();
+      await expect(search).toHaveValue('');
+      await page.keyboard.press('Escape');
+      await expect(toggle).toBeFocused();
+    };
+    await checkComposition();
+    await toggle.tap();
+    await close.tap();
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Control+Alt+b');
+    await expect(rail).toBeVisible();
+    await snooze.tap();
+    await expect(rail.getByRole('button', { expanded: false })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(toggle).toBeFocused();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await toggle.tap();
+    const inline = page.locator('#chat-companion');
+    await inline.getByRole('button', { expanded: false }).tap();
+    await inline.getByRole('button', { name: '取消静默' }).press('Enter');
+    await expect(inline.getByRole('tab').first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await checkComposition();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await toggle.tap();
+    await expect(snooze).toBeVisible();
     if (process.env.TYCHO_WAVE2A_SHOTS) await page.screenshot({ path: join(process.env.TYCHO_WAVE2A_SHOTS, '04-live-threads-390.png'), animations: 'disabled' });
     await first.locator('[data-task-open]').click();
     await expect(page.locator('[data-slot="v1-run-identity"]')).toContainText(/claude|codex|dsh|gemini/i);
