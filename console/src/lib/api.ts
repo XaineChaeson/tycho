@@ -2,6 +2,10 @@ import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { t } from '@shared/i18n.ts';
 import type { ProjectFileKind, ProjectFileSummary } from './types.ts';
 
+export function operationKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 // The answer goes with the error: a refusal can say more than its sentence, such as
 // that it only wants to be asked again with consent.
 export class ApiError extends Error {

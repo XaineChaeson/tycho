@@ -191,18 +191,21 @@ test('项目内授权要核对当下的机器登记、执行器和登录范围',
   const f = fixture(t);
   const {ledger} = f;
   const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
-  nodes.reportedExecutors = () => ({at:'latest',executors:[{executor:'codex',installed:true,logged_in:false,version:'1.2.3'}]});
+  const at = new Date().toISOString();
+  nodes.connected = () => true;
+  nodes.reportedExecutors = () => ({at,executors:[{executor:'codex',installed:true,logged_in:false,version:'1.2.3'}]});
   const {app} = await bench(t, f, {nodes});
   const project_id = ledger.createProject({ name: 'Restricted', loginMode: 'selected' }, USER);
   const machine_uid = ledger.getMachine('m1')!.uid;
-  const start = (id: string) => app.send('POST', '/api/sign-ins', { machine: 'm1', machine_uid, executor: 'codex', project_id: id, report_at:'latest', replace:false });
+  const start = (id: string) => app.send('POST', '/api/sign-ins', { machine: 'm1', machine_uid, executor: 'codex', project_id: id, report_at:at, replace:false });
   assert.equal((await start(project_id)).status, 400);
+  assert.equal((await app.send('POST','/api/sign-ins',{machine:'m1',executor:'codex',account:'partial'})).status,400);
   const open = ledger.createProject({ name: 'Open', loginMode: 'all' }, USER);
   assert.equal((await start(open)).status, 201);
   assert.equal((await start(open)).status, 400);
 });
 
-for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revoked', 'disconnected', 'reconciled', 'stale', 'inherited', 'global changed', 'project changed', 'member lost']) {
+for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revoked', 'disconnected', 'reconciled', 'stale', 'expired', 'inherited', 'global changed', 'project changed', 'member lost']) {
   test('only one fresh, uninterrupted and approved first install can open sign-in: ' + change, async t => {
     const f = fixture(t);
     const {ledger,projectId} = f;
@@ -212,7 +215,9 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     ledger.putMachineLogin({machine:'m1', executor, tiers:{}}, USER);
     const account = ledger.getMachineLogin('m1',executor)!.id;
     const plan = {key:'b'.repeat(64), method:'npm-tycho-local', resources:null};
-    let report: NodeExecutorReport = {at:'2026-12-01T00:00:00Z',executors:[{executor, installed:false, logged_in:null, version:null,
+    const now = change === 'expired' ? 0 : Date.now();
+    const at = new Date(now - 1000).toISOString();
+    let report: NodeExecutorReport = {at,executors:[{executor, installed:false, logged_in:null, version:null,
       update_plan:plan, update_supported:true}]};
     let connection = Symbol();
     let online = true;
@@ -224,14 +229,17 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     const executorUpdates = createExecutorUpdates({ledger, machines:{list:()=>[machine]}, nodes:{...nodes,
       send:async (_,cmd) => {
         if (cmd.kind !== 'apply_executor_update' && cmd.kind !== 'executor_update_status') throw new Error('unexpected');
+        assert.ok(!('install_request' in cmd));
         if (change === 'reconciled' && cmd.kind === 'apply_executor_update') throw new Error('lost');
         return {...cmd, ok:true,updated:true,method:plan.method,after_version:'1.2.3',
-          report:{at:change === 'stale'?'2026-12-01T00:00:00Z':'2026-12-01T00:00:01Z',executors:[{executor,installed:true,logged_in:change === 'wrong identity',version:'1.2.3'}]}};
+          report:{at:change === 'stale' ? at : new Date(now).toISOString(),executors:[{executor,installed:true,
+            logged_in:change === 'wrong identity',version:'1.2.3',
+            ...(change === 'wrong identity' && {identity:{quotaOwner:'other',planLabel:'Plus'}})}]}};
       },
     }});
     t.after(()=>executorUpdates.stop());
     const {app} = await bench(t,f,{nodes,executorUpdates});
-    const install = {executor,machine_ids:['m1'], approvals:[[machine.uid,null,plan.key,'install',projectId]]};
+    const install = {executor,install_request:'d'.repeat(32),machine_ids:['m1'], approvals:[[machine.uid,null,plan.key,'install',projectId]]};
     let inherit;
     if (['inherited','global changed','project changed','member lost'].includes(change)) {
       ledger.noteIdentity(account, {quotaOwner:'fixture', planLabel:'Plus'});
@@ -251,6 +259,9 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     const body = await response.json() as {queued:{id:string}[]; authorize_job?: string; authorize_once?: string};
     assert.equal(body.authorize_job,body.queued[0]!.id);
     assert.ok(body.authorize_once);
+    const recorded = ledger.executorUpdateJobs()[0]!;
+    assert.equal(recorded.install_request, install.install_request);
+    assert.equal(recorded.id, body.authorize_job);
     assert.ok(!JSON.stringify(executorUpdates.status()).includes(body.authorize_once));
     await executorUpdates.pumpWaitingJobs();
     assert.equal(executorUpdates.status().jobs[0]?.state,'succeeded');
@@ -266,10 +277,13 @@ for (const change of ['none', 'no proof', 'reconnected', 'wrong identity', 'revo
     online = true;
     assert.equal((await start()).status,400);
     if (change === 'wrong identity') {
-      const manual = (report_at:string, replace:boolean) => app.send('POST','/api/sign-ins',{
-        machine:'m1',machine_uid:machine.uid,executor,project_id:projectId,report_at,replace});
+      ledger.noteIdentity(account, {quotaOwner:'original',planLabel:'Plus'});
+      const selected = subscriptionChoices(ledger)[0]!.id;
+      const manual = (report_at:string, replace:boolean, binding=true) => app.send('POST','/api/sign-ins',{
+        machine:'m1',machine_uid:machine.uid,executor,project_id:projectId,report_at,replace,...(binding && {account:selected})});
       assert.equal((await manual(report.at,false)).status,400);
       assert.equal((await manual('before',true)).status,400);
+      assert.equal((await manual(report.at,true,false)).status,400, 'no subscription specified');
       assert.equal((await manual(report.at,true)).status,201);
     }
   });
@@ -281,7 +295,8 @@ test('inherited manual sign-in rechecks the saved lead, grant and live identity'
   const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
   const executor = 'codex';
   const item = {executor,installed:true,logged_in:false,version:'1.2.3',subscription_id:'untrusted'};
-  nodes.reportedExecutors = () => ({at:'latest',executors:[item]});
+  const at = new Date().toISOString();
+  nodes.reportedExecutors = () => ({at,executors:[item]});
   nodes.connected = () => true;
   const {app} = await bench(t, f, {nodes});
   ledger.putMachineLogin({machine:'m1',executor,tiers:{}},USER);
@@ -293,7 +308,7 @@ test('inherited manual sign-in rechecks the saved lead, grant and live identity'
   const lead = ledger.createLead(projectId, {name:'资料',charter:'整理'}, USER);
   const inherit = {lead_id:lead.id, own:null, account, source:'project', tier:''};
   const start = (binding:unknown, replace=false) => app.send('POST','/api/sign-ins',{machine:'m1',
-    machine_uid:ledger.getMachine('m1')!.uid, executor, project_id:projectId, report_at:'latest', replace, inherit:binding});
+    machine_uid:ledger.getMachine('m1')!.uid, executor, project_id:projectId, report_at:at, replace, inherit:binding});
   for (const patch of [{lead_id:'missing'}, {own:account}, {source:'global'}, {tier:'light'}, {account:login.id}])
     assert.equal((await start({...inherit,...patch})).status,400);
   ledger.setProjectLogins(projectId,[],USER,'selected');
@@ -333,3 +348,33 @@ test('inherited manual sign-in rechecks the saved lead, grant and live identity'
   assert.notEqual(await live(),account);
   assert.equal((await start(inherit,true)).status,201);
 });
+
+for (const inherited of [false, true]) {
+  test(`only a fresh, verifiably different subscription can be replaced (inherit=${inherited})`, async t => {
+    const f = fixture(t);
+    const {ledger, projectId} = f;
+    const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
+    nodes.connected = () => true;
+    const {app} = await bench(t, f, {nodes});
+    const executor = 'codex';
+    ledger.putMachineLogin({machine:'m1',executor,tiers:{}}, USER);
+    const identity = {quotaOwner:'original',planLabel:'Plus'};
+    ledger.noteIdentity(ledger.getMachineLogin('m1',executor)!.id, identity);
+    const account = subscriptionChoices(ledger)[0]!.id;
+    app.settings.set('router.account', account, USER);
+    const item = {executor, installed:true, version:'1.2.3', logged_in:true};
+    const other = {...identity, quotaOwner:'different'};
+    const start = async (patch:Partial<NodeExecutorReport['executors'][number]>, at = new Date().toISOString()) => {
+      nodes.reportedExecutors = () => ({at, executors:[{...item, ...patch}]});
+      return (await app.send('POST', '/api/sign-ins', {
+        machine:'m1',machine_uid:ledger.getMachine('m1')!.uid,executor,project_id:projectId,report_at:at,replace:true,
+        ...(inherited ? {inherit:{lead_id:null,own:null,account,source:'global',tier:''}} : {account}),
+      })).status;
+    };
+    assert.equal(await start({}), 400, 'a cached member cannot prove current identity');
+    assert.equal(await start({identity}), 400, 'same subscription');
+    assert.equal(await start({identity:other,error:'probe failed'}), 400);
+    assert.equal(await start({identity:other}, new Date(0).toISOString()), 400);
+    assert.equal(await start({identity:other}), 201);
+  });
+}

@@ -5,7 +5,7 @@ import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetS
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
-import { ApiError, privatePost as post } from '@/lib/api';
+import { ApiError, operationKey, privatePost as post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
@@ -58,8 +58,8 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
     onMutate: () => client.getQueryState(executorUpdatesQuery.queryKey),
     // Never park a write to send after reconnect, when the owner may have changed targets.
     networkMode: 'always', retry: false, gcTime: 0,
-    mutationFn: () => post<Receipt>('/api/executors/updates/run', {
-      executor, inherit, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
+    mutationFn: (install_request: string) => post<Receipt>('/api/executors/updates/run', {
+      executor, inherit, install_request, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
       ...(both && {authorize:{account:selected.id, mode:placement.placement_mode, access:placement.local_access}}),
     }).catch(async error => {
       if (!(error instanceof ApiError && error.status === 400)) throw error;
@@ -81,9 +81,12 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
   const queued = receipt?.queued?.[0];
   const requested = queued?.id;
   const refused = receipt?.queued?.length === 0;
-  const uncertain = !refused && (install.isError || (install.isSuccess && (!requested || requested !== job?.id || fleet.isError)));
+  // Observing the job cannot replace the original response or its single-use approval.
+  const own = job && bound(job) && (requested ? requested === job.id
+    : install.isError && !!install.variables && install.variables === job.install_request);
+  const uncertain = !refused && (install.isError || install.isSuccess) && (!own || fleet.isError);
   const blocked = !admission || admission.host_block || admission.unverified_by_machine[machine.id] || fleet.isError;
-  const succeeded = job?.state === 'succeeded' && requested === job.id;
+  const succeeded = own && job.state === 'succeeded';
   useLayoutEffect(() => {
     if (!pending) return;
     const offline = onlineManager.subscribe(online => { if (!online) cancel(); });
@@ -94,15 +97,15 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
     if (!pending) return;
     if (!both || disabled || blocked || !report || (report.installed ? !signedOut(report) : report.update_plan?.key !== plan.key) ||
       job?.state === 'reconciling' || (job?.wait_reason && job.wait_reason !== 'occupied')) cancel();
-    if (uncertain || refused || (requested && requested === job?.id && job.finished_at && !succeeded)) {
+    if (uncertain || refused || install.isError || (own && job.finished_at && !succeeded)) {
       intent.current = null;
       finish();
     }
-  }, [pending, both, disabled, blocked, uncertain, report, job, requested, refused]);
+  }, [pending, both, disabled, blocked, uncertain, report, job, own, succeeded, install.isError, refused]);
   useEffect(() => {
-    if (current?.state !== 'succeeded') return;
-    if (uncertain) return void refresh();
-    if (!pending || !succeeded) return;
+    if (!pending || current?.state !== 'succeeded') return;
+    if (uncertain || install.isError) return void refresh();
+    if (!succeeded) return;
     // A live update can deliver this install's report before its receipt. Always recheck the project.
     const cached = client.getQueryState(accountsQuery.queryKey);
     const reported = cached?.status === 'success' && cached.fetchStatus === 'idle' && !cached.isInvalidated &&
@@ -114,7 +117,7 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
       const at = intent.current;
       intent.current = null;
       if (!ok || !at || !queued || receipt?.queued.length !== 1 || !receipt.authorize_once ||
-        receipt.authorize_job !== job.id || !bound(job) || !bound(queued) || !job.updated || job.method !== plan.method ||
+        receipt.authorize_job !== job.id || !bound(queued) || !job.updated || job.method !== plan.method ||
         !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return finish();
       const data = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
       const fresh = data?.machines.find(m => m.uid === machine.uid && m.id === machine.id)?.node;
@@ -125,13 +128,13 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
       if (inherit && (source?.account !== inherit.account || source.source !== inherit.source || source.tier !== inherit.tier)) return finish();
       if (!account?.can_route || account.blocked_reason || !account.machine_refs.length || !fresh?.connected ||
         JSON.stringify(account.member_ids) !== JSON.stringify(selected.member_ids) ||
-        fresh.node_id !== job.node_id || fresh.executors?.at !== job.install_report_at || !signedOut(item) ||
+        !fresh.executors?.fresh || fresh.node_id !== job.node_id || fresh.executors.at !== job.install_report_at || !signedOut(item) ||
         !job.after_version || job.after_version !== item?.version || !data?.account_logins?.[executor]?.some(o => o.way === 'machine' && o.available))
         return finish();
       finish({project_id:projectId, install_job:job.id, install_once:receipt.authorize_once});
     });
     return () => { active = false; };
-  }, [succeeded, uncertain, current?.id, current?.state]);
+  }, [succeeded, uncertain, install.isError, current?.id, current?.state]);
   const progress = job && !job.finished_at;
   const message = install.isPending ? t('mach.repair.requesting')
     : progress && job.wait_reason ? t('v1b3.compute.updateWait.' + job.wait_reason)
@@ -139,6 +142,7 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
     : refused ? t('mach.repair.refused')
     : uncertain ? t('mach.repair.unknown')
     : succeeded ? t(pending ? 'mach.repair.verifying' : 'mach.repair.readFailed')
+    : fleet.isPending ? t('mach.repair.verifying')
     : blocked ? t('mach.repair.blocked')
     : job?.state === 'failed' || job?.state === 'unsupported' ? t('mach.repair.failed') : null;
   return <>
@@ -148,9 +152,30 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
       <Button className="min-h-10" disabled={disabled || pending} onClick={() => {
         intent.current = both && onlineManager.isOnline() ? machine.node.executors?.at ?? null : null;
         begin(!!intent.current);
-        install.mutate();
+        install.mutate(operationKey());
       }}>{t(both ? 'mach.repair.both' : 'mach.repair.install')}</Button>}
   </>;
+}
+
+// Identity and permission are separate. An old member or a failed probe can prove neither a match nor a mismatch.
+function targetState(selected: RouterCandidate, report: MachineExecutor | undefined, fresh: boolean,
+  login: MachineLogin | undefined, matched: boolean) {
+  if (!report) return 'noReport';
+  if (!fresh) return 'staleReport';
+  if (!report.installed) return 'missing';
+  const auth = executorAuthState(report);
+  if (auth === 'unusable') return 'unsupported';
+  const usable = matched && auth === 'signed_in' && !login?.refused && login?.configured && login.usable_here && login.can_route;
+  const live = auth === 'signed_in' && !report.error ? report.subscription_id : undefined;
+  if (!selected.machine_refs.length) {
+    if (report.credential?.adopted !== false) return 'managed';
+    return selected.subscription && usable && live === selected.id ? 'matched' : 'managedBlocked';
+  }
+  if (signedOut(report)) return 'authorizeHint';
+  if (!selected.subscription) return usable ? 'pinned' : 'unavailable';
+  if (!live || (live === selected.id && !matched)) return 'unknown';
+  if (live !== selected.id) return 'mismatch';
+  return usable ? 'matched' : 'unavailable';
 }
 
 export function RouterRepair({ matched, ...target }: Target & {matched: boolean}) {
@@ -161,7 +186,7 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
   const needLogin = selected.machine_refs.length > 0;
   // The settings page already observes this snapshot. Avoid an observer per target.
   const page = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey);
-  type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn});
+  type Step = {scope?: object} & ({plan: ExecutorInstallPlan; both: boolean} | {proof: RepairSignIn} | {read:'checking' | 'failed'});
   const [step, setStep] = useState<Step>();
   if (step && step.scope !== scope) setStep(undefined);
   const pending = step && 'plan' in step ? step : undefined;
@@ -169,55 +194,55 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
   const setOpen = (proof?: RepairSignIn) => setStep(proof && {scope, proof});
   const status = useRef<HTMLParagraphElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [read, setRead] = useState<'checking' | 'failed' | null>(null);
-  const refresh = async (reported = false) => {
-    setRead('checking');
-    try {
-      await Promise.all((reported ? [projectsQuery] : [accountsQuery, projectsQuery]).map(query =>
-        client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { throwOnError: true })));
-      setRead(null);
-      return true;
-    } catch {
-      setRead('failed');
-      return false;
-    }
+  const read = step && 'read' in step ? step.read : null;
+  const refresh = async (reported = false, installation = false) => {
+    const queries = reported ? [projectsQuery] : [accountsQuery, projectsQuery];
+    return Promise.all([...queries, ...(installation ? [executorUpdatesQuery] : [])].map(query =>
+      client.invalidateQueries({queryKey:query.queryKey, exact:true}, {throwOnError:true}))).then(() => true, () => false);
   };
+  function check(installation: boolean) {
+    if (pending) {
+      setStep({...pending, both:false});
+      return void refresh(false, true);
+    }
+    const current = open ? step : {scope,read:'checking'} as const;
+    if (!open) {
+      status.current?.focus();
+      setStep(current);
+    }
+    void refresh(!!open, installation).then(ok => {
+      setStep(prev => prev !== current ? prev : ok ? undefined : {scope,read:'failed'});
+    });
+  }
   if (!machine.node.connected || !isPermanentActiveMachine(machine)) return null;
   const report = machine.node.executors?.executors.find(item => item.executor === executor);
   const name = providerLabelOf(executor);
   const version = report?.version && versionOf(report.version);
   const offer = page?.account_logins?.[executor]?.find(item => item.way === 'machine');
-  const auth = executorAuthState(report, { rejected: login?.refused });
-  const plan = report?.installed === false && report.update_supported && report.update_plan;
-  const live = report?.subscription_id;
-  const needsAuth = needLogin && (auth !== 'signed_in' || !matched || (verified && (inherit || live) && live !== selected.id));
+  const fresh = machine.node.executors?.fresh === true;
+  const state = targetState(selected, report, fresh, login, matched);
+  const installPlan = pending?.plan || (report?.installed === false && report.update_supported && report.update_plan);
   const both = needLogin && !!offer?.available && (pending?.both ?? true);
-  const targetName = verified ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount');
-  const replace = !signedOut(report);
-  const installPlan = pending?.plan || plan;
-  const unknown = inherit && replace && (!live || live === selected.id);
-  const signIn = !unknown && !pending && needsAuth && report?.installed && auth !== 'unusable' && offer?.available;
+  const replace = state === 'mismatch';
+  const action = replace || state === 'authorizeHint';
+  const signIn = !pending && action && offer?.available;
   const info = open || (pending && report?.installed) || read === 'checking' ? t('mach.repair.verifying')
     : read === 'failed' ? t('mach.repair.readFailed')
-    : !pending && both && plan ? t('mach.repair.notice', {name:targetName})
-    : !report ? t('mach.repair.noReport')
-    : !report.installed ? t(plan ? 'mach.exec.notInstalled' : 'mach.repair.manual')
-    : auth === 'unusable' ? t('mach.repair.unsupported')
-    : !needLogin ? t('mach.repair.managed')
-    : needsAuth && unknown ? t('v1.router.unknown')
-    : needsAuth ? !signIn ? t('mach.repair.local')
-      : replace ? t('mach.repair.mismatch') : t('mach.repair.authorizeHint')
-    : !login?.configured || !login.usable_here || login.can_route === false ? t('mach.repair.unavailable')
-    : !verified ? t('mach.repair.pinned')
-    : t('mach.repair.matched');
+    : state === 'missing' && !installPlan ? t('mach.repair.manual')
+    : state === 'missing' ? !pending && both
+      ? t('mach.repair.notice', {name:verified ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount')})
+      : t('mach.exec.notInstalled')
+    : state === 'unknown' ? t('v1.router.unknown')
+    : action && !offer?.available ? (replace ? t('mach.repair.mismatch') + ' ' : '') + t('mach.repair.local')
+    : t('mach.repair.' + state);
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[1.5] text-[var(--fg-secondary)]">
     <p role="status" ref={status} tabIndex={-1} className="min-w-0 text-balance wrap-anywhere">
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
-    {installPlan && <Install {...target} report={report} refresh={refresh} both={both} plan={installPlan} pending={!!pending}
+    {installPlan && <Install {...target} disabled={disabled || !!read || !fresh} report={report} refresh={refresh} both={both} plan={installPlan} pending={!!pending}
       begin={authorize => setStep({scope,plan:installPlan,both:authorize})} finish={setOpen} />}
     {(signIn || open || read) && <Dialog open={!!open} onOpenChange={show =>
-      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace, inherit} : undefined)}>
+      setOpen(show && machine.node.executors ? {project_id: projectId, report_at: machine.node.executors.at, replace, inherit, account:verified && !inherit ? selected.id : undefined} : undefined)}>
       {signIn && <DialogTrigger asChild>
         <Button ref={trigger} className="min-h-10" disabled={disabled || !!read}>{t(replace ? 'mach.repair.replace' : 'mach.repair.authorize')}</Button>
       </DialogTrigger>}
@@ -230,13 +255,13 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
             status.current?.focus();
           }
         }}>
-        {verified && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:targetName})}</p>}
+        {verified && <p className="mb-3 wrap-anywhere text-sm">{t('mach.repair.target', {name:humanizeDisplayPath(selected.name)})}</p>}
         <MachineSignInSteps repair={open} executor={executor} fixedMachine={machine} busy={Boolean(disabled)}
-          page={page} onBack={() => setOpen(undefined)} onDone={() => void refresh(true).then(() => setOpen(undefined))}/>
+          page={page} onBack={() => setOpen(undefined)} onDone={() => check(false)}/>
       </DialogContent>}
     </Dialog>}
-    {(read || !report?.installed || needsAuth || auth === 'unusable' || (needLogin && !verified)) &&
-      <Button variant="ghost" className="min-h-10" disabled={read === 'checking' || disabled} onClick={() => { if (pending) setStep({...pending,both:false}); void refresh(); }}>
+    {!open && (read || (state !== 'matched' && state !== 'managed')) &&
+      <Button variant="ghost" className="min-h-10" disabled={read === 'checking' || disabled} onClick={() => check(!!installPlan)}>
         {t('mach.repair.refresh')}
       </Button>}
   </div>;

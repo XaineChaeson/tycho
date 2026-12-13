@@ -393,6 +393,7 @@ export function createExecutorUpdates({
     outdatedOnly?: boolean;
     expectedVersion?: unknown;
     approvals?: unknown;
+    installRequest?: unknown;
   }): ExecutorUpdateJobView[] {
     const executor = input.executor.trim();
     if (!executor) return [];
@@ -455,6 +456,8 @@ export function createExecutorUpdates({
       const machine = allMachines.find(item => item.id === machineId)!;
       const job: ExecutorUpdateJobView = {
         ...(installProject && { install_project: installProject }),
+        ...(installProject && typeof input.installRequest === 'string' && /^[a-f0-9]{32}$/.test(input.installRequest)
+          && { install_request: input.installRequest }),
         machine_uid: machine.uid, node_id: machine.nodeId, plan: status?.update_plan,
         id: ulid(),
         machine_id: machineId,

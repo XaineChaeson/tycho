@@ -3,6 +3,7 @@ import { confirmedSignedOut, jobKey, type ExecutorUpdateJobView } from '../share
 import type { HttpOptions } from './http.ts';
 import { inheritedRouter, sameSubscriptionMembers } from './router-accounts.ts';
 import { isSubscription, reportedSubscription, routerSubscriptions } from './router-subscriptions.ts';
+import { freshRouterFacts } from './router-model.ts';
 import { isRouterExecutor } from '../adapters/all.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
@@ -54,6 +55,7 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
       !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
     const machineIds = body.machine_ids as string[] | undefined;
     const trigger = () => updates.triggerUpdate({ executor, expectedVersion: body.target_version, approvals: body.approvals,
+      installRequest: body.install_request,
       machineIds, outdatedOnly: body.outdated_only === true, trigger: 'manual' });
     const machine = machineIds?.[0];
     const approval = Array.isArray(body.approvals) && body.approvals[0];
@@ -104,7 +106,7 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
       return done.install_project === project && done.machine_uid === uid && done.machine_id === machine &&
         done.executor === executor && done.plan?.key === key && done.node_id === ledger.getMachine(machine)?.nodeId &&
         done.state === 'succeeded' && done.updated && !!done.install_report_at && done.install_report_at === report?.at &&
-        Date.parse(report.at) > Date.parse(at) && confirmedSignedOut(item) &&
+        freshRouterFacts(ledger)(report.at) && Date.parse(report.at) > Date.parse(at) && confirmedSignedOut(item) &&
         item?.version === done.after_version && scope() === allowed;
     });
     return { queued, status, authorize_job: job.id, authorize_once };
@@ -121,17 +123,18 @@ export function createRepairRequests({ ledger, nodes, settings, executorUpdates,
       if (!valid || !done || done.id !== id || done.install_project !== project_id || done.machine_uid !== machine_uid ||
         status?.admission.host_block || status?.admission.unverified_by_machine[done.machine_id] || !valid(done, body.install_once))
         throw new InputError('安装或登录状态已变化。请关闭窗口，重新核对。');
-    } else if (project_id !== undefined || body.report_at !== undefined || body.replace !== undefined || body.inherit !== undefined) {
+    } else if (project_id !== undefined || body.account !== undefined || body.report_at !== undefined || body.replace !== undefined || body.inherit !== undefined) {
       checkRepairSignIn(ledger, project_id, machine, machine_uid, executor);
       const report = nodes.reportedExecutors(String(machine));
       const item = report?.executors.find(e => e.executor === executor);
-      if (!report || body.report_at !== report.at || !item?.installed || signIns?.busy(String(machine), item.executor) ||
+      if (!report || body.report_at !== report.at || !freshRouterFacts(ledger)(report.at) || !item?.installed || signIns?.busy(String(machine), item.executor) ||
           body.replace !== !confirmedSignedOut(item)) throw new InputError('本机登录状态已变化。请关闭窗口，重新核对。');
-      if (body.inherit !== undefined) {
-        const group = inheritedGroup(body.inherit, project_id, executor);
+      if (body.inherit !== undefined || body.account !== undefined || body.replace) {
+        const group = body.inherit !== undefined ? inheritedGroup(body.inherit, project_id, executor)
+          : typeof body.account === 'string' && routerSubscriptions(ledger, String(project_id)).get(body.account);
         const live = reportedSubscription(item);
-        if (!nodes.connected(String(machine)) || group.members.some(member => !member.machine) ||
-            (body.replace && (!live || live === group.id)))
+        if (!group || group.executor !== executor || !nodes.connected(String(machine)) ||
+            group.members.some(member => !member.machine) || (body.replace && (!live || live === group.id)))
           throw new InputError('请重新核对目标机上的账号和登录状态。');
       }
     }

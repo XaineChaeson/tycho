@@ -93,8 +93,9 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
     const allowed = (!agent.machines.length && !agent.machines_gone) || agent.machines.some(m => m.uid === uid);
     const member = allowed && (node?.connected || agent.login_mode !== 'all')
       ? machine.logins?.find(login => login.executor === selected.executor) : undefined;
-    const matched = !local || Boolean(member?.id && (selected.member_ids?.includes(member.id) ?? selected.id === member.id));
-    const blocked = !allowed || (local && agent.login_mode !== 'all' && !matched && (!member?.id || !agent.logins.includes(member.id)));
+    const matched = Boolean(member?.id && (selected.member_ids?.includes(member.id) ?? selected.id === member.id));
+    const blocked = !allowed || (node?.scope?.executors && !node.scope.executors.includes(selected.executor)) ||
+      (local && agent.login_mode !== 'all' && !matched && (!member?.id || !agent.logins.includes(member.id)));
     const problem = blocked ? t('v1.router.scope')
       : !node?.connected ? t('v1.router.offline')
       : mode === 'machine' && (!node.capabilities?.lead_turns || (access === 'controller' && !node.capabilities.controller_turns))

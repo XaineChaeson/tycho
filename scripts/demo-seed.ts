@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
@@ -101,12 +102,15 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     logins: { 'work-claude': primaryLogin, 'mac-codex': secondaryLogin },
   });
 
+  // Bootstrap the scripted tasks, then expose the per-machine reports to the actual Console readers.
+  const bootstrap = signedInEverywhere();
+  const reports = new Map<string, NodeExecutorReport>();
   const service = await startService({
     dataDir,
     claude: [process.execPath, FAKE_CLAUDE],
     port: 0,
     connect: remote.connect,
-    reportedExecutors: signedInEverywhere(),
+    reportedExecutors: id => reports.get(id) ?? bootstrap(),
     reportedOutput: () => OUTPUT_AVAILABLE,
     dispatchIntervalMs: 20,
     watchIntervalMs: 20,
@@ -701,20 +705,22 @@ status: draft
                   { window: 'gateway_budget:demo-gateway:$75.00/$100', used: 0.25, resets_at: null },
                 ] } },
             ];
+      const report: NodeExecutorReport = { at: new Date().toISOString(), executors: execs.map(status => {
+        if (!status.logged_in) return status;
+        if (status.executor === 'codex') return { ...status, identity: {
+          quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test', planLabel: 'Plus',
+        } };
+        if (status.executor === 'claude' && id === gpuMachine.id) return { ...status, identity: {
+          quotaOwner: 'v1:' + 'c'.repeat(64),
+          accountLabel: 'design.review.and.release.coordination.for.remote.workstations@e***.test',
+        } };
+        return status;
+      }) };
+      reports.set(id, report);
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
         capabilities: { lead_turns: id !== winMachine.id, controller_turns: id === macMachine.id },
-        executors: { at: new Date().toISOString(), executors: execs.map(status => {
-          if (!status.logged_in) return status;
-          if (status.executor === 'codex') return { ...status, identity: {
-            quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test', planLabel: 'Plus',
-          } };
-          if (status.executor === 'claude') return { ...status, identity: {
-            quotaOwner: 'v1:' + (id === gpuMachine.id ? 'c' : 'd').repeat(64),
-            accountLabel: 'design.review.and.release.coordination.for.remote.workstations@e***.test',
-          } };
-          return status;
-        }) },
+        executors: report,
         skills: {
           digest: 'demo-skills', synced: [demoSkills[0]!.slug],
           native: {

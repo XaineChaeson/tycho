@@ -71,7 +71,9 @@ On a phone, scroll the long title separately to check the full machine name. The
 
 You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.
 
-If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. Inherited actions appear only for a verified subscription chosen upstream and allowed by the project. Automatic dispatch still chooses an account per turn. If the identity is unknown, recheck the machine. Before replacing a different login, check who relies on it.
+If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. Inherited actions appear only for a verified subscription chosen upstream and allowed by the project. Automatic dispatch still chooses an account per turn. Tycho checks availability each turn after you save. A local subscription login needs a confirmed identity for that turn. A subscription with both kinds of login can use a working managed login without a separate sign-in on every machine.
+
+A verified subscription can still need a check on the target machine. If its report is old, incomplete or shows a probe error, wait for a new report and select **Check Again**. **Replace Local Sign-in** appears only for a confirmed different subscription. This check reads the latest report the Host has received. Before replacing a login, check who relies on it.
 
 After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 

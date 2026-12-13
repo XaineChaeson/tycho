@@ -27,6 +27,13 @@ export function reportedSubscription(item: NodeExecutorStatus, auth = reportedAu
   return subscriptionId(item.executor, item.identity, item.identity?.routeLabel ?? null) ?? undefined;
 }
 
+export function routerExecutorView(item: NodeExecutorStatus, fresh: boolean) {
+  const auth_state = reportedAuthState(item);
+  const { quotaOwner: _owner, ...identity } = item.identity ?? {};
+  return { ...item, identity: item.identity && identity, auth_state,
+    subscription_id: fresh ? reportedSubscription(item, auth_state) : undefined };
+}
+
 export interface RouterSubscription { id: string; name: string; executor: string; members: Login[] }
 
 export type SubscriptionLedger = Pick<Ledger, 'loginPool' | 'listAccounts' | 'listMachineLogins' | 'loginStates'>;
@@ -76,10 +83,7 @@ export function subscriptionCandidate(group: RouterSubscription, machines: Reado
 }
 
 export function subscriptionMemberFits(ledger: Ledger, login: Login, ref: string, tier: string, status?: NodeExecutorStatus) {
-  if (login.machine) {
-    if (!status || reportedAuthState(status) !== 'signed_in' ||
-      subscriptionId(login.executor, status.identity, status.identity?.routeLabel ?? null) !== ref) return false;
-  }
+  if (login.machine && (!status || status.executor !== login.executor || reportedSubscription(status) !== ref)) return false;
   if (!tier) return true;
   const value = resolveTier(tier, login)?.value;
   if (!value || routerTierProblem(login.executor, tier, value)) return false;

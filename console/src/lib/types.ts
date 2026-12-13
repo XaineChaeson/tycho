@@ -859,6 +859,7 @@ export interface MachineExecutor {
 // What a machine last reported of its own executors, and when it asked them. Null on a
 // machine means it has not said yet — never that nothing is installed there.
 export interface MachineExecutors {
+  fresh?: boolean;
   at: string;
   executors: MachineExecutor[];
 }

@@ -144,3 +144,5 @@ After upgrading, open agent settings on a phone. Check that **Execution & Models
 Check the sign-in close button and the code field above the phone keyboard. Progress notifications only prompt a fresh read. Polling continues if the stream drops. If you close before cancellation is confirmed, check the original machine before starting again.
 
 Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.
+
+Update the Host and Console together. If the old Host cannot confirm report freshness, update it before checking again. If **Install and Authorize** gets no reply, stay on the page and select **Check Again** to read the installation record too. Wait for a pending job. If no record matches, verify the original machine before taking any action. A success record alone cannot restart authorization.

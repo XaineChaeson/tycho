@@ -18,6 +18,14 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     assert.equal(worker.selection, null);
     assert.ok([...tasks.tasks, ...tasks.children].some(task => task.title === title));
     const full = seedMap['/api/projects'].projects;
+    const report = id => seedMap['/api/machines'].machines.find(m => m.id === id).node.executors;
+    const member = id => report(id).executors.find(e => e.executor === 'claude');
+    assert.equal(report('linux-gpu-01').fresh, true);
+    assert.ok(member('linux-gpu-01').subscription_id);
+    assert.equal(member('linux-gpu-01').subscription_id, full.find(p => p.name === 'cluster').router.account);
+    assert.equal(report('macbook-pro').fresh, true);
+    assert.equal(member('macbook-pro').logged_in, true);
+    assert.equal(member('macbook-pro').subscription_id, undefined);
     const rail = seedMap['/api/projects?view=sidebar'].projects;
     assert.ok(full.some(project => project.name === personal));
     assert.deepEqual(rail.map(p => p.id), full.map(p => p.id));

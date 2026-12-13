@@ -1,7 +1,8 @@
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
-import { reportedSubscription } from './router-subscriptions.ts';
+import { freshRouterFacts } from './router-model.ts';
+import { routerExecutorView } from './router-subscriptions.ts';
 import { createRepairRequests } from './router-repair.ts';
 import { routerPreferences, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
@@ -3743,6 +3744,7 @@ export function createHttp(options: HttpOptions) {
   }
 
   interface MachineFleetBatch {
+    fresh: ReturnType<typeof freshRouterFacts>;
     managedCredentials: ReturnType<typeof managedCredentials>;
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
@@ -3757,6 +3759,7 @@ export function createHttp(options: HttpOptions) {
 
   function batchMachineFleet(): MachineFleetBatch {
     return {
+      fresh: freshRouterFacts(ledger),
       managedCredentials: managedCredentials(),
       roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
@@ -3931,12 +3934,9 @@ export function createHttp(options: HttpOptions) {
     const reported = options.nodes.reportedExecutors(machine.id);
     // Each read by this host's own declarations: whether it offers read-only, and whether its
     // version is one this host's commands work on.
-    const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
-      const item = judgedExecutor(entry);
-      const auth_state = reportedAuthState(item);
-      const { quotaOwner: _owner, ...identity } = item.identity ?? {};
-      return { ...item, identity: item.identity && identity, auth_state, subscription_id: reportedSubscription(item, auth_state) };
-    }) };
+    const fresh = (batch?.fresh ?? freshRouterFacts(ledger))(reported?.at);
+    const executors = reported && { ...reported, fresh,
+      executors: reported.executors.map(entry => routerExecutorView(judgedExecutor(entry), fresh)) };
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).
     const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));

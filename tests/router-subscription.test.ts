@@ -3,9 +3,14 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fixture, USER } from './helpers.ts';
+import { fixture, NODES_TUNED, USER, writeTokenFile } from './helpers.ts';
 import { projectRouterCandidates, subscriptionChoices, validateProjectRouter } from '../service/router-accounts.ts';
-import { routerTargetReader } from '../service/router-target-reader.ts';
+import { consoleApp } from './console-helpers.ts';
+import { createNodes } from '../service/nodes.ts';
+import { createLogins } from '../service/logins.ts';
+import { ADAPTERS } from '../adapters/all.ts';
+import type { RouterCandidate } from '../shared/router-candidates.ts';
+import { routerScopeChoice, routerTargetReader } from '../service/router-target-reader.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 
 test('seven endpoints, one subscription choice, one authorized login on the chosen machine', t => {
@@ -168,6 +173,14 @@ test('a stale report or a machine outside the project cannot take a subscription
   assert.equal(target().account_id, null);
   reports.get('old')!.at = new Date().toISOString();
   assert.equal(target().account_id, ledger.getMachineLogin('old', 'gemini')!.id);
+  const get = ledger.getMachine;
+  const restricted = t.mock.method(ledger, 'getMachine', (id: string) => {
+    const machine = get(id);
+    return machine && {...machine, scope:{project_id:projectId, executors:['claude']}};
+  });
+  assert.equal(target().account_id, null);
+  assert.match(target().problem ?? '', /不允许使用所选执行器/);
+  restricted.mock.restore();
   reports.get('old')!.executors[0]!.identity = { quotaOwner: 'unexpected' };
   assert.ok(target().problem);
   assert.equal(target().account_id, null);
@@ -185,4 +198,107 @@ test('an explicit remote login cannot be moved to the Host by offline fallback',
   const target = routerTargetReader(ledger, store)(projectId, null, { account, tier: '', source: 'project' });
   assert.equal(target.mode, 'queue');
   assert.match(target.problem ?? '', /离线/);
+});
+
+test('machine and project reads separate cached membership from what a new report proves for both scopes', async t => {
+  const f = fixture(t);
+  const {ledger, projectId} = f;
+  const nodes = createNodes({...NODES_TUNED, ledger, log:()=>{}});
+  const facts = {node_id:'aeaf000011112222', name:'workstation', hostname:'workstation', platform:'test'};
+  const machine = nodes.approve(nodes.register(facts).code, USER)!;
+  const abort = new AbortController();
+  const held = nodes.poll(machine.id, {facts, runs:[], capabilities:{lead_turns:true}}, abort.signal);
+  t.after(async () => { abort.abort(); await held; });
+  const {get, send, accounts, settings} = await consoleApp(t, {f,nodes});
+  const read = routerTargetReader(ledger, createLogins({ledger,accounts,executors:ADAPTERS}), nodes);
+  const projectPath = '/api/projects/' + projectId;
+  const project = async () => (await (await get(projectPath)).json() as {
+    project:{router_candidates:RouterCandidate[]; effective_runtime:ReturnType<typeof read>}
+  }).project;
+  const machines = async () => {
+    type Report = {fresh:boolean; executors:{subscription_id?:string;logged_in:boolean}[]};
+    const response = await (await get('/api/machines')).json() as {machines:{
+      id:string; node:{executors:Report}; logins:{id:string; configured:boolean; usable_here:boolean; can_route:boolean}[]
+    }[]};
+    const row = response.machines.find(m => m.id === machine.id)!;
+    assert.ok(!JSON.stringify(row).includes('quotaOwner'));
+    return row;
+  };
+  const identity = {quotaOwner:'v1:'+'1'.repeat(64)};
+  const report = (patch:Partial<NodeExecutorReport['executors'][number]>, at = new Date().toISOString()) =>
+    assert.ok(nodes.noteExecutors(machine.id,{at,executors:[{executor:'claude',installed:true,logged_in:true,version:'2.1.0',...patch}]}));
+  ledger.noteMachineIdentity(f.login.login.id, identity);
+  ledger.putMachineLogin({machine:machine.id, executor:'claude', tiers:{}}, USER);
+  report({identity}, new Date(0).toISOString());
+  const local = ledger.getMachineLogin(machine.id, 'claude')!.id;
+  const groups = async () => (await project()).router_candidates.filter(c => c.subscription);
+  const [group, duplicate] = await groups();
+  assert.ok(group && !duplicate);
+  assert.deepEqual(new Set(group.member_ids), new Set([local, f.login.login.id]));
+  settings.set('router.account', group.id, USER);
+  const placement = {placement_mode:'machine' as const, placement_machines:[machine.uid]};
+  const lead = ledger.createLead(projectId, {name:'build', charter:'scope', ...placement}, USER);
+  const save = async (account:string | null) => {
+    assert.equal((await send('PUT', projectPath, {...placement, router:{account, tier:null}})).status, 200);
+    assert.equal((await send('PUT', projectPath+'/leads/'+lead.id, {router_account:account})).status, 200);
+    assert.equal(ledger.getProject(projectId).router_account, account);
+    assert.equal(ledger.findLead(lead.id)?.router_account, account);
+  };
+  const check = async (account:string | null) => {
+    const view = (await project()).effective_runtime;
+    for (const target of [view, ...[null,lead.id].map(id => read(projectId,id,routerScopeChoice(ledger,projectId,id)))]) {
+      assert.equal(target.machineUid, machine.uid);
+      assert.equal(target.account_id, account);
+      assert.equal(!!target.problem, account === null);
+      assert.equal(target.substituted, null);
+    }
+  };
+  await save(group.id);
+  await check(null);
+  const stale = (await machines()).node.executors;
+  report({});
+  const unknown = await machines();
+  assert.ok(unknown.logins.some(l => l.id === local && l.configured && l.usable_here && l.can_route));
+  assert.equal(unknown.node.executors.executors[0]!.logged_in, true);
+  assert.equal(unknown.node.executors.executors[0]!.subscription_id, undefined);
+  assert.ok((await groups())[0]!.member_ids?.includes(local));
+  await check(null);
+  await save(null);
+  await check(null);
+  report({identity,error:'probe failed'});
+  assert.equal((await machines()).node.executors.executors[0]!.subscription_id, undefined);
+  assert.equal(stale.executors[0]!.subscription_id, undefined);
+  assert.equal(stale.fresh, false);
+  assert.equal(unknown.node.executors.fresh, true);
+  await check(null);
+  report({identity});
+  assert.equal((await machines()).node.executors.executors[0]!.subscription_id, group.id);
+  await check(local);
+  report({identity:{quotaOwner:'v1:'+'2'.repeat(64)}});
+  const wrong = (await machines()).node.executors.executors[0]!.subscription_id;
+  assert.ok(wrong && wrong !== group.id);
+  await check(null);
+  await save(group.id);
+  await check(null);
+  report({identity});
+  await check(local);
+  report({});
+  await save(local);
+  await check(local);
+  assert.equal((await send('PUT',projectPath,{placement_machines:[ledger.getMachine('h1')!.uid]})).status,400);
+  await check(local);
+
+  writeTokenFile(f.dir,'t1','synthetic-only');
+  ledger.noteIdentity('t1',identity);
+  await save(group.id);
+  assert.deepEqual((await groups())[0]!.machine_refs, []);
+  await check('t1');
+  report({credential:{adopted:false}});
+  await check(null);
+  report({identity,credential:{adopted:false}});
+  await check(local);
+  ledger.setProjectLogins(projectId,['t1'],USER);
+  await check(null);
+  report({logged_in:false,credential:{adopted:true}});
+  await check('t1');
 });

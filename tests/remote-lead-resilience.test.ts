@@ -793,7 +793,7 @@ test('concurrent router and lead on one machine can stop and complete independen
   assert.deepEqual(h.ledger.leadStops.list(), []);
 });
 
-for (const change of ['login identity', 'controller access']) {
+for (const change of ['login identity', 'controller access', 'missing identity', 'stale report', 'probe error']) {
   test(`a named account cannot reclaim the turn credential after changing ${change}`, async t => {
     const h = hostedLead(t);
     const { ledger, machine, projectId, defaults: { leadId } } = h;
@@ -804,9 +804,13 @@ for (const change of ['login identity', 'controller access']) {
     const logins = { list: () => ledger.listMachineLogins(), get: (id: string) => ledger.getMachineLoginById(id) };
     const group = projectRouterCandidates(ledger, logins, projectId).find(c => c.subscription)!;
     ledger.updateLead(leadId!, { router_account: group.id, local_access: 'controller' }, USER);
-    const nodes = { ...h.nodes, reportedExecutors: () => ({ at: new Date().toISOString(), executors: [
-      { executor: 'gemini', installed: true, logged_in: true, version: '1.5.9', identity },
-    ] }) };
+    let changed = false;
+    const nodes = { ...h.nodes, reportedExecutors: () => ({
+      at: new Date(changed && change === 'stale report' ? 0 : Date.now()).toISOString(),
+      executors: [{ executor: 'gemini', installed: true, logged_in: true, version: '1.5.9',
+        identity: changed && change === 'missing identity' ? undefined : identity,
+        ...(changed && change === 'probe error' && {error: 'probe failed'}) }],
+    }) };
     const remote = createRemoteLeadTurns({ ledger, nodes, logins, leadTurnAuth: h.auth, toolNamesFor: () => [] });
     const firstPoll = h.poll(undefined, undefined, true);
     const target = routerTargetReader(ledger, logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
@@ -822,10 +826,12 @@ for (const change of ['login identity', 'controller access']) {
       assert.ok(remote.credentialForTurn(start.turn_id, machine.id));
       h.auth.recordToolCall(start.turn_id);
       ledger.noteMachineIdentity(login.id, { quotaOwner: 'different-owner' });
-    } else ledger.updateLead(leadId!, { local_access: 'readonly' }, USER);
+    } else if (change === 'controller access') ledger.updateLead(leadId!, { local_access: 'readonly' }, USER);
+    else changed = true;
     const stale = remote.credentialForTurn(start.turn_id, machine.id);
     if (change === 'login identity') ledger.noteMachineIdentity(login.id, identity);
-    else ledger.updateLead(leadId!, { local_access: 'controller' }, USER);
+    else if (change === 'controller access') ledger.updateLead(leadId!, { local_access: 'controller' }, USER);
+    else changed = false;
     const restored = remote.credentialForTurn(start.turn_id, machine.id);
     h.report(start.id, { turn_id: start.turn_id, started: false, error: 'credential unavailable' });
     const result = await running;

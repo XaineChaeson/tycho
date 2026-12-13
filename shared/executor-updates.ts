@@ -117,6 +117,8 @@ export function confirmedSignedOut(item?: ExecutorAuthEvidence & {error?:string}
 
 export interface ExecutorUpdateJobView {
   install_project?: string;
+  // Correlates a lost HTTP response. Never accepted as approval or sent to the node.
+  install_request?: string;
   // Only an uninterrupted install can supply a report for the next sign-in. Null is final.
   install_report_at?: string | null;
   machine_uid?: string;

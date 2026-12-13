@@ -51,7 +51,7 @@ const available = (machine: Machine, executor: string) => machine.node.connected
 export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, executor: string, fixed?: Machine): Machine[] =>
   page.machines.filter(m => (!fixed || (m.uid === fixed.uid && m.id === fixed.id)) && isPermanentActiveMachine(m) && available(m, executor));
 
-export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean; inherit?: RepairInheritance});
+export type RepairSignIn = {project_id: string} & ({install_job: string; install_once: string} | {report_at: string; replace: boolean; account?: string; inherit?: RepairInheritance});
 
 export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false, repair }: {
   executor: string;
@@ -134,7 +134,8 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   // Executors with a `loginStatus` probe flip `logged_in` to true; executors without one (`logged_in === null`,
   // e.g. `agy`) are ready once the post-sign-in executor report arrives or models are already listed.
   const fresh = repair
-    ? machine?.uid === fixedMachine?.uid && executorAuthState(reported) === 'signed_in' && machine?.node.executors?.at !== reportAtBefore.current
+    ? machine?.uid === fixedMachine?.uid && machine?.node.executors?.fresh && executorAuthState(reported) === 'signed_in' &&
+      Date.parse(machine.node.executors.at) > Date.parse(reportAtBefore.current ?? '')
     : reported?.logged_in === null
     ? (machine?.node.executors?.at !== undefined && machine.node.executors.at !== reportAtBefore.current) || (own?.models?.list.length ?? 0) > 0
     : reported?.logged_in === true;
@@ -174,7 +175,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     if (repair && (busy || !machines.length)) return setError(t('mach.repair.lostSession'));
     if (machineId === null || starting) return;
     reportAtBefore.current = page.machines.find((each) => each.id === machineId)?.node.executors?.at;
-    setStarting(true);
+    if (!repair) setStarting(true);
     if (codeField.current) codeField.current.value = '';
     setHasCode(false);
     setGaveUp(false);
