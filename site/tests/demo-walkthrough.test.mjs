@@ -53,6 +53,15 @@ test('The browser opens the independent review, original run report and schedule
         await page.locator(surface).first().waitFor();
         if (surface.includes('dispatch-row')) {
           assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
+          await page.setViewportSize({ width: 390, height: 844 });
+          const first = page.locator(surface).first();
+          await first.waitFor();
+          assert.ok(await first.evaluate(row => {
+            const title = row.querySelector('[data-task-open] > span');
+            return title.clientWidth > 0 && title.scrollWidth <= title.clientWidth &&
+              row.querySelector('button[aria-expanded]').getBoundingClientRect().height >= 44;
+          }));
+          await page.setViewportSize({ width: 1440, height: 900 });
         }
         assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       }

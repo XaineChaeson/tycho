@@ -1388,3 +1388,44 @@ test('G10–G12: 1920×1080 列表虚拟化零行相交、底部插槽分页与�
     await page.close();
   }
 });
+
+test('390px 大字号下能读完同前缀标题，展开现场和子项的按钮互不挤占', async () => {
+  const browser = await chromium.launch({ channel, args: ['--blink-settings=minimumFontSize=20'] });
+  try {
+    for (const path of ['dispatch', `agents/${stage.activeProjectId}/work`]) {
+      const page = await browser.newPage({
+        storageState: signedIn, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+      });
+      await page.route('**/api/tasks?top=1', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        for (const [i, task] of json.tasks.entries()) {
+          task.title = `相同前缀的发布核验工作 · VerifyArchiveBeforePublishingWithChecksums · 第 ${i + 1} 组`;
+          task.thread_pinned = true;
+        }
+        await route.fulfill({ response, json });
+      });
+      await page.goto(`${stage.url}/#/${path}?view=list`);
+      const rows = page.locator('[data-slot="v1-dispatch-row"], [data-slot="v1-work-row"]');
+      await expect(rows).toHaveCount(4);
+      for (const row of await rows.all()) {
+        expect(await row.evaluate(el => {
+          const title = el.querySelector<HTMLElement>('[data-task-open] > span')!;
+          return title.clientWidth > 0 && title.scrollWidth <= title.clientWidth &&
+            el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(button => {
+              const { width, height } = button.getBoundingClientRect();
+              return width >= 44 && height >= 44;
+            });
+        })).toBe(true);
+      }
+      const parent = rows.filter({ has: page.locator('button[aria-expanded][aria-label*="相同前缀"]') }).first();
+      await parent.locator('button[aria-expanded]').first().tap();
+      await expect(page.locator('[data-slot="v1-inline-stream"]')).toBeVisible();
+      await parent.locator('button[aria-expanded]').nth(1).tap();
+      await expect.poll(() => rows.count()).toBeGreaterThan(4);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

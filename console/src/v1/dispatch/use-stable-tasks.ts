@@ -25,16 +25,14 @@ export function useStableTasks(
     }
     const known = new Set(order.ids);
     const kept = order.ids.filter(id => byId.has(id) || id === selectedTaskId);
+    // Neither a missing selection nor a history page just fetched is a row the user was reading.
+    const hold = filterKey !== null && holdNewRows && kept.some(id => byId.has(id));
     const fresh: string[] = [];
     for (const id of byId.keys()) {
       if (known.has(id)) continue;
       if (holdNewRows && appendedIds?.has(id)) kept.push(id);
       else fresh.push(id);
     }
-    // Explicit history belongs at the tail. Live arrivals wait only while
-    // reading a nonempty list, never on the graph or timeline.
-    // Overview and history can precede the first usable (possibly cached) listing.
-    const hold = filterKey !== null && holdNewRows && kept.length > 0;
     const ids = hold ? kept : [...fresh, ...kept];
     const changed = ids.length !== order.ids.length || ids.some((id, i) => id !== order.ids[i]);
     return { next: changed ? { filterKey, ids } : order, pending: hold ? fresh : [] };

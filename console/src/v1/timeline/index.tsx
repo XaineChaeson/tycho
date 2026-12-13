@@ -1,4 +1,5 @@
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { exitKindLabel, runStateLabel, taskStateLabel } from '@shared/labels.ts';
 import { toneOf } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
@@ -136,10 +137,14 @@ export function V1TimelinePanel({
   useLayoutEffect(() => {
     const el = ruler.current;
     if (!el) return;
-    if (el.clientWidth > 0) setRulerWidth(el.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') {
+      setRulerWidth(el.clientWidth || 360);
+      return;
+    }
+    // Commit the fractional measurement before the browser paints, without forcing layout at mount.
     const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.width > 0) setRulerWidth(entry.contentRect.width);
+      const width = entry?.contentRect.width ?? 0;
+      if (width > 0) flushSync(() => setRulerWidth(width));
     });
     observer.observe(el);
     return () => observer.disconnect();

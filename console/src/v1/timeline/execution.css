@@ -31,6 +31,8 @@
 }
 
 .execution-lane-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
   min-height: max(var(--lane-h), 52px);
 }
 
@@ -342,6 +344,21 @@
 }
 
 @container (max-width: 39rem) {
+  .execution-lane-row {
+    min-height: max(var(--lane-h), 95px);
+  }
+  .execution-lanes header button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .execution-lane .lane-track {
+    min-height: 44px;
+  }
+  .lane-track .execution-round-btn {
+    top: 0;
+    height: 44px;
+    padding-bottom: 4px;
+  }
   .execution-lanes-body {
     width: 100%;
     min-width: 0;
@@ -352,7 +369,7 @@
   .execution-lane .lane-label {
     position: static;
     grid-column: 1 / -1;
-    min-height: 0;
+    min-height: 44px;
     padding-inline-start: calc(12px + min(var(--lane-indent, 0px), 32px));
     background: transparent;
     border-inline-end: 0;

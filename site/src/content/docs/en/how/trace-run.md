@@ -5,7 +5,7 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
-Switch views to keep the same scope. Open List to read the tasks already in scope, even if the overview finishes loading first. Their status updates in place. The banner counts new arrivals until you choose **Merge into list**. History pages appear automatically when you load them. Switch to the graph to see why a closed parent still connects to an open task.
+Switch views to keep the same scope. Open List to read the tasks already in scope, even if the overview finishes loading first. Their status updates in place. While rows remain, the banner counts new arrivals until you choose **Merge into list**. Once the last row leaves the scope, new tasks appear immediately, even if you keep the previous task’s details open. On phones, titles wrap so you can read the final words. Tap the left arrow to expand the live stream, the numbered arrow to see subtasks, or the title to open details. History pages appear automatically when you load them. Switch to the graph to see why a closed parent still connects to an open task.
 
 <span id="step-graph"></span>
 

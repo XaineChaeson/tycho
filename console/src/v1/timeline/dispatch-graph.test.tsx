@@ -341,6 +341,7 @@ it('resizes the ruler and inline clocks without rebuilding task metadata', () =>
   }] });
   let reads = 0;
   Object.defineProperty(item, 'assignment', { get() { reads++; } });
+  const syncRead = vi.spyOn(Element.prototype, 'clientWidth', 'get');
   let resize!: (width: number) => void;
   vi.stubGlobal('ResizeObserver', class {
     constructor(callback: (entries: unknown[]) => void) {
@@ -354,6 +355,7 @@ it('resizes the ruler and inline clocks without rebuilding task metadata', () =>
       <V1TimelinePanel tasks={[item]} agentById={new Map()} scope="global" selectedTaskId={null}
         onSelectTask={() => {}} complete fromMs={now - 3600_000} toMs={now} />
     </I18nProvider>);
+    expect(syncRead.mock.instances.some(el => el instanceof Element && el.matches('.execution-ruler .track'))).toBe(false);
     const before = reads;
     expect(before).toBeGreaterThan(0);
     act(() => resize(60));
@@ -365,6 +367,7 @@ it('resizes the ruler and inline clocks without rebuilding task metadata', () =>
     expect(label.closest('button')!.getAttribute('aria-label')).toContain(label.textContent);
     expect(reads).toBe(before);
   } finally {
+    syncRead.mockRestore();
     vi.unstubAllGlobals();
   }
 });

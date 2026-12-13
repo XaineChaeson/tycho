@@ -152,3 +152,22 @@ it('uses a cached snapshot immediately and releases even selected positions on a
   expect(result.current.visibleTasks).toEqual([task('new'), task('history')]);
   expect(result.current.pendingNewCount).toBe(0);
 });
+
+it('does not count a missing selected id or a newly appended history page as a retained readable row', () => {
+  const history = new Set(['page']);
+  const { result, rerender } = renderHook(items => useStableTasks(items, 'open', 'a', true, history), {
+    initialProps: [task('a')],
+  });
+  const b = task('b');
+  rerender([b, b, task('page')]);
+  expect(result.current.visibleTasks).toEqual([b, task('page')]);
+  expect(result.current.pendingNewCount).toBe(0);
+  const returned = task('a', 'held');
+  rerender([task('page'), returned, b, task('c')]);
+  expect(result.current.visibleTasks).toEqual([b, returned, task('page')]);
+  expect(result.current.visibleTasks[1]).toBe(returned);
+  expect(result.current.pendingNewCount).toBe(1);
+  rerender([task('c')]);
+  expect(result.current.visibleTasks).toEqual([task('c')]);
+  expect(result.current.pendingNewCount).toBe(0);
+});

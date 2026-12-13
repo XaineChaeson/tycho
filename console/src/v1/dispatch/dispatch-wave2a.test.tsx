@@ -286,3 +286,48 @@ test('project switches reuse the shell snapshot, while a failed refresh preserve
   expect(document.querySelector('[data-slot=v1-work-row]')).toHaveTextContent('二号任务');
   expect(screen.queryByText('二号新到')).toBeNull();
 });
+
+for (const page of ['dispatch', 'agents/p1/work']) {
+  for (const gap of [false, true]) {
+    test(`${page} shows a new arrival when only the open inspector remains (empty interval: ${gap})`, async () => {
+      let selected = makeTask('a', '原任务', 'running', 2);
+      let tasks = [selected];
+      const { user } = open(`#/${page}?view=list`, ({ path }) => {
+        if (path === '/api/projects') return { projects: [{ id: 'p1', name: '测试项目', sources: [], logins: [], machines: [] }] };
+        if (path === '/api/tasks?top=1') return { tasks };
+        if (path === '/api/tasks/a') return { task: selected, work: selected, runs: [], children: [], inputs: [] };
+      });
+      const row = () => document.querySelector('[data-slot=v1-dispatch-row], [data-slot=v1-work-row]');
+      await user.click((await screen.findByText('原任务')).closest('button')!);
+      const inspector = await waitFor(() => {
+        const el = document.querySelector('[data-slot=v1-thread-cockpit]');
+        expect(el).toBeInTheDocument();
+        return el!;
+      });
+      const change = async (items: typeof tasks) => {
+        tasks = items;
+        await act(async () => shellStream().emit('changed', {}));
+      };
+      selected = makeTask('a', '原任务已关闭', 'done', 1, { closed_at: new Date().toISOString() });
+      if (gap) {
+        await change([]);
+        await waitFor(() => expect(document.querySelector('[data-slot=v1-open-empty]')).toBeInTheDocument());
+      }
+      const next = makeTask('b', '刚到的任务', 'running', 0);
+      await change(gap ? [next] : [selected, next]);
+      await waitFor(() => expect({
+        row: row()?.querySelector('[data-task-open]')?.getAttribute('data-task-open'),
+        empty: !!document.querySelector('[data-slot=v1-open-empty]'),
+        pending: screen.queryByText(/并入列表/)?.textContent,
+      }).toEqual({ row: 'b', empty: false, pending: undefined }));
+      expect(row()).not.toHaveTextContent('原任务');
+      expect(document.querySelector('[data-slot=v1-open-empty]')).toBeNull();
+      expect(screen.queryByText(/并入列表/)).toBeNull();
+      expect(inspector).toBeInTheDocument();
+      expect(location.hash).toContain('task=a');
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(inspector).not.toBeInTheDocument());
+      expect(row()).toHaveTextContent('刚到的任务');
+    });
+  }
+}

@@ -643,6 +643,7 @@ export default function V1DispatchPage() {
           />
         ) : (
           <DispatchTaskList
+            width={workspaceWidth - (showInspector ? effectiveInspectorWidth : 0)}
             tasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}

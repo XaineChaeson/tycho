@@ -11,31 +11,25 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BellOff,
   BellRing,
-  Check,
-  ChevronDown,
-  ChevronRight,
   Ellipsis,
   ExternalLink,
   SlidersHorizontal,
   Pin,
   PinOff,
-  Play,
   Search,
   Sparkles,
-  Square,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
-import { WorkInlineStream } from './inline-stream';
+import { useTaskRows } from './task-row';
 import { useWorkCopy } from './work-copy';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, tasksQuery } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
-import { orderedTasks, taskControls, taskElapsed, taskGroupOrder } from '../task-presentation';
+import { orderedTasks, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
@@ -43,13 +37,11 @@ import {
   isBareUlid,
   V1Badge,
   V1Button,
-  V1ConfirmDialog,
   V1Empty,
   V1ResizeHandle,
   V1SectionLabel,
-  V1StatusGlyph,
 } from '../primitives.tsx';
-import { useListClock, useTaskHierarchy, ChildToggle } from './task-hierarchy';
+import { useListClock, useTaskHierarchy } from './task-hierarchy';
 import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { Sheet, SheetTrigger, SheetContent } from '@/components/ui/dialog';
@@ -72,7 +64,6 @@ import {
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
-type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
 const DEFAULT_INSPECTOR_FLOOR = 560;
@@ -103,15 +94,6 @@ function writeWidth(w: number | null): void {
   }
 }
 
-const MICRO_TONE_CLASS: Record<CockpitTone, string> = {
-  running: 'text-[var(--state-running)]',
-  waiting: 'text-[var(--state-waiting)]',
-  failed: 'text-[var(--state-failed)]',
-  success: 'text-[var(--fg-tertiary)]',
-  review: 'text-[var(--state-review)]',
-  ended: 'text-[var(--fg-tertiary)]',
-};
-
 export default function V1AgentWorkPage() {
   const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
   const { t } = useI18n();
@@ -123,12 +105,7 @@ export default function V1AgentWorkPage() {
   const [savedWidth, setInspectorWidth] = useState(readWidth);
   const [maximized, setMaximized] = useState(false);
   const search = params.get('q') ?? '';
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-
   const rawView = params.get('view');
   const viewMode = executionView(rawView);
   const memberFilter = params.get('lead') || 'all';
@@ -316,15 +293,6 @@ export default function V1AgentWorkPage() {
     setParams(next, { replace: true });
   }
 
-  function toggleExpand(taskId: string): void {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(taskId)) next.delete(taskId);
-      else next.add(taskId);
-      return next;
-    });
-  }
-
   async function togglePin(task: Task): Promise<void> {
     try {
       await post(`/api/tasks/${encodeURIComponent(task.id)}/thread`, { pinned: !task.thread_pinned });
@@ -333,55 +301,6 @@ export default function V1AgentWorkPage() {
       // Ignore transient errors; user sees unchanged state.
     }
   }
-
-  async function runQuickAction(): Promise<void> {
-    if (!confirmAction || actionBusy) return;
-    setActionBusy(true);
-    setActionError(null);
-    try {
-      const archive = confirmAction.action === 'archive';
-      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${archive ? 'thread' : confirmAction.action}`, archive ? { archived: true } : {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
-        taskId: confirmAction.task.id,
-        projectId: agentId,
-      });
-      setConfirmAction(null);
-    } catch (err) {
-      setActionError(messageOf(err));
-    } finally {
-      setActionBusy(false);
-    }
-  }
-
-  const confirmCopy = (() => {
-    if (!confirmAction) return null;
-    const title = confirmAction.task.title;
-    if (confirmAction.action === 'archive') return {
-      title: t('v1.work.archiveThread'), description: title, confirmLabel: t('v1.work.archiveThread'), destructive: false,
-    };
-    if (confirmAction.action === 'interrupt') {
-      return {
-        title: t('v1.dispatch.confirmInterruptTitle'),
-        description: t('v1.dispatch.confirmInterruptDesc', { title }),
-        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
-        destructive: true,
-      };
-    }
-    if (confirmAction.action === 'resume') {
-      return {
-        title: t('v1.dispatch.confirmResumeTitle'),
-        description: t('v1.dispatch.confirmResumeDesc', { title }),
-        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
-        destructive: false,
-      };
-    }
-    return {
-      title: t('v1.dispatch.confirmAcceptTitle'),
-      description: t('v1.dispatch.confirmAcceptDesc', { title }),
-      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
-      destructive: false,
-    };
-  })();
 
   const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, containerWidth - MIN_CENTER_WIDTH);
   const inspectorWidth = savedWidth ?? Math.min(MAX_INSPECTOR_WIDTH, Math.max(DEFAULT_INSPECTOR_FLOOR, Math.round(containerWidth * 0.42)));
@@ -394,6 +313,7 @@ export default function V1AgentWorkPage() {
   const showInspector = Boolean(selectedTaskId) && containerWidth >= MIN_CENTER_WIDTH + MIN_INSPECTOR_WIDTH;
   const centerWidth = showInspector ? Math.max(MIN_CENTER_WIDTH, containerWidth - effectiveInspectorWidth) : containerWidth;
   const showRowMeta = centerWidth >= 740;
+  const { renderRow, confirm, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, selectTask, agentId);
   const showRowHoverActions = centerWidth >= 560;
 
   const selectedTaskSummary = useMemo(
@@ -402,86 +322,24 @@ export default function V1AgentWorkPage() {
   );
 
   function renderWorkRow(task: Task, snoozed: boolean): React.ReactNode {
-    const selected = selectedTaskId === task.id;
-    const expanded = expandedIds.has(task.id);
-    const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
     const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
     const rawLogin = task.assignment?.login_name ?? task.latest_run?.login_name ?? null;
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
-    const elapsed = taskElapsed(task, nowMs);
-    const micro = deriveTaskMicroProjection(task, copy);
-    const { isRunning, canResume, canAccept } = taskControls(task);
-
     return (
       <div key={task.id}>
-        <div
-          style={{ paddingInlineStart: 16 + 12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0) }}
-          data-slot="v1-work-row"
-          data-selected={selected ? 'true' : undefined}
-          className={cn(
-            'group/row flex min-h-[40px] items-center gap-2.5 px-4 py-1.5 text-[13px] transition-[background-color] duration-[75ms]',
-            selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
-          )}
-        >
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-label={expanded ? t('v1.dispatch.collapseStreamAria') : t('v1.dispatch.expandStreamAria')}
-            onClick={() => toggleExpand(task.id)}
-            className="-ml-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-          >
-            {expanded ? (
-              <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            ) : (
-              <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            )}
-          </button>
-
-          <ChildToggle task={task} hierarchy={hierarchy} />
-          <V1StatusGlyph state={task.summary?.dot ?? task.state} />
-
-          <button
-            type="button"
-            data-task-open={task.id}
-            onClick={() => selectTask(task.id)}
-            aria-current={selected ? 'true' : undefined}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-          >
-            <span className="min-w-0 truncate font-medium text-[var(--fg-primary)]" title={task.title}>
-              {task.title}
-            </span>
-            {roundCount > 0 ? (
-              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                {t('v1.dispatch.roundBadge', { count: roundCount })}
-              </span>
-            ) : null}
-            {task.thread_pinned ? (
-              <Pin className="size-3 flex-none text-[var(--fg-secondary)]" aria-hidden="true" />
-            ) : null}
-            {hasSubLeads && memberFilter === 'all' && task.lead_name ? (
-              <V1Badge tone="neutral">{task.lead_name}</V1Badge>
-            ) : null}
-          </button>
-
-          {/* Right metadata — container-aware so narrow split center never crushes task titles */}
-          {showRowMeta ? (
+        {renderRow(
+          task,
+          hasSubLeads && memberFilter === 'all' && task.lead_name ? (
+            <V1Badge tone="neutral">{task.lead_name}</V1Badge>
+          ) : null,
+          showRowMeta ? (
             <div className="flex flex-none items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)]">
               {executor ? <span className="text-[var(--fg-secondary)]">{executor}</span> : null}
               {loginLabel ? <span className="max-w-[110px] truncate">· {loginLabel}</span> : null}
               {tier ? <span>· {tierDisplayLabel(tier)}</span> : null}
             </div>
-          ) : null}
-
-          <div data-slot="v1-micro-projection" className="flex max-w-[196px] flex-none items-center justify-end gap-2">
-            <span className={cn('truncate text-[11px]', MICRO_TONE_CLASS[micro.tone])} title={micro.owner ? `${micro.stage} · ${micro.owner}` : micro.stage}>
-              {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
-            </span>
-            <span className="w-14 flex-none text-right font-mono text-[11px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
-              {elapsed}
-            </span>
-          </div>
-
+          ) : null,
           <Menu>
             <MenuTrigger asChild>
               <V1Button size="icon" variant="ghost" aria-label={t('common.more')} title={task.title}>
@@ -497,34 +355,11 @@ export default function V1AgentWorkPage() {
                 {snoozed ? <BellRing aria-hidden="true" /> : <BellOff aria-hidden="true" />}
                 {t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze')}
               </MenuItem>
-              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => {
-                setActionError(null);
-                setConfirmAction({ task, action: 'archive' });
-              }}>{t('v1.work.archiveThread')}</MenuItem>}
+              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => confirm(task, 'archive')}>{t('v1.work.archiveThread')}</MenuItem>}
             </MenuContent>
-          </Menu>
-          {showRowHoverActions ? (
-            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100">
-              {isRunning ? (
-                <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
-                  <Square className="size-2.5" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionInterrupt')}</span>
-                </V1Button>
-              ) : canResume ? (
-                <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'resume' }); }}>
-                  <Play className="size-2.5" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionResume')}</span>
-                </V1Button>
-              ) : canAccept ? (
-                <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'accept' }); }}>
-                  <Check className="size-2.5" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionAccept')}</span>
-                </V1Button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-        {expanded ? <WorkInlineStream task={task} /> : null}
+          </Menu>,
+          showRowHoverActions,
+        )}
         {hierarchy.expanded.has(task.id) && hierarchy.children.get(task.id)?.map(child => renderWorkRow(child, isSnoozed(child.id)))}
       </div>
     );
@@ -711,7 +546,7 @@ export default function V1AgentWorkPage() {
             }}
           />
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+          <div className="@container min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             {!visibleTasks.length && complete && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
               const items = hierarchy.groups[group];
@@ -787,19 +622,7 @@ export default function V1AgentWorkPage() {
         </>
       ) : null}
 
-      {confirmCopy ? (
-        <V1ConfirmDialog
-          open={confirmAction !== null}
-          title={confirmCopy.title}
-          description={confirmCopy.description}
-          confirmLabel={confirmCopy.confirmLabel}
-          destructive={confirmCopy.destructive}
-          busy={actionBusy}
-          error={actionError}
-          onConfirm={runQuickAction}
-          onClose={() => { if (!actionBusy) setConfirmAction(null); }}
-        />
-      ) : null}
+      {dialog}
     </div>
   );
 }
