@@ -22,7 +22,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { useTaskRows } from './task-row';
+import { TaskRow, useTaskRows } from './task-row';
 import { useWorkCopy } from './work-copy';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -313,7 +313,7 @@ export default function V1AgentWorkPage() {
   const showInspector = Boolean(selectedTaskId) && containerWidth >= MIN_CENTER_WIDTH + MIN_INSPECTOR_WIDTH;
   const centerWidth = showInspector ? Math.max(MIN_CENTER_WIDTH, containerWidth - effectiveInspectorWidth) : containerWidth;
   const showRowMeta = centerWidth >= 740;
-  const { renderRow, confirm, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, selectTask, agentId);
+  const { rowProps, confirm, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, selectTask, agentId);
   const showRowHoverActions = centerWidth >= 560;
 
   const selectedTaskSummary = useMemo(
@@ -328,19 +328,19 @@ export default function V1AgentWorkPage() {
     const tier = task.assignment?.tier ?? task.tier ?? null;
     return (
       <div key={task.id}>
-        {renderRow(
-          task,
-          hasSubLeads && memberFilter === 'all' && task.lead_name ? (
+        <TaskRow
+          {...rowProps(task)}
+          badges={hasSubLeads && memberFilter === 'all' && task.lead_name ? (
             <V1Badge tone="neutral">{task.lead_name}</V1Badge>
-          ) : null,
-          showRowMeta ? (
+          ) : null}
+          metadata={showRowMeta ? (
             <div className="flex flex-none items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)]">
               {executor ? <span className="text-[var(--fg-secondary)]">{executor}</span> : null}
               {loginLabel ? <span className="max-w-[110px] truncate">· {loginLabel}</span> : null}
               {tier ? <span>· {tierDisplayLabel(tier)}</span> : null}
             </div>
-          ) : null,
-          <Menu>
+          ) : null}
+          menu={<Menu>
             <MenuTrigger asChild>
               <V1Button size="icon" variant="ghost" aria-label={t('common.more')} title={task.title}>
                 <Ellipsis className="size-4" aria-hidden="true" />
@@ -357,9 +357,9 @@ export default function V1AgentWorkPage() {
               </MenuItem>
               {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => confirm(task, 'archive')}>{t('v1.work.archiveThread')}</MenuItem>}
             </MenuContent>
-          </Menu>,
-          showRowHoverActions,
-        )}
+          </Menu>}
+          quick={showRowHoverActions}
+        />
         {hierarchy.expanded.has(task.id) && hierarchy.children.get(task.id)?.map(child => renderWorkRow(child, isSnoozed(child.id)))}
       </div>
     );

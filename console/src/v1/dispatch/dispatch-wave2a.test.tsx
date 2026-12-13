@@ -1,7 +1,8 @@
 // Prevent done/abandoned noise on default open-only dispatch, conflicting filter state across views/drawer,
-// zero-active blank canvases, floating top-left Load More, and row jumping on pagination.
+// zero-active blank canvases, stale row actions, and unnecessary work on merge or pagination.
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import * as lifecycle from '../work/thread-lifecycle';
 import { deferred, go, IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
 
 const HOUR = 3600_000;
@@ -331,3 +332,44 @@ for (const page of ['dispatch', 'agents/p1/work']) {
     });
   }
 }
+
+test('merging a reversed arrival reuses unchanged rows but follows fresh data, children and URL', async () => {
+  const a = makeTask('a', '甲任务', 'ready', 2);
+  const b = makeTask('b', '乙任务', 'ready', 1);
+  const c = makeTask('c', '丙任务', 'ready', 0);
+  let snapshot = { tasks: [a, b], children: [] as ReturnType<typeof makeTask>[] };
+  const { user } = open('#/dispatch?view=list', ({ path }) => {
+    if (path === '/api/tasks?top=1') return snapshot;
+  });
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-task-open="${id}"]`)!;
+  const refresh = () => act(async () => { shellStream().emit('changed', {}); });
+  await screen.findByText('甲任务');
+  const original = button('a');
+  snapshot = { tasks: [c, b, a], children: [] };
+  await refresh();
+  const merge = await screen.findByRole('button', { name: /并入列表/ });
+  const projection = vi.spyOn(lifecycle, 'deriveTaskMicroProjection');
+  try {
+    await user.click(merge);
+    await screen.findByText('丙任务');
+    expect(new Set(projection.mock.calls.map(([task]) => task.id))).toEqual(new Set(['c']));
+    expect(button('a')).toBe(original);
+  } finally {
+    projection.mockRestore();
+  }
+  snapshot = {
+    tasks: [c, { ...b, title: '乙任务已更名' }, a],
+    children: [makeTask('d', '甲任务子项', 'held', 0, { parent_id: 'a' })],
+  };
+  await refresh();
+  await screen.findByText('乙任务已更名');
+  await user.click(await screen.findByRole('button', { name: /并入列表/ }));
+  await user.click(await screen.findByRole('button', { name: /展开子任务.*甲任务/ }));
+  await screen.findByText('甲任务子项');
+  await go('#/dispatch?view=list&q=任务&run=old');
+  await user.click(button('a'));
+  await waitFor(() => expect(new URLSearchParams(location.hash.split('?')[1]).get('task')).toBe('a'));
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  expect(params.get('q')).toBe('任务');
+  expect(params.has('run')).toBe(false);
+});

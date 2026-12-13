@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react';
-import { useCallback, useRef, type ReactNode } from 'react';
+import { memo, useCallback, useRef, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import { ProjectMark } from '@/components/bits';
@@ -22,7 +22,7 @@ import {
   V1Empty,
 } from '../primitives.tsx';
 
-import { useTaskRows } from '../work/task-row';
+import { TaskRow, type TaskRowProps, useTaskRows } from '../work/task-row';
 import { useListClock, useTaskHierarchy } from '../work/task-hierarchy';
 
 function isFailoverPlaced(task: Task): boolean {
@@ -56,7 +56,7 @@ export function DispatchTaskList({
   const tasks = hierarchy.rows;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const nowMs = useListClock(tasks);
-  const { expandedIds, renderRow, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, onSelectTask);
+  const { expandedIds, rowProps, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, onSelectTask);
 
   const useVirtual = tasks.length > 50;
   const virtualizer = useVirtualizer({
@@ -97,102 +97,9 @@ export function DispatchTaskList({
   const virtualItems = useVirtual ? virtualizer.getVirtualItems() : [];
   const renderVirtualized = useVirtual && virtualItems.length > 0;
 
-  function renderTaskRow(task: Task) {
+  function dispatchRow(task: Task) {
     const agent = task.project_id ? agentById.get(task.project_id) : undefined;
-    const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
-    const loginLabel = displayLoginOf(task, t('v1.dispatch.deletedLogin'));
-    const machine = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? null;
-    const tier = task.assignment?.tier ?? task.tier ?? null;
-    const failover = isFailoverPlaced(task);
-    const pr = pullRequestReading(task.latest_run?.receipt);
-    return renderRow(
-      task,
-      <>
-        {task.review_of_json ? (
-          <V1Badge tone="waiting">
-            <ShieldCheck className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.dispatch.reviewBadge')}</span>
-          </V1Badge>
-        ) : null}
-
-        {failover ? (
-          <V1Badge tone="waiting" title={t('v1.dispatch.failoverTitle')}>
-            <Zap className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.dispatch.failoverBadge')}</span>
-          </V1Badge>
-        ) : null}
-
-        {task.state === 'queued' && agent?.paused_at != null ? (
-          <V1Badge tone="waiting">
-            <Pause className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.dispatch.scopePausedBadge')}</span>
-          </V1Badge>
-        ) : null}
-
-        {/* i18n-ignore */}
-        {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
-          <V1Badge tone="failed" title={task.reason}>
-            <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.dispatch.breakerBadge')}</span>
-          </V1Badge>
-        ) : null}
-
-        {pr && 'url' in pr ? (
-          <span className="inline-flex flex-none items-center gap-0.5 font-mono text-[10.5px] font-medium text-[var(--state-success)]">
-            <GitPullRequest className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('v1.dispatch.prLinked')}</span>
-          </span>
-        ) : pr && 'problem' in pr ? (
-          <span
-            title={pr.problem}
-            className="inline-flex flex-none items-center text-[var(--state-failed)]"
-          >
-            <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
-          </span>
-        ) : null}
-      </>,
-      <>
-        <div data-dispatch-col="agent" className="flex w-28 flex-none items-center justify-end gap-1.5">
-          <ProjectMark
-            id={agent?.id}
-            name={agent?.name ?? t('v1.dispatch.unassignedProject')}
-            identity={agent?.identity}
-            className="size-3.5 rounded-[3px] text-[9px]"
-          />
-          <span className="min-w-0 truncate text-xs text-[var(--fg-secondary)]">
-            {agent?.name ?? t('v1.dispatch.unassignedProject')}
-          </span>
-        </div>
-
-        <div data-dispatch-col="executor" className="flex w-40 flex-none items-center justify-end gap-1 overflow-hidden">
-          {executor ? (
-            <span className="flex-none font-mono text-[11px] text-[var(--fg-primary)]">{executor}</span>
-          ) : null}
-          {loginLabel ? (
-            <span className="min-w-0 truncate text-[11px] text-[var(--fg-tertiary)]" title={loginLabel}>
-              · {loginLabel}
-            </span>
-          ) : null}
-        </div>
-
-        <div data-dispatch-col="machine" className="flex w-28 flex-none items-center justify-end gap-1.5 overflow-hidden">
-          {machine ? (
-            <span className="min-w-0 truncate font-mono text-[11px] text-[var(--fg-secondary)]" title={machine}>
-              {machine}
-            </span>
-          ) : (
-            <span className="font-mono text-[11px] text-[var(--fg-faint)]">
-              {t('v1.dispatch.unassignedMachine')}
-            </span>
-          )}
-          {tier ? (
-            <span className="flex-none text-[10.5px] text-[var(--fg-tertiary)]">
-              {tierDisplayLabel(tier)}
-            </span>
-          ) : null}
-        </div>
-      </>,
-    );
+    return <DispatchRow {...rowProps(task)} agent={agent} />;
   }
 
   return (
@@ -232,7 +139,7 @@ export function DispatchTaskList({
                   ref={virtualizer.measureElement}
                   className="border-b border-[var(--border-subtle)]"
                 >
-                  {renderTaskRow(task)}
+                  {dispatchRow(task)}
                 </div>
               );
             })}
@@ -240,7 +147,7 @@ export function DispatchTaskList({
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {tasks.map((task) => (
-              <div key={task.id}>{renderTaskRow(task)}</div>
+              <div key={task.id}>{dispatchRow(task)}</div>
             ))}
           </div>
         )}
@@ -259,3 +166,100 @@ export function DispatchTaskList({
     </>
   );
 }
+
+const DispatchRow = memo(function DispatchRow({ agent, ...props }: TaskRowProps & { agent?: Project }) {
+  const { t } = useI18n();
+  const { task } = props;
+  const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
+  const loginLabel = displayLoginOf(task, t('v1.dispatch.deletedLogin'));
+  const machine = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? null;
+  const tier = task.assignment?.tier ?? task.tier ?? null;
+  const failover = isFailoverPlaced(task);
+  const pr = pullRequestReading(task.latest_run?.receipt);
+  return (
+    <TaskRow {...props} badges={<>
+      {task.review_of_json ? (
+        <V1Badge tone="waiting">
+          <ShieldCheck className="size-3" strokeWidth={1.65} aria-hidden="true" />
+          <span>{t('v1.dispatch.reviewBadge')}</span>
+        </V1Badge>
+      ) : null}
+
+      {failover ? (
+        <V1Badge tone="waiting" title={t('v1.dispatch.failoverTitle')}>
+          <Zap className="size-3" strokeWidth={1.65} aria-hidden="true" />
+          <span>{t('v1.dispatch.failoverBadge')}</span>
+        </V1Badge>
+      ) : null}
+
+      {task.state === 'queued' && agent?.paused_at != null ? (
+        <V1Badge tone="waiting">
+          <Pause className="size-3" strokeWidth={1.65} aria-hidden="true" />
+          <span>{t('v1.dispatch.scopePausedBadge')}</span>
+        </V1Badge>
+      ) : null}
+
+      {/* i18n-ignore */}
+      {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
+        <V1Badge tone="failed" title={task.reason}>
+          <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
+          <span>{t('v1.dispatch.breakerBadge')}</span>
+        </V1Badge>
+      ) : null}
+
+      {pr && 'url' in pr ? (
+        <span className="inline-flex flex-none items-center gap-0.5 font-mono text-[10.5px] font-medium text-[var(--state-success)]">
+          <GitPullRequest className="size-3" strokeWidth={1.75} aria-hidden="true" />
+          <span>{t('v1.dispatch.prLinked')}</span>
+        </span>
+      ) : pr && 'problem' in pr ? (
+        <span
+          title={pr.problem}
+          className="inline-flex flex-none items-center text-[var(--state-failed)]"
+        >
+          <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+        </span>
+      ) : null}
+    </>} metadata={<>
+      <div data-dispatch-col="agent" className="flex w-28 flex-none items-center justify-end gap-1.5">
+        <ProjectMark
+          id={agent?.id}
+          name={agent?.name ?? t('v1.dispatch.unassignedProject')}
+          identity={agent?.identity}
+          className="size-3.5 rounded-[3px] text-[9px]"
+        />
+        <span className="min-w-0 truncate text-xs text-[var(--fg-secondary)]">
+          {agent?.name ?? t('v1.dispatch.unassignedProject')}
+        </span>
+      </div>
+
+      <div data-dispatch-col="executor" className="flex w-40 flex-none items-center justify-end gap-1 overflow-hidden">
+        {executor ? (
+          <span className="flex-none font-mono text-[11px] text-[var(--fg-primary)]">{executor}</span>
+        ) : null}
+        {loginLabel ? (
+          <span className="min-w-0 truncate text-[11px] text-[var(--fg-tertiary)]" title={loginLabel}>
+            · {loginLabel}
+          </span>
+        ) : null}
+      </div>
+
+      <div data-dispatch-col="machine" className="flex w-28 flex-none items-center justify-end gap-1.5 overflow-hidden">
+        {machine ? (
+          <span className="min-w-0 truncate font-mono text-[11px] text-[var(--fg-secondary)]" title={machine}>
+            {machine}
+          </span>
+        ) : (
+          <span className="font-mono text-[11px] text-[var(--fg-faint)]">
+            {t('v1.dispatch.unassignedMachine')}
+          </span>
+        )}
+        {tier ? (
+          <span className="flex-none text-[10.5px] text-[var(--fg-tertiary)]">
+            {tierDisplayLabel(tier)}
+          </span>
+        ) : null}
+      </div>
+    </>} />
+  );
+});

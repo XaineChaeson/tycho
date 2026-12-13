@@ -9,7 +9,7 @@
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { messageOf, post } from '@/lib/api';
@@ -342,7 +342,7 @@ export default function V1DispatchPage() {
     setParams(next, { replace: true });
   }
 
-  function updateParam(key: string, value: string | null, replace = true): void {
+  const updateParam = useCallback((key: string, value: string | null, replace = true) => {
     const next = new URLSearchParams(params);
     if (key === 'task') next.delete('run');
     if (key === 'agent') next.delete('project');
@@ -353,7 +353,8 @@ export default function V1DispatchPage() {
     if (!value || (key === 'status' && value === 'all')) next.delete(key);
     else next.set(key, value);
     setParams(next, { replace });
-  }
+  }, [params, setParams]);
+  const selectTask = useCallback((id: string) => updateParam('task', id), [updateParam]);
 
   const activeFilterCount =
     (statusFilter !== 'all' ? 1 : 0)
@@ -626,7 +627,7 @@ export default function V1DispatchPage() {
               ) : null}
             </div>
           ) : viewMode === 'graph' ? (
-            <DispatchGraph tasks={graphTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => updateParam('task', id)} />
+            <DispatchGraph tasks={graphTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel scope="global" complete={complete}
             fromMs={explicitStart}
@@ -647,7 +648,7 @@ export default function V1DispatchPage() {
             tasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
-            onSelectTask={(id) => updateParam('task', id)}
+            onSelectTask={selectTask}
             footer={history.enabled ? <EndedPageStatus history={history} /> : undefined}
           />
         )}
