@@ -33,7 +33,8 @@ Ask the lead to save `results/sample.zip` from the second run of last week's ben
 
 1. Find closed tasks with `list_tasks` and `states: ["done", "abandoned"]`. Use `get_task` to select a successful run and parse `registration` from its `artifacts_json`.
 2. Pass only `from_artifact` to `write_project_file`. Include `task_id`, `run_id`, `registration_id` (the registration's `id`) and one file entry's full relative `name`, `bytes` and `sha256`. Check the returned `source`, `bytes` and `sha256`. Recheck any replacement registration. External read-only turns cannot import files.
-3. Pass the returned `file.id` in the `file_ids` array of `create_task`. Ask the worker to check the snapshot listing for paths under `project-files/`. Duplicate names get separate files.
+3. Pass the returned `file.id` in `file_ids` on `create_task` or `continue_task`. The snapshot lists each ID, SHA-256 and path under `project-files/`. Later files with the same name get an ID suffix. Leads can look up the recorded `sha256` with `read_project_file` by ID.
+4. A missing, changed or over-limit copy puts the task on hold. Use `get_task` to find the file ID in `task.reason`. Restore the exact copy and call `resume_task`. To replace a file, remove its reference from the scope with `update_task` and attach the new ID with `continue_task`.
 
 Storage allows 15 MiB per file and 10 MiB for raster images. Dispatch defaults to 20 files and 10 MiB total. Split large batches. A single file over the dispatch limit can still be saved within storage limits. For larger files an authorized user can download the original from task details before cleanup. Pinning a project file does not extend the original's lifetime.
 

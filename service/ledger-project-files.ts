@@ -1,4 +1,5 @@
 // The release mark and the project copy must serialize on the same Host transaction.
+import { extractProjectFileIds } from '../runner/snapshot.ts';
 import { extname } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { readBoundArtifact } from './artifact-file.ts';
@@ -9,7 +10,7 @@ import { ulid } from './ids.ts';
 import { RUN_META_COLUMNS } from './ledger-run-queries.ts';
 import type { RunMetaRow } from './ledger.ts';
 import {
-  isProjectFileKind, isProjectFileOrigin, isRasterImageMime, MAX_IMAGE_FILE_BYTES, MAX_PROJECT_FILE_BYTES,
+  isImportedArtifact, isProjectFileKind, isProjectFileOrigin, isRasterImageMime, MAX_IMAGE_FILE_BYTES, MAX_PROJECT_FILE_BYTES,
   normalizeProjectFileName, normalizeProjectFileMime,
   readAttachedFile, removeProjectFileBytes, writeProjectFileBytes,
   type ProjectFileKind, type ProjectFileOrigin, type ProjectFileRow,
@@ -21,6 +22,36 @@ interface ArtifactSource extends ReleaseFile {
   task_id: string;
   run_id: string;
   registration_id: string;
+}
+
+type RequiredFile = Pick<ProjectFileRow, 'id' | 'size' | 'sha256'>;
+
+// A scope can contain a verbatim copy of the attachment block. Only the tool transaction
+// knows what was selected, and this evidence must survive deletion of the project file.
+function requiredFiles(db: Db, taskId: string): RequiredFile[] {
+  const row = db.get<{ detail_json: string }>(`SELECT detail_json FROM change INDEXED BY change_by_task_seq
+    WHERE task_id = ? AND action = 'task.require_files' ORDER BY seq DESC LIMIT 1`, taskId);
+  return row ? JSON.parse(row.detail_json).files : [];
+}
+
+export function bindTaskImports(db: Db, taskId: string, files: ProjectFileRow[] | undefined, ctx: Ctx) {
+  const selected = files?.filter(isImportedArtifact);
+  if (!selected?.length) return;
+  const required = new Map(requiredFiles(db, taskId).map(file => [file.id, file]));
+  for (const { id, size, sha256 } of selected) {
+    const previous = required.get(id);
+    if (previous && (previous.size !== size || previous.sha256 !== sha256)) throw new InputError(`转存文件 ${id} 已变更`);
+    required.set(id, { id, size, sha256 });
+  }
+  writeChange(db, 'task.require_files', ctx, { taskId }, { files: [...required.values()] });
+}
+
+export function pruneTaskImports(db: Db, task: { id: string; scope: string | null }, scope: string | null, ctx: Ctx) {
+  if (!task.scope?.includes('tycho-file://')) return;
+  const previous = requiredFiles(db, task.id);
+  const kept = new Set(extractProjectFileIds(scope));
+  const files = previous.filter(file => kept.has(file.id));
+  if (files.length !== previous.length) writeChange(db, 'task.require_files', ctx, { taskId: task.id }, { files });
 }
 
 export function projectFileStore(db: Db, write: Degraded['write'], heldOf: (run: RunMetaRow) => HeldArtifacts,
@@ -101,8 +132,7 @@ export function projectFileStore(db: Db, write: Degraded['write'], heldOf: (run:
           AND json_extract(detail_json, '$.name') = ?`, runId, registration_id, name);
         if (prior) {
           const row = db.get<ProjectFileRow>('SELECT * FROM project_file WHERE project_id = ? AND id = ?', projectId, prior.id);
-          if (!row || row.origin !== 'worker' || row.kind !== 'artifact' || row.mime !== 'application/octet-stream'
-            || row.retention !== 'project' || row.sha256 !== sha256
+          if (!row || !isImportedArtifact(row) || row.sha256 !== sha256
             || row.size !== bytes || !readAttachedFile(dataDir, row)) throw new InputError('已转存的项目文件已失效，未覆盖或重建');
           return row;
         }
@@ -129,5 +159,18 @@ export function projectFileStore(db: Db, write: Degraded['write'], heldOf: (run:
       throw err;
     }
   }
-  return { createProjectFile, importArtifact };
+  return {
+    createProjectFile, importArtifact,
+    requiredTaskFiles: (taskId: string) => requiredFiles(db, taskId),
+    listProjectFilesByIds(projectId: string, ids: readonly string[]): ProjectFileRow[] {
+      const unique = [...new Set(ids)];
+      if (unique.length === 0) return [];
+      const marks = unique.map(() => '?').join(', ');
+      return db.all<ProjectFileRow>(
+        `SELECT * FROM project_file WHERE project_id = ? AND id IN (${marks})`,
+        projectId,
+        ...unique,
+      );
+    },
+  };
 }

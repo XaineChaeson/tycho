@@ -13,6 +13,8 @@ Open the task, select a run and expand its frozen input. The current revision ca
 
 The host normally removes registered originals seven days after work ends. Before cleanup a lead can [save a file from a successful run in the same project](/tycho/en/how/trace-run/#reuse-file). The host checks the registration ID, full path, byte count and SHA-256 and records the source. Leads with access to project files can use the copy. Cleanup of the original leaves it intact. Retrying an import cannot restore a deleted copy.
 
+All imports selected through `file_ids` must pass verification before the worker starts. Ordinary attachments and links in prose can still be skipped. Continuing a task adds files to its selection. Dispatch limits apply to the combined scope.
+
 <span id="step-review"></span>
 
 ## Follow the review edge

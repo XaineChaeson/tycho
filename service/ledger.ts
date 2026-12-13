@@ -111,7 +111,7 @@ export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, ty
 import { createRouterCalls } from './router-calls.ts';
 import { createHistoryEvidence } from './history-evidence.ts';
 import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportBinding } from '../shared/report.ts';
-import { projectFileStore } from './ledger-project-files.ts';
+import { bindTaskImports, projectFileStore, pruneTaskImports } from './ledger-project-files.ts';
 import { projectFileCatalog, type CatalogQuery } from './project-file-catalog.ts';
 import { checkedReport, finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
@@ -5091,6 +5091,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         title: string;
         goal: string;
         scope?: string;
+        files?: ProjectFileRow[];
         acceptance?: string;
         loginId?: string;
         tier?: TierId;
@@ -5254,6 +5255,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(prefer === null ? {} : { prefer }),
           ...(binding ? { review_of: { task_id: binding.task_id, run_id: binding.run_id, revision: binding.revision, writers: binding.writers } } : {}),
         });
+        bindTaskImports(db, id, fields.files, ctx);
         return loadTask(id);
       });
     },
@@ -5408,6 +5410,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           else nextTt[taskId] = timeoutOverride;
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, nextTt);
         }
+        if (next.scope !== task.scope) pruneTaskImports(db, task, next.scope, ctx);
         writeChange(db, 'task.update', ctx, { taskId }, {
           fields: Object.keys(patch), revision,
           ...(changingPolicy ? { independent_review: !!nextReview, review_focus: nextFocus, owner_accept_required: !!nextOwner } : {}),
@@ -5836,17 +5839,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return db.all<ProjectFileRow>(
         'SELECT * FROM project_file WHERE project_id = ? ORDER BY updated_at DESC, id DESC',
         projectId,
-      );
-    },
-
-    listProjectFilesByIds(projectId: string, ids: readonly string[]): ProjectFileRow[] {
-      const unique = [...new Set(ids)];
-      if (unique.length === 0) return [];
-      const marks = unique.map(() => '?').join(', ');
-      return db.all<ProjectFileRow>(
-        `SELECT * FROM project_file WHERE project_id = ? AND id IN (${marks})`,
-        projectId,
-        ...unique,
       );
     },
 
@@ -6811,7 +6803,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       note: string,
       expectedRevision: number | undefined,
       ctx: Ctx,
-      options?: { title?: string; scope?: string },
+      options?: { title?: string; scope?: string; files?: ProjectFileRow[] },
     ): { id: string; queued: boolean; active: boolean } {
       return write(() => {
         if (isBlank(note)) throw new InputError('后续指令不能为空');
@@ -6833,6 +6825,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           );
           if (nextTitle !== undefined) task.title = nextTitle;
           if (nextScope !== undefined) task.scope = nextScope;
+          bindTaskImports(db, taskId, options?.files, ctx);
         }
         const hasActiveRun = activeRun(task) !== undefined;
         const isActiveState = task.state === 'queued' || task.state === 'running' || task.state === 'waiting_person';
@@ -7050,6 +7043,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         machine: Machine;
         snapshot: Record<string, unknown>;
         expectedRevision: number;
+        expectedScope?: string | null;
         expectedPauseEpoch?: PauseEpochToken;
         dispatchVersion?: string;
         dispatchNow?: number;
@@ -7086,6 +7080,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (fields.expectedPauseEpoch !== undefined) {
           policy.verifyCurrentPauseEpoch(fields.expectedPauseEpoch, task.project_id, task.lead_id ?? null);
         }
+        if (fields.expectedScope !== undefined && fields.expectedScope !== task.scope) throw new InputError('准备快照期间任务附件已变更');
         if (fields.expectedRevision !== task.revision) throw new InputError('快照按修订 ' + fields.expectedRevision + ' 准备，任务已是修订 ' + task.revision);
         const loginId = fields.login.id;
         const current = currentLogin(loginId);

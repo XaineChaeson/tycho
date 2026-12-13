@@ -314,6 +314,11 @@ export function writeProjectFileBytes(
   return { size: bytes.length, sha256 };
 }
 
+// Only explicit imports use this tuple. Automatic Worker previews keep their native MIME.
+export function isImportedArtifact(row: ProjectFileRow): boolean {
+  return row.origin === 'worker' && row.kind === 'artifact' && row.mime === 'application/octet-stream' && row.retention === 'project';
+}
+
 export function readAttachedFile(dataDir: string, row: ProjectFileRow): Buffer | null {
   if (row.origin !== 'worker' || row.mime !== 'application/octet-stream') {
     return readProjectFileBytes(dataDir, row.project_id, row.id);

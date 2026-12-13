@@ -11,7 +11,9 @@ import { test, type TestContext } from 'node:test';
 import type { ToolResult } from '../service/tool-schema.ts';
 import type { Scope } from '../service/tools.ts';
 import { pathToFileURL } from 'node:url';
-import { MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
+import { snapshotAttachments } from '../service/task-project-files.ts';
+import { createAcceptor } from '../service/accept.ts';
+import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
 import { registrationDir } from '../service/releases.ts';
 import { MAX_PROJECT_FILE_BYTES, projectFilePath, projectFilesDir, writeProjectFileBytes } from '../service/project-files.ts';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
@@ -138,6 +140,13 @@ test('earlier ZIPs on an abandoned task reach a new node after release expiry', 
       const file = snapshot.project_files!.find(file => file.id === id)!;
       const { bytes, sha256 } = inputs[index]!.source;
       const name = file.path.slice('project-files/'.length);
+      assert.equal(file.name, 'sample.zip');
+      assert.equal(name, index === 0 ? file.name : `sample-${id}.zip`);
+      assert.equal(file.sha256, sha256);
+      assert.ok(snapshot.brief.includes(`file_id=${id}，SHA-256=${sha256}`));
+      const info = JSON.parse(await call('read_project_file', { file_id: id }));
+      assert.equal(info.sha256, sha256);
+      assert.equal(info.readable_as_text, false);
       assert.deepEqual(sums.find((s: { name: string }) => s.name === name), { name, bytes, sha256 });
     }
   });
@@ -334,4 +343,133 @@ test('project retention and dispatch have independent inclusive byte and count c
   const ids = await Promise.all(many.map(id));
   assert.ok(!(await attach(ids.slice(0, 20))).isError);
   await refused(attach(ids), /20 个/);
+});
+
+test('MCP imports remain mandatory between queue admission and freezing, without blocking other tasks', async t => {
+  const f = fixture(t);
+  f.ledger.close();
+  const adapter = workerAdapter({});
+  const produce = `
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    for (const dir of ['a','b','c','d','e','f']) {
+      mkdirSync(join(process.argv[1], dir), { recursive: true });
+      writeFileSync(join(process.argv[1], dir, 'same.zip'), Buffer.from('${zip.toString('base64')}', 'base64'));
+    }
+    await import(process.argv[2]);`;
+  adapter.launch = () => ({ argv: [process.execPath, '--input-type=module', '-e', produce, ARTIFACTS_PLACEHOLDER, pathToFileURL(FAKE).href], env: {} });
+  const b = await bench(t, {}, { dataDir: f.dir, adapters: { claude: adapter } }, { hold: true });
+  writeTokenFile(f.dir, 't1', 'token-t1');
+  const { ledger, runner, settings } = b.host;
+  const { projectId, taskId } = b;
+  ledger.queueTask(taskId, USER);
+  const run = await until(() => ledger.listRunsMeta(taskId).find(r => r.state === 'ended'), '原件生成');
+  assert.equal(run.exit_kind, 'completed');
+  const accept = createAcceptor({ ledger, runner, dataDir: f.dir });
+  const result = await accept.accept(taskId, '通过', USER, { withoutReview: true });
+  assert.equal(result.problem, null);
+  const { call } = await router(t, { ...f, projectId, ledger });
+  const detail = JSON.parse(await call('get_task', { task_id: taskId }));
+  const reg = JSON.parse(detail.runs[0].artifacts_json).registration;
+  const ids: string[] = [];
+  for (const dir of ['a','b','c','d','e','f']) {
+    const name = dir + '/same.zip';
+    const file = reg.files.find((item: { name: string }) => item.name === name);
+    assert.deepEqual(file, { name, ...digest(zip) });
+    const from_artifact = { task_id: taskId, run_id: run.id, registration_id: reg.id, ...file };
+    ids.push(JSON.parse(await call('write_project_file', { from_artifact })).file.id);
+  }
+  const [a, missingRow, missingBytes, corrupt, changed, z] = ids as [string, string, string, string, string, string];
+  const file = (id: string) => projectFilePath(f.dir, projectId, id);
+  const create = async (file_ids: string[], scope?: string) =>
+    (await call('create_task', { title: '收件', goal: '核对', acceptance: '收齐', file_ids, scope })).match(/任务已创建并排队：([A-Z0-9]+)/)![1]!;
+  const ordinary = (body: Buffer) => {
+    const row = ledger.createProjectFile({ projectId, name: 'same.zip', mime: 'application/octet-stream', size: body.length,
+      sha256: digest(body).sha256, kind: 'upload', origin: 'owner' });
+    writeProjectFileBytes(f.dir, projectId, row.id, body);
+    return row.id;
+  };
+  // Keep the only machine slot occupied until every MCP reply and fault is recorded.
+  const release = join(f.dir, 'release-slot');
+  settings.set('dispatch.maxRunsPerMachine', 1, USER);
+  adapter.launch = workerAdapter({ waitFile: release }).launch;
+  const blocker = await create([]);
+  await until(() => ledger.getTask(blocker).state === 'running', '占满机器');
+  const rowTask = await create([a, missingRow, z]);
+  const continued = await create([a]);
+  await call('continue_task', { task_id: continued, note: '再加两件', file_ids: [missingBytes, z] });
+  const corruptTask = await create([a, corrupt, z]);
+  const changedTask = await create([changed]);
+  const countTask = await create([ordinary(zip), a, ordinary(zip), z]);
+  const totalTask = await create([ordinary(Buffer.alloc(1024 * 1024)), a]);
+  const opt = ordinary(zip);
+  const unrelated = await create([opt], '[项目参考文件]\n- same.zip (tycho-file://' + missingRow + ')');
+  const normal = await create([z, a, a]);
+  await call('continue_task', { task_id: taskId, note: '验收后续接', file_ids: [missingRow] });
+  const cases: [string, string, RegExp][] = [
+    [rowTask, missingRow, /不存在|失效/], [continued, missingBytes, /缺失|不符/],
+    [corruptTask, corrupt, /不符/], [changedTask, changed, /不符|变更/],
+    [countTask, z, /3 个/], [totalTask, a, /上限/],
+  ];
+  for (const [id] of cases) {
+    assert.equal(ledger.getTask(id).state, 'queued');
+    assert.equal(ledger.listRunsMeta(id).length, 0);
+  }
+  ledger.deleteProjectFile(projectId, missingRow);
+  rmSync(file(missingBytes));
+  const altered = Buffer.alloc(zip.length, 0xaa);
+  writeFileSync(file(corrupt), altered);
+  writeFileSync(file(changed), altered);
+  ledger.updateProjectFile(projectId, changed, { sha256: digest(altered).sha256 });
+  rmSync(file(opt));
+  settings.set('dispatch.maxProjectFiles', 3, USER);
+  settings.set('dispatch.maxProjectFilesMb', 1, USER);
+  writeFileSync(release, 'go');
+  const finished = (id: string) => until(() => ledger.listRunsMeta(id).find(r => r.state === 'ended'), '正常任务完成');
+  for (const id of [unrelated, normal]) assert.equal((await finished(id)).exit_kind, 'completed');
+  for (const [id] of cases) await until(() => ['held', 'ready', 'done'].includes(ledger.getTask(id).state), '确定派发结果');
+  for (const [id, invalid, reason] of cases) {
+    const task = JSON.parse(await call('get_task', { task_id: id })).task;
+    assert.equal(task.state, 'held');
+    assert.match(task.reason, new RegExp(invalid));
+    assert.match(task.reason, reason);
+    assert.equal(ledger.listRunsMeta(id).length, 0);
+    assert.equal(ledger.listChanges({ taskId: id }).filter(c => c.action === 'task.hold').length, 1);
+  }
+  await until(() => ledger.getTask(taskId).state === 'held', '已验收任务续接时也核对附件');
+  assert.match(ledger.getTask(taskId).reason!, new RegExp(missingRow));
+  assert.equal(ledger.listRunsMeta(taskId).length, 1);
+  writeFileSync(file(missingBytes), zip);
+  await call('resume_task', { task_id: continued });
+  const resumed = await finished(continued);
+  assert.equal(resumed.exit_kind, 'completed');
+  assert.deepEqual(ledger.readRunSnapshot(ledger.getRun(resumed.id)).project_files!.map(item => item.id), [a, missingBytes, z]);
+});
+
+test('a late continuation invalidates preparation, and only an explicit scope edit drops the binding', async t => {
+  const { f, call, save } = await setup(t);
+  const { ledger, projectId } = f;
+  const id = JSON.parse((await save()).content[0]!.text).file.id;
+  const task = f.queuedTask();
+  const args = { task_id: task.id, note: '追加', file_ids: [id] };
+  const leadId = ledger.createLead(projectId, { name: '另一分管' }, USER).id;
+  await refused(call('continue_task', args, { projectId, leadId }), /分管/);
+  const other = ledger.createProject({ name: '另一项目' }, USER);
+  const foreign = ledger.createTask({ projectId: other, title: '其他', goal: '核验' }, USER);
+  const attach = (ref: string) => refused(call('continue_task', { ...args, task_id: foreign.id, file_ids: [ref] },
+    { projectId: other }), /没有这个文件/);
+  assert.equal((await attach(id)).replace(id, 'unknown'), await attach('unknown'));
+  assert.ok(!(await call('continue_task', args)).isError);
+  assert.equal(ledger.getTask(task.id).revision, task.revision);
+  assert.throws(() => ledger.createRun(task.id, { ...f.login, expectedRevision: task.revision, expectedScope: task.scope }, USER), /附件已变更/);
+  assert.equal(ledger.listRunsMeta(task.id).length, 0);
+  const reopened = f.open();
+  const current = reopened.getTask(task.id);
+  assert.deepEqual(reopened.requiredTaskFiles(task.id), [{ id, size: zip.length, sha256: digest(zip).sha256 }]);
+  assert.throws(() => snapshotAttachments(reopened, current, join(f.dir, 'no-root'), assert.fail, 20, 10), err =>
+    err instanceof Error && err.message.includes(id) && err.message.includes('读取失败') && !err.message.includes(f.dir));
+  reopened.updateTask(task.id, { scope: '改用另一组材料' }, USER);
+  assert.deepEqual(reopened.requiredTaskFiles(task.id), []);
+  reopened.updateTask(task.id, { scope: current.scope! }, USER);
+  assert.deepEqual(reopened.requiredTaskFiles(task.id), []);
 });

@@ -33,7 +33,8 @@ description: "在「派发」或智能体的「线程」中选定一个任务标
 
 1. 用 `list_tasks` 指定 `states: ["done", "abandoned"]` 找已结束任务。用 `get_task` 选已成功结算的轮次，解析该轮 `artifacts_json` 的 `registration`。
 2. 调用 `write_project_file` 时只传 `from_artifact`。填入 `task_id`、`run_id`、`registration_id`（登记的 `id`）及同一条 `files` 的 `name`（含子目录）、`bytes`、`sha256`。检查返回的 `source`、`bytes`、`sha256`。登记更换后重新核对，外部只读回合无法转存。
-3. 把返回的 `file.id` 放进 `create_task` 的 `file_ids` 数组。让执行者按快照清单检查 `project-files/` 里的文件。同名文件会分开保存。
+3. 把返回的 `file.id` 放进 `create_task` 或 `continue_task` 的 `file_ids` 数组。快照清单逐件列出编号、SHA-256 和 `project-files/` 下的实际路径。同名时后续文件的路径会加编号。负责人可用 `read_project_file` 按编号查副本登记的 `sha256`。
+4. 如果排队后副本缺失、校验失败或超限，任务会挂起。用 `get_task` 查看 `task.reason` 里的文件编号。恢复原样后用 `resume_task` 继续。需要换件时用 `update_task` 在范围里移除失效引用，再用 `continue_task` 附上新编号。
 
 单件最多 15 MiB，位图最多 10 MiB。派发默认最多 20 件、合计 10 MiB。合计超限可分批。单件超过派发上限但符合保存上限时，可先长期保存。超过保存上限时，只能在清退前由有权用户从任务详情下载另存，固定项目文件不能延长原件保留期。
 

@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { inRange } from '../runner/snapshot.ts';
+import { resolveAttachments } from './task-project-files.ts';
 import { writeProjectText } from './project-text.ts';
 import {
   isTextFileMime,
   PROJECT_FILE_KINDS,
   readProjectFileBytes,
-  readAttachedFile,
+  isImportedArtifact,
   toProjectFileSummary,
   workerDeliverableMatcher,
 } from './project-files.ts';
@@ -843,7 +844,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           prefer_executor: { type: 'string', enum: [...EXECUTOR_IDS], nullable: true, description: `可选：软偏好优先使用的执行器（${EXECUTOR_IDS.join('、')}）。在本档 P1、P2 依次找可用且低于额度阈值的匹配登录，找不到就按常规顺序挑选；传 null 表示不偏好` },
           pin_thread: PIN_THREAD,
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' },
-          file_ids: { type: 'array', items: STRING, description: `可选：附带本项目文件（含文本、图片、PDF、数据集，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入快照 project-files/ 目录` },
+          file_ids: { type: 'array', items: STRING, description: `可选：附带本项目文件（含文本、图片、PDF、数据集，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入快照 project-files/ 目录。显式选择的转存文件须全部核验通过，否则挂起任务` },
           on_ready: { type: 'string', enum: ['notify_owner'], description: '可选：notify_owner 表示任务就绪时直接通知主人' },
           review_of: described('可选：审阅任务绑定的被审任务 id（本项目已结束过轮次的任务）'),
         },
@@ -882,11 +883,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             });
           }
         }
-        let effectiveScope: string | undefined = scope;
-        if (file_ids !== undefined && file_ids.length > 0) {
-          const projectId = requireProjectScope(here);
-          effectiveScope = formatTaskProjectFilesScope(scope, resolveAttachedProjectFiles(projectId, file_ids as string[]));
-        }
+        const files = attachments(here, file_ids);
+        const effectiveScope = formatTaskProjectFilesScope(scope, files);
         // What the review is bound to is what the host takes over now from the reviewed
         // round; the ledger makes the binding from it and from the round it holds.
         const registered = review_of === undefined ? undefined : await accept.register(review_of);
@@ -909,7 +907,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
-              projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, loginId: login_id, tier, independentReview: intent.independent_review, reviewFocus: intent.review_focus, ownerAcceptRequired: intent.owner_accept_required,
+              projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, files, loginId: login_id, tier, independentReview: intent.independent_review, reviewFocus: intent.review_focus, ownerAcceptRequired: intent.owner_accept_required,
               ...(args.route === undefined ? {} : { route: args.route.map((entry: { account: string; model?: string; effort?: string }) => {
                 const id = idOf(entry.account);
                 requireAllowed(here, id);
@@ -1313,21 +1311,17 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           task_id: STRING,
           note: described('发给现有任务的增量材料、新决策或补充指令。定义变更用 update_task。'),
           title: described('可选：为同一任务更新标题'),
-          file_ids: { type: 'array', items: STRING, description: `可选：追加附带本项目文件（含新上传的截图/文档，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入续接快照 project-files/ 目录` },
+          file_ids: { type: 'array', items: STRING, description: `可选：追加附带本项目文件（含新上传的截图/文档，最多 ${TASK_PROJECT_FILES_LIMIT} 个、总计 ${Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024))} MiB）写入续接快照 project-files/ 目录。显式选择的转存文件须全部核验通过，否则挂起任务` },
           expected_revision: { type: 'integer', description: '可选：乐观锁修订号' },
         },
         ['task_id', 'note'],
       ),
       run({ task_id, note, title, file_ids, expected_revision }, ctx, here) {
         const existing = ownTask(here, task_id);
-        let nextScope: string | undefined;
-        if (file_ids !== undefined && file_ids.length > 0) {
-          const projectId = requireProjectScope(here);
-          nextScope = formatTaskProjectFilesScope(existing.scope ?? undefined, resolveAttachedProjectFiles(projectId, file_ids as string[]));
-        }
+        const files = attachments(here, file_ids);
         const res = ledger.continueTask(task_id, note, expected_revision, ctx, {
           ...(typeof title === 'string' && title.trim() !== '' ? { title: title.trim() } : {}),
-          ...(nextScope !== undefined ? { scope: nextScope } : {}),
+          ...(files.length ? { scope: formatTaskProjectFilesScope(existing.scope ?? undefined, files), files } : {}),
         });
         return res.active
           ? `后续指令已排队：${task_id}，当前轮次结束后自动续跑（异步推进，无需本轮等待）`
@@ -1634,7 +1628,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'read_project_file',
-      description: '读取本项目里的一个文本类文件内容（文档、代码、JSON、CSV、Markdown、HTML、SVG 等）。二进制或位图图片不支持文本读取；用户发来的图片在消息回合里已直接作为视觉上下文提供。',
+      description: '读取本项目里的一个文本类文件内容（文档、代码、JSON、CSV、Markdown、HTML、SVG 等）。转存文件按编号返回账本登记的 sha256，二进制或位图图片不支持文本读取；用户发来的图片在消息回合里已直接作为视觉上下文提供。',
       inputSchema: object({
         file_id: described('文件编号（从 list_project_files 或消息附件说明获取）'),
         max_chars: { type: 'integer', description: `最多返回字符数，默认 ${DEFAULT_READ_FILE_CHARS}，上限 ${MAX_READ_FILE_CHARS}` },
@@ -1651,6 +1645,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (!isTextFileMime(file.mime)) {
           return json({
             file: summary,
+            ...(isImportedArtifact(file) ? { sha256: file.sha256 } : {}),
             readable_as_text: false,
             note: '二进制或图片文件不支持文本读取；图片会在用户发送消息时直接作为视觉上下文提供。',
           });
@@ -2127,30 +2122,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     toolCount: (projectId, scopeLeadId) => visibleTools((here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId }).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
   })(here.projectId, leadId);
 
-  // The project files one Task may carry: membership, the per-Task count, the bytes on disk and
-  // the total. create_task and continue_task attach the same way through this one check.
-  function resolveAttachedProjectFiles(projectId: string, fileIds: readonly string[]): { id: string; name: string }[] {
-    const uniqueIds = [...new Set(fileIds)];
-    const maxFiles = effectiveMaxProjectFiles();
-    const maxBytes = effectiveMaxProjectFilesBytes();
-    if (uniqueIds.length > maxFiles) {
-      throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
-    }
-    const dir = requireFilesDataDir();
-    const resolvedFiles: { id: string; name: string }[] = [];
-    let totalBytes = 0;
-    for (const fileId of uniqueIds) {
-      const file = ledger.getProjectFile(projectId, fileId);
-      if (!file) throw new InputError(`项目里没有这个文件：${fileId}`);
-      const bytes = readAttachedFile(dir, file);
-      if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在或内容不符`);
-      totalBytes += bytes.length;
-      if (totalBytes > maxBytes) {
-        throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
-      }
-      resolvedFiles.push({ id: file.id, name: file.name });
-    }
-    return resolvedFiles;
+  function attachments(here: Scope, ids?: string[]) {
+    return ids?.length ? resolveAttachments(ledger, requireProjectScope(here), ids, requireFilesDataDir(),
+      effectiveMaxProjectFiles(), effectiveMaxProjectFilesBytes()) : [];
   }
 
   return {
