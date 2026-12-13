@@ -511,9 +511,9 @@ for (const name of ['新建分组', '新建智能体']) {
       await input.fill('返回手机');
       await page.setViewportSize({ width: 839, height: 800 });
       const open = page.locator('#open-navigation');
-      await expect(open).toBeVisible();
       await expect(input).toHaveValue('返回手机');
       await page.keyboard.press('Escape');
+      await expect(open).toBeVisible();
       await expect(open).toBeFocused();
     } finally {
       await page.close();
