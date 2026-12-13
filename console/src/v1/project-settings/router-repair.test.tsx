@@ -818,6 +818,7 @@ test('a single status names the target, progress and what cancelling does', asyn
   expect(screen.queryByRole('button',{name:'重新核对'})).toBeNull();
   const stop=screen.getByRole('button',{name:'取消后续授权'});
   expect(stop).toHaveAccessibleDescription(/安装.*继续/);
+  expect(stop).toHaveClass('max-w-full', 'whitespace-normal');
   await task.user.click(stop);
   expect(status).toHaveFocus();
   expect(status).toHaveTextContent(/不再自动打开授权/);

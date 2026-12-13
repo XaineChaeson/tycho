@@ -259,7 +259,7 @@ export function RouterRepair({ matched, ...target }: Target & {matched: boolean}
     </p>
     {continuing && <>
       <span id={description}>{t('mach.repair.continueInstall')}</span>
-      <Button variant="ghost" className="min-h-10" aria-describedby={description} onClick={() => {
+      <Button variant="ghost" className="min-h-10 max-w-full whitespace-normal" aria-describedby={description} onClick={() => {
         status.current?.focus();
         install.cancel();
       }}>{t('mach.repair.cancel')}</Button>
