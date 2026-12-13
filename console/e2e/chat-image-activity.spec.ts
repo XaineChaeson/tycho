@@ -224,8 +224,10 @@ test('loading the first attachment preview leaves the chat and its reading posit
   await page.setViewportSize({ width: 390, height: 844 });
   const trigger = log().getByRole('button', { name: /放大查看图片：值班页面/ });
   const image = trigger.locator('img');
-  await page.locator('[data-scroll]').filter({ has: log() }).press('Home');
-  await expect(page.getByRole('button', { name: '回到底部' })).toBeVisible();
+  const pane = page.locator('[data-scroll]').filter({ has: log() });
+  await pane.press('Home');
+  // The reading indicator appears on keydown, before the compositor finishes scrolling.
+  await expect.poll(() => pane.evaluate(box => box.scrollTop)).toBe(0);
   await image.scrollIntoViewIfNeeded();
   await image.evaluate(async img => {
     await (img as HTMLImageElement).decode();
