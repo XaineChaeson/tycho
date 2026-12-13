@@ -39,6 +39,14 @@ Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab f
 
 Open the model button by the composer. Browse executors and pick a model. Reopen the menu to choose a supported reasoning effort. The selection applies from your next new message onward. Choose **Follow default** to clear it.
 
+The button shows the topic choice. Check the turn receipt for the current reply. Open the list for choices available to your next message.
+
+- **Refresh machine report** requests a new report from the target. **Refresh account models** reloads the account catalog. The picker updates when the result arrives.
+- **Check again** reads existing records. Wait for an offline machine to reconnect. For sign-in or version issues, open **Accounts & Nodes**. For missing access, check the login and placement in the agent or lead settings, then return and check again.
+- Press Esc to close the picker. Checking preserves the selection, draft, history and queued inputs. Choose **Follow default** only to clear a manual choice.
+
+Try a simulated refresh in the Frontend lead’s chat in the offline demo.
+
 Scroll up in the same chat after a change of executor, login or native context. Jumping to the latest message only scrolls. Your draft and delivery target stay in place.
 
 During a handoff, the lead checks task progress and tool acknowledgments separately. A queued task with an unconfirmed acknowledgment is already on record. The previous lead may have missed the tool response. Open the original task to check its progress before submitting again.

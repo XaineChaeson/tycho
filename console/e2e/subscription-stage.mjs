@@ -8,6 +8,7 @@ import { startService } from '../../service/main.ts';
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-subscription-'));
 const owner = { actor:'console' };
 const identity = { quotaOwner:'v1:' + 'b'.repeat(64), accountLabel:'reader@example.test' };
+const recheck = process.argv.includes('--recheck');
 const machine = 'workstation-b';
 const model = 'fixture-model';
 const tier = {kind:'content', text:JSON.stringify({model, effort:'high'})};
@@ -28,6 +29,17 @@ async function run() {
       db.setProjectRouter(project, db.getMachineLogin('host-a','gemini').id, 'standard', owner);
       db.setProjectPlacement(project, {placement_mode:'machine', placement_machines:[machine]}, owner);
       db.setWhitelist({console:['console']}, owner);
+      if (recheck) {
+        db.setProjectRouter(project, db.getMachineLogin(machine, 'gemini').id, 'standard', owner);
+        db.ensureSegment(project);
+        for (let i = 1; i <= 45; i++) {
+          const row = db.receiveMessage({projectId:project, channel:'console', actor:'console',
+            externalId:'review-' + i, text:'验收记录 ' + i + ' · 核对项目交接与执行状态'});
+          db.takeNextTurn(project);
+          db.finishMessage(row.id, 'processed');
+        }
+        db.setRouterModel(project, null, {executor:'gemini', model:'fixture-next', effort:'low'}, owner);
+      }
       db.putAccount({id:'worker',name:'托管 dsh',executor:'dsh',tiers:{}}, owner, 'fixture-ref');
       for (let i = 1; i <= 26; i++) db.createProject({ name:'资料整理与校对工作组 ' + i, category:'验收项目' }, owner);
     });
@@ -39,13 +51,20 @@ async function run() {
       version:'1.6.0', identity, models:{list:[{id:model, efforts:['high']},{id:'fixture-next',efforts:['low','high']},
         ...Array.from({ length: 40 }, (_, i) => ({ id: 'choice-' + i, efforts: ['low', 'high'] })),
       ]} }]};
+    if (recheck) {
+      report.at = '2000-01-01T00:00:00Z';
+      report.executors[0].models.list.push({id: '长目录测试-' + 'catalog'.repeat(9), efforts:['high']});
+    }
     let cursor, reply, confirmed;
     while (!abort.signal.aborted) {
       const cmd = await host.nodes.poll(machine, {facts:facts(machine), runs:[], cursor,
         capabilities:{lead_turns:true}, executors:report}, abort.signal);
       if (!cmd) continue;
       cursor = cmd.id;
-      if (cmd.kind === 'lead_turn_start') {
+      if (recheck && cmd.kind === 'probe') {
+        report.at = new Date().toISOString();
+        host.nodes.report(machine, cmd.id, true, report);
+      } else if (cmd.kind === 'lead_turn_start') {
         const login = host.ledger.currentContext(project, null)?.login_id;
         const correct = login === host.ledger.getMachineLogin(machine, 'gemini').id;
         const fields = JSON.parse(cmd.tier_text);

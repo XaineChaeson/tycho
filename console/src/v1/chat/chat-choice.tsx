@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
+import { Check, ChevronDown, History, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
-import { api, messageOf, post, put } from '@/lib/api';
+import { api, ApiError, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Conversation } from '@/lib/types';
@@ -107,21 +107,38 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const task = topic === undefined;
+  const requestedCheck = useRef<string | undefined>(undefined);
   const queryKey = ['chat-choice', url, topic];
   const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api<RouterModelView>(url, { signal }),
-    enabled: open || topic === undefined,
+    queryFn: async ({ signal }) => {
+      if (task) return api<RouterModelView>(url, { signal });
+      // Consume this intent once. Reconnects, focus and later opens are always reads.
+      const key = requestedCheck.current;
+      requestedCheck.current = undefined;
+      const timeout = AbortSignal.timeout(30_000);
+      const data = await api<RouterModelView>(url, {
+        signal: AbortSignal.any([signal, timeout]), cache: 'no-store',
+        ...(key && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic, key }) }),
+      });
+      timeout.throwIfAborted();
+      if (data.topic !== undefined && data.topic !== topic) throw new Error(t('chat.changed'));
+      return data;
+    },
+    enabled: open || task,
+    ...(!task && { staleTime: 0, gcTime: 0, networkMode: 'always' as const }),
     retry: false,
   });
-  const view = query.data ?? initial;
+  const view = task ? query.data ?? initial : query.isSuccess && !query.isFetching ? query.data : undefined;
   const selection = view?.selection;
   const current = selection?.executor ?? view?.executor;
-  const label =
-    [current, view?.requested?.model, view?.requested?.effort]
+  const saved = (query.data ?? initial)?.selection;
+  const label = !task && saved === null ? t('chat.reset') :
+    (task ? [current, view?.requested?.model, view?.requested?.effort] : [saved?.executor, saved?.model, saved?.effort])
       .filter(Boolean)
       .map((x) => humanizeDisplayPath(x!))
-      .join(' · ') || t('router.choice.default');
+      .join(' · ') || t(task ? 'router.choice.default' : 'router.choice.unknown');
   const groups = open ? view?.groups ?? [] : [];
   const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
   const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
@@ -129,7 +146,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const expanded = draft && group?.models.includes(draft) ? draft : undefined;
   const title = t('chat.pick');
   async function select(value: RouterModel | null) {
-    if (pending) return;
+    if (pending || (!task && !view)) return;
     setPending(true);
     setError('');
     try {
@@ -146,6 +163,30 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       setPending(false);
     }
   }
+  const recover = !task && (query.isError || (view && (view.problem !== null || !group)));
+  const checking = !task && query.isFetching && !!query.data?.problem;
+  const action = !query.error ? query.data?.check?.kind : undefined;
+  function recheck() {
+    if (pending || query.isFetching) return;
+    setError('');
+    setBrowse(undefined);
+    requestedCheck.current = view?.check?.key;
+    void query.refetch({ cancelRefetch: false });
+  }
+  function notice() {
+    if (pending || query.isFetching) return t(task || pending ? 'common.loading' : 'chat.checking');
+    if (!task && query.error) {
+      if (query.error.name === 'TimeoutError') return t('chat.timeout');
+      if (query.error instanceof ApiError && query.error.status === 403) return t('chat.denied');
+      return query.error.message === t('chat.changed') ? t('chat.changed') : t('chat.failed');
+    }
+    if (error && (task || !view?.issue)) return humanizeDisplayPath(error);
+    if (view?.issue) return t(view.issue);
+    if (!task && !group && view?.topic === undefined) return t('chat.legacy');
+    if (view?.problem || query.error) return humanizeDisplayPath(view?.problem || messageOf(query.error));
+    if (!group) return t('chat.empty');
+    return !expanded && selection?.effort ? t('chat.effortReset') : null;
+  }
   function effortOptions(model: ModelOption) {
     return (
       <fieldset ref={expanded ? revealEfforts : undefined} className="flex min-w-0 flex-wrap gap-1 py-2">
@@ -157,7 +198,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
             key={effort}
             type="button"
             className={option}
-            aria-pressed={model === chosen && effort === view?.requested.effort}
+            aria-pressed={model === chosen && effort === (task ? view?.requested.effort : selection?.effort)}
             onClick={() => void select({ executor: group!.executor, model: model.id, effort })}
           >
             {effort}
@@ -171,6 +212,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       open={open}
       title={title}
       onOpenChange={(next) => {
+        if (!task && !next) void client.cancelQueries({ queryKey });
         setOpen(next);
         setBrowse(undefined);
         setError('');
@@ -188,7 +230,26 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       }
     >
       {open && <fieldset disabled={pending} className="min-w-0">
-        <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
+        {!recover && !checking && (
+          <p className="px-2.5 py-2 text-xs leading-relaxed text-[var(--fg-secondary)]">{t('chat.apply')}</p>
+        )}
+        {!task && (
+          <div className="grid min-w-0 gap-2 px-2.5 py-2 text-sm leading-normal wrap-anywhere">
+            {(recover || checking) && saved && <p className="font-medium text-balance">{t('chat.saved', { value: label })}</p>}
+            <div role="status" className="text-[var(--fg-secondary)]">{notice()}</div>
+            {(recover || checking) && (
+              <button
+                type="button"
+                className={option + ' min-h-11 w-fit bg-[var(--cta-bg)] font-medium text-[var(--cta-fg)] hover:bg-[var(--cta-hover)]'}
+                aria-disabled={checking}
+                onClick={recheck}
+              >
+                <RefreshCw size={15} aria-hidden />
+                {t(action === 'machine' ? 'chat.probe' : action === 'catalog' ? 'chat.catalogCheck' : 'chat.recheck')}
+              </button>
+            )}
+          </div>
+        )}
         {groups.length > 1 && (
           <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
             {groups.map((g) => (
@@ -210,7 +271,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
               <button
                 className={option + ' justify-between'}
                 type="button"
-                aria-pressed={m === chosen}
+                aria-pressed={m === chosen && (task || !!selection?.model)}
                 aria-expanded={m.requiresEffort && m === expanded}
                 onClick={() => {
                   if (m.requiresEffort) setBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
@@ -218,7 +279,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
                 }}
               >
                 {humanizeDisplayPath(m.id)}
-                {m === chosen && <Check size={15} aria-hidden />}
+                {m === chosen && (task || !!selection?.model) && <Check size={15} aria-hidden />}
                 {m.requiresEffort && (
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
                     {t('chat.chooseEffort')}
@@ -231,20 +292,12 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
           ))}
         </div>
         {!expanded && !!chosen?.efforts?.length && effortOptions(chosen)}
-        <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">
-          {pending || query.isFetching
-            ? t('common.loading')
-            : error || query.error || view?.problem
-              ? humanizeDisplayPath(error || view?.problem || messageOf(query.error))
-              : !group
-                ? t('chat.empty')
-                : !expanded && selection?.effort
-                  ? t('chat.effortReset')
-                  : null}
-        </div>
+        {task && <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">{notice()}</div>}
         <button
-          className={option + ' mt-1 w-full text-[var(--accent)]'}
+          className={option + ' mt-1 w-full ' + (recover || checking ? 'text-[var(--fg-secondary)]' : 'text-[var(--accent)]')}
           type="button"
+          disabled={!task && !view}
+          aria-pressed={task ? undefined : selection === null}
           onClick={() => void select(null)}
         >
           <RotateCcw size={14} aria-hidden />

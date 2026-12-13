@@ -32,6 +32,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     // One project in the shape a save answers with, so a page reading a single project gets the

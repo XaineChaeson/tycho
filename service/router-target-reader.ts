@@ -348,7 +348,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
   ) => {
     const selection = includeModels ? ledger.routerModel(projectId, leadId) : ledger.turnModel(projectId, leadId);
     const target = resolve(projectId, leadId, choice, selection);
-    const machine = target.machineId ?? ledger.hostMachine();
+    const machine = browse && target.mode === 'queue' ? undefined : target.machineId ?? ledger.hostMachine();
     const login = target.account_id
       ? logins.get(target.account_id)
       : !choice.account && machine && target.mode === 'host'
@@ -402,7 +402,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     return {
       ...target,
       problem,
-      ...(selection && login && !target.account_id
+      ...((selection || browse) && login && !target.account_id
         ? { account_id: login.id, executor: login.executor, account_name: login.name }
         : {}),
       ...(plan

@@ -313,6 +313,17 @@ export default function activateDemo(INITIAL, locale) {
 
     if (parsed.pathname.endsWith('/chat-model')) {
       const view=db[pathWithQuery];
+      if (view?.check) {
+        const lead = parsed.searchParams.get('lead');
+        const topic = db[parsed.pathname.replace('/chat-model','/conversation?meta_only=1&lead=') + lead]?.segment ?? null;
+        if (method === 'GET') return jsonRes({ ...view, topic, issue:'chat.issue.stale',
+          problem:english ? 'Machine report expired' : '机器报告已过期', groups:[], models:[] });
+        if (method === 'POST') {
+          if (body.key !== view.check.key || body.topic !== topic) return unsupported();
+          delete view.check;
+          return jsonRes({ ...view, topic });
+        }
+      }
       if(method==='GET')return jsonRes(view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null});
       if (method !== 'PUT') return unsupported();
       if (body.history !== undefined) {
