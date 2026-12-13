@@ -21,6 +21,8 @@ Switch to the swimlane timeline. Parent and child tasks nest hierarchically in c
 
 Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it.
 
+You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
+
 <span id="step-report"></span>
 
 ## Verify and share the selected run

@@ -18,9 +18,9 @@ const option =
 const panel =
   'z-[70] overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
 
-// The picker returns focus asynchronously. A draft the user has already resumed takes priority.
-function keepDraftFocus(event: Event) {
-  if (document.activeElement instanceof HTMLTextAreaElement) event.preventDefault();
+// Radix returns focus after unmount. Do not override a newer focus choice.
+function respectCurrentFocus(event: Event) {
+  if (document.activeElement && document.activeElement !== document.body) event.preventDefault();
 }
 
 function ChoicePanel({
@@ -58,7 +58,7 @@ function ChoicePanel({
         <Dialog.Portal container={container}>
           <Dialog.Overlay className="fixed inset-0 z-[69] overflow-hidden overscroll-contain bg-overlay" />
           <Dialog.Content
-            onCloseAutoFocus={keepDraftFocus}
+            onCloseAutoFocus={respectCurrentFocus}
             aria-describedby={undefined}
             className={
               panel +
@@ -81,7 +81,7 @@ function ChoicePanel({
       <Popover.Trigger asChild ref={button}>{trigger}</Popover.Trigger>
       <Popover.Portal container={container}>
         <Popover.Content
-          onCloseAutoFocus={keepDraftFocus}
+          onCloseAutoFocus={respectCurrentFocus}
           side="top"
           align="start"
           sideOffset={8}

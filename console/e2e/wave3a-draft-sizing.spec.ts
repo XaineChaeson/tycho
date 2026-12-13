@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test as base, type Locator } from '@playwright/test';
+import { expect, test as base, type Locator, type Page } from '@playwright/test';
 
 type Stage = {
   project: string;
@@ -269,24 +269,29 @@ test('Chinese composition spans dispatch layout changes and a shorter touch view
   await expect(sheet).toHaveCount(0);
   await cdp.send('Input.insertText', { text: '吗' });
   await expect(box).toHaveValue('前你你后吗');
-  // Re-enter the draft after the picker disappears, before its queued focus return.
-  await box.locator('xpath=ancestor::form').locator('button[aria-haspopup=dialog]').click();
-  const picker = page.locator('[role=dialog][data-state=open]');
-  await picker.evaluate(panel => {
-    const draft = document.querySelector<HTMLTextAreaElement>('[data-slot="v1-dispatch-inspector"] textarea')!;
-    const observer = new MutationObserver(() => {
-      if (panel.isConnected) return;
-      observer.disconnect();
-      draft.focus();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    panel.addEventListener('focusScope.autoFocusOnUnmount', () => { draft.dataset.pickerClosed = 'true'; });
-  });
-  await page.keyboard.press('Escape');
-  await expect(box).toHaveAttribute('data-picker-closed', 'true');
-  await expect(box).toBeFocused();
+  const form = box.locator('xpath=ancestor::form');
+  await dismissInto(page, form.getByRole('button', { name: /选择执行器和模型/ }), box);
   await page.close();
 });
+
+// Move focus in the gap between DOM removal and the picker's deferred focus return.
+async function dismissInto(page: Page, trigger: Locator, target: Locator) {
+  const next = await target.elementHandle();
+  await trigger.click();
+  const panel = page.locator('[role=dialog][data-state=open]');
+  await panel.evaluate((content, control) => {
+    const removed = new MutationObserver(() => {
+      if (content.isConnected) return;
+      removed.disconnect();
+      control.focus();
+    });
+    removed.observe(document.body, { childList: true, subtree: true });
+    content.addEventListener('focusScope.autoFocusOnUnmount', () => { control.dataset.pickerClosed = 'true'; });
+  }, next);
+  await page.keyboard.press('Escape');
+  await expect(target).toHaveAttribute('data-picker-closed', 'true');
+  await expect(target).toBeFocused();
+}
 
 test('desktop keyboard and accessibility tree reach the editor, and an open picker follows the sheet', async ({ page, stage }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -298,6 +303,8 @@ test('desktop keyboard and accessibility tree reach the editor, and an open pick
   const panel = page.locator('[role=dialog][data-state=open]');
   const cdp = await page.context().newCDPSession(page);
   await trigger.focus();
+  const before = await cdp.send('Accessibility.getFullAXTree');
+  expect(before.nodes.some(n => !n.ignored && n.role?.value === 'textbox' && /向该线程补充/.test(n.name?.value))).toBe(true);
   await page.keyboard.press('Tab');
   await expect(box).toBeFocused();
   const { nodes } = await cdp.send('Accessibility.getFullAXTree');
@@ -332,36 +339,28 @@ test('desktop keyboard and accessibility tree reach the editor, and an open pick
   await expect(box).toBeVisible();
 });
 
-test('the picker cannot reclaim focus after the user has moved to another control', async ({ page, stage }) => {
-  await page.goto(stage.url + stage.login);
-  await page.getByRole('button', { name: '进入' }).click();
-  const base = stage.url + '/#/agents/' + stage.wave2.chatId;
-  for (const route of ['/work?task=' + stage.wave2.cardId, '/chat']) {
-    await page.goto(base + route);
-    const box = page.getByRole('textbox', { name: route === '/chat' ? /发消息给/ : /向该线程补充/ });
-    const form = box.locator('xpath=ancestor::form');
-    await box.fill('保留输入');
-    const trigger = form.locator('button[aria-haspopup=dialog]').filter({ hasText: /.+/ }).first();
-    const panel = page.locator('[role=dialog][data-state=open]');
-    await trigger.click();
-    await expect(panel).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(trigger).toBeFocused();
-    for (const target of [box, form.locator('button[type=submit]')]) {
+for (const width of [1440, 390]) {
+  test(`the picker respects a new focus target at ${width}px`, async ({ page, stage }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(stage.url + stage.login);
+    await page.getByRole('button', { name: '进入' }).click();
+    const base = stage.url + '/#/agents/' + stage.wave2.chatId;
+    for (const route of ['/work?task=' + stage.wave2.cardId, '/chat']) {
+      await page.goto(base + route);
+      const box = page.getByRole('textbox', { name: route === '/chat' ? /发消息给/ : /向该线程补充/ });
+      const form = box.locator('xpath=ancestor::form');
+      await box.fill('保留输入');
+      const trigger = form.getByRole('button', { name: /选择执行器和模型/ });
+      const panel = page.locator('[role=dialog][data-state=open]');
       await trigger.click();
-      await panel.evaluate((content, next) => {
-        const removed = new MutationObserver(() => {
-          if (content.isConnected) return;
-          removed.disconnect();
-          next.focus();
-        });
-        removed.observe(document.body, { childList: true, subtree: true });
-        content.addEventListener('focusScope.autoFocusOnUnmount', () => { next.dataset.returned = 'yes'; });
-      }, await target.elementHandle());
+      await expect(panel).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(target).toHaveAttribute('data-returned', 'yes');
-      expect.soft(await target.evaluate(el => document.activeElement === el), route + ' ' + await target.evaluate(el => el.tagName)).toBe(true);
-      await expect(box).toHaveValue('保留输入');
+      await expect(panel).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      for (const target of [box, form.locator('button[type=submit]')]) {
+        await dismissInto(page, trigger, target);
+        await expect(box).toHaveValue('保留输入');
+      }
     }
-  }
-});
+  });
+}

@@ -125,50 +125,44 @@ export function DetailSurface({ sheet, taskId, title, onClose, children }: {
     };
   }, [taskId]);
 
-  // Resizing is not dismissal. Keep one DOM subtree, including the native editor.
-  const invoker = useRef<HTMLElement | null>(null);
+  // A resize changes modality, never the editor's lifetime.
   useLayoutEffect(() => {
-    const el = dialog.current;
-    if (!el || el.open === Boolean(sheet)) return;
-    if (!sheet) {
-      const active = document.activeElement;
-      const inside = active instanceof HTMLElement && el.contains(active) ? active : null;
-      // Native focus return can commit an unfinished IME preedit before focus comes back.
-      const prior = invoker.current;
-      const suppress = inside && prior && !prior.contains(inside) && !prior.inert;
-      if (suppress) prior.inert = true;
-      if (typeof el.close === 'function') el.close();
-      else el.removeAttribute('open');
-      if (suppress) prior.inert = false;
-      if (inside && document.activeElement !== inside) inside.focus({ preventScroll: true });
-      invoker.current = null;
-      return;
-    }
-
-    function promote(surface: HTMLDialogElement) {
-      if (document.activeElement === document.body) {
-        // With no invoker the browser blurs the editor on close even in an inline layout.
-        surface.querySelector<HTMLElement>('[data-slot="task-detail-close"]')?.focus({ preventScroll: true });
-      }
-      const target = document.activeElement;
-      invoker.current = target instanceof HTMLElement ? target : null;
-      const keep = target instanceof HTMLElement && surface.contains(target) && !target.autofocus;
-      if (keep) target.autofocus = true;
-      if (typeof surface.showModal === 'function') surface.showModal();
-      else surface.setAttribute('open', '');
-      if (keep) target.autofocus = false;
-    }
-
-    // Never stack the sheet above a confirmation. Cancel can unmount it without a close event.
+    if (!sheet) return;
+    const el = dialog.current!;
     const workspace = el.parentElement ?? el;
-    if (!workspace.querySelector('dialog[open]')) return promote(el);
-    const observer = new MutationObserver(() => {
+    let invoker: HTMLElement | null = null;
+    let observer: MutationObserver | undefined;
+    const promote = () => {
       if (workspace.querySelector('dialog[open]')) return;
-      observer.disconnect();
-      promote(el);
-    });
-    observer.observe(workspace, { subtree: true, childList: true, attributeFilter: ['open'] });
-    return () => observer.disconnect();
+      observer?.disconnect();
+      // Without an invoker, native close can blur the editor and commit a pending preedit.
+      if (document.activeElement === document.body) el.querySelector<HTMLElement>('[data-slot="task-detail-close"]')?.focus({ preventScroll: true });
+      const target = document.activeElement;
+      invoker = target instanceof HTMLElement ? target : null;
+      const keep = invoker && el.contains(invoker) && !invoker.autofocus ? invoker : null;
+      if (keep) keep.autofocus = true;
+      if (typeof el.showModal === 'function') el.showModal();
+      else el.open = true;
+      if (keep) keep.autofocus = false;
+    };
+    promote();
+    // A confirmation may be unmounted without firing close.
+    if (!el.open) {
+      observer = new MutationObserver(promote);
+      observer.observe(workspace, { subtree: true, childList: true, attributeFilter: ['open'] });
+    }
+    return () => {
+      observer?.disconnect();
+      if (!el.open) return;
+      const active = document.activeElement;
+      // Returning focus even briefly to another invoker ends IME composition.
+      const suppress = invoker && el.contains(active) && !invoker.contains(active) && !invoker.inert ? invoker : null;
+      if (suppress) suppress.inert = true;
+      if (typeof el.close === 'function') el.close();
+      else el.open = false;
+      if (suppress) suppress.inert = false;
+      if (active instanceof HTMLElement && el.contains(active) && document.activeElement !== active) active.focus({ preventScroll: true });
+    };
   }, [sheet, taskId]);
 
   return (
