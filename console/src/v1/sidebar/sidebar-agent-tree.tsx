@@ -46,6 +46,7 @@ const ROW_CLASS = [
 ].join(' ');
 
 export interface SidebarAgentTreeProps {
+  inDrawer: boolean;
   portalContainer?: HTMLElement | null;
   pathname: string;
   projects: readonly SidebarProject[] | undefined;
@@ -66,7 +67,7 @@ export interface SidebarAgentTreeProps {
   onToggleAgentExpanded: (agentId: string, currentlyExpanded: boolean) => void;
   onToggleDormantLeads: (agentId: string, currentlyOpen: boolean) => void;
   onOpenNewAgent: (trigger: Element | null) => void;
-  onOpenNewGroup: (trigger: HTMLElement) => void;
+  onOpenNewGroup: (trigger: Element | null) => void;
   onOpenAssignNewGroup: (agent: SidebarProject) => void;
   onOpenRenameGroup: (category: string) => void;
   onOpenDissolveGroup: (category: string, count: number) => void;
@@ -79,6 +80,7 @@ export interface SidebarAgentTreeProps {
 }
 
 export function SidebarAgentTree({
+  inDrawer,
   portalContainer,
   pathname,
   projects,
@@ -320,7 +322,7 @@ export function SidebarAgentTree({
               <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-success)]" />
             ) : null}
             {agent.waiting > 0 ? (
-              <span className="inline-flex min-h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+              <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
                 {agent.waiting}
               </span>
             ) : null}
@@ -350,7 +352,7 @@ export function SidebarAgentTree({
       : (isWithinAgent || hasActiveOrWaitingLead);
     const activeIsDormant = matchedLeadId !== null && dormantLeads.some((l) => l.id === matchedLeadId);
     const showDormant = activeIsDormant || Boolean(dormantOpenByAgent[agent.id]);
-    const sublistId = `v1-agent-leads-${agent.id}`;
+    const sublistId = `v1-agent-leads-${inDrawer ? 'drawer' : 'rail'}-${agent.id}`;
 
     const renderLeadRow = (lead: ProjectLeadBrief, dormant: boolean) => {
       const { runningDisplay, waitingCount, leadPaused } = leadStats(lead);
@@ -400,7 +402,7 @@ export function SidebarAgentTree({
               </span>
             ) : null}
             {waitingCount > 0 ? (
-              <span title={t('v1.shell.leadWaitingTitle', { count: waitingCount })} className="inline-flex min-h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+              <span title={t('v1.shell.leadWaitingTitle', { count: waitingCount })} className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
                 {waitingCount}
               </span>
             ) : null}
@@ -428,7 +430,7 @@ export function SidebarAgentTree({
         <div
           {...dragProps}
           className={cn(
-            'group/agentrow flex min-h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
+            'group/agentrow flex h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
             canDragAnyAgent && 'cursor-grab active:cursor-grabbing',
             isParentExactCurrent
               ? 'bg-[var(--bg-active)] font-medium text-[var(--accent)]'
@@ -457,7 +459,7 @@ export function SidebarAgentTree({
             aria-current={isParentExactCurrent ? 'page' : undefined}
             onClick={onNavigate}
             title={agent.name}
-            className="flex min-h-7 min-w-0 flex-1 items-center gap-2 pr-1 pl-0.5 text-[13px] leading-5 text-inherit no-underline"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 pr-1 pl-0.5 text-[13px] leading-5 text-inherit no-underline"
           >
             <ProjectMark
               id={agent.id}
@@ -471,7 +473,7 @@ export function SidebarAgentTree({
             {paused ? <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} /> : null}
             {!expanded && agent.moving > 0 ? <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-success)]" /> : null}
             {!expanded && agent.waiting > 0 ? (
-              <span className="inline-flex min-h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+              <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
                 {agent.waiting}
               </span>
             ) : null}
@@ -526,12 +528,11 @@ export function SidebarAgentTree({
       className="group/agentsec flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto [scrollbar-gutter:stable] [&>*]:shrink-0"
     >
       <span className="sr-only" aria-live="polite">{announcement}</span>
-      <div className="flex min-h-6 items-center justify-between px-2 pb-0.5">
+      <div className="flex h-6 items-center justify-between px-2 pb-0.5">
         <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            id="sidebar-new-group"
             onClick={(event) => onOpenNewGroup(event.currentTarget)}
             aria-label={t('v1.sidebar.newGroup')}
             title={t('v1.sidebar.newGroup')}
@@ -541,7 +542,6 @@ export function SidebarAgentTree({
           </button>
           <button
             type="button"
-            id="sidebar-new-agent"
             onClick={(event) => onOpenNewAgent(event.currentTarget)}
             aria-label={t('v1.shell.newAgent')}
             title={t('v1.shell.newAgent')}
@@ -571,7 +571,7 @@ export function SidebarAgentTree({
           ) : null}
 
           {grouped.groups.map((group, groupIndex) => {
-            const listId = `v1-sidebar-group-${groupIndex}`;
+            const listId = `v1-sidebar-group-${inDrawer ? 'drawer' : 'rail'}-${groupIndex}`;
             const groupMoving = group.projects.some((each) => each.moving > 0);
             const groupWaiting = group.projects.reduce((sum, each) => sum + (each.waiting ?? 0), 0);
             const isDraggingGroup = dragState?.kind === 'group' && dragState.category === group.category;
@@ -634,7 +634,7 @@ export function SidebarAgentTree({
                   }}
                   onDragEnd={clearDrag}
                   className={cn(
-                    'group/grouphead flex min-h-6.5 min-w-0 items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 transition-[background-color,box-shadow] duration-100',
+                    'group/grouphead flex h-6.5 min-w-0 items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 transition-[background-color,box-shadow] duration-100',
                     canDragGroups && 'cursor-grab active:cursor-grabbing',
                     'hover:bg-[var(--bg-hover)]',
                   )}
@@ -648,7 +648,7 @@ export function SidebarAgentTree({
                       ? t('v1.sidebar.toggleGroupExpand', { name: group.category })
                       : t('v1.sidebar.toggleGroupCollapse', { name: group.category })}
                     onClick={() => void onToggleGroupCollapsed(group.category, !group.collapsed)}
-                    className="flex min-h-6.5 min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-[11.5px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                    className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-[11.5px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
                   >
                     <ChevronRight
                       aria-hidden="true"
@@ -662,7 +662,7 @@ export function SidebarAgentTree({
                       <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-success)]" />
                     ) : null}
                     {group.collapsed && groupWaiting > 0 ? (
-                      <span className="inline-flex min-h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+                      <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
                         {groupWaiting}
                       </span>
                     ) : (
@@ -779,7 +779,6 @@ export function SidebarAgentTree({
       {projects && projects.length === 0 ? (
         <button
           type="button"
-          id="sidebar-first-agent"
           onClick={(event) => onOpenNewAgent(event.currentTarget)}
           className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2.5 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
         >

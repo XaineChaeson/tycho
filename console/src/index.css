@@ -167,8 +167,8 @@
     height: 100%;
   }
 
-  /* A modal in the top layer handles its own insets. */
-  @media (display-mode: standalone), (width < 840px), (pointer: coarse) {
+  /* Respect iOS/Android notch and home-indicator insets when launched as a standalone PWA. */
+  @media (display-mode: standalone) {
     #root {
       padding-top: env(safe-area-inset-top);
       padding-right: env(safe-area-inset-right);
@@ -575,7 +575,7 @@
 
 @media (max-width: 640px) {
   [data-slot="v1-main"]:has([data-slot="v1-chat-page"], [data-slot="v1-settings-runtime"], [data-slot="v1-compute-pools"])
-    :is(button, summary, select, a.inline-flex, a.truncate):not([data-slot="v1-topbar"] *) {
+    :is(button, summary, select, a.inline-flex, a.truncate) {
     min-inline-size: 44px;
     min-block-size: 44px;
   }

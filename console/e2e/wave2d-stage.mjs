@@ -1,7 +1,7 @@
 // Isolated real-Host stage for Wave 2D Edge Playwright E2E and visual audit:
 // Seeds realistic agents across pinned, collapsible groups, and uncategorized buckets with
 // curated Lucide icons, Emojis, abbreviations, and all 8 OKLCH badge colors.
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLedger } from '../../service/ledger.ts';
@@ -15,12 +15,6 @@ try {
   const ledger = openLedger(dbPath);
   const ids = {};
   try {
-    // Only a multi-vault installation renders the global switcher.
-    const local = await ledger.wiki.ensureDefaultVault();
-    const repo = join(dataDir, 'wiki-second');
-    cpSync(local.repo_path, repo, { recursive: true });
-    await ledger.wiki.createVault({ name: '跨区域协同与交接记录 OperationsLongIdentifier', repo_path: repo }, actor);
-
     // Seed agents in reverse creation order so newest-first sort_order produces natural initial order.
     ids.sandbox = ledger.createProject({ name: '临时实验', loginMode: 'all' }, actor);
     ids.schedule = ledger.createProject({ name: '日程规划', category: '个人生活', loginMode: 'all' }, actor);

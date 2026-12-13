@@ -1,6 +1,6 @@
 # 给改这个仓库的 Agent
 
-先读[终态架构](docs/design/terminal-architecture.md)与[第一阶段设计](docs/design/phase1-design.md)，再按改动读专题，以专题为准。见[节点](docs/design/nodes.md)、[登录与机器](docs/design/accounts-machines-decoupled.md)、[原生登录](docs/design/native-login.md)、[档位与复核](docs/design/roles-and-tiers.md)、[总控与企微](docs/design/project-sessions.md)、[知识](docs/design/knowledge-and-skills.md)、[触发器](docs/design/triggers.md)、[用量](docs/design/usage.md)、[控制台](docs/design/console.md)。实测在 `docs/spike/`，CLI 实录在 `tests/fixtures/`。brief 和审阅用 git 历史归档，勿另建目录。
+先读 [终态架构](docs/design/terminal-architecture.md) 和 [第一阶段设计](docs/design/phase1-design.md)。再按改动读相应专题，以专题为准。[nodes.md](docs/design/nodes.md)（机器接入与节点通道）、[accounts-machines-decoupled.md](docs/design/accounts-machines-decoupled.md)（登录与机器）、[native-login.md](docs/design/native-login.md)（在控制台登录自己的账号）、[roles-and-tiers.md](docs/design/roles-and-tiers.md)（派发档位与独立复核）、[project-sessions.md](docs/design/project-sessions.md)（项目总控与企微前台）、[knowledge-and-skills.md](docs/design/knowledge-and-skills.md)（知识）、[triggers.md](docs/design/triggers.md)（触发器）、[usage.md](docs/design/usage.md)（用量与额度）、[console.md](docs/design/console.md)（控制台的页面、视觉语言和现成的件）。实测事实在 `docs/spike/`，录制的 CLI 输出在 `tests/fixtures/`。git 历史就是过去的 brief 和审阅的归档：不要在仓库里另建归档目录。
 
 ## 原则
 
@@ -9,7 +9,7 @@
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
-- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭和抽屉触区≥44×44，列表独滚，短屏整栏滚动，变宽保留表单与回焦。顶栏换行且触区≥40×40，触屏横屏保留切库触区和短屏滚动，抽屉直接聚焦关闭或语言。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭区 ≥44×44，列表单独滚动。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
@@ -34,6 +34,8 @@
 - **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
+- 进程锁归 `service/lock.ts`，保留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。见[进程锁](docs/design/phase1-design.md)。
+
 - **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。根版本只写主次，正式工作流用 `--build` 传补丁号。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
 - **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
@@ -61,7 +63,7 @@
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
-聊天图片复用附件视觉输入，助手轨迹与回复左对齐。聊天引用可见性、分页和固定提交读取见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
+同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
 
 ## 软件与文档同一 PR 交付
 

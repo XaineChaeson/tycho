@@ -11,6 +11,7 @@
 //
 // The service manager is the one thing stood in for (see cli-release-live-fixture.ts).
 import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import { approveRelease, handoffStatus } from '../service/release-handoff.ts';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -84,7 +85,7 @@ test('正常候选：服务先停下、current 才换，新版起来并通过健
   // Restore the exact pre-verdict checkpoint, with a reused installer PID.
   const handoff = intent.handoff!;
   writeReleaseIntent(s.dataDir, { ...intent, handoff: { ...handoff, phase: 'checking', result: undefined,
-    installer: { ...handoff.installer!, start: 'earlier-process' } } });
+    installer: { ...handoff.installer!, start: earlierStart } } });
   await until('候选自己在新健康窗口补回执', () => readReleaseResult(s.dataDir)?.ok === true, 30000);
   const recovered = readReleaseResult(s.dataDir)!;
   assert.deepEqual(recovered.task_release, attempt);

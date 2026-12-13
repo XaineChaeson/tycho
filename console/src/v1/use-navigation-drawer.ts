@@ -1,46 +1,35 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 
-// Crossing the breakpoint replaces the trigger, sometimes inside a now-closed drawer.
-export function focusInvoker(trigger: HTMLElement | null) {
-  if (!trigger) return;
-  if (trigger.isConnected) trigger.focus();
-  else (document.getElementById('open-navigation') ?? document.getElementById(trigger.id))?.focus();
-}
-
-export function useNavigationDrawer(overlayOpen: boolean) {
+export function useNavigationDrawer() {
   const location = useLocation();
-  const [media] = useState(() => matchMedia('(width < 840px)'));
-  const subscribe = useCallback((sync: () => void) => {
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, [media]);
-  const narrow = useSyncExternalStore(subscribe, () => media.matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  // Changing a portal container remounts its form and loses unsaved edits.
-  const inDrawer = narrow || (drawerOpen && overlayOpen);
-  const drawerRef = useRef<HTMLDialogElement>(null);
+  const drawerRef = useRef<HTMLDialogElement | null>(null);
+  const closeDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const language = location.pathname === '/system' && new URLSearchParams(location.search).get('setting') === 'ui.locale';
 
-  useLayoutEffect(() => {
-    setDrawerOpen(language && inDrawer);
-    if (language && !inDrawer) document.getElementById('sidebar-language')?.focus();
-  }, [location.key, language, inDrawer]);
+  useEffect(() => {
+    const button = document.getElementById('sidebar-language');
+    const inDrawer = language && !button?.getClientRects().length;
+    setDrawerOpen(inDrawer);
+    if (language && !inDrawer) button?.focus();
+  }, [location.key, language]);
 
-  useLayoutEffect(() => {
+  // Sync native `<dialog>` for mobile navigation drawer.
+  useEffect(() => {
     const el = drawerRef.current;
     if (!el) return;
-    if (drawerOpen && inDrawer) {
-      const target = el.querySelector<HTMLElement>(language ? '#sidebar-language' : '#close-navigation');
-      if (el.open) target?.focus();
-      else {
-        // Native dialog focus runs inside showModal, before a subsequent focus() can redirect it.
-        target?.setAttribute('autofocus', '');
-        el.showModal();
-        target?.removeAttribute('autofocus');
+    if (drawerOpen) {
+      if (!el.open) {
+        if (typeof el.showModal === 'function') el.showModal();
+        else el.setAttribute('open', '');
       }
-    } else if (el.open) el.close();
-  }, [drawerOpen, language, inDrawer]);
+      (language ? el.querySelector<HTMLButtonElement>('#drawer-language') : closeDrawerBtnRef.current)?.focus();
+    } else if (el.open || el.hasAttribute('open')) {
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
+    }
+  }, [drawerOpen, language]);
 
-  return { inDrawer, drawerOpen, setDrawerOpen, drawerRef };
+  return {drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef};
 }

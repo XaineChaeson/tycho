@@ -1,4 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
+import { Menu } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { api } from '@/lib/api';
 import { buildTurnChangesMap, conversationItems } from '@/lib/conversation';
@@ -6,7 +7,7 @@ import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Message, Task, TurnChanges } from '@/lib/types';
 import { V1Button } from '../primitives.tsx';
-import { MobileNavigation } from '../mobile-nav.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { CurrentChatLink } from './current-chat-link.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
@@ -17,6 +18,7 @@ export default function LegacyConversation() {
   const [params] = useSearchParams();
   const project = params.get('project');
   const { t } = useI18n();
+  const { openDrawer } = useV1MobileNav();
   const read = useInfiniteQuery({
     queryKey: [PAGE, 'legacy-messages', project],
     initialPageParam: '',
@@ -34,8 +36,9 @@ export default function LegacyConversation() {
 
   const items = conversationItems({ messages, changes: buildTurnChangesMap(messages, Object.assign({}, ...pages.map(page => page.changes))), approvals: [], sending: null });
   return <>
-    <header data-slot="v1-topbar" className="flex min-h-12 shrink-0 items-center gap-1 sm:gap-3 border-b border-[var(--border-subtle)] px-4">
-      <MobileNavigation />
+    <header className="flex min-h-12 shrink-0 items-center gap-1 sm:gap-3 border-b border-[var(--border-subtle)] px-4">
+      <V1Button size="icon" className="size-10 shell:hidden" aria-label={t('v1.shell.openNav')} onClick={openDrawer}><Menu aria-hidden="true" /></V1Button>
+      <MobileQuotaButton />
       <h1 className="min-w-0 flex-1 text-sm leading-tight font-semibold">{t(project ? 'w3a.chat.legacySegment' : 'project.legacyRecord')}</h1>
       {project && <div className="ml-auto"><CurrentChatLink to={`/agents/${encodeURIComponent(project)}/chat`} /></div>}
     </header>

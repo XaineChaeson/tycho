@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDirOf, lockFile, prepareDataDir } from '../service/config.ts';
 import { InputError } from '../service/errors.ts';
@@ -49,13 +49,13 @@ export function projectHomeCommand(cli: Cli, args: string[]): number {
   if (action === 'init' && values.length === 0) {
     prepareDataDir(dir);
     const lock = lockFile(dir);
-    acquireLock(lock, cli.err);
+    const unlock = acquireLock(lock, cli.err);
     try {
       if (existsSync(join(dir, 'ledger.db'))) throw new InputError('请用新的数据目录初始化环境身份');
       const home = createProjectHome(dir);
       try { cli.out(JSON.stringify(home.identity)); } finally { home.close(); }
     } finally {
-      rmSync(lock, { force: true });
+      unlock();
     }
   } else if (action === 'identity' && values.length === 0) {
     const home = openProjectHome(dir);

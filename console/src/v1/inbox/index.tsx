@@ -7,13 +7,13 @@ import type { OutboxFailure } from '@/lib/types';
 import { post } from '@/lib/api';
 import { invalidateDomains } from '@/lib/query-bus';
 import { Link, useSearchParams } from 'react-router';
-import { AlarmClock, CheckCheck, Inbox, ListFilter, Search, X } from 'lucide-react';
+import { AlarmClock, CheckCheck, Inbox, ListFilter, Menu, Search, X } from 'lucide-react';
 import { fullTime } from '@shared/time.ts';
 import { decisionAttribution } from '@shared/task-semantics.ts';
 import { useI18n } from '@/lib/i18n';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { DetailSurface } from '../task-detail-pane.tsx';
-import { MobileNavigation } from '../mobile-nav.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { humanizeDisplayPath, moveTabFocus, V1Button, V1Empty, V1ResizeHandle } from '../primitives.tsx';
 import { InboxDecisionDetail } from './decision-detail.tsx';
 import { InboxDeliveryDetail } from './delivery-detail.tsx';
@@ -52,6 +52,7 @@ export default function V1InboxPage() {
   const { t } = useI18n();
   const copy = useActionCardCopy();
   const [secret, setSecret] = useOneTimeSecret();
+  const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const includeHistory = params.get('filter') === 'history'
     || (!params.has('filter') && /^(incident|outbox):/.test(params.get('item') ?? ''));
@@ -274,7 +275,8 @@ export default function V1InboxPage() {
   }
   return <div data-slot="v1-inbox-page" className="triage-page">
     <header data-slot="v1-topbar" className="triage-top">
-      <MobileNavigation />
+      <V1Button className="shell:hidden" size="icon" variant="ghost" aria-label={t('v1.shell.openNav')} onClick={mobileNav.openDrawer}><Menu aria-hidden="true" /></V1Button>
+      <MobileQuotaButton />
       <h1 className="hidden text-sm font-semibold sm:block">{t('v1b3.inbox.title')}</h1>
       <div role="tablist" aria-label={t('v1b3.inbox.title')} onKeyDown={moveTabFocus} className="triage-tabs">
         {tracks.map(lane => <button type="button" role="tab" aria-selected={lane === track || (lane === 'pending' && track === 'unassigned')}

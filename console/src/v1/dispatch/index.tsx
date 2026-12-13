@@ -8,7 +8,7 @@
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gauge, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils';
 import { isUncertainDelivery } from '../inbox/inbox-model.ts';
 import { V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
-import { MobileNavigation } from '../mobile-nav.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
@@ -98,6 +98,7 @@ function writeQuotaMatrixOpen(open: boolean): void {
 export default function V1DispatchPage() {
   const { t } = useI18n();
   const workCopy = useWorkCopy();
+  const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const editingKeyword = useRef(false);
@@ -431,7 +432,16 @@ export default function V1DispatchPage() {
           className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-1 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 @max-[500px]/dispatch:py-1 @min-[640px]/dispatch:gap-x-3 @min-[640px]/dispatch:px-4 @max-[640px]/dispatch:[&_button]:min-h-11 @max-[640px]/dispatch:[&_button]:min-w-11"
         >
           <div className="flex min-w-0 items-center gap-1 @max-[500px]/dispatch:w-full @min-[640px]/dispatch:gap-3">
-            <MobileNavigation />
+            <button
+              type="button"
+              onClick={mobileNav.openDrawer}
+              aria-label={t('v1.shell.openNav')}
+              className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
+            >
+              <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
+            </button>
+
+            <MobileQuotaButton />
             <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
               {t('v1.dispatch.title')}
             </h1>

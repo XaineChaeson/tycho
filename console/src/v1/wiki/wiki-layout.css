@@ -48,11 +48,15 @@
 }
 
 @media (pointer: coarse) {
-  :where([data-wiki-mode="global"]) > header :is(button, a, select),
+  [data-wiki-mode="global"] > header :is(button, a, select),
   [data-wiki-mode="global"] [role="tab"],
   [data-slot="v1-wiki-patrol"] :is(button, input, a) {
     min-inline-size: 40px;
     min-block-size: 40px;
+  }
+  [data-wiki-mode="global"] > header a {
+    display: inline-flex;
+    align-items: center;
   }
   [data-wiki-mode="global"] > div:has(> [role="tablist"]) {
     min-block-size: 42px;

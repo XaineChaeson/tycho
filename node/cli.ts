@@ -22,7 +22,7 @@ import { appVersion, prefixOf, readCurrent, supportsPoolRunArgs } from '../cli/p
 import type { System } from '../cli/system.ts';
 import { joinLocally } from '../cli/service-client.ts';
 import { InputError } from '../service/errors.ts';
-import { claimLock, holderAlive, lockElsewhere, machineName, readHolder } from '../service/lock.ts';
+import { tryLock, holderAlive, lockElsewhere, machineName, readHolder } from '../service/lock.ts';
 import { writeOwnerOnly } from '../service/secrets.ts';
 import type { Holder } from '../service/lock.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
@@ -540,9 +540,9 @@ async function resident(
 ): Promise<number> {
   // One client per identity, from the first moment on: two of them would take the same
   // commands out of the same queue (nodes.md §7).
-  const holder = claimLock(lockFile(identity), cli.err);
-  if (holder !== null) {
-    cli.err(clientRunningText(holder));
+  const unlock = tryLock(lockFile(identity), cli.err);
+  if (typeof unlock !== 'function') {
+    cli.err(clientRunningText(unlock));
     return 1;
   }
   try {
@@ -609,7 +609,7 @@ async function resident(
     // takes such a lock over by the pid in it.
     clearClientStop(identity);
     clearClientFacts(identity);
-    rmSync(lockFile(identity), { force: true });
+    unlock();
   }
 }
 

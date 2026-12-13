@@ -6,13 +6,11 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.6.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v162) fixes task routing when a later entry for the same login matches your choice. Domain leads can also take their next message after ledger writes recover. Check work in progress and back up before upgrading from v1.6.1. No ledger migration is required.
+[v1.6.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v163) protects the new owner of a stale lock when two processes try to restart after a crash. Before upgrading from v1.6.2, check for unfinished upgrades and back up. No ledger migration is required.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
-
-On a phone, open navigation at the top left and scroll the agent list to switch projects. On short screens the whole list scrolls while Close stays at the top. At larger text sizes, workspace tabs wrap so you can reach Settings without swiping sideways. On a tablet or landscape phone, the Wiki toolbar keeps touch-sized controls even when the sidebar is visible.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
@@ -41,6 +39,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 ```
 
 Open a fresh terminal and run `tycho version`, then `tycho run --open`. The [first-run tutorial](https://xainechaeson.github.io/tycho/en/tutorial/first-run/) takes you through signing in, joining a node and checking the file and receipt. For a phone or desktop on another network, [approve the device over HTTPS](https://xainechaeson.github.io/tycho/en/how/remote-access/).
+
+If two starts race after a crash, only one can take over the old lock. If Tycho reports a takeover in progress, check `tycho status` before retrying. When ownership is uncertain, Tycho keeps the lock and requires approval for local joins. For a Console upgrade from an older macOS installation, leave the original service running. The installer verifies the same instance at handoff and again before shutdown. [Check the original host](https://xainechaeson.github.io/tycho/en/how/operate-host/).
 
 ## Why Tycho
 
@@ -78,6 +78,7 @@ Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/e
 | Scan open dispatches & history | Open Dispatch or an agent’s Threads tab to focus on open (non-closed) work across Graph, Swimlanes, and List—with a top-bar **Open \| Last 48h \| All** switcher, a zero-active empty state with one-click recent completions, vertically centered causal trees (short trees center in the canvas), in-place batch expansion for 8+ subtasks, and footer pagination under **All**. The host keeps recent work per project and checks additional threads in batches to see which can resume. |
 | Check machine availability | Open **System → Overview**. Previously connected offline nodes and empty on-demand pools appear in the full self-check. If dispatch is waiting for a machine or a probe failed, follow the link to inspect the affected resource. |
 | Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and configure each agent in a left-nav single-column Settings layout (top scrollable pills on mobile) across General & Appearance, Execution & Models, Role & Preferences, Sources & Machines, Dispatch & Grants, Sub-Leads & Channels, and Danger Zone—with 8 OKLCH badge colors and cross-section unsaved-draft protection synced through the host. An agent that never picked a badge gets a stable non-gray color derived from its own name, shown as automatic until you choose one (a manual choice, gray included, always wins). **Execution & Models** surfaces the effective runtime, conversation account/tier, and touch-friendly global router/slot jump links (`≥ 40px` on mobile), chat keeps selected main-agent and sub-lead pending count badges at AA contrast and folds long halted-controller diagnostics behind an on-demand disclosure so mobile transcripts stay readable, while System Settings keeps everyday standard parameters at the top level and folds low-level advanced knobs by default. |
+| Add a follow-up | Type at the bottom of the task details. Your cursor and selection stay in place when you switch between the side panel and full screen. Press Esc to close the model picker, then Tab to return to the draft. |
 | Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. Multi-round streams separate each turn (`Initial dispatch`, `Follow-up`, `Decision reply`, `Review rework`) with expandable prompt previews, on-demand historical steps, and a queued handoff block at the tail. |
 | Zoom screenshots & artifacts | Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
 

@@ -19,7 +19,7 @@ import type { TestContext } from 'node:test';
 import { SETTINGS } from '../service/settings.ts';
 import { createNodes } from '../service/nodes.ts';
 import { serviceFile } from '../service/config.ts';
-import { processStart } from '../service/lock.ts';
+import { lockStart } from '../service/lock.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { identityOf, writePendingJoin } from '../node/client.ts';
 import { nodeCommand } from '../node/cli.ts';
@@ -107,7 +107,7 @@ test('加入成功后等候记录清掉，tycho node status 不再说有等着�
   const dataDir = tempDir(t, 'tycho-node-local-');
   // A host running on this data directory: the lock's holder is the one that wrote service.json.
   writeFileSync(serviceFile(dataDir), JSON.stringify({ pid: process.pid, port: h.app.port, token: SHUTDOWN_TOKEN }));
-  writeFileSync(join(dataDir, 'lock'), JSON.stringify({ pid: process.pid, process_start: processStart(process.pid) }));
+  writeFileSync(join(dataDir, 'lock'), JSON.stringify({ pid: process.pid, process_start: lockStart(process.pid) }));
   // A request left from before, for this same address: the host no longer knows it.
   writePendingJoin(identityOf(dataDir), { secret: 'f'.repeat(64), code: '482913', origin: h.app.url });
   const said: string[] = [];
