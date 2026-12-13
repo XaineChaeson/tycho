@@ -981,6 +981,8 @@
   "v1.agentSettings.runtimeMachineFolder": "托管机器工作目录",
   "v1.agentSettings.runtimeMachineEmpty": "该托管机器没有项目目录，本轮使用空目录。",
   "v1.agentSettings.runtimeQueued": "等待托管机器",
+  "v1.agentSettings.runtimeOffline": "托管机器（{machines}）当前离线，上线后将自动续接",
+  "v1.agentSettings.runtimeOfflineUnknown": "无法确认候选机器全部离线，请核对机器登记、项目授权和连接状态",
   "v1.agentSettings.runtimeFallbackHost": "已回退到主机空会话目录。",
   "v1.agentSettings.runtimeSubstituted": "继承自 {configured}，本轮使用 {used}。",
   "v1.agentSettings.runtimeWorkerOnly": "仅 Worker，暂不支持总控/分管",

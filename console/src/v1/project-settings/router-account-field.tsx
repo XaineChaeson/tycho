@@ -7,7 +7,7 @@ import { routerChoices } from '@/lib/project-router-accounts';
 import type { Machine, Placement, Project } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineDisplayLabel, PlacementFields, revealFocused } from './placement-fields';
-import { RouterRepair, useRepairFleet } from './router-repair';
+import { RouterRepair, useFailureLink, useRepairFleet } from './router-repair';
 
 type Binding = { account: string | null; tier: string | null };
 type Props = Binding & {
@@ -32,6 +32,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
   const {t} = useI18n();
   const generated = useId();
   const updates = useRepairFleet();
+  const {watchFailure, link} = useFailureLink();
   const field = lead ? generated : 'v1-agent-router-account';
   const input = useRef<HTMLSelectElement>(null);
   const priorTier = useRef<string | null>(null);
@@ -99,7 +100,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
     if (blocked || upgrade) return <p role="status" className="text-balance">
       {machineDisplayLabel(machine)} · {t(blocked ? 'v1.router.scope' : 'v1.router.upgrade')}
     </p>;
-    return <RouterRepair updates={updates} key={selected.id} selected={selected} inherit={inherit} scope={scope} placement={placement}
+    return <RouterRepair watchFailure={watchFailure} updates={updates} key={selected.id} selected={selected} inherit={inherit} scope={scope} placement={placement}
       projectId={agent.id} machine={machine} login={member} matched={matched} disabled={disabled}/>;
   }
   function choose(value: string) {
@@ -112,7 +113,7 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
       <div className="grid min-w-0 gap-3 @lg:grid-cols-[minmax(0,2fr)_minmax(12rem,1fr)]">
         <div className="grid min-w-0 content-start gap-1.5">
           <label htmlFor={field} className="font-medium">{t(lead ? 'w3b.agent.targetAccount' : 'v1b3.agentSettings.routerAccountLabel')}</label>
-          <Select ref={input} id={field} name="router_account" value={account ?? ''} className={selectClass}
+          <Select ref={input} id={field} name="router_account" value={account ?? ''} className={selectClass + ' focus:transition-shadow'}
             aria-describedby={info ? field + '-info' : undefined} onChange={e => choose(e.target.value)}>
             <option value="">{inherited}</option>
             {stale && <option value={stale} disabled>{t('v1.agentSettings.staleAccount', {
@@ -167,5 +168,6 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
         {Array.from(targets, machine => <Fragment key={machine.uid}>{target(machine)}</Fragment>)}
       </PlacementFields>
     </div>
+    {link}
   </fieldset>;
 }

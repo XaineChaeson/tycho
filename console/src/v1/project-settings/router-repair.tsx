@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { notifyManager, onlineManager, QueryObserver, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
 import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
@@ -24,7 +25,37 @@ export function useRepairFleet() {
 
 const inactive = () => () => {};
 
+// Keep one return action outside the scroller. The original status remains the only live region.
+export function useFailureLink() {
+  const {t} = useI18n();
+  const [unseen, setUnseen] = useState<HTMLElement[]>([]);
+  const watchFailure = useCallback((item: HTMLElement) => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const stop = () => {
+      observer.disconnect();
+      observer.takeRecords();
+      setUnseen(items => items.includes(item) ? items.filter(i => i !== item) : items);
+    };
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) stop();
+      else setUnseen(items => items.includes(item) ? items : [...items, item]);
+    });
+    observer.observe(item);
+    return stop;
+  }, []);
+  const item = unseen[0];
+  const panel = item?.closest('[data-slot="sheet"],[data-slot="v1-agent-settings"]');
+  const link = item && panel && createPortal(
+    <Button variant="ghost" className="min-h-11 max-w-full shrink-0 self-center whitespace-normal text-xs text-[var(--state-failed)]"
+      onClick={() => {
+        item.focus({preventScroll:true});
+        item.scrollIntoView({block:'center', inline:'nearest'});
+      }}>{t('mach.repair.viewFailure')}</Button>, panel);
+  return {watchFailure, link};
+}
+
 interface Target {
+  watchFailure?: ReturnType<typeof useFailureLink>['watchFailure'];
   matched: boolean;
   updates: ReturnType<typeof useRepairFleet>;
   projectId: string;
@@ -231,6 +262,13 @@ export function RouterRepair(target: Target) {
   useEffect(() => {
     if (message) revealFocused(status.current, 'update');
   }, [message]);
+
+  const {watchFailure} = target;
+  const failed = own && !pending && fresh && connected && permanent && !denied && !uncertain &&
+    (job.state === 'failed' || job.state === 'unsupported');
+  useEffect(() => {
+    if (failed && status.current) return watchFailure?.(status.current);
+  }, [failed, watchFailure]);
 
   if (connected && !permanent) return null;
   const name = providerLabelOf(executor);

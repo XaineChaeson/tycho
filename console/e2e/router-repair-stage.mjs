@@ -58,7 +58,7 @@ function bindUpstream(user) {
   else host.settings.set('router.account', group.id, owner);
 }
 if (inherited) bindUpstream(identity);
-if (process.argv[3] === 'english') host.settings.set('ui.locale', 'en', owner);
+if (['english', 'offline'].includes(process.argv[3])) host.settings.set('ui.locale', 'en', owner);
 const abort = new AbortController();
 async function gate(event) {
   const reply = once(process, 'message', { signal: abort.signal });
@@ -80,7 +80,7 @@ async function serve() {
       assert.equal(cmd.plan_key, plan.key);
       assert.equal(cmd.before_version, null);
       const outcome = await gate('install');
-      if (process.argv[3] === 'failure') {
+      if (['failure', 'away'].includes(process.argv[3])) {
         assert.equal(outcome, 'failed');
         host.nodes.report(machine, cmd.id, true, {
           ok: false, updated: false, executor, attempt_id: cmd.attempt_id, plan_key: plan.key,
@@ -134,7 +134,7 @@ async function serve() {
     } else host.nodes.report(machine, cmd.id, false, 'Unexpected fixture command');
   }
 }
-const node = serve().catch(error => { if (!abort.signal.aborted) throw error; });
+const node = process.argv[3] === 'offline' ? Promise.resolve() : serve().catch(error => { if (!abort.signal.aborted) throw error; });
 try {
   process.send({ url: 'http://127.0.0.1:' + host.port, login: '/login#' + host.auth.createLink().credential, project, uid, lead });
   for await (const _ of process.stdin) { /* The browser owns the fixture's lifetime. */ }

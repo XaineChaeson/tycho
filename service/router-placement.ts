@@ -1,5 +1,5 @@
 import { routerCandidateReason, type RouterCandidate } from '../shared/router-candidates.ts';
-import { t } from '../shared/i18n.ts';
+import { isEnglish, t } from '../shared/i18n.ts';
 import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
@@ -58,12 +58,12 @@ export function chooseRouterMachine(placement: AgentPlacement, pool: CandidateMa
   hasMember?: (machineId: string) => boolean): RemoteLeadPlacement {
   if (placement.placement_mode === 'host') return { mode: 'host' };
   const online = pool.filter(m => m.connected);
-  const names = (machines: CandidateMachine[]) => machines.map(m => m.id).join('、');
+  const names = (machines: CandidateMachine[]) => machines.map(m => m.id).join(isEnglish() ? ', ' : '、');
   if (!online.length) {
     // Missing registrations, revoked access and absent telemetry are not evidence of disconnection.
     if (!pool.length || pool.length !== placement.placement_machines.length || pool.some(m => m.connected !== false))
-      return { mode: 'queue', reason: '无法确认候选机器全部离线，请核对机器登记、项目授权和连接状态' };
-    const reason = `托管机器（${names(pool)}）当前离线，上线后将自动续接`;
+      return { mode: 'queue', reason: t('v1.agentSettings.runtimeOfflineUnknown') };
+    const reason = t('v1.agentSettings.runtimeOffline', {machines:names(pool)});
     return placement.offline_policy === 'fallback_host'
       ? { mode: 'host', fallbackReason: reason }
       : { mode: 'queue', reason };

@@ -16,7 +16,7 @@
 - **Git Wiki 是唯一知识源。** `service/library.ts` 四工具由 `shared/wiki.ts` 判范围。授权前缀管默认上下文及写入。常规回合可显式读整库，外部按真实来源收窄含反链且只读。`submitUpdate` 核归属、凭据、锁区和外部限制，提交并记 wiki_commit，控制台可 revert。项目上下文复用派发拟合，按需返回诊断。[写入、审计和推送](docs/design/knowledge-and-skills.md)
 - 崩溃后核实账本、进程和外部现场，未知明示。机器销毁或失联按规则判旧执行不在后自动接续，仅记时间线。额度耗尽让账号歇息，换账号或等候。仅鉴权失效等无法自动恢复时停下找主人。不承诺恰好一次，接续先核现场。
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
-- 节点协议兼容旧看守，每次 poll 报版；常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
+- 节点协议兼容旧看守，poll 报版，常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
 - CLI 升级先入账再发，送达不明只找原节点对账。恢复或账本不可读全停。待核实、旧节点或范围不明等本机，否则只等共用位置。异机已结算且本机无相符进程的共享旧轮次免计。dsh 仅在核实的官方 npm 原前缀跟随 latest 并回读版本。
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
@@ -26,7 +26,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts`、 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标明并限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。拒装回读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，位置接焦显字段名，点机名排序保焦，快滚保候选。安装接焦标已选机，仅补显聚焦半露提示。保存条对齐正文，避开焦点框。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
+- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts`、 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标明并限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。拒装回读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，位置接焦显字段名，点机名排序保焦，快滚保候选。账号接焦保留焦点环，安装接焦标已选机。仅补显聚焦半露提示，本次失败卷出时共用返回按钮。进度按机器域刷新，另有机器报告仍全读。保存条对齐正文，避开焦点框。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版本仅在 `engines.node` 声明，安装、命令、自检据此比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -102,16 +102,16 @@ Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试�
 
 | 目录 | 放什么 |
 |---|---|
-| `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发，以及结算、发件、渠道、触发、登录、节点、知识 |
-| `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
-| `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
-| `node/` | 加入、长轮询、跟版 follow.ts，cli.ts 退 75 从 current 重起。每轮 watch.ts 按 source.json 与可选 workspace.json 备源。新写仓 thread-worktree.ts 持租约，旧检出保留，复核独立克隆并销毁取源凭据，工作目录原地核实。进程见 hostprocess.ts，轮次见 runbox.ts |
-| `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
-| `console/` | 控制台源码 `src/`，基础件 `src/components/ui/`，冒烟 `e2e/`，`dist/` 不入库 |
-| `shared/` | 服务端和控制台共用的纯数据与纯函数 |
-| `skills/` | 仓库测试、打包、交付，独立于 `<dataDir>/skills/`，不发布 |
-| `cli/` | tycho 启停、自启、自检、升级、卸载，含 npm run stop 与 login-link 入口 |
-| `install/` | Linux/macOS 的 install.sh 与 Windows 的 install.ps1 |
+| `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
+| `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
+| `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。旧检出保留，复核独立克隆并销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次 |
+| `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
+| `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
+| `shared/` | 两端共享纯数据和纯函数 |
+| `skills/` | 测试、打包、交付，独立于 `<dataDir>/skills/`，不发布 |
+| `cli/` | 启停、自启、自检、升级、卸载、npm run stop 与 login-link |
+| `install/` | Linux/macOS install.sh、Windows install.ps1 |
 | `scripts/` | 打包、全测排队 test.ts、加压 load.ts |
 | `tests/` | 测试与实录 |
 | `docs/` | 设计、审阅、实测 |

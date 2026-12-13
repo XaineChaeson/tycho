@@ -211,6 +211,7 @@
   "mach.repair.refused": "Installation was declined. Check the project’s machine permissions, node status and installation method.",
   "mach.repair.blocked": "Cannot verify installation conditions yet. Check host recovery and active runs.",
   "mach.repair.failed": "The last installation failed. Check the install location and permissions.",
+  "mach.repair.viewFailure": "View failed installation",
   "mach.repair.lostSession": "Sign-in progress is unknown. Close this window and check the target login before retrying.",
   "mach.signIn.dialogTitle": "Re-sign in {executor} on {machine}",
   "mach.signIn.fixedNote": "This will re-sign in {executor} on {machine}, replacing that machine's own executor login. No new tasks will be dispatched to it during sign-in.",

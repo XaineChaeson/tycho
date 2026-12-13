@@ -3,6 +3,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { getActiveLocale, setActiveLocale } from '../shared/i18n.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
@@ -16,6 +17,19 @@ const base = {
   local_access: 'controller', offline_policy: 'fallback_host',
 } as const;
 const edge = { id: 'edge', uid: 'uid-edge', connected: true, supportsTurns: true, controller: true };
+
+test('the working directory explains confirmed and unconfirmed offline states in English', t => {
+  const locale = getActiveLocale();
+  t.after(() => setActiveLocale(locale));
+  setActiveLocale('en');
+  const placement = { ...base, placement_machines: [edge.id], offline_policy: 'queue' as const };
+  const queued = chooseRouterMachine(placement, [{...edge, connected:false}]);
+  assert.equal(queued.mode, 'queue');
+  assert.match(queued.reason, /edge.*offline.*resume/i);
+  const unknown = chooseRouterMachine(placement, []);
+  assert.equal(unknown.mode, 'queue');
+  assert.match(unknown.reason, /cannot confirm/i);
+});
 
 for (const local_access of ['controller', 'readonly'] as const) {
   for (const offline_policy of ['queue', 'fallback_host'] as const) {

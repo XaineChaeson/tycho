@@ -981,6 +981,8 @@
   "v1.agentSettings.runtimeMachineFolder": "Hosted machine folder",
   "v1.agentSettings.runtimeMachineEmpty": "This machine has no project folder. The turn uses an empty directory.",
   "v1.agentSettings.runtimeQueued": "Waiting for a hosted machine",
+  "v1.agentSettings.runtimeOffline": "The hosting pool ({machines}) is offline. Work will resume when a machine reconnects.",
+  "v1.agentSettings.runtimeOfflineUnknown": "Cannot confirm that all candidate machines are offline. Check registration, project access and connectivity.",
   "v1.agentSettings.runtimeFallbackHost": "Using the empty session directory on the host.",
   "v1.agentSettings.runtimeSubstituted": "Inherited {configured}. This turn uses {used}.",
   "v1.agentSettings.runtimeWorkerOnly": "Worker only. Project and domain leads are unsupported.",

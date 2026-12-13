@@ -84,7 +84,7 @@ const RuntimeSummary = memo(function RuntimeSummary({runtime, machines}: {
           <div className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
             <dt className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--fg-tertiary)]">
               <span>{t('v1.agentSettings.runtimeCwdLabel')}</span>
-              <V1Badge tone={runtime.cwd_mode === 'host_folder' ? 'success' : 'neutral'}>
+              <V1Badge wrap tone={runtime.cwd_mode === 'host_folder' ? 'success' : 'neutral'}>
                 {t(cwdBadge)}
               </V1Badge>
             </dt>
@@ -96,7 +96,7 @@ const RuntimeSummary = memo(function RuntimeSummary({runtime, machines}: {
                 </details>
               </dd>
             ) : (
-              <dd className="text-[11.5px] text-balance leading-relaxed text-[var(--fg-secondary)]">
+              <dd className="wrap-anywhere text-[11.5px] text-balance leading-relaxed text-[var(--fg-secondary)]">
                 {runtime.mode === 'queue' ? runtime.problem : runtime.mode === 'machine' ? t('v1.agentSettings.runtimeMachineEmpty')
                   : runtime.mode === 'host' && runtime.placement_mode === 'machine' ? t('v1.agentSettings.runtimeFallbackHost')
                   : t(cwdFallbackKey(runtime.cwd_fallback_reason))}

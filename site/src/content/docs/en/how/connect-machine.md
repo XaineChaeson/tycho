@@ -71,7 +71,7 @@ On a phone, scroll the long title separately to check the full machine name. The
 
 The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
 
-If installation fails while the focused message is partly visible, the page scrolls to show it. Moving focus away or scrolling the message entirely out of view keeps your place.
+If installation fails while the focused message is partly visible, the page scrolls to show it. Moving focus away or scrolling the message entirely out of view keeps your place. In that case, choose **View failed installation** at the bottom to return to an off-screen message. Press Tab to reach the install button. Check the machine and the cause of the failure before retrying.
 
 If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. The project must allow the verified subscription or eligible standalone managed account selected upstream. Tycho checks the machine after installation. If the result is unclear, choose **Check Again**. Automatic dispatch still chooses an account per turn. Tycho checks availability each turn after you save. A local subscription login needs a confirmed identity for that turn. A subscription with both kinds of login can use a working managed login without a separate sign-in on every machine.
 

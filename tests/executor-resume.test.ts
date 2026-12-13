@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { changedPayloadOf } from '../service/change-domains.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import { createClient } from '../node/client.ts';
 import type { NodeExecutorReport, NodeUpdateExecutorResult, NodeCommand } from '../shared/node-protocol.ts';
@@ -56,9 +57,9 @@ async function rig(t: TestContext, shared = false, missing = false) {
   });
   let node = client();
   let report = await node.execute({ kind: 'probe', id: 'probe' }) as NodeExecutorReport;
-  const manager = (ledger = f.ledger) => {
+  const manager = (ledger = f.ledger, onChanged?: () => void) => {
     const m = createExecutorUpdates({
-      ledger, machines: { list: () => [machine] },
+      ledger, onChanged, machines: { list: () => [machine] },
       nodes: {
         connected: () => online, reportedExecutors: () => report, reportedRuns: () => [],
         noteExecutors: (_, raw) => report = raw as NodeExecutorReport,
@@ -81,6 +82,22 @@ async function rig(t: TestContext, shared = false, missing = false) {
     pause: (wait: Promise<void>) => { pause = wait; },
     online: (v: boolean) => { online = v; }, drop: (v: boolean) => { drop = v; }, timeout: () => { timeout = true; } };
 }
+
+test('job progress refreshes machine views once per commit and new reports still refresh the project', async t => {
+  const r = await rig(t);
+  const reports: string[] = [];
+  const m = r.manager(r.f.ledger, () => reports.push(r.report.at));
+  await m.refreshUpstream();
+  reports.length = 0;
+  const changes: (string[] | undefined)[] = [];
+  t.after(r.f.ledger.onChange(news => changes.push(changedPayloadOf(news).domains)));
+  m.triggerUpdate(r.request);
+  await m.pumpWaitingJobs();
+  assert.equal(m.status().jobs[0]?.state, 'succeeded');
+  assert.ok(changes.length >= 2);
+  assert.deepEqual(changes, changes.map(() => ['machines', 'accounts', 'quota']));
+  assert.deepEqual(reports, [r.report.at]);
+});
 
 test('approved queue survives a ledger reopen and waits for its original registration', async t => {
   const r = await rig(t);

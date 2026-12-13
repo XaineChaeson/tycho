@@ -110,7 +110,6 @@ export function createExecutorUpdates({
     history.splice(0, history.length, ...retained);
     activeByKey.clear();
     for (const item of [...retained].reverse()) activeByKey.set(jobKey(item.machine_id, item.executor), item);
-    onChanged?.();
   }
 
   const permanentMachines = () => machines.list().filter(m => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
@@ -360,7 +359,11 @@ export function createExecutorUpdates({
       output: trimOutput(raw.output), finished_at: isoNow(),
     };
     recordJob(done);
-    if (raw.report) nodes.noteExecutors(machine.id, raw.report);
+    // Job progress already publishes through the ledger. A probe can also change project eligibility.
+    if (raw.report) {
+      nodes.noteExecutors(machine.id, raw.report);
+      onChanged?.();
+    }
     if (done.updated && job.trigger === 'auto') notify?.executorUpdated(machine.id, job.executor, done.before_version, after);
   }
 

@@ -3,6 +3,7 @@
 // Fast focus must keep the list painted and the install focus ring above the save bar.
 // A focused installation failure must not grow underneath the save bar.
 // Returning to a clipped placement select must reveal the field name as well as its value.
+// The queued location must wrap, and an offscreen failure must be reachable without pulling focus.
 // A single edit must read as singular and keep the save controls beside the edited column.
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
@@ -14,10 +15,10 @@ import { join } from 'node:path';
 test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
-  const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel'];
-  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english', 'failure'] : repairs) {
-    const english = scenario === 'english';
-    test(english ? 'English save bar follows the settings column' : role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
+  const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel', 'away'];
+  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english', 'failure', 'offline'] : repairs) {
+    const english = scenario === 'english' || scenario === 'offline';
+    test(scenario === 'english' ? 'English save bar follows the settings column' : role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
       const child = fork(new URL('./router-repair-stage.mjs', import.meta.url), [role, scenario], {
         stdio: ['pipe', 'ignore', 'inherit', 'ipc'],
@@ -45,6 +46,17 @@ test.describe('Repair on a touch screen', () => {
         await page.waitForURL(u => u.pathname === '/');
         const base = url + '/#/agents/' + project;
         await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
+        if (scenario === 'offline') {
+          const badge = page.getByText('Waiting for a hosted machine', {exact:true});
+          const tile = badge.locator('xpath=ancestor::dt/..');
+          await expect.soft(tile).toContainText(/workstation-b.*offline.*resume/);
+          await page.addStyleTag({content:'[data-slot=v1-agent-effective-runtime] dt span {font-size:20px}'});
+          for (const width of [1440, 1920]) {
+            await page.setViewportSize({width, height:900});
+            expect.soft(await tile.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+          }
+          return;
+        }
         if (english) {
           const offline = page.getByRole('combobox', { name: 'When all pool machines are offline' });
           await offline.selectOption('fallback_host');
@@ -65,7 +77,17 @@ test.describe('Repair on a touch screen', () => {
           }
           const account = page.locator('select[name="router_account"]');
           const ref = await account.locator('option').filter({ hasText: 'reader@example.test' }).getAttribute('value');
+          await page.emulateMedia({reducedMotion:'no-preference'});
           await account.selectOption(ref!);
+          await account.focus();
+          await expect(account).toBeFocused();
+          const focus = await account.evaluate(el => {
+            const style = getComputedStyle(el);
+            return {transition:style.transitionProperty, outline:parseFloat(style.outlineWidth)};
+          });
+          expect.soft(focus.transition).not.toMatch(/border|all/);
+          expect.soft(focus.outline).toBeGreaterThan(0);
+          await page.emulateMedia({reducedMotion:'reduce'});
           const start = button('Install and Authorize');
           await expect(start).toBeEnabled();
           await start.focus();
@@ -193,6 +215,29 @@ test.describe('Repair on a touch screen', () => {
         });
         await expect.poll(() => events).toEqual(['install']);
         if (scenario !== 'unknown') await expect(button('取消后续授权')).toBeVisible();
+        if (scenario === 'away') {
+          const status = page.getByRole('status').filter({hasText:'workstation-b'});
+          await expect(status).toContainText('安装中');
+          await expect(status).toBeFocused();
+          const pane = lead ? page.locator('[data-slot=sheet] > .overflow-y-auto') : page.locator('[data-slot=agent-settings-layout]');
+          await pane.evaluate(el => {el.scrollTop = 0;});
+          await expect(status).not.toBeInViewport();
+          child.send('failed');
+          const jump = button('查看安装失败的机器');
+          await expect(jump).toBeInViewport({ratio:1});
+          await expect(status).toBeFocused();
+          expect(await pane.evaluate(el => el.scrollTop)).toBe(0);
+          await expect(account).toHaveValue(value);
+          await jump.tap();
+          await expect(status).toBeFocused();
+          await expect(status).toBeInViewport({ratio:1});
+          await expect(jump).toHaveCount(0);
+          await page.keyboard.press('Tab');
+          await expect(start).toBeFocused();
+          expect(requests).toEqual([install]);
+          expect(events).toEqual(['install']);
+          return;
+        }
         if (scenario === 'failure') {
           const status = page.getByRole('status').filter({hasText:'workstation-b'});
           await page.addStyleTag({content:'.router-fields p[role=status] {font-size:20px}'});
