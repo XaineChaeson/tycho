@@ -13,6 +13,12 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.3
+
+**Restarting after a crash.** Only one process can take over a stale lock at a time. It reads the lock again to check that the original owner has exited. If a takeover is already in progress, check `tycho status` before retrying. Delayed cleanup releases only its own claim. If ownership is uncertain, Tycho keeps the lock for inspection on the original machine. [Process lock fix #202](https://github.com/XaineChaeson/tycho/pull/202)
+
+**Upgrading from v1.6.2.** [Check pending upgrades and back up](/tycho/en/how/operate-host/#step-upgrade). New macOS locks record start times in UTC. When upgrading from an older macOS Console, the installer verifies the original service at handoff and again before shutdown. Ledger schema 71, node protocol 7 and Desktop 0.2.5 remain unchanged. No migration is required. Stop affected processes before rollback and keep the adjacent `.reclaim` files.
+
 ## v1.6.2
 
 **Worker model selection.** When a login appears more than once, the Host checks each entry’s model, effort and target machine in order. A later entry can match even if the first one fails. When you see **Pick effort**, choose an effort to save both settings. On a phone the close button stays visible as you scroll. Closing without choosing keeps your last selection. The Host rechecks the choice saved for this run before launch, even if you changed it for later inputs. [How dispatch works](/tycho/en/explain/dispatch/)

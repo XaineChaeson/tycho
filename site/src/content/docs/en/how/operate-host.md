@@ -11,6 +11,14 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.
 
+## When a lock is busy
+
+Only one host or restore command can use a data directory at a time. The installer and each node client have separate locks. If a takeover is in progress, check `tycho status` and the processes on the original machine. If startup succeeded, leave it running. If the takeover stopped, confirm the process has exited before retrying once. Preserve incomplete or unidentified locks for investigation. On Linux, missing boot IDs prevent Tycho from confirming that a live PID changed owners. Check damaged machine IDs on the original machine. New macOS locks use UTC. Tycho keeps older locks with local timestamps while the PID is in use. Leave the system time zone unchanged. If local identity cannot be verified, approve the node with its six-digit code.
+
+When upgrading from an older macOS Console, leave the original service running. The installer verifies it at handoff and again before shutdown. If the old version shows a pending check, follow that attempt. Keep the lock in place and let the installer stop the service.
+
+Keep the adjacent `.reclaim` file in place. Use local storage that supports exclusive creation and SQLite file locking. Stop the relevant processes before rolling back so different versions never race to take over.
+
 <span id="step-quiet"></span>
 
 ## Set quiet hours
@@ -38,6 +46,12 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 ## Upgrade with a recovery point
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
+
+**Switching between v1.6.2 and v1.6.3**
+
+1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.
+2. Upgrade the Host first, then check node versions. For an older macOS Console upgrade, leave the service running for the installer to verify and stop. For a manual switch, stop the affected processes first so different versions never compete for the same lock.
+3. Drain work and back up again before returning to v1.6.2. Confirm the new Host, lead processes and installers have exited. Verify the installation record and ledger schema 71. Keep the current ledger, sessions and adjacent `.reclaim` files. The old version lacks the new protection against competing starts. Start it once and check `tycho status`, existing sessions and task receipts.
 
 **Switching between v1.6.1 and v1.6.2**
 

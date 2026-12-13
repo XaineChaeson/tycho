@@ -15,6 +15,8 @@
 // read for how the service was told to stop, not for everything the command asked of it on
 // the way there: a run not started by the autostart asks for a login link first, and that
 // line is not what a stop is judged by.
+import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -336,7 +338,7 @@ test('status：崩溃留下的锁和 service.json 记着同一个进程号，那
   mkdirSync(s.dataDir);
   // Both files name the same pid, as a crash leaves them, and that pid is alive: this
   // test's own. The lock says it belonged to a process that began at another time.
-  writeFileSync(join(s.dataDir, 'lock'), JSON.stringify({ pid: process.pid, process_start: 'the service that crashed' }));
+  writeFileSync(join(s.dataDir, 'lock'), JSON.stringify({ pid: process.pid, process_start: earlierStart }));
   writeFileSync(join(s.dataDir, 'service.json'), JSON.stringify({ pid: process.pid, port: 9, token: 'x' }));
   assert.equal(await runCli(['status'], s.cli), 0);
   assert.doesNotMatch(s.text(), /正在运行/);

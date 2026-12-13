@@ -7,6 +7,12 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-13
+
+- **Process locks.** After a crash, competing starts recheck the old lock under exclusive access. A delayed cleanup can only release its own claim. Tycho preserves locks with uncertain ownership. On macOS, new locks record UTC and the installer checks the original service twice during an upgrade from an older Console. [#202](https://github.com/XaineChaeson/tycho/pull/202)
+
+Reconcile pending upgrades, drain work and back up before switching. Keep `.reclaim` files. Never let different versions compete for a lock. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.2, confirm shutdown and installation compatibility, retain the current ledger and sessions, and start the old version once.
+
 ## [1.6.2] - 2026-12-13
 
 - **Worker model selection.** Tycho checks the model, effort and target machine before removing duplicate logins. This lets a later matching entry run. The picker saves a required effort together with the model. On phones the close button stays visible as the list scrolls. Before launch, the Host rechecks the original login and the settings frozen for that run. [#197](https://github.com/XaineChaeson/tycho/pull/197)

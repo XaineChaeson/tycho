@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -37,13 +37,17 @@ function ended(pid: number): boolean {
   }
 }
 
-export function isAlive(pid: number): boolean {
+function pidAlive(pid: number): boolean | undefined {
   try {
     process.kill(pid, 0);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return false;
+    return (err as NodeJS.ErrnoException).code === 'ESRCH' ? false : undefined;
   }
   return !ended(pid);
+}
+
+export function isAlive(pid: number): boolean {
+  return pidAlive(pid) !== false;
 }
 
 // Linux answers from a file: there is no program to run.
@@ -57,7 +61,7 @@ function linuxStart(pid: number): string | undefined {
   try {
     boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   } catch {
-    // Ticks alone still tell two processes of one boot apart.
+    // Keep the historical wire format. A partial value cannot prove lock ownership.
   }
   return `${boot}:${ticks}`;
 }
@@ -69,12 +73,15 @@ function linuxStart(pid: number): string | undefined {
 const psQuestion = (pid: number): { file: string; args: string[]; env: NodeJS.ProcessEnv } =>
   ({ file: 'ps', args: ['-o', 'lstart=', '-p', String(pid)], env: { ...process.env, LC_ALL: 'C' } });
 
-function askSystem(pid: number): string | undefined {
+function askSystem(pid: number, utc = false): string | undefined {
   try {
     if (process.platform === 'linux') return linuxStart(pid);
     if (process.platform === 'win32') return defaultProcInfo().starts([pid]).get(pid);
     const { file, args, env } = psQuestion(pid);
-    return say(file, args, env) || undefined;
+    if (utc) env.TZ = 'UTC0';
+    const start = say(file, args, env);
+    if (!start) return undefined;
+    return utc ? 'UTC:' + start : start;
   } catch {
     return undefined;
   }
@@ -134,6 +141,11 @@ const own = startQuestions(askSystem, askSystemLater);
 // gets the same one, and anywhere a pid is handed out again once its process is gone.
 // Undefined when the system cannot say.
 export const processStart = (pid: number): string | undefined => own.start(pid);
+
+// Only lock records carry a zone. Never reuse the Worker's cached local time.
+export function lockStart(pid: number): string | undefined {
+  return process.platform === 'darwin' ? askSystem(pid, true) : processStart(pid);
+}
 
 // The same answer without holding the thread while the system is asked. For the machine's
 // client, which keeps its poll going while it reads its rounds' processes: on Windows that
@@ -199,22 +211,41 @@ export interface Holder {
   // version that did not record them, or from a machine that cannot name itself.
   machine?: string;
   hostname?: string;
+  invalidIdentity?: true;
+  legacyClaimedAt?: string;
 }
 
 // Undefined when the file is not there or names no process.
 export function readHolder(file: string): Holder | undefined {
   try {
-    const { pid, process_start: start, machine, hostname: host } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-    if (!Number.isInteger(pid) || (pid as number) <= 0) return undefined;
-    return {
-      pid: pid as number,
-      ...(typeof start === 'string' ? { start } : {}),
-      ...(typeof machine === 'string' && machine !== '' ? { machine } : {}),
-      ...(typeof host === 'string' && host !== '' ? { hostname: host } : {}),
-    };
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const { pid, process_start: local, process_start_utc: utc, machine, hostname: host } = raw;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
+    // Keep a visible live pid for status checks. A malformed identity is never
+    // evidence for taking a lock, even if the pid alone would look stale.
+    const holder: Holder = { pid };
+    const start = utc === undefined ? local : utc;
+    if (utc !== undefined && (local !== undefined || typeof utc !== 'string' || !utc.startsWith('UTC:'))) holder.invalidIdentity = true;
+    if (process.platform === 'darwin' && utc === undefined && raw.claim_id === undefined &&
+        typeof raw.started_at === 'string' && typeof local === 'string' && validCalendar(local)) {
+      holder.legacyClaimedAt = raw.started_at;
+    }
+    for (const [key, value] of [['start', start], ['machine', machine]] as const) {
+      if (value === undefined) continue;
+      if (typeof value === 'string' && value.trim()) holder[key] = value;
+      else holder.invalidIdentity = true;
+    }
+    if (typeof host === 'string' && host) holder.hostname = host;
+    return holder;
   } catch {
     return undefined;
   }
+}
+
+function readClaim(file: string): Holder | undefined {
+  const holder = readHolder(file);
+  if (holder?.invalidIdentity) throw new Error(`锁文件 ${file} 的身份信息损坏，不能接管`);
+  return holder;
 }
 
 // The machine a lock belongs to, when it is not this one. Pids mean nothing across
@@ -240,71 +271,150 @@ export function elsewhereText(file: string, holder: Holder): string {
   return `锁属于机器 ${machineName(holder)} 上的进程 ${holder.pid}：本机看不到那个进程，判断不了它是不是还在，不能接管。到那台机器上停掉那份服务；那台机器已经不在、或者确认它上面的服务已经不在了，就删掉 ${file}，再启动。`;
 }
 
-// The pid is alive and is still the process that took the lock. A lock from another
-// machine counts as held: what this machine cannot see, it does not declare gone. Where
-// the start was not recorded, or the system cannot say, the pid decides.
-export function holderAlive(holder: Holder): boolean {
-  if (lockElsewhere(holder) !== undefined) return true;
-  if (!isAlive(holder.pid)) return false;
-  if (holder.start === undefined) return true;
-  const now = processStart(holder.pid);
-  return now === undefined || now === holder.start;
-}
-
-// The opposite stance to holderAlive, for handing a secret to the process that holds the
-// lock (the local join, docs/design/nodes.md §1.1 step 2): true only when that is shown, not
-// when it cannot be ruled out. The lock is this machine's and names the pid it expects;
-// it recorded the moment that process began; the system says now when the process with
-// that pid began; and the two are the same. A lock from before the moment was recorded, a
-// question the system would not answer (no such process, no permission), or a pid another
-// process has taken since: all false. `startOf` is for tests.
-export function heldBy(holder: Holder, pid: number, startOf: (pid: number) => string | undefined = processStart): boolean {
-  if (holder.pid !== pid || lockElsewhere(holder) !== undefined || holder.start === undefined) return false;
-  let now: string | undefined;
-  try {
-    now = startOf(pid);
-  } catch {
-    return false;
+// Keep native start values unchanged for the runner. Only comparable lock
+// evidence can prove either ownership or PID reuse.
+function completeStart(start: string | undefined): boolean {
+  if (!start) return false;
+  if (process.platform === 'linux') {
+    const parts = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(0|[1-9]\d{0,19})$/.exec(start);
+    return !!parts && BigInt(parts[1]) < (1n << 64n);
   }
-  return now !== undefined && now === holder.start;
+  // Both Windows providers return UTC FILETIME, 18 decimal digits on current systems.
+  if (process.platform === 'win32') return /^[1-9]\d{17}$/.test(start);
+  // Old macOS locks have no zone. Even valid local timestamps are incomparable.
+  if (process.platform === 'darwin') {
+    if (!start.startsWith('UTC:')) return false;
+    start = start.slice(4);
+  }
+  return validCalendar(start);
 }
 
-// Null once the lock is this process's; otherwise the live process that holds it.
-export function claimLock(file: string, log: (line: string) => void): Holder | null {
+function validCalendar(start: string): boolean {
+  const date = /^(\w{3}) (\w{3}) ( [1-9]|[12]\d|3[01]) (\d\d:\d\d:\d\d) (\d{4})$/.exec(start);
+  if (!date) return false;
+  const [, day, month, d, time, year] = date;
+  const utc = `${day}, ${d.replace(' ', '0')} ${month} ${year} ${time} GMT`;
+  return new Date(utc).toUTCString() === utc;
+}
+
+// This checks the live process clock only. The old local text is never an
+// instant or proof of ownership. Only the release journal can bind the instance.
+export function legacyMacProcessStart(holder: Holder): number | undefined {
+  if (!holder.legacyClaimedAt || holder.invalidIdentity || !holder.machine || lockElsewhere(holder) !== undefined ||
+      pidAlive(holder.pid) !== true) return undefined;
+  const start = lockStart(holder.pid);
+  return start && completeStart(start) ? Date.parse(start.slice(4) + ' GMT') : undefined;
+}
+
+function ownership(holder: Holder, startOf: typeof processStart): 'same' | 'gone' | 'unknown' {
+  if (holder.invalidIdentity || lockElsewhere(holder) !== undefined) return 'unknown';
+  const alive = pidAlive(holder.pid);
+  if (alive === false) return 'gone';
+  if (!alive || !completeStart(holder.start)) return 'unknown';
+  try {
+    const now = startOf(holder.pid);
+    if (!completeStart(now)) return 'unknown';
+    return now === holder.start ? 'same' : 'gone';
+  } catch {
+    return 'unknown';
+  }
+}
+
+// Unknown blocks takeover but cannot authorize local join or release handoff.
+export function holderAlive(holder: Holder): boolean {
+  return ownership(holder, lockStart) !== 'gone';
+}
+
+export function heldBy(holder: Holder, pid: number, startOf: typeof processStart = lockStart): boolean {
+  return holder.pid === pid && ownership(holder, startOf) === 'same';
+}
+
+// Only the live owner of this exact acquisition can release it. A pending second
+// cleanup (even in the same process) must leave its successor alone.
+function release(file: string, body: string): void {
+  try {
+    if (readFileSync(file, 'utf8') === body) unlinkSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+// Keep the inode stable: unlinking a guard could give two openers independent
+// locks. No tables or commits. The OS drops the reservation on process death.
+function reserveReclaim(file: string) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  let db;
+  try {
+    db = new DatabaseSync(file + '.reclaim');
+    db.exec('BEGIN IMMEDIATE');
+    return db;
+  } catch (err) {
+    db?.close();
+    if ((err as { errcode?: number }).errcode === 5) throw new Error(`另一个进程正在接管锁文件 ${file}，请稍后再试`);
+    throw new Error(`无法保护锁文件 ${file} 的接管，保留原锁：${String(err)}`, { cause: err });
+  }
+}
+
+// Only the acquiring process has the cleanup closure. The sequence also
+// separates acquisitions in the same clock tick. This is not a credential.
+let sequence = 0;
+
+export function tryLock(file: string, log: (line: string) => void): Holder | (() => void) {
   const { id: machine, host } = ownMachine();
-  const start = processStart(process.pid);
+  const start = lockStart(process.pid);
   const body = JSON.stringify({
     pid: process.pid,
-    ...(start === undefined ? {} : { process_start: start }),
+    // Old macOS readers compare process_start with local ps text and would
+    // evict a live installer on seeing a UTC prefix. No field means PID-only.
+    ...(process.platform === 'darwin' ? { process_start_utc: start } : { process_start: start }),
     ...(machine === undefined ? {} : { machine }),
     ...(host === undefined ? {} : { hostname: host }),
     started_at: new Date().toISOString(),
+    claim_id: `${process.hrtime.bigint()}-${++sequence}`,
   });
-  try {
+  const create = () => {
     writeFileSync(file, body, { flag: 'wx' });
-    return null;
+    return () => release(file, body);
+  };
+  try {
+    return create();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   // Whoever is creating it this instant has made the file and not yet written into it.
-  let holder = readHolder(file);
+  let holder = readClaim(file);
   for (let attempt = 0; !holder && attempt < 3; attempt += 1) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    holder = readHolder(file);
+    holder = readClaim(file);
   }
-  if (!holder) throw new Error(`锁文件 ${file} 读不出 pid；确认持有它的进程已经不在之后删掉它`);
+  if (!holder) throw new Error(`锁文件 ${file} 读不出 pid 或身份信息；确认持有它的进程已经不在之后删掉它`);
   if (holderAlive(holder)) return holder;
-  log(`锁文件的进程 ${holder.pid} 已不在，覆盖`);
-  rmSync(file);
-  writeFileSync(file, body, { flag: 'wx' });
-  return null;
+  const guard = reserveReclaim(file);
+  try {
+    // The first observation may already be obsolete. Only this one authorizes removal.
+    const current = readClaim(file);
+    if (!current) throw new Error(`锁文件 ${file} 已变化或读不出 pid，不能接管`);
+    if (holderAlive(current)) return current;
+    log(`锁文件的进程 ${current.pid} 已不在，覆盖`);
+    unlinkSync(file);
+    // A fresh starter may win the gap. Never replace its file.
+    return create();
+  } finally {
+    guard.close();
+  }
+}
+
+// For callers that leave the file behind on exit.
+export function claimLock(file: string, log: (line: string) => void): Holder | null {
+  const result = tryLock(file, log);
+  return typeof result === 'function' ? null : result;
 }
 
 // §11: everything after this, down to the first cleanup, assumes no other service
 // shares the data directory. A second one must leave without touching anything.
-export function acquireLock(file: string, log: (line: string) => void): void {
-  const holder = claimLock(file, log);
-  if (holder === null) return;
+export function acquireLock(file: string, log: (line: string) => void): () => void {
+  const holder = tryLock(file, log);
+  if (typeof holder === 'function') return holder;
   if (lockElsewhere(holder) !== undefined) throw new Error(elsewhereText(file, holder));
   throw new Error(`另一份服务（${holder.pid}）正在运行`);
 }

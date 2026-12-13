@@ -1,6 +1,6 @@
 // `tycho config`: inspect, override, and reset centralized settings (including `internal`
 // engineering/policy parameters intentionally kept out of the Console Settings UI).
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDirOf, lockFile, prepareDataDir } from '../service/config.ts';
 import { InputError } from '../service/errors.ts';
@@ -121,7 +121,7 @@ function withOfflineSettings<T>(dataDir: string, writeMode: boolean, err: (line:
   if (writeMode) {
     prepareDataDir(dataDir);
     const lock = lockFile(dataDir);
-    acquireLock(lock, err);
+    const unlock = acquireLock(lock, err);
     try {
       const ledger = openLedger(dbPath);
       try {
@@ -130,7 +130,7 @@ function withOfflineSettings<T>(dataDir: string, writeMode: boolean, err: (line:
         ledger.close();
       }
     } finally {
-      rmSync(lock, { force: true });
+      unlock();
     }
   }
   const ledger = openLedger(dbPath);

@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-[v1.6.2 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v162) 介绍了两项修复。任务能选用同一账号下符合要求的后续条目，写库恢复后分管也能继续处理下一条消息。从 v1.6.1 升级前，先核对在途任务并备份，无需迁移账本。
+[v1.6.3](https://xainechaeson.github.io/tycho/zh/notes/releases/#v163) 修复了崩溃后同时重启时，一个进程可能误删另一个进程刚取得的锁的问题。从 v1.6.2 升级前，核对是否有未完成的升级并备份，无需迁移账本。
 
 从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。
 
@@ -45,6 +45,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 ```
 
 新开终端，先运行 `tycho version`，再用 `tycho run --open` 打开控制台。跟着[首轮教程](https://xainechaeson.github.io/tycho/zh/tutorial/first-run/)登录、接入节点、核对文件和回执。手机或桌面端要从外网连接，可按[远程放行指南](https://xainechaeson.github.io/tycho/zh/how/remote-access/)配置 HTTPS。
+
+异常退出后，两份程序同时启动，只有一份能接管旧锁。遇到“正在接管”时，先用 `tycho status` 核对，再决定是否重试。身份无法核实时，Tycho 保留原锁，本机接入需要放行。在 macOS 上从旧版控制台升级时，请让原服务保持运行，安装器会在接手和停服前核实同一份服务。[按维护指南排查](https://xainechaeson.github.io/tycho/zh/how/operate-host/)。
 
 ## 谁接着做
 

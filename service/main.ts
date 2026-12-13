@@ -316,7 +316,7 @@ export async function startService(options: ServiceOptions) {
   const { phase, summary, reportCleanup } = startupTiming(log);
   const dataDir = prepareDataDir(options.dataDir);
   const lock = lockFile(dataDir);
-  acquireLock(lock, log);
+  const unlock = acquireLock(lock, log);
 
   // The pool provider kinds this host ships with, registered into the one registry the ledger
   // resolves bindings through (v1.4.0 Wave B5). A factory the caller already registered wins, so a
@@ -329,7 +329,7 @@ export async function startService(options: ServiceOptions) {
   // at the front as it comes up. A step that fails does not excuse the others.
   const teardown: [string, () => Promise<void> | void][] = [
     ['删除 service.json', () => rmSync(serviceFile(dataDir), { force: true })],
-    ['释放锁', () => rmSync(lock, { force: true })],
+    ['释放锁', unlock],
   ];
   async function runTeardown(): Promise<boolean> {
     let clean = true;

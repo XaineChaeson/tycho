@@ -15,6 +15,7 @@
 // this machine's own, an older lock that names no machine, and two starts at the same
 // instant all behave exactly as before.
 import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -24,7 +25,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { acquireLock, claimLock, elsewhereText, holderAlive, isAlive, lockElsewhere, machineId, processStart, readHolder, startQuestions } from '../service/lock.ts';
+import { acquireLock, claimLock, elsewhereText, heldBy, holderAlive, isAlive, lockElsewhere, lockStart, machineId, processStart, readHolder, startQuestions } from '../service/lock.ts';
 
 function lockFile(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-lock-'));
@@ -135,7 +136,7 @@ test('the lock records the pid, when its process began, and the machine that wro
   const holder = readHolder(file)!;
   assert.ok(machineId(), '这台机器应当说得出来自己是谁');
   assert.equal(holder.pid, process.pid);
-  assert.equal(holder.start, processStart(process.pid));
+  assert.equal(holder.start, lockStart(process.pid));
   assert.equal(holder.machine, machineId());
   assert.equal(holder.hostname, hostname());
   assert.equal(lockElsewhere(holder), undefined, '本机写的锁不是另一台机器的');
@@ -220,10 +221,10 @@ test('elsewhereText names the machine, its pid and the file to delete', (t) => {
 
 test('a lock holding this pid from an earlier process is stale: the service that restarts under the same pid takes it over', (t) => {
   const file = lockFile(t);
-  writeFileSync(file, JSON.stringify({ pid: process.pid, process_start: 'some earlier process' }));
+  writeFileSync(file, JSON.stringify({ pid: process.pid, process_start: earlierStart }));
   const said: string[] = [];
   acquireLock(file, (line) => said.push(line));
-  assert.equal(readHolder(file)?.start, processStart(process.pid));
+  assert.equal(readHolder(file)?.start, lockStart(process.pid));
   assert.match(said.join('\n'), /已不在/);
 });
 
@@ -238,7 +239,7 @@ test('a second holder in the same process is still refused', (t) => {
 test('a live pid that now belongs to another process does not hold the lock', async (t) => {
   const file = lockFile(t);
   const pid = await idle(t);
-  writeFileSync(file, JSON.stringify({ pid, process_start: 'the process that had this pid before' }));
+  writeFileSync(file, JSON.stringify({ pid, process_start: earlierStart }));
   assert.equal(holderAlive(readHolder(file)!), false);
   assert.equal(claimLock(file, quiet), null);
   assert.equal(readHolder(file)?.pid, process.pid);
@@ -279,3 +280,123 @@ test('a process that has ended and is not collected yet is not alive, and holds 
   assert.equal(isAlive(pid), false);
   assert.equal(holderAlive({ pid, ...(start === undefined ? {} : { start }) }), false);
 });
+
+test('旧释放回调不能删掉相同进程下一次领取的锁', t => {
+  const file = lockFile(t);
+  const previous = acquireLock(file, quiet);
+  previous();
+  const current = acquireLock(file, quiet);
+  const before = readFileSync(file);
+  previous();
+  assert.deepEqual(readFileSync(file), before);
+  current();
+  assert.equal(existsSync(file), false);
+});
+
+test('锁已被替换，首次迟到的释放也要保留现场', t => {
+  const file = lockFile(t);
+  const previous = acquireLock(file, quiet);
+  rmSync(file);
+  const current = acquireLock(file, quiet);
+  const before = readFileSync(file);
+  previous();
+  assert.deepEqual(readFileSync(file), before);
+  current();
+});
+
+test('空锁、写到一半、非法身份都不能按已退出接管', async t => {
+  const file = lockFile(t);
+  const pid = await gonePid();
+  for (const body of ['', '{"pid":', '{}', '{"pid":4294967296}', JSON.stringify({ pid, machine: 3 }),
+    JSON.stringify({ pid: process.pid, process_start: '' })]) {
+    writeFileSync(file, body);
+    assert.throws(() => acquireLock(file, quiet), /锁文件/);
+    assert.equal(readFileSync(file, 'utf8'), body);
+  }
+});
+
+test('回收保护不可用时保留原锁，不能绕过保护', async t => {
+  const file = lockFile(t);
+  const body = JSON.stringify({ pid: await gonePid() });
+  writeFileSync(file, body);
+  writeFileSync(file + '.reclaim', 'not a database');
+  assert.throws(() => acquireLock(file, quiet), /接管/);
+  assert.equal(readFileSync(file, 'utf8'), body);
+  assert.equal(readFileSync(file + '.reclaim', 'utf8'), 'not a database');
+});
+
+test('查不到持有者状态时不能推断死亡', async t => {
+  const file = lockFile(t);
+  const pid = await idle(t);
+  const body = JSON.stringify({ pid, process_start: earlierStart });
+  writeFileSync(file, body);
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (target: number, signal: number) => {
+    if (target === pid && signal === 0) throw Object.assign(new Error('unknown'), { code: 'EIO' });
+    return kill(target, signal);
+  });
+  assert.equal(claimLock(file, quiet)?.pid, pid);
+  assert.equal(heldBy({ pid, start: processStart(pid) }, pid), false);
+  assert.equal(readFileSync(file, 'utf8'), body);
+});
+
+test('损坏的机器字段不能当成旧版缺字段，保留可见 PID 却不确认归属', async t => {
+  const file = lockFile(t);
+  const pid = process.pid;
+  const start = lockStart(pid);
+  assert.ok(start);
+  const results: boolean[] = [];
+  const damaged: unknown[] = [42, null, false, {}, [], '', '   '];
+  for (const machine of [...damaged, undefined, machineId(), 'another-machine']) {
+    const body: string = JSON.stringify({ pid, process_start: start, machine });
+    writeFileSync(file, body);
+    const holder = readHolder(file)!;
+    assert.equal(holder.pid, pid);
+    assert.equal(holderAlive(holder), true);
+    results.push(heldBy(holder, pid));
+    if (results.length <= damaged.length) assert.throws(() => acquireLock(file, quiet), /锁文件/);
+    assert.equal(readFileSync(file, 'utf8'), body);
+  }
+  t.diagnostic(JSON.stringify({ pid, authorized: results }));
+  assert.deepEqual(results, [false, false, false, false, false, false, false, true, true, false]);
+  const gone = await gonePid();
+  writeFileSync(file, JSON.stringify({ pid: gone, machine: 42, process_start: start }));
+  assert.equal(holderAlive(readHolder(file)!), true);
+  assert.throws(() => acquireLock(file, quiet), /锁文件/);
+});
+
+test('不可比或损坏的启动标识不能证明进程换主，也不能用来确认身份', t => {
+  const file = lockFile(t);
+  const pid = process.pid;
+  for (const start of ['broken', ':123', 'broken:123', 'ce15a213-2042-4bb8-a38b-b858f2a1ab60:bad', '00123']) {
+    const body = JSON.stringify({ pid, process_start: start });
+    writeFileSync(file, body);
+    assert.equal(claimLock(file, quiet)?.pid, pid);
+    assert.equal(readFileSync(file, 'utf8'), body);
+    assert.equal(heldBy({ pid, start }, pid, () => start), false);
+  }
+});
+
+test('同次开机的完整启动时钟不同可确认 PID 复用', { skip: process.platform !== 'linux' }, t => {
+  const file = lockFile(t);
+  const pid = process.pid;
+  const [boot, ticks] = processStart(pid)!.split(':');
+  assert.ok(boot);
+  writeFileSync(file, JSON.stringify({ pid, process_start: boot + ':' + (BigInt(ticks) - 1n) }));
+  const release = acquireLock(file, quiet);
+  assert.equal(heldBy(readHolder(file)!, pid), true);
+  release();
+});
+
+for (const [platform, valid, damaged] of [
+  ['linux', 'ce15a213-2042-4bb8-a38b-b858f2a1ab60:123', 'ce15a213-2042-4bb8-a38b-b858f2a1ab60:99999999999999999999'],
+  ['win32', '125911584000000000', '12591158400000000'],
+  ['darwin', 'UTC:Sat Jan  1 00:00:00 2000', 'UTC:Sat Feb 31 25:00:00 2000'],
+] as const) {
+  test(`${platform} 启动标识格式损坏时两边相同也不能授权`, t => {
+    t.mock.property(process, 'platform', platform);
+    const pid = process.pid;
+    assert.equal(heldBy({ pid, start: valid }, pid, () => valid), true);
+    assert.equal(heldBy({ pid, start: damaged }, pid, () => damaged), false);
+  });
+}
