@@ -1,6 +1,6 @@
 # 给改这个仓库的 Agent
 
-先读 [终态架构](docs/design/terminal-architecture.md) 和 [第一阶段设计](docs/design/phase1-design.md)。再按改动读相应专题，以专题为准。[nodes.md](docs/design/nodes.md)（机器接入与节点通道）、[accounts-machines-decoupled.md](docs/design/accounts-machines-decoupled.md)（登录与机器）、[native-login.md](docs/design/native-login.md)（在控制台登录自己的账号）、[roles-and-tiers.md](docs/design/roles-and-tiers.md)（派发档位与独立复核）、[project-sessions.md](docs/design/project-sessions.md)（项目总控与企微前台）、[knowledge-and-skills.md](docs/design/knowledge-and-skills.md)（知识）、[triggers.md](docs/design/triggers.md)（触发器）、[usage.md](docs/design/usage.md)（用量与额度）、[console.md](docs/design/console.md)（控制台的页面、视觉语言和现成的件）。实测事实在 `docs/spike/`，录制的 CLI 输出在 `tests/fixtures/`。git 历史就是过去的 brief 和审阅的归档：不要在仓库里另建归档目录。
+先读[终态架构](docs/design/terminal-architecture.md)与[第一阶段设计](docs/design/phase1-design.md)，再按改动读专题，以专题为准。见[节点](docs/design/nodes.md)、[登录与机器](docs/design/accounts-machines-decoupled.md)、[原生登录](docs/design/native-login.md)、[档位与复核](docs/design/roles-and-tiers.md)、[总控与企微](docs/design/project-sessions.md)、[知识](docs/design/knowledge-and-skills.md)、[触发器](docs/design/triggers.md)、[用量](docs/design/usage.md)、[控制台](docs/design/console.md)。实测在 `docs/spike/`，CLI 实录在 `tests/fixtures/`。brief 和审阅用 git 历史归档，勿另建目录。
 
 ## 原则
 
@@ -62,6 +62,8 @@
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
+
+全局导航只挂一棵树，抽屉目标至少 44×44，短屏连续滚动。新建分组和智能体跨 840px 断点保留表单，关闭后回焦可见入口。
 
 同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
 

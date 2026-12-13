@@ -12,6 +12,8 @@ Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io
 
 In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
 
+On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
+
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
 Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.

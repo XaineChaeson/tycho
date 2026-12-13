@@ -379,3 +379,221 @@ test('Wave 2D interactive persistence: identity (icon & emoji + color), groups l
 
   expect(errors, 'Zero uncaught page errors').toEqual([]);
 });
+
+async function checkTargets(page: Page, selector: string) {
+  const root = page.locator(selector);
+  await root.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const failures = await root.evaluate(root => {
+    const misses = [];
+    for (const el of root.querySelectorAll<HTMLElement>('button,a,select,summary,input:not([type=hidden]),textarea,[role=menuitem]')) {
+      if (!el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) continue;
+      el.scrollIntoView({ block: 'center' });
+      const { left, top, width, height } = el.getBoundingClientRect();
+      const x = left + width / 2;
+      const y = top + height / 2;
+      const points = [[x, y], [left + 2, y], [left + width - 2, y], [x, top + 2], [x, top + height - 2]];
+      if (width < 44 || height < 44 || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
+        misses.push([el.getAttribute('aria-label') ?? el.textContent, width, height]);
+      }
+    }
+    return misses;
+  });
+  expect(failures).toEqual([]);
+}
+
+// A tall child inside a compact row can overlap its neighbour even when its box passes.
+test('mobile navigation keeps drawer and menu edges tappable at large type', async ({ playwright }) => {
+  const browser = await playwright.chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  const page = await browser.newPage({
+    baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true,
+    viewport: { width: 360, height: 800 },
+  });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    await expect(page.locator('[aria-controls=chat-companion]')).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const open = page.getByRole('button', { name: '打开导航' });
+    await open.tap();
+    const drawer = page.locator('dialog[open]');
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    await expect(drawer.locator('[data-v1-tree-toggle]')).toBeVisible();
+    await expect(page.locator('[data-sidebar-agent="' + stage.ids.core + '"]')).toHaveCount(1);
+    for (const name of ['新建分组', '新建智能体']) {
+      const create = drawer.getByRole('button', { name, exact: true });
+      await create.tap();
+      await expect(drawer.locator('[role=dialog] input').first()).toBeFocused();
+      await checkTargets(page, 'dialog [role=dialog]');
+      await page.keyboard.press('Escape');
+      await expect(create).toBeFocused();
+    }
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, left: 32, bottom: 20 } });
+    for (const width of [360, 390, 412, 800]) {
+      await page.setViewportSize({ width, height: width === 800 ? 360 : 844 });
+      await checkTargets(page, 'dialog[open]');
+    }
+    await drawer.locator('[data-agent-actions]').last().tap();
+    await expect(drawer.getByRole('menu')).toBeVisible();
+    await drawer.getByRole('menu').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    const menu = drawer.getByRole('menu');
+    await menu.evaluate(el => { el.scrollTop = 0; });
+    const first = await menu.getByRole('menuitem').first().boundingBox();
+    expect(first!.y).toBeGreaterThanOrEqual(24);
+    await checkTargets(page, 'dialog [role=menu]');
+    await page.keyboard.press('Escape');
+    await expect(drawer.getByRole('menu')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(open).toBeFocused();
+    await open.tap();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('[data-sidebar-agent="' + stage.ids.core + '"]')).toHaveCount(1);
+  } finally {
+    await browser.close();
+  }
+});
+
+// Nested scrollports used to leave less than two project rows, even in landscape.
+test('short navigation scrolls continuously from global links to the last agent and management', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const drawer = page.locator('dialog[open]');
+    for (const viewport of [{ width: 320, height: 640 }, { width: 800, height: 360 }]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: '打开导航' }).tap();
+      const list = drawer.getByRole('navigation', { name: '智能体' });
+      const last = list.locator('[data-sidebar-agent] a').last();
+      await expect(last).toBeAttached();
+      expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      // Elastic overscroll can move the sticky close button even when DOM hit tests pass.
+      const sheet = drawer.locator('[data-slot=v1-sidebar-topbar]').locator('..');
+      await expect(sheet).toHaveCSS('overscroll-behavior-y', 'none');
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await drawer.locator('#sidebar-language').scrollIntoViewIfNeeded();
+      await expect(drawer.getByRole('link', { name: '系统' })).toBeInViewport({ ratio: 1 });
+      await drawer.getByRole('button', { name: '关闭导航' }).tap();
+      await expect(drawer).toBeHidden();
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+for (const name of ['新建分组', '新建智能体']) {
+  test(name + ' preserves unsaved input and returns focus across the sidebar breakpoint', async ({ browser }) => {
+    const page = await browser.newPage({
+      baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true, viewport: { width: 839, height: 800 },
+    });
+    try {
+      await page.goto('/#/agents/' + stage.ids.core + '/chat');
+      await page.getByRole('button', { name: '打开导航' }).tap();
+      const trigger = page.getByRole('button', { name, exact: true });
+      await trigger.tap();
+      const input = page.locator('[data-slot=dialog] input').first();
+      await input.fill('尚未提交');
+      const field = await input.elementHandle();
+      await page.setViewportSize({ width: 840, height: 800 });
+      await expect(page.locator('[data-sidebar-agent="' + stage.ids.core + '"]')).toHaveCount(1);
+      await expect(input).toBeInViewport();
+      expect(await field.evaluate(el => el.isConnected)).toBe(true);
+      await expect(input).toHaveValue('尚未提交');
+      await expect(input).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(trigger).toBeInViewport({ ratio: 1 });
+      await trigger.tap();
+      await input.fill('返回手机');
+      await page.setViewportSize({ width: 839, height: 800 });
+      const open = page.getByRole('button', { name: '打开导航' });
+      await expect(input).toHaveValue('返回手机');
+      await page.keyboard.press('Escape');
+      await expect(open).toBeVisible();
+      await expect(open).toBeFocused();
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+test('native drawer focuses the intended action directly, including the language bookmark', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const open = page.getByRole('button', { name: '打开导航' });
+    const drawer = page.locator('dialog.v1-drawer-dialog');
+    await open.focus();
+    await drawer.evaluate(el => el.addEventListener('focusin', event => {
+      el.dataset.focusPath = (el.dataset.focusPath ?? '') + (event.target as HTMLElement).ariaLabel;
+    }));
+    await page.keyboard.press('Enter');
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    expect(await drawer.getAttribute('data-focus-path')).toBe('关闭导航');
+    await page.keyboard.press('Escape');
+    await expect(open).toBeFocused();
+    await page.goto('/#/system?setting=ui.locale');
+    await expect(drawer.locator('#sidebar-language')).toBeFocused();
+    expect(await drawer.getAttribute('data-focus-path')).toBe('关闭导航切换语言');
+    await page.keyboard.press('Escape');
+    await open.click();
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    await page.mouse.click(380, 400);
+    await expect(open).toBeFocused();
+  } finally {
+    await page.close();
+  }
+});
+
+// A fixed eight-column grid can make 44px buttons overlap in the identity form.
+test('agent menu on a phone can edit icons and move an agent without dragging', async ({ browser }) => {
+  const page = await browser.newPage({
+    baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true, viewport: { width: 360, height: 800 },
+  });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    await page.getByRole('button', { name: '打开导航' }).tap();
+    const drawer = page.locator('dialog.v1-drawer-dialog');
+    const rows = drawer.locator('[data-sidebar-group="工程研发"] [data-sidebar-agent]');
+    await expect(rows.first()).toHaveAttribute('data-sidebar-agent', stage.ids.release!);
+    const menu = rows.first().locator('[data-agent-actions]');
+    await menu.tap();
+    await drawer.getByRole('menuitem', { name: '外观与图标' }).tap();
+    await drawer.getByRole('tab', { name: 'Emoji' }).tap();
+    await checkTargets(page, 'dialog [role=dialog]');
+    await page.keyboard.press('Escape');
+    await menu.tap();
+    const moved = page.waitForResponse(r => r.url().endsWith('/api/projects/reorder') && r.ok());
+    await drawer.getByRole('menuitem', { name: '下移一位' }).tap();
+    await moved;
+    await expect(rows.nth(1)).toHaveAttribute('data-sidebar-agent', stage.ids.release!);
+  } finally {
+    await page.close();
+  }
+});
+
+// A width change must not replay a bookmark and reparent the open form.
+test('resizing on the language bookmark leaves the desktop form intact', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, viewport: { width: 840, height: 800 } });
+  try {
+    await page.goto('/#/system?setting=ui.locale');
+    await expect(page.locator('#sidebar-language')).toBeFocused();
+    await page.getByRole('button', { name: '新建智能体', exact: true }).click();
+    const input = page.locator('#new-project-name');
+    await input.fill('书签页草稿');
+    const field = await input.elementHandle();
+    await page.setViewportSize({ width: 839, height: 800 });
+    await expect(page.locator('dialog.v1-drawer-dialog #sidebar-language')).toBeAttached();
+    await expect(input).toHaveValue('书签页草稿');
+    expect(await field.evaluate(el => el.isConnected)).toBe(true);
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '打开导航' })).toBeFocused();
+  } finally {
+    await page.close();
+  }
+});

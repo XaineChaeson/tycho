@@ -8,8 +8,10 @@
 // - Direct personal agents (`leads=[]`, `sources=[]`) vs orchestrated multi-lead agents adapt their
 //   workspace context cleanly without leaking engineering/delegation chrome onto direct agents.
 // - Three-state theme toggle updates `data-theme`, `<meta name="color-scheme">`, and localStorage.
-import { act, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { MemoryRouter } from 'react-router';
+import { useNavigationDrawer } from '../use-navigation-drawer';
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
 import { open, shellStream, type Handler } from '@/test/harness';
 import { smartLeadHref } from '../shell.tsx';
 
@@ -454,4 +456,22 @@ test('quota opens in place, restores focus, and links to a specific account whil
   expect(document.title).toContain('派发');
   await user.click(screen.getByRole('link', { name: /收件箱/ }));
   await waitFor(() => expect(document.title).toContain('收件箱'));
+});
+
+// CSS can cross the breakpoint before the browser delivers the media change event.
+test('dismissal reads the current sidebar mode before a pending media notification', () => {
+  const media = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const match = vi.spyOn(window, 'matchMedia').mockReturnValue(media as unknown as MediaQueryList);
+  try {
+    const hook = renderHook((editing: boolean) => useNavigationDrawer(editing), {
+      wrapper: MemoryRouter, initialProps: true,
+    });
+    expect(hook.result.current.inDrawer).toBe(false);
+    media.matches = true;
+    hook.rerender(false);
+    expect(hook.result.current.inDrawer).toBe(true);
+    hook.unmount();
+  } finally {
+    match.mockRestore();
+  }
 });
