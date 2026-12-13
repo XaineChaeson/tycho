@@ -227,6 +227,8 @@ test('Wave 2D visual audit captures & WCAG contrast across 1920/1440/390 light a
   mobilePage.on('pageerror', (err) => errors.push(String(err)));
   try {
     await mobilePage.goto(`/#/agents/${encodeURIComponent(stage.ids.release!)}/chat`);
+    await expect(mobilePage.locator('[aria-controls=chat-companion]')).toBeVisible();
+    await expect(mobilePage.locator('[data-slot=v1-topbar]')).toHaveCSS('height', '48px');
     await mobilePage.getByRole('button', { name: '打开导航' }).click();
     const drawer = mobilePage.locator('dialog.v1-drawer-dialog[open]');
     await expect(drawer).toBeVisible();
@@ -378,4 +380,80 @@ test('Wave 2D interactive persistence: identity (icon & emoji + color), groups l
   }
 
   expect(errors, 'Zero uncaught page errors').toEqual([]);
+});
+
+// A tall child inside a compact row can overlap its neighbour even when its box passes.
+test('mobile navigation keeps tab and drawer edges tappable at large type', async ({ playwright }) => {
+  const browser = await playwright.chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  const page = await browser.newPage({
+    baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true,
+    viewport: { width: 360, height: 800 },
+  });
+  async function checkTargets(selector: string) {
+    const failures = await page.locator(selector).evaluateAll(roots => {
+      const misses = [];
+      for (const el of roots.flatMap(root => [...root.querySelectorAll<HTMLElement>('button,a,summary,[role=menuitem]')])) {
+        if (!el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) continue;
+        el.scrollIntoView({ block: 'center' });
+        const { left, top, width, height } = el.getBoundingClientRect();
+        const x = left + width / 2;
+        const y = top + height / 2;
+        const points = [[x, y], [left + 2, y], [left + width - 2, y], [x, top + 2], [x, top + height - 2]];
+        if (width < 40 || height < 40 || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
+          misses.push([el.getAttribute('aria-label') ?? el.textContent, width, height]);
+        }
+      }
+      return misses;
+    });
+    expect(failures).toEqual([]);
+  }
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    await expect(page.locator('[aria-controls=chat-companion]')).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const open = page.getByRole('button', { name: '打开导航' });
+    await open.tap();
+    const drawer = page.locator('dialog[open]');
+    await expect(drawer.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    await expect(drawer.locator('[data-v1-tree-toggle]')).toBeVisible();
+    for (const name of ['新建分组', '新建智能体']) {
+      const create = drawer.getByRole('button', { name, exact: true });
+      await create.tap();
+      await expect(drawer.locator('[role=dialog] input').first()).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(create).toBeFocused();
+    }
+    await checkTargets('dialog[open]');
+    await drawer.locator('[data-agent-actions]').last().tap();
+    await expect(drawer.getByRole('menu')).toBeVisible();
+    await checkTargets('dialog [role=menu]');
+    await page.keyboard.press('Escape');
+    await expect(drawer.getByRole('menu')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(open).toBeFocused();
+    await checkTargets('[data-slot=v1-topbar]');
+    await expect(page.locator('[data-v1-agent-tab]')).toHaveCount(6);
+    for (const tab of await page.locator('[data-v1-agent-tab]').all()) {
+      await expect(tab).toBeInViewport({ ratio: 1 });
+      await tab.tap();
+      await expect(tab).toHaveAttribute('aria-current', 'page');
+    }
+    for (const route of ['inbox', 'schedule', 'compute', 'wiki', 'skills', 'system', 'dispatch']) {
+      await open.tap();
+      const previous = await page.locator('[data-slot=v1-topbar]').elementHandle();
+      await drawer.locator(`a[href="#/${route}"]`).tap();
+      await page.waitForFunction(element => !element.isConnected, previous);
+      await expect(open).toBeVisible();
+      await checkTargets('[data-slot=v1-topbar]');
+    }
+    await open.tap();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('[data-sidebar-agent="' + stage.ids.core + '"]')).toHaveCount(1);
+  } finally {
+    await browser.close();
+  }
 });

@@ -10,7 +10,7 @@ import type { SidebarProject } from '@/lib/queries';
 import { V1Button, V1ConfirmDialog } from '../primitives.tsx';
 
 export type SidebarGroupDialogState =
-  | { kind: 'create' }
+  | { kind: 'create'; trigger: HTMLElement }
   | { kind: 'create-and-assign'; agent: SidebarProject }
   | { kind: 'rename'; from: string };
 
@@ -100,6 +100,12 @@ export function SidebarGroupNameDialog({
       {state ? (
         <DialogContent
           container={container}
+          onCloseAutoFocus={event => {
+            if (state.kind === 'create') {
+              event.preventDefault();
+              state.trigger.focus();
+            }
+          }}
           title={title}
           description={description}
           className="max-w-[380px]"

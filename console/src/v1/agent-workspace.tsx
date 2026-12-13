@@ -1,10 +1,6 @@
-// V1AgentWorkspace: single-row 48px agent header bar sharing the site-wide 48px horizontal
-// baseline with the left rail. Distinguishes direct personal agents (`leads.length === 0`,
-// `sources.length === 0`) from orchestrated multi-lead teams (`leads.length > 0`) so direct
-// agents carry zero engineering/delegation noise while team agents expose rich context.
+// Personal agents and teams share the same navigation, including actions portalled by Chat.
 import { useQuery } from '@tanstack/react-query';
-import { Menu as MenuIcon } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useOutletContext, useParams } from 'react-router';
 import { ProjectMark } from '@/components/bits';
 import { useProjectFlag } from '@/hooks/use-project-flag';
@@ -13,7 +9,7 @@ import { projectsQuery } from '@/lib/queries';
 import type { Project, ProjectLeadBrief } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Badge, V1Button, V1Empty } from './primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from './mobile-nav.tsx';
+import { MobileNavigation } from './mobile-nav.tsx';
 
 export type AgentTopologyMode = 'direct' | 'orchestrated';
 
@@ -61,14 +57,9 @@ function V1PausedStrip({ agent }: { agent: Pick<Project, 'id' | 'paused_at'> }) 
 export function V1AgentWorkspace() {
   const { id = '' } = useParams();
   const { t } = useI18n();
-  const mobileNav = useV1MobileNav();
-  const { pathname, search } = useLocation();
+  const { search } = useLocation();
   const lead = new URLSearchParams(search).get('lead');
-  const nav = useRef<HTMLElement>(null);
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [pathname]);
   const { data: projects, isPending } = useQuery(projectsQuery);
   const agent = projects?.find((p) => p.id === id);
 
@@ -112,20 +103,11 @@ export function V1AgentWorkspace() {
       data-has-sources={contextValue.hasCodeSources ? 'true' : 'false'}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip"
     >
-      {/* Single-row 48px header bar sharing exact horizontal baseline with left rail */}
       <header
         data-slot="v1-topbar"
-        className="flex h-12 min-w-0 flex-none items-center gap-1 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-1.5 sm:px-4"
+        className="flex min-h-12 min-w-0 flex-none items-center border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] sm:gap-3 sm:px-4"
       >
-        <button
-          type="button"
-          onClick={mobileNav.openDrawer}
-          aria-label={t('v1.shell.openNav')}
-          className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
-        >
-          <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
-        </button>
-        <MobileQuotaButton />
+        <MobileNavigation />
 
         <div className="hidden min-w-0 max-w-[28%] items-center gap-2 sm:flex">
           <ProjectMark id={agent?.id} name={agent?.name ?? '·'} identity={agent?.identity} className="size-4.5 rounded-[4px] text-[10px]" />
@@ -133,7 +115,7 @@ export function V1AgentWorkspace() {
             {agent?.name ?? t('v1.project.defaultTitle')}
           </h1>
           {contextValue.hasSubLeads ? (
-            <span className="hidden text-[11px] text-[var(--fg-tertiary)] tabular-nums sm:inline">
+            <span className="hidden flex-none whitespace-nowrap text-[11px] text-[var(--fg-tertiary)] tabular-nums sm:inline">
               {t('v1.project.subLeadsCount', { count: subLeadCount })}
             </span>
           ) : null}
@@ -145,9 +127,8 @@ export function V1AgentWorkspace() {
 
         {/* Page navigation tabs (<nav> + <NavLink>, NOT ARIA tablist — per modern-web-guidance `tabs` rule) */}
         <nav
-          ref={nav}
           aria-label={t('v1.project.tabsAria')}
-          className="flex h-full min-w-0 flex-1 flex-nowrap items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+          className="min-w-0 flex-1 text-center text-balance sm:text-left"
         >
           {tabs.map((tab) => (
             <NavLink
@@ -155,21 +136,21 @@ export function V1AgentWorkspace() {
               to={{ pathname: tab.to, search: tab.search }}
               data-v1-agent-tab=""
               className={cn(
-                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
+                'v1-workspace-tab inline-flex min-h-11 align-top items-center justify-center gap-1 px-1 text-xs sm:px-2 sm:text-[13px] whitespace-nowrap no-underline',
                 'text-[var(--fg-secondary)] transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]',
                 'aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
               )}
             >
               <span>{tab.label}</span>
               {tab.count ? (
-                <span className="hidden sm:inline-flex h-4 min-w-4 items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none text-[var(--state-waiting)] tabular-nums">
+                <span className="hidden sm:inline-flex min-h-4 min-w-4 items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none text-[var(--state-waiting)] tabular-nums">
                   {tab.count}
                 </span>
               ) : null}
             </NavLink>
           ))}
         </nav>
-        <div ref={setHeaderActions} className="flex flex-none items-center" />
+        <div ref={setHeaderActions} className="flex flex-none items-center empty:hidden" />
       </header>
 
       {agent && !agent.archived_at && agent.paused_at ? (

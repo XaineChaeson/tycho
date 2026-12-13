@@ -1,10 +1,9 @@
-import { Menu } from 'lucide-react';
 import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router';
 import { SYSTEM_SECTIONS } from '@/components/nav';
 import { settingDestination } from '@/lib/setting-destination';
 import { useI18n } from '@/lib/i18n';
-import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav';
+import { MobileNavigation } from '../mobile-nav';
 import { SystemChannelsTab } from './channels-tab';
 import { SystemHealthTab } from './health-tab';
 import { SystemSecurityTab } from './security-tab';
@@ -36,7 +35,6 @@ export default function V1SystemPage() {
 function SystemWorkspace({path}: {path:keyof typeof sections}) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { openDrawer } = useV1MobileNav();
   const {key} = useLocation();
   const [search, setSearch] = useState({key, value:''});
   const query = search.key === key ? search.value : '';
@@ -46,8 +44,8 @@ function SystemWorkspace({path}: {path:keyof typeof sections}) {
   const advanced = path === '/system/settings';
   return <div data-slot="v1-system-page" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     <header data-slot="v1-topbar" className="flex min-h-12 flex-none items-center gap-3 border-b border-border px-4">
-      <button type="button" onClick={openDrawer} aria-label={t('v1.shell.openNav')} className="inline-grid size-8 place-items-center shell:hidden"><Menu className="size-4" aria-hidden="true"/></button>
-      <MobileQuotaButton/><h1 className="text-sm font-semibold">{t('v1.shell.navSystem')}</h1>
+      <MobileNavigation />
+      <h1 className="text-sm font-semibold">{t('v1.shell.navSystem')}</h1>
     </header>
     <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] wide:grid-cols-[216px_minmax(0,1fr)] wide:grid-rows-1">
       <nav aria-label={t('v1b3.system.tabsAria')} className="border-b border-border px-4 py-3 wide:overflow-y-auto wide:border-e wide:border-b-0 wide:py-6">

@@ -1,16 +1,15 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { CalendarClock, ChevronRight, Menu, Plus } from 'lucide-react';
+import { CalendarClock, ChevronRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { projectsQuery, triggersQuery } from '@/lib/queries';
-import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
+import { MobileNavigation } from '../mobile-nav.tsx';
 import { V1Badge, V1Button, V1Empty } from '../primitives';
 import { byNext, localTime, scheduleItems, scheduleKinds, scheduleStatuses } from './items';
 
 export function GlobalSchedulePage() {
   const {t,locale}=useI18n();
-  const mobile=useV1MobileNav();
   const [params,setParams]=useSearchParams();
   const location=useLocation();
   const [choose,setChoose]=useState(false);
@@ -33,8 +32,7 @@ export function GlobalSchedulePage() {
   }
   return <section aria-label={t('schedule.global')} className="flex min-h-0 min-w-0 flex-1 flex-col">
     <header data-slot="v1-topbar" className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-3 sm:px-5">
-      <button type="button" onClick={mobile.openDrawer} aria-label={t('v1.shell.openNav')} className="shell:hidden"><Menu className="size-4" aria-hidden="true"/></button>
-      <MobileQuotaButton/>
+      <MobileNavigation />
       <h1 className="flex-1 text-sm font-semibold">{t('schedule.title')}</h1>
       <V1Button size="xs" variant="primary" aria-expanded={choose} onClick={()=>setChoose(!choose)}>
         <Plus aria-hidden="true" className="size-3.5"/>{t('schedule.create')}</V1Button>

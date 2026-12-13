@@ -1,12 +1,11 @@
 import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Menu as MenuIcon } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { moveTabFocus } from '../primitives';
-import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
+import { MobileNavigation } from '../mobile-nav.tsx';
 import { useComputeCopy } from './copy';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
@@ -19,7 +18,6 @@ export type ComputeTabId = 'accounts' | 'machines' | 'pools' | 'usage';
 export default function V1ComputePage() {
   const { t } = useI18n();
   const copy = useComputeCopy();
-  const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const accounts = useQuery({ ...accountsQuery, retry: false });
   const accountsPage = accounts.data;
@@ -60,20 +58,11 @@ export default function V1ComputePage() {
 
   return (
     <div data-slot="v1-compute-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
-      {/* Canonical 48px single-row header bar aligned flush with left rail */}
       <header
         data-slot="v1-topbar"
-        className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+        className="flex min-h-12 flex-none flex-wrap items-center gap-x-1 shell:gap-x-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
       >
-        <button
-          type="button"
-          onClick={mobileNav.openDrawer}
-          aria-label={t('v1.shell.openNav')}
-          className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
-        >
-          <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
-        </button>
-        <MobileQuotaButton />
+        <MobileNavigation />
 
         <h1 className="sr-only sm:not-sr-only sm:flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
           {t('v1.shell.navCompute')}
@@ -84,7 +73,7 @@ export default function V1ComputePage() {
         <div
           role="tablist" onKeyDown={moveTabFocus}
           aria-label={t('v1b3.compute.tabsAria')}
-          className="flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+          className="flex flex-auto flex-wrap items-stretch self-stretch gap-0.5"
         >
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
@@ -96,7 +85,7 @@ export default function V1ComputePage() {
                 aria-label={tab.label} aria-selected={active} tabIndex={active ? 0 : -1}
                 onClick={() => selectTab(tab.id)}
                 className={cn(
-                  'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
+                  'relative inline-flex min-h-11 flex-none cursor-pointer items-center px-1 sm:px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
                   active
                     ? 'font-medium text-[var(--fg-primary)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[1.5px] after:border-[var(--fg-primary)]'
                     : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',

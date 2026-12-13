@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Menu as MenuIcon, Plus } from 'lucide-react';
+import { BookOpen, Plus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import type { WikiPage } from '@shared/wiki.ts';
@@ -10,7 +10,7 @@ import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
+import { MobileNavigation } from '../mobile-nav.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';
@@ -189,7 +189,6 @@ function AddVaultDialog({
 
 export default function V1WikiPage() {
   const { t } = useI18n();
-  const mobileNav = useV1MobileNav();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [addVaultOpen, setAddVaultOpen] = useState(false);
@@ -301,25 +300,17 @@ export default function V1WikiPage() {
     <div data-slot="v1-wiki-page" data-wiki-mode="global" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
       <header
         data-slot="v1-topbar"
-        className="flex min-h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
+        className="flex min-h-12 flex-none flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
       >
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={mobileNav.openDrawer}
-            aria-label={t('v1.shell.openNav')}
-            className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
-          >
-            <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
-          </button>
-        <MobileQuotaButton />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1 sm:gap-3">
+          <MobileNavigation />
           <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {t('v1b3.wiki.title')}
           </h1>
           <KnowledgeNav />
         </div>
 
-        <div className="flex flex-none items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {vaults.length > 1 && selectedVault ? (
             <select
               aria-label={t('v1b3.wiki.vaultSelectAria')}

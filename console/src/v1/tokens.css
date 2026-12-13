@@ -282,6 +282,48 @@ dialog.v1-drawer-dialog {
   inset: 0;
 }
 
+/* Native minimum font sizes can exceed the compact badge and line boxes. */
+:is([data-slot="v1-sidebar"], .v1-drawer-dialog, [data-slot="v1-topbar"]) .project-mark {
+  min-inline-size: max-content;
+  min-block-size: max-content;
+  white-space: nowrap;
+}
+
+.v1-drawer-dialog [data-slot="dialog"] p {
+  line-height: 1.4;
+}
+
+/* Size the controls themselves so adjacent rows never share a hit area. */
+.v1-drawer-dialog :is(button, a, summary, input:not([type="checkbox"]), select, [role="menuitem"], [role="option"]) {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  touch-action: manipulation;
+}
+
+.v1-drawer-dialog :is(p, details, section) > a:not([data-v1-nav-row]) {
+  display: flex;
+  align-items: center;
+}
+
+.v1-drawer-dialog > :first-child {
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--surface-chrome);
+}
+
+.v1-drawer-dialog :is(button, a, summary):focus-visible,
+[data-slot="v1-topbar"] :focus-visible {
+  outline-offset: -2px;
+}
+
+@media (width < 840px) {
+  [data-slot="v1-topbar"] :is(button, select, a) {
+    /* Six links and three buttons share one row at normal text size. */
+    min-inline-size: clamp(40px, 100vw / 9, 44px);
+    min-block-size: 44px;
+    touch-action: manipulation;
+  }
+}
+
 dialog.v1-drawer-dialog[open] {
   display: flex;
 }
