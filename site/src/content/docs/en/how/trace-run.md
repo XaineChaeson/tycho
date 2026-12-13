@@ -17,6 +17,12 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
 
+## Add a follow-up to the same thread
+
+Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it.
+
+You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
+
 <span id="step-report"></span>
 
 ## Verify and share the selected run
