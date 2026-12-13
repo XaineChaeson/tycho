@@ -1,17 +1,20 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import { ChevronRight } from 'lucide-react';
+import type { LeadProcessSummary } from '@shared/lead-process.ts';
 import { routerStepTitle, ROUTER_CALL_RESULT_TEXT, type RouterCallTrace, type RouterStepSummary, type RouterTurnTrace } from '@shared/trajectory.ts';
 import { Details, Note, PRE, Problem, Time } from '@/components/bits';
-import { ToolLine } from '@/components/run-site';
-import { ChevronRight } from 'lucide-react';
+import { isAuthDenial, isNotFoundError, useLeadOutputLoader, useLeadProcessSnapshot } from '@/components/lead-output-loader';
+import { SiteRows, ToolLine, ToolOutputLoaderContext } from '@/components/run-site';
 import { taskPath } from '@/components/work-row';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
-import { api } from '@/lib/api';
+import { privateApi } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { projectLeadProcessSite } from '@/lib/lead-process';
 import type { ToolRow } from '@/lib/timeline';
 import { humanizeDisplayPath } from '@/v1/primitives';
-import { useI18n } from '@/lib/i18n';
 
 const OUTCOME_KEYS = {
   completed: 'proj.traj.outcome.completed',
@@ -35,39 +38,105 @@ export function useRouterTrace(messageId: string, open: boolean, processing: boo
     enabled: open,
     queryKey: ['router-trajectory', messageId],
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => api<RouterTurnTrace>(`/api/messages/${encodeURIComponent(messageId)}/trajectory${pageParam ? '?after=' + encodeURIComponent(pageParam) : ''}`, { signal }),
+    queryFn: ({ pageParam, signal }) => privateApi<RouterTurnTrace>(
+      `/api/messages/${encodeURIComponent(messageId)}/trajectory${pageParam ? '?after=' + encodeURIComponent(pageParam) : ''}`,
+      { signal },
+    ),
     getNextPageParam: (page) => page.next_call,
-    refetchInterval: open && processing ? 1500 : false,
+    refetchInterval: (query) => (open && processing && !isAuthDenial(query.state.error) ? 1500 : false),
     refetchOnMount: 'always',
+    retry: false,
+    gcTime: 0,
   });
 }
 
-export function RouterTrajectory({ messageId, steps }: { messageId: string; steps?: RouterStepSummary }) {
+export function RouterTrajectory({
+  messageId,
+  steps,
+  process,
+  finalReplyText,
+}: {
+  messageId: string;
+  steps?: RouterStepSummary;
+  process?: LeadProcessSummary;
+  finalReplyText?: string;
+}) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const query = useRouterTrace(messageId, open, false);
-  const exchanges = query.data?.pages[0]?.exchanges ?? [];
-  const calls = query.data?.pages.flatMap((page) => page.calls) ?? [];
-  if (!steps?.count) return null;
-  const duration = steps.started_at && steps.finished_at
+  const processQuery = useLeadProcessSnapshot(messageId, open, false);
+  const queryAuthDenied = isAuthDenial(query.error) || isAuthDenial(processQuery.error);
+  const outputLoader = useLeadOutputLoader(messageId, open && !queryAuthDenied);
+  const accessDenied = queryAuthDenied || outputLoader.revoked;
+  const processUnsupported = isNotFoundError(processQuery.error);
+
+  const exchanges = accessDenied ? [] : (query.data?.pages[0]?.exchanges ?? []);
+  const calls = useMemo(
+    () => (accessDenied ? [] : query.data?.pages.flatMap((page) => page.calls) ?? []),
+    [accessDenied, query.data],
+  );
+  const processData = accessDenied ? undefined : processQuery.data;
+  const processSite = useMemo(
+    () => (processData?.available
+      ? projectLeadProcessSite(processData.events, {
+        ended: true,
+        dropped: processData.dropped,
+        finalReplyText,
+        tychoCalls: calls,
+      })
+      : null),
+    [calls, finalReplyText, processData],
+  );
+
+  if (!steps?.count && !process?.count) return null;
+  const duration = steps?.started_at && steps?.finished_at
     ? Math.max(0, Math.round((Date.parse(steps.finished_at) - Date.parse(steps.started_at)) / 1000)) : null;
+
+  const pillLabel = steps?.count
+    ? t('v1.chat.trajectoryCount', { n: steps.count })
+    : process?.tool_count
+      ? t('v1.chat.trajectoryCount', { n: process.tool_count })
+      : t('v1.chat.trajectoryProcess', { n: process?.count ?? 0 });
+
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
-        <button type="button" className="inline-flex min-h-7 max-w-full self-start items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
-          {t('v1.chat.trajectoryCount', { n: steps.count })}
-          {duration !== null && Number.isFinite(duration) ? <> · {t('v1.chat.trajectoryElapsed', { s: duration })}</> : null}
-          <ChevronRight size={13} aria-hidden="true" />
+        <button
+          type="button"
+          className="inline-flex min-h-7 max-w-full self-start items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-2 max-sm:min-h-hit pointer-coarse:min-h-hit"
+        >
+          <span className="truncate tabular-nums">{pillLabel}</span>
+          {duration !== null && Number.isFinite(duration) ? <span className="flex-none tabular-nums">· {t('v1.chat.trajectoryElapsed', { s: duration })}</span> : null}
+          <ChevronRight size={13} aria-hidden="true" className="flex-none" />
         </button>
       </SheetTrigger>
       {open ? <SheetContent title={t('proj.traj.sheetTitle')}>
-        {query.isPending ? <Note>{t('proj.traj.loading')}</Note> : query.error ? <Problem>{query.error.message}</Problem> : (
+        {accessDenied ? (
+          <Problem>{t('proj.traj.processAccessDenied')}</Problem>
+        ) : query.isPending && processQuery.isPending ? (
+          <Note>{t('proj.traj.loading')}</Note>
+        ) : query.error && processQuery.error ? (
+          <Problem>{query.error.message}</Problem>
+        ) : (
           <div className="grid gap-4">
+            <section className="grid gap-2">
+              <h3 className="text-sm font-semibold">{t('proj.traj.processHeading')}</h3>
+              {processSite && (processSite.rows.length > 0 || processSite.diagnostics.length > 0) ? (
+                <ToolOutputLoaderContext.Provider value={outputLoader}>
+                  <SiteRows site={processSite} id={`lead-settled:${messageId}`} />
+                </ToolOutputLoaderContext.Provider>
+              ) : (processData && !processData.available) || processUnsupported ? (
+                <Note>{t('proj.traj.processMissing')}</Note>
+              ) : processQuery.isPending ? (
+                <Note>{t('proj.traj.loading')}</Note>
+              ) : null}
+            </section>
+
             <section>
               <h3 className="text-sm font-semibold">{t('proj.traj.toolCallsHeading')}</h3>
               {calls.length ? calls.map((call) => (
                 <div key={call.id} className="grid gap-1">
-                  <ToolLine id={call.id} row={traceTool(call, false)} />
+                  <ToolLine id={`traj:${call.id}`} row={traceTool(call, false)} />
                   <Note><Time at={call.started_at} /> · {call.committed.length ? t('proj.traj.committedYes') : t('proj.traj.committedNo')}</Note>
                   <Note>{call.result_state ? ROUTER_CALL_RESULT_TEXT[call.result_state] : t('proj.traj.resultUnconfirmed')} {call.receipt_confirmed ? t('proj.traj.receiptConfirmed') : t('proj.traj.receiptUnknown')}</Note>
                   {[...new Set(call.committed.flatMap(({ task_id }) => task_id === null ? [] : [task_id]))].map((taskId) => (
@@ -77,8 +146,12 @@ export function RouterTrajectory({ messageId, steps }: { messageId: string; step
               )) : <Note>{t('proj.traj.noCalls')}</Note>}
               {query.hasNextPage ? <Button size="sm" onClick={() => void query.fetchNextPage()} disabled={query.isFetchingNextPage}>{t('proj.traj.moreCalls')}</Button> : null}
             </section>
-            <details>
-              <summary className="cursor-pointer text-sm font-semibold">{t('proj.traj.routerTurnsHeading')}</summary>
+
+            <details className="group/turns">
+              <summary className="flex min-h-hit-sm cursor-pointer list-none items-center gap-1.5 text-sm font-semibold focus-visible:outline focus-visible:outline-2 max-sm:min-h-hit pointer-coarse:min-h-hit [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={14} aria-hidden="true" className="flex-none text-[var(--fg-tertiary)] transition-transform group-open/turns:rotate-90" />
+                <span>{t('proj.traj.routerTurnsHeading')}</span>
+              </summary>
               {query.data?.pages[0]?.turn_message_id !== undefined && query.data.pages[0].turn_message_id !== messageId
                 ? <Note>{t('proj.traj.batchedNote')}</Note> : null}
               {exchanges.length ? exchanges.map((item) => (
@@ -103,7 +176,6 @@ export function RouterTrajectory({ messageId, steps }: { messageId: string; step
                 </Details>
               )) : <Note>{t('proj.traj.noExchanges')}</Note>}
             </details>
-
           </div>
         )}
       </SheetContent> : null}

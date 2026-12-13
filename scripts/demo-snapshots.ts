@@ -54,6 +54,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
   }
   await snapshot(`/api/messages/${requestId}/changes`);
   await snapshot(`/api/messages/${requestId}/trajectory`);
+  await snapshot(`/api/messages/${requestId}/process`);
 
   // Any page the console can open — resident or on demand — is opened at the commit granted to
   // that project, which can differ from today's page.

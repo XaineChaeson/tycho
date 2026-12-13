@@ -79,6 +79,15 @@ export type NormalizedEvent =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
   | ({ kind: 'tool.start'; id: string } & ToolCall)
+  // Public progress emitted while a tool or step is running (synthetic/SDK boundary).
+  // `id` is optional so progress without a known tool start never fabricates a tool call.
+  | {
+      kind: 'tool.progress';
+      id?: string;
+      name?: string;
+      text?: string;
+      elapsedSeconds?: number;
+    }
   // `call` is there when the executor describes the call at its end too: a call reported
   // only at its end still has a row, and none is made up for one that has neither.
   | {

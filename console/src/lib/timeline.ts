@@ -9,12 +9,20 @@ const MAX_RETRY_MS = 30_000;
 
 export type ToolStatus = 'running' | 'completed' | 'negative' | 'failed' | 'incomplete';
 
+export interface ToolProgressInfo {
+  name?: string;
+  text?: string;
+  elapsedSeconds?: number;
+}
+
 export interface ToolRow {
   kind: 'tool';
   id: string;
   call: ToolCall;
   status: ToolStatus;
   output?: ToolOutput;
+  hasOutput?: boolean;
+  progress?: ToolProgressInfo;
   exitCode?: number;
   reason?: string;
   changes?: FileChange[];
@@ -27,10 +35,11 @@ export interface Diagnostic {
   count: number;
 }
 
-type TimelineRow =
+export type TimelineRow =
   | { kind: 'text'; text: string }
   // `live` while it is the last thing a running round did: it is still thinking.
   | { kind: 'thinking'; text: string; live: boolean }
+  | { kind: 'progress'; id?: string; name?: string; text?: string; elapsedSeconds?: number }
   | ToolRow
   // Neighbouring reads and searches that did not fail, two or more of them.
   | { kind: 'group'; tools: ToolRow[] }
@@ -104,6 +113,8 @@ function changesOf(tools: ToolRow[]): FileChange[] {
 export function projectSite(events: readonly NormalizedEvent[], ended = false): Site {
   const rows: TimelineRow[] = [];
   const tools = new Map<string, ToolRow>();
+  const endedTools = new Set<string>();
+  const pendingProgress = new Map<string, Extract<TimelineRow, { kind: 'progress' }>>();
   const said = new Map<string, Diagnostic>();
   const fatal = new Map<string, Extract<TimelineRow, { kind: 'fatal' }>>();
   // The last event the page shows something for: what the round is doing now (still
@@ -111,9 +122,11 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
   let latest: NormalizedEvent | undefined;
   let previousKind: string | undefined;
   for (const event of events) {
+    // Accounting frames (`usage`, `quota`) are invisible on the timeline and must never break
+    // consecutive text/thinking chunks or replace `latest`.
+    if (event.kind === 'usage' || event.kind === 'quota') continue;
     const consecutive = previousKind === event.kind;
     previousKind = event.kind;
-    if (event.kind === 'usage' || event.kind === 'quota') continue;
     latest = event;
     if (event.kind === 'diagnostic') {
       if (event.level === 'fatal') {
@@ -133,14 +146,61 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
       continue;
     }
     if (event.kind === 'turn.end') continue;
+    if (event.kind === 'tool.progress') {
+      const info: ToolProgressInfo = {
+        ...(event.name === undefined ? {} : { name: event.name }),
+        ...(event.text === undefined ? {} : { text: event.text }),
+        ...(event.elapsedSeconds === undefined ? {} : { elapsedSeconds: event.elapsedSeconds }),
+      };
+      const existingTool = event.id ? tools.get(event.id) : undefined;
+      if (existingTool) {
+        if (!endedTools.has(existingTool.id)) {
+          existingTool.progress = { ...existingTool.progress, ...info };
+        }
+        continue;
+      }
+      if (event.id) {
+        const prior = pendingProgress.get(event.id);
+        if (prior) {
+          Object.assign(prior, info);
+          continue;
+        }
+        const row: Extract<TimelineRow, { kind: 'progress' }> = { kind: 'progress', id: event.id, ...info };
+        pendingProgress.set(event.id, row);
+        rows.push(row);
+        continue;
+      }
+      const prevRow = rows.at(-1);
+      if (prevRow?.kind === 'progress' && prevRow.id === undefined) {
+        Object.assign(prevRow, info);
+      } else {
+        rows.push({ kind: 'progress', ...info });
+      }
+      continue;
+    }
     if (event.kind === 'tool.end') {
+      if (endedTools.has(event.id)) continue;
       let row = tools.get(event.id);
       if (!row && event.call) {
-        row = { kind: 'tool', id: event.id, call: event.call, status: 'completed' };
+        const orphan = pendingProgress.get(event.id);
+        const progress = orphan ? {
+          ...(orphan.name === undefined ? {} : { name: orphan.name }),
+          ...(orphan.text === undefined ? {} : { text: orphan.text }),
+          ...(orphan.elapsedSeconds === undefined ? {} : { elapsedSeconds: orphan.elapsedSeconds }),
+        } : undefined;
+        if (orphan) {
+          const idx = rows.indexOf(orphan);
+          if (idx >= 0) rows.splice(idx, 1);
+          pendingProgress.delete(event.id);
+        }
+        row = { kind: 'tool', id: event.id, call: event.call, status: 'completed', ...(progress ? { progress } : {}) };
         tools.set(event.id, row);
         rows.push(row);
       }
-      if (row) endTool(row, event);
+      if (row) {
+        endTool(row, event);
+        endedTools.add(event.id);
+      }
       continue;
     }
     const previous = rows.at(-1);
@@ -150,7 +210,31 @@ export function projectSite(events: readonly NormalizedEvent[], ended = false): 
     }
     if (event.kind === 'tool.start') {
       const { kind: _kind, id, ...call } = event;
-      const row: ToolRow = { kind: 'tool', id, call, status: ended ? 'incomplete' : 'running' };
+      const existing = tools.get(id);
+      if (existing) {
+        // Late or duplicate start fills missing call details without duplicating or reopening a finished tool.
+        existing.call = {
+          ...existing.call,
+          ...(existing.call.input === undefined && call.input !== undefined ? { input: call.input } : {}),
+          ...(existing.call.paths === undefined && call.paths !== undefined ? { paths: call.paths } : {}),
+        };
+        continue;
+      }
+      const orphan = pendingProgress.get(id);
+      const progress = orphan ? {
+        ...(orphan.name === undefined ? {} : { name: orphan.name }),
+        ...(orphan.text === undefined ? {} : { text: orphan.text }),
+        ...(orphan.elapsedSeconds === undefined ? {} : { elapsedSeconds: orphan.elapsedSeconds }),
+      } : undefined;
+      if (orphan) {
+        const idx = rows.indexOf(orphan);
+        if (idx >= 0) rows.splice(idx, 1);
+        pendingProgress.delete(id);
+      }
+      const row: ToolRow = {
+        kind: 'tool', id, call, status: ended ? 'incomplete' : 'running',
+        ...(progress ? { progress } : {}),
+      };
       rows.push(row);
       tools.set(id, row);
     } else if (event.kind === 'thinking') rows.push({ kind: 'thinking', text: event.text, live: false });

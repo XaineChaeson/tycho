@@ -689,7 +689,7 @@ export default function activateDemo(INITIAL, locale) {
         return jsonRes({ works, children, total: works.length, next: null });
       }
       if ((parsed.pathname === '/api/tasks/ended' && parsed.search) || parsed.pathname.endsWith('/conversation') || parsed.pathname.endsWith('/file-catalog')
-          || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory')
+          || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory') || parsed.pathname.endsWith('/process')
           || (parsed.pathname.endsWith('/page') && parsed.searchParams.has('commit'))) {
         return jsonRes({ error: 'This view is unavailable in the offline demo' }, 404);
       }

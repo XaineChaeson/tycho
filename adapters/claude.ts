@@ -816,6 +816,28 @@ export const claudeAdapter: Adapter = {
           .map((block) => ({ kind: 'tool.start', id: block.id, ...callOf(block) }));
       case 'user':
         return endsOf(line);
+      // Synthetic/SDK boundary (`tool_progress`): not yet recorded in real CLI fixtures under
+      // `tests/fixtures/claude/`; accepts only public progress fields without inventing tool starts.
+      case 'tool_progress': {
+        const id = typeof line.tool_use_id === 'string' && line.tool_use_id.trim() !== '' ? line.tool_use_id.trim() : undefined;
+        const name = typeof line.tool_name === 'string' && line.tool_name.trim() !== '' ? line.tool_name.trim() : undefined;
+        const elapsedSeconds = typeof line.elapsed_time_seconds === 'number' && Number.isFinite(line.elapsed_time_seconds) && line.elapsed_time_seconds >= 0
+          ? line.elapsed_time_seconds
+          : undefined;
+        const rawText = typeof line.status === 'string' ? line.status
+          : typeof line.message === 'string' ? line.message
+            : typeof line.progress === 'string' ? line.progress
+              : undefined;
+        const text = rawText !== undefined && rawText.trim() !== '' ? rawText.trim() : undefined;
+        if (id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) return [];
+        return [{
+          kind: 'tool.progress',
+          ...(id === undefined ? {} : { id }),
+          ...(name === undefined ? {} : { name }),
+          ...(text === undefined ? {} : { text }),
+          ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
+        }];
+      }
       case 'system':
         if (line.subtype !== 'api_retry') return [];
         // The turn is alive and trying again; `error` is the CLI's code for why.

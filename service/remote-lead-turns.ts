@@ -22,6 +22,8 @@ import {
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
+  NodeLeadTurnOutputResult,
+  NodeLeadTurnProcessEvent,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
   NodeLeadTurnSteerResult,
@@ -217,14 +219,29 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     });
   }
 
-  async function pollStatus(active: ActiveRemoteTurn, projectId: string, timeout: number) {
+  function isValidProcessEvents(value: unknown): value is NodeLeadTurnProcessEvent[] {
+    return Array.isArray(value) && value.every((item) => {
+      if (item === null || typeof item !== 'object') return false;
+      const each = item as NodeLeadTurnProcessEvent;
+      return Number.isSafeInteger(each.seq) && each.seq >= 0
+        && each.event !== null && typeof each.event === 'object' && typeof (each.event as { kind?: unknown }).kind === 'string'
+        && (each.has_output === undefined || each.has_output === true)
+        && (each.output_bytes === undefined || (Number.isSafeInteger(each.output_bytes) && each.output_bytes >= 0));
+    });
+  }
+
+  async function pollStatus(active: ActiveRemoteTurn, projectId: string, timeout: number, eventAfter?: number) {
     let outcome: LeadPollOutcome = 'preflight_disconnected';
     let elapsed = 0;
     let status: NodeLeadTurnStatusResult | undefined;
     if (nodes.connected(active.machineId) && sameMachine(active)) {
       const started = performance.now();
       try {
-        const answer = await nodes.send(active.machineId, { kind: 'lead_turn_status', turn_id: active.turnId }, timeout);
+        const answer = await nodes.send(active.machineId, {
+          kind: 'lead_turn_status',
+          turn_id: active.turnId,
+          ...(eventAfter !== undefined && eventAfter >= 0 ? { event_after: eventAfter } : {}),
+        }, timeout);
         const candidate = answer as NodeLeadTurnStatusResult | undefined;
         if (sameMachine(active) && candidate?.turn_id === active.turnId && LEAD_POLL_REPLIES.includes(candidate.state)
           && (candidate.final_text === undefined || typeof candidate.final_text === 'string')
@@ -244,7 +261,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
             && candidate.confirmed_receipts.every((id) => typeof id === 'string'))
           && (candidate.steer_outcomes === undefined || isValidSteerOutcomes(candidate.steer_outcomes))
-          && (candidate.usage === undefined || isValidUsage(candidate.usage))) {
+          && (candidate.usage === undefined || isValidUsage(candidate.usage))
+          && (candidate.events === undefined || isValidProcessEvents(candidate.events))
+          && (candidate.events_first_seq === undefined || (Number.isSafeInteger(candidate.events_first_seq) && candidate.events_first_seq >= 0))
+          && (candidate.events_dropped === undefined || (Number.isSafeInteger(candidate.events_dropped) && candidate.events_dropped >= 0))) {
           status = candidate;
           outcome = candidate.state;
         } else {
@@ -526,7 +546,21 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         };
 
         let lastDraft = '';
+        let lastEventSeq = -1;
         let runningReplies = 0;
+        const deliverEvents = (update: NodeLeadTurnStatusResult): boolean => {
+          if (!update.events || update.events.length === 0) return false;
+          const fresh = update.events.filter((each) => each.seq > lastEventSeq);
+          for (const each of fresh) if (each.seq > lastEventSeq) lastEventSeq = each.seq;
+          if (fresh.length === 0) return false;
+          args.onProcessEvents?.({
+            turnId,
+            machineId: active.machineId,
+            events: fresh,
+            ...(update.events_dropped ? { dropped: update.events_dropped } : {}),
+          });
+          return true;
+        };
         // What the turn has reported using so far: the machine adds it up, so the last status
         // seen is the fullest. It rides home with whatever ends the turn — a completed turn, an
         // interrupted one, and one whose result the host stopped waiting for alike: what it
@@ -536,7 +570,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           const wake = active.pollWake.signal;
           const askedAt = performance.now();
           const status = await Promise.race([cancelled, pollStatus(active, args.projectId,
-            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)))]);
+            Math.max(1, Math.min(commandTimeout(15_000), bounds() - askedAt)), lastEventSeq >= 0 ? lastEventSeq : undefined)]);
           if (active.cancel.signal.aborted) break;
           // A missing turn can follow a restart or an as-yet unprocessed start.
           if (!status || status.state === 'missing') {
@@ -582,6 +616,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             args.onSteerOutcomes?.(status.steer_outcomes);
           }
 
+          const sawNewEvents = deliverEvents(status);
           if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;
             args.onDraft(lastDraft);
@@ -634,7 +669,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               error: status.error ?? '托管回合执行失败',
             };
           }
-          runningReplies = Math.min(runningReplies + 1, 3);
+          runningReplies = sawNewEvents ? 1 : Math.min(runningReplies + 1, 3);
           const interval = Math.min(pollIntervalMs * runningReplies, commandTimeout(15_000), deadline - performance.now());
           await timers.setTimeout(Math.max(0, interval), undefined, {
             signal: AbortSignal.any([wake, active.cancel.signal]),
@@ -646,6 +681,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         if (active.cancel.signal.aborted) {
           const status = await stoppedStatus(active, args.projectId, update => {
             confirmNewReceipts(update.confirmed_receipts);
+            deliverEvents(update);
             reportedUsage = update.usage ?? reportedUsage;
           });
           const interrupted = status?.state === 'interrupted' && status.exit_observed === true;
@@ -696,10 +732,23 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     steerTurn,
   };
 
+  async function readTurnOutput(machineId: string, turnId: string, callId: string): Promise<NodeLeadTurnOutputResult | null> {
+    if (!nodes.connected(machineId)) return null;
+    try {
+      const answer = await nodes.send(machineId, { kind: 'lead_turn_output', turn_id: turnId, call_id: callId }, commandTimeout(10_000));
+      const res = answer as NodeLeadTurnOutputResult | undefined;
+      if (!res || res.turn_id !== turnId || res.call_id !== callId || typeof res.found !== 'boolean') return null;
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     runner,
     shouldHandle,
     credentialForTurn,
+    readTurnOutput,
     recordStop,
     onNodePoll,
     stopTurn,

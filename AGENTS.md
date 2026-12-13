@@ -59,11 +59,11 @@
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；代码注释用英文，只写代码看不出来的原因。
 
-- **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
+- **总控调用、公开过程与已提交操作分开记录。** 工具入口记项目、回合及脱敏参数返回，账本变更随调用号同事务提交，建任务同事务记幂等摘要。总控、托管分管与 Worker 共用 `NormalizedEvent`（含合成 `tool.progress`）与 `projectSite` 顺序；Host 内存有界 `LeadProcessStore`（零新表、不落盘）统一分 `seq`、按来源序号去重，`/api/messages/:id/process` 授权补齐与按需读原生结果（含 `lead_turn_output`），缺史报 `history_missing`，禁广播思维链或结果正文。[终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
-同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。伴随栏窄屏/粗指针触区≥44×44。栏与面板组词Esc不关，逐层回焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
+同任务切布局保补充框、选区、焦点与发送状态。选模关不抢焦，伴随栏窄屏/粗指针触区≥44×44，组词Esc不关并逐层回焦。聊天图复用附件输入，轨迹与回复左对齐，展开有序过程时不重复平铺草稿。补全、引用、分页、授权 Wiki 见[控制台设计](docs/design/console.md)。
 
 ## 软件与文档同一 PR 交付
 
@@ -105,7 +105,7 @@ Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试�
 | `service/` | 主机入口 `main.ts`、账本 `ledger.ts`、清点 `host-inventory.ts`、负责人 `session-host.ts`、派发 `dispatcher.ts`、结算、Outbox、触发器、渠道前台、登录、节点与知识服务 |
 | `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
-| `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
+| `node/` | 机器客户端（`tycho node`）：加入、长轮询、跟版（`follow.ts`）、看守（`node/cli.ts`，退 75 从 `current` 重起）、每轮看管（`watch.ts`：新可写仓库经 `thread-worktree.ts` 分配 linked worktree 持租约、旧线程沿用 `tasks/<任务>/<绑定>/`、复核克隆至 `runs/<轮>/repo/` 取源后销毁凭据、目录来源核用）、本机进程归属与停止（`hostprocess.ts`）、轮次目录（`runbox.ts`）、远端负责人回合（`lead-turn.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
 | `console/` | 控制台源码 `src/`，基础件 `src/components/ui/`，冒烟 `e2e/`，`dist/` 不入库 |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |

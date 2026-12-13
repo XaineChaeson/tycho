@@ -17,7 +17,8 @@ import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type Composer
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MAX_ATTACHMENTS, withAttachment } from './file-reference';
-import type { DraftAttachment, Message, NormalizedEvent, ProjectFileSummary, Task, TurnChanges } from './types.ts';
+import { appendSequencedLeadStep, type LeadStepStreamState } from './lead-process.ts';
+import type { DraftAttachment, Message, ProjectFileSummary, Task, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
@@ -124,7 +125,7 @@ export interface LiveState {
   earlierError: string | null;
   focus: Focus | null;
   subscriptionReady: boolean;
-  routerSteps: ReadonlyMap<string, { events: readonly NormalizedEvent[]; count: number }>;
+  routerSteps: ReadonlyMap<string, LeadStepStreamState>;
   // Whether the conversation in view has been read since the console opened. Until it has,
   // the page shows the shape of what is coming. Each conversation keeps what was last read of
   // it: one shown again starts from that, and is read again behind it.
@@ -615,16 +616,15 @@ export function createLive({
     on('message', (data) => onMessage(data as Message));
     on('task', onTask);
     on('changed', invalidate, (data) => `changed:${JSON.stringify(data)}`);
-    on('router_step', ({ project_id, lead_id, message_id, event, turn_count }) => {
+    on('router_step', (payload) => {
+      const { project_id, lead_id, message_id } = payload;
       if (!state.focus || state.focus.project !== project_id || (state.focus.lead ?? null) !== lead_id) return;
       const belongs = [...state.messages.values()].some((row) => row.state === 'processing'
         && (row.turn_message_id ?? row.id) === message_id && (row.project_id ?? project_id) === project_id
         && (row.lead_id ?? null) === lead_id && (row.segment_id ?? null) === state.focus?.segment);
       if (!belongs) return;
-      const prev = state.routerSteps.get(message_id);
-      const count = Math.max(turn_count ?? 0, (prev?.count ?? state.changes.get(message_id)?.steps?.count ?? 0) + (event.kind === 'tool.start' && turn_count === undefined ? 1 : 0));
-      const events = [...prev?.events ?? [], event].slice(-64);
-      set({ routerSteps: new Map(state.routerSteps).set(message_id, { events, count }) });
+      const next = appendSequencedLeadStep(state.routerSteps.get(message_id), state.changes.get(message_id)?.steps?.count ?? 0, payload);
+      set({ routerSteps: new Map(state.routerSteps).set(message_id, next) });
     });
     mine.source.onopen = () => {
       if (!heard()) return;

@@ -15,6 +15,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, isRouterExecutor, routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
+import { leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { codexSettings } from '../adapters/tier.ts';
@@ -22,11 +23,13 @@ import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
+import { createNodeTurnProcessBuffer, type NodeTurnProcessBuffer } from '../shared/lead-process.ts';
 import { hider } from '../runner/redact.ts';
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnErrorKind,
+  NodeLeadTurnOutputResult,
   NodeLeadTurnStart,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
@@ -140,34 +143,7 @@ interface ManagedTurn {
   cleanupFns: (() => void)[];
   steerRecords: Map<string, NodeSteerRecord>;
   customSteer?: (text: string) => Promise<boolean> | boolean;
-}
-
-function userLine(text: string): string {
-  return `${JSON.stringify({
-    type: 'user',
-    session_id: '',
-    message: {
-      role: 'user',
-      content: [{ type: 'text', text }],
-    },
-    parent_tool_use_id: null,
-  })}\n`;
-}
-
-function contextSizeOf(usage: Record<string, unknown> | undefined): number | undefined {
-  if (!usage || typeof usage !== 'object') return undefined;
-  const input = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
-  const cacheCreate = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0;
-  const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
-  const total = input + cacheCreate + cacheRead;
-  return total > 0 ? total : undefined;
-}
-
-// What one result line says this turn used, as the executor's own adapter reads it. The
-// bridges print Claude Code's own result shape, and the Claude adapter is its authority; a
-// line it does not recognize yields nothing rather than a guess.
-function turnUsage(line: string): Usage[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'usage' ? each.usage : []));
+  processBuffer: NodeTurnProcessBuffer;
 }
 
 function writeOwnerOnlyJson(path: string, value: unknown): void {
@@ -359,6 +335,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       cleanupPaths: [],
       cleanupFns: [],
       steerRecords: new Map(),
+      processBuffer: createNodeTurnProcessBuffer({ hide: redact }),
     };
     turns.set(command.turn_id, turn);
 
@@ -593,6 +570,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         } catch {
           return;
         }
+        turn.processBuffer.ingest(claudeAdapter.parse(line), event);
         if (event.type === 'system' && event.subtype === 'init') {
           turn.initSeen = true;
           turn.confirmed = modelFields(event.model,event.effort);
@@ -706,7 +684,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
   }
 
-  function status(turnId: string): NodeLeadTurnStatusResult {
+  function status(turnId: string, eventAfter?: number): NodeLeadTurnStatusResult {
     const turn = turns.get(turnId);
     if (!turn) return { turn_id: turnId, state: 'missing' };
     const steerOutcomes: NodeLeadTurnSteerSettlement[] = [];
@@ -718,6 +696,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         ...(record.reason ? { reason: record.reason } : {}),
       });
     }
+    const sliced = turn.processBuffer.sliceAfter(eventAfter);
     return {
       turn_id: turn.turnId,
       state: turn.state,
@@ -738,7 +717,16 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(turn.error ? { error: turn.error } : {}),
       ...(turn.errorKind === 'quota' ? { quota_tool_activity: turn.toolActivity === true }
         : turn.errorKind ? { error_kind: turn.errorKind } : {}),
+      ...(sliced.events.length > 0 || sliced.dropped > 0
+        ? { events: sliced.events, events_first_seq: sliced.firstSeq, ...(sliced.dropped > 0 ? { events_dropped: sliced.dropped } : {}) }
+        : {}),
     };
+  }
+
+  function readOutput(turnId: string, callId: string): NodeLeadTurnOutputResult {
+    const turn = turns.get(turnId);
+    if (!turn) return { turn_id: turnId, call_id: callId, found: false, reason: 'not_found' };
+    return turn.processBuffer.readOutput(turnId, callId);
   }
 
   async function stop(turnId: string): Promise<{ stopped: boolean; state: NodeLeadTurnStatusResult['state'] }> {
@@ -852,7 +840,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   }
 
   const activeExecutors = () => [...turns.values()].filter(turn => turn.state === 'running').map(turn => turn.executor);
-  return { start, status, stop, steer, activeCount, activeExecutors, stopAll, maintain };
+  return { start, status, readOutput, stop, steer, activeCount, activeExecutors, stopAll, maintain };
 }
 
 export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;
