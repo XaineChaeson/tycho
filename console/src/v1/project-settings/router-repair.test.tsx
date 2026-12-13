@@ -11,7 +11,7 @@ import type { AccountsAndMachines, Machine, MachineExecutor, Project } from '@/l
 import { deferred, holdClock, pass, refusal, serve, type Handler } from '@/test/harness';
 import { ACCOUNTS_PAGE, nodeMachine, own } from '@/test/logins';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
-import { RouterRepair } from './router-repair';
+import { RouterRepair, useRepairFleet } from './router-repair';
 import { RouterFields } from './router-account-field';
 
 const executor = 'codex';
@@ -55,7 +55,7 @@ function setup(machine: Machine, handler: Handler = () => undefined, needLogin =
     const { data } = useQuery(accountsQuery);
     const { data: projects } = useQuery(projectsQuery);
     const account = {...selected, subscription:verified, machine_refs:needLogin ? selected.machine_refs : []};
-    return <RouterRepair selected={account} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
+    return <RouterRepair updates={useRepairFleet()} selected={account} placement={placement} projectId="project" machine={data!.machines[0]!} login={data!.machines[0]?.logins?.[0]}
       scope={(projects?.[0] as {scope?:object})?.scope} matched={!needLogin || projects?.[0]?.id === 'matching'} />;
   }
   const view = render(<StrictMode><QueryClientProvider client={client}><Field /></QueryClientProvider></StrictMode>);
@@ -150,7 +150,7 @@ function installing(after = target({}, second), job = done, response: unknown = 
 
 test('only an explicit new installation continues once, even if the machine reports before the receipt', async () => {
   const task = installing();
-  expect(screen.getByText(/需你本人确认/)).toHaveTextContent('Owner');
+  expect(await screen.findByText(/需你本人确认/)).toHaveTextContent('Owner');
   await task.start();
   expect(task.calls.map(call => call.body)).toEqual([{
     executor, install_request:expect.stringMatching(/^[0-9a-f]{32}$/), machine_ids:['test'], approvals:[['uid-test',null,plan.key,'install','project']],
@@ -213,7 +213,11 @@ test.each(['cancel','refresh','offline','changed','plan','old','earlier','member
       reason === 'managed' ? {...project,router_candidates:[{...selected, machine_refs:[]}]} : project);
     await task.start();
     if (reason === 'cancel') await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
-    if (reason === 'refresh') await task.user.click(screen.getByRole('button', {name:'重新核对'}));
+    if (reason === 'refresh') {
+      expect(screen.queryByRole('button', {name:'重新核对'})).toBeNull();
+      await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
+      await task.user.click(screen.getByRole('button', {name:'重新核对'}));
+    }
     if (reason === 'offline') { onlineManager.setOnline(false); onlineManager.setOnline(true); }
     task.finish();
     if (reason === 'unverified') {
@@ -769,16 +773,20 @@ test('submission report failure cannot leave manual refresh showing stale action
   expect(calls).toEqual([]);
 });
 
-test('unknown install followed by stale report and restored report must not lose uncertainty',async()=>{
+test.each(['stale','missing','no plan'])('unknown install survives a temporary report gap: %s',async mode=>{
   const machine=target(missing);
   const {client,user,calls}=setup(machine,call=>{if(call.path===run)throw new Error('unknown')});
   await user.click(await screen.findByRole('button',{name:'安装并授权'}));
   await screen.findByText(/安装请求是否送达/);
-  const old=target(missing);old.node.executors!.fresh=false;
+  const old=target(missing);
+  if(mode==='missing')old.node.executors=null;
+  if(mode==='no plan')delete old.node.executors!.executors[0]!.update_plan;
+  if(mode==='stale')old.node.executors!.fresh=false;
   client.setQueryData(accountsQuery.queryKey,data=>({...data!,machines:[old]}));
-  await screen.findByText(/机器报告已过期/);
+  await waitFor(()=>expect(screen.queryByText(/安装请求是否送达/)).toBeNull());
+  if(mode==='stale')expect(screen.getByText(/机器报告已过期/)).toBeVisible();
   client.setQueryData(accountsQuery.queryKey,data=>({...data!,machines:[machine]}));
-  await screen.findByText(/需你本人确认/);
+  await screen.findByText(/安装请求是否送达/);
   expect(screen.queryByRole('button',{name:'安装并授权'})).toBeNull();
   expect(calls.map(c=>c.path)).toEqual([run]);
 });
@@ -796,4 +804,167 @@ test('observing the matching installation before the POST completes cannot consu
   task.finish();
   expect(await screen.findByText('ABCD')).toBeVisible();
   expect(task.calls.map(c=>c.path)).toEqual([run, '/api/sign-ins']);
+});
+
+test('a single status names the target, progress and what cancelling does', async () => {
+  const task=installing();
+  await task.start();
+  const status=screen.getByRole('status');
+  expect(status).toHaveTextContent(/test.*正在提交安装请求/);
+  expect(status).toHaveFocus();
+  expect(screen.queryByText(/未安装/)).toBeNull();
+  expect(screen.queryByRole('button',{name:'重新核对'})).toBeNull();
+  const stop=screen.getByRole('button',{name:'取消后续授权'});
+  expect(stop).toHaveAccessibleDescription(/安装.*继续/);
+  await task.user.click(stop);
+  expect(status).toHaveFocus();
+  expect(status).toHaveTextContent(/不再自动打开授权/);
+  expect(screen.getByRole('button',{name:'重新核对'})).toBeEnabled();
+  task.finish();
+  await screen.findByRole('button',{name:'在此机授权'});
+  expect(task.calls.map(c=>c.path)).toEqual([run]);
+});
+
+test.each(['cancel','blocked','revoked','superseded','stay'])('install verification held while the target changes: %s',async mode=>{
+  holdClock();
+  const read=deferred();
+  let armed=false;
+  const {client,calls,waiting:busy,user}=setup(target(missing),call=>{
+    if(call.path===run){armed=true;return {queued:[queued],authorize_job:queued.id,authorize_once:'one'};}
+    if(!armed)return;
+    if(call.path==='/api/executors/updates')return {...fleet,active_by_key:{'test/codex':done}};
+    if(call.path==='/api/projects')return read.promise;
+    if(call.path==='/api/machines')return {machines:[target({},second)]};
+    if(call.path.startsWith('/api/sign-ins'))return {sign_in:waiting};
+  });
+  await user.click(await screen.findByRole('button',{name:'安装并授权'}));
+  await waitFor(()=>expect(busy('/api/projects')).toBe(1));
+  if(mode==='cancel'){
+    screen.getByRole('button',{name:'取消后续授权'}).click();
+    await pass();
+    screen.getByRole('button',{name:'重新核对'}).click();
+  }
+  if(mode==='blocked'||mode==='superseded')client.setQueryData(executorUpdatesQuery.queryKey,{
+    admission:{...fleet.admission,host_block:mode==='blocked'?'recovery':null},
+    active_by_key:{'test/codex':mode==='blocked'?done:{...done,id:'next'}},
+  });
+  read.resolve({projects:[mode==='revoked'?{...project,router_candidates:[]}:project]});
+  await pass();
+  if(mode==='stay')expect(await screen.findByText('ABCD')).toBeVisible();
+  expect(calls.map(v=>v.path)).toEqual(mode==='stay'?[run,'/api/sign-ins']:[run]);
+});
+
+test.each([0,15_000])('one fleet reader serves all targets with staleTime %i',async staleTime=>{
+  holdClock();
+  const client=new QueryClient({ defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false,staleTime}}});
+  const ids=['test','second','third','fourth','fifth'];
+  const machines=ids.map(id=>({...target(missing),id,uid:'uid-'+id}));
+  const page={...ACCOUNTS_PAGE,machines,account_logins:{codex:[{way:'machine',available:true}]}};
+  const service=serve(call=>call.path==='/api/executors/updates'?fleet:undefined);
+  client.setQueryData(accountsQuery.queryKey,page);
+  client.setQueryData(projectsQuery.queryKey,[project]);
+  const tree=(n:number)=><StrictMode><QueryClientProvider client={client}><RouterFields agent={project as unknown as Project}
+    placement={{...placement,placement_machines:ids.slice(0,n)}} machines={machines} account={selected.id} tier={null} disabled={false}
+    edit={()=>{}} onChange={()=>{}}/></QueryClientProvider></StrictMode>;
+  const view=render(tree(1));
+  await screen.findByRole('button',{name:'安装并授权'});
+  for(const n of [2,3,4,5]){
+    view.rerender(tree(n));
+    await waitFor(()=>expect(screen.getAllByRole('button',{name:'安装并授权'})).toHaveLength(n));
+    await pass();
+  }
+  const subs=client.getQueryCache().find({queryKey:executorUpdatesQuery.queryKey})?.getObserversCount();
+  const start=service.reads.length;
+  await pass(15_300);
+  const ticks=service.reads.length-start;
+  expect(start).toEqual(1);
+  expect(subs).toEqual(1);
+  expect(ticks).toEqual(3);
+});
+
+test.each(['B-refresh','A-cancel','offline','unmount','switch-account','baseline','gap','removed'])('adjacent machine isolated when %s', async mode=>{
+  holdClock();
+  const client=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}});
+  const machine=target(missing),after=target({},second);
+  const other={...target(missing),id:'other',uid:'uid-other'};
+  const props={...project,login_mode:'all',grants:{install:true},logins:[],router_candidates:[selected,{...selected,id:'second',name:'new'}]};
+  const page={...ACCOUNTS_PAGE,machines:[machine,other],account_logins:{codex:[{way:'machine',available:true}]}};
+  const read=deferred();
+  let armed=false;
+  const service=serve(call=>{
+    if(call.path===run){
+      armed=true;
+      if(mode==='gap')throw new Error('lost');
+      return {queued:[queued],authorize_job:queued.id,authorize_once:'one'};
+    }
+    if(call.path==='/api/executors/updates')return armed&&mode!=='gap'?{...fleet,active_by_key:{'test/codex':done}}:fleet;
+    if(call.path==='/api/projects')return read.promise;
+    if(call.path==='/api/accounts')return page;
+    if(call.path==='/api/machines')return {machines:[after,other]};
+    if(call.path.startsWith('/api/sign-ins'))return {sign_in:waiting};
+  });
+  client.setQueryData(accountsQuery.queryKey,page);
+  client.setQueryData(projectsQuery.queryKey,[props]);
+  const placed={...placement,placement_machines:['test','other']};
+  function Fields({account}:{account:string}){
+    const {data:projects}=useQuery(projectsQuery);
+    const {data}=useQuery(accountsQuery);
+    return <RouterFields agent={projects![0]!} placement={placed} machines={data!.machines}
+      account={account} tier={null} disabled={false} edit={()=>{}} onChange={()=>{}}/>;
+  }
+  const tree=(account:string)=><StrictMode><QueryClientProvider client={client}><Fields account={account}/></QueryClientProvider></StrictMode>;
+  const view=render(tree(selected.id));
+  const user=userEvent.setup();
+  await user.click((await screen.findAllByRole('button',{name:'安装并授权'}))[0]!);
+  if(mode==='gap'){
+    await screen.findByText(/安装请求是否送达/);
+    const offline=target(missing);
+    offline.node.connected=false;
+    client.setQueryData(accountsQuery.queryKey,data=>({...data!,machines:[offline,other]}));
+    await waitFor(()=>expect(screen.queryByText(/安装请求是否送达/)).toBeNull());
+    client.setQueryData(accountsQuery.queryKey,page);
+    await screen.findByText(/安装请求是否送达/);
+    expect(screen.getAllByRole('button',{name:'安装并授权'})).toHaveLength(1);
+    expect(service.calls.map(c=>c.path)).toEqual([run]);
+    return;
+  }
+  await waitFor(()=>expect(service.waiting('/api/projects')).toBe(1));
+  if(mode==='B-refresh'){
+    await user.click(screen.getAllByRole('button',{name:'重新核对'}).at(-1)!);
+  }
+  if(mode==='A-cancel')await user.click(screen.getByRole('button',{name:/取消后续授权/}));
+  if(mode==='offline'){onlineManager.setOnline(false);onlineManager.setOnline(true);}
+  if(mode==='unmount')view.unmount();
+  if(mode==='switch-account')view.rerender(tree('second'));
+  read.resolve({projects:[props]});
+  await pass();
+  const shouldContinue=mode==='baseline'||mode==='B-refresh'||mode==='removed';
+  if(mode==='removed'){
+    await screen.findByText('ABCD');
+    await user.keyboard('{Escape}');
+    await screen.findByRole('button',{name:'在此机授权'});
+    client.setQueryData(accountsQuery.queryKey,data=>({...data!,machines:[target(missing,'2026-12-01T00:00:02Z'),other]}));
+    await waitFor(()=>expect(screen.getAllByRole('button',{name:'安装并授权'})).toHaveLength(2));
+  }
+  if(mode==='baseline')expect(await screen.findByText('ABCD')).toBeVisible();
+  expect(service.calls.map(v=>v.path)).toEqual(mode==='removed' ? [run,'/api/sign-ins',stopPath] : shouldContinue ? [run,'/api/sign-ins'] : [run]);
+  if(shouldContinue)expect(service.calls[1]?.body).toMatchObject({machine:'test',machine_uid:'uid-test'});
+});
+
+test('a live installation replaces submitting while its HTTP receipt is still in flight', async () => {
+  holdClock();
+  const task = installing();
+  await task.start();
+  const {install_request} = task.calls[0]!.body as {install_request:string};
+  task.client.setQueryData(executorUpdatesQuery.queryKey, {...fleet, active_by_key:{
+    'test/codex': {...queued, state:'updating', install_request},
+  }});
+  await pass();
+  expect(screen.getByRole('status')).toHaveTextContent(/安装中/);
+  expect(screen.getByRole('status')).not.toHaveTextContent(/正在提交|未安装/);
+  expect(task.calls.map(c => c.path)).toEqual([run]);
+  await task.user.click(screen.getByRole('button', {name:'取消后续授权'}));
+  task.finish();
+  await screen.findByRole('button', {name:'在此机授权'});
+  expect(task.calls.map(c => c.path)).toEqual([run]);
 });

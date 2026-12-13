@@ -184,6 +184,8 @@
   "mach.repair.localAccount": "the pinned local login",
   "mach.repair.target": "Authorize with “{name}”.",
   "mach.repair.notice": "Install on this machine, then open authorization for “{name}”. You must approve it yourself. Existing sign-ins will not be replaced automatically.",
+  "mach.repair.continueInstall": "Cancelling authorization lets the submitted installation continue.",
+  "mach.repair.noFollowup": "The sign-in window will no longer open automatically.",
   "mach.repair.cancel": "Cancel Follow-up Authorization",
   "mach.repair.replace": "Replace Local Sign-in",
   "mach.repair.authorize": "Authorize on This Machine",

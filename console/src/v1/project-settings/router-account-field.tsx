@@ -1,5 +1,3 @@
-import { useQueryClient, useIsFetching } from '@tanstack/react-query';
-import { accountsQuery } from '@/lib/queries';
 import { Select } from '@/components/ui/select';
 import { Fragment, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/lib/i18n';
@@ -9,7 +7,7 @@ import { routerChoices } from '@/lib/project-router-accounts';
 import type { Machine, Placement, Project } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineDisplayLabel, PlacementFields, revealFocused } from './placement-fields';
-import { RouterRepair } from './router-repair';
+import { RouterRepair, useRepairFleet } from './router-repair';
 
 type Binding = { account: string | null; tier: string | null };
 type Props = Binding & {
@@ -26,15 +24,6 @@ type Props = Binding & {
 
 const selectClass = 'min-h-10 whitespace-normal wrap-anywhere py-1.5 text-xs leading-6';
 
-function RefreshMachine() {
-  const {t} = useI18n();
-  const client = useQueryClient();
-  const filter = {queryKey:accountsQuery.queryKey, exact:true};
-  const pending = useIsFetching(filter);
-  return <button type="button" disabled={pending > 0} className="min-h-10 text-[var(--accent)]"
-    onClick={() => void client.invalidateQueries(filter)}>{t(pending ? 'mach.repair.verifying' : 'mach.repair.refresh')}</button>;
-}
-
 function revealSelect(event: React.SyntheticEvent) {
   if (event.target instanceof HTMLSelectElement) revealFocused(event.target);
 }
@@ -42,6 +31,7 @@ function revealSelect(event: React.SyntheticEvent) {
 export function RouterFields({agent, lead, savedAccount, placement, machines, host, account, tier, disabled, edit, onChange}: Props) {
   const {t} = useI18n();
   const generated = useId();
+  const updates = useRepairFleet();
   const field = lead ? generated : 'v1-agent-router-account';
   const input = useRef<HTMLSelectElement>(null);
   const priorTier = useRef<string | null>(null);
@@ -96,13 +86,12 @@ export function RouterFields({agent, lead, savedAccount, placement, machines, ho
     const matched = Boolean(member?.id && (selected.member_ids?.includes(member.id) ?? selected.id === member.id));
     const blocked = !allowed || (node?.scope?.executors && !node.scope.executors.includes(selected.executor)) ||
       (local && agent.login_mode !== 'all' && !matched && (!member?.id || !agent.logins.includes(member.id)));
-    const problem = blocked ? t('v1.router.scope')
-      : !node?.connected ? t('v1.router.offline')
-      : mode === 'machine' && (!node.capabilities?.lead_turns || (access === 'controller' && !node.capabilities.controller_turns))
-        ? t('v1.router.upgrade') : null;
-    if (problem) return <p role="status" className="text-balance">{machineDisplayLabel(machine)} · {problem}{' '}
-      {!blocked && !node?.connected && <RefreshMachine/>}</p>;
-    return <RouterRepair key={selected.id} selected={selected} inherit={inherit} scope={scope} placement={placement}
+    const upgrade = node?.connected && mode === 'machine' &&
+      (!node.capabilities?.lead_turns || (access === 'controller' && !node.capabilities.controller_turns));
+    if (blocked || upgrade) return <p role="status" className="text-balance">
+      {machineDisplayLabel(machine)} · {t(blocked ? 'v1.router.scope' : 'v1.router.upgrade')}
+    </p>;
+    return <RouterRepair updates={updates} key={selected.id} selected={selected} inherit={inherit} scope={scope} placement={placement}
       projectId={agent.id} machine={machine} login={member} matched={matched} disabled={disabled}/>;
   }
   function choose(value: string) {

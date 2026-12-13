@@ -184,6 +184,8 @@
   "mach.repair.localAccount": "指定的本机登录",
   "mach.repair.target": "请使用「{name}」授权。",
   "mach.repair.notice": "将在此机安装，再为「{name}」打开授权。需你本人确认，不会自动替换已有登录。",
+  "mach.repair.continueInstall": "取消后，已提交的安装仍会继续。",
+  "mach.repair.noFollowup": "不再自动打开授权。",
   "mach.repair.cancel": "取消后续授权",
   "mach.repair.replace": "替换本机登录",
   "mach.repair.authorize": "在此机授权",

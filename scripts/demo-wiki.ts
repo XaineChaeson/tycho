@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 const englishPages: Record<string, [string, string]> = {
   'index': ['Engineering knowledge', 'See [[env/workstation-topology]] for machine placement and [[domains/payments/webhook-backoff]] for callback retries.'],
   'SCHEMA': ['Wiki page format', 'Record the owner, scope and lifecycle of each entry. Keep operator notes under a protected heading.\n\n## My Notes\nOwner-maintained observations.'],
-  'env/workstation-topology': ['Machine topology', 'Linux builds the candidate. The Mac handles independent review. Windows verifies desktop behavior.'],
+  'env/workstation-topology': ['Machine topology', 'Linux builds the candidate. The Mac handles independent review. Windows verifies desktop behavior.\n\nIn the cluster project, compare the GPU subscription with the incomplete Mac report. If a machine needs installation and sign-in, watch progress beside its name. Choose **Cancel Follow-up Authorization** to skip sign-in. The submitted installation continues.'],
   'domains/payments/webhook-backoff': ['Webhook retry policy', 'Cap the exponential backoff window at 300 seconds.\n\n- At 10,000 concurrent callbacks, P99 latency must stay below 60 ms.\n\n## My Notes\nKeep new measurements with the release report.'],
   'domains/payments/webhook-retry-legacy': ['Earlier retry policy', 'Use [[domains/payments/webhook-backoff]] for the active retry cap.'],
   'env/legacy-proxy-notes': ['Previous proxy configuration', 'Historical connectivity observations.'],
@@ -114,6 +114,8 @@ review_after: 2027-06-01
 | \`linux-gpu-01\` | Linux x64 | 主构建、10k 并发压测与长时间实现任务 | \`standard\` / \`light\` |
 | \`macbook-pro\` | macOS arm64 | 跨模型独立审阅、架构设计与本地交互调试 | \`standard\` |
 | \`win-workstation\` | Windows x64 | 桌面薄壳验证与跨平台兼容性回归 | \`light\` |
+
+在 cluster 项目对照 GPU 机已核实的订阅和 Mac 缺少身份的报告。若机器同时缺工具和登录，可在机名旁查看安装进度。点「取消后续授权」可跳过登录，已提交的安装仍会继续。
 
 ## 与 L0 Dotfiles 的硬边界
 
