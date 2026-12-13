@@ -1,8 +1,8 @@
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useActionCardCopy } from '@/components/action-card-copy';
 import { OneTimeSecretReveal, SecureActionCard, useOneTimeSecret } from '@/components/secure-action-card';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { hashKey, useQueryClient, type Query } from '@tanstack/react-query';
 import type { OutboxFailure } from '@/lib/types';
 import { post } from '@/lib/api';
 import { approvalsQuery, overviewQuery } from '@/lib/queries';
@@ -24,7 +24,7 @@ import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 import { useInbox } from './use-inbox.ts';
 import { markInbox } from './triage-state.ts';
 import { filterKind, groupOf, groups, QueueRows, rowKey, rowSummary, type Track } from './queue-rows.tsx';
-import type { InboxSelection } from './inbox-model.ts';
+import { beginCardSubmit, endCardSubmit, useCardSubmitting, type InboxSelection } from './inbox-model.ts';
 import './detail.css';
 
 const widthKey = 'tycho.v1.inboxQueueWidth';
@@ -49,6 +49,13 @@ const legacyKinds: Record<string, string> = { decisions: 'decision', delivery: '
 
 type Notice = { id: number; text: string; undo?: () => void | Promise<void>; expires: number };
 
+// The shell keeps these queries alive across navigation. A cancelled fetch can
+// restore idle success, so only a new result on the same query clears its fence.
+const before = new WeakMap<Query, number>();
+const cardsKey = hashKey(approvalsQuery.queryKey);
+const overviewKey = hashKey(overviewQuery.queryKey);
+const DecisionDetail = memo(InboxDecisionDetail);
+
 export default function V1InboxPage() {
   const { t } = useI18n();
   const copy = useActionCardCopy();
@@ -59,8 +66,7 @@ export default function V1InboxPage() {
     || (!params.has('filter') && /^(incident|outbox):/.test(params.get('item') ?? ''));
   const inbox = useInbox({ includeHistory });
   const client = useQueryClient();
-  const actionLock = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const busy = useCardSubmitting(client);
   const [customQueueWidth, setCustomQueueWidth] = useState<number | null>(savedWidth);
   const workspace = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
@@ -120,6 +126,7 @@ export default function V1InboxPage() {
     setSnoozeOpen(false);
     setBulkAgentId('');
     setChosenByMsg({});
+    return () => { activeScope.current = ''; };
   }, [scope]);
   useEffect(() => {
     if (!notices.length) return;
@@ -150,6 +157,7 @@ export default function V1InboxPage() {
   }
   function changeSelection(items: InboxSelection[], include: boolean) {
     setChecked(prev => {
+      if (!include && !prev.size) return prev;
       const next = new Set(prev);
       for (const item of items) {
         if (include) next.add(rowKey(item)); else next.delete(rowKey(item));
@@ -157,40 +165,41 @@ export default function V1InboxPage() {
       return next;
     });
   }
-  // A replacement read (e.g. SSE) can cancel an invalidation. Require one successful
-  // result since the write, without locking the queue again on later background reads.
-  const revisions = () => ({
-    cards: client.getQueryState(approvalsQuery.queryKey)?.dataUpdateCount,
-    overview: client.getQueryState(overviewQuery.queryKey)?.dataUpdateCount,
-  });
-  const [before, setBefore] = useState<ReturnType<typeof revisions>>();
+  const cache = client.getQueryCache();
   function refreshReviews() {
-    setBefore(revisions());
+    for (const key of [cardsKey, overviewKey]) {
+      const query = cache.get(key);
+      if (query) before.set(query, query.state.dataUpdateCount);
+    }
     void invalidateDomains(client, ['approvals', 'overview']);
   }
-  const current = revisions();
-  const pending = (source: 'cards' | 'overview') =>
-    inbox[source].fetchStatus !== 'idle' && (!inbox[source].data || before?.[source] === current[source]);
-  // Decisions outside the approvals page only refresh through overview.
-  const needsOverview = (item: InboxSelection) => item.kind === 'decision' && !inbox.cards.data?.includes(item.card);
-  const refreshing = track === 'ai' && (pending('cards') || (pending('overview') && rows.some(needsOverview)));
+  function waiting(key: string) {
+    const query = cache.get(key);
+    return query && before.get(query) === query.state.dataUpdateCount;
+  }
+  const cardsPending = waiting(cardsKey);
+  const overviewPending = waiting(overviewKey);
+  const cardIds = useMemo(() => new Set(inbox.cards.data?.map(card => card.id)), [inbox.cards.data]);
+  const needsOverview = (item: InboxSelection) => item.kind === 'decision' && !cardIds.has(item.id);
+  const checkOverview = track === 'ai' && (overviewPending || !inbox.overview.isSuccess) && matches.some(needsOverview);
+  const interrupted = track === 'ai' && (cardsPending && inbox.cards.fetchStatus === 'idle' ||
+    overviewPending && inbox.overview.fetchStatus === 'idle');
+  const refreshing = !interrupted && (cardsPending || checkOverview && overviewPending);
   function unavailable(items: InboxSelection[]) {
-    return busy || !items.length || !inbox.cards.isSuccess || pending('cards') ||
-      ((!inbox.overview.isSuccess || pending('overview')) && items.some(needsOverview));
+    return busy || !items.length || !inbox.cards.isSuccess || cardsPending ||
+      (checkOverview && (items === matches || items.some(needsOverview)));
   }
   function notify(text: string, undo?: Notice['undo']) {
     const notice = { id: ++sequence.current, expires: Date.now() + 5_000, text, undo };
     setNotices(list => [...list, notice]);
   }
   async function runAction(action: () => void | Promise<void>) {
-    if (actionLock.current || busy) return;
-    actionLock.current = true;
-    setBusy(true);
+    if (busy || !beginCardSubmit(client)) return;
     try {
       await action();
       setError('');
     } catch (err) { setError(String(err)); }
-    finally { actionLock.current = false; setBusy(false); }
+    finally { endCardSubmit(client); }
   }
   async function review(items: InboxSelection[]) {
     const { token } = await post<{ token: string }>('/api/inbox/review', { ids: items.map(i => i.id) });
@@ -212,7 +221,8 @@ export default function V1InboxPage() {
       changeSelection(items, false);
       setSnoozeOpen(false);
       if (window.location.hash === route && selectedKey && items.some(i => rowKey(i) === selectedKey)) {
-        const remaining = rows.filter(i => !items.includes(i));
+        const removed = new Set(items);
+        const remaining = rows.filter(i => !removed.has(i));
         const index = rows.findIndex(i => rowKey(i) === selectedKey);
         const next = remaining[Math.min(index, remaining.length - 1)];
         const nextParams = new URLSearchParams(params);
@@ -268,7 +278,7 @@ export default function V1InboxPage() {
   const showSheet = compact && !!selectedParam && (!!selected || !edited);
   const info = selected && rowSummary(selected, projects, t);
   const readOnly = track === 'history';
-  const detail = selected?.kind === 'decision' ? <InboxDecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
+  const detail = selected?.kind === 'decision' ? <DecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
     : selected?.kind === 'delivery' ? <InboxDeliveryDetail key={selectedKey} task={selected.task} agentById={projects} historical={readOnly} />
     : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} onConfirmGroup={setConfirmation} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
     : selected?.kind === 'action_card' ? <SecureActionCard variant="inspector" onReveal={setSecret} key={selectedKey} card={selected.card} readOnly={readOnly}/>
@@ -314,7 +324,7 @@ export default function V1InboxPage() {
       {compact ? <Popover><PopoverTrigger asChild><V1Button size="icon" variant="ghost" aria-label={t('w2b.inbox.filters')}><ListFilter aria-hidden="true" /></V1Button></PopoverTrigger>
         <PopoverContent align="end">{agentSelect}</PopoverContent></Popover> : agentSelect}
     </header>
-    {(inbox.error || error) && <p role="alert" className="px-4 py-2 text-xs text-[var(--state-failed)]">{humanizeDisplayPath(error || inbox.error?.message || '')} <V1Button onClick={() => { setError(''); inbox.refetch(); }}>{t('common.retry')}</V1Button></p>}
+    {(inbox.error || error || interrupted) && <p role="alert" className="px-4 py-2 text-xs text-[var(--state-failed)]">{humanizeDisplayPath(error || inbox.error?.message || t('inbox.triage.interrupted'))} <V1Button onClick={() => { setError(''); inbox.refetch(); }}>{t('common.retry')}</V1Button></p>}
     <div ref={workspace} className="relative flex min-h-0 flex-1 overflow-clip">
       <aside data-slot="v1-inbox-queue" aria-label={t('v1b3.inbox.queueAria')} className="triage-queue"
         style={{ width: compact || zero ? '100%' : queueWidth }}>
@@ -327,8 +337,14 @@ export default function V1InboxPage() {
             <option value="">{t('inbox.triage.allKinds')}</option>
             {kinds.map(k => <option key={k} value={k}>{t('inbox.triage.' + k)}</option>)}
           </select>}
-          {track === 'ai' && <V1Button size="sm" variant="ghost" disabled={unavailable(matches)} onClick={() => apply(matches)}>
-            <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</V1Button>}
+          {track === 'ai' && <div className="grid shrink-0 place-items-center">
+            <V1Button size="sm" variant="ghost" className="col-start-1 row-start-1" aria-label={t('inbox.triage.readAll')}
+              disabled={unavailable(matches)} onClick={() => apply(matches)}>
+              <span className={busy || refreshing ? 'invisible flex gap-1' : 'flex items-center gap-1'}>
+                <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</span>
+            </V1Button>
+            <span role="status" className="pointer-events-none col-start-1 row-start-1 text-xs">{busy ? t('common.saving') : refreshing && t('common.loading')}</span>
+          </div>}
         </div>
         <div className="triage-body">
           <div key={track} className="triage-scroll">
@@ -353,7 +369,6 @@ export default function V1InboxPage() {
               description={zero ? t('inbox.triage.zeroDetail') : undefined}
               action={noMatch ? <V1Button onClick={() => { setSearch(''); setParams({ filter: track }); }}>{t('w2.clear')}</V1Button> : undefined} />)}
           </div>
-          <div role="status" className="px-3 py-2 text-xs empty:sr-only">{busy ? t('common.saving') : refreshing && t('common.loading')}</div>
           {(notices.length > 0 || chosen.length > 0) && <div className="triage-actions">
             {notices.map(n => <div role="status" className="triage-toast" key={n.id}>{n.text}{n.undo && <V1Button size="sm" variant="ghost" disabled={busy} onClick={() => undoNotice(n)}>{t('inbox.triage.undo')}</V1Button>}</div>)}
             {chosen.length > 0 && <div role="toolbar" data-slot="triage-toolbar" aria-label={t('inbox.triage.selected', { count: chosen.length })} className="triage-toolbar">

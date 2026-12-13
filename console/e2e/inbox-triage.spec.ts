@@ -192,7 +192,17 @@ test('E reviews exactly the selected restored decision while overview is still p
       const selected = rows.and(page.locator('[aria-pressed=true]'));
       await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true');
       const id = (await selected.getAttribute('data-row-key'))!.split(':')[1]!;
-      await page.keyboard.press('e');
+      const queueHeight = () => page.locator('.triage-scroll').evaluate(el => el.clientHeight);
+      const before = await queueHeight();
+      let finish!: () => void;
+      const writing = new Promise<void>(resolve => { finish = resolve; });
+      await page.route('**/api/inbox/review', async route => { await writing; await route.continue(); });
+      try {
+        await page.keyboard.press('e');
+        await expect(page.getByRole('status').filter({ hasText: '保存中' })).toBeVisible();
+        expect(await queueHeight()).toBe(before);
+        await page.keyboard.press('e');
+      } finally { finish(); }
       await expect(rows).toHaveCount(2);
       expect(writes).toEqual([expect.arrayContaining([id]), [id]]);
       const { approvals } = await (await page.request.get('/api/approvals')).json();

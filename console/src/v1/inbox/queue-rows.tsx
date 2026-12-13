@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { CheckCheck, CircleHelp, ClipboardCheck, MailWarning, UserRoundCheck, Sparkles } from 'lucide-react';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { decisionAttribution, isTaskReviewHeld } from '@shared/task-semantics.ts';
@@ -76,6 +77,11 @@ export const groups = [
   ['ai', 'aiGroup', Sparkles], ['history', 'handled', CheckCheck], ['unassigned', 'unassigned', UserRoundCheck],
 ] as const;
 
+const RowTime = memo(function RowTime({ date, label }: { date: string; label: string }) {
+  const { locale } = useI18n();
+  return <time className="shrink-0 tabular-nums text-[var(--fg-tertiary)]" dateTime={date} title={fullTime(date, locale)}>{label}</time>;
+});
+
 export function QueueRows({ rows, group, selected, checked, onChoose, onToggle, onGroup, projects, track }: {
   rows: InboxSelection[]; group: (typeof groups)[number]; selected: string | null; checked: ReadonlySet<string>;
   onChoose: (item: InboxSelection) => void; onToggle: (item: InboxSelection, shift: boolean) => void; onGroup: (items: InboxSelection[]) => void;
@@ -105,7 +111,7 @@ export function QueueRows({ rows, group, selected, checked, onChoose, onToggle, 
           <span className="truncate font-medium">{info.title}</span>
           <span className="flex w-full items-center gap-2 text-xs text-[var(--fg-secondary)]">
             <span className="min-w-0 flex-1 truncate">{info.meta}</span>
-            {info.date && <time className="shrink-0 tabular-nums text-[var(--fg-tertiary)]" dateTime={info.date} title={fullTime(info.date)}>{formatTime(info.date)}</time>}
+            {info.date && <RowTime date={info.date} label={formatTime(info.date)} />}
           </span>
         </button>
       </div>;
