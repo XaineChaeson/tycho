@@ -167,7 +167,11 @@
     height: 100%;
   }
 
-  /* Respect iOS/Android notch and home-indicator insets when launched as a standalone PWA. */
+  /* In these views the main pane owns the block insets. A full-height rail keeps its own space. */
+  #root:has(.v1-fit-header) {
+    padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+
   @media (display-mode: standalone) {
     #root {
       padding-top: env(safe-area-inset-top);
@@ -575,7 +579,7 @@
 
 @media (max-width: 640px) {
   [data-slot="v1-main"]:has([data-slot="v1-chat-page"], [data-slot="v1-settings-runtime"], [data-slot="v1-compute-pools"])
-    :is(button, summary, select, a.inline-flex, a.truncate) {
+    :is(button, summary, select, a.inline-flex, a.truncate):not(.v1-fit-header *) {
     min-inline-size: 44px;
     min-block-size: 44px;
   }

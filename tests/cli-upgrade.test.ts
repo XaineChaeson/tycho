@@ -14,6 +14,8 @@
 //   installs anything;
 // - an upgrade already at work in the program directory is recognised by the lock the
 //   installer holds for the whole attempt, and a lock from another machine counts as held.
+import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -158,7 +160,7 @@ test('程序目录里有没有升级在进行：看安装器那把锁，另一�
   // Whether a pid is still the process that took the lock is a question for the operating
   // system; where it cannot answer, the pid decides and this says nothing.
   if (processStart(process.pid) !== undefined) {
-    writeFileSync(lock, JSON.stringify({ pid: process.pid, process_start: 'another process of the same pid' }));
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, process_start: earlierStart }));
     assert.equal(upgradeRunning(prefix), false, '进程号被别的进程用了');
   }
 

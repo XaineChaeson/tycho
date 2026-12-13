@@ -959,10 +959,6 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
 
         // Verify hover causal lineage highlighting on a child row dims unrelated rows and illuminates parent.
         const firstChild = timeline.locator('.execution-lane-row[data-depth="1"]').first();
-        const branch = firstChild.locator('.lane-tree-branch');
-        await expect(branch).toBeVisible();
-        await expect(branch).toHaveAttribute('aria-hidden', 'true');
-        expect(await branch.textContent(), '装饰分支线不应单独加载字形').toBe('');
         await firstChild.hover();
         await expect(timeline.locator('.execution-lane-row[data-related]').first()).toBeVisible();
         await expect(timeline.locator('.execution-lane-row[data-muted]').first()).toBeVisible();
@@ -1388,105 +1384,6 @@ test('G10–G12: 1920×1080 列表虚拟化零行相交、底部插槽分页与�
 
     await assertZeroBareUlids(page, '1920 list');
     expect(errors).toEqual([]);
-  } finally {
-    await page.close();
-  }
-});
-
-test('390px 大字号下能读完同前缀标题，展开现场和子项的按钮互不挤占', async () => {
-  const browser = await chromium.launch({ channel, args: ['--blink-settings=minimumFontSize=20'] });
-  try {
-    for (const path of ['dispatch', `agents/${stage.activeProjectId}/work`]) {
-      const page = await browser.newPage({
-        storageState: signedIn, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
-      });
-      await page.route('**/api/tasks?top=1', async route => {
-        const response = await route.fetch();
-        const json = await response.json();
-        for (const [i, task] of json.tasks.entries()) {
-          task.title = `相同前缀的发布核验工作 · VerifyArchiveBeforePublishingWithChecksums · 第 ${i + 1} 组`;
-          task.thread_pinned = true;
-        }
-        await route.fulfill({ response, json });
-      });
-      await page.goto(`${stage.url}/#/${path}?view=list`);
-      const rows = page.locator('[data-slot="v1-dispatch-row"], [data-slot="v1-work-row"]');
-      await expect(rows).toHaveCount(4);
-      for (const row of await rows.all()) {
-        expect(await row.evaluate(el => {
-          const title = el.querySelector<HTMLElement>('[data-task-open] > span')!;
-          return title.clientWidth > 0 && title.scrollWidth <= title.clientWidth &&
-            el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(button => {
-              const { width, height } = button.getBoundingClientRect();
-              return width >= 44 && height >= 44;
-            });
-        })).toBe(true);
-      }
-      const parent = rows.filter({ has: page.locator('button[aria-expanded][aria-label*="相同前缀"]') }).first();
-      await parent.locator('button[aria-expanded]').first().tap();
-      await expect(page.locator('[data-slot="v1-inline-stream"]')).toBeVisible();
-      await parent.locator('button[aria-expanded]').nth(1).tap();
-      await expect.poll(() => rows.count()).toBeGreaterThan(4);
-      await page.close();
-    }
-  } finally {
-    await browser.close();
-  }
-});
-
-test('跳到泳道末页的第一帧就能点中任务，不能先落在空行上', async ({ browser }) => {
-  const page = await browser.newPage({ storageState: signedIn, viewport: { width: 1440, height: 600 } });
-  try {
-    await page.goto(`${stage.url}/#/dispatch?view=timeline&window=48h`);
-    const scroll = page.locator('.execution-lanes-scroll');
-    await page.locator('.execution-lanes header [role=group] button').last().click();
-    await scroll.locator('.execution-lane-row').nth(20).waitFor({ state: 'attached' });
-    expect(await scroll.evaluate(async el => {
-      await document.fonts.ready;
-      el.scrollTop = el.scrollHeight;
-      await new Promise(requestAnimationFrame);
-      const labels = el.querySelectorAll<HTMLButtonElement>('button.lane-label');
-      const last = labels[labels.length - 1]!;
-      const r = last.getBoundingClientRect();
-      return el.scrollTop > 0 && last.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    })).toBe(true);
-  } finally {
-    await page.close();
-  }
-});
-
-test('列表跨宽后滚回屏外旧行，首帧行高贴合且保留任务身份', async ({ browser }) => {
-  const page = await browser.newPage({ storageState: signedIn, viewport: { width: 1440, height: 900 } });
-  try {
-    await page.goto(`${stage.url}/#/dispatch?view=list`);
-    const list = page.locator('[data-slot="v1-dispatch-list"]');
-    await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
-      .getByRole('button', { name: '全部', exact: true }).click();
-    await list.getByRole('button', { name: '加载更多', exact: true }).click();
-    await expect(list.locator('[data-index]').first()).toBeAttached();
-    await list.evaluate(el => { el.scrollTop = 0; });
-    const first = list.locator('[data-index="0"]');
-    await expect(first).toBeInViewport();
-    const id = await first.locator('[data-task-open]').getAttribute('data-task-open');
-    for (const width of [390, 1440]) {
-      await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await expect(first).toHaveCount(0);
-      await page.setViewportSize({ width, height: 900 });
-      await expect.poll(() => list.evaluate(el => el.clientWidth < 540)).toBe(width < 540);
-      const gap = await list.evaluate(el => new Promise<number>(resolve => {
-        const watch = new MutationObserver(() => {
-          const a = el.querySelector('[data-index="0"]');
-          const b = el.querySelector('[data-index="1"]');
-          if (!a || !b) return;
-          watch.disconnect();
-          resolve(b.getBoundingClientRect().top - a.getBoundingClientRect().bottom);
-        });
-        watch.observe(el, { childList: true, subtree: true });
-        el.scrollTop = 0;
-      }));
-      expect(Math.abs(gap), String(width)).toBeLessThanOrEqual(0.5);
-      await expect(first.locator('[data-task-open]')).toHaveAttribute('data-task-open', id!);
-    }
   } finally {
     await page.close();
   }

@@ -53,6 +53,23 @@ function reviewedTask(task: Task): string | undefined {
   try { return JSON.parse(task.review_of_json)?.task_id; } catch { return; }
 }
 
+function hasSubtreeTarget(
+  children: ReadonlyMap<string, ForestNode[]>,
+  startNodes: readonly ForestNode[],
+  targetId: string,
+): boolean {
+  const stack = [...startNodes];
+  const visited = new Set<string>();
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (cur.id === targetId) return true;
+    if (visited.has(cur.id)) continue;
+    visited.add(cur.id);
+    for (const next of children.get(cur.id) ?? []) stack.push(next);
+  }
+  return false;
+}
+
 function collectSubtreeIds(
   children: ReadonlyMap<string, ForestNode[]>,
   startNodes: readonly ForestNode[],
@@ -114,8 +131,13 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
     if (hiddenIds.has(parentId)) continue;
 
     const batchTasks = directChildren.map(child => child.task!).filter(Boolean);
-    const subtree = expandedBatches?.has(parentId) ? null : collectSubtreeIds(children, directChildren);
-    if (subtree && !(selectedTaskId && subtree.has(selectedTaskId))) {
+    const isExpanded = Boolean(
+      expandedBatches?.has(parentId)
+      || (selectedTaskId && hasSubtreeTarget(children, directChildren, selectedTaskId)),
+    );
+
+    if (!isExpanded) {
+      const subtree = collectSubtreeIds(children, directChildren);
       for (const id of subtree) {
         hiddenIds.add(id);
         byId.delete(id);
@@ -207,16 +229,19 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
 
   // The review source determines the row. Its dispatcher can be on a deeper branch,
   // so both inputs must contribute to the final column before positioning descendants.
-  const links = causalIndex(byId);
+  const downstream = new Map<string, ForestNode[]>();
   const remaining = new Map<string, number>();
   for (const edge of edges) {
-    if (!links.add(edge.from, edge.to)) continue;
+    const target = byId.get(edge.to);
+    if (!target || !byId.has(edge.from)) continue;
+    const targets = downstream.get(edge.from) ?? [];
+    targets.push(target);
+    downstream.set(edge.from, targets);
     remaining.set(edge.to, (remaining.get(edge.to) ?? 0) + 1);
   }
   const ready = roots.filter(root => !hiddenIds.has(root.id));
   for (const source of ready) {
-    for (const id of links.downstream.get(source.id) ?? []) {
-      const target = byId.get(id)!;
+    for (const target of downstream.get(source.id) ?? []) {
       target.depth = Math.max(target.depth, source.depth + 1);
       const pending = remaining.get(target.id)! - 1;
       remaining.set(target.id, pending);
@@ -228,40 +253,34 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
     control.depth = parent.depth + 1;
   }
 
-  return { nodes, edges, byId, links, rows: nextRow, columns: nodes.reduce((max, n) => Math.max(max, n.depth + 1), 0) };
+  return { nodes, edges, byId, rows: nextRow, columns: nodes.reduce((max, n) => Math.max(max, n.depth + 1), 0) };
 }
 
-// Index only what this projection can show. Walk each direction separately:
-// crossing from an ancestor back down would highlight unrelated siblings.
-export function causalIndex(visible: { has(id: string): boolean }) {
-  const upstream = new Map<string, string[]>();
-  const downstream = new Map<string, string[]>();
-  function append(map: Map<string, string[]>, id: string, neighbor: string) {
-    const list = map.get(id);
-    if (list) list.push(neighbor);
-    else map.set(id, [neighbor]);
-  }
-  function add(from: string, to: string) {
-    if (!visible.has(from) || !visible.has(to) || from === to) return false;
-    append(upstream, to, from);
-    append(downstream, from, to);
-    return true;
-  }
-  function related(id: string | null) {
-    if (!id || !visible.has(id)) return null;
-    const result = new Set([id]);
-    for (const neighbors of [upstream, downstream]) {
-      const seen = new Set([id]);
-      for (const current of seen) {
-        for (const next of neighbors.get(current) ?? []) {
-          seen.add(next);
-          result.add(next);
-        }
+export function relatedNodes(edges: readonly ForestEdge[], id: string) {
+  const related = new Set([id]);
+  function walk(start: string, backwards: boolean) {
+    const neighbors = new Map<string, string[]>();
+    for (const edge of edges) {
+      const source = backwards ? edge.to : edge.from;
+      const targets = neighbors.get(source) ?? [];
+      targets.push(backwards ? edge.from : edge.to);
+      neighbors.set(source, targets);
+    }
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const current = queue.pop()!;
+      for (const next of neighbors.get(current) ?? []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        related.add(next);
+        queue.push(next);
       }
     }
-    return result;
   }
-  return { add, downstream, related };
+  walk(id, true);
+  walk(id, false);
+  return related;
 }
 
 function simplifyOrthogonal(points: readonly [number, number][]): [number, number][] {

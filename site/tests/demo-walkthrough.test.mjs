@@ -44,42 +44,6 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
         .getByRole('button', { name: en ? 'All' : '全部', exact: true })
         .click();
-      for (const [name, surface] of [
-        [en ? 'List' : '列表', '[data-slot="v1-dispatch-row"]'],
-        [en ? 'Swimlanes' : '泳道时间线', '.execution-lane-row'],
-        [en ? 'Dispatch graph' : '派发图', '.graph-node'],
-      ]) {
-        await page.getByRole('tab', { name, exact: true }).click();
-        await page.locator(surface).first().waitFor();
-        if (surface === '.execution-lane-row') {
-          const zoom = page.getByRole('button', { name: en ? '6h' : '近 6h', exact: true });
-          await zoom.press('Enter');
-          assert.equal(await zoom.getAttribute('aria-pressed'), 'true');
-          await page.locator('.execution-ruler time').first().waitFor();
-          const bar = page.locator('.execution-round-btn').first();
-          await bar.waitFor();
-          assert.match(await bar.getAttribute('aria-label'), /\d{2}:\d{2}:\d{2}/);
-        }
-        if (surface.includes('dispatch-row')) {
-          assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
-          await page.setViewportSize({ width: 390, height: 844 });
-          const first = page.locator(surface).first();
-          await first.waitFor();
-          assert.ok(await first.evaluate(row => {
-            const title = row.querySelector('[data-task-open] > span');
-            return title.clientWidth > 0 && title.scrollWidth <= title.clientWidth &&
-              row.querySelector('button[aria-expanded]').getBoundingClientRect().height >= 44;
-          }));
-          const id = await first.locator('[data-task-open]').getAttribute('data-task-open');
-          await page.setViewportSize({ width: 1440, height: 900 });
-          assert.equal(await first.locator('[data-task-open]').getAttribute('data-task-open'), id);
-          assert.ok(await page.locator(surface).evaluateAll(rows => {
-            const boxes = rows.map(row => row.getBoundingClientRect());
-            return boxes.length > 1 && boxes.every((box, i) => !i || box.top >= boxes[i - 1].bottom);
-          }));
-        }
-        assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
-      }
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});
@@ -91,6 +55,18 @@ test('The browser opens the independent review, original run report and schedule
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
       await page.goto(demo + '/inbox');
+      await page.getByRole('tab', { name: en ? 'Handled by AI' : 'AI 已代办' }).click();
+      const decision = page.getByRole('button', { name: en ? /Choose a staging baseline/ : /预发压测的对照版本/ });
+      await decision.click();
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await page.keyboard.press('e');
+        await decision.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: en ? 'Undo' : '撤销', exact: true }).click();
+        await decision.waitFor();
+        assert.equal(await page.locator('.triage-tools [role=status]').innerText(), '');
+        assert.equal(await page.getByRole('alert').filter({ hasText: en ? 'Refresh interrupted' : '列表刷新中断' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: en ? 'Mark all as read' : '全部标为已阅', exact: true }).isEnabled(), true);
+      }
       const history = page.getByRole('tab', {name: en ? /History/i : /历史/});
       await history.click();
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();

@@ -11,25 +11,32 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BellOff,
   BellRing,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Ellipsis,
   ExternalLink,
   SlidersHorizontal,
   Pin,
   PinOff,
+  Play,
   Search,
   Sparkles,
+  Square,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { TaskRow, useTaskRows } from './task-row';
+import { taskRecencyMs } from '@shared/task-semantics.ts';
+import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
+import { WorkInlineStream } from './inline-stream';
 import { useWorkCopy } from './work-copy';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, tasksQuery } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
-import { orderedTasks, taskGroupOrder } from '../task-presentation';
+import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
@@ -37,11 +44,13 @@ import {
   isBareUlid,
   V1Badge,
   V1Button,
+  V1ConfirmDialog,
   V1Empty,
   V1ResizeHandle,
   V1SectionLabel,
+  V1StatusGlyph,
 } from '../primitives.tsx';
-import { useListClock, useTaskHierarchy } from './task-hierarchy';
+import { useTaskHierarchy, ChildToggle } from './task-hierarchy';
 import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { Sheet, SheetTrigger, SheetContent } from '@/components/ui/dialog';
@@ -64,6 +73,7 @@ import {
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
+type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
 const DEFAULT_INSPECTOR_FLOOR = 560;
@@ -94,6 +104,15 @@ function writeWidth(w: number | null): void {
   }
 }
 
+const MICRO_TONE_CLASS: Record<CockpitTone, string> = {
+  running: 'text-[var(--state-running)]',
+  waiting: 'text-[var(--state-waiting)]',
+  failed: 'text-[var(--state-failed)]',
+  success: 'text-[var(--fg-tertiary)]',
+  review: 'text-[var(--state-review)]',
+  ended: 'text-[var(--fg-tertiary)]',
+};
+
 export default function V1AgentWorkPage() {
   const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
   const { t } = useI18n();
@@ -105,7 +124,13 @@ export default function V1AgentWorkPage() {
   const [savedWidth, setInspectorWidth] = useState(readWidth);
   const [maximized, setMaximized] = useState(false);
   const search = params.get('q') ?? '';
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const rawView = params.get('view');
   const viewMode = executionView(rawView);
   const memberFilter = params.get('lead') || 'all';
@@ -159,7 +184,7 @@ export default function V1AgentWorkPage() {
     return briefLeads;
   }, [teamData?.leads, briefLeads]);
 
-  const [windowAnchor] = useState(Date.now);
+  const [windowAnchor] = useState(() => Date.now());
   const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
   const {
     scope,
@@ -170,6 +195,7 @@ export default function V1AgentWorkPage() {
     dateEnd,
     explicitStart,
     explicitEnd,
+    recentCutoffMs,
     hasExplicitDates,
     invalidDates,
   } = win;
@@ -186,15 +212,28 @@ export default function V1AgentWorkPage() {
     scope === 'all' ? undefined : dateStart,
     scope === 'custom' ? dateEnd : undefined,
   );
-  const agentTasks = useMemo(() => orderedTasks(
-    [listing?.tasks, listing?.children, history.tasks],
-    task => task.project_id === agentId,
-  ), [listing?.tasks, listing?.children, history.tasks, agentId]);
+  const agentTasks = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
+      if (item.project_id !== agentId) continue;
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return [...map.values()].sort((a, b) => {
+      const diff = taskGroupOrder.indexOf(taskGroup(a)) - taskGroupOrder.indexOf(taskGroup(b));
+      if (diff !== 0) return diff;
+      return taskRecencyMs(b) - taskRecencyMs(a);
+    });
+  }, [listing?.tasks, listing?.children, history.tasks, agentId]);
 
   const hasSubLeads = workspaceHasLeads || liveLeads.length > 0 || agentTasks.some((task) => Boolean(task.lead_id));
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
 
-  const nowMs = useListClock(viewMode === 'list' ? agentTasks : undefined);
+  const hasRunning = useMemo(() => agentTasks.some((task) => task.state === 'running'), [agentTasks]);
+  useEffect(() => {
+    if (!hasRunning) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
 
   const memberScopedTasks = useMemo(() => {
     if (!hasSubLeads || memberFilter === 'all') return agentTasks;
@@ -202,11 +241,14 @@ export default function V1AgentWorkPage() {
       memberFilter === 'root' ? !task.lead_id : task.lead_id === memberFilter
     ));
   }, [agentTasks, hasSubLeads, memberFilter]);
+  const recentEnded48hCount = useMemo(
+    () => countRecentEnded48h(memberScopedTasks, recentCutoffMs),
+    [memberScopedTasks, recentCutoffMs],
+  );
   const filteredTasks = useMemo(() => {
-    const bounds = { scope, dateStart, explicitStart, explicitEnd };
     const kw = search.trim().toLowerCase();
     return memberScopedTasks.filter((task) => {
-      if (!inWorkScope(task, bounds)) return false;
+      if (!inWorkScope(task, win)) return false;
       if (kw) {
         const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
         const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
@@ -215,34 +257,37 @@ export default function V1AgentWorkPage() {
       }
       return true;
     });
-  }, [memberScopedTasks, scope, dateStart, explicitStart, explicitEnd, search]);
+  }, [memberScopedTasks, win, search]);
 
   const filterKey = `${agentId}|${scope}|${from}|${to}|${memberFilter}|${search.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
-    listing ? filterKey : null,
+    filterKey,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,
   );
   const graphTasks = useMemo(
-    () => (viewMode === 'graph' && scope === 'open' ? withOpenCausalAncestors(visibleTasks, memberScopedTasks) : visibleTasks),
-    [viewMode, scope, visibleTasks, memberScopedTasks],
+    () => (scope === 'open' ? withOpenCausalAncestors(visibleTasks, memberScopedTasks) : visibleTasks),
+    [scope, visibleTasks, memberScopedTasks],
   );
   const complete = !listingError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
   const hasSecondaryFilters = Boolean(search.trim());
   const activeFilterCount = (hasSecondaryFilters ? 1 : 0) + (hasExplicitDates ? 1 : 0) + (hasSubLeads && memberFilter !== 'all' ? 1 : 0);
 
-  const { awake, snoozedTasks } = useMemo(() => {
-    const awake: Task[] = [];
-    const snoozedTasks: Task[] = [];
-    for (const task of visibleTasks) {
-      if (isSnoozed(task.id)) snoozedTasks.push(task);
-      else awake.push(task);
+  const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
+  const awake = visibleTasks.filter(task => !isSnoozed(task.id));
+  const hierarchy = useTaskHierarchy(awake, awake);
+  // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
+  const groups = useMemo(() => {
+    const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {
+      attention: [], active: [], pinned: [], history: [], snoozedList: snoozedTasks,
+    };
+    for (const task of hierarchy.roots) {
+      result[isSnoozed(task.id) ? 'snoozedList' : taskGroup(task)].push(task);
     }
-    return { awake, snoozedTasks };
-  }, [visibleTasks, isSnoozed]);
-  const hierarchy = useTaskHierarchy(viewMode === 'list' ? awake : undefined);
+    return result;
+  }, [hierarchy.roots, isSnoozed, snoozedTasks]);
 
   function selectScope(preset: WorkScopePreset): void {
     const next = new URLSearchParams(params);
@@ -293,6 +338,15 @@ export default function V1AgentWorkPage() {
     setParams(next, { replace: true });
   }
 
+  function toggleExpand(taskId: string): void {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }
+
   async function togglePin(task: Task): Promise<void> {
     try {
       await post(`/api/tasks/${encodeURIComponent(task.id)}/thread`, { pinned: !task.thread_pinned });
@@ -301,6 +355,55 @@ export default function V1AgentWorkPage() {
       // Ignore transient errors; user sees unchanged state.
     }
   }
+
+  async function runQuickAction(): Promise<void> {
+    if (!confirmAction || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const archive = confirmAction.action === 'archive';
+      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${archive ? 'thread' : confirmAction.action}`, archive ? { archived: true } : {});
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
+        taskId: confirmAction.task.id,
+        projectId: agentId,
+      });
+      setConfirmAction(null);
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const confirmCopy = (() => {
+    if (!confirmAction) return null;
+    const title = confirmAction.task.title;
+    if (confirmAction.action === 'archive') return {
+      title: t('v1.work.archiveThread'), description: title, confirmLabel: t('v1.work.archiveThread'), destructive: false,
+    };
+    if (confirmAction.action === 'interrupt') {
+      return {
+        title: t('v1.dispatch.confirmInterruptTitle'),
+        description: t('v1.dispatch.confirmInterruptDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
+        destructive: true,
+      };
+    }
+    if (confirmAction.action === 'resume') {
+      return {
+        title: t('v1.dispatch.confirmResumeTitle'),
+        description: t('v1.dispatch.confirmResumeDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
+        destructive: false,
+      };
+    }
+    return {
+      title: t('v1.dispatch.confirmAcceptTitle'),
+      description: t('v1.dispatch.confirmAcceptDesc', { title }),
+      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
+      destructive: false,
+    };
+  })();
 
   const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, containerWidth - MIN_CENTER_WIDTH);
   const inspectorWidth = savedWidth ?? Math.min(MAX_INSPECTOR_WIDTH, Math.max(DEFAULT_INSPECTOR_FLOOR, Math.round(containerWidth * 0.42)));
@@ -313,7 +416,6 @@ export default function V1AgentWorkPage() {
   const showInspector = Boolean(selectedTaskId) && containerWidth >= MIN_CENTER_WIDTH + MIN_INSPECTOR_WIDTH;
   const centerWidth = showInspector ? Math.max(MIN_CENTER_WIDTH, containerWidth - effectiveInspectorWidth) : containerWidth;
   const showRowMeta = centerWidth >= 740;
-  const { rowProps, confirm, dialog } = useTaskRows(hierarchy, nowMs, selectedTaskId, selectTask, agentId);
   const showRowHoverActions = centerWidth >= 560;
 
   const selectedTaskSummary = useMemo(
@@ -322,25 +424,87 @@ export default function V1AgentWorkPage() {
   );
 
   function renderWorkRow(task: Task, snoozed: boolean): React.ReactNode {
+    const selected = selectedTaskId === task.id;
+    const expanded = expandedIds.has(task.id);
+    const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
     const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
     const rawLogin = task.assignment?.login_name ?? task.latest_run?.login_name ?? null;
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
+    const elapsed = taskElapsed(task, nowMs);
+    const micro = deriveTaskMicroProjection(task, copy);
+    const { isRunning, canResume, canAccept } = taskControls(task);
+
     return (
       <div key={task.id}>
-        <TaskRow
-          {...rowProps(task)}
-          badges={hasSubLeads && memberFilter === 'all' && task.lead_name ? (
-            <V1Badge tone="neutral">{task.lead_name}</V1Badge>
-          ) : null}
-          metadata={showRowMeta ? (
+        <div
+          style={{ paddingInlineStart: 16 + 12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0) }}
+          data-slot="v1-work-row"
+          data-selected={selected ? 'true' : undefined}
+          className={cn(
+            'group/row flex min-h-[40px] items-center gap-2.5 px-4 py-1.5 text-[13px] transition-[background-color] duration-[75ms]',
+            selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+          )}
+        >
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? t('v1.dispatch.collapseStreamAria') : t('v1.dispatch.expandStreamAria')}
+            onClick={() => toggleExpand(task.id)}
+            className="-ml-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+          >
+            {expanded ? (
+              <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+
+          <ChildToggle task={task} hierarchy={hierarchy} />
+          <V1StatusGlyph state={task.summary?.dot ?? task.state} />
+
+          <button
+            type="button"
+            data-task-open={task.id}
+            onClick={() => selectTask(task.id)}
+            aria-current={selected ? 'true' : undefined}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          >
+            <span className="min-w-0 truncate font-medium text-[var(--fg-primary)]" title={task.title}>
+              {task.title}
+            </span>
+            {roundCount > 0 ? (
+              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                {t('v1.dispatch.roundBadge', { count: roundCount })}
+              </span>
+            ) : null}
+            {task.thread_pinned ? (
+              <Pin className="size-3 flex-none text-[var(--fg-secondary)]" aria-hidden="true" />
+            ) : null}
+            {hasSubLeads && memberFilter === 'all' && task.lead_name ? (
+              <V1Badge tone="neutral">{task.lead_name}</V1Badge>
+            ) : null}
+          </button>
+
+          {/* Right metadata — container-aware so narrow split center never crushes task titles */}
+          {showRowMeta ? (
             <div className="flex flex-none items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)]">
               {executor ? <span className="text-[var(--fg-secondary)]">{executor}</span> : null}
               {loginLabel ? <span className="max-w-[110px] truncate">· {loginLabel}</span> : null}
               {tier ? <span>· {tierDisplayLabel(tier)}</span> : null}
             </div>
           ) : null}
-          menu={<Menu>
+
+          <div data-slot="v1-micro-projection" className="flex max-w-[196px] flex-none items-center justify-end gap-2">
+            <span className={cn('truncate text-[11px]', MICRO_TONE_CLASS[micro.tone])} title={micro.owner ? `${micro.stage} · ${micro.owner}` : micro.stage}>
+              {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
+            </span>
+            <span className="w-14 flex-none text-right font-mono text-[11px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
+              {elapsed}
+            </span>
+          </div>
+
+          <Menu>
             <MenuTrigger asChild>
               <V1Button size="icon" variant="ghost" aria-label={t('common.more')} title={task.title}>
                 <Ellipsis className="size-4" aria-hidden="true" />
@@ -355,11 +519,34 @@ export default function V1AgentWorkPage() {
                 {snoozed ? <BellRing aria-hidden="true" /> : <BellOff aria-hidden="true" />}
                 {t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze')}
               </MenuItem>
-              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => confirm(task, 'archive')}>{t('v1.work.archiveThread')}</MenuItem>}
+              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => {
+                setActionError(null);
+                setConfirmAction({ task, action: 'archive' });
+              }}>{t('v1.work.archiveThread')}</MenuItem>}
             </MenuContent>
-          </Menu>}
-          quick={showRowHoverActions}
-        />
+          </Menu>
+          {showRowHoverActions ? (
+            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100">
+              {isRunning ? (
+                <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
+                  <Square className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionInterrupt')}</span>
+                </V1Button>
+              ) : canResume ? (
+                <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'resume' }); }}>
+                  <Play className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionResume')}</span>
+                </V1Button>
+              ) : canAccept ? (
+                <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'accept' }); }}>
+                  <Check className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionAccept')}</span>
+                </V1Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {expanded ? <WorkInlineStream task={task} /> : null}
         {hierarchy.expanded.has(task.id) && hierarchy.children.get(task.id)?.map(child => renderWorkRow(child, isSnoozed(child.id)))}
       </div>
     );
@@ -464,7 +651,7 @@ export default function V1AgentWorkPage() {
               />
             </div>
 
-            {snoozedTasks.length > 0 ? (
+            {groups.snoozedList.length > 0 ? (
               <button
                 type="button"
                 aria-pressed={showSnoozed}
@@ -477,7 +664,7 @@ export default function V1AgentWorkPage() {
                 )}
               >
                 <BellOff className="size-3" aria-hidden="true" />
-                <span>{t('v1.work.snoozedPill', { count: snoozedTasks.length })}</span>
+                <span>{t('v1.work.snoozedPill', { count: groups.snoozedList.length })}</span>
               </button>
             ) : null}
 
@@ -520,7 +707,7 @@ export default function V1AgentWorkPage() {
         ) : null}
         {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && complete && scope === 'open' && !hasSecondaryFilters ? (
-            <WorkOpenEmptyState recentEndedCount={countRecentEnded48h(memberScopedTasks, win.recentCutoffMs)} onViewRecent={() => selectScope('48h')} />
+            <WorkOpenEmptyState recentEndedCount={recentEnded48hCount} onViewRecent={() => selectScope('48h')} />
           ) : !visibleTasks.length && complete && scope === '48h' && !hasSecondaryFilters ? (
             <WorkRecentEmptyState onViewAll={() => selectScope('all')} />
           ) : !visibleTasks.length && complete && (hasSecondaryFilters || hasExplicitDates) ? (
@@ -546,10 +733,10 @@ export default function V1AgentWorkPage() {
             }}
           />
         ) : (
-          <div className="@container min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             {!visibleTasks.length && complete && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
-              const items = hierarchy.groups[group];
+              const items = groups[group];
               if (!items.length) return null;
               const label = t({ attention: 'v1.w2.attention', active: 'v1.w2.active', pinned: 'v1.work.groupPinned', history: 'v1.w2.history' }[group]);
               return <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
@@ -569,17 +756,17 @@ export default function V1AgentWorkPage() {
               </div>
             ) : null}
             {/* 4. Snoozed (collapsible) */}
-            {showSnoozed && snoozedTasks.length > 0 ? (
+            {showSnoozed && groups.snoozedList.length > 0 ? (
               <section data-slot="v1-work-snoozed">
                 <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
                   <BellOff className="size-3 text-[var(--fg-tertiary)]" aria-hidden="true" />
                   <V1SectionLabel>{t('v1.work.groupSnoozed')}</V1SectionLabel>
                   <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                    {snoozedTasks.length}
+                    {groups.snoozedList.length}
                   </span>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {snoozedTasks.map((task) => renderWorkRow(task, true))}
+                  {groups.snoozedList.map((task) => renderWorkRow(task, true))}
                 </div>
               </section>
             ) : null}
@@ -622,7 +809,19 @@ export default function V1AgentWorkPage() {
         </>
       ) : null}
 
-      {dialog}
+      {confirmCopy ? (
+        <V1ConfirmDialog
+          open={confirmAction !== null}
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          confirmLabel={confirmCopy.confirmLabel}
+          destructive={confirmCopy.destructive}
+          busy={actionBusy}
+          error={actionError}
+          onConfirm={runQuickAction}
+          onClose={() => { if (!actionBusy) setConfirmAction(null); }}
+        />
+      ) : null}
     </div>
   );
 }

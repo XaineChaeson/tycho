@@ -276,7 +276,7 @@ export function V1ChatComposer({
   return (
     <form
       data-slot="v1-chat-composer"
-      className="min-w-0 flex-none px-3 pt-2 sm:px-5 pb-[max(16px,env(safe-area-inset-bottom))]"
+      className="min-w-0 flex-none px-3 pt-2 sm:px-5 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
         if (!uploading) void handleSend();

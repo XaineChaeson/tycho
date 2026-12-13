@@ -5,10 +5,6 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
-In Swimlanes, choose **6h** and read the leftmost tick. Long idle gaps are compressed, so a bar may stay in place. Click the bar, or use Tab to focus it and press Enter, to open that run.
-
-Switch views to keep the same scope. Open List to read the tasks already in scope, even if the overview finishes loading first. Their status updates in place. While rows remain, the banner counts new arrivals until you choose **Merge into list**. Once the last row leaves the scope, new tasks appear immediately, even if you keep the previous task’s details open. On a phone or in a narrow window, titles wrap. Scroll back to an earlier task to read its full title. Tap the left arrow to expand the live stream, the numbered arrow to see subtasks, or the title to open details. History pages appear automatically when you load them. Switch to the graph to see why a closed parent still connects to an open task.
-
 <span id="step-graph"></span>
 
 ## Follow the edges
@@ -20,6 +16,14 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 ## Compare wait and execution
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
+
+<span id="follow-up"></span>
+
+## Add a follow-up to the same thread
+
+Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it. If you just clicked **Send**, wait for that request to finish. There’s no need to send it again.
+
+You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
 
 <span id="step-report"></span>
 

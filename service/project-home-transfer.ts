@@ -2,7 +2,7 @@ import { routerModelKey } from './router-model-store.ts';
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
 import { hasSnapshotObjectRefs, readRunSnapshot } from './snapshot-objects.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { lockFile } from './config.ts';
@@ -149,7 +149,7 @@ function offline<T>(dataDir: string, action: (db: Db, home: ProjectHome) => T): 
   const path = join(dataDir, 'ledger.db');
   if (!existsSync(path)) throw new InputError('找不到 Tycho 账本，先初始化目标服务');
   const lock = lockFile(dataDir);
-  acquireLock(lock, (line) => console.error(line));
+  const unlock = acquireLock(lock, (line) => console.error(line));
   try {
     const home = openProjectHome(dataDir);
     try {
@@ -163,7 +163,7 @@ function offline<T>(dataDir: string, action: (db: Db, home: ProjectHome) => T): 
       home.close();
     }
   } finally {
-    rmSync(lock, { force: true });
+    unlock();
   }
 }
 

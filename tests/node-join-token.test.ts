@@ -12,6 +12,7 @@
 //     (failed, or no permission), a pid another process has taken since: then nothing is
 //     sent with the token at all, and the join asks the ordinary way.
 import './guard.ts';
+import { earlierStart } from './lock-start.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -26,7 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { serviceFile } from '../service/config.ts';
-import { processStart } from '../service/lock.ts';
+import { lockStart } from '../service/lock.ts';
 import { joinLocally } from '../cli/service-client.ts';
 import { nodeCommand } from '../node/cli.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
@@ -83,7 +84,7 @@ async function listen(t: TestContext, address: string, handle: Handle, port = 0)
 
 // A machine's data directory with a host running on it: service.json written by the process
 // that holds the lock (this test's own, which is alive).
-function dataDir(t: TestContext, port: number, writer = process.pid, lock: Record<string, unknown> = { pid: process.pid, process_start: processStart(process.pid) }): string {
+function dataDir(t: TestContext, port: number, writer = process.pid, lock: Record<string, unknown> = { pid: process.pid, process_start: lockStart(process.pid) }): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-join-token-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(serviceFile(dir), JSON.stringify({ pid: writer, port, token: TOKEN }));
@@ -192,7 +193,7 @@ test('旧锁没有记启动时刻：不发令牌，照常要六位数', options,
 
 test('锁里的 PID 已被别的进程占着（启动时刻对不上）：不发令牌', options, async (t) => {
   const real = await listen(t, '127.0.0.1', host);
-  const said = await joinTo(dataDir(t, real!.port, process.pid, { pid: process.pid, process_start: 'a-process-that-began-some-other-time' }), `http://127.0.0.1:${real!.port}`);
+  const said = await joinTo(dataDir(t, real!.port, process.pid, { pid: process.pid, process_start: earlierStart }), `http://127.0.0.1:${real!.port}`);
   assert.deepEqual(carries(real!.seen), []);
   assert.ok(said.some((line) => line.includes('输入 123456')), said.join('\n'));
 });
@@ -221,4 +222,11 @@ test('核实得到：同一个 PID、启动时刻记了并且对得上，才经�
   assert.equal(joined?.answer.state, 'approved');
   assert.equal(joined?.origin, `http://127.0.0.1:${real!.port}`);
   assert.equal(carries(real!.seen).length, 1);
+});
+
+test('两边都缺开机编号时不走本机免放行入口', { ...options, skip: process.platform !== 'linux' }, async t => {
+  const real = await listen(t, '127.0.0.1', host);
+  const dir = dataDir(t, real!.port, process.pid, { pid: process.pid, process_start: ':123' });
+  assert.equal(await joinLocally(dir, `http://127.0.0.1:${real!.port}`, FACTS, () => ':123'), null);
+  assert.deepEqual(real!.seen, []);
 });

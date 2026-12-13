@@ -4,14 +4,11 @@
 //   Snooze mute, and Trigger.dev non-jumping live refresh.
 // - On-demand right `V1WorkInspector` supporting Live Stream / Dispatch Diagnostics / Orca Diff
 //   tabs and gating state writes behind native `<dialog>` confirmation with Cancel focused first.
-import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { IDLE_STATE, holdClock, pass, open, refusal, shellStream } from '@/test/harness';
+import { IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
 // Finish cold route transforms before the first DOM query starts its timeout.
 import '../work/index.tsx';
-import type { Task } from '@/lib/types';
-import { useListClock } from '../work/task-hierarchy';
-import { useSnoozedTasks } from '../work/snooze';
 
 const NOW_ISO = new Date(Date.now() - 15 * 60_000).toISOString();
 
@@ -632,28 +629,4 @@ test('Wave 2F anchors waiting_person exception branch beneath the blocked stage 
   // Main lifecycle rail stays intact with blocked stage marked cleanly.
   expect(inspector.querySelector('[data-stage="running"]')).toHaveAttribute('data-stage-status', 'blocked');
   expect(inspector.querySelector('[data-stage="done"]')).toHaveAttribute('data-stage-status', 'upcoming');
-});
-
-test('snooze follows owner updates off-list and the returning list resumes elapsed time', async () => {
-  holdClock();
-  const waiting = makeWorkTask('w', '等答复', 'waiting_person') as unknown as Task;
-  const stopping = makeWorkTask('s', '停止中', 'stopping') as unknown as Task;
-  const { result, rerender } = renderHook(({ list, item }) => ({
-    clock: useListClock(list ? [item, stopping] : undefined),
-    ...useSnoozedTasks([item, stopping]),
-  }), { initialProps: { list: true, item: waiting } });
-  act(() => result.current.toggleSnooze(waiting));
-  rerender({ list: false, item: waiting });
-  const paused = result.current.clock;
-  await pass(2000);
-  expect(result.current.clock).toBe(paused);
-  expect(result.current.isSnoozed('w')).toBe(true);
-  const updated = { ...waiting, updated_at: new Date().toISOString() };
-  rerender({ list: false, item: updated });
-  expect(result.current.isSnoozed('w')).toBe(false);
-  rerender({ list: true, item: updated });
-  const resumed = result.current.clock;
-  expect(resumed).toBeGreaterThan(paused);
-  await pass(1100);
-  expect(result.current.clock).toBeGreaterThan(resumed);
 });
