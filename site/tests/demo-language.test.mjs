@@ -25,6 +25,15 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
       assert.ok('router_candidates' in full[i] && !('router_candidates' in row));
       for (const [key, value] of Object.entries(row)) assert.deepEqual(full[i][key], value, key);
     }
+    for (const project of full) {
+      const team = seedMap[`/api/projects/${project.id}/leads`];
+      assert.equal(team.leads.length === 0, project.name === personal);
+      for (const member of [team.root, ...team.leads]) {
+        assert.ok(Number.isInteger(member.active_tasks));
+        assert.ok(Array.isArray(member.effective_grants));
+        assert.ok(!('grants_override_json' in member));
+      }
+    }
     // Switching to the default vault used to leave the offline reader without a page index.
     for (const vault of seedMap['/api/wiki'].vaults) {
       const path = '/api/wiki/vaults/' + encodeURIComponent(vault.id);

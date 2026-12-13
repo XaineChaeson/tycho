@@ -67,7 +67,7 @@ export interface ProjectLeadRow {
   pause_epoch: number;
 }
 
-export interface ProjectLeadView {
+export interface ProjectLeadView extends ScopeLoadSummary {
   id: string;
   created_at: string;
   updated_at: string;
@@ -96,17 +96,6 @@ export interface ProjectLeadView {
   retire_reason: string | null;
   paused_at: string | null;
   pause_epoch: number;
-  // Live runtime counters for UI badges & router summaries.
-  active_tasks: number;
-  running_tasks: number;
-  queued_tasks: number;
-  scheduled_tasks: number;
-  held_tasks: number;
-  ready_tasks: number;
-  waiting_tasks: number;
-  running_titles: string[];
-  open_decisions: number;
-  pending_messages: number;
   host_machine_uid: string | null;
 }
 
@@ -176,6 +165,10 @@ function normalizeDormantDays(raw: unknown): number | null {
   return n;
 }
 
+function readGrants(raw: string | null): GrantId[] | null {
+  return raw === null ? null : parseStringArrayJson(raw).filter(isGrantId);
+}
+
 function normalizeGrantsOverride(raw: unknown): GrantId[] | null {
   if (raw === undefined || raw === null) return null;
   if (!Array.isArray(raw)) throw new InputError('授权覆写应为数组或 null');
@@ -223,16 +216,13 @@ export function createLeads(
   }
 
   function scopeLoadCounts(projectId: string, leadId: string | null): ScopeLoadSummary {
-    const taskRows = leadId === null
-      ? db.all<{ state: string; n: number }>(
-        `SELECT state, COUNT(*) AS n FROM task WHERE project_id = ? AND lead_id IS NULL AND state NOT IN ('done', 'abandoned') GROUP BY state`,
-        projectId,
-      )
-      : db.all<{ state: string; n: number }>(
-        `SELECT state, COUNT(*) AS n FROM task WHERE project_id = ? AND lead_id = ? AND state NOT IN ('done', 'abandoned') GROUP BY state`,
-        projectId,
-        leadId,
-      );
+    // SQLite IS matches NULL for the root and the exact lead otherwise.
+    const taskRows = db.all<{ state: string; n: number }>(
+      `SELECT state, COUNT(*) AS n FROM task
+       WHERE project_id = ? AND lead_id IS ? AND state NOT IN ('done', 'abandoned')
+       GROUP BY state`,
+      projectId, leadId,
+    );
     let activeTasks = 0;
     let runningTasks = 0;
     let queuedTasks = 0;
@@ -249,16 +239,13 @@ export function createLeads(
       else if (r.state === 'ready') readyTasks += r.n;
       else if (r.state === 'waiting_person') waitingTasks += r.n;
     }
-    const runningTitles = (leadId === null
-      ? db.all<{ title: string }>(
-        `SELECT title FROM task WHERE project_id = ? AND lead_id IS NULL AND state = 'running' ORDER BY rowid DESC LIMIT 2`,
-        projectId,
-      )
-      : db.all<{ title: string }>(
-        `SELECT title FROM task WHERE project_id = ? AND lead_id = ? AND state = 'running' ORDER BY rowid DESC LIMIT 2`,
-        projectId,
-        leadId,
-      )).map((r) => r.title);
+    const runningTitles = db.all<{ title: string }>(
+      `SELECT title FROM task
+       WHERE project_id = ? AND lead_id IS ? AND state = 'running'
+       ORDER BY rowid DESC LIMIT 2`,
+      projectId, leadId,
+    ).map((r) => r.title);
+    // Lead decisions may lack a project id. Only root decisions require a project match.
     const openDecisions = (leadId === null
       ? db.get<{ n: number }>(
         `SELECT COUNT(*) AS n FROM approval a LEFT JOIN task t ON t.id = a.task_id
@@ -270,16 +257,11 @@ export function createLeads(
          WHERE a.state = 'open' AND COALESCE(a.lead_id, t.lead_id) = ?`,
         leadId,
       ))?.n ?? 0;
-    const pendingMessages = (leadId === null
-      ? db.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM message WHERE project_id = ? AND lead_id IS NULL AND state = 'received'`,
-        projectId,
-      )
-      : db.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM message WHERE project_id = ? AND lead_id = ? AND state = 'received'`,
-        projectId,
-        leadId,
-      ))?.n ?? 0;
+    const pendingMessages = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM message
+       WHERE project_id = ? AND lead_id IS ? AND state = 'received'`,
+      projectId, leadId,
+    )?.n ?? 0;
     return {
       active_tasks: activeTasks,
       running_tasks: runningTasks,
@@ -300,7 +282,6 @@ export function createLeads(
       `SELECT host_machine_uid FROM router_context WHERE project_id = ? AND lead_id = ? AND state = 'open'`,
       row.project_id, row.id,
     );
-    const grantsOverrideRaw = row.grants_override_json === null ? null : parseStringArrayJson(row.grants_override_json).filter(isGrantId);
     return {
       id: row.id,
       created_at: row.created_at,
@@ -321,7 +302,7 @@ export function createLeads(
       default_pool_id: row.default_pool_id,
       router_account: row.router_account,
       router_tier: row.router_tier,
-      grants_override: grantsOverrideRaw,
+      grants_override: readGrants(row.grants_override_json),
       wiki_prefixes: parseStringArrayJson(row.wiki_prefixes_json),
       sort_order: row.sort_order,
       last_active_at: row.last_active_at,
@@ -372,6 +353,19 @@ export function createLeads(
 
     getLead(leadId: string): ProjectLeadView {
       return toView(loadLeadRow(leadId));
+    },
+
+    findLeadRouting(leadId: string) {
+      return db.get<Pick<ProjectLeadRow, 'router_account' | 'router_tier' | 'default_source_id'>>(
+        'SELECT router_account, router_tier, default_source_id FROM project_lead WHERE id = ?', leadId,
+      );
+    },
+
+    leadGrantOverride(projectId: string, leadId: string): GrantId[] | null {
+      const row = db.get<Pick<ProjectLeadRow, 'grants_override_json'>>(
+        'SELECT grants_override_json FROM project_lead WHERE project_id = ? AND id = ?', projectId, leadId,
+      );
+      return readGrants(row?.grants_override_json ?? null);
     },
 
     findLead(leadId: string): ProjectLeadView | undefined {

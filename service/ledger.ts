@@ -4353,9 +4353,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const project = messages.getProject(projectId);
       const base = grantsOf(project.grants_json);
       if (!leadId) return base;
-      const lead = leads.findLead(leadId);
-      if (!lead || lead.project_id !== projectId || lead.grants_override === null) return base;
-      return [...lead.grants_override];
+      return leads.leadGrantOverride(projectId, leadId) ?? base;
     },
 
     // In-place Domain Lead metadata update by the Project Router lives in `service/leads.ts`
