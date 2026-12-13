@@ -60,13 +60,13 @@ const PlacementControls = memo(function PlacementControls({mode, policy, access,
   </div>;
 });
 
-export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'update' = 'focus') {
+export function revealFocused(input: HTMLElement | null, reason: 'focus' | 'keyboard' | 'update' = 'focus') {
   if (!input || input !== document.activeElement) return;
   // Native focus can leave the field name above the pane even when the value fits.
   const target = input.closest<HTMLElement>('[data-slot="placement-fields"] label') ?? input;
   const reveal = (item = target) => item.scrollIntoView({block:'nearest', inline:'nearest'});
   // Reveal keyboard focus before paint. A deferred correction can also undo a manual scroll.
-  if (input instanceof HTMLInputElement) {
+  if (reason === 'keyboard') {
     const box = target.getBoundingClientRect();
     let clipped = box.top < 0 || box.bottom > window.innerHeight;
     for (let pane = target.parentElement; pane; pane = pane.parentElement) {
@@ -98,7 +98,7 @@ const MachineChoice = memo(function MachineChoice({id, machine, rank, toggle}: {
   const {t} = useI18n();
   return <label className="flex min-h-10 min-w-0 items-center gap-2 py-1 leading-normal">
     <input type="checkbox" className="scroll-my-1" checked={rank > 0}
-      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) revealFocused(event.currentTarget); }} onChange={event => toggle.current(event.currentTarget, id)}/>
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) revealFocused(event.currentTarget, 'keyboard'); }} onChange={event => toggle.current(event.currentTarget, id)}/>
     <span className="min-w-0 text-balance break-all">{machine ? machineDisplayLabel(machine) : t('w3b.agent.unavailable')}</span>
     {rank > 0 && <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">#{rank}</span>}
   </label>;
