@@ -252,6 +252,11 @@
     scroll-margin-block: 1rem;
   }
 
+  /* Leave room for a single-line caption during native focus scrolling. */
+  .router-fields [data-slot="placement-fields"] select {
+    scroll-margin-block-start: calc(1lh + 1rem);
+  }
+
   @supports (appearance: base-select) {
     .router-fields select[data-slot="select"] {
       /* The shared Select resets native appearance in the utilities layer. */

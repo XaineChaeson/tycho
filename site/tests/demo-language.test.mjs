@@ -31,6 +31,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     assert.match(topology.body, lang === 'en' ? /Cancel Follow-up Authorization.*installation continues.*confirmed failure/ : /取消后续授权.*安装仍会继续.*确认失败/);
     assert.match(topology.body, lang === 'en' ? /standalone managed account.*no local sign-in/i : /独立托管账号.*无需逐机登录/);
     assert.match(topology.body, lang === 'en' ? /Tab.*installation button/i : /Tab.*安装按钮/);
+    assert.match(topology.body, lang === 'en' ? /Execution placement.*field name/i : /运行位置.*字段名/);
     const ty = full.find(p => p.name === 'ty');
     const managed = ty.router_candidates.find(c => c.name === 'Demo Codex');
     assert.deepEqual(managed.machine_refs, []);

@@ -79,7 +79,16 @@ async function serve() {
       assert.equal(cmd.node_id, facts(machine).node_id);
       assert.equal(cmd.plan_key, plan.key);
       assert.equal(cmd.before_version, null);
-      assert.equal(await gate('install'), 'installed');
+      const outcome = await gate('install');
+      if (process.argv[3] === 'failure') {
+        assert.equal(outcome, 'failed');
+        host.nodes.report(machine, cmd.id, true, {
+          ok: false, updated: false, executor, attempt_id: cmd.attempt_id, plan_key: plan.key,
+          method: plan.method, before_version: null, after_version: null, report, error: 'fixture permission denied',
+        });
+        continue;
+      }
+      assert.equal(outcome, 'installed');
       if (process.argv[3] === 'changed') bindUpstream(wrong);
       report = status(true);
       host.nodes.report(machine, cmd.id, true, {

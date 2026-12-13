@@ -13,6 +13,7 @@ import { accountsQuery, executorUpdatesQuery, projectsQuery } from '@/lib/querie
 import type { AccountsAndMachines, Machine, MachineExecutor, MachineLogin, Placement, Project, RepairInheritance, RouterCandidate } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineLabel } from '../compute/machine-status';
+import { revealFocused } from './placement-fields';
 
 // One observer and polling timer per editor, subscribed only while a target has an install plan.
 export function useRepairFleet() {
@@ -227,6 +228,10 @@ export function RouterRepair(target: Target) {
     : denied ? t('mach.repair.blocked')
     : job?.state === 'failed' || job?.state === 'unsupported' ? t('mach.repair.failed') : null;
 
+  useEffect(() => {
+    if (message) revealFocused(status.current, 'update');
+  }, [message]);
+
   if (connected && !permanent) return null;
   const name = providerLabelOf(executor);
   const version = report?.version && versionOf(report.version);
@@ -247,7 +252,7 @@ export function RouterRepair(target: Target) {
     : action && !offer?.available ? (replace ? t('mach.repair.mismatch') + ' ' : '') + t('mach.repair.local')
     : t('mach.repair.' + state);
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[1.5] text-[var(--fg-secondary)]">
-    <p role="status" ref={status} tabIndex={-1} className="min-w-0 text-balance wrap-anywhere">
+    <p role="status" ref={status} tabIndex={-1} className="min-w-0 scroll-my-2 text-balance wrap-anywhere">
       {machineLabel(machine)} · {name} {version} · {info}
     </p>
     {continuing && <>

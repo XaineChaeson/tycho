@@ -1,6 +1,8 @@
 // Prevents a lost install reply, a different login or a remount from starting authorization on its own.
 // Also guards against unreachable settings links and undersized fields inside the lead sheet.
 // Fast focus must keep the list painted and the install focus ring above the save bar.
+// A focused installation failure must not grow underneath the save bar.
+// Returning to a clipped placement select must reveal the field name as well as its value.
 // A single edit must read as singular and keep the save controls beside the edited column.
 import { test, expect } from '@playwright/test';
 import { fork } from 'node:child_process';
@@ -13,7 +15,7 @@ test.describe('Repair on a touch screen', () => {
   test.use({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
   const repairs = ['success', 'wrong', 'unknown', 'inherit', 'changed', 'cancel'];
-  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english'] : repairs) {
+  for (const role of ['router', 'lead']) for (const scenario of role === 'router' ? [...repairs, 'english', 'failure'] : repairs) {
     const english = scenario === 'english';
     test(english ? 'English save bar follows the settings column' : role + ' repairs an uninstalled executor in place: ' + scenario, async ({ page }) => {
       const temp = mkdtempSync(join(tmpdir(), 'tycho-repair-'));
@@ -44,7 +46,8 @@ test.describe('Repair on a touch screen', () => {
         const base = url + '/#/agents/' + project;
         await page.goto(base + '/settings?section=' + (lead ? 'team' : 'runtime'));
         if (english) {
-          await page.getByRole('combobox', { name: 'When all pool machines are offline' }).selectOption('fallback_host');
+          const offline = page.getByRole('combobox', { name: 'When all pool machines are offline' });
+          await offline.selectOption('fallback_host');
           const bar = page.locator('[data-slot="agent-settings-save-bar"]');
           const status = bar.getByRole('status');
           const apply = bar.getByRole('button').last();
@@ -87,6 +90,22 @@ test.describe('Repair on a touch screen', () => {
           expect(await background()).not.toBe(emphasized);
           await page.setViewportSize({width:360, height:800});
           await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
+          const placement = page.locator('[data-slot="placement-fields"] label').first();
+          const location = placement.locator('select');
+          await offline.focus();
+          await expect(offline).toBeInViewport({ratio:1});
+          // Recreate a passive scroll with just the lower edge of the previous control showing.
+          const exposed = await location.evaluate(el => {
+            const pane = el.closest('[data-slot="agent-settings-layout"]')!;
+            const top = pane.getBoundingClientRect().top;
+            pane.scrollTop += el.getBoundingClientRect().bottom - top - 14;
+            return el.getBoundingClientRect().bottom - top;
+          });
+          expect(Math.abs(exposed - 14)).toBeLessThan(1);
+          await page.keyboard.press('Shift+Tab');
+          await expect(location).toBeFocused();
+          await expect(location).toBeInViewport({ratio:1});
+          await expect(placement).toBeInViewport({ratio:1});
           const rows = page.locator('[data-slot="placement-fields"] input[type="checkbox"]');
           await expect(rows).toHaveCount(34);
           const list = await rows.evaluateAll(items => {
@@ -174,6 +193,24 @@ test.describe('Repair on a touch screen', () => {
         });
         await expect.poll(() => events).toEqual(['install']);
         if (scenario !== 'unknown') await expect(button('取消后续授权')).toBeVisible();
+        if (scenario === 'failure') {
+          const status = page.getByRole('status').filter({hasText:'workstation-b'});
+          await page.addStyleTag({content:'.router-fields p[role=status] {font-size:20px}'});
+          await expect(status).toContainText('安装中');
+          await expect(status).toBeFocused();
+          await status.evaluate(el => {
+            const pane = el.closest('[data-slot="agent-settings-layout"]')!;
+            pane.scrollTop += el.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 2;
+          });
+          await expect(status).toBeInViewport({ratio:1});
+          child.send('failed');
+          await expect(status).toContainText('上次安装未成功');
+          await expect(status).toBeFocused();
+          await expect(status).toBeInViewport({ratio:1});
+          expect(requests).toEqual([install]);
+          expect(events).toEqual(['install']);
+          return;
+        }
         if (scenario === 'cancel') {
           const status = page.getByRole('status').filter({ hasText: 'workstation-b' });
           await page.addStyleTag({ content: '.router-fields p[role=status] { font-size: 20px }' });
