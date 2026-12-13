@@ -9,7 +9,7 @@
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
-- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭区 ≥44×44，列表单独滚动。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
@@ -30,7 +30,7 @@
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- 派发与线程共用图、泳道、列表，按父子与复核绑定连线。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
+- 派发与线程共用图、泳道、列表，按父子与复核绑定连线。列表按首份正式数据定序，仍有旧行可读时才暂存新项。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
 - **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -63,7 +63,9 @@
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
-全局导航只挂一棵树，抽屉目标至少 44×44，短屏连续滚动。新建分组和智能体跨 840px 断点保留表单，关闭后回焦可见入口。入口迟到时不抢焦。
+手机关闭区≥44×44，列表单独滚动。全局导航单树，抽屉触区≥44×44，短屏整栏滚动。新建分组或智能体跨840px保留表单，关闭回焦可见入口，迟到不抢焦。
+
+工作区和全局 Wiki 顶栏按需换行，安全区只留一次。窄屏或粗指针入口≥40×40，伴随栏≥44×44。栏与面板组词时Esc不关，逐层回焦。
 
 同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。引用、分页、按授权提交读历史 Wiki 见[控制台设计](docs/design/console.md)。
 
@@ -79,7 +81,7 @@
 
 安全卡穷举，建账号与结案同事务。结案审批只读，答复事务核终态，迟答返 409。
 
-Outbox 先记尝试再发，按尝试核对回执。仅明确未送达才自动重试，渠道内串行、跨渠道并行。收件箱批量确认只结算弹窗冻结清单内已停止重试的通知，缺范围拒绝。可写详情和批量指派取当前可见项，未归属由主人选目标。任务当前修订与轮次冻结输入分读，历史输入取该轮快照。
+Outbox 先记尝试再发，按次核回执，仅明确未送达才自动重试，渠道内串行、跨渠道并行。收件箱批量确认限弹窗冻结的已停止重试的通知，缺范围拒绝。可写详情与批量指派限可见项，未归属由主人选目标。已阅与撤销跨页共锁，E 和按钮等目标读回，中断只补读，按键不排队。任务当前修订与轮次快照分读，历史输入取原快照。
 
 ## 怎么改
 
@@ -87,7 +89,7 @@ Outbox 先记尝试再发，按尝试核对回执。仅明确未送达才自动�
 
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
-- 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。
+- 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
 - 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。文件隔离挡不住本机端口请求。[复测方法](CONTRIBUTING.md#test-home-isolation)
 - `npm test` 和 `npm run typecheck` 都要过。全量测试通过本机排队减少多套同时跑（`scripts/test.ts`）；端口被其他程序占用时会说明并直接跑，包装进程被强杀时它起的测试可能仍在跑。只带 Node 选项（如报告器）仍是全量；带值的 Node 选项写成 `--name=value`。只跑几个文件用 `npm test -- tests/x.test.ts`，不排队。改了 `console/` 或 `shared/`，还要过 `npm run test:console` 和 `npm --prefix console run typecheck`（依赖先装：`npm --prefix console ci`）；动了页面的布局或它和服务的往来，再跑一遍浏览器冒烟 `npm --prefix console run e2e`（用本机已装的 Edge，不下载浏览器）。
 - 修随机失败的测试、缩短慢的测试文件、审阅这两类改动，照 [docs/test-stability.md](docs/test-stability.md) 做：在拥有者处找根因、等真实事件，不用重试、调大时限或加等待盖住；复现时序失败的加压脚本是 `scripts/load.ts`。
@@ -109,7 +111,7 @@ Outbox 先记尝试再发，按尝试核对回执。仅明确未送达才自动�
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
 | `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
-| `console/` | 控制台的前端工程（源码在 `src/`，基础组件在 `src/components/ui/`，浏览器冒烟在 `e2e/`，构建产物在 `dist/`，不进仓库） |
+| `console/` | 控制台源码 `src/`，基础件 `src/components/ui/`，冒烟 `e2e/`，`dist/` 不入库 |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |
 | `skills/` | tycho 这个项目自己的做法（怎么用到达机器上的代码、跑测试、打包、把产物放哪），随代码到达（仓库 clone 或发布包）；不是主机那份技能目录（`<dataDir>/skills/`），也不进发布包 |
 | `cli/` | `tycho` 命令：运行、停止、开机自启、自检、升级、卸载；`npm run stop`、`npm run login-link` 是它的两个入口 |

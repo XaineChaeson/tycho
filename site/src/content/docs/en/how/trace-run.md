@@ -5,6 +5,10 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
+Open **List** to see the tasks already in scope. Status updates appear in place. While earlier tasks are still visible, a banner counts new arrivals. Choose **Merge into list** when you finish reading. Older tasks you load appear at the end automatically.
+
+If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
+
 <span id="step-graph"></span>
 
 ## Follow the edges
@@ -17,9 +21,11 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
 
+<span id="follow-up"></span>
+
 ## Add a follow-up to the same thread
 
-Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it.
+Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it. If you just clicked **Send**, wait for that request to finish. There’s no need to send it again.
 
 You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
 

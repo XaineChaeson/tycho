@@ -1,3 +1,4 @@
+// Also catches clipped workspace and Wiki actions, including the chat portal at the rail breakpoint.
 // Real Edge Playwright E2E for Wave 2D:
 // - Agent identity editing (Lucide icon, Emoji, monogram + 8 OKLCH colors) from both sidebar `...`
 //   menu and Agent Settings page, with reload persistence verification.
@@ -380,26 +381,177 @@ test('Wave 2D interactive persistence: identity (icon & emoji + color), groups l
   expect(errors, 'Zero uncaught page errors').toEqual([]);
 });
 
-async function checkTargets(page: Page, selector: string) {
+// Measuring after a scroll would conceal clipped targets at the edge of the header.
+async function checkTargets(page: Page, selector: string, mode: 'header' | 'drawer' = 'header') {
   const root = page.locator(selector);
-  await root.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
-  const failures = await root.evaluate(root => {
+  if (mode === 'drawer') await root.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const failures = await root.evaluateAll((roots, mode) => {
+    const minimum = mode === 'drawer' ? 44 : 40;
     const misses = [];
-    for (const el of root.querySelectorAll<HTMLElement>('button,a,select,summary,input:not([type=hidden]),textarea,[role=menuitem]')) {
+    for (const el of roots.flatMap(root => [...root.querySelectorAll<HTMLElement>('button,a,select,summary,input:not([type=hidden]),textarea,[role=menuitem]')])) {
       if (!el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) continue;
-      el.scrollIntoView({ block: 'center' });
+      if (mode === 'drawer') el.scrollIntoView({ block: 'center' });
       const { left, top, width, height } = el.getBoundingClientRect();
       const x = left + width / 2;
       const y = top + height / 2;
       const points = [[x, y], [left + 2, y], [left + width - 2, y], [x, top + 2], [x, top + height - 2]];
-      if (width < 44 || height < 44 || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
+      if (width < minimum || height < minimum || points.some(([px, py]) => !el.contains(document.elementFromPoint(px!, py!)))) {
         misses.push([el.getAttribute('aria-label') ?? el.textContent, width, height]);
       }
     }
     return misses;
-  });
+  }, mode);
   expect(failures).toEqual([]);
 }
+
+async function checkInsets(page: Page, header: string) {
+  const bounds = await page.locator(header).evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const main = el.closest('main')!.getBoundingClientRect();
+    return [box.top, window.innerHeight - main.bottom, el.scrollWidth - el.clientWidth];
+  });
+  expect(bounds).toEqual([24, 20, 0]);
+}
+
+test('workspace header keeps the portalled companion action touch sized across the sidebar breakpoint', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const toggle = page.locator('[aria-controls=chat-companion]');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 20, left: 36, right: 36 } });
+    for (const width of [840, 915, 1024, 839]) {
+      await page.setViewportSize({ width, height: 412 });
+      await expect(page.locator('[data-slot=v1-sidebar]')).toBeVisible({ visible: width >= 840 });
+      await expect(toggle).toBeVisible();
+      expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+      await checkTargets(page, '[data-slot=v1-topbar]');
+      await checkInsets(page, '[data-slot=v1-topbar]');
+      const editor = page.locator('[data-slot=v1-chat-page] textarea:visible').first();
+      await expect(editor).toBeInViewport({ ratio: 1 });
+      expect(await editor.evaluate(el => el.getBoundingClientRect().bottom <= window.innerHeight - 20)).toBe(true);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test('workspace header wraps six tabs at large type and restores keyboard focus', async ({ playwright }) => {
+  const browser = await playwright.chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  try {
+    const page = await browser.newPage({
+      baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true,
+      viewport: { width: 360, height: 800 },
+    });
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const toggle = page.locator('[aria-controls=chat-companion]');
+    await expect(toggle).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await checkTargets(page, '[data-slot=v1-topbar]');
+    await toggle.tap();
+    await expect(page.locator('#chat-companion')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Control+Alt+b');
+    await expect(page.locator('#chat-companion')).toBeVisible();
+    await page.keyboard.press('Control+Alt+b');
+    await expect(page.locator('#chat-companion')).toBeHidden();
+    await expect(toggle).toBeFocused();
+    const open = page.getByRole('button', { name: '打开导航' });
+    await open.press('Enter');
+    await expect(page.getByRole('button', { name: '关闭导航' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(open).toBeFocused();
+    const tabs = page.locator('[data-v1-agent-tab]');
+    await expect(tabs).toHaveCount(6);
+    for (const tab of await tabs.all()) {
+      await expect(tab).toBeInViewport({ ratio: 1 });
+      await tab.tap();
+      await expect(tab).toHaveAttribute('aria-current', 'page');
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('global Wiki header retains vault switching and safe insets on landscape touchscreens', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true });
+  try {
+    await page.goto('/#/wiki');
+    const header = '[data-wiki-mode="global"] > header';
+    const select = page.locator(header + ' select');
+    await select.selectOption({ label: '跨区域协同与交接记录 OperationsLongIdentifier' });
+    await expect(page.locator(header + ' a')).toHaveCount(2);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 20, left: 36, right: 36 } });
+    for (const width of [839, 840, 915, 1024]) {
+      await page.setViewportSize({ width, height: 412 });
+      await expect(page.locator('[data-slot=v1-sidebar]')).toBeVisible({ visible: width >= 840 });
+      await checkTargets(page, header);
+      await checkInsets(page, header);
+      const box = await page.locator(header).boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width - 36);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test('workspace header leaves room for the editor in English on short screens', async ({ playwright }) => {
+  const browser = await playwright.chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  try {
+    const page = await browser.newPage({
+      baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true,
+      viewport: { width: 840, height: 412 },
+    });
+    await page.addInitScript(() => localStorage.setItem('tycho.locale', 'en'));
+    await page.route('**/api/state', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), locale: 'en' } });
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 20, left: 36, right: 36 } });
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    await expect(page.locator('[aria-controls=chat-companion]')).toHaveAccessibleName('Open companion');
+    await page.evaluate(() => document.fonts.ready);
+    await checkTargets(page, '[data-slot=v1-topbar]');
+    const editor = page.locator('[data-slot=v1-chat-composer] textarea');
+    await expect(editor).toBeInViewport({ ratio: 1 });
+    expect(await editor.evaluate(el => el.getBoundingClientRect().bottom <= window.innerHeight - 20)).toBe(true);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('global Wiki header fits one long vault name and desktop mouse keeps compact actions', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn });
+  try {
+    const name = '跨区域协同与交接记录 OperationsLongIdentifier';
+    await page.route('**/api/wiki', async route => {
+      const response = await route.fetch();
+      const wiki = await response.json();
+      await route.fulfill({ response, json: { ...wiki, vaults: [{ ...wiki.vaults[0], name }] } });
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/#/wiki');
+    const header = '[data-wiki-mode="global"] > header';
+    await expect(page.locator(header).getByTitle(name)).toBeVisible();
+    await checkTargets(page, header);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const toggle = page.locator('[aria-controls=chat-companion]');
+    await expect(toggle).toBeVisible();
+    expect((await toggle.boundingBox())!.height).toBe(32);
+  } finally {
+    await page.close();
+  }
+});
 
 // A tall child inside a compact row can overlap its neighbour even when its box passes.
 test('mobile navigation keeps drawer and menu edges tappable at large type', async ({ playwright }) => {
@@ -425,7 +577,7 @@ test('mobile navigation keeps drawer and menu edges tappable at large type', asy
       const create = drawer.getByRole('button', { name, exact: true });
       await create.tap();
       await expect(drawer.locator('[role=dialog] input').first()).toBeFocused();
-      await checkTargets(page, 'dialog [role=dialog]');
+      await checkTargets(page, 'dialog [role=dialog]', 'drawer');
       await page.keyboard.press('Escape');
       await expect(create).toBeFocused();
     }
@@ -433,7 +585,7 @@ test('mobile navigation keeps drawer and menu edges tappable at large type', asy
     await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, left: 32, bottom: 20 } });
     for (const width of [360, 390, 412, 800]) {
       await page.setViewportSize({ width, height: width === 800 ? 360 : 844 });
-      await checkTargets(page, 'dialog[open]');
+      await checkTargets(page, 'dialog[open]', 'drawer');
     }
     await drawer.locator('[data-agent-actions]').last().tap();
     await expect(drawer.getByRole('menu')).toBeVisible();
@@ -442,7 +594,7 @@ test('mobile navigation keeps drawer and menu edges tappable at large type', asy
     await menu.evaluate(el => { el.scrollTop = 0; });
     const first = await menu.getByRole('menuitem').first().boundingBox();
     expect(first!.y).toBeGreaterThanOrEqual(24);
-    await checkTargets(page, 'dialog [role=menu]');
+    await checkTargets(page, 'dialog [role=menu]', 'drawer');
     await page.keyboard.press('Escape');
     await expect(drawer.getByRole('menu')).toBeHidden();
     await page.keyboard.press('Escape');
@@ -496,12 +648,15 @@ for (const name of ['新建分组', '新建智能体']) {
       await trigger.tap();
       const input = page.locator('[data-slot=dialog] input').first();
       await input.fill('尚未提交');
+      await input.evaluate(el => (el as HTMLInputElement).setSelectionRange(1, 3));
       const field = await input.elementHandle();
       await page.setViewportSize({ width: 840, height: 800 });
       await expect(page.locator('[data-sidebar-agent="' + stage.ids.core + '"]')).toHaveCount(1);
       await expect(input).toBeInViewport();
       expect(await field.evaluate(el => el.isConnected)).toBe(true);
       await expect(input).toHaveValue('尚未提交');
+      await expect(input).toHaveJSProperty('selectionStart', 1);
+      await expect(input).toHaveJSProperty('selectionEnd', 3);
       await expect(input).toBeFocused();
       await page.keyboard.press('Escape');
       await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -509,9 +664,12 @@ for (const name of ['新建分组', '新建智能体']) {
       await expect(trigger).toBeInViewport({ ratio: 1 });
       await trigger.tap();
       await input.fill('返回手机');
+      await input.evaluate(el => (el as HTMLInputElement).setSelectionRange(1, 3));
       await page.setViewportSize({ width: 839, height: 800 });
       const open = page.getByRole('button', { name: '打开导航' });
       await expect(input).toHaveValue('返回手机');
+      await expect(input).toHaveJSProperty('selectionStart', 1);
+      await expect(input).toHaveJSProperty('selectionEnd', 3);
       await page.keyboard.press('Escape');
       await expect(open).toBeVisible();
       await expect(open).toBeFocused();
@@ -564,7 +722,7 @@ test('agent menu on a phone can edit icons and move an agent without dragging', 
     await menu.tap();
     await drawer.getByRole('menuitem', { name: '外观与图标' }).tap();
     await drawer.getByRole('tab', { name: 'Emoji' }).tap();
-    await checkTargets(page, 'dialog [role=dialog]');
+    await checkTargets(page, 'dialog [role=dialog]', 'drawer');
     await page.keyboard.press('Escape');
     await menu.tap();
     const moved = page.waitForResponse(r => r.url().endsWith('/api/projects/reorder') && r.ok());

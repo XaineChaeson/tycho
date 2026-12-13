@@ -13,6 +13,12 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.4
+
+**Keep editing a task follow-up.** Switch between the side panel and full screen without losing the cursor or selection. Press Esc to close the model picker, then Tab to return to the draft. If you already clicked another control, it keeps focus. [Try replacing a selection](/tycho/en/how/trace-run/#follow-up)
+
+**Upgrading from v1.6.3.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. No migration is required. Before returning to v1.6.3, confirm shutdown and verify the installation record and ledger. Keep the current ledger, sessions and adjacent `.reclaim` files. Start the old version once.
+
 ## v1.6.3
 
 **Restarting after a crash.** Only one process can take over a stale lock at a time. It reads the lock again to check that the original owner has exited. If a takeover is already in progress, check `tycho status` before retrying. Delayed cleanup releases only its own claim. If ownership is uncertain, Tycho keeps the lock for inspection on the original machine. [Process lock fix #202](https://github.com/XaineChaeson/tycho/pull/202)

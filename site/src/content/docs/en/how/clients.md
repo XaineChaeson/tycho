@@ -17,9 +17,21 @@ Open the v1.3.0 release assets, select the Windows, macOS or Linux installer for
 
 Open the HTTPS console and approve this browser. On iOS use Safari’s Share → Add to Home Screen. On Android use the browser’s install action.
 
+The six agent tabs wrap when space runs short. In Chat, use the panel icon at the top right or press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. On a narrow screen, `Esc` closes the overlay and returns focus to the button. In landscape, scroll the center column to reach the controls below the message box.
+
+Open **Wiki** to switch vaults in the header. With just one vault, its name appears in place of the selector. Long names shorten to keep **Add vault** in reach.
+
 Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
 
 In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
+
+<span id="step-companion"></span>
+
+## Check tasks and files in chat
+
+Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.
+
+Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab focused, use Left and Right to switch tabs, then Tab to reach Close. Snoozing or restoring a task with the keyboard returns focus to **Live Threads**. When composing text in **Recent files**, press Esc to cancel the candidate and keep typing in the same search box. Your previous text stays in place. Press `Ctrl+K` (`⌘+K` on Mac) from the search box to open the command palette. Esc during composition keeps the palette open too. Once composition ends, press Esc once to close just the palette and continue your file search. Press Esc inside the companion or choose Close to return focus to the opener.
 
 <span id="step-chat-history"></span>
 

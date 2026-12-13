@@ -1,6 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { expect, test } from 'vitest';
-import { open, shellStream } from '@/test/harness';
+// A focused palette must handle one Escape even during layer handoff, without dismissing IME input.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { expect, test, vi } from 'vitest';
+import { holdClock, open, pass, serve, shellStream } from '@/test/harness';
+import { Palette } from './palette';
 
 const leaf = (dot: string) => ({ dot, text: '', counts: {}, leaf: true });
 const binding = (over: object = {}) => ({ enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null, ...over });
@@ -166,6 +170,32 @@ test('a config.agentAutoApply bookmark focuses the auto-apply toggle and dispatc
 
   open('#/settings/dispatch_slots', () => undefined);
   await waitFor(() => expect(window.location.hash).toBe('#/compute?setting=dispatch_slots&edit=slots'));
+});
+
+test.each([false, true])('Escape closes the palette once after composition (lower layer cancelled: %s)', async cancelled => {
+  holdClock();
+  serve();
+  const change = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <Palette open onOpenChange={change} onDismiss={vi.fn()} recent={[]} onNewProject={vi.fn()} onVisit={vi.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const input = screen.getByRole('combobox');
+  const escape = (isComposing: boolean) => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing });
+    if (cancelled) event.preventDefault();
+    fireEvent(input, event);
+  };
+  escape(true);
+  await pass();
+  expect(input).toHaveFocus();
+  expect(change).not.toHaveBeenCalled();
+  escape(false);
+  await pass();
+  expect(change).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {

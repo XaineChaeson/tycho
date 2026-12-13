@@ -427,6 +427,7 @@ function AgentConversation() {
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
   const canFitCompanion = workspaceWidth >= MIN_CENTER_WIDTH + COMPANION_MIN + 8;
   const companionOpen = !selectedTaskId && (railChoice ?? canFitCompanion);
+  const companionSheetOpen = companionOpen && !canFitCompanion;
   const maxRailWidth = Math.min(520, workspaceWidth - MIN_CENTER_WIDTH - 8);
   const effectiveRailWidth = Math.max(COMPANION_MIN, Math.min(maxRailWidth, railWidth ?? Math.round(workspaceWidth * 0.3)));
   function saveRailWidth(next: number | null) {
@@ -442,19 +443,20 @@ function AgentConversation() {
   }, [companionOpen, selectedTaskId, selectTask]);
   const closeCompanion = () => {
     setRailChoice(false);
-    toggleRef.current?.focus();
+    // A mounted sheet would pull focus back. Its onCloseAutoFocus owns the return.
+    if (canFitCompanion) toggleRef.current?.focus();
   };
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyB') {
         e.preventDefault();
         toggleCompanion();
-        toggleRef.current?.focus();
+        if (!companionSheetOpen) toggleRef.current?.focus();
       }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [toggleCompanion]);
+  }, [toggleCompanion, companionSheetOpen]);
   const maxInspector = Math.max(360, workspaceWidth - MIN_CENTER_WIDTH);
   const canFitInspector = Boolean(selectedTaskId) && workspaceWidth >= MIN_CENTER_WIDTH + 360;
   const effectiveInspectorW = Math.min(inspectorMax ? INSPECTOR_MAX_WIDTH : INSPECTOR_WIDTH, maxInspector);
@@ -463,9 +465,10 @@ function AgentConversation() {
     if (!live.addAttachment(file, activeLeadId, shownSegment)) throw new Error(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
     const focus = live.getState().focus;
     if (focus?.project !== agentId || (focus.lead ?? null) !== activeLeadId || focus.segment !== shownSegment) return;
-    if (companionOpen && !canFitCompanion) {
+    if (companionSheetOpen) {
       focusAfterRail.current = true;
       setRailChoice(false);
+      return;
     }
     setFocusSignal(value => value + 1);
   }
@@ -488,9 +491,9 @@ function AgentConversation() {
           aria-label={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           title={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           aria-keyshortcuts="Control+Alt+B Meta+Alt+B" onClick={toggleCompanion}
-          className="inline-flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
           {companionOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          <span className="hidden shell:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
+          <span className="hidden @[800px]/header:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
         </button>, headerActions)}
       {/* Center Primary Conversation Column (strictly >= 420px) */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
@@ -556,7 +559,7 @@ function AgentConversation() {
         ) : null}
 
         {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
-        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] min-w-0 flex-1 flex-col">
+        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] [@media(height<600px)]:min-h-20 min-w-0 flex-1 flex-col">
         <PageScroll follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
@@ -804,12 +807,18 @@ function AgentConversation() {
         </>
       ) : (
         <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>
-          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => {
-            e.preventDefault();
-            if (focusAfterRail.current) setFocusSignal(n => n + 1);
-            else toggleRef.current?.focus();
-            focusAfterRail.current = false;
-          }}>
+          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0"
+            onEscapeKeyDown={e => {
+              // Another dialog can already have focus while this sheet still owns Escape.
+              const dialog = e.target instanceof Element && e.target.closest('[role="dialog"]');
+              if (e.isComposing || (dialog && !dialog.querySelector('#chat-companion'))) e.preventDefault();
+            }}
+            onCloseAutoFocus={e => {
+              e.preventDefault();
+              if (focusAfterRail.current) setFocusSignal(n => n + 1);
+              else toggleRef.current?.focus();
+              focusAfterRail.current = false;
+            }}>
             <div id="chat-companion" className="h-full">{companion}</div>
           </SheetContent>
         </Sheet>

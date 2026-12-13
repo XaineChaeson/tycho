@@ -44,6 +44,12 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
         .getByRole('button', { name: en ? 'All' : '全部', exact: true })
         .click();
+      await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
+      const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
+      await rows.nth(1).waitFor();
+      assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
+      assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
+      await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});
@@ -55,6 +61,18 @@ test('The browser opens the independent review, original run report and schedule
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
       await page.goto(demo + '/inbox');
+      await page.getByRole('tab', { name: en ? 'Handled by AI' : 'AI 已代办' }).click();
+      const decision = page.getByRole('button', { name: en ? /Choose a staging baseline/ : /预发压测的对照版本/ });
+      await decision.click();
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await page.keyboard.press('e');
+        await decision.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: en ? 'Undo' : '撤销', exact: true }).click();
+        await decision.waitFor();
+        assert.equal(await page.locator('.triage-tools [role=status]').innerText(), '');
+        assert.equal(await page.getByRole('alert').filter({ hasText: en ? 'Refresh interrupted' : '列表刷新中断' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: en ? 'Mark all as read' : '全部标为已阅', exact: true }).isEnabled(), true);
+      }
       const history = page.getByRole('tab', {name: en ? /History/i : /历史/});
       await history.click();
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
