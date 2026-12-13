@@ -31,8 +31,6 @@
 }
 
 .execution-lane-row {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 52px;
   min-height: max(var(--lane-h), 52px);
 }
 
@@ -344,9 +342,6 @@
 }
 
 @container (max-width: 39rem) {
-  .execution-lane-row {
-    min-height: max(var(--lane-h), 95px);
-  }
   .execution-lanes header button {
     min-width: 44px;
     min-height: 44px;

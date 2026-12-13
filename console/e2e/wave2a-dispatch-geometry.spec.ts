@@ -1429,3 +1429,24 @@ test('390px 大字号下能读完同前缀标题，展开现场和子项的按�
     await browser.close();
   }
 });
+
+test('跳到泳道末页的第一帧就能点中任务，不能先落在空行上', async ({ browser }) => {
+  const page = await browser.newPage({ storageState: signedIn, viewport: { width: 1440, height: 600 } });
+  try {
+    await page.goto(`${stage.url}/#/dispatch?view=timeline&window=48h`);
+    const scroll = page.locator('.execution-lanes-scroll');
+    await page.locator('.execution-lanes header [role=group] button').last().click();
+    await scroll.locator('.execution-lane-row').nth(20).waitFor({ state: 'attached' });
+    expect(await scroll.evaluate(async el => {
+      await document.fonts.ready;
+      el.scrollTop = el.scrollHeight;
+      await new Promise(requestAnimationFrame);
+      const labels = el.querySelectorAll<HTMLButtonElement>('button.lane-label');
+      const last = labels[labels.length - 1]!;
+      const r = last.getBoundingClientRect();
+      return el.scrollTop > 0 && last.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
