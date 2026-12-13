@@ -54,3 +54,15 @@ test('partial records never erase an earlier error, saved text or live input for
     ['live', 'failed', undefined, 130], ['{}', 'completed', 'first', 130],
   ]);
 });
+
+test('a folded turn remembers only the status of confirmed calls, including failures', () => {
+  const finished = new Map([['a', true], ['b', false]]);
+  const late = [start('b'), start('c'), start('a'), start('a')];
+  for (const page of [[], [call('a', null), call('b', null)]]) {
+    const { tools } = projectRouterSteps(late, page, false, finished);
+    expect(tools.map(row => [row.id, row.status, row.output])).toEqual([
+      ['a', 'failed', undefined], ['b', 'completed', undefined], ['c', 'running', undefined],
+    ]);
+  }
+  expect(projectRouterSteps(late, [], false).tools.every(row => row.status === 'running')).toBe(true);
+});

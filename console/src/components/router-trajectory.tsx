@@ -27,7 +27,7 @@ function accessDenied(error: Error | null) {
 }
 
 // A disclosure is a fresh authorization boundary, including retries after a denial.
-export function useRouterTrace(messageId: string, processing: boolean, events?: readonly NormalizedEvent[]) {
+export function useRouterTrace(messageId: string, processing: boolean, events?: readonly NormalizedEvent[], finished?: ReadonlyMap<string, boolean>) {
   const { t } = useI18n();
   const instance = useId();
   const [view, setView] = useState({ open: false, epoch: 0, ids: [] as string[] });
@@ -65,10 +65,10 @@ export function useRouterTrace(messageId: string, processing: boolean, events?: 
   const projection = useMemo(() => {
     const calls = pages?.flatMap(page => page.calls) ?? [];
     if (pages) for (const read of singles) if (read.data) calls.push(read.data);
-    const turn = projectRouterSteps(events ?? [], calls, !processing);
+    const turn = projectRouterSteps(events ?? [], calls, !processing, finished);
     for (const row of turn.tools) row.call = { ...row.call, title: humanizeDisplayPath(row.call.title) };
     return turn;
-  }, [events, pages, processing, singles]);
+  }, [events, pages, processing, singles, finished]);
   function supplement(id: string) {
     if (denied) return <Note>{t('proj.traj.noAccess')}</Note>;
     if (projection.saved.get(id)?.result_state) return null;

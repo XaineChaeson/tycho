@@ -104,6 +104,8 @@ computeProviderRegistry.register({
   }),
 }, { replace: true });
 const otherLogin = machineLogin('h2', 'claude', { tiers: LOGIN.tiers });
+const choiceProbe = process.env.TYCHO_CHOICE_STAGE === '1' ? join(dataDir, 'selections') : undefined;
+if (choiceProbe) process.env.FAKE_CLAUDE_CHOICE = choiceProbe;
 const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
 const ownLogin = executionStage ? { ...LOGIN, tiers: { standard: claudeTier('sonnet') } } : LOGIN;
 let wikiRuns;
@@ -138,7 +140,11 @@ const service = await startService({
   },
   port: 0,
   connect: remote.connect,
-  reportedExecutors: signedInEverywhere(),
+  reportedExecutors: choiceProbe ? () => ({
+    at: new Date().toISOString(),
+    executors: [{ executor: 'claude', installed: true, version: '2.1.309', logged_in: true,
+      models: { list: [{ id: 'fixture-A' }, { id: 'fixture-B' }] } }],
+  }) : signedInEverywhere(),
   reportedOutput: () => OUTPUT_AVAILABLE,
   dispatchIntervalMs: 20,
   watchIntervalMs: 20,
@@ -774,7 +780,7 @@ try {
     ledger.restRouterLogin(otherLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
   }
   console.log(JSON.stringify({
-    wave2, wikiRuns,
+    wave2, wikiRuns, choiceProbe,
     imageInputLog: process.env.TYCHO_CHAT_IMAGES_STAGE === '1' ? process.env.FAKE_CLAUDE_LOG : undefined,
     waterfallProject,
     modelProject: process.env.TYCHO_EXECUTION_MODEL_STAGE === '1' ? executionModelProject(ledger, ownLogin, service.machines.get(ownLogin.machine!)!) : undefined,

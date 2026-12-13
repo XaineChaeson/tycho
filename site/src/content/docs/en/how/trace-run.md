@@ -13,6 +13,8 @@ If the last task leaves the list, new arrivals appear immediately. You can keep 
 
 In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.
 
+If a completion update was missed, opening the tool row to read the saved result updates both the reply and composer indicators. The call stays finished when you collapse the steps. Other calls can still be running, and the final reply arrives separately.
+
 Live updates carry summaries. Opening the steps fetches saved results with redaction and size limits applied. Saved calls load in pages of 20. Open a recent live step directly to fetch its result without paging through older calls. A failed read, denied access and a missing record have separate messages. If a page fails to load, **Retry** reads that page again without running the tool. After the turn ends, reopen the step count to check committed changes and acknowledgments separately. Missing outputs cannot be reconstructed.
 
 Expand individual calls in a task’s live stream too. Errors, file changes and retries reported by the executor stay with the run. Switching models keeps you in the same topic or task thread.

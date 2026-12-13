@@ -251,6 +251,7 @@ function AgentConversation() {
   const busy = processing !== undefined;
   const turnId = processing?.turn_message_id || processing?.id;
   const [inlineActivityNode, setInlineActivityNode] = useState<HTMLDivElement | null>(null);
+  const [compactNode, setCompactNode] = useState<HTMLDivElement | null>(null);
   const [inlineVisible, setInlineVisible] = useState(false);
   useEffect(() => {
     setInlineVisible(false);
@@ -648,7 +649,7 @@ function AgentConversation() {
                       )}
                     />
                     {activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                      ? <div ref={setInlineActivityNode}><RouterActivity key={activity.messageId} {...activity} /></div> : null}
+                      ? <div ref={setInlineActivityNode} /> : null}
                   </Fragment>
                 );
               }}</ConversationTranscript> : meta.error ? null : (
@@ -663,6 +664,7 @@ function AgentConversation() {
         </PageScroll>
         </div>
 
+        {activity && <RouterActivity key={activity.messageId} {...activity} inline={inlineActivityNode} compact={compactNode} />}
         {/* Bottom Status Callouts (Fatal Router / Remote Lead Offline / Archived) + Composer */}
         {archived ? (
           <div className="flex-none border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3 text-center text-xs text-[var(--fg-secondary)]">
@@ -769,7 +771,7 @@ function AgentConversation() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity key={activity.messageId} {...activity} compact /></div> : null}
+              activity={writable && activity ? <div ref={setCompactNode} className={inlineVisible ? 'min-w-0 max-[839px]:hidden' : 'min-w-0'} /> : null}
               focusSignal={focusSignal}
               choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
               currentSegmentId={shownSegment}

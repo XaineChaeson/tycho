@@ -34,7 +34,8 @@ export function mergeCall(previous: RouterCallTrace | undefined, call: RouterCal
     committed: best.committed?.length ? best.committed : other.committed };
 }
 
-export function projectRouterSteps(live: readonly NormalizedEvent[], calls: readonly RouterCallTrace[], ended: boolean) {
+export function projectRouterSteps(live: readonly NormalizedEvent[], calls: readonly RouterCallTrace[], ended: boolean,
+  finished?: ReadonlyMap<string, boolean>) {
   const saved = new Map<string, RouterCallTrace>();
   for (const call of calls) saved.set(call.id, mergeCall(saved.get(call.id), call));
   const events: Extract<NormalizedEvent, { kind: 'tool.start' | 'tool.end' }>[] = [];
@@ -51,6 +52,13 @@ export function projectRouterSteps(live: readonly NormalizedEvent[], calls: read
     if (event.kind !== 'tool.start' && event.kind !== 'tool.end') continue;
     const call = saved.get(event.id);
     if (event.kind === 'tool.start' || !call?.result_state) events.push(event);
+  }
+  // A closed page has no result to contribute, even if it already proved the call ended.
+  if (finished?.size) for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.kind !== 'tool.start' || saved.get(event.id)?.result_state) continue;
+    const isError = finished.get(event.id);
+    if (isError !== undefined) events.push({ kind: 'tool.end', id: event.id, isError });
   }
   // The server pages by monotonically increasing call ID, including concurrent calls.
   events.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

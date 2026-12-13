@@ -724,3 +724,56 @@ test('a missing end can be resolved alone and a denied single read hides other s
   expect(reads.some(r => r.includes('trajectory?after='))).toBe(false);
   expect(calls.some(c => c.path.startsWith(path))).toBe(false);
 });
+
+test('the two activity labels share a confirmed end across collapse, late starts and a rejected refresh', async () => {
+  holdClock();
+  const id = 'shared-turn', path = '/api/messages/' + id + '/trajectory?calls_only=1';
+  let pages = 0, direct = 0;
+  const { user } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], [{
+    direction: 'in', id, project_id: 'p-live', channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: NOW_ISO, text: 'Read last', state: 'processing',
+  }], call => {
+    if (call.path === path) {
+      if (++pages === 2) throw refusal('Revoked', 403);
+      return { calls: [], next_call: null };
+    }
+    if (call.path === path + '&call=z') {
+      direct++;
+      return { calls: [{ id: 'z', name: 'list_tasks', request: '{}', result: 'authorized body', result_state: 'returned' }] };
+    }
+    return undefined;
+  }));
+  await screen.findByText('Read last');
+  const emit = (key: string, end = false) => act(() => sources.findLast(s => !s.closed)!.emit('router_step', {
+    message_id: id, project_id: 'p-live', lead_id: null, turn_count: 2,
+    event: end ? { kind: 'tool.end', id: key, isError: false } :
+      { kind: 'tool.start', id: key, category: 'other', name: 'list_tasks', title: '调用 ' + key },
+  }));
+  const labels = () => [...document.querySelectorAll('[data-slot=router-activity]')].map(n => n.querySelector('button')?.textContent ?? n.textContent);
+  emit('a');
+  emit('z');
+  const toggle = screen.getByRole('button', { name: /已 2 步/ });
+  await user.click(toggle);
+  await user.click(document.querySelector('[data-group] summary')!);
+  await user.click(document.querySelectorAll('[data-tool] summary')[1]!);
+  await screen.findByText('authorized body');
+  expect(labels()).toEqual([expect.stringContaining('调用 a'), expect.stringContaining('调用 a')]);
+  expect(document.querySelectorAll('[data-tool][data-status=running]')).toHaveLength(1);
+  await user.click(toggle);
+  emit('z');
+  emit('a', true);
+  await pass(4500);
+  expect([pages, direct]).toEqual([1, 1]);
+  expect(labels()).toEqual([expect.stringContaining('等待模型输出'), expect.stringContaining('等待模型输出')]);
+  expect(screen.queryByText('authorized body')).toBeNull();
+  await user.click(toggle);
+  await screen.findByText('Revoked');
+  expect(labels().every(x => x?.includes('等待模型输出'))).toBe(true);
+  expect(screen.queryByText('authorized body')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(pages).toBe(3));
+  expect(document.querySelectorAll('[data-tool][data-status=completed]')).toHaveLength(2);
+  // Details restores the explicitly expanded row, so a retry must read it afresh.
+  await screen.findByText('authorized body');
+  expect(direct).toBe(2);
+});
