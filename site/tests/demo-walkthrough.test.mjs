@@ -44,6 +44,12 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
         .getByRole('button', { name: en ? 'All' : '全部', exact: true })
         .click();
+      await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
+      const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
+      await rows.nth(1).waitFor();
+      assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
+      assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
+      await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});
