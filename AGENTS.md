@@ -26,7 +26,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts` 和 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标原机且限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。安装被拒后重读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，点机名排序保焦，快滚保留候选，安装焦点框避开保存条，保存条对齐正文。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重复发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
+- 列表单次响应共读机器和登录，逐项目核池及限机。侧栏不读机器。负责人和工具共用 `service/router-binding.ts` 和 `resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标原机且限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，「安装中」不截断。仅停后续授权。凭安装任务号和一次性证明重读项目，核机名、登记、连接、计划、权限、账号和新报告。安装被拒后重读原记录，install_request 仅关联。未知不重发，错号须本人选择替换。导航换行，点机名排序保焦，快滚保留候选，安装接焦标已选机，焦点框避开与正文对齐的保存条。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重复发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版本仅在 `engines.node` 声明，安装、命令、自检据此比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -55,7 +55,7 @@
 - **主人最新要求优先。** 等待、自行发起或撤销优先于 `needs_review` 和 `grants`，硬权限和审阅关不变。恢复与 `get_task` 共用 `taskOwnerRequests` 按项目因果回读主人原话。同话题问答与方案依据按分管隔离、有界续读。引用和相邻答复均不授权，不重放。附件按项目核对引用。交接按任务编号关联脱敏短标题，分开报告任务现状与工具收讫，未知明说，先核实。
 
 - **内外监听隔离。** `service/http.ts` 路由每行一个，`http.port` 有全部接口。同机反代 `http.reverseProxyPort` 与 SSH 门牌 `gateway.localPort` 只绑回环，提供页面及标记 `outside: true` 的主人登录接口。本机令牌路由类型禁止外放。唯一入站 `POST /inbound/<来源编号>` 标 `inbound: true`，只认签名，登录和令牌均无效。外部监听无论对端都按互联网处理，会话内外不通用，Cookie 带 `Secure`，写来源只认 `http.publicUrl`。门牌受信任，断开或端口被占不影响服务。可信通道设置 HTTPS 和专用端口，重启后接 Nginx，新设备经 Web 六位码放行。[远程接入](docs/guide/remote-access.md)
-- **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 对旧 Host 的兼容只在 consoleSession 入口，不扩散到服务或原生登录。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
+- **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 仅在 consoleSession 兼容旧 Host，服务和原生登录除外。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；代码注释用英文，只写代码看不出来的原因。
 

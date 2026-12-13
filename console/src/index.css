@@ -241,6 +241,13 @@
     }
   }
 
+  /* Repaint the selected candidates when focus jumps into the repair controls.
+     A nested scroller can otherwise show a blank frame after the outer scroll. */
+  .router-fields [data-slot="placement-fields"] fieldset:has(~ :focus-within) label:has(input:checked) {
+    background-color: var(--accent-soft);
+    border-radius: var(--radius-v1-sm);
+  }
+
   .router-fields select {
     scroll-margin-block: 1rem;
   }

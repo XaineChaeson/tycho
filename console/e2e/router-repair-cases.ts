@@ -69,6 +69,9 @@ test.describe('Repair on a touch screen', () => {
           await page.keyboard.press('Tab');
           await page.keyboard.press('Shift+Tab');
           await expect(start).toBeFocused();
+          const selected = page.locator('[data-slot="placement-fields"] label:has(input:checked)');
+          const background = () => selected.evaluate(el => getComputedStyle(el).backgroundColor);
+          const emphasized = await background();
           const ring = await start.evaluate(el => {
             el.scrollIntoView({block:'end', behavior:'instant'});
             const rect = el.getBoundingClientRect();
@@ -80,6 +83,8 @@ test.describe('Repair on a touch screen', () => {
           });
           expect(ring.visible && ring.hit).toBe(true);
           expect.soft(ring.clearance).toBeGreaterThanOrEqual(0);
+          await account.focus();
+          expect(await background()).not.toBe(emphasized);
           await page.setViewportSize({width:360, height:800});
           await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
           const rows = page.locator('[data-slot="placement-fields"] input[type="checkbox"]');
