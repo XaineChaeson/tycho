@@ -212,6 +212,14 @@ export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onD
       <DialogPrimitive.Portal container={container}>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-fade-in" />
         <DialogPrimitive.Content
+          // Focus can arrive before the layer owns Escape. Let the focused palette
+          // handle it once, even if the underlying sheet prevented its own dismissal.
+          onEscapeKeyDown={event => event.preventDefault()}
+          onKeyDown={event => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            if (!event.nativeEvent.isComposing) onOpenChange(false);
+          }}
           onCloseAutoFocus={event => {
             event.preventDefault();
             if (!picked.current) onDismiss();

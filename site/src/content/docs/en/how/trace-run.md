@@ -5,6 +5,10 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
+Open **List** to see the tasks already in scope. Status updates appear in place. While earlier tasks are still visible, a banner counts new arrivals. Choose **Merge into list** when you finish reading. Older tasks you load appear at the end automatically.
+
+If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
+
 <span id="step-graph"></span>
 
 ## Follow the edges

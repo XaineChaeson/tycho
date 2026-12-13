@@ -1,0 +1,23 @@
+/* The sheet is portalled outside the main pane and its safe-area padding. */
+[data-slot="sheet"] [data-slot="v1-chat-companion"] {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+[data-slot="v1-chat-companion"] :is(p.text-xs, li .text-xs) {
+  line-height: 1.5;
+}
+
+[data-slot="v1-chat-companion"] [role="tab"]:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (width < 840px), (any-pointer: coarse) {
+  [data-slot="v1-chat-companion"] :is(button, input, summary, a) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    touch-action: manipulation;
+  }
+  [data-slot="v1-chat-companion"] [data-task-open] + button {
+    opacity: 1;
+  }
+}
