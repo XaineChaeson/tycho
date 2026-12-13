@@ -23,7 +23,7 @@ To add a dsh account, ask your agent in chat to open an account card. Start the 
 
 ## Select and undo
 
-On desktop, use J/K to move and Enter to inspect. Press X to check an item or Shift-click to select a range. In **Handled by AI**, E marks the checked items as read. With nothing checked, E applies only to the current item. On mobile, check items and tap **Mark as read**. The toolbar stays below the queue and leaves the detail actions visible.
+On desktop, use J/K to move and Enter to inspect. Press X to check an item or Shift-click to select a range. In **Handled by AI**, E marks the checked items as read. With nothing checked, E applies only to the current item. On mobile, check items and tap **Mark as read**. The toolbar stays below the queue and leaves the detail actions visible. When keyboard selection opens or grows the bar, the queue scrolls minimally to keep the focused checkbox, focus ring, and row visible without moving items that are already in view.
 
 Read status syncs across devices. Choose **Undo** within five seconds and continue as soon as the list returns. Pressing E again during a save won’t mark the next item. If some decisions have changed, the notice shows how many were restored. If a refresh fails or stops, the previous list stays visible. **Retry** only reloads data. If the overview stops while approvals are still loading, Retry leaves the approval request running. Wait for the loading message to clear. Check the selection before pressing E again. You can keep reviewing refreshed approvals while the overview loads.
 

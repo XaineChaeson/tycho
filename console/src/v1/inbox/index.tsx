@@ -24,6 +24,7 @@ import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 import { useInbox } from './use-inbox.ts';
 import { markInbox } from './triage-state.ts';
 import { filterKind, groupOf, groups, QueueRows, rowKey, rowSummary, type Track } from './queue-rows.tsx';
+import { revealFocusedInQueue, syncQueueStickyOffset } from './queue-focus.ts';
 import { beginCardSubmit, endCardSubmit, useCardSubmitting, type InboxSelection } from './inbox-model.ts';
 import './detail.css';
 
@@ -69,6 +70,9 @@ export default function V1InboxPage() {
   const [customQueueWidth, setCustomQueueWidth] = useState<number | null>(savedWidth);
   const workspace = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const keyboardCheckbox = useRef<HTMLInputElement | null>(null);
+  const pendingReveal = useRef<{ target: HTMLElement; beforeHeight: number } | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   useLayoutEffect(() => {
     if (!workspace.current || typeof ResizeObserver === 'undefined') return;
@@ -145,14 +149,31 @@ export default function V1InboxPage() {
     if (value) next.set(key, value); else next.delete(key);
     setParams(next, { replace: true });
   }
+  function clearKeyboardReveal() {
+    keyboardCheckbox.current = null;
+    pendingReveal.current = null;
+  }
+  function captureKeyboardReveal(viaShortcut = false) {
+    const scroller = scrollerRef.current;
+    const active = document.activeElement;
+    if (!scroller || !(active instanceof HTMLElement) || !scroller.contains(active)) return;
+    if (!viaShortcut && keyboardCheckbox.current !== active) return;
+    keyboardCheckbox.current = null;
+    pendingReveal.current = { target: active, beforeHeight: scroller.clientHeight };
+  }
   function choose(item: InboxSelection) { update('item', rowKey(item)); }
-  function toggle(item: InboxSelection, shift: boolean) {
+  function toggle(item: InboxSelection, shift: boolean, viaShortcut = false) {
+    captureKeyboardReveal(viaShortcut);
     const key = rowKey(item);
     const start = rows.findIndex(i => rowKey(i) === anchor.current);
     const end = rows.findIndex(i => rowKey(i) === key);
     const range = shift && start >= 0 ? rows.slice(Math.min(start, end), Math.max(start, end) + 1) : [item];
     changeSelection(range, !checked.has(key));
     if (!shift || start < 0) anchor.current = key;
+  }
+  function toggleGroup(items: InboxSelection[]) {
+    captureKeyboardReveal(false);
+    changeSelection(items, !items.every(i => checked.has(rowKey(i))));
   }
   function changeSelection(items: InboxSelection[], include: boolean) {
     setChecked(prev => {
@@ -242,6 +263,18 @@ export default function V1InboxPage() {
     return day.getTime();
   }
   useLayoutEffect(() => {
+    if (scrollerRef.current) syncQueueStickyOffset(scrollerRef.current);
+  }, [track, sections.length, workspaceWidth]);
+  useLayoutEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending) return;
+    pendingReveal.current = null;
+    const scroller = scrollerRef.current;
+    if (!scroller || document.activeElement !== pending.target || !scroller.contains(pending.target)) return;
+    if (scroller.clientHeight >= pending.beforeHeight) return;
+    revealFocusedInQueue(scroller, pending.target);
+  }, [checked, chosen.length, selectedFailures.length, onlyFailures, notices.length, track]);
+  useLayoutEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : null;
       if (compact || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.isComposing
@@ -258,7 +291,7 @@ export default function V1InboxPage() {
         if (!next) return;
         choose(next);
         workspace.current?.querySelector<HTMLButtonElement>('[data-row-key="' + CSS.escape(rowKey(next)) + '"]')?.focus();
-      } else if (key === 'x' && selected && (track === 'ai' || track === 'pending')) toggle(selected, false);
+      } else if (key === 'x' && selected && (track === 'ai' || track === 'pending')) toggle(selected, false, true);
       else if (key === 'e' && track === 'ai') apply(chosen.length ? chosen : selected ? [selected] : []);
       else if (key === 'enter' && selected) { choose(selected); inspector.current?.focus(); }
       else return;
@@ -347,9 +380,18 @@ export default function V1InboxPage() {
           </div>}
         </div>
         <div className="triage-body">
-          <div key={track} className="triage-scroll">
+          <div key={track} ref={scrollerRef} className="triage-scroll"
+            onKeyDownCapture={event => {
+              if ((event.key === ' ' || event.code === 'Space') && !event.ctrlKey && !event.altKey && !event.metaKey
+                && event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+                keyboardCheckbox.current = event.target;
+              }
+            }}
+            onPointerDownCapture={clearKeyboardReveal}
+            onTouchStartCapture={clearKeyboardReveal}
+            onWheel={clearKeyboardReveal}>
             {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
-              selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
+              selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={toggleGroup} />)}
             {track === 'history' && inbox.hasMoreHistory && (
               <div className="flex justify-center border-t border-[var(--border-subtle)] px-3 py-3">
                 <V1Button
