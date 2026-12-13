@@ -358,9 +358,11 @@ it('resizes the ruler and inline clocks without rebuilding task metadata', () =>
     expect(syncRead.mock.instances.some(el => el instanceof Element && el.matches('.execution-ruler .track'))).toBe(false);
     const before = reads;
     expect(before).toBeGreaterThan(0);
-    act(() => resize(60));
+    act(() => resize(67.99));
     expect(container.querySelector('.execution-span-label')).toBeNull();
     const ticks = container.querySelectorAll('time').length;
+    act(() => resize(68));
+    expect(container.querySelector('.execution-span-label')).not.toBeNull();
     act(() => resize(1200));
     expect(container.querySelectorAll('time').length).toBeGreaterThan(ticks);
     const label = container.querySelector('.execution-span-label')!;

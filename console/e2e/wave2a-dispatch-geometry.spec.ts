@@ -959,6 +959,10 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
 
         // Verify hover causal lineage highlighting on a child row dims unrelated rows and illuminates parent.
         const firstChild = timeline.locator('.execution-lane-row[data-depth="1"]').first();
+        const branch = firstChild.locator('.lane-tree-branch');
+        await expect(branch).toBeVisible();
+        await expect(branch).toHaveAttribute('aria-hidden', 'true');
+        expect(await branch.textContent(), '装饰分支线不应单独加载字形').toBe('');
         await firstChild.hover();
         await expect(timeline.locator('.execution-lane-row[data-related]').first()).toBeVisible();
         await expect(timeline.locator('.execution-lane-row[data-muted]').first()).toBeVisible();
@@ -1446,6 +1450,43 @@ test('跳到泳道末页的第一帧就能点中任务，不能先落在空行�
       const r = last.getBoundingClientRect();
       return el.scrollTop > 0 && last.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     })).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+test('列表跨宽后滚回屏外旧行，首帧行高贴合且保留任务身份', async ({ browser }) => {
+  const page = await browser.newPage({ storageState: signedIn, viewport: { width: 1440, height: 900 } });
+  try {
+    await page.goto(`${stage.url}/#/dispatch?view=list`);
+    const list = page.locator('[data-slot="v1-dispatch-list"]');
+    await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
+      .getByRole('button', { name: '全部', exact: true }).click();
+    await list.getByRole('button', { name: '加载更多', exact: true }).click();
+    await expect(list.locator('[data-index]').first()).toBeAttached();
+    await list.evaluate(el => { el.scrollTop = 0; });
+    const first = list.locator('[data-index="0"]');
+    await expect(first).toBeInViewport();
+    const id = await first.locator('[data-task-open]').getAttribute('data-task-open');
+    for (const width of [390, 1440]) {
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await expect(first).toHaveCount(0);
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => list.evaluate(el => el.clientWidth < 540)).toBe(width < 540);
+      const gap = await list.evaluate(el => new Promise<number>(resolve => {
+        const watch = new MutationObserver(() => {
+          const a = el.querySelector('[data-index="0"]');
+          const b = el.querySelector('[data-index="1"]');
+          if (!a || !b) return;
+          watch.disconnect();
+          resolve(b.getBoundingClientRect().top - a.getBoundingClientRect().bottom);
+        });
+        watch.observe(el, { childList: true, subtree: true });
+        el.scrollTop = 0;
+      }));
+      expect(Math.abs(gap), String(width)).toBeLessThanOrEqual(0.5);
+      await expect(first.locator('[data-task-open]')).toHaveAttribute('data-task-open', id!);
+    }
   } finally {
     await page.close();
   }

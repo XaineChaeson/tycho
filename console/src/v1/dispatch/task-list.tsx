@@ -63,7 +63,7 @@ export function DispatchTaskList({
     count: useVirtual ? tasks.length : 0,
     getItemKey: useCallback((index: number) => tasks[index]!.id, [tasks]),
     getScrollElement: () => scrollRef.current,
-    estimateSize: index => expandedIds.has(tasks[index]!.id) ? 220 : width < 540 ? 108 : 44,
+    estimateSize: index => expandedIds.has(tasks[index]!.id) ? 220 : width < 540 ? 108 : 45,
     overscan: 8,
     scrollMargin: 26,
     initialRect: { width: 960, height: 680 },
@@ -218,9 +218,11 @@ export function DispatchTaskList({
         </div>
 
         {renderVirtualized ? (
-          <div
-            style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}
-          >
+          // Keep the mounted slice in normal flow while the observer catches up with wrapping titles.
+          <div style={{
+            minHeight: virtualizer.getTotalSize(),
+            paddingTop: virtualItems[0]!.start - virtualizer.options.scrollMargin,
+          }}>
             {virtualItems.map((virtualRow) => {
               const task = tasks[virtualRow.index]!;
               return (
@@ -228,13 +230,6 @@ export function DispatchTaskList({
                   key={task.id}
                   data-index={virtualRow.index}
                   ref={virtualizer.measureElement}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
-                  }}
                   className="border-b border-[var(--border-subtle)]"
                 >
                   {renderTaskRow(task)}

@@ -61,7 +61,13 @@ test('The browser opens the independent review, original run report and schedule
             return title.clientWidth > 0 && title.scrollWidth <= title.clientWidth &&
               row.querySelector('button[aria-expanded]').getBoundingClientRect().height >= 44;
           }));
+          const id = await first.locator('[data-task-open]').getAttribute('data-task-open');
           await page.setViewportSize({ width: 1440, height: 900 });
+          assert.equal(await first.locator('[data-task-open]').getAttribute('data-task-open'), id);
+          assert.ok(await page.locator(surface).evaluateAll(rows => {
+            const boxes = rows.map(row => row.getBoundingClientRect());
+            return boxes.length > 1 && boxes.every((box, i) => !i || box.top >= boxes[i - 1].bottom);
+          }));
         }
         assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       }

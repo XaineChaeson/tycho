@@ -263,9 +263,7 @@ export function V1TimelinePanel({
               </span>
             </span>
             {displayDepth > 0 && (
-              <span aria-hidden="true" className="lane-tree-branch font-mono text-[10.5px] leading-none text-[var(--fg-faint)]">
-                └─
-              </span>
+              <span aria-hidden="true" className="lane-tree-branch mb-1.5 ms-1 h-1.5 w-4 border-s border-b border-[var(--fg-faint)]" />
             )}
             {sequence !== null && <span className="trace-order">#{sequence}</span>}
             <V1StatusGlyph state={task.summary?.dot ?? task.state} className="lane-glyph size-3.5 shrink-0" />
