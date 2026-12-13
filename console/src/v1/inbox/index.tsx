@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { OutboxFailure } from '@/lib/types';
 import { post } from '@/lib/api';
+import { approvalsQuery, overviewQuery } from '@/lib/queries';
 import { invalidateDomains } from '@/lib/query-bus';
 import { Link, useSearchParams } from 'react-router';
 import { AlarmClock, CheckCheck, Inbox, ListFilter, Menu, Search, X } from 'lucide-react';
@@ -60,7 +61,6 @@ export default function V1InboxPage() {
   const client = useQueryClient();
   const actionLock = useRef(false);
   const [busy, setBusy] = useState(false);
-  const refreshReviews = () => invalidateDomains(client, ['approvals', 'overview']);
   const [customQueueWidth, setCustomQueueWidth] = useState<number | null>(savedWidth);
   const workspace = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
@@ -112,7 +112,9 @@ export default function V1InboxPage() {
   const onlyFailures = selectedFailures.length > 0 && selectedFailures.length === chosen.length;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const scope = [track, agent, lead, kind, keyword].join('|');
-  useEffect(() => {
+  const activeScope = useRef(scope);
+  useLayoutEffect(() => {
+    activeScope.current = scope;
     setChecked(new Set());
     anchor.current = null;
     setSnoozeOpen(false);
@@ -155,28 +157,60 @@ export default function V1InboxPage() {
       return next;
     });
   }
-  async function apply(items: InboxSelection[], until?: number) {
-    if (actionLock.current || !items.length || track === 'unassigned' || track === 'history' || (!until && track !== 'ai')) return;
-    const route = window.location.hash;
+  // A replacement read (e.g. SSE) can cancel an invalidation. Require one successful
+  // result since the write, without locking the queue again on later background reads.
+  const revisions = () => ({
+    cards: client.getQueryState(approvalsQuery.queryKey)?.dataUpdateCount,
+    overview: client.getQueryState(overviewQuery.queryKey)?.dataUpdateCount,
+  });
+  const [before, setBefore] = useState<ReturnType<typeof revisions>>();
+  function refreshReviews() {
+    setBefore(revisions());
+    void invalidateDomains(client, ['approvals', 'overview']);
+  }
+  const current = revisions();
+  const pending = (source: 'cards' | 'overview') =>
+    inbox[source].fetchStatus !== 'idle' && (!inbox[source].data || before?.[source] === current[source]);
+  // Decisions outside the approvals page only refresh through overview.
+  const needsOverview = (item: InboxSelection) => item.kind === 'decision' && !inbox.cards.data?.includes(item.card);
+  const refreshing = track === 'ai' && (pending('cards') || (pending('overview') && rows.some(needsOverview)));
+  function unavailable(items: InboxSelection[]) {
+    return busy || !items.length || !inbox.cards.isSuccess || pending('cards') ||
+      ((!inbox.overview.isSuccess || pending('overview')) && items.some(needsOverview));
+  }
+  function notify(text: string, undo?: Notice['undo']) {
+    const notice = { id: ++sequence.current, expires: Date.now() + 5_000, text, undo };
+    setNotices(list => [...list, notice]);
+  }
+  async function runAction(action: () => void | Promise<void>) {
+    if (actionLock.current || busy) return;
     actionLock.current = true;
     setBusy(true);
     try {
-      let undo: Notice['undo'];
-      if (until) {
-        undo = markInbox(items.map(rowKey), { until });
-      } else {
-        const { token } = await post<{ token: string }>('/api/inbox/review', { ids: items.map(i => i.id) });
-        undo = async () => {
-          const { restored } = await post<{ restored: number }>('/api/inbox/undo-review', { token });
-          await refreshReviews();
-          if (restored < items.length) {
-            const feedback = { id: ++sequence.current, expires: Date.now() + 5_000,
-              text: t('inbox.triage.undoPartial', { restored, count: items.length }) };
-            setNotices(list => [...list, feedback]);
-          }
-        };
-      }
-      setChecked(new Set()); setSnoozeOpen(false); setError('');
+      await action();
+      setError('');
+    } catch (err) { setError(String(err)); }
+    finally { actionLock.current = false; setBusy(false); }
+  }
+  async function review(items: InboxSelection[]) {
+    const { token } = await post<{ token: string }>('/api/inbox/review', { ids: items.map(i => i.id) });
+    refreshReviews();
+    return async () => {
+      const { restored } = await post<{ restored: number }>('/api/inbox/undo-review', { token });
+      refreshReviews();
+      if (restored < items.length) notify(t('inbox.triage.undoPartial', { restored, count: items.length }));
+    };
+  }
+  function apply(items: InboxSelection[], until?: number) {
+    if (!items.length || (track !== 'ai' && track !== 'pending')) return;
+    if (!until && (track !== 'ai' || unavailable(items))) return;
+    void runAction(async () => {
+      const route = window.location.hash;
+      const undo = until ? markInbox(items.map(rowKey), { until }) : await review(items);
+      notify(t(until ? 'inbox.triage.snoozeNotice' : 'inbox.triage.readNotice', { count: items.length }), undo);
+      if (activeScope.current !== scope) return;
+      changeSelection(items, false);
+      setSnoozeOpen(false);
       if (window.location.hash === route && selectedKey && items.some(i => rowKey(i) === selectedKey)) {
         const remaining = rows.filter(i => !items.includes(i));
         const index = rows.findIndex(i => rowKey(i) === selectedKey);
@@ -186,28 +220,21 @@ export default function V1InboxPage() {
         if (next && !compact) nextParams.set('item', rowKey(next)); else nextParams.delete('item');
         setParams(nextParams, { replace: true });
       }
-      if (!until) await refreshReviews();
-      const notice = { id: ++sequence.current, expires: Date.now() + 5_000, undo,
-        text: t(until ? 'inbox.triage.snoozeNotice' : 'inbox.triage.readNotice', { count: items.length }) };
-      setNotices(list => [...list, notice]);
-    } catch (err) { setError(String(err)); }
-    finally { actionLock.current = false; setBusy(false); }
+    });
   }
-  async function undoNotice(notice: Notice) {
-    if (!notice.undo || actionLock.current || notice.expires <= Date.now()) return;
-    actionLock.current = true; setBusy(true);
-    try {
-      await notice.undo();
-      setNotices(list => list.filter(n => n !== notice));
-    } catch (err) { setError(String(err)); }
-    finally { actionLock.current = false; setBusy(false); }
+  function undoNotice({ id, undo, expires }: Notice) {
+    if (!undo || expires <= Date.now()) return;
+    void runAction(async () => {
+      await undo();
+      setNotices(list => list.filter(n => n.id !== id));
+    });
   }
   function wakeTomorrow() {
     const day = new Date();
     day.setDate(day.getDate() + 1); day.setHours(9, 0, 0, 0);
     return day.getTime();
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : null;
       if (compact || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.isComposing
@@ -300,7 +327,7 @@ export default function V1InboxPage() {
             <option value="">{t('inbox.triage.allKinds')}</option>
             {kinds.map(k => <option key={k} value={k}>{t('inbox.triage.' + k)}</option>)}
           </select>}
-          {track === 'ai' && <V1Button size="sm" variant="ghost" disabled={busy || !matches.length} onClick={() => apply(matches)}>
+          {track === 'ai' && <V1Button size="sm" variant="ghost" disabled={unavailable(matches)} onClick={() => apply(matches)}>
             <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</V1Button>}
         </div>
         <div className="triage-body">
@@ -326,6 +353,7 @@ export default function V1InboxPage() {
               description={zero ? t('inbox.triage.zeroDetail') : undefined}
               action={noMatch ? <V1Button onClick={() => { setSearch(''); setParams({ filter: track }); }}>{t('w2.clear')}</V1Button> : undefined} />)}
           </div>
+          <div role="status" className="px-3 py-2 text-xs empty:sr-only">{busy ? t('common.saving') : refreshing && t('common.loading')}</div>
           {(notices.length > 0 || chosen.length > 0) && <div className="triage-actions">
             {notices.map(n => <div role="status" className="triage-toast" key={n.id}>{n.text}{n.undo && <V1Button size="sm" variant="ghost" disabled={busy} onClick={() => undoNotice(n)}>{t('inbox.triage.undo')}</V1Button>}</div>)}
             {chosen.length > 0 && <div role="toolbar" data-slot="triage-toolbar" aria-label={t('inbox.triage.selected', { count: chosen.length })} className="triage-toolbar">
@@ -334,7 +362,7 @@ export default function V1InboxPage() {
                 {selectedFailures.length > 0 && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmation(selectedFailures)}>
                   {t('v1b3.inbox.outboxConfirmAllBtn', { count: selectedFailures.length })}
                 </V1Button>}
-                {track === 'ai' && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => apply(chosen)}>
+                {track === 'ai' && <V1Button size="sm" variant="secondary" disabled={unavailable(chosen)} onClick={() => apply(chosen)}>
                   <CheckCheck aria-hidden="true" />{t('inbox.triage.read')}
                 </V1Button>}
                 <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}><PopoverTrigger asChild>

@@ -23,7 +23,11 @@ To add a dsh account, ask your agent in chat to open an account card. Start the 
 
 ## Select and undo
 
-Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect. The bulk selection toolbar stays inside the queue column so it never overlaps the detail actions, and only shows actions that apply to the active lane (E marks the selection as read in AI handled). Snooze defers a row on this browser; read status syncs. Use Undo within five seconds. For bulk receipt confirmation check the exact list in the dialog.
+On desktop, use J/K to move and Enter to inspect. Press X to check an item or Shift-click to select a range. In **Handled by AI**, E marks the checked items as read. With nothing checked, E applies only to the current item. On mobile, check items and tap **Mark as read**. The toolbar stays below the queue and leaves the detail actions visible.
+
+Read status syncs across devices. Choose **Undo** within five seconds and continue as soon as the list returns. Pressing E again during a save won’t mark the next item. If some decisions have changed, the notice shows how many were restored. If the decisions fail to load, choose **Retry** to refresh the list and check the selection again.
+
+Snooze applies only in this browser. Check the exact list in the dialog before confirming a batch of receipts.
 
 ## Check an uncertain notification
 

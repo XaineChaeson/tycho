@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 
 test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
 
@@ -16,7 +16,7 @@ async function capture(page: Page, name: string) {
   if (process.env.TYCHO_INBOX_SHOTS) await page.screenshot({ animations: 'disabled', path: join(process.env.TYCHO_INBOX_SHOTS, name + '.png') });
 }
 
-test('inbox triages real blockers, samples AI decisions and restores batch actions', async ({ browser }) => {
+async function withInbox(browser: Browser, run: (page: Page) => Promise<void>, touch = false) {
   const child = spawn(process.execPath, ['console/e2e/inbox-stage.mjs'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -26,11 +26,19 @@ test('inbox triages real blockers, samples AI decisions and restores batch actio
       if (line.startsWith('{')) { stage = JSON.parse(line); break; }
     }
     if (!stage) throw new Error('收件箱测试账本未就绪');
-    const page = await browser.newPage({ baseURL: stage.url, viewport: { width: 1920, height: 1080 }, reducedMotion: 'reduce', colorScheme: 'light' });
+    const page = await browser.newPage({ baseURL: stage.url, hasTouch: touch, viewport: touch ? { width: 390, height: 844 } : { width: 1920, height: 1080 }, reducedMotion: 'reduce', colorScheme: 'light' });
     await page.goto(stage.login);
     await page.locator('#enter button').click();
     await page.waitForURL('**/#/dispatch');
     await page.goto('/#/inbox');
+    try { await run(page); } finally { await page.close(); }
+  } finally {
+    if (child.exitCode === null) { const done = once(child, 'exit'); child.stdin.end(); await done; }
+  }
+}
+
+test('inbox triages real blockers, samples AI decisions and restores batch actions', ({ browser }) =>
+  withInbox(browser, async page => {
     const businessWrites: string[] = [];
     page.on('request', request => {
       if (request.method() === 'POST' && /\/api\/(approvals\/[^/]+\/(answer|override)|config-proposals\/[^/]+\/(approve|reject))/.test(request.url())) {
@@ -154,8 +162,70 @@ test('inbox triages real blockers, samples AI decisions and restores batch actio
     await expect(box(/确认发布窗口/)).toBeVisible();
     await expect(badge).toContainText(/4/);
     expect(businessWrites).toEqual([]);
-    await page.close();
-  } finally {
-    if (child.exitCode === null) { const done = once(child, 'exit'); child.stdin.end(); await done; }
-  }
-});
+  }));
+
+test('E reviews exactly the selected restored decision while overview is still pending', ({ browser }) =>
+  withInbox(browser, async page => {
+    const rows = page.locator('[data-inbox-group="ai"] [data-row-key]');
+    const writes: string[][] = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/api/inbox/review')) writes.push(request.postDataJSON().ids);
+    });
+    await page.getByRole('tab', { name: /AI 已代办/ }).click();
+    await expect(rows).toHaveCount(3);
+    await page.getByRole('button', { name: '全部标为已阅' }).click();
+    await expect(rows).toHaveCount(0);
+    const undo = page.getByRole('button', { name: '撤销' });
+    await expect(undo).toBeEnabled();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const requested = page.waitForRequest('**/api/overview');
+    await page.route('**/api/overview', async route => {
+      await held;
+      await route.continue();
+    });
+    try {
+      await undo.click();
+      await requested;
+      await expect(rows).toHaveCount(3);
+      await page.keyboard.press('j');
+      const selected = rows.and(page.locator('[aria-pressed=true]'));
+      await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true');
+      const id = (await selected.getAttribute('data-row-key'))!.split(':')[1]!;
+      await page.keyboard.press('e');
+      await expect(rows).toHaveCount(2);
+      expect(writes).toEqual([expect.arrayContaining([id]), [id]]);
+      const { approvals } = await (await page.request.get('/api/approvals')).json();
+      expect(approvals.filter((c: { reviewed_at: string | null }) => c.reviewed_at)
+        .map((c: { id: string }) => c.id)).toEqual([id]);
+    } finally { release(); }
+  }));
+
+test('touch review and partial undo keep a newer answer and never consume E', ({ browser }) =>
+  withInbox(browser, async page => {
+    const writes: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/api/inbox/')) writes.push(new URL(request.url()).pathname);
+    });
+    await page.getByRole('tab', { name: /AI 已代办/ }).tap();
+    const rows = page.locator('[data-inbox-group="ai"] [data-row-key]');
+    await expect(rows).toHaveCount(3);
+    const id = (await rows.first().getAttribute('data-row-key'))!.split(':')[1]!;
+    await page.keyboard.press('e');
+    const markAll = page.getByRole('button', { name: '全部标为已阅' });
+    expect(await markAll.evaluate(button => button.clientHeight)).toBeGreaterThanOrEqual(40);
+    await markAll.tap();
+    await expect(rows).toHaveCount(0);
+    const result = await page.request.post('/api/approvals/' + id + '/override', {
+      data: { answers: ['今天发布'] }, headers: { Origin: new URL(page.url()).origin },
+    });
+    expect(result.ok()).toBe(true);
+    const undo = page.getByRole('button', { name: '撤销', exact: true });
+    expect(await undo.evaluate(button => button.clientHeight)).toBeGreaterThanOrEqual(40);
+    await undo.tap();
+    await expect(page.getByText(/已撤回 2\/3 项/)).toBeVisible();
+    await expect(rows).toHaveCount(2);
+    expect(writes).toEqual(['/api/inbox/review', '/api/inbox/undo-review']);
+    const { approvals } = await (await page.request.get('/api/approvals')).json();
+    expect(approvals.find((c: { id: string }) => c.id === id).answers).toEqual(['今天发布']);
+  }, true));
