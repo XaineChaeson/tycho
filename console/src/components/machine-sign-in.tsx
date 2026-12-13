@@ -8,7 +8,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { SIGN_IN_STATE_TEXT, signInLive, type SignInView } from '@shared/sign-in.ts';
-import { executorAuthState } from '@shared/node-protocol.ts';
+import { executorAuthState, signInEnded } from '@shared/node-protocol.ts';
 import { Callout, CopyButton, Field, Mono, Note, Problem } from '@/components/bits';
 import { LoginEditor } from '@/components/login-form';
 import { Button } from '@/components/ui/button';
@@ -31,6 +31,10 @@ function renderWithMono(template: string, value: string): ReactNode {
 }
 
 const SIGN_INS = '/api/sign-ins';
+type Answer = { sign_in: SignInView };
+const sessionUrl = (id: string) => `${SIGN_INS}/${encodeURIComponent(id)}`;
+const stop = (id: string) => post<Answer>(sessionUrl(id) + '/cancel', {}, AbortSignal.timeout(15_000));
+const stopOnExit = (id: string) => void stop(id).catch(() => undefined);
 // How often a sign-in under way is asked about: the owner is watching it.
 const SIGN_IN_POLL_MS = 1_000;
 // After the sign-in: how often the page is read for the machine's fresh report, and for how
@@ -68,24 +72,36 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
   const machines = isPoolTarget && fixedMachine ? [fixedMachine].filter(m => available(m, executor))
     : signInMachines(page, executor, fixedMachine);
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
-  const [signIn, setSignIn] = useState<string | null>(null);
+  const [initial, setSignIn] = useState<Answer | null>(null);
+  const signIn = initial?.sign_in.id ?? null;
   useEffect(() => { onSession?.(signIn); }, [signIn, onSession]);
   const [starting, setStarting] = useState(false);
   const codeField = useRef<HTMLInputElement>(null);
   const [hasCode, setHasCode] = useState(false);
-  const [submittingCode, setSubmittingCode] = useState(false);
+  const [sending, setSending] = useState<'code' | 'cancel' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [tierProblem, setTierProblem] = useState<TierProblem | null>(null);
   const reportAtBefore = useRef<string | undefined>(undefined);
   const { data, isError } = useQuery({
     queryKey: [PAGE, 'sign-in', signIn],
-    queryFn: () => api<{ sign_in: SignInView }>(`${SIGN_INS}/${encodeURIComponent(signIn!)}`),
+    queryFn: ({signal}) => api<Answer>(sessionUrl(signIn!), {signal}),
+    initialData: initial ?? undefined,
     enabled: signIn !== null,
     gcTime: 0,
     refetchInterval: (query) => (query.state.data && !signInLive(query.state.data.sign_in.state) ? false : SIGN_IN_POLL_MS),
   });
   const view = signIn === null ? undefined : data?.sign_in;
+  useEffect(() => {
+    const input = codeField.current;
+    if (!input) return;
+    const viewport = window.visualViewport ?? window;
+    const reveal = () => {
+      if (document.activeElement === input) input.scrollIntoView({block:'center', behavior:'instant'});
+    };
+    viewport.addEventListener('resize', reveal);
+    return () => viewport.removeEventListener('resize', reveal);
+  }, [view?.accepts_code, view?.state, isError]);
   const autoOpenedUrl = useRef<string | null>(null);
   useEffect(() => {
     if (view?.state !== 'waiting' || !view.url || !isTychoDesktop()) return;
@@ -94,8 +110,10 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     openExternalUrl(view.url);
   }, [view?.state, view?.url]);
   // What to cancel when the steps go away: the sign-in as last read, while it is under way.
-  const live = useRef<SignInView | undefined>(undefined);
-  useEffect(() => { live.current = view && signInLive(view.state) ? view : undefined; }, [view]);
+  const live = useRef<{ id: string; stopping: boolean } | null>(null);
+  useEffect(() => {
+    if (view && !signInLive(view.state) && live.current?.id === view.id) live.current = null;
+  }, [view]);
   // Whether these steps are still open: a start answered after they closed is cancelled at once.
   const active = useRef(false);
   useEffect(() => {
@@ -103,7 +121,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     return () => {
       active.current = false;
       const held = live.current;
-      if (held) void post(`${SIGN_INS}/${encodeURIComponent(held.id)}/cancel`).catch(() => undefined);
+      if (held && !held.stopping) stopOnExit(held.id);
     };
   }, []);
   const machine = page.machines.find((each) => each.id === (view?.machine ?? machineId));
@@ -162,14 +180,14 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     setGaveUp(false);
     setError(null);
     try {
-      const answer = await post<{ sign_in: SignInView }>(SIGN_INS, { machine: machineId, executor, ...repair, ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
+      const answer = await post<Answer>(SIGN_INS, { machine: machineId, executor, ...repair, ...(fixedMachine ? { machine_uid: fixedMachine.uid } : {}) });
       if (!active.current) {
-        void post(`${SIGN_INS}/${encodeURIComponent(answer.sign_in.id)}/cancel`).catch(() => undefined);
+        if (signInLive(answer.sign_in.state)) stopOnExit(answer.sign_in.id);
         return;
       }
-      live.current = signInLive(answer.sign_in.state) ? answer.sign_in : undefined;
-      client.setQueryData([PAGE, 'sign-in', answer.sign_in.id], answer);
-      setSignIn(answer.sign_in.id);
+      live.current = signInLive(answer.sign_in.state) ? {id:answer.sign_in.id, stopping:false} : null;
+      setSending(null);
+      setSignIn(answer);
     } catch (refused) {
       setError(humanizeDisplayPath(messageOf(refused)));
     } finally {
@@ -177,34 +195,36 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     }
   }
 
-  async function submitCode(): Promise<void> {
-    if (!view) return;
-    const value = codeField.current?.value ?? '';
+  async function send(action: 'code' | 'cancel'): Promise<void> {
+    const session = live.current;
+    if (!session || session.id !== view?.id || sending || session.stopping) return;
+    const code = codeField.current?.value;
     if (codeField.current) codeField.current.value = '';
     setHasCode(false);
-    setSubmittingCode(true);
+    setSending(action);
     setError(null);
+    session.stopping = action === 'cancel';
     try {
-      const answer = await post<{ sign_in: SignInView }>(`${SIGN_INS}/${encodeURIComponent(view.id)}/code`, { code: value });
-      client.setQueryData([PAGE, 'sign-in', view.id], answer);
+      const answer = await (session.stopping ? stop(session.id) : post<Answer>(sessionUrl(session.id) + '/code', {code}));
+      const next = answer?.sign_in;
+      if (next?.id !== session.id || (!signInEnded(next.state) && (session.stopping || next.state !== 'exchanging')))
+        throw new Error(t('mach.repair.lostSession'));
+      if (!active.current || live.current !== session) return;
+      const queryKey = [PAGE, 'sign-in', session.id];
+      const current = client.getQueryData<Answer>(queryKey)?.sign_in;
+      // A poll can finish first, or still hold a response from before this write.
+      if (!current || !signInLive(current.state)) return;
+      void client.cancelQueries({queryKey, exact:true});
+      if (!signInLive(next.state)) live.current = null;
+      client.setQueryData(queryKey, answer);
     } catch (refused) {
-      setError(messageOf(refused));
+      if (live.current !== session) return;
+      if (!active.current && session.stopping) stopOnExit(session.id);
+      else setError(messageOf(refused));
     } finally {
-      setSubmittingCode(false);
+      session.stopping = false;
+      if (live.current === session) setSending(null);
     }
-  }
-
-  async function cancel(): Promise<void> {
-    if (!view) return;
-    const answer = await post<{ sign_in: SignInView }>(`${SIGN_INS}/${encodeURIComponent(view.id)}/cancel`).catch((refused: unknown) => {
-      setError(messageOf(refused));
-      return undefined;
-    });
-    if (!answer) return;
-    const queryKey = [PAGE, 'sign-in', view.id];
-    // A poll started before cancellation must not restore the old confirmation code.
-    await client.cancelQueries({ queryKey, exact: true });
-    client.setQueryData(queryKey, answer);
   }
 
   // The machine's own login of this executor: its tiers, saved under its machine.
@@ -261,6 +281,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
     );
   }
 
+  const cancelButton = <Button variant="ghost" disabled={!!sending} onClick={() => void send('cancel')}>{t('mach.signIn.cancelAttempt')}</Button>;
   return (
     <div className="grid gap-4">
       <p role="status" className={view.state === 'failed' ? 'text-failed-foreground' : undefined}>
@@ -286,7 +307,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
         </Callout>
       ) : null}
       {view.state === 'waiting' && view.url && view.accepts_code ? (
-        <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
+        <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void send('code'); }}>
           <Callout tone="plain" className="grid gap-3">
             <p>{t('mach.signIn.oauthInstructions')}</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -302,20 +323,20 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSes
                 spellCheck={false}
                 className="font-mono text-xs"
                 ref={codeField} type="password"
-                disabled={submittingCode}
+                disabled={!!sending}
                 onChange={(event) => setHasCode(event.target.value.trim() !== '')}
               />
             </Field>
           </Callout>
           <DialogActions>
-            <Button variant="ghost" disabled={submittingCode} onClick={() => void cancel()}>{t('mach.signIn.cancelAttempt')}</Button>
-            <Button type="submit" variant="primary" disabled={submittingCode || !hasCode}>{submittingCode ? t('mach.signIn.submittingCode') : t('mach.signIn.submitCode')}</Button>
+            {cancelButton}
+            <Button type="submit" variant="primary" disabled={!!sending || !hasCode}>{sending === 'code' ? t('mach.signIn.submittingCode') : t('mach.signIn.submitCode')}</Button>
           </DialogActions>
         </form>
       ) : null}
       {view.state === 'exchanging' ? <Note role="status">{t('mach.signIn.exchanging')}</Note> : null}
       {signInLive(view.state) && !(view.state === 'waiting' && view.accepts_code) ? (
-        <DialogActions><Button variant="ghost" onClick={() => void cancel()}>{t('mach.signIn.cancelAttempt')}</Button></DialogActions>
+        <DialogActions>{cancelButton}</DialogActions>
       ) : null}
       {view.state === 'failed' || view.state === 'cancelled' ? (
         <DialogActions>

@@ -12,6 +12,8 @@ Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io
 
 In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Numbers show machine priority. The machine you just unchecked stays below the selected machines. Press Space to select it again. Changing machines updates the availability of a pinned login. Discard the old code if you cancel sign-in.
 
+On a phone, scroll a long sign-in title to check the machine. Tap **Cancel sign-in** once. If you close the dialog before the outcome is clear, check the original machine before starting again.
+
 On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead.
 
 You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.

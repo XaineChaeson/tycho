@@ -26,6 +26,7 @@ export type QueryDomain =
   | 'projects'
   | 'projectRuntime'
   | 'approvals'
+  | 'sign-in'
   | 'accounts'
   | 'machines'
   | 'quota'
@@ -90,6 +91,8 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
       return scope.taskId
         ? [approvalsQuery.queryKey, sidebarProjectsQuery.queryKey, taskQuery(scope.taskId).queryKey]
         : [approvalsQuery.queryKey, sidebarProjectsQuery.queryKey];
+    case 'sign-in':
+      return [[PAGE, 'sign-in']];
     case 'accounts':
       return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':

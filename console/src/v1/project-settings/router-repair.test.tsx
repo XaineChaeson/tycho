@@ -444,3 +444,154 @@ test('offline targets only inspect local logins when project scope depends on th
   expect(screen.getByText(/项目未允许这台机器/)).toBeVisible();
   expect(screen.queryByRole('button',{name:'重新核对'})).toBeNull();
 });
+
+const stopPath = '/api/sign-ins/s/cancel';
+const stopped = {sign_in:{...waiting,state:'cancelled',url:null,code:null}};
+
+test.each(['double','close','unknown','incomplete','foreign','refused','switch'])('one stop per live session with a held cancellation response: %s', async mode => {
+  holdClock();
+  const firstStop = deferred();
+  let stops = 0, starts = 0;
+  const {calls, user, unmount, client} = setup(target(), call => {
+    if (call.path === '/api/sign-ins') return {sign_in: ++starts === 1 ? waiting : {...waiting,id:'other',code:'NEW'}};
+    if (call.path === stopPath) return ++stops === 1 ? firstStop.promise : stopped;
+  });
+  const open = () => user.click(screen.getByRole('button',{name:'在此机授权'}));
+  const cancel = () => screen.getByRole('button',{name:'取消这次登录'});
+  await open();
+  await user.click(cancel());
+  if (mode === 'double') await user.click(cancel());
+  if (['close','unknown','incomplete','foreign'].includes(mode)) unmount();
+  if (mode === 'switch') {
+    await user.keyboard('{Escape}');
+    await open();
+    expect(screen.getByText('NEW')).toBeVisible();
+  }
+  const inFlight = stops;
+  if (mode === 'unknown' || mode === 'refused') firstStop.reject(refusal('取消未送达'));
+  else if (mode === 'incomplete') firstStop.resolve({sign_in:{id:'s'}});
+  else if (mode === 'foreign') firstStop.resolve({sign_in:{...stopped.sign_in,id:'other'}});
+  else firstStop.resolve(stopped);
+  await pass();
+  if (mode === 'refused') {
+    expect(screen.getByText('取消未送达')).toBeVisible();
+    await user.click(cancel());
+    await pass();
+    unmount();
+  }
+  if (mode === 'switch') {
+    expect(screen.getByText('NEW')).toBeVisible();
+    expect(client.getQueryData(['page','sign-in','s'])).toBeUndefined();
+    unmount();
+    expect(calls.at(-1)?.path).toBe('/api/sign-ins/other/cancel');
+  }
+  expect(inFlight).toBe(1);
+  expect(stops).toBe(['unknown','incomplete','foreign','refused'].includes(mode) ? 2 : 1);
+});
+
+test.each(['poll','close','done'])('an old code response cannot rewind a sign-in: %s', async mode => {
+  holdClock();
+  const oauth = {sign_in:{...waiting,code:null,accepts_code:true}};
+  const poll = deferred(), code = deferred();
+  const {calls,user,client,unmount} = setup(target(), call => {
+    if (call.path === '/api/sign-ins') return oauth;
+    if (call.path === '/api/sign-ins/s') return poll.promise;
+    if (call.path.endsWith('/code')) return code.promise;
+    if (call.path === stopPath) return stopped;
+  });
+  await user.click(screen.getByRole('button',{name:'在此机授权'}));
+  await pass(1000);
+  await user.type(screen.getByLabelText('授权码'),'SYNTHETIC');
+  await user.click(screen.getByRole('button',{name:'提交授权码'}));
+  if (mode === 'close') unmount();
+  if (mode === 'done') {
+    poll.resolve({sign_in:{...waiting,state:'done',code:null,url:null}});
+    await pass();
+  }
+  code.resolve({sign_in:{...waiting,state:'exchanging',code:null,url:null}});
+  await pass();
+  if (mode !== 'done') {
+    poll.resolve(oauth);
+    await pass();
+  }
+  expect(screen.queryByLabelText('授权码')).toBeNull();
+  expect(client.getQueryData<{sign_in:{state:string}}>(['page','sign-in','s'])?.sign_in.state)
+    .toBe(mode === 'close' ? undefined : mode === 'done' ? 'done' : 'exchanging');
+  if (mode !== 'close') unmount();
+  expect(calls.filter(c => c.path === stopPath)).toHaveLength(mode === 'done' ? 0 : 1);
+});
+
+test('a pending write from a failed login neither locks nor releases the next attempt', async () => {
+  holdClock();
+  const old = deferred(), current = deferred();
+  const machine = target();
+  const page = {...ACCOUNTS_PAGE, invites:[], machines:[machine]} as unknown as AccountsAndMachines;
+  let started = 0;
+  const {calls} = serve(call => {
+    if (call.path === '/api/sign-ins') return {sign_in:++started === 1 ? waiting : {...waiting,id:'second',code:'NEXT'}};
+    if (call.path === stopPath) return old.promise;
+    if (call.path === '/api/sign-ins/s') return {sign_in:{...waiting,state:'failed'}};
+    if (call.path === '/api/sign-ins/second/cancel') return current.promise;
+  });
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}})}>
+    <MachineSignInSteps executor={executor} page={page} fixedMachine={machine} busy={false} onBack={()=>{}} onDone={()=>{}}/>
+  </QueryClientProvider>);
+  const cancel = () => screen.getByRole('button',{name:'取消这次登录'});
+  await user.click(screen.getByRole('button',{name:'开始登录'}));
+  await user.click(cancel());
+  await pass(1000);
+  await user.click(screen.getByRole('button',{name:'再试一次'}));
+  expect(screen.getByText('NEXT')).toBeVisible();
+  expect(cancel()).toBeEnabled();
+  await user.click(cancel());
+  old.reject(refusal('旧会话失败'));
+  await pass();
+  expect(screen.queryByText('旧会话失败')).toBeNull();
+  expect(cancel()).toBeDisabled();
+  expect(calls.at(-1)?.path).toBe('/api/sign-ins/second/cancel');
+  current.resolve({sign_in:{...stopped.sign_in,id:'second'}});
+  await pass();
+});
+
+test('resize only reveals the focused one-time code field', async () => {
+  const {user} = setup(target(), () => ({sign_in:{...waiting,code:null,accepts_code:true}}));
+  await user.click(screen.getByRole('button',{name:'在此机授权'}));
+  const input = await screen.findByLabelText('授权码');
+  let reveals = 0;
+  input.scrollIntoView = () => {reveals++;};
+  const resize = () => (window.visualViewport ?? window).dispatchEvent(new Event('resize'));
+  await user.click(input);
+  resize();
+  expect(reveals).toBe(1);
+  input.blur();
+  resize();
+  expect(reveals).toBe(1);
+});
+
+test.each(['current','old host','changed','registration','different job','invalidated'])(
+  'an install response can supply current progress without replacing a newer fleet: %s', async mode => {
+    const pending = deferred();
+    const key = 'test/codex';
+    const running = {...queued, state:'updating', id:mode === 'different job' ? 'other' : queued.id,
+      machine_uid:mode === 'registration' ? 'retired' : queued.machine_uid};
+    const status = {...fleet, active_by_key:{[key]:running}};
+    let received = false;
+    const {user, reads, client, calls} = setup(target(missing), call => {
+      if (call.path === run) return pending.promise;
+      if (received && call.path === '/api/executors/updates')
+        return {...fleet,active_by_key:{[key]:{...queued,state:'reconciling'}}};
+    });
+    await user.click(await screen.findByRole('button',{name:'安装并授权'}));
+    expect(await screen.findByText('正在提交安装请求…')).toBeVisible();
+    const before = reads.length;
+    if (mode === 'changed') client.setQueryData(executorUpdatesQuery.queryKey, {...fleet,active_by_key:{[key]:done}});
+    if (mode === 'invalidated') await client.invalidateQueries({queryKey:executorUpdatesQuery.queryKey,refetchType:'none'});
+    received = true;
+    pending.resolve({queued:[queued],status:mode === 'old host' ? undefined : status});
+    const expected = mode === 'current' ? 'updating' : 'reconciling';
+    await waitFor(() => expect(client.getQueryData<typeof status>(executorUpdatesQuery.queryKey)?.active_by_key[key]?.state).toBe(expected));
+    expect(reads.slice(before)).toEqual(mode === 'current' ? [] : ['/api/executors/updates']);
+    expect(calls.map(c => c.path)).toEqual([run]);
+    if (mode === 'current') expect(await screen.findByText('安装中')).toBeVisible();
+  });

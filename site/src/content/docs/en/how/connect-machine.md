@@ -67,6 +67,8 @@ In **Execution & Models**, choose the account and location in either order. **Fo
 
 After you pin a login, check the original machine name below the account field when available. If the label starts with **Unavailable**, check the machine and location before choosing another login or restoring inheritance. Adding or removing a machine updates the availability of a pinned login. Once cancellation is confirmed, the old code stays hidden. If sign-in finished on the machine at the same time, recheck its status.
 
+On a phone, scroll the long title separately to check the full machine name. The close button stays at the top right. After submitting a code, wait for verification. Tap **Cancel sign-in** once to stop. If cancellation fails, retry in the open dialog. Closing it also requests cancellation of that attempt. Use a new code for the next sign-in.
+
 You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.
 
 If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. Inherited actions appear only for a verified subscription chosen upstream and allowed by the project. Automatic dispatch still chooses an account per turn. If the identity is unknown, recheck the machine. Before replacing a different login, check who relies on it.

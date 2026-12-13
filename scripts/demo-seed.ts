@@ -70,7 +70,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     FAKE_CLAUDE_TOOLS: JSON.stringify(tools.names.map((n: string) => `mcp__tycho__${n}`)),
   });
 
-  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点', "Build and GPU node") };
+  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点 · 上海研发中心一号工作站', "Build and GPU node · Shanghai engineering workstation 1") };
   const macMachine = { ...testMachine('macbook-pro'), host: 'macbook-pro', note: s('随身开发与跨模型审阅节点', "Development and independent review") };
   const winMachine = { ...testMachine('win-workstation'), host: 'win-workstation', note: s('桌面端与本地验证工作站', "Desktop verification workstation") };
 

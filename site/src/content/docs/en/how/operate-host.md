@@ -141,4 +141,6 @@ Before rollback, pause automatic updates and settle pending installations and au
 
 After upgrading, open agent settings on a phone. Check that **Execution & Models** and **Sub-Leads & Channels** are directly accessible. Verify the inherited source or the pinned machine. If you still see the old horizontal strip, save any edits and reload the Console. This check requires no new installation or authorization. If cancellation and sign-in finish together, check the original machine again and discard the old code.
 
+Check the sign-in close button and the code field above the phone keyboard. Progress notifications only prompt a fresh read. Polling continues if the stream drops. If you close before cancellation is confirmed, check the original machine before starting again.
+
 Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.

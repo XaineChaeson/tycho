@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
-import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
+import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
@@ -25,7 +25,7 @@ interface Target {
   disabled?: boolean;
 }
 
-type Receipt = {queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
+type Receipt = {status?: ExecutorFleetStatus; queued: ExecutorUpdateJobView[]; authorize_job?: string; authorize_once?: string};
 
 function Install({ projectId, machine, selected, placement, inherit, scope, disabled, report, plan, refresh, both, pending, begin, finish }: Target & {
   report?: MachineExecutor;
@@ -41,7 +41,8 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
   const {executor} = selected;
   const fleet = useQuery({...executorUpdatesQuery, retry:false});
   const admission = fleet.data?.admission;
-  const current = fleet.data?.active_by_key?.[jobKey(machine.id, executor)];
+  const key = jobKey(machine.id, executor);
+  const current = fleet.data?.active_by_key?.[key];
   const job = current?.machine_uid === machine.uid ? current : undefined;
   // The ref invalidates an in-flight read synchronously, even before React renders the cancellation.
   const intent = useRef<string | null>(null);
@@ -50,7 +51,11 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
     intent.current = null;
     begin(false);
   }
+  const bound = (j: ExecutorUpdateJobView) => j.machine_uid === machine.uid && j.machine_id === machine.id &&
+    j.node_id === machine.node.node_id && j.executor === executor && j.install_project === projectId &&
+    j.plan?.key === plan.key && j.plan.method === plan.method && j.before_version === null && j.trigger === 'manual';
   const install = useMutation({
+    onMutate: () => client.getQueryState(executorUpdatesQuery.queryKey),
     // Never park a write to send after reconnect, when the owner may have changed targets.
     networkMode: 'always', retry: false, gcTime: 0,
     mutationFn: () => post<Receipt>('/api/executors/updates/run', {
@@ -61,7 +66,16 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
       await refresh(true);
       return {queued:[]} as Receipt;
     }),
-    onSettled: async () => { if (onlineManager.isOnline()) await fleet.refetch(); },
+    onSettled: async (answer, _error, _input, before) => {
+      if (!onlineManager.isOnline()) return;
+      // The POST includes a snapshot. A concurrent read or invalidation takes precedence.
+      const status = answer?.status;
+      const running = status?.active_by_key?.[key];
+      if (before?.fetchStatus === 'idle' && !before.isInvalidated && before === client.getQueryState(executorUpdatesQuery.queryKey)
+        && status?.admission && running?.state === 'updating' && bound(running) && running.id === answer?.queued?.[0]?.id)
+        client.setQueryData(executorUpdatesQuery.queryKey, status);
+      else await fleet.refetch();
+    },
   });
   const receipt = install.data;
   const queued = receipt?.queued?.[0];
@@ -99,9 +113,6 @@ function Install({ projectId, machine, selected, placement, inherit, scope, disa
       if (!active) return;
       const at = intent.current;
       intent.current = null;
-      const bound = (j: ExecutorUpdateJobView) => j.machine_uid === machine.uid && j.machine_id === machine.id &&
-        j.node_id === machine.node.node_id && j.executor === executor && j.install_project === projectId &&
-        j.plan?.key === plan.key && j.plan.method === plan.method && j.before_version === null && j.trigger === 'manual';
       if (!ok || !at || !queued || receipt?.queued.length !== 1 || !receipt.authorize_once ||
         receipt.authorize_job !== job.id || !bound(job) || !bound(queued) || !job.updated || job.method !== plan.method ||
         !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return finish();

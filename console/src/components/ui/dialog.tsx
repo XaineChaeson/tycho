@@ -19,11 +19,12 @@ const WINDOW = [
   'rounded-2xl bg-raised text-sm shadow-dialog wrap-anywhere data-[state=open]:animate-rise-in',
 ].join(' ');
 
-function CloseButton() {
+function CloseButton({ dialog = false }: { dialog?: boolean }) {
   const { t } = useI18n();
   return (
     <DialogPrimitive.Close asChild>
-      <Button variant="ghost" size="icon-sm" aria-label={t('common.close')} className="-mr-1.5 flex-none"><X /></Button>
+      <Button variant="ghost" size={dialog ? 'icon' : 'icon-sm'} aria-label={t('common.close')}
+        className={cn('-mr-1.5 flex-none', dialog && 'max-sm:size-11 rounded-sm')}><X /></Button>
     </DialogPrimitive.Close>
   );
 }
@@ -39,13 +40,15 @@ function DialogContent({ title, description, footer, className, children, contai
   return (
     <DialogPrimitive.Portal container={container}>
       <DialogPrimitive.Overlay className={OVERLAY} />
-      <DialogPrimitive.Content data-slot="dialog" className={cn(WINDOW, 'max-w-[480px]', className)} {...(description ? {} : { 'aria-describedby': undefined })} {...props}>
+      <DialogPrimitive.Content data-slot="dialog" className={cn(WINDOW, 'max-w-[480px]',
+        'w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]',
+        'max-h-[min(88dvh,760px,100dvh_-_2_*_max(env(safe-area-inset-top),env(safe-area-inset-bottom)))]', className)} {...(description ? {} : { 'aria-describedby': undefined })} {...props}>
         <header className="flex flex-none items-start justify-between gap-4 px-5 pt-4 pb-1">
-          <div className="min-w-0">
+          <div className="max-h-[min(4lh,25dvh)] min-w-0 overflow-y-auto overscroll-contain">
             <DialogPrimitive.Title className="text-base font-semibold">{title}</DialogPrimitive.Title>
             {description ? <DialogPrimitive.Description className="mt-1 text-muted-foreground">{description}</DialogPrimitive.Description> : null}
           </div>
-          <CloseButton />
+          <CloseButton dialog />
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-5">{children}</div>
         {footer ? <footer className="flex flex-none flex-wrap justify-end gap-2 border-t border-border px-5 py-3">{footer}</footer> : null}

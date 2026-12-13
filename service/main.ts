@@ -598,7 +598,10 @@ export async function startService(options: ServiceOptions) {
     });
     // Sign-ins of an executor run on a machine itself (docs/design/native-login.md): memory
     // only, like the Claude login sessions, and given up with the service.
+    const rawStream = createStream();
+    const publishChanged = (payload: SseChangedPayload = {}) => rawStream.publish('changed', payload);
     const signIns = createSignIns({
+      onChange: () => publishChanged({domains:['sign-in']}),
       ledger,
       nodes,
       executors: adapters,
@@ -663,7 +666,6 @@ export async function startService(options: ServiceOptions) {
         )
         : [];
     };
-    let publishChanged: (payload?: SseChangedPayload) => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
     github = createGitHubService({ dataDir, ledger });
@@ -914,7 +916,6 @@ export async function startService(options: ServiceOptions) {
         materialTtlMs: materialTtlMs(),
       }),
     });
-    const rawStream = createStream();
     const stream: typeof rawStream = {
       get size() {
         return rawStream.size;
@@ -930,7 +931,6 @@ export async function startService(options: ServiceOptions) {
       detach: rawStream.detach,
       close: rawStream.close,
     };
-    publishChanged = (payload) => stream.publish('changed', payload ?? {});
     const loginToken = randomBytes(32).toString('hex');
     const shutdownToken = randomBytes(32).toString('hex');
     const identity: Instance = { pid: process.pid, version: programVersion(), program_dir: PROGRAM_DIR, started_at: new Date().toISOString() };

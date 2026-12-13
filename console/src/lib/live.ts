@@ -36,6 +36,7 @@ const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
   projects: ['projects'],
   agents: ['projects'],
   approvals: ['approvals'],
+  'sign-in': ['sign-in'],
   accounts: ['accounts'],
   machines: ['machines'],
   nodes: ['machines'],
@@ -74,9 +75,7 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
 }
 
 function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
-  const extra: QueryKey[] = [];
-  if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
-  return extra;
+  return domains.includes('quota') || domains.includes('accounts') ? [[PAGE, 'v1-quota']] : [];
 }
 
 function loadTaskDrafts(): Map<string, string> {
