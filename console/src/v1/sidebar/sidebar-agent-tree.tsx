@@ -531,6 +531,7 @@ export function SidebarAgentTree({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            id="sidebar-new-group"
             onClick={(event) => onOpenNewGroup(event.currentTarget)}
             aria-label={t('v1.sidebar.newGroup')}
             title={t('v1.sidebar.newGroup')}
@@ -540,6 +541,7 @@ export function SidebarAgentTree({
           </button>
           <button
             type="button"
+            id="sidebar-new-agent"
             onClick={(event) => onOpenNewAgent(event.currentTarget)}
             aria-label={t('v1.shell.newAgent')}
             title={t('v1.shell.newAgent')}
@@ -777,6 +779,7 @@ export function SidebarAgentTree({
       {projects && projects.length === 0 ? (
         <button
           type="button"
+          id="sidebar-first-agent"
           onClick={(event) => onOpenNewAgent(event.currentTarget)}
           className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2.5 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
         >

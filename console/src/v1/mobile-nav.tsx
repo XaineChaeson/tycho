@@ -14,6 +14,7 @@ export function MobileNavigation() {
       <button
         type="button"
         aria-label={t('v1.shell.openNav')}
+        id="open-navigation"
         aria-haspopup="dialog"
         onClick={event => {
           // Touch activation does not always focus the invoker for native dialog restoration.

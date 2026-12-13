@@ -7,6 +7,7 @@ import { Field } from '@/components/bits';
 import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { SidebarProject } from '@/lib/queries';
+import { focusInvoker } from '../use-navigation-drawer';
 import { V1Button, V1ConfirmDialog } from '../primitives.tsx';
 
 export type SidebarGroupDialogState =
@@ -103,7 +104,7 @@ export function SidebarGroupNameDialog({
           onCloseAutoFocus={event => {
             if (state.kind === 'create') {
               event.preventDefault();
-              state.trigger.focus();
+              focusInvoker(state.trigger);
             }
           }}
           title={title}

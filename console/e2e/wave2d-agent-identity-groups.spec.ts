@@ -457,3 +457,63 @@ test('mobile navigation keeps tab and drawer edges tappable at large type', asyn
     await browser.close();
   }
 });
+
+// Nested scrollports used to leave less than two project rows, even in landscape.
+test('short navigation scrolls continuously from global links to the last agent and management', async ({ browser }) => {
+  const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true });
+  try {
+    await page.goto('/#/agents/' + stage.ids.core + '/chat');
+    const drawer = page.locator('dialog[open]');
+    for (const viewport of [{ width: 320, height: 640 }, { width: 800, height: 360 }]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: '打开导航' }).tap();
+      const list = drawer.getByRole('navigation', { name: '智能体' });
+      const last = list.locator('[data-sidebar-agent] a').last();
+      await expect(last).toBeAttached();
+      expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await drawer.locator('#sidebar-language').scrollIntoViewIfNeeded();
+      await expect(drawer.getByRole('link', { name: '系统' })).toBeInViewport({ ratio: 1 });
+      await drawer.getByRole('button', { name: '关闭导航' }).tap();
+      await expect(drawer).toBeHidden();
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+for (const name of ['新建分组', '新建智能体']) {
+  test(name + ' preserves unsaved input and returns focus across the sidebar breakpoint', async ({ browser }) => {
+    const page = await browser.newPage({
+      baseURL: stage.url, storageState: signedIn, isMobile: true, hasTouch: true, viewport: { width: 839, height: 800 },
+    });
+    try {
+      await page.goto('/#/agents/' + stage.ids.core + '/chat');
+      await page.getByRole('button', { name: '打开导航' }).tap();
+      const trigger = page.getByRole('button', { name, exact: true });
+      await trigger.tap();
+      const input = page.locator('[data-slot=dialog] input').first();
+      await input.fill('尚未提交');
+      await page.setViewportSize({ width: 840, height: 800 });
+      await expect(page.locator('[data-slot=v1-sidebar]')).toBeVisible();
+      await expect(input).toBeInViewport();
+      await expect(input).toHaveValue('尚未提交');
+      await expect(input).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(trigger).toBeInViewport({ ratio: 1 });
+      await trigger.tap();
+      await input.fill('返回手机');
+      await page.setViewportSize({ width: 839, height: 800 });
+      const open = page.locator('#open-navigation');
+      await expect(open).toBeVisible();
+      await expect(input).toHaveValue('返回手机');
+      await page.keyboard.press('Escape');
+      await expect(open).toBeFocused();
+    } finally {
+      await page.close();
+    }
+  });
+}

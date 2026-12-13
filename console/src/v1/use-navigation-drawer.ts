@@ -1,17 +1,26 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 
-export function useNavigationDrawer() {
+// Crossing the breakpoint replaces the trigger, sometimes inside a now-closed drawer.
+export function focusInvoker(trigger: HTMLElement | null) {
+  if (!trigger) return;
+  if (trigger.isConnected) trigger.focus();
+  else (document.getElementById('open-navigation') ?? document.getElementById(trigger.id))?.focus();
+}
+
+export function useNavigationDrawer(overlayOpen: boolean) {
   const location = useLocation();
   const [media] = useState(() => matchMedia('(width < 840px)'));
-  const [inDrawer, setInDrawer] = useState(media.matches);
+  const [narrow, setNarrow] = useState(media.matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Changing a portal container remounts its form and loses unsaved edits.
+  const inDrawer = narrow || (drawerOpen && overlayOpen);
   const drawerRef = useRef<HTMLDialogElement>(null);
   const closeDrawerBtnRef = useRef<HTMLButtonElement>(null);
   const language = location.pathname === '/system' && new URLSearchParams(location.search).get('setting') === 'ui.locale';
 
   useLayoutEffect(() => {
-    const sync = () => setInDrawer(media.matches);
+    const sync = () => setNarrow(media.matches);
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   }, [media]);

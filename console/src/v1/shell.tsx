@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigationDrawer } from './use-navigation-drawer';
+import { focusInvoker, useNavigationDrawer } from './use-navigation-drawer';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
 import { EMPTY_SIDEBAR_GROUPS } from '@shared/agent-identity.ts';
@@ -205,7 +205,6 @@ export function V1Shell() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>(readExpandedAgents);
   const [dormantOpenByAgent, setDormantOpenByAgent] = useState<Record<string, boolean>>({});
-  const { inDrawer, drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef } = useNavigationDrawer();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [recentTargets, setRecentTargets] = useState<PaletteTarget[]>([]);
   const dialogInvoker = useRef<HTMLElement | null>(null);
@@ -217,6 +216,8 @@ export function V1Shell() {
   const [identityTarget, setIdentityTarget] = useState<SidebarProject | null>(null);
   const [groupDialog, setGroupDialog] = useState<SidebarGroupDialogState | null>(null);
   const [dissolveTarget, setDissolveTarget] = useState<{ category: string; count: number } | null>(null);
+  const overlayOpen = paletteOpen || creatingAgent || identityTarget !== null || groupDialog !== null || dissolveTarget !== null;
+  const { inDrawer, drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef } = useNavigationDrawer(overlayOpen);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const sidebarOrg = useSidebarOrganization();
 
@@ -453,6 +454,7 @@ export function V1Shell() {
         <div className="flex flex-none items-center gap-1">
           <button
             type="button"
+            id="sidebar-palette"
             onClick={event => openShellDialog(setPaletteOpen, event.currentTarget)}
             aria-label={t('v1.shell.commandTrigger')}
             title={t('v1.shell.commandTrigger')}
@@ -476,7 +478,7 @@ export function V1Shell() {
       </div>
 
       {/* Scrollable nav region */}
-      <div className="flex min-h-72 flex-1 flex-col px-2 py-2 shell:min-h-0 shell:py-3">
+      <div className="v1-sidebar-body flex min-h-0 flex-1 flex-col px-2 py-2 shell:py-3">
 
         <nav aria-label={t('v1.shell.sectionGlobal')} className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1">
@@ -631,7 +633,7 @@ export function V1Shell() {
             if (event.target === event.currentTarget) setDrawerOpen(false);
           }}
           onCancel={event => {
-            if (paletteOpen || creatingAgent || identityTarget !== null || groupDialog !== null || dissolveTarget !== null) {
+            if (overlayOpen) {
               event.preventDefault();
             } else {
               setDrawerOpen(false);
@@ -675,11 +677,11 @@ export function V1Shell() {
             setRecentTargets(items => [target, ...items.filter(item => item.path !== target.path)].slice(0, 6));
           }}
           container={container}
-          onDismiss={() => dialogInvoker.current?.focus()}
+          onDismiss={() => focusInvoker(dialogInvoker.current)}
           onNewProject={() => setCreatingAgent(true)} />}
         {creatingAgent && <NewProjectDialog
           container={container}
-          onCloseAutoFocus={event => { event.preventDefault(); dialogInvoker.current?.focus(); }}
+          onCloseAutoFocus={event => { event.preventDefault(); focusInvoker(dialogInvoker.current); }}
           open={creatingAgent}
           onOpenChange={setCreatingAgent}
           title={t('v1.shell.newAgent')}
