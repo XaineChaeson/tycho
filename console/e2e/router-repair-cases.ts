@@ -165,6 +165,14 @@ test.describe('Repair on a touch screen', () => {
           await candidate.uncheck();
           await expect(save).toBeDisabled();
           await expect(page.getByRole('status').filter({hasText:'请至少勾选一台候选机器。'}).first()).toBeVisible();
+          if (lead) {
+            const footer = page.getByRole('dialog').locator('footer');
+            await footer.locator('span[role=status], button').evaluateAll(elements => {
+              for (const element of elements) (element as HTMLElement).style.fontSize = '20px';
+            });
+            const cancel = footer.getByRole('button', {name:'取消'});
+            expect((await save.boundingBox())!.y).toBeCloseTo((await cancel.boundingBox())!.y, 0);
+          }
           await candidate.check();
           await expect(save).toBeEnabled();
           await expect(policy).toHaveValue('fallback_host');

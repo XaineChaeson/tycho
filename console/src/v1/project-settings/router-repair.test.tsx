@@ -396,6 +396,22 @@ test.each([null, 'lead'])('inheritance on %s uses the saved upstream choice and 
   expect(screen.getByRole('button',{name:'替换本机登录'})).toBeVisible();
 });
 
+test.each(['preflight', 'empty queue'])('a refused install rereads an expired machine report (%s)', async reason => {
+  const after = target(missing);
+  after.node.executors!.fresh = false;
+  const {user, calls, reads} = setup(target(missing), call => {
+    if (call.path === '/api/machines') return {machines:[after]};
+    if (call.path !== run) return;
+    if (reason === 'preflight') throw refusal('请重新核对机器报告。');
+    return {queued:[]};
+  }, false, false, false);
+  await user.click(await screen.findByRole('button', {name:'安装 Harness'}));
+  expect(await screen.findByText(/机器报告已过期/)).toBeVisible();
+  expect(screen.getByRole('button', {name:'安装 Harness'})).toBeDisabled();
+  expect(reads).toContain('/api/projects');
+  expect(calls.map(c => c.path)).toEqual([run]);
+});
+
 test('an explicit preflight refusal rechecks the project without replaying installation', async () => {
   const {user, calls, reads} = setup(target(missing), call => {
     if (call.path === run) throw refusal('继承的账号或授权已变化，请重新核对。');

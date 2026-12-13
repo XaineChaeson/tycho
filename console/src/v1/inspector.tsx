@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useBlocker } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
 
 interface InspectorProps {
@@ -39,7 +40,8 @@ function OpenInspector({ title, children, dirty, busy, error, saveBlocked, saveF
   }, [dirty]);
 
   const saveBar = (dirty || saveFeedback) && <>
-    <span role="status" className="me-auto min-w-0 text-xs leading-6 text-muted-foreground">
+    <span role="status" className={cn('me-auto min-w-0 text-xs leading-6 text-muted-foreground',
+      saveBlocked && 'flex-1 text-balance')}>
       {saveBlocked ?? saveFeedback ?? (dirty && !busy ? t('proj.settings.unsavedBarText') : null)}
     </span>
     {dirty && <>

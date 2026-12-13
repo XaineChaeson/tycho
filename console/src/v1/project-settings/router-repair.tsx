@@ -147,9 +147,8 @@ export function RouterRepair(target: Target) {
     mutationFn: ({install_request,plan}:{install_request:string; plan:ExecutorInstallPlan}) => post<Receipt>('/api/executors/updates/run', {
       executor, inherit, install_request, machine_ids: [machine.id], approvals: [[machine.uid, null, plan.key, 'install', projectId]],
       ...(both && {authorize:{account:selected.id, mode:placement.placement_mode, access:placement.local_access}}),
-    }).catch(async error => {
+    }).catch(error => {
       if (!(error instanceof ApiError && error.status === 400)) throw error;
-      await refresh(true);
       return {queued:[]} as Receipt;
     }),
     onSettled: async (answer, _error, _input, before) => {
@@ -160,6 +159,7 @@ export function RouterRepair(target: Target) {
       if (before?.fetchStatus === 'idle' && !before.isInvalidated && before === client.getQueryState(executorUpdatesQuery.queryKey)
         && status?.admission && running?.state === 'updating' && bound(running) && running.id === answer?.queued?.[0]?.id)
         client.setQueryData(executorUpdatesQuery.queryKey, status);
+      else if (answer?.queued?.length === 0) await refresh(false, true);
       else await updates.refetch();
     },
   });
