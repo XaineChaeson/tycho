@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
-import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, FolderOpen, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   folderDisplayTail,
   type FolderSourceImpact,
@@ -18,6 +17,7 @@ import { ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
 import { humanizeDisplayPath, V1Badge, V1Button } from '../primitives';
+import { MachineReplaceConfirmations, MachineReplaceHandoffs } from './machine-replace-handoffs';
 import { machineLabel } from './machine-status';
 import type { ReplacementTargetSpec } from './stale-registrations-section';
 
@@ -98,6 +98,8 @@ function MachineReplaceDialogBody({
   const [previewState, setPreviewState] = useState<{ requestKey: string; preview: MachineReplacementPreview } | null>(null);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [stagingScope, setStagingScope] = useState(false);
+  const [approvingProposalId, setApprovingProposalId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
   const [confirmL2, setConfirmL2] = useState(false);
@@ -215,11 +217,58 @@ function MachineReplaceDialogBody({
     && preview.can_apply
     && !loading
     && !applying
+    && !stagingScope
+    && approvingProposalId === null
     && !readOnly
     && !error
     && !staleConflict
     && !missingConfirmations,
   );
+
+  async function handleStageScopeProposals() {
+    if (!preview || stagingScope || applying || readOnly) return;
+    setStagingScope(true);
+    setError(null);
+    setStaleConflict(false);
+    const reqKey = currentRequestKey;
+    try {
+      const res = await post<{ preview: MachineReplacementPreview }>('/api/machines/replacement/preview', {
+        ...currentRequestPayload,
+        stage_machine_scope_proposals: true,
+        expected_plan_id: preview.plan_id,
+        expected_decision_hash: preview.decision_hash,
+        expected_state_fingerprint: preview.state_fingerprint,
+      });
+      setPreviewState({ requestKey: reqKey, preview: res.preview });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setStaleConflict(true);
+      }
+      setError(messageOf(err));
+    } finally {
+      setStagingScope(false);
+    }
+  }
+
+  async function handleApproveScopeProposal(proposalId: string) {
+    if (approvingProposalId || stagingScope || applying || readOnly) return;
+    setApprovingProposalId(proposalId);
+    setError(null);
+    setStaleConflict(false);
+    try {
+      await post(`/api/config-proposals/${encodeURIComponent(proposalId)}/approve`, {
+        note: t('mach.replace.scopeApproveNote'),
+      });
+      setRecheckNonce((n) => n + 1);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setStaleConflict(true);
+      }
+      setError(messageOf(err));
+    } finally {
+      setApprovingProposalId(null);
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -258,6 +307,7 @@ function MachineReplaceDialogBody({
             acknowledge_offline_output_risk: confirmOfflineRisk,
             confirm_widen_projects: widenIds,
             confirm_default_changes: defaultIds,
+            expected_plan_id: preview.plan_id,
             expected_decision_hash: preview.decision_hash,
             expected_state_fingerprint: preview.state_fingerprint,
           });
@@ -505,46 +555,17 @@ function MachineReplaceDialogBody({
                     </div>
                   ) : null}
 
-                  {/* Independent placement handoff notice (R-02: never mutated by replacement) */}
-                  {(preview.placement_handoffs?.length ?? 0) > 0 ? (
-                    <div className="grid gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--state-waiting)] bg-[var(--state-waiting-soft)] p-3">
-                      <div className="flex items-center gap-1.5 font-semibold text-[var(--fg-primary)]">
-                        <ShieldAlert className="size-3.5 flex-none text-[var(--state-waiting)]" aria-hidden="true" />
-                        <span>{t('mach.replace.placementHandoffTitle', { count: preview.placement_handoffs.length })}</span>
-                      </div>
-                      <p className="text-[11.5px] text-[var(--fg-secondary)]">{t('mach.replace.placementNote')}</p>
-                      <ul className="grid gap-1.5">
-                        {preview.placement_handoffs.map((handoff) => {
-                          const label = handoff.scope_kind === 'lead'
-                            ? `${handoff.project_name} / ${handoff.lead_name}`
-                            : handoff.project_name;
-                          return (
-                            <li
-                              key={`${handoff.scope_kind}:${handoff.project_id}:${handoff.lead_id ?? 'router'}`}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-primary)] px-2.5 py-2"
-                            >
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-medium text-[var(--fg-primary)]">{label}</span>
-                                <V1Badge tone={handoff.local_access === 'controller' ? 'failed' : 'waiting'}>
-                                  {handoff.local_access === 'controller'
-                                    ? t('mach.replace.placementControllerBadge')
-                                    : t('mach.replace.placementReadonlyBadge')}
-                                </V1Badge>
-                              </div>
-                              <Link
-                                to={`/agents/${encodeURIComponent(handoff.project_id)}/settings?section=execution`}
-                                onClick={onClose}
-                                className="inline-flex min-h-[44px] sm:min-h-[28px] items-center gap-1 font-medium text-[var(--accent-fg)] underline-offset-2 hover:underline"
-                              >
-                                <span>{t('mach.replace.placementHandoffLink')}</span>
-                                <ExternalLink className="size-3" aria-hidden="true" />
-                              </Link>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  ) : null}
+                  {/* Independent L2 handoffs: project.machines.update + agent.placement.set */}
+                  <MachineReplaceHandoffs
+                    scopeHandoffs={preview.machine_scope_handoffs ?? []}
+                    placementHandoffs={preview.placement_handoffs ?? []}
+                    disabled={loading || applying || readOnly}
+                    stagingScope={stagingScope}
+                    approvingProposalId={approvingProposalId}
+                    onStageScopeProposals={() => void handleStageScopeProposals()}
+                    onApproveScopeProposal={(proposalId) => void handleApproveScopeProposal(proposalId)}
+                    onCloseDialog={onClose}
+                  />
 
                   {/* Affected projects */}
                   <div className="grid gap-2">
@@ -733,81 +754,19 @@ function MachineReplaceDialogBody({
                     )}
                   </div>
 
-                  {/* Historical attribution + never-copied security boundaries */}
-                  <div className="grid gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-[11.5px] text-[var(--fg-secondary)]">
-                    <div className="flex items-center gap-1.5 font-medium text-[var(--fg-primary)]">
-                      <CheckCircle2 className="size-3.5 flex-none text-[var(--state-ok)]" aria-hidden="true" />
-                      <span>
-                        {t('mach.replace.historyNote', {
-                          runs: preview.historical_summary.total_runs_on_old,
-                          tasks: preview.historical_summary.completed_tasks_on_old,
-                        })}
-                      </span>
-                    </div>
-                    <p className="font-medium text-[var(--fg-primary)]">{t('mach.replace.notCopiedTitle')}</p>
-                    <ul className="grid list-disc gap-0.5 pl-4">
-                      {preview.not_copied.map((line) => <li key={line}>{line}</li>)}
-                    </ul>
-                  </div>
-
-                  {/* Explicit owner confirmations */}
-                  <div className="grid gap-2 border-t border-[var(--border-subtle)] pt-3">
-                    {preview.requires_l2_confirm ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={confirmL2}
-                          disabled={applying}
-                          onChange={(e) => setConfirmL2(e.target.checked)}
-                          className="mt-0.5 size-4 flex-none accent-[var(--cta-bg)]"
-                        />
-                        <span className="font-medium text-[var(--fg-primary)]">{t('mach.replace.l2ConfirmCheck')}</span>
-                      </label>
-                    ) : null}
-
-                    {preview.requires_offline_output_ack ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={confirmOfflineRisk}
-                          disabled={applying}
-                          onChange={(e) => setConfirmOfflineRisk(e.target.checked)}
-                          className="mt-0.5 size-4 flex-none accent-[var(--cta-bg)]"
-                        />
-                        <span className="font-medium text-[var(--fg-primary)]">{t('mach.replace.offlineRiskCheck')}</span>
-                      </label>
-                    ) : null}
-
-                    {preview.widen_projects.length > 0 ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={confirmWiden}
-                          disabled={applying}
-                          onChange={(e) => setConfirmWiden(e.target.checked)}
-                          className="mt-0.5 size-4 flex-none accent-[var(--cta-bg)]"
-                        />
-                        <span className="font-medium text-[var(--state-waiting)]">
-                          {t('mach.replace.widenConfirmCheck', { names: preview.widen_projects.map((p) => p.project_name).join('、') })}
-                        </span>
-                      </label>
-                    ) : null}
-
-                    {preview.default_source_changes.length > 0 ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={confirmDefaultChange}
-                          disabled={applying}
-                          onChange={(e) => setConfirmDefaultChange(e.target.checked)}
-                          className="mt-0.5 size-4 flex-none accent-[var(--cta-bg)]"
-                        />
-                        <span className="font-medium text-[var(--state-waiting)]">
-                          {t('mach.replace.defaultConfirmCheck', { names: preview.default_source_changes.map((d) => d.project_name).join('、') })}
-                        </span>
-                      </label>
-                    ) : null}
-                  </div>
+                  {/* Historical attribution + never-copied boundaries + explicit owner confirmations */}
+                  <MachineReplaceConfirmations
+                    preview={preview}
+                    disabled={applying}
+                    confirmL2={confirmL2}
+                    confirmOfflineRisk={confirmOfflineRisk}
+                    confirmWiden={confirmWiden}
+                    confirmDefaultChange={confirmDefaultChange}
+                    onConfirmL2={setConfirmL2}
+                    onConfirmOfflineRisk={setConfirmOfflineRisk}
+                    onConfirmWiden={setConfirmWiden}
+                    onConfirmDefaultChange={setConfirmDefaultChange}
+                  />
                 </div>
               ) : null}
             </form>

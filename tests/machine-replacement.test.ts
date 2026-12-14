@@ -9,8 +9,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { isReplacementApply } from '../shared/machine-replacement.ts';
+import { createConfigProposals } from '../service/config-proposals.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { openLedger } from '../service/ledger.ts';
+import { createSettings } from '../service/settings.ts';
 import { createLogins } from '../service/logins.ts';
 import { NodeRefused, type Nodes } from '../service/nodes.ts';
 import { createNodes } from '../service/nodes.ts';
@@ -36,6 +38,70 @@ function startRunOn(
 }
 
 const json = async (response: Response): Promise<any> => response.json();
+
+async function makeAppWithL2(
+  t: Parameters<typeof consoleApp>[0],
+  f: Awaited<ReturnType<typeof consoleApp>>['f'],
+  customNodes: Nodes,
+  extra: Partial<Parameters<typeof consoleApp>[1]> = {},
+) {
+  const settings = createSettings({ ledger: f.ledger });
+  const loginsView = {
+    get: (id: string) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const configProposals = createConfigProposals({
+    ledger: f.ledger,
+    settings,
+    logins: loginsView,
+    connected: customNodes.connected,
+  });
+  const app = await consoleApp(t, { f, nodes: customNodes, configProposals, ...extra });
+  return { app, settings, configProposals };
+}
+
+async function approveScopeHandoffs(
+  app: Awaited<ReturnType<typeof consoleApp>>,
+  baseReq: Record<string, unknown>,
+  initialPreview?: any,
+): Promise<any> {
+  const base = initialPreview ?? (await json(await app.send('POST', '/api/machines/replacement/preview', baseReq))).preview;
+  if (!base.machine_scope_handoffs || base.machine_scope_handoffs.length === 0) return base;
+  const stagedRes = await app.send('POST', '/api/machines/replacement/preview', {
+    ...baseReq,
+    stage_machine_scope_proposals: true,
+    expected_plan_id: base.plan_id,
+    expected_decision_hash: base.decision_hash,
+    expected_state_fingerprint: base.state_fingerprint,
+  });
+  assert.equal(stagedRes.status, 200, `staging L2 machine scope proposals failed: ${stagedRes.status}`);
+  const staged = (await json(stagedRes)).preview;
+  for (const h of staged.machine_scope_handoffs) {
+    assert.ok(h.proposal_id, `expected staged proposal_id for ${h.project_id}`);
+    const approveRes = await app.send('POST', `/api/config-proposals/${encodeURIComponent(h.proposal_id)}/approve`, { note: 'L2 approved' });
+    assert.equal(approveRes.status, 200, `approving L2 proposal ${h.proposal_id} failed`);
+  }
+  const freshRes = await app.send('POST', '/api/machines/replacement/preview', baseReq);
+  assert.equal(freshRes.status, 200);
+  return (await json(freshRes)).preview;
+}
+
+async function attestPreview(
+  app: Awaited<ReturnType<typeof consoleApp>>,
+  baseReq: Record<string, unknown>,
+  basePreview: any,
+  confirmFlags: Record<string, unknown>,
+): Promise<any> {
+  const res = await app.send('POST', '/api/machines/replacement/preview', {
+    ...baseReq,
+    ...confirmFlags,
+    expected_plan_id: basePreview.plan_id,
+    expected_decision_hash: basePreview.decision_hash,
+    expected_state_fingerprint: basePreview.state_fingerprint,
+  });
+  assert.equal(res.status, 200, `attestPreview failed: ${res.status}`);
+  return (await json(res)).preview;
+}
 
 function businessDump(f: Awaited<ReturnType<typeof consoleApp>>['f']) {
   const { machine_replacement_plan: _plans, ...rest } = f.dump();
@@ -146,7 +212,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
 
   const f = fixture(t);
   const customNodes = makeFakeNodes(f.ledger, state);
-  const app = await consoleApp(t, { f, nodes: customNodes });
+  const { app } = await makeAppWithL2(t, f, customNodes);
   const { accounts, machines } = app;
   accounts.setCredential('t1', 'test-fixture-token', USER);
 
@@ -196,71 +262,65 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   f.ledger.queueTask(queuedTask.id, USER);
 
   // 1. Preview replacement (read-only against all business tables; persists uncommitted v72 plan).
-  const dumpBeforeCancel = businessDump(f);
-  const prevResp = await app.send('POST', '/api/machines/replacement/preview', {
+  //    Since P1 & P2 need project.machines.update, preview blocks apply until real L2 proposals are approved.
+  const baseReq = {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
-  });
+  };
+  const dumpBeforeCancel = businessDump(f);
+  const prevResp = await app.send('POST', '/api/machines/replacement/preview', baseReq);
   assert.equal(prevResp.status, 200);
-  const { preview } = await json(prevResp);
-  assert.equal(preview.can_apply, true);
-  assert.equal(preview.confirmed, false);
-  assert.equal(preview.requires_l2_confirm, true);
-  assert.equal(preview.requires_offline_output_ack, true);
-  assert.equal(preview.old_registration.output_state, 'offline_unknown');
-  assert.equal(preview.old_registration.machine_logins.length, 2);
-  assert.equal(preview.old_registration.has_isolation_trust, true);
-  assert.equal(preview.projects.length, 2);
-  assert.equal(preview.historical_summary.completed_tasks_on_old, 1);
+  const { preview: initialPreview } = await json(prevResp);
+  assert.equal(initialPreview.can_apply, false, '未完成 project.machines.update L2 审批前不得直接放行 apply');
+  assert.equal(initialPreview.machine_scope_handoffs.length, 2);
+  assert.equal(initialPreview.confirmed, false);
+  assert.equal(initialPreview.requires_l2_confirm, true);
+  assert.equal(initialPreview.requires_offline_output_ack, true);
+  assert.equal(initialPreview.old_registration.output_state, 'offline_unknown');
+  assert.equal(initialPreview.old_registration.machine_logins.length, 2);
+  assert.equal(initialPreview.old_registration.has_isolation_trust, true);
+  assert.equal(initialPreview.projects.length, 2);
+  assert.equal(initialPreview.historical_summary.completed_tasks_on_old, 1);
   // Cancel has zero side effects on business tables.
   assert.deepEqual(businessDump(f), dumpBeforeCancel, '仅预览不确认对业务表零副作用');
 
+  // Complete real L2 project.machines.update approval for P1 & P2, then re-preview.
+  const preview = await approveScopeHandoffs(app, baseReq, initialPreview);
+  assert.equal(preview.machine_scope_handoffs.length, 0);
+  assert.equal(preview.can_apply, true);
+
   // 2. Missing L2 confirmation -> refused on strict apply.
-  const noL2Prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
+  const noL2Prev = await attestPreview(app, baseReq, preview, {
     acknowledge_offline_output_risk: true,
-  }));
+  });
   const noL2 = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: noL2Prev.preview.plan_id,
+    plan_id: noL2Prev.plan_id,
     idempotency_key: 'idem-no-l2',
   });
   assert.equal(noL2.status, 400);
-  assert.match((await json(noL2)).error, /勾选确认/);
+  assert.match((await json(noL2)).error, /完成确认/);
 
   // 3. Missing offline output risk ack -> refused on strict apply.
-  const noAckPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
+  const noAckPrev = await attestPreview(app, baseReq, preview, {
     confirm_l2_changes: true,
-  }));
+  });
   const noAck = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: noAckPrev.preview.plan_id,
+    plan_id: noAckPrev.plan_id,
     idempotency_key: 'idem-no-ack',
   });
   assert.equal(noAck.status, 400);
   assert.match((await json(noAck)).error, /离线输出风险/);
 
   // 4. Confirmed preview + strict { plan_id, idempotency_key } apply -> succeeds atomically.
-  const confirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
+  const confirmedPrev = await attestPreview(app, baseReq, preview, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-    expected_decision_hash: preview.decision_hash,
-    expected_state_fingerprint: preview.state_fingerprint,
-  }));
-  assert.equal(confirmedPrev.preview.confirmed, true);
+  });
+  assert.equal(confirmedPrev.confirmed, true);
   const applyResp = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: confirmedPrev.preview.plan_id,
+    plan_id: confirmedPrev.plan_id,
     idempotency_key: 'idem-renamed-1',
   });
   assert.equal(applyResp.status, 200);
@@ -273,7 +333,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   // 5. Repeated submission with same { plan_id, idempotency_key } -> idempotent replay even if target goes offline!
   state.connected.delete('dev-new');
   const replayResp = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: confirmedPrev.preview.plan_id,
+    plan_id: confirmedPrev.plan_id,
     idempotency_key: 'idem-renamed-1',
   });
   assert.equal(replayResp.status, 200);
@@ -284,7 +344,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
 
   // Reusing same idempotency_key for a different plan_id -> 409 IDEMPOTENCY_CONFLICT.
   const badReplay = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: noAckPrev.preview.plan_id,
+    plan_id: noAckPrev.plan_id,
     idempotency_key: 'idem-renamed-1',
   });
   assert.equal(badReplay.status, 409);
@@ -367,7 +427,7 @@ test('same-name reinstall with already-deleted stale registration: surfaces in /
   };
   const { f } = await consoleApp(t);
   const customNodes = makeFakeNodes(f.ledger, state);
-  const app = await consoleApp(t, { f, nodes: customNodes });
+  const { app } = await makeAppWithL2(t, f, customNodes);
 
   const old = seedMachineWithLogins(f, 'dev-box', 'node-box-v1');
   holdMachine(f.ledger, testMachine('dev-third', 'dev-third', 'node-third-1'));
@@ -396,19 +456,16 @@ test('same-name reinstall with already-deleted stale registration: surfaces in /
   assert.equal(stale.folder_source_count, 2);
   assert.equal(stale.default_source_count, 1);
 
-  // Preview and apply succession from stale uid -> fresh same-name uid.
-  const prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: freshUid,
-    confirm_l2_changes: true,
-  }));
-  assert.equal(prev.preview.old_registration.kind, 'stale');
-  assert.equal(prev.preview.retire_old, false);
-  assert.equal(prev.preview.can_apply, true);
+  // Preview and apply succession from stale uid -> fresh same-name uid (via real L2 project.machines.update).
+  const sameNameReq = { old_uid: old.uid, mode: 'replace', target_uid: freshUid };
+  const afterL2 = await approveScopeHandoffs(app, sameNameReq);
+  assert.equal(afterL2.old_registration.kind, 'stale');
+  assert.equal(afterL2.retire_old, false);
+  assert.equal(afterL2.can_apply, true);
+  const prev = await attestPreview(app, sameNameReq, afterL2, { confirm_l2_changes: true });
 
   const apply = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prev.preview.plan_id,
+    plan_id: prev.plan_id,
     idempotency_key: 'idem-same-name-1',
   });
   assert.equal(apply.status, 200);
@@ -429,7 +486,7 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
   };
   const { f, accounts, machines } = await consoleApp(t);
   const customNodes = makeFakeNodes(f.ledger, state);
-  const app = await consoleApp(t, { f, nodes: customNodes });
+  const { app } = await makeAppWithL2(t, f, customNodes);
 
   holdMachine(f.ledger, testMachine('dev-retire', 'dev-retire', 'node-retire-1'));
   const oldUid = f.ledger.getMachine('dev-retire')!.uid;
@@ -453,62 +510,55 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
     machines: [oldUid, keepUid],
   })).status, 200);
 
-  // Preview standalone retire.
-  const prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: oldUid,
-    mode: 'retire',
-    retire_old: true,
-  }));
-  assert.equal(prev.preview.can_apply, true);
-  assert.equal(prev.preview.default_source_changes.length, 1, '移除默认来源必须显式提示默认切换');
-  const p1Impact = prev.preview.projects.find((p: any) => p.project_id === f.projectId);
+  // Preview standalone retire: P2 needs L2 project.machines.update to remove oldUid while P1 stays keep_restricted!
+  const retireReq = { old_uid: oldUid, mode: 'retire', retire_old: true };
+  const initialRetire = await json(await app.send('POST', '/api/machines/replacement/preview', retireReq));
+  assert.equal(initialRetire.preview.default_source_changes.length, 1, '移除默认来源必须显式提示默认切换');
+  const p1Impact = initialRetire.preview.projects.find((p: any) => p.project_id === f.projectId);
   assert.equal(p1Impact.machines_action, 'keep_restricted', '唯一允许设备默认保持受限，不自动全开放');
+  assert.equal(initialRetire.preview.machine_scope_handoffs.length, 1, '仅多机项目 P2 需要经 L2 移除旧机');
+
+  // Complete real L2 project.machines.update for P2, then re-preview.
+  const prev = await approveScopeHandoffs(app, retireReq, initialRetire.preview);
+  assert.equal(prev.can_apply, true);
 
   // Attempt removing default source without confirm_default_changes -> refused.
-  const prevNoDef = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: oldUid,
-    mode: 'retire',
-    retire_old: true,
+  const prevNoDef = await attestPreview(app, retireReq, prev, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
+  });
   const noDefaultConfirm = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevNoDef.preview.plan_id,
+    plan_id: prevNoDef.plan_id,
     idempotency_key: 'idem-no-default-confirm',
   });
   assert.equal(noDefaultConfirm.status, 400);
   assert.match((await json(noDefaultConfirm)).error, /默认代码来源/);
 
-  // Attempt widening P1 without confirm_widen_projects -> refused.
-  const prevWiden = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  // Attempt widening P1 without L2 project.machines.update -> blocked with 409 MACHINE_SCOPE_REQUIRES_L2!
+  const widenReq = {
     old_uid: oldUid,
     mode: 'retire',
     retire_old: true,
     sole_machine_decisions: [{ project_id: f.projectId, action: 'widen_all' }],
-    confirm_l2_changes: true,
-    confirm_default_changes: [f.projectId],
-    acknowledge_offline_output_risk: true,
-  }));
+  };
+  const prevWidenBase = (await json(await app.send('POST', '/api/machines/replacement/preview', widenReq))).preview;
+  assert.equal(prevWidenBase.can_apply, false);
+  assert.ok(prevWidenBase.machine_scope_handoffs.some((h: any) => h.project_id === f.projectId && h.widens_all === true));
   const noWidenConfirm = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevWiden.preview.plan_id,
+    plan_id: prevWidenBase.plan_id,
     idempotency_key: 'idem-no-widen-confirm',
   });
-  assert.equal(noWidenConfirm.status, 400);
-  assert.match((await json(noWidenConfirm)).error, /不限制机器/);
+  assert.equal(noWidenConfirm.status, 409);
+  assert.equal((await json(noWidenConfirm)).code, 'MACHINE_SCOPE_REQUIRES_L2');
 
   // Apply with keep_restricted (default) + explicit default source confirmation.
-  const okRetirePrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: oldUid,
-    mode: 'retire',
-    retire_old: true,
+  const okRetirePrev = await attestPreview(app, retireReq, prev, {
     confirm_l2_changes: true,
     confirm_default_changes: [f.projectId],
     acknowledge_offline_output_risk: true,
-    expected_decision_hash: prev.preview.decision_hash,
-    expected_state_fingerprint: prev.preview.state_fingerprint,
-  }));
+  });
   const okRetire = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: okRetirePrev.preview.plan_id,
+    plan_id: okRetirePrev.plan_id,
     idempotency_key: 'idem-retire-restricted-1',
   });
   assert.equal(okRetire.status, 200);
@@ -554,7 +604,7 @@ test('missing target directory blocks apply until user picks an existing path', 
     reportedRunsByMachine: new Map(),
   };
   const { f } = await consoleApp(t);
-  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { app } = await makeAppWithL2(t, f, makeFakeNodes(f.ledger, state));
 
   holdMachine(f.ledger, testMachine('dev-old', 'dev-old', 'node-old-dir'));
   const oldUid = f.ledger.getMachine('dev-old')!.uid;
@@ -570,8 +620,6 @@ test('missing target directory blocks apply until user picks an existing path', 
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
   }));
   assert.equal(missingPrev.preview.can_apply, false);
   assert.equal(missingPrev.preview.projects[0].folder_sources[0].path_status, 'missing');
@@ -584,19 +632,22 @@ test('missing target directory blocks apply until user picks an existing path', 
   assert.equal(refused.status, 400);
 
   // User re-selects valid path on dev-new.
-  const fixedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  const fixedReq = {
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
     source_decisions: [{ project_id: f.projectId, source_id: src!.id, action: 'remap', path: '/new/valid-dir' }],
+  };
+  const fixedBase = (await json(await app.send('POST', '/api/machines/replacement/preview', fixedReq))).preview;
+  assert.equal(fixedBase.can_apply, true);
+  assert.equal(fixedBase.projects[0].folder_sources[0].path_status, 'verified');
+  const fixedPrev = await attestPreview(app, fixedReq, fixedBase, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
-  assert.equal(fixedPrev.preview.can_apply, true);
-  assert.equal(fixedPrev.preview.projects[0].folder_sources[0].path_status, 'verified');
+  });
 
   const ok = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: fixedPrev.preview.plan_id,
+    plan_id: fixedPrev.plan_id,
     idempotency_key: 'idem-fixed-dir',
   });
   assert.equal(ok.status, 200);
@@ -613,7 +664,7 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
     reportedRunsByMachine: new Map(),
   };
   const { f } = await consoleApp(t);
-  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { app } = await makeAppWithL2(t, f, makeFakeNodes(f.ledger, state));
 
   holdMachine(f.ledger, testMachine('dev-old', 'dev-old', 'node-old-blk'));
   const oldUid = f.ledger.getMachine('dev-old')!.uid;
@@ -666,19 +717,19 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
   assert.ok(unkPrev.preview.blockers.some((b: any) => b.code === 'unknown_output_sources'));
   state.outputByMachine.delete('dev-old');
 
+  // Complete L2 project.machines.update for P1 & P2 first so subsequent safety-blocker / reconnect / concurrency tests run on real L2-cleared state.
+  const fullReplaceReq = { old_uid: oldUid, mode: 'replace', target_uid: newUid, retire_old: true };
+  const cleanBase = await approveScopeHandoffs(app, fullReplaceReq);
+  assert.equal(cleanBase.can_apply, true);
+
   // 4. Old machine reconnect between preview & apply -> 409 PLAN_STALE!
-  const cleanPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
+  const cleanPrev = await attestPreview(app, fullReplaceReq, cleanBase, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
-  assert.equal(cleanPrev.preview.can_apply, true);
+  });
   state.connected.add('dev-old');
   const staleReconnect = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: cleanPrev.preview.plan_id,
+    plan_id: cleanPrev.plan_id,
     idempotency_key: 'idem-stale-reconnect',
   });
   assert.equal(staleReconnect.status, 409);
@@ -686,51 +737,52 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
   state.connected.delete('dev-old');
 
   // 5. Concurrent project mutation between preview & apply -> 409 PLAN_STALE!
-  const prevBeforeMut = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
+  const prevBeforeMutBase = (await json(await app.send('POST', '/api/machines/replacement/preview', fullReplaceReq))).preview;
+  const prevBeforeMut = await attestPreview(app, fullReplaceReq, prevBeforeMutBase, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
+  });
   assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(p2Id)}`, {
     machines: [oldUid, newUid],
   })).status, 200);
   const staleMut = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevBeforeMut.preview.plan_id,
+    plan_id: prevBeforeMut.plan_id,
     idempotency_key: 'idem-stale-mut',
   });
   assert.equal(staleMut.status, 409);
 
   // 6. Partial / staged recovery: migrate P1 first without retiring old, then migrate P2 + retire old.
-  const stage1Prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  const stage1Req = {
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
     project_ids: [f.projectId],
     retire_old: false,
-    confirm_l2_changes: true,
-  }));
-  assert.equal(stage1Prev.preview.can_apply, true);
+  };
+  const stage1Base = await approveScopeHandoffs(app, stage1Req);
+  assert.equal(stage1Base.can_apply, true);
+  const stage1Prev = await attestPreview(app, stage1Req, stage1Base, { confirm_l2_changes: true });
   assert.equal((await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: stage1Prev.preview.plan_id,
+    plan_id: stage1Prev.plan_id,
     idempotency_key: 'idem-stage-1',
   })).status, 200);
   assert.ok(f.ledger.getMachine('dev-old'), '第一阶段仅迁移 P1，保留旧设备');
 
-  const stage2Prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  const stage2Req = {
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
+  };
+  const stage2Base = await approveScopeHandoffs(app, stage2Req);
+  assert.equal(stage2Base.projects.length, 1, '第二阶段仅剩未迁移的 P2');
+  assert.equal(stage2Base.projects[0].project_id, p2Id);
+  const stage2Prev = await attestPreview(app, stage2Req, stage2Base, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
-  assert.equal(stage2Prev.preview.projects.length, 1, '第二阶段仅剩未迁移的 P2');
-  assert.equal(stage2Prev.preview.projects[0].project_id, p2Id);
+  });
   assert.equal((await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: stage2Prev.preview.plan_id,
+    plan_id: stage2Prev.plan_id,
     idempotency_key: 'idem-stage-2',
   })).status, 200);
   assert.equal(f.ledger.getMachine('dev-old'), undefined, '第二阶段完成并退役旧设备');
@@ -742,17 +794,15 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
   const bUid = f.ledger.getMachine('dev-b')!.uid;
   state.connected.add('dev-b');
   assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, { machines: [aUid] })).status, 200);
-  const revPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: aUid,
-    mode: 'replace',
-    target_uid: bUid,
-    retire_old: true,
+  const revReq = { old_uid: aUid, mode: 'replace', target_uid: bUid, retire_old: true };
+  const revBase = await approveScopeHandoffs(app, revReq);
+  const revPrev = await attestPreview(app, revReq, revBase, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
+  });
   f.ledger.deleteMachine('dev-b', USER);
   const revApply = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: revPrev.preview.plan_id,
+    plan_id: revPrev.plan_id,
     idempotency_key: 'idem-rev-target',
   });
   assert.equal(revApply.status, 400);
@@ -812,7 +862,7 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
     outputByMachine: new Map(),
     reportedRunsByMachine: new Map(),
   };
-  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { app } = await makeAppWithL2(t, f, makeFakeNodes(f.ledger, state));
   const { accounts, machines } = app;
   accounts.setCredential('t1', 'test-fixture-token', USER);
   const old = seedMachineWithLogins(f, 'dev-ctrl-old', 'node-ctrl-old');
@@ -877,17 +927,13 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
   assert.equal(prevRetire.preview.placement_handoffs.length, 2, '应列出项目总控与分管两处独立放置交接');
   assert.ok(prevRetire.preview.placement_handoffs.every((h: any) => h.local_access === 'controller' && h.required_action === 'agent.placement.set' && h.required_risk_level === 'L2'));
 
-  // 2. Replace with retire_old: false migrates machines/sources/tasks WITHOUT touching placement or controller!
-  const prevKeepOld = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newM.uid,
-    retire_old: false,
-    confirm_l2_changes: true,
-  }));
-  assert.equal(prevKeepOld.preview.can_apply, true);
+  // 2. Replace with retire_old: false migrates machines/sources/tasks (via real L2 project.machines.update) WITHOUT touching placement or controller!
+  const keepOldReq = { old_uid: old.uid, mode: 'replace', target_uid: newM.uid, retire_old: false };
+  const keepOldBase = await approveScopeHandoffs(app, keepOldReq);
+  assert.equal(keepOldBase.can_apply, true);
+  const prevKeepOld = await attestPreview(app, keepOldReq, keepOldBase, { confirm_l2_changes: true });
   const applyKeepOld = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevKeepOld.preview.plan_id,
+    plan_id: prevKeepOld.plan_id,
     idempotency_key: 'idem-r02-keep-old',
   });
   assert.equal(applyKeepOld.status, 200);
@@ -927,16 +973,15 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
     default_machine_id: null,
   }, USER);
 
-  const prevFinalRetire = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'retire',
-    retire_old: true,
+  const finalRetireReq = { old_uid: old.uid, mode: 'retire', retire_old: true };
+  const finalRetireBase = (await json(await app.send('POST', '/api/machines/replacement/preview', finalRetireReq))).preview;
+  assert.equal(finalRetireBase.can_apply, true);
+  const prevFinalRetire = await attestPreview(app, finalRetireReq, finalRetireBase, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
-  assert.equal(prevFinalRetire.preview.can_apply, true);
+  });
   const applyFinalRetire = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevFinalRetire.preview.plan_id,
+    plan_id: prevFinalRetire.plan_id,
     idempotency_key: 'idem-r02-retire',
   });
   assert.equal(applyFinalRetire.status, 200);
@@ -985,7 +1030,7 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     outputByMachine: new Map(),
     reportedRunsByMachine: new Map(),
   };
-  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { app } = await makeAppWithL2(t, f, makeFakeNodes(f.ledger, state));
   const old = seedMachineWithLogins(f, 'dev-dec-old', 'node-dec-old');
   holdMachine(f.ledger, testMachine('dev-dec-new', 'dev-dec-new.local', 'node-dec-new'));
   const newUid = f.ledger.getMachine('dev-dec-new')!.uid;
@@ -1000,25 +1045,26 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
   // P2: ONLY references old machine's local login in logins_json (not in machines_json or sources_json!)
   const pLoginOnly = f.ledger.createProject({ name: 'Login Only Project', logins: [old.claudeLoginId], loginMode: 'selected' }, USER);
 
-  // 1. Preview MUST include login-only project P2!
-  const prevA = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  // 1. Preview MUST include login-only project P2! Complete real L2 project.machines.update for P1 first.
+  const reqA = {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: false,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
-    confirm_l2_changes: true,
-  }));
-  assert.equal(prevA.preview.can_apply, true);
+  };
+  const baseA = await approveScopeHandoffs(app, reqA);
+  assert.equal(baseA.can_apply, true);
   assert.ok(
-    prevA.preview.projects.some((p: any) => p.project_id === pLoginOnly),
+    baseA.projects.some((p: any) => p.project_id === pLoginOnly),
     '仅引用旧机本地登录的项目必须出现在预览影响列表中',
   );
+  const prevA = await attestPreview(app, reqA, baseA, { confirm_l2_changes: true });
 
   // 2. R-01: Mutating target path to ANOTHER valid dir (/work/dir-b) on apply or preview CAS -> 409 PLAN_DECISION_MISMATCH, zero writes!
   const dumpBeforeMut = businessDump(f);
   const mutPathRes = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevA.preview.plan_id,
+    plan_id: prevA.plan_id,
     idempotency_key: 'idem-mut-path',
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-b' }],
   });
@@ -1033,7 +1079,9 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     target_uid: newUid,
     retire_old: true,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
-    expected_decision_hash: prevA.preview.decision_hash,
+    expected_plan_id: baseA.plan_id,
+    expected_decision_hash: baseA.decision_hash,
+    expected_state_fingerprint: baseA.state_fingerprint,
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
   });
@@ -1042,17 +1090,18 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
   assert.deepEqual(businessDump(f), dumpBeforeMut);
 
   // 4. Removing the LAST / ONLY default source MUST require confirm_default_changes!
-  const prevRemoveLast = await json(await app.send('POST', '/api/machines/replacement/preview', {
+  const reqRemoveLast = {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: false,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remove' }],
-    confirm_l2_changes: true,
-  }));
-  assert.equal(prevRemoveLast.preview.default_source_changes.length, 1, '删除唯一/最后一个默认来源也必须纳入 default_source_changes');
+  };
+  const baseRemoveLast = (await json(await app.send('POST', '/api/machines/replacement/preview', reqRemoveLast))).preview;
+  const prevRemoveLast = await attestPreview(app, reqRemoveLast, baseRemoveLast, { confirm_l2_changes: true });
+  assert.equal(prevRemoveLast.default_source_changes.length, 1, '删除唯一/最后一个默认来源也必须纳入 default_source_changes');
   const noDefConfirm = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevRemoveLast.preview.plan_id,
+    plan_id: prevRemoveLast.plan_id,
     idempotency_key: 'idem-no-last-default',
   });
   assert.equal(noDefConfirm.status, 400);
@@ -1060,7 +1109,7 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
 
   // 5. R-03: Commit prevA with idempotency_key='idem-r03-1', verify exact replay succeeds AND mutated replay fails with 409 IDEMPOTENCY_CONFLICT!
   const commitRes = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevA.preview.plan_id,
+    plan_id: prevA.plan_id,
     idempotency_key: 'idem-r03-1',
   });
   assert.equal(commitRes.status, 200);
@@ -1073,7 +1122,7 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
 
   // Exact replay after commit (even though DB state has changed!) MUST return 200 idempotent_replay: true!
   const replaySame = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevA.preview.plan_id,
+    plan_id: prevA.plan_id,
     idempotency_key: 'idem-r03-1',
   });
   assert.equal(replaySame.status, 200);
@@ -1081,28 +1130,27 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
 
   // Reusing SAME idempotency_key with a DIFFERENT plan_id MUST return 409 IDEMPOTENCY_CONFLICT!
   const replayConflict = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevRemoveLast.preview.plan_id,
+    plan_id: prevRemoveLast.plan_id,
     idempotency_key: 'idem-r03-1',
   });
   assert.equal(replayConflict.status, 409);
   assert.equal((await json(replayConflict)).code, 'IDEMPOTENCY_CONFLICT');
 
   // Concurrent placement change (enabling controller on old machine between preview and apply) -> 409 PLAN_STALE!
-  const prevBeforePlacement = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'retire',
-    retire_old: true,
+  const reqBeforePlacement = { old_uid: old.uid, mode: 'retire', retire_old: true };
+  const baseBeforePlacement = (await json(await app.send('POST', '/api/machines/replacement/preview', reqBeforePlacement))).preview;
+  assert.equal(baseBeforePlacement.can_apply, true);
+  const prevBeforePlacement = await attestPreview(app, reqBeforePlacement, baseBeforePlacement, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-  }));
-  assert.equal(prevBeforePlacement.preview.can_apply, true);
+  });
   f.ledger.setProjectPlacement(f.projectId, {
     placement_mode: 'machine',
     placement_machines: [old.uid],
     local_access: 'controller',
   }, USER);
   const stalePlacementRes = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: prevBeforePlacement.preview.plan_id,
+    plan_id: prevBeforePlacement.plan_id,
     idempotency_key: 'idem-stale-placement',
   });
   assert.equal(stalePlacementRes.status, 409);
@@ -1118,7 +1166,15 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
     outputByMachine: new Map(),
     reportedRunsByMachine: new Map(),
   };
-  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { app } = await makeAppWithL2(t, f, makeFakeNodes(f.ledger, state), {
+    revokeDesktopBindings: (machineUid: string, _ctx, db) => {
+      const ids = db!.all<{ install_id: string }>('SELECT install_id FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL', machineUid).map((r) => r.install_id);
+      if (ids.length > 0) {
+        db!.run(`UPDATE desktop_client SET revoked_at = '2026-12-14T11:30:00.000Z' WHERE machine_uid = ? AND revoked_at IS NULL`, machineUid);
+      }
+      return { revoked_install_ids: ids };
+    },
+  });
   const { accounts, machines } = app;
   accounts.setCredential('t1', 'test-fixture-token', USER);
   const old = seedMachineWithLogins(f, 'dev-v72-old', 'node-v72-old');
@@ -1163,20 +1219,16 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
   );
 
   // 1. Preview WITHOUT confirmations persists plan in SQLite `machine_replacement_plan`,
-  //    flags legacy task as unverified (NOT repin), and cannot be applied unconfirmed!
-  const unconfirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newM.uid,
-    retire_old: true,
-  }));
-  assert.equal(unconfirmedPrev.preview.can_apply, true);
-  assert.equal(unconfirmedPrev.preview.confirmed, false);
-  assert.equal(unconfirmedPrev.preview.old_registration.desktop_client_count, 1);
-  assert.ok(unconfirmedPrev.preview.warnings.some((w: any) => w.code === 'desktop_clients_not_copied'));
-  assert.ok(unconfirmedPrev.preview.warnings.some((w: any) => w.code === 'unverified_task_machine_pin'));
+  //    flags legacy task as unverified (NOT repin), and completes L2 project.machines.update before confirm!
+  const v72Req = { old_uid: old.uid, mode: 'replace', target_uid: newM.uid, retire_old: true };
+  const unconfirmedPrev = await approveScopeHandoffs(app, v72Req);
+  assert.equal(unconfirmedPrev.can_apply, true);
+  assert.equal(unconfirmedPrev.confirmed, false);
+  assert.equal(unconfirmedPrev.old_registration.desktop_client_count, 1);
+  assert.ok(unconfirmedPrev.warnings.some((w: any) => w.code === 'desktop_clients_not_copied'));
+  assert.ok(unconfirmedPrev.warnings.some((w: any) => w.code === 'unverified_task_machine_pin'));
 
-  const projImpact = unconfirmedPrev.preview.projects.find((p: any) => p.project_id === f.projectId);
+  const projImpact = unconfirmedPrev.projects.find((p: any) => p.project_id === f.projectId);
   const verifiedImpact = projImpact.unfinished_tasks.find((tItem: any) => tItem.task_id === verifiedTask.id);
   const legacyImpact = projImpact.unfinished_tasks.find((tItem: any) => tItem.task_id === legacyNoUidTask.id);
   assert.equal(verifiedImpact.action, 'repin');
@@ -1186,10 +1238,10 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
   // Verify SQLite persistence in `machine_replacement_plan` via `ledger.replacementStore.get(...)` across reopen!
   const storedRow = f.peek<{ plan_id: string; actor_id: string; scope_hash: string; decision_hash: string }>(
     'SELECT plan_id, actor_id, scope_hash, decision_hash FROM machine_replacement_plan WHERE plan_id = ?',
-    unconfirmedPrev.preview.plan_id,
+    unconfirmedPrev.plan_id,
   )[0];
   assert.ok(storedRow, '预览计划必须持久化写入 v72 machine_replacement_plan 表');
-  assert.equal(storedRow.decision_hash, unconfirmedPrev.preview.decision_hash);
+  assert.equal(storedRow.decision_hash, unconfirmedPrev.decision_hash);
   const reopened = openLedger(join(f.dir, 'ledger.db'));
   try {
     const plan = reopened.replacementStore.get(storedRow.actor_id, storedRow.scope_hash, storedRow.plan_id);
@@ -1204,27 +1256,21 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
 
   // Applying unconfirmed plan with strict { plan_id, idempotency_key } MUST be rejected (400)!
   const unconfirmedApply = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: unconfirmedPrev.preview.plan_id,
+    plan_id: unconfirmedPrev.plan_id,
     idempotency_key: 'idem-v72-unconfirmed',
   });
   assert.equal(unconfirmedApply.status, 400);
 
-  // 2. Confirmed preview mints confirmed plan_id bound to expected_decision_hash & expected_state_fingerprint.
-  const confirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newM.uid,
-    retire_old: true,
+  // 2. Confirmed preview mints confirmed plan_id bound to expected_plan_id, expected_decision_hash & expected_state_fingerprint.
+  const confirmedPrev = await attestPreview(app, v72Req, unconfirmedPrev, {
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
-    expected_decision_hash: unconfirmedPrev.preview.decision_hash,
-    expected_state_fingerprint: unconfirmedPrev.preview.state_fingerprint,
-  }));
-  assert.equal(confirmedPrev.preview.confirmed, true);
+  });
+  assert.equal(confirmedPrev.confirmed, true);
 
   // Extra/override field in /apply MUST fail isReplacementApply and return 409 PLAN_DECISION_MISMATCH!
   const overridePayload = {
-    plan_id: confirmedPrev.preview.plan_id,
+    plan_id: confirmedPrev.plan_id,
     idempotency_key: 'idem-v72-override',
     override_decision: { retire_old: false },
   };
@@ -1238,14 +1284,14 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
   const hijackRes = await fetch(`${app.url}/api/machines/replacement/apply`, {
     method: 'POST',
     headers: { Cookie: otherCookie, ...app.origin, 'content-type': 'application/json' },
-    body: JSON.stringify({ plan_id: confirmedPrev.preview.plan_id, idempotency_key: 'idem-v72-hijack' }),
+    body: JSON.stringify({ plan_id: confirmedPrev.plan_id, idempotency_key: 'idem-v72-hijack' }),
   });
   assert.equal(hijackRes.status, 409);
   assert.equal((await json(hijackRes)).code, 'PLAN_DECISION_MISMATCH');
 
   // Strict { plan_id, idempotency_key } succeeds!
   const applyPayload = {
-    plan_id: confirmedPrev.preview.plan_id,
+    plan_id: confirmedPrev.plan_id,
     idempotency_key: 'idem-v72-commit-1',
   };
   assert.equal(isReplacementApply(applyPayload), true);
@@ -1261,7 +1307,7 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
   try {
     const restartedReplay = reopenedAfterApply.replacementStore.findReplay(
       'idem-v72-commit-1',
-      confirmedPrev.preview.plan_id,
+      confirmedPrev.plan_id,
       storedRow.actor_id,
       storedRow.scope_hash,
     );
@@ -1282,9 +1328,10 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
   assert.equal(legacyAfter.machine_uid, null, '无 UID 旧任务绝不可被回填或改绑 machine_uid');
   assert.equal(legacyAfter.machine_id, 'dev-v72-old', '无 UID 旧任务绝不可按名称自动改派');
 
-  // desktop_client row MUST NOT be copied or rewritten to newM!
-  const deskRow = f.peek<{ machine_uid: string | null }>('SELECT machine_uid FROM desktop_client WHERE install_id = ?', 'desk-v72-1')[0];
+  // desktop_client row MUST NOT be copied or rewritten to newM, and on retire is permanently revoked via #225 seam!
+  const deskRow = f.peek<{ machine_uid: string | null; revoked_at: string | null }>('SELECT machine_uid, revoked_at FROM desktop_client WHERE install_id = ?', 'desk-v72-1')[0];
   assert.equal(deskRow?.machine_uid, old.uid, '接替绝不复制或改写 desktop_client 绑定');
+  assert.ok(deskRow?.revoked_at !== null, '退役旧机时必须经 #225 契约同步撤销旧机桌面端绑定');
 
   // Real dispatcher: Task A dispatches to newM; Task B stays blocked (unverified pin)!
   const launched: { taskId: string; machine: string }[] = [];
@@ -1317,7 +1364,7 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
 
   // Same idempotency_key with a DIFFERENT plan_id returns 409 IDEMPOTENCY_CONFLICT!
   const conflictRes = await app.send('POST', '/api/machines/replacement/apply', {
-    plan_id: unconfirmedPrev.preview.plan_id,
+    plan_id: unconfirmedPrev.plan_id,
     idempotency_key: 'idem-v72-commit-1',
   });
   assert.equal(conflictRes.status, 409);
@@ -1330,4 +1377,416 @@ test('WP0 v72 integration: replacementStore SQLite persistence across reopen, st
     target_uid: newM.uid,
   });
   assert.equal(nameOnlyPrev.status, 400, '旧登记无 UID 时不可按名称恢复授权或匹配项目');
+});
+
+test('L2 hardening (Gaps 1-3): agent.placement.set readonly/controller L2, project.machines.update real L2 gate + negative controls, desktop_client seam, and dangling router_account cleanup', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-l2-new', 'dev-l2-keep']),
+    dirsByMachine: new Map([
+      ['dev-l2-new', new Set(['/work/l2-a', '/work/l2-b'])],
+    ]),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const customNodes = makeFakeNodes(f.ledger, state);
+  const settings = createSettings({ ledger: f.ledger });
+  const loginsView = {
+    get: (id: string) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const configProposals = createConfigProposals({
+    ledger: f.ledger,
+    settings,
+    logins: loginsView,
+    connected: customNodes.connected,
+  });
+  const app = await consoleApp(t, { f, nodes: customNodes, configProposals });
+
+  const old = seedMachineWithLogins(f, 'dev-l2-old', 'node-l2-old');
+  holdMachine(f.ledger, testMachine('dev-l2-new', 'dev-l2-new.local', 'node-l2-new'));
+  const newM = f.ledger.getMachine('dev-l2-new')!;
+  holdMachine(f.ledger, testMachine('dev-l2-keep', 'dev-l2-keep.local', 'node-l2-keep'));
+  const keepM = f.ledger.getMachine('dev-l2-keep')!;
+
+  // P1: sole machine = old.uid, readonly placement on old.uid (project router) + readonly lead on old.uid,
+  //     AND router_account bound to old machine login!
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+    logins: ['t1', old.claudeLoginId],
+    login_mode: 'selected',
+    sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/l2-a' }],
+  })).status, 200);
+  f.ledger.setProjectPlacement(f.projectId, {
+    placement_mode: 'machine',
+    placement_machines: [old.uid],
+    offline_policy: 'queue',
+    local_access: 'readonly',
+  }, USER);
+  f.ledger.setProjectRouter(f.projectId, old.claudeLoginId, null, USER);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: 'Readonly Lead',
+    charter: 'inspect',
+    placement_mode: 'machine',
+    placement_machines: [old.uid],
+    local_access: 'readonly',
+  }, USER);
+  // Second lead whose placement is already on host (or legacy dangling binding) with old machine login,
+  // to verify retiring old.uid clears dangling project_lead.router_account too!
+  const leadDangling = f.ledger.createLead(f.projectId, {
+    name: 'Dangling Login Lead',
+    charter: 'inspect',
+  }, USER);
+  f.force('UPDATE project_lead SET router_account = ? WHERE id = ?', old.claudeLoginId, leadDangling.id);
+
+  // P2: multi-machine [old.uid, keepM.uid], managed router_account = t1 (must NOT be cleared on retire!).
+  const p2Id = f.ledger.createProject({ name: 'Multi Machine L2' }, USER);
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(p2Id)}`, {
+    machines: [old.uid, keepM.uid],
+    sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/l2-b' }],
+  })).status, 200);
+  f.ledger.setProjectRouter(p2Id, 't1', null, USER);
+
+  // Desktop clients: one on old.uid (to test fail-closed without seam & targeted revoke), one on keepM.uid (must NEVER be revoked!).
+  f.force(
+    `INSERT INTO desktop_client(install_id, host_id, public_key, name, platform, created_at, execution_opt_in, machine_uid, node_id)
+     VALUES ('desk-old-1', 'host-l2', 'pk-old-1', 'Old Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-l2-old'),
+            ('desk-keep-1', 'host-l2', 'pk-keep-1', 'Keep Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-l2-keep')`,
+    old.uid, keepM.uid,
+  );
+
+  // Gap 1: Even READONLY placements (both project router & domain lead) MUST require L2 agent.placement.set!
+  const p1 = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: true,
+  }));
+  assert.equal(p1.preview.placement_handoffs.length, 2);
+  assert.ok(
+    p1.preview.placement_handoffs.every((h: any) => h.required_action === 'agent.placement.set' && h.required_risk_level === 'L2'),
+    `readonly 总控与分管放置交接也必须标为 L2: ${JSON.stringify(p1.preview.placement_handoffs)}`,
+  );
+
+  // Gap 2: Preview MUST surface machine_scope_handoffs & block /apply with machine_scope_requires_l2!
+  assert.equal(p1.preview.can_apply, false);
+  assert.ok(Array.isArray(p1.preview.machine_scope_handoffs) && p1.preview.machine_scope_handoffs.length === 2);
+  assert.ok(p1.preview.blockers.some((b: any) => b.code === 'machine_scope_requires_l2'));
+
+  // Gap 3: Without #225 desktop revoke seam, retire_old=true with active desktop_client MUST fail closed!
+  assert.ok(p1.preview.blockers.some((b: any) => b.code === 'desktop_client_revoke_unavailable'));
+
+  // Gap 2 negative control: omitting expected_plan_id / expected_decision_hash / expected_state_fingerprint on confirmation MUST fail 400!
+  const missingAttest = await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    confirm_l2_changes: true,
+  });
+  assert.equal(missingAttest.status, 400, '确认提交禁止省略 expected_plan_id / expected_decision_hash / expected_state_fingerprint');
+
+  // Gap 2 negative control: calling /apply without completing project.machines.update L2 approval -> 409 MACHINE_SCOPE_REQUIRES_L2, ZERO business writes!
+  const dumpBefore = businessDump(f);
+  const directApplyNoL2 = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: p1.preview.plan_id,
+    idempotency_key: 'idem-no-l2-scope',
+  });
+  assert.equal(directApplyNoL2.status, 409);
+  assert.equal((await json(directApplyNoL2)).code, 'MACHINE_SCOPE_REQUIRES_L2');
+  assert.deepEqual(businessDump(f), dumpBefore);
+
+  // Stage L2 project.machines.update proposals bound to the preview plan (retire_old: false so desktop_client on kept machine is NOT blocked).
+  const baseKeepOld = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+  }));
+  assert.ok(!baseKeepOld.preview.blockers.some((b: any) => b.code === 'desktop_client_revoke_unavailable'), '不退役旧机时不阻断旧机桌面端绑定');
+  const staged = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    stage_machine_scope_proposals: true,
+    expected_plan_id: baseKeepOld.preview.plan_id,
+    expected_decision_hash: baseKeepOld.preview.decision_hash,
+    expected_state_fingerprint: baseKeepOld.preview.state_fingerprint,
+  }));
+  assert.equal(staged.preview.machine_scope_handoffs.length, 2);
+  const propP1 = staged.preview.machine_scope_handoffs.find((h: any) => h.project_id === f.projectId);
+  const propP2 = staged.preview.machine_scope_handoffs.find((h: any) => h.project_id === p2Id);
+  assert.ok(propP1?.proposal_id && propP1.proposal_status === 'pending');
+  assert.ok(propP2?.proposal_id && propP2.proposal_status === 'pending');
+
+  // Wrong actor (Session B) CANNOT approve Session A's staged project.machines.update L2 proposal!
+  const otherCookie = await app.signIn();
+  const wrongActorApprove = await fetch(`${app.url}/api/config-proposals/${encodeURIComponent(propP1.proposal_id)}/approve`, {
+    method: 'POST',
+    headers: { Cookie: otherCookie, ...app.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ note: 'hijack' }),
+  });
+  assert.ok(wrongActorApprove.status === 403 || wrongActorApprove.status === 409, `错会话批准必须拒绝，实际 ${wrongActorApprove.status}`);
+
+  // Owner approves P1 ONLY via real POST /api/config-proposals/:id/approve -> P1 machines_json updated via project.machines.update!
+  const approveP1 = await app.send('POST', `/api/config-proposals/${encodeURIComponent(propP1.proposal_id)}/approve`, { note: 'L2 ok P1' });
+  assert.equal(approveP1.status, 200);
+  assert.deepEqual(f.ledger.projectMachines(f.projectId), { machines: [{ uid: newM.uid, name: 'dev-l2-new' }], gone: 0 });
+
+  // Old plan_id is now STALE (409 PLAN_STALE)!
+  const staleOldPlan = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: baseKeepOld.preview.plan_id,
+    idempotency_key: 'idem-stale-after-p1',
+  });
+  assert.equal(staleOldPlan.status, 409);
+  assert.equal((await json(staleOldPlan)).code, 'PLAN_STALE');
+
+  // Approving P2 via real POST /api/config-proposals/:id/approve clears all machine_scope_handoffs!
+  const approveP2 = await app.send('POST', `/api/config-proposals/${encodeURIComponent(propP2.proposal_id)}/approve`, { note: 'L2 ok P2' });
+  assert.equal(approveP2.status, 200);
+  assert.deepEqual(
+    f.ledger.projectMachines(p2Id).machines.map((m) => m.uid).sort(),
+    [newM.uid, keepM.uid].sort(),
+  );
+
+  // Fresh re-preview has ZERO machine_scope_handoffs, attests with mandatory expected_* fields, and strict /apply migrates sources WITHOUT revoking old desktop_client or clearing router_account (since retire_old=false)!
+  const afterScopePrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+  }));
+  assert.equal(afterScopePrev.preview.machine_scope_handoffs.length, 0);
+  assert.equal(afterScopePrev.preview.can_apply, true);
+  const attestedKeepOld = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    confirm_l2_changes: true,
+    expected_plan_id: afterScopePrev.preview.plan_id,
+    expected_decision_hash: afterScopePrev.preview.decision_hash,
+    expected_state_fingerprint: afterScopePrev.preview.state_fingerprint,
+  }));
+  const applyKeepOldRes = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: attestedKeepOld.preview.plan_id,
+    idempotency_key: 'idem-l2-keep-old-done',
+  });
+  assert.equal(applyKeepOldRes.status, 200);
+  // Keep-old MUST NOT revoke old desktop_client or clear old router_account!
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-1')[0]?.revoked_at, null);
+  assert.equal(f.ledger.getProject(f.projectId).router_account, old.claudeLoginId);
+  assert.equal(f.ledger.findLead(leadDangling.id)!.router_account, old.claudeLoginId);
+
+  // Now test final RETIRE with #225 desktop revoke seam wired + placements moved via real L2 agent.placement.set!
+  // 1) Move placements via agent.placement.set (verifying L2 approval required even for readonly!).
+  settings.set('config.agentAutoApply', true, USER);
+  const pPlacementProp = configProposals.proposeAction({
+    actionId: 'agent.placement.set',
+    params: { project_id: f.projectId, placement_mode: 'host', placement_machines: [], local_access: 'readonly' },
+    projectId: f.projectId,
+    actor: 'router',
+    origin: 'internal',
+    reason: '接替前迁移总控放置',
+  });
+  assert.equal(pPlacementProp.auto_applied, false, 'readonly 总控放置变更也绝不得自动生效');
+  assert.equal(pPlacementProp.proposal.risk_level, 'L2');
+  configProposals.approve(pPlacementProp.proposal.id, USER, 'ok');
+
+  const leadPlacementProp = configProposals.proposeAction({
+    actionId: 'agent.placement.set',
+    params: { project_id: f.projectId, lead_id: lead.id, placement_mode: 'host', placement_machines: [], local_access: 'readonly' },
+    projectId: f.projectId,
+    actor: 'router',
+    origin: 'internal',
+    reason: '接替前迁移分管放置',
+  });
+  assert.equal(leadPlacementProp.auto_applied, false, 'readonly 分管放置变更也绝不得自动生效');
+  assert.equal(leadPlacementProp.proposal.risk_level, 'L2');
+  configProposals.approve(leadPlacementProp.proposal.id, USER, 'ok');
+
+  // 2) Test targeted desktop_client revocation via #225 minimal seam + dangling router_account cleanup on retire!
+  const revokedCalls: string[] = [];
+  const appWithDesktopSeam = await consoleApp(t, {
+    f,
+    nodes: customNodes,
+    configProposals,
+    revokeDesktopBindings: (machineUid: string, _ctx, db) => {
+      revokedCalls.push(machineUid);
+      const ids = db!.all<{ install_id: string }>('SELECT install_id FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL', machineUid).map((r) => r.install_id);
+      if (ids.length > 0) {
+        db!.run(`UPDATE desktop_client SET revoked_at = '2026-12-14T11:00:00.000Z' WHERE machine_uid = ? AND revoked_at IS NULL`, machineUid);
+      }
+      return { revoked_install_ids: ids };
+    },
+  });
+  const retirePrev = await json(await appWithDesktopSeam.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+  }));
+  assert.equal(retirePrev.preview.can_apply, true, `got blockers: ${JSON.stringify(retirePrev.preview.blockers)}`);
+  const retireAttested = await json(await appWithDesktopSeam.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+    expected_plan_id: retirePrev.preview.plan_id,
+    expected_decision_hash: retirePrev.preview.decision_hash,
+    expected_state_fingerprint: retirePrev.preview.state_fingerprint,
+  }));
+  const retireRes = await appWithDesktopSeam.send('POST', '/api/machines/replacement/apply', {
+    plan_id: retireAttested.preview.plan_id,
+    idempotency_key: 'idem-l2-final-retire',
+  });
+  assert.equal(retireRes.status, 200);
+  assert.deepEqual(revokedCalls, [old.uid]);
+  // Old desktop_client is permanently revoked (and SQLite trigger forbids resurrection!), while keepM's desktop_client is untouched!
+  assert.ok(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-1')[0]?.revoked_at !== null);
+  assert.throws(() => f.force("UPDATE desktop_client SET revoked_at = NULL WHERE install_id = 'desk-old-1'"), /DEVICE_REVOKED/);
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-keep-1')[0]?.revoked_at, null, '不得误撤销其他保留设备的桌面端绑定');
+
+  // Dangling router_account on P1 & Lead cleared with audit, while P2's managed t1 router_account is untouched!
+  assert.equal(f.ledger.getProject(f.projectId).router_account, null, '退役后必须清空项目悬空的旧机 router_account');
+  assert.equal(f.ledger.findLead(leadDangling.id)!.router_account, null, '退役后必须清空分管悬空的旧机 router_account');
+  assert.equal(f.ledger.getProject(p2Id).router_account, 't1', '其他项目的托管 router_account 不得被误清');
+});
+
+test('L2 negative controls & stale cleanup: widen_all via project.machines.update, concurrent edit/revocation rejects L2 approve, and stale !oldMachine cleans dangling router_account & desktop_client', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-neg-new', 'dev-neg-other']),
+    dirsByMachine: new Map(),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const customNodes = makeFakeNodes(f.ledger, state);
+  const { app } = await makeAppWithL2(t, f, customNodes);
+
+  const old = seedMachineWithLogins(f, 'dev-neg-old', 'node-neg-old');
+  holdMachine(f.ledger, testMachine('dev-neg-new', 'dev-neg-new.local', 'node-neg-new'));
+  const newM = f.ledger.getMachine('dev-neg-new')!;
+  holdMachine(f.ledger, testMachine('dev-neg-other', 'dev-neg-other.local', 'node-neg-other'));
+  const otherM = f.ledger.getMachine('dev-neg-other')!;
+
+  // 1. Concurrent machines_json mutation rejects staged L2 project.machines.update approval!
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+  })).status, 200);
+  const repBase = (await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+  }))).preview;
+  const repStaged = (await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    stage_machine_scope_proposals: true,
+    expected_plan_id: repBase.plan_id,
+    expected_decision_hash: repBase.decision_hash,
+    expected_state_fingerprint: repBase.state_fingerprint,
+  }))).preview;
+  const propId1 = repStaged.machine_scope_handoffs[0].proposal_id;
+  assert.ok(propId1);
+  // Concurrent edit to machines_json invalidates the staged L2 proposal -> 409, zero writes!
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid, otherM.uid],
+  })).status, 200);
+  const staleApprove = await app.send('POST', `/api/config-proposals/${encodeURIComponent(propId1)}/approve`, { note: 'stale' });
+  assert.equal(staleApprove.status, 409, '并发修改 project.machines_json 后必须拒绝旧 L2 提案批准');
+  assert.deepEqual(
+    f.ledger.projectMachines(f.projectId).machines.map((m) => m.uid).sort(),
+    [old.uid, otherM.uid].sort(),
+  );
+
+  // 2. Concurrent target revocation rejects staged L2 project.machines.update approval!
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+  })).status, 200);
+  const revBase = (await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+  }))).preview;
+  const revStaged = (await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    stage_machine_scope_proposals: true,
+    expected_plan_id: revBase.plan_id,
+    expected_decision_hash: revBase.decision_hash,
+    expected_state_fingerprint: revBase.state_fingerprint,
+  }))).preview;
+  const propId2 = revStaged.machine_scope_handoffs[0].proposal_id;
+  f.ledger.deleteMachine('dev-neg-new', USER);
+  const revokedApprove = await app.send('POST', `/api/config-proposals/${encodeURIComponent(propId2)}/approve`, { note: 'revoked target' });
+  assert.ok(revokedApprove.status === 400 || revokedApprove.status === 409, `并发撤销目标机后必须拒绝旧 L2 提案批准，实际 ${revokedApprove.status}`);
+  assert.deepEqual(f.ledger.projectMachines(f.projectId), { machines: [{ uid: old.uid, name: 'dev-neg-old' }], gone: 0 });
+
+  // 3. Explicit widen_all goes through real L2 project.machines.update -> machines_json becomes []!
+  const widenReq = {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: false,
+    sole_machine_decisions: [{ project_id: f.projectId, action: 'widen_all' }],
+  };
+  const widenBase = (await json(await app.send('POST', '/api/machines/replacement/preview', widenReq))).preview;
+  assert.equal(widenBase.machine_scope_handoffs.length, 1);
+  assert.equal(widenBase.machine_scope_handoffs[0].widens_all, true);
+  assert.deepEqual(widenBase.machine_scope_handoffs[0].after_machines, []);
+  await approveScopeHandoffs(app, widenReq, widenBase);
+  assert.deepEqual(f.ledger.projectMachines(f.projectId), { machines: [], gone: 0 });
+  assert.equal(f.ledger.machineAllowedFor(f.projectId, f.ledger.getMachine('dev-neg-other')!), true);
+
+  // 4. Stale cleanup (!oldMachine): dangling router_account on project + lead AND stale desktop_client fail-closed without seam, succeed with seam!
+  const staleProjId = f.ledger.createProject({ name: 'Stale Dangling Project' }, USER);
+  f.ledger.setProjectRouter(staleProjId, old.claudeLoginId, null, USER);
+  const staleLead = f.ledger.createLead(staleProjId, { name: 'Stale Lead', charter: 'clean' }, USER);
+  f.force('UPDATE project_lead SET router_account = ? WHERE id = ?', old.claudeLoginId, staleLead.id);
+  f.force(
+    `INSERT INTO desktop_client(install_id, host_id, public_key, name, platform, created_at, execution_opt_in, machine_uid, node_id)
+     VALUES ('desk-stale-1', 'host-neg', 'pk-stale-1', 'Stale Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-neg-old')`,
+    old.uid,
+  );
+  // Delete old machine directly so it becomes a stale registration (!oldMachine).
+  f.ledger.deleteMachine('dev-neg-old', USER);
+
+  // Without #225 seam -> stale cleanup MUST fail closed with desktop_client_revoke_unavailable!
+  const staleNoSeam = (await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'retire',
+  }))).preview;
+  assert.equal(staleNoSeam.old_registration.kind, 'stale');
+  assert.equal(staleNoSeam.can_apply, false);
+  assert.ok(staleNoSeam.blockers.some((b: any) => b.code === 'desktop_client_revoke_unavailable'));
+
+  // With #225 seam -> stale cleanup revokes desk-stale-1 AND clears dangling project/lead router_account!
+  const { app: appSeam } = await makeAppWithL2(t, f, customNodes, {
+    revokeDesktopBindings: (machineUid: string, _ctx, db) => {
+      const ids = db!.all<{ install_id: string }>('SELECT install_id FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL', machineUid).map((r) => r.install_id);
+      if (ids.length > 0) {
+        db!.run(`UPDATE desktop_client SET revoked_at = '2026-12-14T12:00:00.000Z' WHERE machine_uid = ? AND revoked_at IS NULL`, machineUid);
+      }
+      return { revoked_install_ids: ids };
+    },
+  });
+  const staleReq = { old_uid: old.uid, mode: 'retire' };
+  const stalePrev = (await json(await appSeam.send('POST', '/api/machines/replacement/preview', staleReq))).preview;
+  assert.equal(stalePrev.can_apply, true, `stale cleanup expected clean, got ${JSON.stringify(stalePrev.blockers)}`);
+  const staleAttested = await attestPreview(appSeam, staleReq, stalePrev, { confirm_l2_changes: true });
+  const staleApply = await appSeam.send('POST', '/api/machines/replacement/apply', {
+    plan_id: staleAttested.plan_id,
+    idempotency_key: 'idem-stale-dangling-1',
+  });
+  assert.equal(staleApply.status, 200);
+  assert.ok(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-stale-1')[0]?.revoked_at !== null);
+  assert.equal(f.ledger.getProject(staleProjId).router_account, null, '失效清理必须清空项目悬空的旧机 router_account');
+  assert.equal(f.ledger.findLead(staleLead.id)!.router_account, null, '失效清理必须清空分管悬空的旧机 router_account');
 });

@@ -198,6 +198,7 @@ function makePreview(overrides: Partial<MachineReplacementPreview> = {}): Machin
       },
     ],
     placement_handoffs: [],
+    machine_scope_handoffs: [],
     blockers: [],
     warnings: [
       { code: 'offline_output_unknown', severity: 'warning', message: '旧设备当前离线，无法核实未传出输出' },
@@ -330,6 +331,7 @@ describe('Machine replacement and stale registration UI', () => {
       mode: 'replace',
       confirm_l2_changes: true,
       acknowledge_offline_output_risk: true,
+      expected_plan_id: 'mrp-test-1',
       expected_decision_hash: 'dh-123456',
       expected_state_fingerprint: 'sf-123456',
     });
@@ -513,5 +515,144 @@ describe('Machine replacement and stale registration UI', () => {
     const lastPreviewBody = calls.filter((c) => c.path === '/api/machines/replacement/preview').at(-1)?.body as Record<string, unknown>;
     expect(lastPreviewBody?.confirm_l2_changes).not.toBe(true);
     expect(lastPreviewBody?.acknowledge_offline_output_risk).not.toBe(true);
+  });
+
+  test('displays L2 badges for both readonly & controller placements and completes real L2 project.machines.update proposal approval flow', async () => {
+    let scopeApproved = false;
+    const { user, calls } = mountMachines((call) => {
+      if (call.path === '/api/accounts') return accountsBase();
+      if (call.path === '/api/machines') return machinesFixture();
+      if (call.path === '/api/state') return { degraded: null, recovering: false, paused: false };
+      if (call.path === '/api/node/joins') return { joins: [] };
+      if (call.path === '/api/executors/updates') {
+        return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+      }
+      if (call.path === '/api/machines/replacement/preview') {
+        const body = (call.body ?? {}) as Record<string, unknown>;
+        if (!scopeApproved) {
+          const staged = body.stage_machine_scope_proposals === true;
+          return {
+            preview: makePreview({
+              plan_id: staged ? 'mrp-staged-1' : 'mrp-l2-base',
+              can_apply: false,
+              blockers: [{ code: 'machine_scope_requires_l2', severity: 'blocker', message: '存在 1 个项目的允许机器范围需先通过 L2 审批' }],
+              machine_scope_handoffs: [
+                {
+                  project_id: 'p1',
+                  project_name: '核心应用',
+                  required_action: 'project.machines.update',
+                  required_risk_level: 'L2',
+                  machines_action: 'replace',
+                  is_sole_machine: true,
+                  before_machines: [OLD_UID],
+                  after_machines: [NEW_UID],
+                  widens_all: false,
+                  proposal_id: staged ? 'prop-l2-p1' : null,
+                  proposal_status: staged ? 'pending' : 'none',
+                },
+              ],
+              placement_handoffs: [
+                {
+                  scope_kind: 'project',
+                  project_id: 'p1',
+                  project_name: '核心应用',
+                  lead_id: null,
+                  lead_name: null,
+                  placement_mode: 'machine',
+                  local_access: 'readonly',
+                  is_sole_candidate: true,
+                  is_default_machine: false,
+                  required_action: 'agent.placement.set',
+                  required_risk_level: 'L2',
+                },
+                {
+                  scope_kind: 'lead',
+                  project_id: 'p1',
+                  project_name: '核心应用',
+                  lead_id: 'lead-1',
+                  lead_name: '运维分管',
+                  placement_mode: 'machine',
+                  local_access: 'controller',
+                  is_sole_candidate: true,
+                  is_default_machine: true,
+                  required_action: 'agent.placement.set',
+                  required_risk_level: 'L2',
+                },
+              ],
+            }),
+          };
+        }
+        const isConfirm = body.confirm_l2_changes === true && body.acknowledge_offline_output_risk === true;
+        return {
+          preview: makePreview({
+            plan_id: isConfirm ? 'mrp-l2-confirmed' : 'mrp-l2-ready',
+            confirmed: isConfirm,
+            can_apply: true,
+            machine_scope_handoffs: [],
+            placement_handoffs: [],
+          }),
+        };
+      }
+      if (call.path === '/api/config-proposals/prop-l2-p1/approve') {
+        scopeApproved = true;
+        return { ok: true, proposal: { id: 'prop-l2-p1', status: 'applied' } };
+      }
+      if (call.path === '/api/machines/replacement/apply') {
+        return {
+          ok: true,
+          idempotent_replay: false,
+          mode: 'replace',
+          old_uid: OLD_UID,
+          target_uid: NEW_UID,
+          retired_old: true,
+          updated_projects: [],
+          audit_seq: 108,
+          summary: 'L2 审批后已完成接替',
+        };
+      }
+      return {};
+    });
+
+    await screen.findByText('待清理的失效设备登记');
+    const oldRow = document.querySelector<HTMLElement>('[data-machine-id="dev-old"]')!;
+    await user.click(within(oldRow).getByRole('button', { name: /运维|管理/ }));
+    await user.click(within(oldRow).getByRole('button', { name: '接替旧设备' }));
+
+    const dialog = await screen.findByRole('dialog');
+    // Both readonly & controller placements explicitly show L2!
+    expect(await within(dialog).findByText('只读托管（L2）')).toBeInTheDocument();
+    expect(within(dialog).getByText('含 controller 本机执行权（L2）')).toBeInTheDocument();
+    // Machine scope handoff card shows project.machines.update · L2 and blocks confirm submit!
+    expect(within(dialog).getByText('project.machines.update · L2')).toBeInTheDocument();
+    const submitBtn = within(dialog).getByRole('button', { name: '确认接替' });
+    expect(submitBtn).toBeDisabled();
+
+    // Step 1: Request L2 scope approval -> stages pending proposal bound to expected_plan_id!
+    await user.click(within(dialog).getByRole('button', { name: '发起 L2 范围审批' }));
+    const approveBtn = await within(dialog).findByRole('button', { name: '批准此 L2 变更' });
+    const stageCall = calls.filter((c) => c.path === '/api/machines/replacement/preview').at(-1);
+    expect(stageCall?.body).toMatchObject({
+      stage_machine_scope_proposals: true,
+      expected_plan_id: 'mrp-l2-base',
+      expected_decision_hash: 'dh-123456',
+      expected_state_fingerprint: 'sf-123456',
+    });
+
+    // Step 2: Approve real L2 proposal via POST /api/config-proposals/:id/approve -> auto re-preview clears blocker!
+    await user.click(approveBtn);
+    await waitFor(() => {
+      expect(calls.some((c) => c.path === '/api/config-proposals/prop-l2-p1/approve')).toBe(true);
+      expect(within(dialog).queryByText('project.machines.update · L2')).toBeNull();
+    });
+
+    // Step 3: Check confirmations & complete strict { plan_id, idempotency_key } /apply!
+    await user.click(within(dialog).getByLabelText(/L2 主人确认/));
+    await user.click(within(dialog).getByLabelText(/旧设备离线且无法核实/));
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
+    expect(isReplacementApply(applyCall?.body)).toBe(true);
+    expect(applyCall?.body).toMatchObject({ plan_id: 'mrp-l2-confirmed' });
   });
 });

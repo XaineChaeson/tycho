@@ -9561,7 +9561,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run('DELETE FROM machine WHERE id = ?', id);
         for (const login of db.all<{ id: string; machine_id: string; executor: string }>('SELECT id, machine_id, executor FROM machine_login WHERE machine_id = ?', id)) {
           db.run('DELETE FROM login_state WHERE id = ?', login.id);
-          writeChange(db, 'machine_login.delete', ctx, {}, { login_id: login.id, login_name: machineLoginName(login.machine_id, login.executor), machine_id: id });
+          writeChange(db, 'machine_login.delete', ctx, {}, { login_id: login.id, login_name: machineLoginName(login.machine_id, login.executor), machine_id: id, machine_uid: uid });
         }
         db.run('DELETE FROM machine_login WHERE machine_id = ?', id); db.run('DELETE FROM machine_login_refusal WHERE machine_uid = ?', uid); pruneMachineSkillBindings(id);
         writeChange(db, 'machine.delete', ctx, {}, { machine_id: id, machine_uid: uid, machine: machineConfig(machine), active_runs: active });

@@ -97,11 +97,12 @@ test('Wave B2+B3+B4 register 84 actions; every L2 and project.machines.update re
   for (const action of actions) {
     if (action.riskLevel === 'L2') assert.equal(action.allowAgentAutoApply, false, `${action.actionId} is L2 and must never auto-apply`);
   }
-  // Wave B4: the one action whose tier depends on its own parameters. It is declared L1 and raises
-  // a `controller` grant to L2 in `normalize`, so it must stay auto-appliable only for `readonly`.
+  // Every placement change (readonly or controller, project router or domain lead) is L2 approve_diff
+  // and must never auto-apply.
   const placement = byId.get('agent.placement.set')!;
-  assert.equal(placement.riskLevel, 'L1');
-  assert.equal(placement.allowAgentAutoApply, true);
+  assert.equal(placement.riskLevel, 'L2');
+  assert.equal(placement.delivery, 'approve_diff');
+  assert.equal(placement.allowAgentAutoApply, false);
   assert.equal(placement.allowLead, false, 'a domain lead may never grant itself local access');
   const machines = byId.get('project.machines.update')!;
   assert.equal(machines.riskLevel, 'L2');

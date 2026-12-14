@@ -422,6 +422,8 @@ export interface HttpOptions {
   configProposals?: ConfigProposals;
   // Zero-secret 3-state action card engine for credential/OAuth/destructive owner actions.
   actionCards?: ActionCards;
+  // Optional #225 desktop domain revocation port for machine retirement.
+  revokeDesktopBindings?: (machineUid: string, ctx: Ctx, db?: import('./db.ts').Db) => { readonly revoked_install_ids: readonly string[] };
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -3375,14 +3377,11 @@ export function createHttp(options: HttpOptions) {
 
   const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, projectList, ledger });
   const configHttp = createConfigHttpHandlers({
-    actor: CONSOLE_ACTOR,
-    readJson,
-    readJsonOrNone,
-    requireSteady,
+    actor: CONSOLE_ACTOR, readJson, readJsonOrNone, requireSteady,
     agentAutoApply: () => options.settings.get('config.agentAutoApply'),
     publishChanged: () => stream.publish('changed', {}),
-    configProposals: options.configProposals,
-    actionCards: options.actionCards,
+    configProposals: options.configProposals, actionCards: options.actionCards,
+    loadReplacementPlan: (planId) => ledger.replacementStore.getPlanMeta?.(planId),
   });
 
   function accountId(encoded: string): string {
@@ -5835,7 +5834,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
-    ...machineReplacementRoutes({ deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}) }),
+    ...machineReplacementRoutes({ deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings }),
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
     // route without a token: the six digits point at a request, and the secret the machine
     // kept is what exchanges for the token. Everything else takes a node token only.
@@ -6388,7 +6387,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'PUT', path: '/api/dispatch/slots', outside: true, handle: ({ request, response }) => putDispatchSlots(request, response) },
     { method: 'GET', path: '/api/config-proposals', outside: true, handle: ({ response, url }) => configHttp.listConfigProposals(response, url) },
-    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params }) => configHttp.approveProposal(request, response, params[0]!) },
+    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params, visitor }) => configHttp.approveProposal(request, response, params[0]!, visitor) },
     { method: 'POST', path: '/api/config-proposals/:id/reject', outside: true, handle: ({ request, response, params }) => configHttp.rejectProposal(request, response, params[0]!) },
     { method: 'POST', path: '/api/config-proposals/:id/revert', outside: true, handle: ({ response, params }) => configHttp.revertProposal(response, params[0]!) },
     { method: 'GET', path: '/api/action-cards', outside: true, handle: ({ response, url }) => configHttp.listActionCards(response, url) },

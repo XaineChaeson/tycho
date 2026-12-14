@@ -14,6 +14,7 @@ import {
   type MachineReplacementOutputState,
   type MachineReplacementPreview,
   type MachineReplacementPreviewRequest,
+  type MachineScopeHandoffItem,
   type PlacementHandoffItem,
   type ProjectReplacementImpact,
   type SoleMachineAction,
@@ -25,6 +26,10 @@ import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { MachineRecord } from './ledger.ts';
 import {
+  buildMachineScopeHandoff,
+  collectProjectPlacementHandoffs,
+} from './machine-replacement-l2.ts';
+import {
   countDesktopClients,
   countPendingLeadStops,
   countUndisposedOutputs,
@@ -33,6 +38,7 @@ import {
   loadLeads,
   loadProjects,
   loadUnfinishedTasks,
+  lookupDeletedLoginIdsForUid,
   lookupHistoryMeta,
   parseSourcesSafe,
   parseStringList,
@@ -104,7 +110,7 @@ export function buildReplacementPlan(
   observe: (machine: MachineRecord) => LiveMachineObservation,
   verifiedPaths: ReadonlyMap<string, VerifiedPathEntry>,
   actor = 'console',
-  planMeta: { planId?: string; nowMs?: number } = {},
+  planMeta: { planId?: string; nowMs?: number; canRevokeDesktopBindings?: boolean } = {},
 ): BuiltReplacementPlan {
   const oldUid = String(request.old_uid ?? '').trim();
   if (!oldUid) throw new InputError('缺少要处理的旧设备登记标识');
@@ -138,7 +144,7 @@ export function buildReplacementPlan(
     )
     : [];
   const oldLoginById = new Map(oldLogins.map((l) => [l.id, l]));
-  const oldLoginIds = new Set(oldLogins.map((l) => l.id));
+  const oldLoginIds = new Set<string>(oldMachine ? oldLogins.map((l) => l.id) : [...lookupDeletedLoginIdsForUid(db, oldUid)]);
   const oldMatchSet = new Set<string>(oldMachine ? [oldUid, oldMachine.id] : [oldUid]);
 
   const rounds = oldMachine ? deps.roundsOn(oldMachine.id) : { active: 0, unread: 0 };
@@ -204,6 +210,7 @@ export function buildReplacementPlan(
   const selectedSet = Array.isArray(request.project_ids) ? new Set(request.project_ids) : null;
   const projectRows = new Map<string, ProjectScanRow>();
   const projectImpacts: ProjectReplacementImpact[] = [];
+  const machineScopeHandoffs: MachineScopeHandoffItem[] = [];
   const placementHandoffs: PlacementHandoffItem[] = [];
   const blockers: MachineReplacementIssue[] = [];
   const warnings: MachineReplacementIssue[] = [];
@@ -232,8 +239,8 @@ export function buildReplacementPlan(
     const oldLoginRefs = projectLogins
       .filter((id) => oldLoginIds.has(id))
       .map((id) => {
-        const l = oldLoginById.get(id)!;
-        return { id: l.id, name: machineLoginName(l.machine_id, l.executor) };
+        const l = oldLoginById.get(id);
+        return { id, name: l ? machineLoginName(l.machine_id, l.executor) : '已删除旧机登录' };
       });
     const projectRouterOnOldLogin = Boolean(project.router_account && oldLoginIds.has(project.router_account));
 
@@ -262,40 +269,16 @@ export function buildReplacementPlan(
           router_account_on_old_login: leadRouterOnOldLogin,
         });
       }
-      if (inLeadPlacement || isDefaultMachine) {
-        const otherCandidates = leadPlacementList.filter((ref) => !oldMatchSet.has(ref));
-        placementHandoffs.push({
-          scope_kind: 'lead',
-          project_id: project.id,
-          project_name: project.name,
-          lead_id: lead.id,
-          lead_name: lead.name,
-          placement_mode: leadPlacementMode,
-          local_access: leadLocalAccess,
-          is_sole_candidate: inLeadPlacement && otherCandidates.length === 0,
-          is_default_machine: isDefaultMachine,
-          required_action: 'agent.placement.set',
-          required_risk_level: leadLocalAccess === 'controller' ? 'L2' : 'L1',
-        });
-      }
     }
 
-    if (placementAffected) {
-      const otherCandidates = projectPlacementList.filter((ref) => !oldMatchSet.has(ref));
-      placementHandoffs.push({
-        scope_kind: 'project',
-        project_id: project.id,
-        project_name: project.name,
-        lead_id: null,
-        lead_name: null,
-        placement_mode: projectPlacementMode,
-        local_access: projectLocalAccess,
-        is_sole_candidate: otherCandidates.length === 0,
-        is_default_machine: false,
-        required_action: 'agent.placement.set',
-        required_risk_level: projectLocalAccess === 'controller' ? 'L2' : 'L1',
-      });
-    }
+    placementHandoffs.push(...collectProjectPlacementHandoffs({
+      project,
+      projectLeads,
+      oldMatchSet,
+      oldMachineId: oldMachine?.id ?? null,
+      safePlacementMode,
+      safeLocalAccess,
+    }));
 
     const relatedTasks = allUnfinished.filter((task) => {
       if (task.project_id !== project.id) return false;
@@ -324,8 +307,8 @@ export function buildReplacementPlan(
     projectRows.set(project.id, project);
     const selected = selectedSet === null || selectedSet.has(project.id);
 
-    // Retiring old machine always removes its machine_login entries from all referencing projects.
-    if (retireOld && oldLoginRefs.length > 0) {
+    // Retiring old machine or cleaning stale dangling bindings clears dead local-login references.
+    if ((retireOld || !oldMachine) && (oldLoginRefs.length > 0 || projectRouterOnOldLogin || leadImpacts.some((l) => l.router_account_on_old_login))) {
       hasAnyProjectMutation = true;
     }
     if (projectRouterOnOldLogin || leadImpacts.some((l) => l.router_account_on_old_login)) {
@@ -344,7 +327,15 @@ export function buildReplacementPlan(
       else machinesAction = 'remove';
     }
     if (machinesAction === 'replace' || machinesAction === 'remove' || machinesAction === 'widen_all') {
-      hasAnyProjectMutation = true;
+      machineScopeHandoffs.push(buildMachineScopeHandoff({
+        project,
+        mList,
+        oldUid,
+        targetUid: targetMachine?.uid ?? null,
+        liveUids,
+        isSoleMachine,
+        machinesAction,
+      }));
     }
     if (machinesAction === 'widen_all') {
       widenProjects.push({ project_id: project.id, project_name: project.name });
@@ -548,28 +539,42 @@ export function buildReplacementPlan(
     throw new InputError('这条旧设备登记已不存在，且没有任何项目或任务引用它');
   }
 
+  // Machine scope L2 boundary: replacement NEVER executes raw UPDATE project.machines_json.
+  // Every scope change (replace, remove, widen_all) must complete through L2 project.machines.update first.
+  if (machineScopeHandoffs.length > 0) {
+    const names = machineScopeHandoffs.map((h) => h.project_name).join('、');
+    blockers.push({
+      code: 'machine_scope_requires_l2',
+      severity: 'blocker',
+      message: `以下项目的常驻机器范围变更必须先经独立 L2 审批（project.machines.update）完成：${names}。请先发起并批准对应 L2 提案，再重新核对并完成接替`,
+    });
+  }
+
   // Placement & controller hard safety boundary (R-02): replacement NEVER mutates placement_machines_json
-  // or local_access directly. Any placement/controller reference blocks retirement until updated via agent.placement.set.
+  // or local_access directly. Any placement/controller reference blocks retirement until updated via L2 agent.placement.set.
   if (placementHandoffs.length > 0) {
     const hasController = placementHandoffs.some((h) => h.local_access === 'controller');
     const scopes = placementHandoffs
-      .map((h) => (h.scope_kind === 'lead' ? `${h.project_name} / ${h.lead_name}` : h.project_name))
+      .map((h) => {
+        const label = h.scope_kind === 'lead' ? `${h.project_name} / ${h.lead_name}` : h.project_name;
+        return h.local_access === 'controller' ? `${label}（controller）` : `${label}（只读）`;
+      })
       .join('、');
     if (retireOld || (!oldMachine && mode === 'retire')) {
       blockers.push({
         code: 'placement_requires_l2',
         severity: 'blocker',
         message: hasController
-          ? `以下范围仍配置了旧设备托管且含本机执行权（controller）：${scopes}。接替与退役绝不直接改写放置或继承 controller，请先在项目「执行与模型」通过 agent.placement.set 完成独立 L2 放置调整后再退役`
-          : `以下范围的运行放置仍引用旧设备：${scopes}。接替与退役不直接改写运行放置，请先在项目「执行与模型」通过 agent.placement.set 完成独立放置调整后再退役`,
+          ? `以下范围仍配置了旧设备托管且含本机执行权（controller）：${scopes}。接替与退役绝不直接改写放置或继承 controller，请先在项目「执行与模型」通过 agent.placement.set 完成独立 L2 放置审批后再退役`
+          : `以下范围的运行放置仍引用旧设备：${scopes}。所有放置变更一律走独立 L2 审批（agent.placement.set），请先在项目「执行与模型」完成调整后再退役`,
       });
     } else {
       warnings.push({
         code: 'placement_not_migrated',
         severity: 'warning',
         message: hasController
-          ? `本次接替不会修改 ${scopes} 的运行放置或转移本机执行权（controller）；请随后在项目「执行与模型」通过 agent.placement.set 独立审批并调整放置`
-          : `本次接替不会修改 ${scopes} 的运行放置；请随后在项目「执行与模型」通过 agent.placement.set 独立调整放置后再退役旧设备`,
+          ? `本次接替不会修改 ${scopes} 的运行放置或转移本机执行权（controller）；请随后在项目「执行与模型」通过 agent.placement.set 独立 L2 审批并调整放置`
+          : `本次接替不会修改 ${scopes} 的运行放置；请随后在项目「执行与模型」通过 agent.placement.set 独立 L2 审批调整放置后再退役旧设备`,
       });
     }
   }
@@ -619,7 +624,27 @@ export function buildReplacementPlan(
     warnings.push({ code: 'isolation_trust_not_copied', severity: 'warning', message: '旧设备的外部隔离信任配置不会复制到新设备，请在新设备单独核验并开启' });
   }
   if (desktopClientCount > 0) {
-    warnings.push({ code: 'desktop_clients_not_copied', severity: 'warning', message: `旧设备关联了 ${desktopClientCount} 个桌面端绑定，接替不会复制或继承设备信任，请在新设备重新完成桌面端配对` });
+    if (retireOld || (!oldMachine && mode === 'retire')) {
+      if (!planMeta.canRevokeDesktopBindings) {
+        blockers.push({
+          code: 'desktop_client_revoke_unavailable',
+          severity: 'blocker',
+          message: `旧设备仍绑定了 ${desktopClientCount} 个未撤销的桌面端设备，当前服务尚未接入桌面端撤销接口（依赖 #225），为防止退役后留下可用旧绑定，暂不允许直接退役`,
+        });
+      } else {
+        warnings.push({
+          code: 'desktop_clients_not_copied',
+          severity: 'warning',
+          message: `旧设备关联了 ${desktopClientCount} 个桌面端绑定；退役时将经桌面域接口仅撤销旧设备绑定且绝不复制到新设备，请在新设备重新配对`,
+        });
+      }
+    } else {
+      warnings.push({
+        code: 'desktop_clients_not_copied',
+        severity: 'warning',
+        message: `旧设备关联了 ${desktopClientCount} 个桌面端绑定，接替不会复制或继承设备信任，也不会误撤销仍保留的旧设备绑定`,
+      });
+    }
   }
   const skillBindingCount = oldMachine ? skillBindingCountFor(db, oldMachine.id) : 0;
   if (retireOld && skillBindingCount > 0) {
@@ -705,6 +730,11 @@ export function buildReplacementPlan(
         })),
         tasks: p.unfinished_tasks.map((t) => ({ task_id: t.task_id, action: t.action })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
       })),
+    machine_scope_handoffs: machineScopeHandoffs.map((h) => ({
+      project_id: h.project_id,
+      machines_action: h.machines_action,
+      after_machines: h.after_machines,
+    })),
     placement_handoffs: placementHandoffs.map((h) => ({
       scope_kind: h.scope_kind,
       project_id: h.project_id,
@@ -782,6 +812,7 @@ export function buildReplacementPlan(
       }
       : null,
     projects: projectImpacts,
+    machine_scope_handoffs: machineScopeHandoffs,
     placement_handoffs: placementHandoffs,
     blockers,
     warnings,

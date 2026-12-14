@@ -106,6 +106,8 @@ export interface MachineReplacementConfirmations {
   acknowledge_offline_output_risk?: boolean;
   confirm_widen_projects?: string[];
   confirm_default_changes?: string[];
+  stage_machine_scope_proposals?: boolean;
+  expected_plan_id?: string;
   expected_decision_hash?: string;
   expected_state_fingerprint?: string;
 }
@@ -134,6 +136,8 @@ export interface MachineReplacementIssue {
     | 'pending_lead_stops'
     | 'placement_requires_l2'
     | 'placement_not_migrated'
+    | 'machine_scope_requires_l2'
+    | 'desktop_client_revoke_unavailable'
     | 'target_required'
     | 'target_offline'
     | 'path_missing'
@@ -171,7 +175,21 @@ export interface PlacementHandoffItem {
   is_sole_candidate: boolean;
   is_default_machine: boolean;
   required_action: 'agent.placement.set';
-  required_risk_level: 'L1' | 'L2';
+  required_risk_level: 'L2';
+}
+
+export interface MachineScopeHandoffItem {
+  project_id: string;
+  project_name: string;
+  machines_action: 'replace' | 'remove' | 'widen_all';
+  is_sole_machine: boolean;
+  widens_all: boolean;
+  before_machines: string[];
+  after_machines: string[];
+  required_action: 'project.machines.update';
+  required_risk_level: 'L2';
+  proposal_id: string | null;
+  proposal_status: 'none' | 'pending' | 'applied' | 'rejected';
 }
 
 export interface FolderSourceImpact {
@@ -276,6 +294,7 @@ export interface MachineReplacementPreview {
     executors: { executor: string; installed: boolean; logged_in: boolean | null }[];
   } | null;
   projects: ProjectReplacementImpact[];
+  machine_scope_handoffs: MachineScopeHandoffItem[];
   placement_handoffs: PlacementHandoffItem[];
   blockers: MachineReplacementIssue[];
   warnings: MachineReplacementIssue[];
@@ -313,6 +332,8 @@ export interface MachineReplacementApplyResult {
   old_uid: string;
   target_uid: string | null;
   retired_old: boolean;
+  revoked_desktop_clients?: number;
+  cleared_router_bindings?: number;
   updated_projects: MachineReplacementProjectResult[];
   audit_seq: number | null;
   summary: string;

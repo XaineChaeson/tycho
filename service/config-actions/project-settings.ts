@@ -223,6 +223,7 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
       const current = ctx.ledger.projectMachines(project.id);
       const beforeNames = current.machines.map((machine) => machine.name);
       const display = (names: readonly string[]) => [...names, ...(current.gone > 0 ? [`已注销 ${current.gone} 台`] : [])].join('、') || '不限常驻机器';
+      const displayFresh = (names: readonly string[]) => names.join('、') || '不限常驻机器';
       if (raw.machines !== undefined) {
         const refs = [...new Set(stringListOf(raw.machines, '允许的机器'))];
         const machines = refs.map((ref) => permanentMachine(ctx, ref));
@@ -230,8 +231,8 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
         return {
           params: { project_id: project.id, machines: refs }, scope: 'project', projectId: project.id, projectName: project.name,
           before: { machines: JSON.parse(project.machines_json) as string[] },
-          diff: [changeItem('项目常驻机器范围', beforeNames, machines.map((machine) => machine.id), display(beforeNames), display(machines.map((machine) => machine.id)))],
-          summary: `整份调整项目「${project.name}」的常驻机器范围`, beforeText: display(beforeNames), afterText: display(machines.map((machine) => machine.id)),
+          diff: [changeItem('项目常驻机器范围', beforeNames, machines.map((machine) => machine.id), display(beforeNames), displayFresh(machines.map((machine) => machine.id)))],
+          summary: `整份调整项目「${project.name}」的常驻机器范围`, beforeText: display(beforeNames), afterText: displayFresh(machines.map((machine) => machine.id)),
         };
       }
       if (raw.action !== 'add' && raw.action !== 'remove') throw new InputError('机器变更需要指定 add 或 remove（或直接给 machines 清单）');

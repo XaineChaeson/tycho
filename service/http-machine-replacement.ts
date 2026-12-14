@@ -10,10 +10,15 @@ import {
   type SoleMachineDecision,
   type SourceReplacementDecision,
 } from '../shared/machine-replacement.ts';
+import type { ConfigProposals } from './config-proposals.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import type { Asked, HttpOptions, Route, Visitor } from './http.ts';
 import { HttpError, sendJson } from './http-response.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
+import {
+  replacementProposalIdempotencyKey,
+  type DesktopClientRetirementPort,
+} from './machine-replacement-l2.ts';
 import {
   MachineReplacementConflictError,
   replacementScopeHash,
@@ -38,6 +43,8 @@ const PREVIEW_KEYS = new Set([
   'acknowledge_offline_output_risk',
   'confirm_widen_projects',
   'confirm_default_changes',
+  'stage_machine_scope_proposals',
+  'expected_plan_id',
   'expected_decision_hash',
   'expected_state_fingerprint',
 ]);
@@ -54,6 +61,8 @@ export interface MachineReplacementRouteDeps extends MachineDirsHttpDeps {
   readonly requireSteady: (action: string) => void;
   readonly kickSession: () => void;
   readonly publishChanged: () => void;
+  readonly configProposals?: ConfigProposals;
+  readonly revokeDesktopBindings?: DesktopClientRetirementPort['revokeMachineBindings'];
 }
 
 function parseStringArray(raw: unknown, label: string): string[] | undefined {
@@ -131,6 +140,12 @@ function parsePreviewBody(body: Record<string, unknown>): MachineReplacementPrev
   if (body.acknowledge_offline_output_risk !== undefined && typeof body.acknowledge_offline_output_risk !== 'boolean') {
     throw new InputError('acknowledge_offline_output_risk 应为布尔值');
   }
+  if (body.stage_machine_scope_proposals !== undefined && typeof body.stage_machine_scope_proposals !== 'boolean') {
+    throw new InputError('stage_machine_scope_proposals 应为布尔值');
+  }
+  if (body.expected_plan_id !== undefined && typeof body.expected_plan_id !== 'string') {
+    throw new InputError('expected_plan_id 应为字符串');
+  }
   if (body.expected_decision_hash !== undefined && typeof body.expected_decision_hash !== 'string') {
     throw new InputError('expected_decision_hash 应为字符串');
   }
@@ -155,6 +170,10 @@ function parsePreviewBody(body: Record<string, unknown>): MachineReplacementPrev
     ...(body.acknowledge_offline_output_risk !== undefined ? { acknowledge_offline_output_risk: body.acknowledge_offline_output_risk } : {}),
     ...(confirmWiden !== undefined ? { confirm_widen_projects: confirmWiden } : {}),
     ...(confirmDefault !== undefined ? { confirm_default_changes: confirmDefault } : {}),
+    ...(body.stage_machine_scope_proposals !== undefined ? { stage_machine_scope_proposals: body.stage_machine_scope_proposals } : {}),
+    ...(typeof body.expected_plan_id === 'string' && body.expected_plan_id.trim()
+      ? { expected_plan_id: body.expected_plan_id.trim() }
+      : {}),
     ...(typeof body.expected_decision_hash === 'string' && body.expected_decision_hash.trim()
       ? { expected_decision_hash: body.expected_decision_hash.trim() }
       : {}),
@@ -350,13 +369,59 @@ export function machineReplacementRoutes(deps: MachineReplacementRouteDeps): Rou
     return verified;
   }
 
+  const desktopRevoker: DesktopClientRetirementPort['revokeMachineBindings'] | undefined =
+    deps.revokeDesktopBindings
+    ?? (deps.ledger.desktopStore as unknown as Partial<DesktopClientRetirementPort> | undefined)?.revokeMachineBindings;
+
   async function handlePreview({ request, response, visitor }: Asked & { visitor: Visitor }): Promise<void> {
     const body = await deps.readJson(request);
     const parsed = parsePreviewBody(body);
     const { actorId, scopeHash } = operatorBinding(visitor);
     try {
       const verified = await verifyTargetPaths(parsed);
-      const preview = deps.ledger.replacementStore.preview(parsed, observe, verified, actorId, true, scopeHash);
+      const preview = deps.ledger.replacementStore.preview(parsed, observe, verified, actorId, true, scopeHash, {
+        canRevokeDesktopBindings: Boolean(desktopRevoker),
+      });
+
+      if (parsed.stage_machine_scope_proposals === true && preview.machine_scope_handoffs.length > 0) {
+        deps.requireSteady('发起项目机器范围 L2 审批提案');
+        if (!deps.configProposals) {
+          throw new HttpError(503, '当前服务未启用配置提案引擎，无法发起 project.machines.update L2 审批');
+        }
+        for (const handoff of preview.machine_scope_handoffs) {
+          const idemKey = replacementProposalIdempotencyKey({
+            planId: preview.plan_id,
+            actorId,
+            scopeHash,
+            decisionHash: preview.decision_hash,
+            stateFingerprint: preview.state_fingerprint,
+            projectId: handoff.project_id,
+            afterMachines: handoff.after_machines,
+          });
+          const reason = handoff.widens_all
+            ? `常驻机器接替/清理：主人显式请求放宽项目「${handoff.project_name}」为不限常驻机器`
+            : handoff.machines_action === 'replace'
+              ? `常驻机器接替：将项目「${handoff.project_name}」的旧设备范围替换为目标设备`
+              : `常驻机器清理：从项目「${handoff.project_name}」移出旧设备`;
+          const staged = deps.configProposals.proposeAction({
+            actionId: 'project.machines.update',
+            params: { project_id: handoff.project_id, machines: handoff.after_machines },
+            projectId: handoff.project_id,
+            actor: actorId,
+            origin: 'owner',
+            reason,
+            idempotencyKey: idemKey,
+          });
+          handoff.proposal_id = staged.proposal.id;
+          handoff.proposal_status = staged.proposal.status === 'pending'
+            ? 'pending'
+            : staged.proposal.status === 'applied'
+              ? 'applied'
+              : 'rejected';
+        }
+        deps.publishChanged();
+      }
+
       sendJson(response, 200, { preview });
     } catch (error) {
       if (error instanceof MachineReplacementConflictError) {
@@ -399,7 +464,9 @@ export function machineReplacementRoutes(deps: MachineReplacementRouteDeps): Rou
         })
         : new Map<string, VerifiedPathEntry>();
 
-      const { result, routerChanged } = deps.ledger.replacementStore.apply(parsed, observe, verified, ctx, scopeHash);
+      const { result, routerChanged } = deps.ledger.replacementStore.apply(parsed, observe, verified, ctx, scopeHash, {
+        revokeDesktopBindings: desktopRevoker,
+      });
       if (routerChanged) deps.kickSession();
       deps.publishChanged();
       sendJson(response, 200, result);

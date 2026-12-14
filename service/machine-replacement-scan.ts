@@ -137,6 +137,55 @@ export function countDesktopClients(db: Db, oldUid: string): number {
   )?.n ?? 0;
 }
 
+// Finds historical machine_login IDs that belonged to an already-deleted `oldUid`
+// and are no longer live in `account` or `machine_login` (so stale cleanup can clear
+// dangling `router_account` references without touching any live account/login).
+export function lookupDeletedLoginIdsForUid(db: Db, oldUid: string): Set<string> {
+  const out = new Set<string>();
+  const liveAccounts = new Set(db.all<{ id: string }>('SELECT id FROM account').map((r) => r.id));
+  const liveLogins = new Set(db.all<{ id: string }>('SELECT id FROM machine_login').map((r) => r.id));
+
+  // Direct UID match on `machine_login.delete` audit rows (written on retirement/deletion).
+  const directRows = db.all<{ login_id: string | null }>(
+    `SELECT json_extract(detail_json, '$.login_id') AS login_id
+     FROM change
+     WHERE action = 'machine_login.delete' AND json_valid(detail_json)
+       AND json_extract(detail_json, '$.machine_uid') = ?`,
+    oldUid,
+  );
+  for (const row of directRows) {
+    if (row.login_id && !liveAccounts.has(row.login_id) && !liveLogins.has(row.login_id)) {
+      out.add(row.login_id);
+    }
+  }
+
+  // Fallback for pre-v72 `machine_login.delete` rows lacking `machine_uid`: match ONLY rows
+  // recorded at the exact `machine.delete` timestamp & machine_id of this `oldUid`.
+  const delRow = db.get<{ at: string; machine_id: string | null }>(
+    `SELECT at, json_extract(detail_json, '$.machine_id') AS machine_id
+     FROM change
+     WHERE action = 'machine.delete' AND json_valid(detail_json)
+       AND json_extract(detail_json, '$.machine_uid') = ?
+     ORDER BY seq DESC LIMIT 1`,
+    oldUid,
+  );
+  if (delRow?.machine_id) {
+    const sameTxRows = db.all<{ login_id: string | null }>(
+      `SELECT json_extract(detail_json, '$.login_id') AS login_id
+       FROM change
+       WHERE action = 'machine_login.delete' AND json_valid(detail_json)
+         AND at = ? AND json_extract(detail_json, '$.machine_id') = ?`,
+      delRow.at, delRow.machine_id,
+    );
+    for (const row of sameTxRows) {
+      if (row.login_id && !liveAccounts.has(row.login_id) && !liveLogins.has(row.login_id)) {
+        out.add(row.login_id);
+      }
+    }
+  }
+  return out;
+}
+
 export function countUndisposedOutputs(db: Db, oldUid: string, oldMachine: MachineRecord | undefined): number {
   const oldId = oldMachine?.id ?? '';
   const oldNodeId = oldMachine?.nodeId ?? '';

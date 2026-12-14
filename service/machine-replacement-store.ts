@@ -31,15 +31,15 @@ import {
   type VerifiedPathEntry,
 } from './machine-replacement-plan.ts';
 import {
+  loadLeads,
   loadProjects,
   parseSourcesSafe,
   parseStringList,
-  removeUidFromList,
-  replaceUidInList,
   scanMachineReferences,
   scanStaleRegistrations,
   type UnfinishedTaskScanRow,
 } from './machine-replacement-scan.ts';
+import type { DesktopClientRetirementPort } from './machine-replacement-l2.ts';
 
 export type { LiveMachineObservation, VerifiedPathEntry };
 
@@ -49,7 +49,9 @@ export class MachineReplacementConflictError extends ConfigConflict {
     | 'PLAN_EXPIRED'
     | 'PLAN_DECISION_MISMATCH'
     | 'IDEMPOTENCY_CONFLICT'
-    | 'PLACEMENT_REQUIRES_L2';
+    | 'PLACEMENT_REQUIRES_L2'
+    | 'MACHINE_SCOPE_REQUIRES_L2'
+    | 'DESKTOP_REVOKE_UNAVAILABLE';
 
   constructor(
     code: MachineReplacementConflictError['code'],
@@ -291,6 +293,28 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
     );
   }
 
+  function getPlanMeta(planId: string) {
+    const row = getPlanRow(planId);
+    if (!row) return undefined;
+    return {
+      plan_id: row.plan_id,
+      actor_id: row.actor_id,
+      scope_hash: row.scope_hash,
+      decision_hash: row.decision_hash,
+      state_fingerprint: row.state_fingerprint,
+      expires_at: row.expires_at,
+      committed_at: row.committed_at,
+    };
+  }
+
+  function hasAttestationFlags(request: MachineReplacementPreviewRequest): boolean {
+    return request.confirm_l2_changes === true
+      || request.acknowledge_offline_output_risk === true
+      || (request.confirm_widen_projects?.length ?? 0) > 0
+      || (request.confirm_default_changes?.length ?? 0) > 0
+      || request.stage_machine_scope_proposals === true;
+  }
+
   function previewPlan(
     request: MachineReplacementPreviewRequest,
     observe: (machine: MachineRecord) => LiveMachineObservation,
@@ -298,12 +322,50 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
     actor = 'console',
     persistPlan = true,
     scopeHash = DEFAULT_REPLACEMENT_SCOPE_HASH,
+    opts: { canRevokeDesktopBindings?: boolean } = {},
   ): MachineReplacementPreview {
     const d = requireDeps();
     const nowMs = Date.now();
     const createdAt = new Date(nowMs).toISOString();
-    const planId = persistPlan ? `mrp_${ulid()}` : undefined;
-    const built = buildReplacementPlan(db, d, request, observe, verifiedPaths, actor, { planId, nowMs });
+    const attesting = hasAttestationFlags(request);
+
+    if (attesting) {
+      const expPlanId = request.expected_plan_id?.trim() ?? '';
+      const expDecisionHash = request.expected_decision_hash?.trim() ?? '';
+      const expStateFingerprint = request.expected_state_fingerprint?.trim() ?? '';
+      if (!expPlanId || !expDecisionHash || !expStateFingerprint) {
+        throw new InputError('确认或发起 L2 范围审批必须提供服务端已签发的 expected_plan_id、expected_decision_hash 与 expected_state_fingerprint');
+      }
+      const base = getPlanRow(expPlanId);
+      if (!base) {
+        throw new MachineReplacementConflictError('PLAN_EXPIRED', '引用的预览计划不存在或已过期，请重新预览');
+      }
+      if (base.actor_id !== actor || base.scope_hash !== scopeHash) {
+        throw new MachineReplacementConflictError('PLAN_DECISION_MISMATCH', '引用的预览计划归属于其他会话或作用域，请重新预览');
+      }
+      if (base.committed_at !== null) {
+        throw new MachineReplacementConflictError('PLAN_STALE', '引用的预览计划已提交，请重新预览');
+      }
+      if (Date.parse(base.expires_at) <= nowMs) {
+        throw new MachineReplacementConflictError('PLAN_EXPIRED', '引用的预览计划已超过有效期，请重新预览');
+      }
+      if (base.decision_hash !== expDecisionHash) {
+        throw new MachineReplacementConflictError('PLAN_DECISION_MISMATCH', '提交确认的决策摘要与已签发预览不一致，请重新预览');
+      }
+      if (base.state_fingerprint !== expStateFingerprint) {
+        throw new MachineReplacementConflictError('PLAN_STALE', '引用的预览状态指纹不一致，请重新核对预览');
+      }
+    }
+
+    const stagingOnly = request.stage_machine_scope_proposals === true;
+    const planId = stagingOnly
+      ? request.expected_plan_id!.trim()
+      : (persistPlan ? `mrp_${ulid()}` : undefined);
+    const built = buildReplacementPlan(db, d, request, observe, verifiedPaths, actor, {
+      planId,
+      nowMs,
+      canRevokeDesktopBindings: opts.canRevokeDesktopBindings,
+    });
 
     if (request.expected_decision_hash && built.preview.decision_hash !== request.expected_decision_hash) {
       throw new MachineReplacementConflictError('PLAN_DECISION_MISMATCH', '提交确认的决策与已核对预览不一致，请重新预览');
@@ -312,7 +374,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
       throw new MachineReplacementConflictError('PLAN_STALE', '机器、项目、放置或任务状态在预览后发生了变化，请重新核对预览后再确认');
     }
 
-    if (persistPlan) {
+    if (persistPlan && !stagingOnly) {
       const storedDecision = buildStoredDecision(built, request);
       const decisionJson = JSON.stringify(storedDecision);
       d.write(() => {
@@ -344,6 +406,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
     verifiedPaths: ReadonlyMap<string, VerifiedPathEntry>,
     ctx: Ctx,
     scopeHash = DEFAULT_REPLACEMENT_SCOPE_HASH,
+    opts: { revokeDesktopBindings?: DesktopClientRetirementPort['revokeMachineBindings'] } = {},
   ): { result: MachineReplacementApplyResult; routerChanged: boolean } {
     const d = requireDeps();
     const planId = applyReq.plan_id.trim();
@@ -374,7 +437,11 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
 
       const stored = JSON.parse(row.decision_json) as StoredDecisionPayload;
       const reconstructed = requestFromStoredDecision(stored);
-      const built = buildReplacementPlan(db, d, reconstructed, observe, verifiedPaths, ctx.actor, { planId, nowMs });
+      const built = buildReplacementPlan(db, d, reconstructed, observe, verifiedPaths, ctx.actor, {
+        planId,
+        nowMs,
+        canRevokeDesktopBindings: Boolean(opts.revokeDesktopBindings),
+      });
       const { preview, oldMachine, targetMachine, oldLoginIds, projectRows, taskRows } = built;
 
       if (preview.state_fingerprint !== row.state_fingerprint) {
@@ -384,9 +451,18 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         throw new MachineReplacementConflictError('PLAN_DECISION_MISMATCH', '提交决策与预览计划不一致，请重新预览');
       }
 
+      // Hard L2 & security boundaries: checked before ANY mutation.
+      const scopeBlocker = preview.blockers.find((b) => b.code === 'machine_scope_requires_l2');
+      if (scopeBlocker) {
+        throw new MachineReplacementConflictError('MACHINE_SCOPE_REQUIRES_L2', scopeBlocker.message);
+      }
       const placementBlocker = preview.blockers.find((b) => b.code === 'placement_requires_l2');
       if (placementBlocker) {
         throw new MachineReplacementConflictError('PLACEMENT_REQUIRES_L2', placementBlocker.message);
+      }
+      const desktopBlocker = preview.blockers.find((b) => b.code === 'desktop_client_revoke_unavailable');
+      if (desktopBlocker) {
+        throw new MachineReplacementConflictError('DESKTOP_REVOKE_UNAVAILABLE', desktopBlocker.message);
       }
       if (preview.blockers.length > 0) {
         throw new InputError(preview.blockers[0]!.message);
@@ -395,17 +471,10 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
       // Enforce all explicit owner confirmations recorded in the attested plan.
       const conf = stored.confirmations;
       if (preview.requires_l2_confirm && conf?.confirm_l2_changes !== true) {
-        throw new InputError('本次操作会变更项目授权范围、目录来源或未完成任务，请先勾选确认后再提交');
+        throw new InputError('本次操作会变更目录来源、未完成任务或清理旧机登录引用，请先完成确认后再提交');
       }
       if (preview.requires_offline_output_ack && conf?.acknowledge_offline_output_risk !== true) {
         throw new InputError('旧设备当前离线，请先勾选确认知晓离线输出风险后再退役');
-      }
-      if (preview.widen_projects.length > 0) {
-        const confirmedWiden = new Set(conf?.confirm_widen_projects ?? []);
-        const missing = preview.widen_projects.filter((p) => !confirmedWiden.has(p.project_id));
-        if (missing.length > 0) {
-          throw new InputError(`以下唯一授权项目需显式确认后才允许放宽为不限制机器：${missing.map((p) => p.project_name).join('、')}`);
-        }
       }
       if (preview.default_source_changes.length > 0) {
         const confirmedDef = new Set(conf?.confirm_default_changes ?? []);
@@ -426,35 +495,16 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
 
       const updatedProjects: MachineReplacementProjectResult[] = [];
       const oldUid = preview.old_registration.uid;
-      const oldUidOnlySet = new Set<string>([oldUid]);
 
       for (const pImpact of preview.projects) {
         if (!pImpact.selected) continue;
         const rowProj = projectRows.get(pImpact.project_id);
         if (!rowProj) continue;
 
-        let machinesUpdated = false;
+        // Hard L2 invariant: NEVER mutate `project.machines_json` here; all machine-scope
+        // mutations must go through independent L2 `project.machines.update` approvals first.
         let sourcesUpdated = false;
         let tasksUpdated = 0;
-
-        const currentMachines = parseStringList(rowProj.machines_json);
-        let nextMachines = currentMachines;
-        if (pImpact.machines_action === 'replace' && targetMachine) {
-          nextMachines = replaceUidInList(currentMachines, oldUidOnlySet, targetMachine.uid);
-        } else if (pImpact.machines_action === 'remove' || pImpact.machines_action === 'widen_all') {
-          nextMachines = removeUidFromList(currentMachines, oldUidOnlySet);
-        }
-        const nextMachinesJson = JSON.stringify(nextMachines);
-        if (nextMachinesJson !== rowProj.machines_json) {
-          db.run('UPDATE project SET machines_json = ? WHERE id = ?', nextMachinesJson, rowProj.id);
-          writeChange(db, 'project.update', ctx, {}, {
-            project_id: rowProj.id,
-            machine_replacement: { mode: preview.mode, old_uid: oldUid, target_uid: targetMachine?.uid ?? null },
-            machines: { from: currentMachines, to: nextMachines },
-          });
-          machinesUpdated = true;
-          routerChanged = true;
-        }
 
         const currentSources = parseSourcesSafe(rowProj.sources_json);
         const sourceById = new Map(pImpact.folder_sources.map((f) => [f.source_id, f]));
@@ -496,7 +546,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         }
 
         // Hard R-02 invariant: NEVER modify project/lead placement_machines_json, placement_mode,
-        // local_access, or default_machine_id here. Placement changes MUST go through agent.placement.set.
+        // local_access, or default_machine_id here. Placement changes MUST go through L2 agent.placement.set.
 
         for (const tImpact of pImpact.unfinished_tasks) {
           if (tImpact.action !== 'repin' || !targetMachine) continue;
@@ -529,11 +579,11 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
           }
         }
 
-        if (machinesUpdated || sourcesUpdated || tasksUpdated > 0) {
+        if (sourcesUpdated || tasksUpdated > 0) {
           updatedProjects.push({
             project_id: rowProj.id,
             project_name: rowProj.name,
-            machines_updated: machinesUpdated,
+            machines_updated: false,
             sources_updated: sourcesUpdated,
             placement_updated: false,
             leads_updated: 0,
@@ -543,6 +593,41 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
       }
 
       let retiredOld = false;
+      let clearedRouterBindings = 0;
+      let revokedDesktopIds: readonly string[] = [];
+
+      const clearDanglingRouterBindings = (machineLabel: string) => {
+        if (oldLoginIds.size === 0) return;
+        for (const project of loadProjects(db)) {
+          if (project.router_account && oldLoginIds.has(project.router_account)) {
+            db.run('UPDATE project SET router_account = NULL, router_tier = NULL WHERE id = ?', project.id);
+            writeChange(db, 'project.update', ctx, {}, {
+              project_id: project.id,
+              machine_deleted: machineLabel,
+              router_account: { from: project.router_account, to: null },
+              reason: '旧设备退役，清空悬空的旧机本机登录总控绑定',
+            });
+            clearedRouterBindings += 1;
+            routerChanged = true;
+          }
+        }
+        const at = nowIso();
+        for (const lead of loadLeads(db)) {
+          if (lead.router_account && oldLoginIds.has(lead.router_account)) {
+            db.run('UPDATE project_lead SET router_account = NULL, router_tier = NULL, updated_at = ? WHERE id = ?', at, lead.id);
+            writeChange(db, 'lead.update', ctx, {}, {
+              project_id: lead.project_id,
+              lead_id: lead.id,
+              machine_deleted: machineLabel,
+              router_account: { from: lead.router_account, to: null },
+              reason: '旧设备退役，清空悬空的旧机本机登录分管绑定',
+            });
+            clearedRouterBindings += 1;
+            routerChanged = true;
+          }
+        }
+      };
+
       if (preview.retire_old && oldMachine) {
         d.scrubDispatchOrders(oldLoginIds);
         for (const project of loadProjects(db)) {
@@ -558,6 +643,10 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
             routerChanged = true;
           }
         }
+        clearDanglingRouterBindings(oldMachine.id);
+        if ((preview.old_registration.desktop_client_count ?? 0) > 0 && opts.revokeDesktopBindings) {
+          revokedDesktopIds = opts.revokeDesktopBindings(oldMachine.uid, ctx, db).revoked_install_ids;
+        }
         db.run('DELETE FROM machine WHERE uid = ?', oldMachine.uid);
         for (const login of db.all<{ id: string; machine_id: string; executor: string }>(
           'SELECT id, machine_id, executor FROM machine_login WHERE machine_uid = ?',
@@ -568,6 +657,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
             login_id: login.id,
             login_name: machineLoginName(login.machine_id, login.executor),
             machine_id: oldMachine.id,
+            machine_uid: oldMachine.uid,
           });
         }
         db.run('DELETE FROM machine_login WHERE machine_uid = ?', oldMachine.uid);
@@ -580,6 +670,11 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
           active_runs: 0,
         });
         retiredOld = true;
+      } else if (!oldMachine) {
+        clearDanglingRouterBindings(preview.old_registration.name);
+        if (preview.mode === 'retire' && (preview.old_registration.desktop_client_count ?? 0) > 0 && opts.revokeDesktopBindings) {
+          revokedDesktopIds = opts.revokeDesktopBindings(oldUid, ctx, db).revoked_install_ids;
+        }
       }
 
       const summary = preview.mode === 'replace' && targetMachine
@@ -600,6 +695,8 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         target_uid: targetMachine?.uid ?? null,
         target_name: targetMachine?.id ?? null,
         retired_old: retiredOld,
+        revoked_desktop_client_ids: [...revokedDesktopIds],
+        cleared_router_bindings: clearedRouterBindings,
         updated_projects: updatedProjects,
         summary,
       });
@@ -612,6 +709,8 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         old_uid: preview.old_registration.uid,
         target_uid: targetMachine?.uid ?? null,
         retired_old: retiredOld,
+        ...(revokedDesktopIds.length > 0 ? { revoked_desktop_clients: revokedDesktopIds.length } : {}),
+        ...(clearedRouterBindings > 0 ? { cleared_router_bindings: clearedRouterBindings } : {}),
         updated_projects: updatedProjects,
         audit_seq: auditSeq,
         summary,
@@ -639,6 +738,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
 
   return {
     get,
+    getPlanMeta,
     listStaleRegistrations: () => scanStaleRegistrations(db, requireDeps().listMachines()),
     machineReferencesBatch: () => scanMachineReferences(db, requireDeps().listMachines()),
     findReplay,
