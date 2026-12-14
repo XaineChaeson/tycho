@@ -921,7 +921,7 @@ export async function startService(options: ServiceOptions) {
       },
       publish(event, data) {
         if (event === 'message') {
-          rawStream.publish('message', hydrateMessageEvent(ledger, data, dataDir));
+          rawStream.publish('message', hydrateMessageEvent(ledger, data, dataDir, nodes.connected));
         } else {
           rawStream.publish(event, data);
         }

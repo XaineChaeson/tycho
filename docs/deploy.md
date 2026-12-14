@@ -108,6 +108,10 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 
 回退到不能识别话题关联和模型选择的版本前，先停收新消息、排空已受理输入，撤销话题关联并清除对话和任务选择，备份账本。旧程序不会解释这些选择。见[话题与交接](design/chat-continuity.md)。
 
+### 桌面端设备绑定与应用内执行的回退
+
+桌面端设备绑定与逐消息来源数据复用现有 v71 账本的 `setting`（`desktop_clients`、`console_sessions`）和 `change.detail_json`（`message.receive`、`task.machine_pin`、`input.add`），不改动 SQLite 表结构，也不新建第二套机器表。如需回退 Host 到旧版，可直接切换回兼容的 v71 发行版，无需迁移账本；桌面端在旧 Host 返回 `404` 时自动保持兼容的仅控制台模式，已在运行的本地节点与普通浏览器不受影响。
+
 <a id="provider-probe"></a>
 
 ## 临时核对托管网关

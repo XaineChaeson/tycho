@@ -762,6 +762,10 @@ try {
     project: projectId,
     neighbour,
     login: ('/login#' + service.auth.createLink().credential),
+    extraLogins: [
+      '/login#' + service.auth.createLink().credential,
+      '/login#' + service.auth.createLink().credential,
+    ],
     work: work.id,
     reported: reported.id,
     running: running.id,

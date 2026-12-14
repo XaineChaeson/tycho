@@ -559,3 +559,9 @@ GitHub 文档没说；Buildkite 标记 lost、不续跑；VS Code 隧道认领�
 Linux 节点停止额度探针后先等待进程组消失。两秒后组号仍存在时，节点只在同一 PID 命名空间的完整 procfs 中核实剩余成员全部为僵尸或已终止。遇到活成员、受限挂载或读取失败时继续保留待核实状态。
 
 安装版 Host 用最近一次成功 poll 判断托管节点准入。新旧版本不同时，保留已交付命令、回执和运行清点，暂停未交付的新启动。v7 且有界输出 1 的客户端可在 poll 里附 `facts.release_retry`，只对当前目标的缺包或下载失败生效，按主机收到该 poll 的时间加剩余毫秒数到期，最长不超过检查间隔上限。下一次 poll 不带即撤销。协议拒绝、授权包损坏、下载摘要不符、安装出错和旧客户端没有例外。独立发布接口的迟到说明不能授予准入。手动跟版沿用协议兼容判定。
+
+## 桌面端应用内托管节点（Windows 优先）
+
+- **不新建第二套机器表**：桌面端安装登记（`desktop_clients`）仅保存在既有 `setting` 表中，显式开启本机执行时通过持有活 `node_token` 证明（`POST /api/desktop/device/link-existing`）关联到既有 `machine.uid`，不新建独立节点表，也不改变项目机器范围、目录授权或登录权限。
+- **Windows 私有运行时**：`desktop/src-tauri/src/node_runtime.rs` 在无全局 Node、无全局 CLI、无命令行窗口（`CREATE_NO_WINDOW`）的 Windows 环境下，从主机 `/api/desktop/runtime/{info,package}` 读取 `engines.node` 最低版本并下载 SHA-256 校验后的发布包，缺失合格 Node 时对照官方 `SHASUMS256.txt` 校验并经 `System32\tar.exe` 仅解包私有 `node.exe` 至 `%USERPROFILE%\.tycho\app\node\`，再用 `TYCHO_NO_MODIFY_PATH=1` 调用 `cli/main.ts install-self` 完成隔离安装。
+- **复用既有接入与停止语义**：新接入复用标准 `POST /api/node/join`（协议 7）与 `admissions` 六位码放行；已有同源本地节点目录（`<dataDir>/nodes/<machineScope>/<nodeId>/`）时支持原地复用，不产生重复机器。停用本机执行或退出桌面端时仅向本地客户端写 `stop` 标记，绝不强杀已在运行中的看管进程或 Worker 轮次（§4.2）。

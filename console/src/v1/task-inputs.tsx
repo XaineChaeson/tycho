@@ -13,6 +13,7 @@ import { useMounted } from '@/hooks/use-mounted';
 import { taskQuery } from '@/lib/queries';
 import type { TaskInput, TaskPage as TaskPageData } from '@/lib/types';
 import { TaskInputBody } from './work/task-input-renderer';
+import { MessageOriginBadge } from './desktop-device/origin-hint.tsx';
 
 export function QueuedInputCard({
   taskId,
@@ -108,7 +109,10 @@ export function QueuedInputCard({
       )}
       {error ? <Problem role="alert" className="text-xs">{error}</Problem> : null}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <Note className="text-2xs"><Time at={input.created_at} suffix={` · ${t('tsk.input.queued')}`} /></Note>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Note className="text-2xs"><Time at={input.created_at} suffix={` · ${t('tsk.input.queued')}`} /></Note>
+          <MessageOriginBadge origin={input.sender_origin} />
+        </div>
         {!editing ? (
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy !== null} onClick={() => setEditing(true)}>

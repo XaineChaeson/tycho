@@ -48,6 +48,7 @@ import { useFileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
+import { ComposerBrowserLocalBanner, ComposerOriginHint } from '../desktop-device/origin-hint.tsx';
 
 function normalizeUploadFile(file: File): File {
   if (file.name && file.name.trim() !== '') return file;
@@ -462,6 +463,9 @@ export function V1ChatComposer({
             </button>
           </div>
 
+          {/* Calm browser-only local-device hint when user mentions "本机" without @target */}
+          <ComposerBrowserLocalBanner agentId={agentId} draft={draft} references={references} />
+
           {/* Bottom Utility Bar: Attachments, Side-Ask, model, New Chat */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--fg-tertiary)]">
             <div className="flex flex-wrap items-center gap-1">
@@ -510,7 +514,8 @@ export function V1ChatComposer({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <ComposerOriginHint agentId={agentId} />
               <span className="hidden text-[11px] text-[var(--fg-faint)] sm:inline">
                 {leadName
                   ? t('v1.chat.composerRecipientLead', { name: leadName })

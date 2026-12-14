@@ -11,6 +11,7 @@ import { humanizeDisplayPath, V1Button } from '../primitives';
 import { AdmitForm } from './admission';
 import { DeviceManager } from './device-manager';
 import { SettingList } from './setting-list';
+import { BoundDesktopDevicesSection } from '../desktop-device/bound-devices-section.tsx';
 
 export function SystemSecurityTab() {
   const { t } = useI18n();
@@ -30,6 +31,7 @@ export function SystemSecurityTab() {
       {admitting && <div id="admit-device"><AdmitForm /></div>}
     </section>
     <DeviceManager />
+    <BoundDesktopDevicesSection />
     <details key={marked} open={Boolean(marked && settingOwner(marked) === 'security')} className="border-t border-border pt-4">
       <summary className="cursor-pointer text-sm font-semibold">{t('systemSections.loginPolicy')}</summary>
       <PassphraseSetup />

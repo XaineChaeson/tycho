@@ -9,7 +9,11 @@ Your browser and desktop app connect to the same host. Use the agent and thread 
 
 ## Install a desktop shell
 
-Open the v1.3.0 release assets, select the Windows, macOS or Linux installer for your architecture, then point the shell at your existing host. Check the installed host and shell versions separately. The shell uses the same device approval as the web console.
+Open the release assets, select the Windows, macOS or Linux installer for your architecture, then point the shell at your existing host. Check the installed host and shell versions separately. The shell uses the same device approval as the web console.
+
+After sign-in, Tycho Desktop automatically creates a per-OS-user, per-Host installation identity and binds it to your active console session in **console-only** mode by default. Chat and management work normally without executing anything locally or expanding project, directory, or login permissions. Reconnects, shell upgrades, and computer renames deduplicate automatically, while a fresh reinstall with the same computer name starts with zero inherited trust.
+
+To enable local execution on this computer, select **Enable local execution** in the sidebar or beside the chat composer. On Windows, no global Node, CLI, or terminal window is needed: Desktop prepares a SHA-256-verified private Node 24 and Tycho runtime inside the app and reuses standard 6-digit node admission right in the dialog (or reuses an existing manually joined local node in place without creating a duplicate machine). Rejecting admission leaves console chat working normally. Review or remotely revoke bound desktop installations in **System → Security**.
 
 <span id="step-mobile"></span>
 

@@ -233,7 +233,7 @@ export function isDesktopActionKind(value: unknown): value is DesktopActionKind 
 // Pure UX helper for showing a gentle non-blocking hint in the composer when the user refers
 // to "本机" from a browser or console-only desktop without naming an explicit @machine target.
 // Never used to infer identity or override explicit routing.
-const LOCAL_DEVICE_PHRASE_RE = /(?:本机|这台电脑|这台机器|当前电脑|当前设备|我的电脑|this\s+(?:machine|computer|pc|laptop|device)|local\s+machine)/i;
+const LOCAL_DEVICE_PHRASE_RE = /(?:本机|这台电脑|这台机器|当前电脑|当前设备|我的电脑|this\s+(?:machine|computer|pc|laptop|device)|local\s+machine)/i; // i18n-ignore
 
 export function mentionsLocalDevice(text: string): boolean {
   return LOCAL_DEVICE_PHRASE_RE.test(text);
@@ -244,7 +244,7 @@ export function platformDisplayName(platform: string | null | undefined): string
     case 'win32': return 'Windows';
     case 'darwin': return 'macOS';
     case 'linux': return 'Linux';
-    default: return '桌面端';
+    default: return 'Desktop';
   }
 }
 
@@ -252,18 +252,18 @@ export function platformDisplayName(platform: string | null | undefined): string
 export function renderWorkerInputOriginLine(ctx: WorkerInputOriginContext | undefined): string | null {
   if (!ctx) return null;
   if (ctx.kind === 'desktop') {
-    const label = ctx.device_label ?? 'Tycho 桌面端';
+    const label = ctx.device_label ?? 'Tycho Desktop';
     const plat = platformDisplayName(ctx.platform);
     if (ctx.same_machine) {
-      return `[来源设备：Tycho 桌面端「${label}」（${plat}），与当前 Worker 执行机（${ctx.worker_machine_id}）为同一台设备]`;
+      return `[来源设备：Tycho 桌面端「${label}」（${plat}），与当前 Worker 执行机（${ctx.worker_machine_id}）为同一台设备]`; // i18n-ignore
     }
     if (ctx.origin_machine_id) {
-      return `[来源设备：Tycho 桌面端「${label}」（${plat}，节点 ${ctx.origin_machine_id}），注意：与当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）不是同一台设备，勿将当前执行机当作发送端“本机”]`;
+      return `[来源设备：Tycho 桌面端「${label}」（${plat}，节点 ${ctx.origin_machine_id}），注意：与当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）不是同一台设备，勿将当前执行机当作发送端“本机”]`; // i18n-ignore
     }
-    return `[来源设备：Tycho 桌面端「${label}」（${plat}，状态：${ctx.state}），注意：发送端并非当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）]`;
+    return `[来源设备：Tycho 桌面端「${label}」（${plat}，状态：${ctx.state}），注意：发送端并非当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）]`; // i18n-ignore
   }
   if (ctx.kind === 'browser') {
-    return `[来源设备：浏览器/网页端（无已验证本机绑定），注意：若补充指令提及“本机”，请勿默认当作当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）]`;
+    return `[来源设备：浏览器/网页端（无已验证本机绑定），注意：若补充指令提及“本机”，请勿默认当作当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）]`; // i18n-ignore
   }
   return null;
 }

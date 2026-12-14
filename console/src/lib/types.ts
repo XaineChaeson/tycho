@@ -88,6 +88,8 @@ export interface Message {
   // What the owner picked from the chat box's `/` and `@` menus (docs/design/console.md): the
   // service derives these from the ledger, so the labels here are the service's, not a client's.
   references?: ComposerReferences;
+  // Server-verified sending device snapshot hydrated with live authorization state.
+  sender_origin?: import('@shared/client-device.ts').ResolvedMessageOrigin;
 }
 
 export interface Change {
@@ -380,6 +382,7 @@ export interface TaskInput {
   text: string;
   state: string;
   created_at: string;
+  sender_origin?: import('@shared/client-device.ts').ResolvedMessageOrigin;
 }
 
 // A release package a Run brought back, and how the last time one was put in place ended.

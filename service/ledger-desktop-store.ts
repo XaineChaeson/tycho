@@ -53,13 +53,14 @@ function readJsonSetting<T>(db: Db, key: string, fallback: T): T {
 }
 
 function writeJsonSetting(db: Db, key: string, value: unknown): void {
-  const json = JSON.stringify(value);
-  const existing = db.get<{ id: string }>('SELECT id FROM setting WHERE key = ?', key);
-  if (existing) {
-    db.run('UPDATE setting SET value_json = ? WHERE key = ?', json, key);
-  } else {
-    db.run('INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)', ulid(), nowIso(), key, json);
-  }
+  db.run(
+    `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+    ulid(),
+    nowIso(),
+    key,
+    JSON.stringify(value),
+  );
 }
 
 export function createDesktopLedgerStore(db: Db, write: <T>(fn: () => T) => T) {

@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+### How “this machine” resolves per message
+
+When the Host accepts a chat message or a Worker follow-up input, it immutably records the server-verified Desktop installation and linked `machine.uid` of that specific sender. Later messages never overwrite earlier ones. If two Desktop devices alternate in the same topic saying “this machine”, each message resolves to its own sender; whenever an explicit `@machine` or `@pool` target is named, the explicit target always wins.
+
+When the sending device is console-only, not authorized for this project, offline, or its original registration was revoked or replaced by a same-name machine—or when the message came from a browser, phone, IM channel, historical record, or trigger—Tycho never falls back to the Host, a default machine, or a same-name replacement. Instead it surfaces the exact status and guides in-place opt-in, authorization, or explicit machine selection, and pre-dispatch checks re-verify both active `machine_uid` and project authorization.
+
 ### Why agents on the same machine can offer different subscriptions
 
 Switch agents in the sidebar. Check the binding in **Settings → Execution & Models**, then check the machine scope in **Sources & Machines**. Seeing a machine in the list does not grant access to its logins. A project can retain a login even if its current machine scope prevents using it.

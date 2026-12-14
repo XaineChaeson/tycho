@@ -388,3 +388,9 @@ Host 为每次投递登记 `delivery_id`，并沿跨项目回合传递 `thread_i
 DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实测中，ACP 可以顺序处理提示、续接会话和取消，却将注入的鉴权失败、硬额度耗尽和临时限流返回为同一个错误。SDK 能订阅会话事件，缺少单轮取消。按轮运行 headless 时，必需的 MCP 启动失败后仍可能请求模型并报告完成。总控和分管在主机、托管机器上共用适配器的资格判定。 [实测与复现](../spike/dsh-lead-protocol.md)
 
 同一话题的消息流、已受理选择、旧话题预览和撤销按[对话连续性](chat-continuity.md)处理。
+
+## 逐消息已验证来源设备（「本机」）
+
+- **四概念分离**：每条消息与 Worker 补充输入分别记录**来源设备（`sender_origin`）**、**执行目标（`machine` / `machine_uid`）**、**操作者（`actor`）**与**话题/段（`segment_id`）**，互不混用。来源快照在收件事务中由服务端按已验证会话写入 `change.detail_json`（`message.receive`、`input.add`、`task.continue`、`task.rework`），后续消息永不覆盖既有消息的来源，也不信任客户端请求头、IP、主机名或消息体声明。
+- **全链路透传与零静默回退**：`service/message-origin.ts` 在项目总控、领域分管、排队、实时改向（`renderSteeredMessageOrigins`）、重启恢复（`router-chat-recovery.ts`）、Worker 输入冻结（`context.json` + `followup.md`）与 SSE 实时事件（`hydrateMessageEvent`）中逐条按最新账本与在线状态解析来源。显式 `@machine` / `machine_id` / `pool_id` 始终优先于「本机」；对于 `console_only`、`unauthorized_project`、`offline`、`revoked_or_superseded` 以及浏览器/IM/历史/触发器来源，禁止回退到 Host、默认机器或同名替换机。
+- **派发前强校验**：当任务或修改显式绑定 `machine_uid` 时，`service/ledger-desktop-store.ts` 记下 `task.machine_pin`，`service/dispatcher.ts` 在派发前核验该 `machine_uid` 仍活跃且在项目授权范围内，绝不落到删除后新建的同名机器。

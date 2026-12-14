@@ -2,6 +2,7 @@
 // Guarantees strict separation between sender origin, execution target, actor, and topic, and
 // prevents fallback to Host, default machine, or a same-name replacement registration.
 import {
+  mentionsLocalDevice,
   platformDisplayName,
   renderWorkerInputOriginLine,
   type OriginExecutionState,
@@ -17,9 +18,13 @@ import type { Machine } from '../runner/snapshot.ts';
 
 export { renderWorkerInputOriginLine };
 
-export interface OriginResolverDeps {
-  ledger: Ledger;
+export interface OriginLookupDeps {
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange'>;
   isMachineConnected?: (machineId: string) => boolean;
+}
+
+export interface OriginResolverDeps extends OriginLookupDeps {
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'readMessageOrigins' | 'readTaskInputOrigins'>;
 }
 
 export function fallbackOriginForRow(row: Pick<MessageRow, 'channel' | 'created_at'>): VerifiedOriginSnapshot {
@@ -41,7 +46,7 @@ export function fallbackOriginForRow(row: Pick<MessageRow, 'channel' | 'created_
 export function resolveOriginForProject(
   origin: VerifiedOriginSnapshot,
   projectId: string | null | undefined,
-  deps: OriginResolverDeps,
+  deps: OriginLookupDeps,
 ): ResolvedMessageOrigin {
   const { ledger, isMachineConnected = () => false } = deps;
   const base = {
@@ -195,12 +200,19 @@ export function workerInputOriginFor(
   };
 }
 
+function shouldRenderOriginBlock(resolved: ResolvedMessageOrigin, text?: string): boolean {
+  if (resolved.kind === 'desktop') return true;
+  if (resolved.kind === 'trigger' || resolved.kind === 'internal' || resolved.kind === 'project') return false;
+  return text === undefined ? true : mentionsLocalDevice(text);
+}
+
 export function renderMessageOriginSectionFor(
-  message: Pick<MessageRow, 'id' | 'channel' | 'created_at' | 'project_id'>,
+  message: Pick<MessageRow, 'id' | 'channel' | 'created_at' | 'project_id'> & { text?: string },
   deps: OriginResolverDeps,
 ): string | null {
   const snapshot = deps.ledger.readMessageOrigins([message.id]).get(message.id) ?? fallbackOriginForRow(message);
   const resolved = resolveOriginForProject(snapshot, message.project_id, deps);
+  if (!shouldRenderOriginBlock(resolved, message.text)) return null;
   return renderOriginPromptBlock(resolved);
 }
 
@@ -231,7 +243,7 @@ export function renderSteeredMessageOrigins(
     }
     const snapshot = origins.get(row.id) ?? fallbackOriginForRow(row);
     const resolved = resolveOriginForProject(snapshot, row.project_id, deps);
-    const originBlock = renderOriginPromptBlock(resolved);
+    const originBlock = shouldRenderOriginBlock(resolved, row.text) ? renderOriginPromptBlock(resolved) : null;
     parts.push(originBlock ? `[主人实时追加消息]\n${originBlock}\n\n${row.text}` : `[主人实时追加消息]\n${row.text}`);
   }
   flushInternal();

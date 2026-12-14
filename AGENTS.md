@@ -85,9 +85,11 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
+- **桌面端设备身份与逐消息来源**（`service/desktop-devices.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。桌面端按「系统用户 × Host Origin」持本地秘密并在登录时经一次性票据绑定当前会话，默认仅控制台；密文与节点令牌绝不进 WebView 或日志，`tycho-desktop://` 只放行白名单意图。应用内启用复用既有 `/api/node/join`、`admissions` 与 `machine.uid`，Windows 下静默准备校验过的私有 Node 24 与运行时。每条消息与 Worker 补充输入在服务端固化来源设备，显式目标优先；未就绪或无绑定来源禁回退 Host、默认机或同名接替机，派发前复验 `machine_uid` 与项目授权。
+
 - 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
-- 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。文件隔离挡不住本机端口请求。[复测方法](CONTRIBUTING.md#test-home-isolation)
-- `npm test` 和 `npm run typecheck` 都要过。全量测试通过本机排队减少多套同时跑（`scripts/test.ts`）；端口被其他程序占用时会说明并直接跑，包装进程被强杀时它起的测试可能仍在跑。只带 Node 选项（如报告器）仍是全量；带值的 Node 选项写成 `--name=value`。只跑几个文件用 `npm test -- tests/x.test.ts`，不排队。改了 `console/` 或 `shared/`，还要过 `npm run test:console` 和 `npm --prefix console run typecheck`（依赖先装：`npm --prefix console ci`）；动了页面的布局或它和服务的往来，再跑一遍浏览器冒烟 `npm --prefix console run e2e`（用本机已装的 Edge，不下载浏览器）。
+- 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 保护起始与系统主目录，须设临时 `TYCHO_DATA`、`TYCHO_PREFIX`。[复测方法](CONTRIBUTING.md#test-home-isolation)
+- `npm test` 和 `npm run typecheck` 都要过。全量测试经 `scripts/test.ts` 本机排队，单测用 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 须过 `npm run test:console` 与 `npm --prefix console run typecheck`；改布局或接口加跑 `npm --prefix console run e2e`（本机 Edge）。
 - 修随机失败的测试、缩短慢的测试文件、审阅这两类改动，照 [docs/test-stability.md](docs/test-stability.md) 做：在拥有者处找根因、等真实事件，不用重试、调大时限或加等待盖住；复现时序失败的加压脚本是 `scripts/load.ts`。
 - 前端测试等具体结果；证明“什么都没发生”时用脚手架 `holdClock()` + `pass()`，不用固定轮数等待。
 - 适配器改动必须对着 `tests/fixtures/` 里的实录跑契约测试；升级 CLI 先补新版本的实录。
@@ -105,7 +107,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 | `service/` | 主机入口 `main.ts`、账本 `ledger.ts`、清点 `host-inventory.ts`、负责人 `session-host.ts`、派发 `dispatcher.ts`、结算、Outbox、触发器、渠道前台、登录、节点与知识服务 |
 | `adapters/` | Claude、Codex（含 OAuth 租约编解码与隔离目录装配 `codex-auth.ts`）、dsh、Gemini（`agy`）适配器 |
 | `runner/` | 判定表、输出读取、进程核实、节点通道（`node-channel.ts`，机器自己连回来时走它）、快照与 brief（`snapshot.ts`）和平台的交付约定（`conventions.ts`） |
-| `node/` | 机器上的客户端（`tycho node`）：加入、长轮询、跟着主机换版本（`follow.ts`）、外面的看守进程（`node/cli.ts`，退 75 就从 `current` 重起）、每轮一个看管进程（`watch.ts`，起 Worker 之前按 `source.json` 与可选 `workspace.json` 准备代码：新可写仓库绑定通过 `thread-worktree.ts` 分配独立 linked worktree 并持租约、既有旧检出线程沿用 `tasks/<任务>/<绑定身份>/`、独立复核克隆到本轮 `runs/<轮>/repo/` 并在取源后销毁托管凭据、工作目录来源核一下就用）、本机进程归属与停止（`hostprocess.ts`）、这一轮的目录与记录（`runbox.ts`） |
+| `node/` | 节点客户端（`tycho node`）：加入、长轮询、跟版（`follow.ts`）、看守（`node/cli.ts`）、看管（`watch.ts`，含 `thread-worktree.ts` 租约与独立复核取源后毁凭据）、进程归属（`hostprocess.ts`）与轮次目录（`runbox.ts`） |
 | `channels/` | 企业微信长连接（WebSocket 客户端、流式回复、卡片）、Console 对话通道 |
 | `console/` | 控制台源码 `src/`，基础件 `src/components/ui/`，冒烟 `e2e/`，`dist/` 不入库 |
 | `shared/` | 服务端和控制台共用的纯数据与纯函数 |

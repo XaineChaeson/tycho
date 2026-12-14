@@ -207,3 +207,9 @@
 在对话或任务线程的输入框旁点模型按钮，可选当前获准的执行器、模型和推理强度。选择从下一条新消息起沿用，点「跟随默认」即可清除。已排队的消息、其他聊天和共享登录保持原样。换机或换执行器仍在同一话题。任务详情的选模面板始终挂在同一个详情容器内，切到全屏后仍能操作。按 Esc 先关闭选模，焦点回到选模按钮。在任务和对话里，若用户已经把焦点移到输入框或其他控件，关闭回调保留新焦点。任务指定机器后，目录只列这台机器可用的组合。标有「选强度」的模型在原行下展开可用强度，点强度后一次提交执行器、模型和强度。未提交前关闭或切换执行器会放弃临时选择。手机选模面板的标题和关闭按钮独占一行，下方列表单独滚动。关闭按钮的命中区至少为 44 × 44 像素，关闭后焦点回到入口；若已重新在草稿里输入，保留输入焦点。面板关闭时不构造选项，打开时才查找所在对话框。
 
 项目和任务的 `GET/PUT /api/{projects,tasks}/:id/chat-model` 由登录后的主人读写。项目按分管和当前话题核对写入目标，也接收历史关联。按项目与负责人用 `POST /api/projects/:id/chat-search` 查找最近 30 个匹配项，跳转后按页读到锚点。见[话题与交接](chat-continuity.md)。
+
+## 桌面端设备身份、原地启用与来源展示
+
+- **零密文 WebView 边界**：桌面端（`desktop/src-tauri`）继续拒绝远端页面调用任意 Tauri IPC，仅向已配置同源主机开放白名单 `tycho-desktop://` 意图（`bind`、`enable-execution`、`retry-execution`、`disable-execution`、`check-update`、`install-update`）。`install_secret`、`join_secret` 与 `node_token` 只由原生进程持有并直连 Host，绝不进入 WebView JS、DOM 或日志。
+- **默认仅控制台与原地启用**：`console/src/lib/desktop-device.ts` 在桌面端首次登录时通过 `POST /api/desktop/bind/challenge` 自动触发一次静默绑定，旧 Host 返回 `404` 时静默降级为兼容仅控制台模式。侧栏触发入口与原生 `<dialog>` 弹窗（`console/src/v1/desktop-device/device-control.tsx`）仅在桌面端可见，支持原地展示六位放行码并直接调用 `/api/admissions/{approve,reject}`、原地复用已有本地节点，以及经 `V1ConfirmDialog` 停用本机执行；移动端所有弹窗操作与关闭热区保持 `≥ 40×40` / `≥ 44×44`。
+- **输入框与逐消息来源标识**：`console/src/v1/desktop-device/origin-hint.tsx` 在桌面端输入框展示当前智能体视角下的本机执行状态与一键开启/授权/重试入口；在普通浏览器会话中仅当草稿提及「本机」且未选 `@机器/@池` 时展示非阻塞提示。主人消息气泡与 Worker 排队输入卡片仅对已验证的桌面端来源展示友好设备/节点名称徽章（右对齐于气泡底部，绝不暴露 26 位 ULID、`install_id`、`machine_uid` 或本地路径）。「系统 → 设备与安全」（`bound-devices-section.tsx`）展示已绑定的桌面端安装并支持远程撤销。

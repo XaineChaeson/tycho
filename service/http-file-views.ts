@@ -58,9 +58,10 @@ function messagePayloadOf(
 
 // Best effort by design: a client that missed something reads the snapshot again.
 export function hydrateMessageEvent(
-  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds'>,
+  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds' | 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'>,
   payload: unknown,
   dataDir?: string,
+  isMachineConnected?: (machineId: string) => boolean,
 ): unknown {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
@@ -75,14 +76,29 @@ export function hydrateMessageEvent(
         ]).get(messageId) ?? null,
       }
     : undefined;
-  if (Array.isArray(record.attachments)) return turnPatch ? { ...record, ...turnPatch } : payload;
+  const needsOrigin = record.direction === 'in'
+    && messageId !== null
+    && !Object.hasOwn(record, 'sender_origin');
+  const originPatch = needsOrigin
+    ? (() => {
+        const stored = ledger.readMessageOrigins([messageId]).get(messageId);
+        const snap = stored ?? fallbackOriginForRow(record as unknown as MessageRow);
+        const proj = typeof record.project_id === 'string' ? record.project_id : null;
+        return { sender_origin: resolveOriginForProject(snap, proj, { ledger, isMachineConnected }) };
+      })()
+    : undefined;
+  if (Array.isArray(record.attachments)) {
+    return turnPatch || originPatch ? { ...record, ...(turnPatch ?? {}), ...(originPatch ?? {}) } : payload;
+  }
   const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
   const ids = parseAttachmentIds(raw);
   const files = typeof record.project_id === 'string' && ids.length > 0
     ? new Map(ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]))
     : undefined;
   const { payload: extra } = messagePayloadOf(raw, files);
-  return Object.keys(extra).length > 0 || turnPatch ? { ...record, ...(turnPatch ?? {}), ...extra } : payload;
+  return Object.keys(extra).length > 0 || turnPatch || originPatch
+    ? { ...record, ...(turnPatch ?? {}), ...(originPatch ?? {}), ...extra }
+    : payload;
 }
 
 export function attachmentDisposition(name: string): string {
