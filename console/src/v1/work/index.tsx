@@ -37,7 +37,7 @@ import {
   useInspectorSplit,
   useTaskQuickAction,
 } from './execution-shared';
-import { useExecutionPipeline, type TaskFact, type TaskGroup } from './execution-tasks';
+import { isAccessRevokedError, useExecutionPipeline, type TaskFact, type TaskGroup } from './execution-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 import { useTaskHierarchy, useToggleSet, VirtualFlowRows } from './task-hierarchy';
 import { EndedPageStatus } from './use-ended-tasks';
@@ -76,6 +76,8 @@ export default function V1AgentWorkPage() {
   }, [params, setParams]);
 
   const { data: listing, error: listingError, isPending: listingPending } = useQuery(tasksQuery);
+  const listingRevoked = isAccessRevokedError(listingError);
+  const safeListing = listingRevoked ? undefined : listing;
   const { data: projects } = useQuery(projectsQuery);
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
   const { data: teamData } = useQuery({ ...projectTeamQuery(agentId), retry: false });
@@ -105,10 +107,11 @@ export default function V1AgentWorkPage() {
   const pipeline = useExecutionPipeline({
     params,
     setParams,
-    hasListing: Boolean(listing),
+    hasListing: Boolean(safeListing),
     hasBaseError: Boolean(listingError),
+    baseRevoked: listingRevoked,
     filterKeySuffix: `${agentId}|${memberFilter}`,
-    baseSources: [listing?.tasks, listing?.children],
+    baseSources: [safeListing?.tasks, safeListing?.children],
     onlyProjectId: agentId,
     ended: {
       project: agentId,
@@ -389,7 +392,7 @@ export default function V1AgentWorkPage() {
         <PendingNewBanner count={viewMode === 'list' ? pendingNewCount : 0} onMerge={mergePendingNew} />
         {listingError && (
           <p role="alert" className="p-3 text-xs">
-            {listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}
+            {safeListing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}
           </p>
         )}
 
@@ -471,7 +474,7 @@ export default function V1AgentWorkPage() {
       </div>
 
       {/* On-Demand Right Task Inspector (`实时流` / `派发诊断` / `变更 Diff`) */}
-      {selectedTaskId ? (
+      {selectedTaskId && !listingRevoked ? (
         <>
           <InspectorResizeHandle split={split} resetValue={null} />
           <TaskDetailPane

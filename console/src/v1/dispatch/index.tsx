@@ -9,7 +9,7 @@
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, X } from 'lucide-react';
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -31,7 +31,7 @@ import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
 import { DateFields, WorkScopeSwitch } from '../work/date-window';
 import { EndedPageStatus } from '../work/use-ended-tasks';
-import { summarizeTaskFacts, useExecutionPipeline, type TaskFact } from '../work/execution-tasks';
+import { isAccessRevokedError, purgeRevokedQueryData, summarizeTaskFacts, useExecutionPipeline, type TaskFact } from '../work/execution-tasks';
 import {
   ExecutionViewBody,
   InspectorResizeHandle,
@@ -49,6 +49,7 @@ const DEFAULT_INSPECTOR_WIDTH = 560;
 const MIN_INSPECTOR_WIDTH = 340;
 const MAX_INSPECTOR_WIDTH = 720;
 const MAXIMIZED_INSPECTOR_WIDTH = 840;
+const DISPATCH_EXTRA_REVOKE_KEYS = [overviewQuery.queryKey] as const;
 
 export default function V1DispatchPage() {
   const { t } = useI18n();
@@ -75,9 +76,16 @@ export default function V1DispatchPage() {
 
   const { data: listing, error: tasksError, isPending: tasksPending } = useQuery(tasksQuery);
   const { data: overview, error: overviewError } = useQuery(overviewQuery);
+  const tasksRevoked = isAccessRevokedError(tasksError);
+  const overviewRevoked = isAccessRevokedError(overviewError);
+  const safeListing = tasksRevoked ? undefined : listing;
+  const safeOverview = tasksRevoked || overviewRevoked ? undefined : overview;
   const { data: projects } = useQuery(projectsQuery);
   const { data: service } = useQuery(stateQuery);
   const client = useQueryClient();
+  useEffect(() => {
+    if (overviewRevoked) purgeRevokedQueryData(client, DISPATCH_EXTRA_REVOKE_KEYS);
+  }, [overviewRevoked, client]);
   const pause = useMutation({
     mutationFn: (paused: boolean) => post('/api/pause', { paused }),
     onSuccess: () => invalidateDomains(client, ['state', 'overview']),
@@ -117,10 +125,12 @@ export default function V1DispatchPage() {
   const pipeline = useExecutionPipeline({
     params,
     setParams,
-    hasListing: Boolean(listing),
+    hasListing: Boolean(safeListing),
     hasBaseError: Boolean(tasksError || overviewError),
+    baseRevoked: tasksRevoked,
+    extraRevokeKeys: DISPATCH_EXTRA_REVOKE_KEYS,
     filterKeySuffix: `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}`,
-    baseSources: [listing?.tasks, listing?.children, overview?.moving, overview?.recent],
+    baseSources: [safeListing?.tasks, safeListing?.children, safeOverview?.moving, safeOverview?.recent],
     excludeProjects: archivedIds,
     scopeProjectId: agentFilter || undefined,
     bucketByProject: true,
@@ -170,11 +180,11 @@ export default function V1DispatchPage() {
     ).length;
     const reloginQuota = (quotaPage?.logins ?? []).filter((l) => l.status?.rejected === true).length;
     const pausedAgents = shownAgents.filter((a) => a.paused_at != null).length;
-    const outboxFailures = overview?.outbox?.failures ?? overview?.state?.outbox?.failures ?? [];
+    const outboxFailures = safeOverview?.outbox?.failures ?? safeOverview?.state?.outbox?.failures ?? [];
     const outboxUnknown = outboxFailures.filter((item) => isUncertainDelivery(item.error)).length;
     const outboxGivenUp = Math.max(
       outboxFailures.length,
-      overview?.outbox?.given_up ?? service?.outbox?.given_up ?? 0,
+      safeOverview?.outbox?.given_up ?? service?.outbox?.given_up ?? 0,
     );
     let poolParked = 0;
     let poolOpenOps = 0;
@@ -207,7 +217,7 @@ export default function V1DispatchPage() {
       poolOpenOps,
       poolNeedsVerify,
     };
-  }, [accountsPage, activeMachines, taskStats, overview?.outbox, overview?.state?.outbox, quotaPage?.logins, service, shownAgents]);
+  }, [accountsPage, activeMachines, taskStats, safeOverview?.outbox, safeOverview?.state?.outbox, quotaPage?.logins, service, shownAgents]);
 
   const executorOptions = useMemo(
     () => [...new Set([...(accountsPage?.executors ?? []), ...taskStats.executors])].sort(),
@@ -416,7 +426,15 @@ export default function V1DispatchPage() {
             role="alert"
             className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
           >
-            <span>{listing && tasksError || overview && overviewError ? t('v1.w2.stale', { reason: messageOf(overviewError ?? tasksError) }) : messageOf(overviewError ?? tasksError)}</span>
+            <span>
+              {tasksRevoked
+                ? messageOf(tasksError)
+                : overviewRevoked
+                  ? messageOf(overviewError)
+                  : ((safeListing && tasksError) || (safeOverview && overviewError))
+                    ? t('v1.w2.stale', { reason: messageOf(overviewError ?? tasksError) })
+                    : messageOf(overviewError ?? tasksError)}
+            </span>
           </div>
         ) : null}
 
@@ -448,7 +466,7 @@ export default function V1DispatchPage() {
       </div>
 
       {/* On-Demand Right Inspector: slides out ONLY when a task is selected */}
-      {selectedTaskId ? (
+      {selectedTaskId && !tasksRevoked ? (
         <>
           <InspectorResizeHandle split={split} resetValue={DEFAULT_INSPECTOR_WIDTH} />
           <Suspense fallback={<span role="status">{t('common.loading')}</span>}>

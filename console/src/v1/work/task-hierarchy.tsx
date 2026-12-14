@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useI18n } from '@/lib/i18n';
 import type { Task } from '@/lib/types';
 
@@ -98,19 +98,79 @@ export function VirtualFlowRows<T>(props: {
 }) {
   const { items, itemKey, scrollRef, estimateSize, measureOffset = false, unwrap = false, renderItem } = props;
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const itemKeyRef = useRef(itemKey);
+  itemKeyRef.current = itemKey;
   const [measuredMargin, setMeasuredMargin] = useState(props.scrollMargin ?? 0);
   const useVirtual = items.length > 50;
 
-  useLayoutEffect(() => {
-    if (!useVirtual || !measureOffset || !wrapRef.current) return;
-    const next = wrapRef.current.offsetTop;
+  const syncMargin = useCallback(() => {
+    const wrap = wrapRef.current;
+    const scrollEl = scrollRef.current;
+    if (!wrap || !scrollEl) return;
+    const next = Math.max(
+      0,
+      Math.round(wrap.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop),
+    );
     setMeasuredMargin((prev) => (prev === next ? prev : next));
-  }, [useVirtual, measureOffset, items]);
+  }, [scrollRef]);
 
+  // Synchronous measurement on updates when parent scrollRef is already attached.
+  useLayoutEffect(() => {
+    if (useVirtual && measureOffset) syncMargin();
+  }, [useVirtual, measureOffset, syncMargin, items]);
+
+  // On initial mount, child useLayoutEffect runs before ancestor refs attach in React's post-order
+  // commit phase, so bind ResizeObserver + MutationObserver in useEffect where scrollRef is live.
+  useEffect(() => {
+    if (!useVirtual || !measureOffset) return;
+    const wrap = wrapRef.current;
+    const scrollEl = scrollRef.current;
+    if (!wrap || !scrollEl) return;
+    syncMargin();
+
+    let ro: ResizeObserver | null = null;
+    const bindObservers = () => {
+      ro?.disconnect();
+      if (typeof ResizeObserver === 'undefined') return;
+      ro = new ResizeObserver(syncMargin);
+      ro.observe(scrollEl);
+      let ownSection: HTMLElement | null = wrap;
+      while (ownSection && ownSection.parentElement !== scrollEl) {
+        ownSection = ownSection.parentElement;
+      }
+      for (const child of scrollEl.children) {
+        if (child === ownSection) break;
+        ro.observe(child);
+      }
+      if (ownSection) {
+        for (const child of ownSection.children) {
+          if (child === wrap) break;
+          ro.observe(child);
+        }
+      }
+    };
+    bindObservers();
+
+    const mo = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => {
+          bindObservers();
+          syncMargin();
+        })
+      : null;
+    mo?.observe(scrollEl, { childList: true });
+
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [useVirtual, measureOffset, scrollRef, syncMargin, items]);
+
+  const getItemKey = useCallback((index: number) => itemKeyRef.current(items[index]!), [items]);
   const effectiveMargin = measureOffset ? measuredMargin : (props.scrollMargin ?? 0);
   const virtualizer = useVirtualizer({
     count: useVirtual ? items.length : 0,
     getScrollElement: () => scrollRef.current,
+    getItemKey,
     estimateSize,
     overscan: props.overscan ?? 10,
     scrollMargin: effectiveMargin,
@@ -118,21 +178,29 @@ export function VirtualFlowRows<T>(props: {
   });
 
   const virtualItems = useVirtual ? virtualizer.getVirtualItems() : [];
-  const renderVirtualized = useVirtual && virtualItems.length > 0;
+  const hasViewport = (virtualizer.scrollRect?.height ?? 0) > 0;
+  const renderVirtualized = useVirtual && (virtualItems.length > 0 || hasViewport);
   const content = renderVirtualized ? (
-    <>
-      {virtualItems[0]!.start - effectiveMargin > 0 ? (
-        <div aria-hidden="true" style={{ height: virtualItems[0]!.start - effectiveMargin }} />
-      ) : null}
-      {virtualItems.map((row) => (
-        <div key={itemKey(items[row.index]!)} data-index={row.index} ref={virtualizer.measureElement} className={props.rowClassName}>
-          {renderItem(items[row.index]!)}
-        </div>
-      ))}
-      {virtualizer.getTotalSize() - (virtualItems[virtualItems.length - 1]!.end - effectiveMargin) > 0 ? (
-        <div aria-hidden="true" style={{ height: virtualizer.getTotalSize() - (virtualItems[virtualItems.length - 1]!.end - effectiveMargin) }} />
-      ) : null}
-    </>
+    virtualItems.length === 0 ? (
+      <div aria-hidden="true" style={{ height: virtualizer.getTotalSize() }} />
+    ) : (
+      <>
+        {virtualItems[0]!.start - effectiveMargin > 0 ? (
+          <div aria-hidden="true" style={{ height: Math.max(0, virtualItems[0]!.start - effectiveMargin) }} />
+        ) : null}
+        {virtualItems.map((row) => (
+          <div key={itemKey(items[row.index]!)} data-index={row.index} ref={virtualizer.measureElement} className={props.rowClassName}>
+            {renderItem(items[row.index]!)}
+          </div>
+        ))}
+        {virtualizer.getTotalSize() - (virtualItems[virtualItems.length - 1]!.end - effectiveMargin) > 0 ? (
+          <div
+            aria-hidden="true"
+            style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualItems[virtualItems.length - 1]!.end - effectiveMargin)) }}
+          />
+        ) : null}
+      </>
+    )
   ) : (
     items.map((item) => (unwrap ? renderItem(item) : <div key={itemKey(item)}>{renderItem(item)}</div>))
   );

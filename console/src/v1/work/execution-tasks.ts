@@ -1,8 +1,10 @@
 // Single shared task-fact extraction, canonical sorting, scope filtering, and view-gated
 // projection pipeline for Dispatch Graph, Swimlanes, and List across Global Dispatch and Agent Worklines.
-import { useCallback, useMemo, useState } from 'react';
+import { useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SetURLSearchParams } from 'react-router';
 import { isTerminalTaskState, taskRecencyMs } from '@shared/task-semantics.ts';
+import { PAGE, tasksQuery } from '@/lib/queries';
 import type { Task } from '@/lib/types';
 import { useStableTasks } from '../dispatch/use-stable-tasks';
 import { parseReviewedTaskId, taskGroup, taskGroupOrder } from '../task-presentation';
@@ -15,9 +17,9 @@ import {
   type DateWindowState,
   type WorkScopePreset,
 } from './date-window';
-import { useEndedTasks } from './use-ended-tasks';
+import { isAccessRevokedError, purgeRevokedQueryData, useEndedTasks } from './use-ended-tasks';
 
-export { parseReviewedTaskId };
+export { isAccessRevokedError, parseReviewedTaskId, purgeRevokedQueryData };
 export type TaskGroup = (typeof taskGroupOrder)[number];
 
 export interface TaskFact {
@@ -211,6 +213,8 @@ export function useExecutionPipeline(cfg: {
   setParams: SetURLSearchParams;
   hasListing: boolean;
   hasBaseError: boolean;
+  baseRevoked?: boolean;
+  extraRevokeKeys?: readonly QueryKey[];
   filterKeySuffix: string;
   baseSources: readonly (readonly Task[] | undefined)[];
   excludeProjects?: ReadonlySet<string>;
@@ -224,12 +228,15 @@ export function useExecutionPipeline(cfg: {
   groupListTasks?: boolean;
 }) {
   const { params, setParams } = cfg;
+  const client = useQueryClient();
+  const baseRevoked = Boolean(cfg.baseRevoked);
+  const effectiveHasListing = !baseRevoked && cfg.hasListing;
   const [windowAnchor] = useState(() => Date.now());
   const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
   const viewMode = executionView(params.get('view'));
   const selectedTaskId = params.get('task') || null;
   const searchText = params.get('q') ?? '';
-  const endedEnabled = shouldLoadEndedTasks(win, viewMode, cfg.ended.allowEnded, cfg.ended.hasNarrowFilter);
+  const endedEnabled = !baseRevoked && shouldLoadEndedTasks(win, viewMode, cfg.ended.allowEnded, cfg.ended.hasNarrowFilter);
   const history = useEndedTasks(
     cfg.ended.project,
     cfg.ended.lead,
@@ -238,7 +245,17 @@ export function useExecutionPipeline(cfg: {
     win.scope === 'all' ? undefined : win.dateStart,
     win.scope === 'custom' ? win.dateEnd : undefined,
   );
-  const [s0, s1, s2, s3] = cfg.baseSources;
+  useEffect(() => {
+    if (!baseRevoked) return;
+    purgeRevokedQueryData(client, [
+      tasksQuery.queryKey,
+      [PAGE, 'ended-tasks'],
+      [PAGE, 'task'],
+      [PAGE, 'v1-dispatch-diagnostics'],
+      ...(cfg.extraRevokeKeys ?? []),
+    ]);
+  }, [baseRevoked, client, cfg.extraRevokeKeys]);
+  const [s0, s1, s2, s3] = baseRevoked ? [] : cfg.baseSources;
   const baseIndex = useMemo(
     () => buildTaskFactIndex([s0, s1, s2, s3], {
       excludeProjects: cfg.excludeProjects,
@@ -251,12 +268,13 @@ export function useExecutionPipeline(cfg: {
     () => (cfg.scopeProjectId ? (baseIndex.byProject.get(cfg.scopeProjectId) ?? EMPTY_FACTS) : baseIndex.facts),
     [baseIndex, cfg.scopeProjectId],
   );
+  const historyTasks = baseRevoked ? EMPTY_TASKS : history.tasks;
   const { scopedFacts: projectFacts, allExtras } = useMemo(
-    () => mergeHistoryFacts(baseScoped, baseIndex.byId, history.tasks, {
+    () => mergeHistoryFacts(baseScoped, baseIndex.byId, historyTasks, {
       excludeProjects: cfg.excludeProjects,
       scopeProjectId: cfg.onlyProjectId ?? (cfg.scopeProjectId || undefined),
     }),
-    [baseScoped, baseIndex.byId, history.tasks, cfg.excludeProjects, cfg.onlyProjectId, cfg.scopeProjectId],
+    [baseScoped, baseIndex.byId, historyTasks, cfg.excludeProjects, cfg.onlyProjectId, cfg.scopeProjectId],
   );
   const hasSubLeads = Boolean(cfg.knownSubLeads || baseIndex.hasLead || allExtras.some((f) => Boolean(f.task.lead_id)));
   const hasRunning = baseIndex.hasRunning || allExtras.some((f) => f.task.state === 'running');
@@ -277,7 +295,7 @@ export function useExecutionPipeline(cfg: {
   const filterKey = `${win.scope}|${win.from}|${win.to}|${cfg.filterKeySuffix}|${searchText.trim().toLowerCase()}`;
   const stable = useStableTasks(
     filteredTasks,
-    cfg.hasListing ? filterKey : null,
+    effectiveHasListing ? filterKey : null,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,
@@ -311,7 +329,7 @@ export function useExecutionPipeline(cfg: {
   return {
     win,
     viewMode,
-    hasListing: cfg.hasListing,
+    hasListing: effectiveHasListing,
     selectedTaskId,
     searchText,
     selectScope,
@@ -327,7 +345,7 @@ export function useExecutionPipeline(cfg: {
     stable,
     graphTasks,
     listTasks,
-    complete: !cfg.hasBaseError && (!history.enabled || (history.query.isSuccess && !history.query.isFetching)),
-    selectedTaskSummary: selectedTaskId ? factById.get(selectedTaskId)?.task : undefined,
+    complete: !baseRevoked && !cfg.hasBaseError && (!history.enabled || (history.query.isSuccess && !history.query.isFetching)),
+    selectedTaskSummary: baseRevoked || !selectedTaskId ? undefined : factById.get(selectedTaskId)?.task,
   };
 }

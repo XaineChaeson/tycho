@@ -30,6 +30,7 @@ import {
 } from './primitives.tsx';
 import { dispatchDiagnosticsQuery } from './queries.ts';
 import { readStorage, TaskQuickActionDialog, useTaskQuickAction, writeStorage } from './work/execution-shared';
+import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-tasks';
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
 import { ThreadCockpit } from './work/thread-cockpit';
@@ -224,8 +225,15 @@ function Detail({
     ...taskQuery(taskId),
     enabled: Boolean(taskId),
   });
+  const detailRevoked = isAccessRevokedError(taskDetail.error);
+  useEffect(() => {
+    if (detailRevoked) {
+      purgeRevokedQueryData(client, [taskQuery(taskId).queryKey, dispatchDiagnosticsQuery(taskId).queryKey]);
+    }
+  }, [detailRevoked, client, taskId]);
 
-  const candidate = taskDetail.data?.task ?? taskSummary;
+  const safeDetail = detailRevoked ? undefined : taskDetail.data;
+  const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
   const task = outsideScope ? undefined : candidate;
@@ -239,11 +247,15 @@ function Detail({
 
   const diagQuery = useQuery({
     ...dispatchDiagnosticsQuery(taskId),
-    enabled: !!task && activeTab === 'diag',
+    enabled: !!task && !detailRevoked && activeTab === 'diag',
     retry: false,
   });
+  const diagRevoked = isAccessRevokedError(diagQuery.error);
+  useEffect(() => {
+    if (diagRevoked) purgeRevokedQueryData(client, [dispatchDiagnosticsQuery(taskId).queryKey]);
+  }, [diagRevoked, client, taskId]);
 
-  const runs = outsideScope ? [] : taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  const runs = outsideScope || detailRevoked ? [] : safeDetail?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
   const activeRun = useMemo(() => {
     if (selectedRunId) return runs.find(run => run.id === selectedRunId)
       ?? (/^[1-9]\d*$/.test(selectedRunId) ? runs[Number(selectedRunId) - 1] : null) ?? null;
@@ -396,9 +408,9 @@ function Detail({
     }
   }
 
-  const diag = diagQuery.data;
+  const diag = diagRevoked ? undefined : diagQuery.data;
   const showDispatchSettings = Boolean(
-    taskDetail.data && (!isTerminalTaskState(taskDetail.data.task.state) || activeRun),
+    safeDetail && (!isTerminalTaskState(safeDetail.task.state) || activeRun),
   );
   const showResumeSession = Boolean(
     activeRun?.resume_command
@@ -409,7 +421,7 @@ function Detail({
       && accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected),
   );
 
-  if (outsideScope || (taskDetail.error && !task)) return (
+  if (outsideScope || detailRevoked || (taskDetail.error && !task)) return (
     <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
       <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : messageOf(taskDetail.error)}</p>
       <V1Button onClick={onClose}>{t('common.close')}</V1Button>
