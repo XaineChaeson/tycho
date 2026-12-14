@@ -6,7 +6,7 @@ import { geminiTierFileText } from './gemini-tier-file.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { emailAccountLabel, maskEmailIdentity, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import { GEMINI_SETTINGS_JSON } from '../shared/tier-form.ts';
 import { geminiBaseUrl, geminiProvider, parseGeminiModelsListing } from './gemini-provider.ts';
@@ -24,7 +24,7 @@ const PERMISSION_MODES = ['dangerously-skip-permissions', 'accept-edits', 'auto'
 const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
-  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.exe'] },
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['agy', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.cmd'] },
@@ -716,6 +716,39 @@ export const geminiAdapter: Adapter = {
     ],
   },
   permissionModes: PERMISSION_MODES,
+  installDiagnostics: {
+    unsafePaths: [
+      { platforms: ['win32'], pattern: /\\(?:WindowsApps|resources\\app)(?:\\|$)/i },
+      { platforms: ['win32'], pattern: /\\Programs\\Antigravity\\agy\.exe$/i },
+    ],
+    firstInstallBlockReason({ env, inside }) {
+      const local = env.LOCALAPPDATA || env.localappdata;
+      if (!local) return 'unsupported';
+      if (!inside(local, win32.join(local, 'antigravity', 'staging'))) return 'unsupported';
+      return null;
+    },
+    firstInstall: {
+      platforms: ['win32', 'darwin', 'linux'],
+      method: 'agy-install',
+      repairMethod: 'agy-repair',
+      vendorLabel: 'Google',
+      installUrlPs1: 'https://antigravity.google/cli/install.ps1',
+      installUrlSh: 'https://antigravity.google/cli/install.sh',
+      localBootstrapHint: {
+        win32: 'irm https://antigravity.google/cli/install.ps1 | iex; agy --version',
+        darwin: 'curl -fsSL https://antigravity.google/cli/install.sh | bash && agy --version',
+        linux: 'curl -fsSL https://antigravity.google/cli/install.sh | bash && agy --version',
+      },
+    },
+    desktopEvidence: {
+      platforms: ['win32'],
+      desktopLabel: 'Antigravity',
+      files: [
+        { variable: 'LOCALAPPDATA', path: ['Programs', 'Antigravity', 'Antigravity.exe'] },
+        { variable: 'LOCALAPPDATA', path: ['Programs', 'Antigravity IDE', 'Antigravity IDE.exe'] },
+      ],
+    },
+  },
   home: EXECUTOR_HOME,
   nativeSkills: { path: ['config', 'skills'], managed: false },
   memory: {

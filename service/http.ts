@@ -67,7 +67,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, ModelConflict, RevisionConflict, WikiPageMissingError } from './errors.ts';
+import { AssistGateError, AttemptInProgressError, ConfigConflict, ConfirmationRequired, DegradedError, InputError, ModelConflict, RepairPlanStaleError, RepairRequestConflictError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess } from './project-knowledge.ts';
@@ -415,7 +415,7 @@ export interface HttpOptions {
   // one, and then an account shows no list rather than a made-up one.
   models?: Pick<Models, 'state' | 'refresh' | 'reschedule'> & Partial<Pick<Models, 'readLine'>>;
   // Multi-machine CLI fleet updater (version drift check, idle-safe updates, scheduled policy).
-  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
+  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates, 'queryOriginal'>>;
   // Host automatic update check and safe one-click upgrade from GitHub Releases.
   hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>
     & Partial<Pick<HostUpdateService, 'desktopLatestManifest' | 'resolveDesktopDownload'>>;
@@ -4613,7 +4613,7 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.get(id);
     if (!machine) throw new InputError('机器不存在：' + id);
     if (!options.runner) throw new HttpError(503, '执行服务不可用');
-    sendJson(response, 200, await options.runner.checkMachine(machine));
+    const result = await options.runner.checkMachine(machine); void options.executorUpdates?.queryOriginal?.(id); sendJson(response, 200, result);
   }
 
   const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
@@ -6671,7 +6671,7 @@ export function createHttp(options: HttpOptions) {
     if (response.headersSent) response.end();
     else sendJson(response, status, {
       error: (err as Error).message,
-      ...(policy ? { code: err.code } : err instanceof ModelConflict ? { code: err.code, ...(err.detail ? { detail: err.detail } : {}) } : {}),
+      ...(policy || err instanceof AttemptInProgressError || err instanceof RepairPlanStaleError || err instanceof RepairRequestConflictError || err instanceof AssistGateError ? { code: err.code } : err instanceof ModelConflict ? { code: err.code, ...(err.detail ? { detail: err.detail } : {}) } : {}),
       ...(compute ? { code: err.code, detail: err.detail } : {}),
       ...(confirm ? { needs_confirm: true, ...err.detail } : {}),
     });

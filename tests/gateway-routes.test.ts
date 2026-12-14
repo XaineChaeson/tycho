@@ -421,6 +421,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/executors/updates/check',
     'POST /api/executors/updates/run',
     'PUT /api/executors/updates/policy',
+    'GET /api/executors/assist/trust',
+    'PUT /api/executors/assist/trust',
     // Host version check and Console-confirmed safe one-click upgrade.
     'GET /api/host/update',
     'POST /api/host/update/check',

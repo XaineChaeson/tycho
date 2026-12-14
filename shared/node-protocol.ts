@@ -506,11 +506,49 @@ export interface ExecutorInstallPlan {
   resources: string[] | null;
 }
 
+export const ALLOWED_ASSIST_ACTIONS = [
+  'readonly_probe',
+  'staged_verified_transfer',
+  'controlled_install_trigger',
+] as const;
+
+export type ExecutorAssistAction = (typeof ALLOWED_ASSIST_ACTIONS)[number];
+
+export interface ExecutorAssistTransfer {
+  artifact_name: string;
+  sha256: string;
+}
+
+export interface ExecutorAssistance {
+  helper_uid: string;
+  helper_node_id: string;
+  target_uid: string;
+  target_node_id: string;
+  project: string;
+  executor: string;
+  action: ExecutorAssistAction;
+  fingerprint: string;
+  authorized_ttl_ms: number;
+  expires: number;
+  attempt: string;
+  plan: string;
+  transfer?: ExecutorAssistTransfer;
+}
+
+export interface NodeExecutorAssist {
+  id: string;
+  kind: 'executor_assist';
+  step: 'prepare' | 'trigger' | 'consume';
+  request: ExecutorAssistance;
+}
+
 export interface NodeExecutorAttempt {
   authorized_ttl_ms?: number;
+  authorized_until?: number;
   mode?: import('./executor-updates.ts').ExecutorUpdateMode;
   channel?: import('./executor-updates.ts').ExecutorUpdateChannel;
   install?: true;
+  repair?: true;
   id: string;
   kind: 'apply_executor_update' | 'executor_update_status';
   executor: string;
@@ -806,6 +844,7 @@ export type NodeCommand =
   | NodeBrowseDirs
   | NodeCreateDir
   | NodeRenameDir
+  | NodeExecutorAssist
   | NodeUpdateExecutor
   | NodeExecutorAttempt
   | NodeLeadTurnStart

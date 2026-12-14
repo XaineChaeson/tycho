@@ -373,6 +373,7 @@ export interface Task extends TaskSourceView {
   acceptance_handoff?: AcceptanceHandoff | null;
   attention_owner?: AttentionOwner;
   display_bucket?: TaskBucket;
+  hold_kind?: import('@shared/task-semantics.ts').TaskHoldKind;
   latest_run?: Run | null;
   run_spans?: TaskRunSpan[];
   finished_at?: string | null;

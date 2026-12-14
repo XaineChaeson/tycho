@@ -72,6 +72,8 @@ export type ConfigRegistryLedger = Pick<
   Ledger,
   'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
   | 'listProjects' | 'listMachines' | 'getTunables' | 'onChange' | 'nodePools' | 'computePool'
+  | 'composerMachines' | 'jobWatermark' | 'noteJobWatermark' | 'repairStore'
+  | 'listChanges' | 'listApprovals' | 'listRuns' | 'scopePaused'
 >>;
 
 export interface ConfigNameResolver {
@@ -122,8 +124,8 @@ export interface HostOpsServices {
   readonly quota?: Lazy<Pick<QuotaReads, 'read' | 'readStale'>>;
   readonly runner?: Lazy<Pick<Runner, 'check' | 'checkMachine'>>;
   readonly machines?: Lazy<Pick<Machines, 'get' | 'list' | 'setNote' | 'setIsolationTrust' | 'getIsolationTrust'>>;
-  readonly nodes?: Lazy<Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'>>;
-  readonly executorUpdates?: Lazy<Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>>;
+  readonly nodes?: Lazy<Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> & Partial<Pick<Nodes, 'reportedExecutors'>>>;
+  readonly executorUpdates?: Lazy<Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates, 'queryOriginal'>>>;
 }
 
 export interface ConfigActionContext {

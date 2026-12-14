@@ -859,10 +859,25 @@ export const claudeAdapter: Adapter = {
   // directory per installation, one per version, one named by a hash), and the newest version
   // is the one it last updated to. Both measured on the controller workstation.
   installs: [
-    { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.local', 'bin', 'claude.exe'] },
-    { kind: 'under', platforms: ['linux', 'darwin'], variable: 'HOME', path: ['.local', 'bin', 'claude'] },
+    { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', firstInstall: true, path: ['.local', 'bin', 'claude.exe'] },
+    { kind: 'under', platforms: ['linux', 'darwin'], variable: 'HOME', firstInstall: true, path: ['.local', 'bin', 'claude'] },
     { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['Claude-Data', '*', 'claude-code', '<version>', '*', 'claude.exe'] },
   ],
+  installDiagnostics: {
+    firstInstall: {
+      platforms: ['win32', 'darwin', 'linux'],
+      method: 'claude-install',
+      vendorLabel: 'Anthropic',
+      installUrlPs1: 'https://claude.ai/install.ps1',
+      installUrlSh: 'https://claude.ai/install.sh',
+      extraEnv: { NONINTERACTIVE: '1' },
+      localBootstrapHint: {
+        win32: 'irm https://claude.ai/install.ps1 | iex; claude --version',
+        darwin: 'curl -fsSL https://claude.ai/install.sh | bash && claude --version',
+        linux: 'curl -fsSL https://claude.ai/install.sh | bash && claude --version',
+      },
+    },
+  },
   // From the CLI's documentation, not from a recording: exits 0 when signed in. The same
   // answer's organization id is read by `loginIdentity` below; no second command is run.
   loginStatus: ['auth', 'status'],

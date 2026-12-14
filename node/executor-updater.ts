@@ -1,3 +1,4 @@
+import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeExecutorReport, NodeExecutorStatus, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 // Node-local executor CLI updater with zero-cache-accumulation hygiene and open-source
 // local override support (~/.tycho/executor-updaters.json).
@@ -22,7 +23,7 @@ import { versionOf } from '../shared/version.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { shellRun } from './executors.ts';
 import { npmCmdScript } from './launch.ts';
-import { managedCliPrefix } from './locate.ts';
+import { envOf, managedCliPrefix } from './locate.ts';
 
 export const EXECUTOR_UPDATERS_FILENAME = 'executor-updaters.json';
 export const DEFAULT_EXECUTOR_UPDATE_TIMEOUT_MS = 300_000;
@@ -161,8 +162,36 @@ export function resolveExecutorUpdaterPlan(
   const p = normPath(installedPath);
   const configHint = `可在本机 ~/.tycho/${EXECUTOR_UPDATERS_FILENAME} 为 "${executor}" 配置自定义更新命令`;
 
+  // Data-driven standalone first-install/repair from adapter declarations when no existing path is used.
+  // On Windows, only select a standalone `under` installer when its destination base env var (e.g.
+  // LOCALAPPDATA) is present; otherwise fall through so executors with an npm-tycho-local fallback
+  // (codex under USERPROFILE/.tycho/cli) still work in minimal environments while safety blocks
+  // inside installation() remain enforced whenever the base var is set.
+  const firstInstall = !p ? ADAPTERS[executor]?.installDiagnostics?.firstInstall : undefined;
+  if (firstInstall && firstInstall.platforms.includes(platform)) {
+    const url = platform === 'win32' ? firstInstall.installUrlPs1 : firstInstall.installUrlSh;
+    const place = ADAPTERS[executor]?.installs?.find(
+      (entry) => entry.kind === 'under' && entry.firstInstall && entry.platforms.includes(platform),
+    );
+    const hasWinBase = platform !== 'win32'
+      || !place
+      || place.kind !== 'under'
+      || Boolean(envOf(env, place.variable, 'win32'));
+    if (url && hasWinBase) {
+      return {
+        kind: 'run',
+        method: firstInstall.method,
+        argv: remoteInstallArgv(firstInstall.installUrlPs1 ?? '', firstInstall.installUrlSh ?? '', env, platform),
+        ...(firstInstall.extraEnv ? { extraEnv: { ...firstInstall.extraEnv } } : {}),
+      };
+    }
+  }
+
   switch (executor) {
     case 'codex': {
+      if (platform === 'win32' && p.endsWith('/programs/openai/codex/bin/codex.exe')) {
+        return { kind: 'unsupported', reason: '独立安装的 Codex 请使用官方更新方式' };
+      }
       if (isBrewPath(p)) {
         return { kind: 'run', method: 'brew', argv: ['brew', 'upgrade', 'codex'], extraEnv: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } };
       }
@@ -556,11 +585,9 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
     && hasProxyEnv(env)
     && (
       plan.ephemeralNpmCache === true
-      || plan.method === 'claude-builtin'
-      || plan.method === 'claude-install'
-      || plan.method === 'claude-install-repair'
-      || plan.method === 'agy-builtin'
-      || plan.method === 'agy-install'
+      || plan.method.endsWith('-builtin')
+      || plan.method.endsWith('-install')
+      || plan.method.endsWith('-repair')
     );
 
   const actionLabel = options.installedPath ? '更新' : '安装';

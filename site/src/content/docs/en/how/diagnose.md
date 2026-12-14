@@ -30,3 +30,16 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
 The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.
+
+## Layered diagnostics and authorized repair
+
+When a task is blocked, the Host separates causes into four explicit layers rather than lumping unrelated failures together:
+
+1. **Policy or dispatch (`policy_or_dispatch_error`)**: a paused project, missing grant, or no eligible login. Executor repair actions stay hidden.
+2. **Repository source (`source_error`)**: git clone/fetch failures are sanitized and classified into `launch` (git cannot spawn), `timeout`, `exit` (non-zero exit code), and `unknown` (signal or other failure). Empty git output never guesses missing repository permissions, and source errors never trigger executor install cards.
+3. **Executor environment (`executor_env_error`)**: node probes distinguish a genuinely missing CLI from missing runtime libraries (such as Windows `0xc0000135`), permission errors, probe timeouts, corrupted version outputs, or desktop-app-only installs (Windows standalone `.exe` targets also verify PE32+ console subsystem headers).
+4. **Authentication (`auth_error`)**: directs you to re-authorize the affected account or machine login.
+
+The Host also separates **owner pause (`owner_paused`)**, **technical block (`technical_blocked`)**, **environment wait (`env_waiting`)**, and **needs owner approval (`needs_owner_approval`)**: only items genuinely requiring an owner decision enter **Needs Your Action** in Inbox.
+
+To install or repair an executor, confirm once in the Console to run a single controlled attempt through the online node (working without SSH or AI). Replaying the exact same `request_id` returns the original job read-only; mutating any parameter under the same `request_id` fails closed with `409 REQUEST_ID_CONFLICT` and zero side effects, concurrent attempts return `409 ATTEMPT_IN_PROGRESS`, and stale plans return `409 PLAN_STALE_OR_NOT_ELIGIBLE`—never showing a false submitted status. When the target node is offline or no trusted SSH helper is authorized, the Console shows copyable local minimal bootstrap commands (`local_minimal_bootstrap`) instead of exposing a remote shell. By default, repair does **not** resume held tasks automatically; only when you explicitly check **Auto-recover this held task once after recheck passes** (`auto_recover_on_recheck`) in the confirmation dialog—or approve an L2 proposal with that option explicitly enabled—and the server verifies exact authoritative hold-epoch equality plus positive target and `executor_env_error` origin proof will an eligible held task recover into the queue at most once after recheck passes. Cancelled, stale-revision, re-held, owner-paused, approval-pending, `source_error`, unrelated technical holds (such as receipt parse failures or non-zero exits), or non-opted-in tasks never start automatically.

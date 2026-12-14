@@ -10,7 +10,8 @@ import type { Ledger, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskR
 import { toProjectFileSummary, workerDeliverableMatcher, type ProjectFileSummary } from './project-files.ts';
 import { scopeOwnAccount } from './router-binding.ts';
 import { loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason } from './run-state.ts';
-import { taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
+import { isOwnerActionableCategory, taskBucketOf, type AttentionOwner, type TaskBucket, type TaskHoldKind } from '../shared/task-semantics.ts';
+import { classifyHeldTask } from './executor-repair.ts';
 import type { Wait } from './pick.ts';
 import type { Settings } from './settings.ts';
 import type { Machines } from './machines.ts';
@@ -58,7 +59,7 @@ interface TaskViewOptions {
     'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
     'workerModel' | 'workerModelVersion' | 'workerPendingRound' | 'queuedInputMeta'
     | 'readTaskInputOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'
-  > & Parameters<typeof landableOf>[0];
+  > & Partial<Pick<Ledger, 'repairStore'>> & Parameters<typeof landableOf>[0];
   isMachineConnected?: (machineId: string) => boolean;
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
@@ -442,8 +443,13 @@ export function createTaskViews(options: TaskViewOptions) {
     const attCtx = attentionCtx ?? (task.state === 'ready' ? buildAttentionContext() : undefined);
     let acceptanceHandoff: 'router_processing' | 'router_queued' | 'owner' | null = null;
     let attentionOwner: AttentionOwner = 'none';
-    if (task.state === 'waiting_person' || task.state === 'held') {
+    let holdKind: TaskHoldKind | undefined;
+    if (task.state === 'waiting_person') {
       attentionOwner = 'owner';
+    } else if (task.state === 'held') {
+      const cat = classifyHeldTask(ledger, { id: task.id, state: task.state, reason: (task as { reason?: string | null }).reason ?? null });
+      holdKind = cat === 'none' ? 'technical_blocked' : cat;
+      attentionOwner = isOwnerActionableCategory(holdKind) ? 'owner' : 'none';
     } else if (task.state === 'ready') {
       if (reviewGate?.kind === 'in_review') {
         attentionOwner = 'none';
@@ -469,6 +475,7 @@ export function createTaskViews(options: TaskViewOptions) {
       active_review: activeReviewId,
       attention_owner: attentionOwner,
       acceptance_handoff: acceptanceHandoff,
+      ...(holdKind ? { hold_kind: holdKind } : {}),
     });
     const shown = {
       ...row,
@@ -483,6 +490,7 @@ export function createTaskViews(options: TaskViewOptions) {
       review_gate: reviewGate,
       attention_owner: attentionOwner,
       display_bucket: displayBucket,
+      ...(holdKind ? { hold_kind: holdKind } : {}),
       ...(task.state === 'ready' ? {
         accept_blocked: reviewGate?.message ?? null,
         active_review: activeReviewId,

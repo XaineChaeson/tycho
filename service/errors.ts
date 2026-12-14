@@ -49,3 +49,44 @@ export class ModelConflict extends ConfigConflict {
     if (detail !== undefined) this.detail = detail;
   }
 }
+
+export class AttemptInProgressError extends ConfigConflict {
+  readonly code = 'ATTEMPT_IN_PROGRESS' as const;
+
+  constructor(message = '该机器此执行器已有进行中的安装或修复尝试，请等待结果或核对状态后再试') {
+    super();
+    this.message = message;
+  }
+}
+
+export class RepairPlanStaleError extends ConfigConflict {
+  readonly code = 'PLAN_STALE_OR_NOT_ELIGIBLE' as const;
+
+  constructor(message = '目标机器的执行器方案或版本已变化，未提交修复，请先重新核对') {
+    super();
+    this.message = message;
+  }
+}
+
+export class RepairRequestConflictError extends ConfigConflict {
+  readonly code = 'REQUEST_ID_CONFLICT' as const;
+
+  constructor(message = '同一请求号（request_id）已绑定不同的修复或恢复意图，已拒绝冲突重用，请使用新的请求号') {
+    super();
+    this.message = message;
+  }
+}
+
+export type AssistGateCode =
+  | 'HELPER_NOT_TRUSTED'
+  | 'HELPER_CONFIG_INSECURE_PERMISSIONS'
+  | 'ACTION_NOT_IN_ALLOWLIST';
+
+export class AssistGateError extends InputError {
+  readonly code: AssistGateCode;
+
+  constructor(code: AssistGateCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}

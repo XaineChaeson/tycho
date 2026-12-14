@@ -24,3 +24,25 @@ test('only outstanding owner actions count and snoozed work returns at the bound
   expect(projection.history.map(item => item.id)).toEqual(expect.arrayContaining(['stale-notice', 'zombie', 'disabled']));
   expect(projectInbox(data, marks, now + 500).pending.map(item => item.id)).toContain('open');
 });
+
+test('held tasks enter pending owner inbox only when hold_kind is needs_owner_approval', () => {
+  const now = Date.now();
+  const data = {
+    approvals: [],
+    tasks: [
+      { id: 'held-owner-paused', state: 'held', hold_kind: 'owner_paused', attention_owner: 'none' },
+      { id: 'held-env-waiting', state: 'held', hold_kind: 'env_waiting', attention_owner: 'none' },
+      { id: 'held-tech-blocked', state: 'held', hold_kind: 'technical_blocked', attention_owner: 'none' },
+      { id: 'held-needs-owner', state: 'held', hold_kind: 'needs_owner_approval', attention_owner: 'owner' },
+    ] as Task[],
+    proposals: [],
+    joins: [],
+    failures: [],
+    resolved: [],
+    devices: [],
+    incidents: [],
+    archived: new Set<string>(),
+  };
+  const projection = projectInbox(data, {}, now);
+  expect(projection.pending.map((item) => item.id)).toEqual(['held-needs-owner']);
+});

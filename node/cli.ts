@@ -613,8 +613,21 @@ async function resident(
   }
 }
 
+import { acceptAssistConfirm, assistIdentity } from './executor-assist.ts';
+
 export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number> {
   const [action, ...rest] = args;
+  if (action === 'assist-confirm') {
+    const flags = parse(rest, { 'machine-uid': true, 'data-dir': true, token: true });
+    const token = typeof flags.token === 'string' ? flags.token.trim() : '';
+    const machineUid = typeof flags['machine-uid'] === 'string' ? flags['machine-uid'].trim() : '';
+    const effectiveDataDir = typeof flags['data-dir'] === 'string' && flags['data-dir'].trim() !== ''
+      ? resolve(flags['data-dir'])
+      : cli.dataDir;
+    if (!token || !machineUid) throw new UsageError('协助确认缺少 --machine-uid 或 --token');
+    acceptAssistConfirm(assistIdentity(effectiveDataDir, undefined, machineUid), token);
+    return 0;
+  }
   if (action === undefined || ['help', '--help', '-h'].includes(action)) {
     cli.out(NODE_HELP);
     return 0;
