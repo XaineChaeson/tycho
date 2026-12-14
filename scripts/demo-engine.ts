@@ -324,9 +324,19 @@ export default function activateDemo(INITIAL, locale) {
       const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
       const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
       const meta = db[prefix + scope];
+      const topic = meta?.segment ?? null;
+      if (view?.check) {
+        if (method === 'GET') return jsonRes({ ...view, topic, issue:'chat.issue.stale',
+          problem:english ? 'Machine report expired' : '机器报告已过期', groups:[], models:[] });
+        if (method === 'POST') {
+          if (body.key !== view.check.key || body.topic !== topic) return unsupported();
+          delete view.check;
+          return jsonRes({ ...view, topic });
+        }
+      }
       if (method === 'GET') {
         const catalog = view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null};
-        return jsonRes(meta ? { ...catalog, topic: meta.segment } : catalog);
+        return jsonRes(meta ? { ...catalog, topic } : catalog);
       }
       if (method !== 'PUT' || (meta && body.topic !== meta.segment)) return unsupported();
       if (body.history !== undefined) {

@@ -3,7 +3,8 @@ import { tooOld, versionOf } from '../adapters/version.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { ModelInfo, Tier } from '../shared/adapter-types.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
-import { modelFields, type RouterModel, type RouterModelView } from '../shared/router-model.ts';
+import { t } from '../shared/i18n.ts';
+import { modelFields, type ChatIssue, type RouterModel, type RouterModelView } from '../shared/router-model.ts';
 import { resolveTier } from '../shared/tiers.ts';
 import { loginRefused, type Ledger } from './ledger.ts';
 import type { RouterLaunch } from './session-host.ts';
@@ -33,6 +34,10 @@ export function routerModelTier(login: Login, tier: string, selection: RouterMod
   return value;
 }
 
+export function usesMachineCatalog(login: Login) {
+  return !login.machine && !login.provider && ADAPTERS[login.executor]?.listModels?.({ token: 'present' }).kind === 'command';
+}
+
 export function routerModelPlan(
   ledger: Ledger,
   project: string,
@@ -45,7 +50,12 @@ export function routerModelPlan(
 ): RouterModelView {
   const inherited = login ? requestedModel(login.executor, resolveTier(tier, login)?.value) : {};
   const empty = { selection, inherited, requested: selection ?? inherited, models: [] };
-  const blocked = (problem: string) => ({ ...empty, problem });
+  const blocked = (issue: ChatIssue) => ({
+    ...empty, issue, problem: t(issue),
+    ...(['chat.issue.scope', 'chat.issue.grant', 'chat.issue.target'].includes(issue)
+      ? { inherited: {}, requested: selection ?? {} } : {}),
+  });
+  if (!machine) return blocked('chat.issue.target');
   if (
     !login ||
     !isRouterExecutor(login.executor) ||
@@ -55,33 +65,32 @@ export function routerModelPlan(
     !ledger.loginPool({ project_id: project }, true).ids.includes(login.id) ||
     (login.machine && login.machine !== machine)
   )
-    return blocked('当前位置没有已获授权的负责人登录');
+    return blocked('chat.issue.grant');
   const executor = ADAPTERS[login.executor]!;
   const state = ledger.loginState(login.id);
-  if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('负责人登录已失效，请重新登录');
+  if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('chat.issue.auth');
   const status = report?.executors.find(row => row.executor === login.executor);
   const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
   const fresh = (at?: string | null) => !!at && Math.abs(Date.now() - Date.parse(at)) < maxAge;
   if (
-    !machine ||
-    !fresh(report?.at) ||
-    !status?.installed ||
-    !status.version ||
-    !versionOf(status.version) ||
-    status.unusable ||
-    (executor.minVersion && tooOld(executor.minVersion, status.version)) ||
-    (login.machine ? status.logged_in !== true : status.credential?.adopted === false) ||
     !ledger.composerMachines(project).some(row => row.id === machine && !row.poolId && !row.drainAt) ||
     ledger.getMachine(machine)?.scope?.executors?.includes(login.executor) === false
-  ) {
-    return blocked('运行机器或执行器版本尚未核实，请刷新机器探测');
-  }
+  ) return blocked('chat.issue.scope');
+  if (!report) return blocked('chat.issue.missing');
+  if (!fresh(report.at)) return blocked('chat.issue.stale');
+  if (!status) return blocked('chat.issue.executor');
+  if (!status.installed) return blocked('chat.issue.install');
+  if (!status.version || !versionOf(status.version)) return blocked('chat.issue.version');
+  if (status.unusable || (executor.minVersion && tooOld(executor.minVersion, status.version)))
+    return blocked('chat.issue.upgrade');
+  if (login.machine && status.logged_in !== true)
+    return blocked(status.logged_in === false ? 'chat.issue.signedOut' : 'chat.issue.login');
+  if (!login.machine && status.credential?.adopted === false) return blocked('chat.issue.credential');
   const declared = login.provider && executor.provider?.models(login.provider);
-  if (!login.machine && !declared && !fresh(state.models_at)) return blocked('账号模型目录缺失或已过期，请刷新账号');
+  if (!login.machine && !declared && !fresh(state.models_at)) return blocked('chat.issue.catalog');
   const catalog = login.machine ? status.models?.list : ledger.routeCatalog(login, tier);
   const local = status.models?.list;
-  const needsLocal =
-    !login.machine && !login.provider && executor.listModels?.({ token: 'present' }).kind === 'command';
+  const needsLocal = usesMachineCatalog(login);
   const models = (catalog ?? []).flatMap(item => {
     if (!includeModels && item.id !== (selection?.model ?? inherited.model)) return [];
     if (item.hidden || !modelFields(item.id, undefined).model) return [];
@@ -96,7 +105,7 @@ export function routerModelPlan(
     return routerModelTier(login, tier, { model: item.id }, [item]) ? [{ id: item.id, efforts }] : [];
   });
   if (!catalog?.length || (includeModels && !models.length))
-    return blocked('当前机器没有可核实的模型目录，请刷新账号和机器探测');
+    return blocked((login.machine || needsLocal) && !local?.length ? 'chat.issue.local' : 'chat.issue.empty');
   const value = routerModelTier(login, tier, selection, models);
   return {
     ...empty,

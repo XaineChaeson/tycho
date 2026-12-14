@@ -186,6 +186,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/projects/:id/leads/:leadId/retry': { kind: 'exempt', reason: 'Owner manual runtime turn retry' },
   'POST /api/projects/:id/messages/:messageId/retry': { kind: 'exempt', reason: 'Owner manual unverified message retry' },
   'POST /api/projects/:id/chat-search': { kind: 'exempt', reason: 'Read-only chat search' },
+  'POST /api/projects/:id/chat-model': { kind: 'exempt', reason: 'Owner recheck of the current authorized chat target without configuration edits' },
   'PUT /api/projects/:id/chat-model': { kind: 'exempt', reason: 'Owner chat model choice or history association' },
   'PUT /api/tasks/:id/chat-model': { kind: 'exempt', reason: 'Owner task thread model choice' },
   'POST /api/projects/:id/new-topic': { kind: 'exempt', reason: 'Owner console chat segment reset' },

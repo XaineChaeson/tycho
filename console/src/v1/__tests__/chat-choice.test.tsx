@@ -150,12 +150,13 @@ test('same-named default and explicit choice stay distinct, stale and denied cat
   expect(picker()).toHaveTextContent('claude · sample');
   response = 'elsewhere';
   await user.click(picker());
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('未确认'));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/话题已变更/));
+  expect(picker()).toHaveTextContent('未确认');
   expect(screen.queryByRole('button', { name: 'sample' })).toBeNull();
   await user.keyboard('{Escape}');
   response = null;
   await user.click(picker());
-  await screen.findByText('授权已变更');
+  await screen.findByText(/核对请求被拒绝/);
   expect(screen.queryByRole('button', { name: 'sample' })).toBeNull();
   await user.keyboard('{Escape}');
   expect(picker()).not.toHaveTextContent('sample');

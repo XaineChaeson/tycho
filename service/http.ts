@@ -72,7 +72,6 @@ import type { GatewayStatus } from './gateway.ts';
 import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
-import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
@@ -141,7 +140,7 @@ import type { Acceptor } from './accept.ts';
 import type { SessionHost } from './session-host.ts';
 import type { SettingKey, Settings, SettingValue } from './settings.ts';
 import { LOOPBACK as LOOPBACK_ADDRESS, settingKey } from './settings.ts';
-import type { AccountInput, Accounts } from './accounts.ts';
+import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
@@ -6317,6 +6316,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, handle: async ({request,response,params,url}) => sendJson(response,200,ledger.findTopicMessages(params[0]!,url.searchParams.get('lead')||null,String((await readJson(request)).query??''))) },
     { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!,await readJson(request))) },
     { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!)) },
+    { method: 'POST', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, await chatChoice.check(params[0]!,url,await readJson(request))) },
     { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url,await readJson(request))) },
     { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url)) },
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },

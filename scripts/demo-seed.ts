@@ -808,6 +808,7 @@ status: draft
     const choiceUrl = '/api/projects/' + p1 + '/chat-model';
     seedMap[choiceUrl] = sample;
     seedMap[choiceUrl + '?lead=' + tyCoreLead.id] = { ...sample };
+    seedMap[choiceUrl + '?lead=' + tyFrontendLead.id] = { ...sample, check: {kind:'machine', key:'demo'} };
     // This simulated task has its own catalog and starts without a per-input override.
     const taskModels = Array.from({ length: 32 }, (_, i) => ({
       id: models[i]?.id ?? s('演示选项 ', 'Demo option ') + (i + 1),

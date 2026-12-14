@@ -43,6 +43,14 @@ test('The browser opens the independent review, original run report and schedule
       await page.goto(demo + '/dispatch');
 
       const [path, choices] = Object.entries(scene.seedMap).find(([key]) => /^\/api\/tasks\/[^/]+\/chat-model$/.test(key));
+      const [probe] = Object.entries(scene.seedMap).find(([, value]) => value?.check?.key === 'demo');
+      const checked = await page.evaluate(async path => {
+        const before = await (await fetch(path)).json();
+        const body = JSON.stringify({topic:before.topic, key:before.check.key});
+        const after = await (await fetch(path, {method:'POST', body})).json();
+        return [before.groups.length, after.groups.length, before.selection, after.selection];
+      }, probe);
+      assert.deepEqual(checked, [0, 1, null, null]);
       const group = choices.groups[0];
       const model = group.models.find(m => m.requiresEffort);
       const result = await page.evaluate(async ({ path, executor, model }) => {

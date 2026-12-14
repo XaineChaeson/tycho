@@ -130,6 +130,12 @@ seed(dataDir, {
 });
 
 
+const choiceReport = () => ({
+  at: new Date().toISOString(),
+  executors: [{ executor: 'claude', installed: true, version: '2.1.309', logged_in: true,
+    models: { list: [{ id: 'fixture-A' }, { id: 'fixture-B' }] } }],
+});
+
 const service = await startService({
   dataDir,
   ...(process.env.TYCHO_STAGE_CONSOLE_DIST ? { consoleDir: process.env.TYCHO_STAGE_CONSOLE_DIST } : {}),
@@ -140,11 +146,7 @@ const service = await startService({
   },
   port: 0,
   connect: remote.connect,
-  reportedExecutors: choiceProbe ? () => ({
-    at: new Date().toISOString(),
-    executors: [{ executor: 'claude', installed: true, version: '2.1.309', logged_in: true,
-      models: { list: [{ id: 'fixture-A' }, { id: 'fixture-B' }] } }],
-  }) : signedInEverywhere(),
+  reportedExecutors: choiceProbe ? choiceReport : signedInEverywhere(),
   reportedOutput: () => OUTPUT_AVAILABLE,
   dispatchIntervalMs: 20,
   watchIntervalMs: 20,
@@ -152,11 +154,32 @@ const service = await startService({
   stopWaitMs: 2000,
 });
 
+// Chat model reads verify the target machine is connected on the node hub (#217),
+// so the choice stage keeps the host machine polling with its synthetic report.
+const hostNodeAbort = new AbortController();
+const hostNodePoll = choiceProbe ? (async () => {
+  let cursor: string | undefined;
+  while (!hostNodeAbort.signal.aborted) {
+    const cmd = await service.nodes.poll(MACHINE.id, {
+      facts: { name: MACHINE.id, hostname: MACHINE.host, platform: 'test', node_id: MACHINE.nodeId! },
+      runs: [],
+      ...(cursor ? { cursor } : {}),
+      executors: choiceReport(),
+    }, hostNodeAbort.signal);
+    if (!cmd) continue;
+    cursor = cmd.id;
+    if (cmd.kind === 'probe') service.nodes.report(MACHINE.id, cmd.id, true, choiceReport());
+    else service.nodes.report(MACHINE.id, cmd.id, false, 'choice fixture only answers executor probes');
+  }
+})().catch((err) => { if (!hostNodeAbort.signal.aborted) throw err; }) : undefined;
+
 let stopping = false;
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
+  hostNodeAbort.abort();
   await service.stop();
+  await hostNodePoll;
   rmSync(dataDir, { recursive: true, force: true });
   process.exit(0);
 }

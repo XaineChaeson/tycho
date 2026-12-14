@@ -2,7 +2,11 @@ import type { ModelInfo } from './adapter-types.ts';
 
 export type RouterModel = { executor?: string; model?: string; effort?: string };
 export type ModelOption = ModelInfo & { requiresEffort?: true };
+export type ChatIssue = Extract<import('./i18n.ts').MessageKey, `chat.issue.${string}`>;
 export interface RouterModelView {
+  topic?: string | null;
+  issue?: ChatIssue;
+  check?: { kind: 'machine' | 'catalog'; key: string };
   selection: RouterModel | null;
   requested: RouterModel;
   inherited: RouterModel;
