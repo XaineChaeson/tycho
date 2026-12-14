@@ -47,6 +47,12 @@ Open **Topic history** by mouse or with Tab and Enter. Browse by date or search 
 
 If you started another topic just to switch executors, preview the old topic and its message count. Choose **Link to current topic** to include it in chronological order and make recent exchanges available during recovery. **Unlink topic** in the same preview removes the association. The original records remain intact. To start independently, choose **New chat** and confirm.
 
+## Switch agents on a phone
+
+Open navigation at the top left and tap an agent’s name. On short screens, scroll down past the last agent to reach the management links. Use the close button at the top, tap outside the drawer or press Esc to dismiss it.
+
+Rotate your phone while creating a group or agent to continue editing the same draft. Esc closes the form first. If the sidebar is now visible, focus returns to the corresponding create button. If you started in the sidebar and switched to the phone layout, focus returns to the navigation button.
+
 ## Organize sidebar groups and agent icons
 
 Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.
