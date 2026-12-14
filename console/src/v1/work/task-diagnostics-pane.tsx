@@ -1,8 +1,9 @@
 // Dispatch Diagnostics tab body extracted from `TaskDetailPane` to keep inspector modules well
 // under the architecture SLOC cap while preserving identical diagnostics semantics.
-import { AlertTriangle, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, FolderGit2, KeyRound, ShieldAlert } from 'lucide-react';
 import { taskStateLabel } from '@shared/labels.ts';
 import { useI18n } from '@/lib/i18n';
+import { ExecutorRepairCard } from '../compute/executor-repair-card';
 import { isBareUlid, V1Badge, V1SectionLabel, V1StatusGlyph } from '../primitives';
 import type { DispatchDiagnosticCandidate, DispatchDiagnosticsResponse } from '../types';
 
@@ -55,13 +56,22 @@ export function TaskDiagnosticsPane({
   error,
   diag,
   resolveLoginLabel,
+  taskId,
+  taskRevision,
 }: {
   isPending: boolean;
   error: Error | null;
   diag: DispatchDiagnosticsResponse | undefined;
   resolveLoginLabel: (loginId: string | null | undefined) => string;
+  taskId?: string | null;
+  taskRevision?: number | null;
 }) {
   const { locale, t } = useI18n();
+  const layer = diag?.blocking_layer ?? 'none';
+  const showExecutorRepair = layer === 'executor_env_error' && (diag?.repair_targets?.length ?? 0) > 0;
+  const waitCategoryKey = diag?.wait_category && diag.wait_category !== 'none'
+    ? `v1.dispatch.waitCategory.${diag.wait_category}`
+    : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
       {isPending ? (
@@ -96,10 +106,52 @@ export function TaskDiagnosticsPane({
                 <span>{t('v1.dispatch.pausedCalloutDesc')}</span>
               </div>
             </div>
+          ) : layer === 'source_error' ? (
+            <div
+              role="status"
+              data-slot="v1-work-diag-source-alert"
+              className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]"
+            >
+              <FolderGit2 className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-semibold">{t('v1.dispatch.sourceCalloutTitle')}</span>
+                <span>{t('v1.dispatch.sourceCalloutDesc')}</span>
+                {diag.source_error ? (
+                  <code translate="no" className="mt-1 block break-words [overflow-wrap:anywhere] font-mono text-[11px]">{diag.source_error}</code>
+                ) : null}
+              </div>
+            </div>
+          ) : layer === 'auth_error' ? (
+            <div
+              role="status"
+              data-slot="v1-work-diag-auth-alert"
+              className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2 text-xs text-[var(--state-waiting)]"
+            >
+              <KeyRound className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-semibold">{t('v1.dispatch.authCalloutTitle')}</span>
+                <span>{t('v1.dispatch.authCalloutDesc')}</span>
+              </div>
+            </div>
           ) : null}
 
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
+          {showExecutorRepair ? (
+            <ExecutorRepairCard
+              suggestions={diag.repair_targets ?? []}
+              taskId={taskId}
+              taskRevision={taskRevision ?? diag.revision}
+            />
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
+              {waitCategoryKey ? (
+                <V1Badge tone={diag.wait_category === 'needs_owner_approval' ? 'waiting' : diag.wait_category === 'technical_blocked' ? 'failed' : 'neutral'}>
+                  {t(waitCategoryKey)}
+                </V1Badge>
+              ) : null}
+            </div>
             {diag.policy_source ? (
               <span className="text-[11px] text-[var(--fg-tertiary)]">
                 {t('v1.dispatch.inspectorPolicy')}:{' '}

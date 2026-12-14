@@ -103,3 +103,11 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 ## What an isolated check can do
 
 Project permissions determine which login and node can participate. A maintainer approves one short echo check on the host for that registration, managed login, route revision and both tiers. The node sends step numbers. The host constructs synthetic messages and keeps credentials and raw gateway replies on the trusted side. No candidate prompt, tool or workspace content reaches the gateway. Worker credential access and lead eligibility stay unchanged. [Review and revoke a check](../../how/operate-host/#provider-probe)
+
+## Executor repair slots and single-use recovery
+
+Each machine registration (`machine_uid`) and executor shares a single mutual-exclusion slot for install and repair attempts. Whether initiated directly over the online node or through an authorized trusted SSH helper, a second concurrent attempt is rejected with `409 ATTEMPT_IN_PROGRESS` rather than stacking duplicate runs. Unregistered, empty, prototype-inherited, or non-worker executor names always fail closed—they can neither report as signed in nor dispatch work.
+
+- **Registration changes settle immediately**: when a machine re-registers under the same name with a new `machine_uid`, any reconciling job belonging to the superseded registration terminates immediately with `registration_changed` so it never deadlocks the replacement node.
+- **Offline polls preserve query budget**: reconciling attempts cap automatic status queries at 2; ticks while the node is offline do not burn that budget, waiting until the node reconnects or the owner manually triggers **Check Again**. Revoking a queued attempt before delivery terminates it immediately as `revoked`.
+- **Seven-field wake fingerprint and v72 single-use recovery**: the Host tracks executor probe changes across `[executor, installed, logged_in, unusable, probe_failure, worker_issue, credential.adopted]`. When recheck confirms health, the Host atomically consumes the v72 `task.recovery_json` intent and advances `recovery_consumed_epoch` so an eligible held task auto-recovers at most once—only on its current revision, and never if cancelled, owner-paused, or in a paused project.

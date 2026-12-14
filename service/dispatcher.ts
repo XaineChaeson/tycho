@@ -34,6 +34,7 @@ import type { Wait } from './pick.ts';
 import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
+import { buildTaskDiagnosticsExtras } from './executor-repair.ts';
 import { workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
@@ -1337,25 +1338,24 @@ export function createDispatcher(options: DispatcherOptions) {
       const conditions = ledger.dispatchConditions();
       const taskPolicy = ledger.policy.resolveTaskPolicy(task.id);
       const scopeAgent = agentIdFor(task.project_id, task.lead_id ?? null);
-      const breakerPeek = ledger.policy.peekBreakerState({
-        agentId: scopeAgent,
-        origin: taskPolicy.origin,
-        budgetKey: budgetKeyForScope(task.project_id, task.lead_id ?? null),
-      }, at);
+      const breakerPeek = ledger.policy.peekBreakerState({ agentId: scopeAgent, origin: taskPolicy.origin, budgetKey: budgetKeyForScope(task.project_id, task.lead_id ?? null) }, at);
       const breakerOpen = breakerPeek?.state === 'open';
+      const scopePaused = Boolean(conditions.paused || ledger.scopePaused(task.project_id, task.lead_id ?? null));
       const blocked = task.state !== 'queued' ? task.state
         : conditions.degraded ? 'degraded' : conditions.recovering ? 'recovering'
-        : conditions.paused || ledger.scopePaused(task.project_id, task.lead_id ?? null) ? 'paused'
+        : scopePaused ? 'paused'
         : breakerOpen ? 'breaker_open'
         : task.wake_at && Date.parse(task.wake_at) > at ? 'wake_at'
         : ('conflict' in range ? range.conflict : undefined)
           ?? (task.login_id ? ledger.loginRefusal(task, task.login_id) : undefined)
           ?? sourceStop(task, pinOf(task), range) ?? null;
       const choice = blocked ? undefined : nextChoice(task, pool, statuses, at);
+      const diagExtras = buildTaskDiagnosticsExtras({
+        ledger, machines, connected: options.connected, reported: options.reported, task, executors: visible.map(l => l.executor), blockedBy: blocked ?? (choice ? null : 'no_candidate'), projectPaused: scopePaused, breakerOpen, latestRunError: runs.at(-1)?.error_json ?? null });
       return {
         as_of: new Date(at).toISOString(), revision: task.revision, tier: task.tier,
         policy_source: policy ? `${policy.source}_${policy.slots ? 'slots' : 'order'}` : null,
-        candidates, blocked_by: blocked ?? (choice ? null : 'no_candidate'),
+        candidates, blocked_by: blocked ?? (choice ? null : 'no_candidate'), ...diagExtras,
         prediction: choice ? {
           login_id: choice.login.id, placed_by: choice.placedBy, affinity: Boolean(choice.affinity),
           prefer_executor: preferred ?? null,

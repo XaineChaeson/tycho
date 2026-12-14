@@ -7,6 +7,13 @@ export interface MachineExecutor {
   subscription_id?: string;
   update_supported?: boolean;
   update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
+  probe_failure?: import('@shared/dispatch-diagnostics.ts').ProbeFailure;
+  worker_issue?: import('@shared/dispatch-diagnostics.ts').WorkerIssue;
+  worker_path?: string;
+  command_missing?: true;
+  desktop_present?: boolean;
+  install_block?: string;
+  adapter_hints?: Record<string, string | boolean>;
   executor: string;
   installed: boolean;
   version: string | null;

@@ -550,6 +550,8 @@ function Detail({
             error={diagQuery.error}
             diag={diag}
             resolveLoginLabel={resolveLoginLabel}
+            taskId={taskId}
+            taskRevision={task?.revision ?? null}
           />
         ) : (
           /* Live Stream Tab */

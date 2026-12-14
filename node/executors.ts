@@ -21,7 +21,7 @@ import { createInterface } from 'node:readline';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { Adapter, CredentialCheck, MachineQuota, MinVersion, ModelInfo, ModelQuery, QuotaReading, QuotaStep, QuotaWindow } from '../adapters/types.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
-import { tooOld } from '../adapters/version.ts';
+import { tooOld, versionOf } from '../adapters/version.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_QUOTA_WINDOWS_MAX } from '../shared/node-protocol.ts';
 import type { NodeExecutorReport, NodeExecutorStatus, NodeQuotaStatus } from '../shared/node-protocol.ts';
 import type { ConfigKind } from '../shared/machine-inputs.ts';
@@ -29,6 +29,7 @@ import { stopProbeTree } from './hostprocess.ts';
 import { mergeQuotaWindows, runQuotaPlugin } from './quota-plugins.ts';
 import { CommandMissing, launchOf } from './launch.ts';
 import { missingText } from './locate.ts';
+import { enrichExecutorProbeContext } from './win32-pe.ts';
 import type { Launch } from './launch.ts';
 import type { HostProcesses } from './hostprocess.ts';
 
@@ -123,7 +124,9 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
 }
 
 export interface CommandAnswer {
+  reason?: 'denied' | 'runtime';
   commandMissing?: true;
+  timedOut?: true;
   stdout: string;
   stderr: string;
   // Null when the command could not be run to an exit code at all: not found, refused, or
@@ -205,8 +208,9 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
     const err: Buffer[] = [];
     let settled = false;
     let ending = false;
+    let timedOut = false;
     let child: ChildProcess;
-    const finish = (answer: { code: number | null; failure?: string; owed?: number }): void => {
+    const finish = (answer: { reason?: CommandAnswer['reason']; code: number | null; failure?: string; owed?: number }): void => {
       if (settled) return;
       settled = true;
       clearTimeout(clock);
@@ -216,6 +220,8 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
         code: answer.code,
+        ...(answer.reason === undefined ? {} : { reason: answer.reason }),
+        ...(timedOut ? { timedOut: true as const } : {}),
         ...(answer.failure === undefined ? {} : { failure: answer.failure }),
         ...(path === undefined || answer.code === null ? {} : { path }),
         ...(answer.owed === undefined ? {} : { owed: answer.owed }),
@@ -257,15 +263,17 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
       resolve({ stdout: '', stderr: '', code: null, failure: `运行不了 ${argv[0]}：${(error as Error).message}` });
       return;
     }
-    const clock = setTimeout(() => end(`超过 ${timeoutMs} 毫秒没有回答`), timeoutMs);
+    const clock = setTimeout(() => { timedOut = true; end(`超过 ${timeoutMs} 毫秒没有回答`); }, timeoutMs);
     runtime.signal?.addEventListener('abort', released, { once: true });
     child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => err.push(chunk));
     child.on('error', (error: NodeJS.ErrnoException) => {
       if (ending) return;
       const missing = error.code === 'ENOENT';
+      const denied = error.code === 'EACCES' || error.code === 'EPERM';
       finish({
         code: null,
+        ...(denied ? { reason: 'denied' as const } : {}),
         // Found a moment ago, gone when started: the same words as not found, at that one place.
         failure: missing ? missingText(argv[0]!, [launch.found ?? command]) : `运行不了 ${argv[0]}：${error.message}`,
       });
@@ -605,6 +613,9 @@ export async function probeExecutors(options: ProbeOptions): Promise<NodeExecuto
   // Only inspect local executor state files when running live (no injected `run` stub) or when an explicit `env` was supplied.
   const localEnv = options.env !== undefined ? options.env : options.run === undefined ? process.env : undefined;
   const executors = await Promise.all(options.questions.map(async (question) => askOne(question, run, talk, localEnv, timeoutMs, modelsTimeoutMs)));
+  if (localEnv) {
+    await Promise.all(executors.map((item) => enrichExecutorProbeContext(item, localEnv, process.env, process.platform)));
+  }
   return { at, executors };
 }
 
@@ -635,19 +646,56 @@ async function askOne(
   const argv = [question.command, ...question.version];
   const version = await runQuietly(run, argv, timeoutMs);
   if (version.failure !== undefined || version.code === null) {
-    return { executor: question.executor, installed: false, version: null, logged_in: null,
-      ...(version.commandMissing && { command_missing: true as const }), error: version.failure ?? `运行不了 ${argv.join(' ')}` };
-  }
-  // Nothing is started on a machine that cannot run the executor's own command, and the
-  // login question is not asked either.
-  if (version.code !== 0) {
-    const said = versionLine(version.stdout, version.stderr);
+    const probe_failure: NonNullable<NodeExecutorStatus['probe_failure']> = version.commandMissing
+      ? 'missing'
+      : version.timedOut
+        ? 'timeout'
+        : 'launch';
     return {
-      executor: question.executor, installed: true, version: null, logged_in: null,
-      error: `${argv.join(' ')} 没有读出版本：${said ?? `退出码 ${version.code}`}`,
+      executor: question.executor,
+      installed: false,
+      version: null,
+      logged_in: null,
+      probe_failure,
+      ...(version.reason ? { worker_issue: version.reason } : {}),
+      ...(version.commandMissing ? { command_missing: true as const } : {}),
+      error: version.failure ?? `运行不了 ${argv.join(' ')}`,
     };
   }
   const said = versionLine(version.stdout, version.stderr);
+  const hasDiagnostics = Boolean(ADAPTERS[question.executor]?.installDiagnostics);
+  // Nothing is started on a machine whose command cannot answer its own version cleanly.
+  if (version.code !== 0 || said === null || (hasDiagnostics && !versionOf(said))) {
+    const runtimeMissing = (version.code >>> 0) === 0xc0000135;
+    const verifiedExit = !runtimeMissing && version.code > 0 && version.code < 126 && Boolean(version.path);
+    const worker_issue: NodeExecutorStatus['worker_issue'] = runtimeMissing
+      ? 'runtime'
+      : verifiedExit
+        ? 'exit'
+        : undefined;
+    // Keep `installed: true` for non-zero exits without a verified repairable binary/runtime failure
+    // (for instance shell exit codes 127/9009 without commandMissing or generic CLI flag errors).
+    const brokenInstall = runtimeMissing || verifiedExit || version.code === 0;
+    const error = runtimeMissing
+      ? '缺少命令运行库，无法启动执行器'
+      : brokenInstall
+        ? '命令没有返回可识别的版本'
+        : `${argv.join(' ')} 没有读出版本：${said ?? `退出码 ${version.code}`}`;
+    const broken: NodeExecutorStatus = {
+      executor: question.executor,
+      installed: !brokenInstall,
+      version: null,
+      logged_in: null,
+      probe_failure: 'version',
+      ...(worker_issue ? { worker_issue } : {}),
+      error,
+    };
+    // Keep failed candidate path non-enumerable so local installation planner can match it without leaking private paths.
+    if (worker_issue === 'exit' && version.path) {
+      Object.defineProperty(broken, 'path', { value: version.path });
+    }
+    return broken;
+  }
   // Advisory only: never mark an executor unusable or block dispatch on version strings.
   const versionWarning = question.minVersion === undefined || said === null ? undefined : tooOld(question.minVersion, said);
   const loginRead = question.login === undefined ? undefined : runQuietly(run, [question.command, ...question.login], timeoutMs);

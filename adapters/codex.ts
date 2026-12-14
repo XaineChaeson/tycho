@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { checkTierText, codexLines, codexSettings } from './tier.ts';
@@ -450,6 +450,7 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
 }
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['pnpm', 'codex.cmd'] },
@@ -520,6 +521,50 @@ export const codexAdapter: Adapter = {
   // Recorded (tests/fixtures/login-status): `codex --version` prints its version on stdout.
   probe: { command: 'codex', version: ['--version'] },
   installs: INSTALL_PLACES,
+  installDiagnostics: {
+    unsafePaths: [
+      { platforms: ['win32'], pattern: /\\(?:WindowsApps|resources\\app|Codex\\resources)(?:\\|$)/i },
+      { platforms: ['win32'], pattern: /\\Programs\\Codex\\codex\.exe$/i },
+    ],
+    verifyStandaloneTarget({ resolvedPath, env, realpath }) {
+      const home = env.USERPROFILE || env.userprofile;
+      if (!home) return false;
+      // The official Codex Windows installer publishes its bin through a junction into a versioned release.
+      const release = win32.relative(win32.join(realpath(home), '.codex', 'packages', 'standalone', 'releases'), resolvedPath);
+      return Boolean(release && /^[^\\.][^\\]*\\(?:bin\\)?codex\.exe$/i.test(release));
+    },
+    firstInstallBlockReason({ repair, env, existsSync, inside }) {
+      const home = env.USERPROFILE || env.userprofile;
+      if (!home) return 'unsupported';
+      if (Object.keys(env).some((key) => /^CODEX_(HOME|RELEASE|INSTALL.*)$/i.test(key) && env[key])) return 'unsupported';
+      const standalone = win32.join(home, '.codex', 'packages', 'standalone');
+      if (!inside(home, standalone)) return 'unsupported';
+      if (!repair && existsSync(win32.join(standalone, 'current'))) return 'unsupported';
+      return null;
+    },
+    firstInstall: {
+      platforms: ['win32'],
+      method: 'codex-install',
+      repairMethod: 'codex-repair',
+      vendorLabel: 'OpenAI',
+      installUrlPs1: 'https://chatgpt.com/codex/install.ps1',
+      extraEnv: { CODEX_NON_INTERACTIVE: '1' },
+      localBootstrapHint: {
+        win32: 'irm https://chatgpt.com/codex/install.ps1 | iex; codex --version',
+        darwin: 'npm install -g @openai/codex@latest && codex --version',
+        linux: 'npm install -g @openai/codex@latest && codex --version',
+      },
+    },
+    desktopEvidence: {
+      platforms: ['win32'],
+      desktopLabel: 'Codex Desktop',
+      files: [{ variable: 'LOCALAPPDATA', path: ['Programs', 'Codex', 'Codex.exe'] }],
+      appxPackages: [
+        { name: 'OpenAI.Codex', countsAsDesktop: true },
+        { name: 'OpenAI.ChatGPT-Desktop', hintKey: 'chatgpt_desktop_present', countsAsDesktop: false },
+      ],
+    },
+  },
   // Recorded (tests/fixtures/login-status): `codex login status` answers on its exit code —
   // 0 signed in — and prints its wording on stderr, where nothing reads it. The expired-token
   // case is not recorded. A failed probe gives no login verdict; model/list can work offline.

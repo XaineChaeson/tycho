@@ -34,3 +34,26 @@ export class ConfigConflict extends InputError {
     super("配置已变更，请重新读取后再保存");
   }
 }
+
+export class AttemptInProgressError extends ConfigConflict {
+  readonly code = 'ATTEMPT_IN_PROGRESS' as const;
+
+  constructor(message = '该机器此执行器已有进行中的安装或修复尝试，请等待结果或核对状态后再试') {
+    super();
+    this.message = message;
+  }
+}
+
+export type AssistGateCode =
+  | 'HELPER_NOT_TRUSTED'
+  | 'HELPER_CONFIG_INSECURE_PERMISSIONS'
+  | 'ACTION_NOT_IN_ALLOWLIST';
+
+export class AssistGateError extends InputError {
+  readonly code: AssistGateCode;
+
+  constructor(code: AssistGateCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}

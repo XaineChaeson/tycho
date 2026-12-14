@@ -2,8 +2,10 @@
 // writer the console route already uses (`service/machines.ts`, `ledger.revokeInvite`,
 // `options.nodes.send`, `service/executor-updates.ts`). Node commands are asynchronous: the
 // action records the approved intent and hands the command over, the same way host-ops does.
-import type { ExecutorAutoUpdatePolicy } from '../../shared/executor-updates.ts';
+import { executorInstallable, executorRepairable, type ExecutorAutoUpdatePolicy } from '../../shared/executor-updates.ts';
 import { InputError } from '../errors.ts';
+import { createLedgerHelperTrustStore, validateProjectAssistAuthorization } from '../executor-assist.ts';
+import { registerTaskRecovery, repairTarget } from '../executor-repair.ts';
 import type { ExecutorUpdates } from '../executor-updates.ts';
 import type { Machines } from '../machines.ts';
 import type { Nodes } from '../nodes.ts';
@@ -17,9 +19,9 @@ const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
 
 const machinesOf = (ctx: ConfigActionContext): Pick<Machines, 'get' | 'list' | 'setNote' | 'setIsolationTrust' | 'getIsolationTrust'> =>
   opsOf(ctx.ops?.machines, '机器管理');
-const nodesOf = (ctx: ConfigActionContext): Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> =>
+const nodesOf = (ctx: ConfigActionContext): Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> & Partial<Pick<Nodes, 'reportedExecutors'>> =>
   opsOf(ctx.ops?.nodes, '节点通道');
-const updatesOf = (ctx: ConfigActionContext): Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> =>
+const updatesOf = (ctx: ConfigActionContext): Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates, 'queryOriginal'>> =>
   opsOf(ctx.ops?.executorUpdates, '执行器更新服务');
 
 function machineOf(ctx: ConfigActionContext, id: string) {
@@ -84,6 +86,35 @@ function createMachineCheck(): ConfigActionSpec<any> {
     ulidFallback: '已删除机器',
     inputSchema: object({ machine_id: described('目标机器编号') }, ['machine_id']),
     targetKey: (p) => `machine_check:${p.machine_id}`,
+    readCurrent(ctx, projectId) {
+      const allowedUids = projectId && ctx.ledger.composerMachines
+        ? new Set(ctx.ledger.composerMachines(projectId).map((m) => m.uid))
+        : null;
+      return machinesOf(ctx).list()
+        .filter((machine) => !machine.leftAt && (!allowedUids || allowedUids.has(machine.uid)))
+        .map((machine) => {
+          const report = nodesOf(ctx).reportedExecutors?.(machine.id) ?? null;
+          return {
+            id: machine.id,
+            uid: machine.uid,
+            host: machine.host,
+            platform: machine.platform,
+            connected: nodesOf(ctx).connected(machine.id),
+            report_at: report?.at ?? null,
+            executors: (report?.executors ?? []).map((item) => ({
+              executor: item.executor,
+              installed: item.installed,
+              version: item.version,
+              logged_in: item.logged_in,
+              probe_failure: item.probe_failure ?? null,
+              worker_issue: item.worker_issue ?? null,
+              desktop_present: Boolean(item.desktop_present),
+              installable: executorInstallable(item),
+              repairable: executorRepairable(item),
+            })),
+          };
+        });
+    },
     readState(params, ctx) {
       const machine = machinesOf(ctx).get(params.machine_id);
       return machine ? { ok: true, version: versionOf({ id: machine.id, host: machine.host }), before: { machine_id: machine.id } } : { ok: false };
@@ -100,6 +131,8 @@ function createMachineCheck(): ConfigActionSpec<any> {
     apply(params, ctx) {
       const machine = machineOf(ctx, params.machine_id);
       fire(runnerOf(ctx).checkMachine(machine as never), ctx, '核对机器');
+      const updates = ctx.ops?.executorUpdates ? (typeof ctx.ops.executorUpdates === 'function' ? ctx.ops.executorUpdates() : ctx.ops.executorUpdates) : undefined;
+      if (updates?.queryOriginal) fire(updates.queryOriginal(machine.id), ctx, '核对执行器安装状态');
     },
   };
 }
@@ -288,38 +321,155 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
   return {
     actionId: 'executor.updates.run', domain: 'machine', riskLevel: 'L2', delivery: 'approve_diff', scope: 'global',
     rollbackMode: 'none', allowAgentAutoApply: false,
-    title: '下发执行器更新', summary: '让常驻机器上装了该执行器的机器各自更新一次（等空闲再动手）；更新推下去就收不回来，没有逆操作',
+    title: '下发执行器更新或修复', summary: '让常驻机器更新、首次安装或修复指定执行器（等空闲再动手；直连与受控 SSH 协助共用同一槽位）；操作推下去没有逆操作',
     ulidFallback: '已删除执行器',
     inputSchema: object({
-      executor: described('要更新的执行器编号'),
-      machine_ids: { type: 'array', items: STRING, description: '只更新这些常驻机器；空清单不会派发，省略时只更新已报告更新能力且版本落后的在线常驻机器' },
+      executor: described('要更新或修复的执行器编号'),
+      machine_ids: { type: 'array', items: STRING, description: '只操作这些常驻机器；空清单不会派发，省略时只更新已报告更新能力且版本落后的在线常驻机器' },
       outdated_only: { type: 'boolean', description: '只派发到版本落后且已报告更新能力的在线节点' },
+      mode: { type: 'string', enum: ['update', 'install', 'repair'], description: '操作模式：update（默认）、install（首次安装）、repair（损坏修复）' },
+      channel: { type: 'string', enum: ['direct', 'assisted_ssh'], description: '下发通道：direct（默认）或 assisted_ssh（受信任 SSH/SFTP 协助）' },
+      project_id: { type: 'string', description: '首次安装、修复或受控协助所属项目编号' },
+      machine_uid: { type: 'string', description: '目标机器唯一登记编号（uid），用于绑定当前登记防止错派' },
+      plan_key: { type: 'string', description: '节点上报的安装/修复方案摘要（64 位十六进制）' },
+      helper_machine_id: { type: 'string', description: '受控 SSH/SFTP 协助节点编号（channel=assisted_ssh 时必填）' },
+      host_key_sha256: { type: 'string', description: '固定的目标机 Ed25519 主机密钥指纹（SHA256:...）' },
+      assist_action: { type: 'string', description: '受控协助动作（仅限白名单动作）' },
+      task_id: { type: 'string', description: '可选：修复成功后按单次重检条件自动恢复的原任务编号' },
+      task_revision: { type: 'integer', description: '可选：绑定原任务修订号，修订变更后不自动恢复' },
+      authorized_ttl_ms: { type: 'integer', description: '可选：相对授权有效期（毫秒，1000..600000）' },
     }, ['executor']),
-    targetKey: (p) => `executor_updates_run:${p.executor}`,
-    readState: () => ({ ok: true, version: 'fleet', before: {} }),
+    targetKey: (p) => p.machine_uid ? `executor_updates_run:${p.machine_uid}:${p.executor}` : `executor_updates_run:${p.executor}`,
+    readState(params, ctx) {
+      if (typeof params.machine_uid === 'string' && params.machine_uid) {
+        const machine = (ctx.ledger.listMachines?.() ?? []).find((each) => each.uid === params.machine_uid);
+        if (!machine) return { ok: false };
+        return { ok: true, version: versionOf({ uid: machine.uid, nodeId: machine.nodeId, executor: params.executor }), before: { machine_uid: machine.uid } };
+      }
+      return { ok: true, version: 'fleet', before: {} };
+    },
     normalize(raw, callerProjectId, ctx) {
       const executor = String(raw.executor ?? '').trim();
       if (!executor) throw new InputError('请指定要更新的执行器');
-      if (raw.machine_ids !== undefined && (!Array.isArray(raw.machine_ids) ||
-        !raw.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
-      const machineIds = raw.machine_ids as string[] | undefined;
+      if (raw.machine_ids !== undefined && (!Array.isArray(raw.machine_ids)
+        || !raw.machine_ids.every((id) => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
+      const mode = raw.mode === 'install' || raw.mode === 'repair' ? raw.mode : 'update';
+      const channel = raw.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct';
+      const projectId = typeof raw.project_id === 'string' && raw.project_id.trim() ? raw.project_id.trim() : callerProjectId;
+      const machineUid = typeof raw.machine_uid === 'string' && raw.machine_uid.trim() ? raw.machine_uid.trim() : undefined;
+      const planKey = typeof raw.plan_key === 'string' && raw.plan_key.trim() ? raw.plan_key.trim() : undefined;
+      const helperId = typeof raw.helper_machine_id === 'string' && raw.helper_machine_id.trim() ? raw.helper_machine_id.trim() : undefined;
+      let machineIds = raw.machine_ids as string[] | undefined;
+
+      if (mode !== 'update' || channel === 'assisted_ssh') {
+        if (!projectId || !machineUid || !planKey) {
+          throw new InputError('安装、修复或受控协助提案必须明确 project_id、machine_uid 与 plan_key');
+        }
+        if (!ctx.ledger.composerMachines) throw new InputError('当前账本不支持项目机器范围核验');
+        const target = repairTarget({ composerMachines: ctx.ledger.composerMachines }, projectId, machineUid, executor, { allowAnyAdapter: true });
+        if (!target) throw new InputError('目标机器不在当前项目允许的常驻机器范围内');
+        machineIds = [target.id];
+        if (channel === 'assisted_ssh') {
+          if (!helperId) throw new InputError('受控 SSH 协助必须指定受信任的协助机器 helper_machine_id');
+          if (!ctx.ledger.jobWatermark || !ctx.ledger.noteJobWatermark) throw new InputError('当前账本不支持读取主机协助信任登记');
+          validateProjectAssistAuthorization({
+            ledger: { composerMachines: ctx.ledger.composerMachines },
+            machines: machinesOf(ctx),
+            nodes: nodesOf(ctx),
+            trustStore: createLedgerHelperTrustStore({ jobWatermark: ctx.ledger.jobWatermark, noteJobWatermark: ctx.ledger.noteJobWatermark }),
+            projectId,
+            targetUid: machineUid,
+            helperId,
+            executor,
+            planKey,
+            action: typeof raw.assist_action === 'string' ? raw.assist_action : undefined,
+            hostKeySha256: typeof raw.host_key_sha256 === 'string' ? raw.host_key_sha256 : undefined,
+            ttlMs: typeof raw.authorized_ttl_ms === 'number' ? raw.authorized_ttl_ms : undefined,
+          });
+        }
+      }
+
       const scope = globalScope(callerProjectId, ctx);
       const where = machineIds
         ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、') || '无'
         : '在线、可更新且版本落后的常驻机器';
+      const actionLabel = mode === 'install' ? '安装' : mode === 'repair' ? '修复' : '更新';
+      const channelLabel = channel === 'assisted_ssh' ? `（经 ${helperId} 受控 SSH 协助）` : '';
       return {
-        ...scope, params: { executor, ...(machineIds ? { machine_ids: machineIds } : {}), ...(raw.outdated_only === true ? { outdated_only: true } : {}) }, before: {},
-        diff: [changeItem('更新范围', null, executor, '未下发', `${executor} · ${where}`)],
-        summary: `下发「${executor}」更新到 ${where}`, beforeText: '未下发', afterText: where,
+        ...scope,
+        params: {
+          executor,
+          mode,
+          channel,
+          ...(machineIds ? { machine_ids: machineIds } : {}),
+          ...(raw.outdated_only === true ? { outdated_only: true } : {}),
+          ...(projectId ? { project_id: projectId } : {}),
+          ...(machineUid ? { machine_uid: machineUid } : {}),
+          ...(planKey ? { plan_key: planKey } : {}),
+          ...(helperId ? { helper_machine_id: helperId } : {}),
+          ...(typeof raw.host_key_sha256 === 'string' ? { host_key_sha256: raw.host_key_sha256 } : {}),
+          ...(typeof raw.assist_action === 'string' ? { assist_action: raw.assist_action } : {}),
+          ...(typeof raw.task_id === 'string' && raw.task_id.trim() ? { task_id: raw.task_id.trim() } : {}),
+          ...(typeof raw.task_revision === 'number' && Number.isInteger(raw.task_revision) ? { task_revision: raw.task_revision } : {}),
+          ...(typeof raw.authorized_ttl_ms === 'number' ? { authorized_ttl_ms: raw.authorized_ttl_ms } : {}),
+        },
+        before: machineUid ? { machine_uid: machineUid } : {},
+        diff: [changeItem(`${actionLabel}范围`, null, `${executor}:${mode}:${channel}`, '未下发', `${executor} · ${actionLabel}${channelLabel} · ${where}`)],
+        summary: `下发「${executor}」${actionLabel}${channelLabel}到 ${where}`,
+        beforeText: '未下发',
+        afterText: `${actionLabel}${channelLabel} · ${where}`,
       };
     },
     apply(params, ctx) {
-      updatesOf(ctx).triggerUpdate({
+      const mode = params.mode === 'install' || params.mode === 'repair' ? params.mode : 'update';
+      const channel = params.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct';
+      let assistMeta: ReturnType<typeof validateProjectAssistAuthorization> | undefined;
+      if (channel === 'assisted_ssh') {
+        if (!ctx.ledger.composerMachines || !ctx.ledger.jobWatermark || !ctx.ledger.noteJobWatermark) {
+          throw new InputError('当前账本不支持执行受控 SSH 协助授权校验');
+        }
+        assistMeta = validateProjectAssistAuthorization({
+          ledger: { composerMachines: ctx.ledger.composerMachines },
+          machines: machinesOf(ctx),
+          nodes: nodesOf(ctx),
+          trustStore: createLedgerHelperTrustStore({ jobWatermark: ctx.ledger.jobWatermark, noteJobWatermark: ctx.ledger.noteJobWatermark }),
+          projectId: String(params.project_id),
+          targetUid: String(params.machine_uid),
+          helperId: String(params.helper_machine_id),
+          executor: String(params.executor),
+          planKey: String(params.plan_key),
+          action: typeof params.assist_action === 'string' ? params.assist_action : undefined,
+          hostKeySha256: typeof params.host_key_sha256 === 'string' ? params.host_key_sha256 : undefined,
+          ttlMs: typeof params.authorized_ttl_ms === 'number' ? params.authorized_ttl_ms : undefined,
+        });
+      }
+      const approvals = mode !== 'update' && params.machine_uid && params.plan_key && params.project_id
+        ? [[params.machine_uid, null, params.plan_key, mode, params.project_id]]
+        : undefined;
+      const queued = updatesOf(ctx).triggerUpdate({
         executor: params.executor,
         ...(Array.isArray(params.machine_ids) ? { machineIds: params.machine_ids as string[] } : {}),
         ...(params.outdated_only === true ? { outdatedOnly: true } : {}),
+        ...(approvals ? { approvals, outdatedOnly: false } : {}),
+        ...(mode === 'repair' ? { repair: true } : {}),
+        ...(channel === 'assisted_ssh' ? { channel } : {}),
+        ...(assistMeta ? { assist: assistMeta.assist, authorizedTtlMs: assistMeta.ttlMs } : {}),
+        ...(typeof params.authorized_ttl_ms === 'number' && !assistMeta ? { authorizedTtlMs: params.authorized_ttl_ms } : {}),
         trigger: 'manual',
+        ...(mode !== 'update' || channel === 'assisted_ssh' ? { rejectIfActive: true } : {}),
       });
+      if (queued.length > 0 && typeof params.task_id === 'string' && params.project_id && params.machine_uid && ctx.ledger.repairStore) {
+        const machine = machinesOf(ctx).get(queued[0]!.machine_id);
+        registerTaskRecovery(ctx.ledger as Parameters<typeof registerTaskRecovery>[0], {
+          taskId: params.task_id,
+          projectId: String(params.project_id),
+          machineUid: String(params.machine_uid),
+          nodeId: queued[0]!.node_id ?? machine?.nodeId ?? '',
+          executor: String(params.executor),
+          attemptId: queued[0]!.attempt_id ?? queued[0]!.id,
+          expectedRevision: typeof params.task_revision === 'number' ? params.task_revision : undefined,
+        });
+      }
     },
   };
 }

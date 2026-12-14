@@ -110,11 +110,48 @@ export type InstallPlace =
   // A path under the directory an environment variable names, on the systems listed. A `*`
   // segment is any one directory there; a `<version>` segment is any directory named as a
   // version, and of all the files the path matches the one in the newest version is taken.
-  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[] }
+  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[]; firstInstall?: true }
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
   | { kind: 'absolute'; platforms: readonly NodeJS.Platform[]; path: string }
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
+
+export interface AdapterInstallDiagnostics {
+  // Platform-scoped patterns of desktop GUI wrappers / AppExecutionAliases excluded from CLI lookup.
+  unsafePaths?: readonly { platforms: readonly NodeJS.Platform[]; pattern: RegExp }[];
+  // Validates a Windows standalone first-install target when it resolves through a versioned junction.
+  verifyStandaloneTarget?: (ctx: {
+    path: string;
+    resolvedPath: string;
+    env: NodeJS.ProcessEnv;
+    realpath: (p: string) => string;
+  }) => boolean;
+  // Additional platform-local blocker checks before authorizing first-install or standalone repair.
+  firstInstallBlockReason?: (ctx: {
+    repair: boolean;
+    env: NodeJS.ProcessEnv;
+    existsSync: (p: string) => boolean;
+    inside: (base: string, target: string) => boolean;
+  }) => 'disabled' | 'unsupported' | null;
+  // Data-driven standalone first-install / repair specification (replaces hardcoded executor branches).
+  firstInstall?: {
+    platforms: readonly NodeJS.Platform[];
+    method: string;
+    repairMethod?: string;
+    vendorLabel: string;
+    installUrlPs1?: string;
+    installUrlSh?: string;
+    extraEnv?: Readonly<Record<string, string>>;
+    localBootstrapHint?: Partial<Record<NodeJS.Platform, string>>;
+  };
+  // Informational desktop presence probes (never treated as an executable CLI target).
+  desktopEvidence?: {
+    platforms: readonly NodeJS.Platform[];
+    files?: readonly { variable: string; path: readonly string[] }[];
+    appxPackages?: readonly { name: string; hintKey?: string; countsAsDesktop?: boolean }[];
+    desktopLabel?: string;
+  };
+}
 
 // The executor's own notes that outlast a session (§1.3). `scope` is how far they are shared:
 // 'none' it keeps none; 'task' only within the directory a task runs in; 'shared' across
@@ -367,6 +404,9 @@ export interface Adapter {
   // place or changes one. node/locate.ts is the one reader, for a machine's probe, its watch
   // process, the Router and the self-check alike. Absent: PATH only.
   installs?: readonly InstallPlace[];
+  // Adapter-private rules for desktop alias exclusion, standalone verification, first-install/repair,
+  // and informational desktop presence evidence (keeps vendor specifics out of node/ and shared/).
+  installDiagnostics?: AdapterInstallDiagnostics;
   // The arguments that make the executor's own command say whether it is signed in, by
   // its exit code: 0 when it is. Absent when the executor has no such command.
   loginStatus?: string[];

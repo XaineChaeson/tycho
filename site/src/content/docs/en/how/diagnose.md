@@ -30,3 +30,16 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
 The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.
+
+## Layered diagnostics and authorized repair
+
+When a task is blocked, the Host separates causes into four explicit layers rather than lumping unrelated failures together:
+
+1. **Policy or dispatch (`policy_or_dispatch_error`)**: a paused project, missing grant, or no eligible login. Executor repair actions stay hidden.
+2. **Repository source (`source_error`)**: git clone/fetch failures are sanitized and classified into `launch` (git cannot spawn), `timeout`, `exit` (non-zero exit code), and `unknown` (signal or other failure). Empty git output never guesses missing repository permissions, and source errors never trigger executor install cards.
+3. **Executor environment (`executor_env_error`)**: node probes distinguish a genuinely missing CLI from missing runtime libraries (such as Windows `0xc0000135`), permission errors, probe timeouts, corrupted version outputs, or desktop-app-only installs (Windows standalone `.exe` targets also verify PE32+ console subsystem headers).
+4. **Authentication (`auth_error`)**: directs you to re-authorize the affected account or machine login.
+
+The Host also separates **owner pause (`owner_paused`)**, **technical block (`technical_blocked`)**, **environment wait (`env_waiting`)**, and **needs owner approval (`needs_owner_approval`)**: only items genuinely requiring an owner decision enter **Needs Your Action** in Inbox.
+
+To install or repair an executor, confirm once in the Console to run a single controlled attempt through the online node (working without SSH or AI). When the target node is offline and no trusted SSH helper is authorized, the Console shows copyable local minimal bootstrap commands (`local_minimal_bootstrap`) instead of exposing a remote shell. After recheck confirms the executor is healthy, eligible held tasks auto-recover into the queue at most once; cancelled, stale-revision, or owner-paused tasks never start automatically.

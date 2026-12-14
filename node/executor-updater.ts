@@ -1,3 +1,4 @@
+import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeExecutorReport, NodeExecutorStatus, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 // Node-local executor CLI updater with zero-cache-accumulation hygiene and open-source
 // local override support (~/.tycho/executor-updaters.json).
@@ -161,8 +162,25 @@ export function resolveExecutorUpdaterPlan(
   const p = normPath(installedPath);
   const configHint = `可在本机 ~/.tycho/${EXECUTOR_UPDATERS_FILENAME} 为 "${executor}" 配置自定义更新命令`;
 
+  // Data-driven standalone first-install/repair from adapter declarations when no existing path is used.
+  const firstInstall = !p ? ADAPTERS[executor]?.installDiagnostics?.firstInstall : undefined;
+  if (firstInstall && firstInstall.platforms.includes(platform)) {
+    const url = platform === 'win32' ? firstInstall.installUrlPs1 : firstInstall.installUrlSh;
+    if (url) {
+      return {
+        kind: 'run',
+        method: firstInstall.method,
+        argv: remoteInstallArgv(firstInstall.installUrlPs1 ?? '', firstInstall.installUrlSh ?? '', env, platform),
+        ...(firstInstall.extraEnv ? { extraEnv: { ...firstInstall.extraEnv } } : {}),
+      };
+    }
+  }
+
   switch (executor) {
     case 'codex': {
+      if (platform === 'win32' && p.endsWith('/programs/openai/codex/bin/codex.exe')) {
+        return { kind: 'unsupported', reason: '独立安装的 Codex 请使用官方更新方式' };
+      }
       if (isBrewPath(p)) {
         return { kind: 'run', method: 'brew', argv: ['brew', 'upgrade', 'codex'], extraEnv: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } };
       }
@@ -556,11 +574,9 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
     && hasProxyEnv(env)
     && (
       plan.ephemeralNpmCache === true
-      || plan.method === 'claude-builtin'
-      || plan.method === 'claude-install'
-      || plan.method === 'claude-install-repair'
-      || plan.method === 'agy-builtin'
-      || plan.method === 'agy-install'
+      || plan.method.endsWith('-builtin')
+      || plan.method.endsWith('-install')
+      || plan.method.endsWith('-repair')
     );
 
   const actionLabel = options.installedPath ? '更新' : '安装';

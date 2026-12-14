@@ -144,3 +144,9 @@ node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"
 安装期间若上游改了订阅或档位，或项目撤回权限，后续授权会停止。先重新核对项目设置和原机报告。安装可能已经完成，确认仍需登录后再由主人发起。旧页面看不到继承来源时，先刷新控制台。取消登录后不要复用旧确认码。若原机已经完成登录，先重读机器报告再决定是否需要新授权。
 
 升级后核对手机授权窗口的关闭键和键盘上方的输入框。登录进度通知只提示页面重读，断流时仍有原轮询。取消答复未到就关窗时，先核对原机结果，避免重复发起授权。
+
+## 原机受控修复与可选 SSH 协助
+
+在线节点无 SSH、无 AI 也可经既有出站通道完成只读探测、首次引导安装或受损修复（同一 `(machine_uid, executor)` 共享一次尝试槽，并发返回 `409 ATTEMPT_IN_PROGRESS`）。离线且未配置可信协助机时，控制台只给出本机最小引导命令（`local_minimal_bootstrap`），不提供远程 Shell 也不启动系统服务。
+
+如需启用可选的受控 SSH/SFTP 协助，须同时满足五道边界：① 在主机显式授予协助节点对该目标机登记（`machine_uid`）的信任，且两机均获项目常驻授权；② 在协助节点数据目录预置普通文件 `executor-assist.json`（禁止符号链接，POSIX 权限须为 `0600` 仅属主可读写，有效期不超过 7 天）；③ 固定目标机 Ed25519 公钥指纹（`StrictHostKeyChecking=yes`、`BatchMode=yes`、`ForwardAgent=no`、`ClearAllForwardings=yes`）；④ 仅允许封闭白名单动作 `readonly_probe`、`staged_verified_transfer`（校验 SHA-256）与 `controlled_install_trigger`；⑤ 远端固定确认命令显式传入 `--machine-uid` 与 `--data-dir`。回退或停用协助时撤销主机信任并删除 `executor-assist.json`；若已有在途尝试，先在原机核对尝试文件与版本，切勿换机补发。

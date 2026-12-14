@@ -31,6 +31,14 @@ The Host records the machine registration, node identity, local plan fingerprint
 
 A disconnected Host checks the original node’s receipt after reconnect. A completed installer with a missing probe is checked again. If only an intent exists, verify the installer process and active CLI on the original machine. Keep its private `executor-updates` evidence directory. A legacy node uses whole-machine admission and cannot replay a lost receipt. Unresolved attempts stay on hold. Before reverting Tycho, disable scheduled updates and resolve outstanding attempts. The previous Host ignores this queue. Preserve both the ledger and node evidence.
 
+## Unified Install, Standalone Repair & Controlled SSH Assist
+
+First-time installation, corrupted-version standalone repair (`repair: true`), and remote upgrades share one slot per `(machine_uid, executor)`. Concurrent requests against an active slot fail with `409 ATTEMPT_IN_PROGRESS` instead of starting a second attempt.
+
+- **Registration changes & queued revocation**: when a machine re-registers with a new `machine_uid`, reconciling jobs from the old registration terminate immediately with `registration_changed`. If a queued command is revoked before delivery (`NodeAway` with `phase: 'queued'`), the attempt fails immediately with `termination_reason: 'revoked'` rather than entering `reconciling`.
+- **Offline budget preservation**: reconciling jobs allow at most 2 automatic status queries (`MAX_AUTO_STATUS_QUERIES = 2`), and polls while the node is offline never consume this budget; manual rechecks (`queryOriginal`) remain available on demand.
+- **Controlled SSH/SFTP assist**: when direct node connectivity is unavailable, an explicitly trusted helper node may assist only through a closed action allowlist (`readonly_probe`, `staged_verified_transfer`, `controlled_install_trigger`), owner-only non-symlink config (`0600`, TTL ≤ 7 days), pinned Ed25519 host key (`StrictHostKeyChecking=yes`, `BatchMode=yes`, `ForwardAgent=no`), and explicit `--machine-uid` / `--data-dir` binding—sharing the exact same attempt slot. Arbitrary remote shells and starting system services are strictly rejected (`HELPER_NOT_TRUSTED`, `HELPER_CONFIG_INSECURE_PERMISSIONS`, `ACTION_NOT_IN_ALLOWLIST`). Without a trusted helper, the Console renders `local_minimal_bootstrap` commands for the owner to run locally.
+
 ## Machine-Local Overrides (`~/.tycho/executor-updaters.json`)
 
 To use an internal mirror/registry, a private installer script, or disable remote updates on a specific machine, create `~/.tycho/executor-updaters.json` on that machine:

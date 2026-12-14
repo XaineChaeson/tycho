@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { notifyManager, onlineManager, QueryObserver, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { executorAuthState, type ExecutorInstallPlan } from '@shared/node-protocol.ts';
-import { confirmedSignedOut as signedOut, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
+import { confirmedSignedOut as signedOut, jobKey, slotKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { MachineSignInSteps, type RepairSignIn } from '@/components/machine-sign-in';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
@@ -14,6 +14,7 @@ import { accountsQuery, executorUpdatesQuery, projectsQuery } from '@/lib/querie
 import type { AccountsAndMachines, Machine, MachineExecutor, MachineLogin, Placement, Project, RepairInheritance, RouterCandidate } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 import { machineLabel } from '../compute/machine-status';
+import { missingExecutorLabel } from '../compute/executor-repair-card';
 
 // One observer and polling timer per editor, subscribed only while a target has an install plan.
 export function useRepairFleet() {
@@ -129,7 +130,7 @@ function PreviousAttempt({attempt:a, position, changed, transfer, status, watchR
   const {t} = useI18n();
   // Read only the existing cache. Losing the last eligible row must also stop its polling timer.
   const {data} = useQuery({...executorUpdatesQuery, enabled:false});
-  const current = data?.active_by_key?.[jobKey(a.id, a.executor)];
+  const current = data?.active_by_slot?.[slotKey(a.uid, a.executor)] ?? data?.active_by_key?.[jobKey(a.id, a.executor)];
   const matches = (j: ExecutorUpdateJobView) => (a.job ? j.id === a.job : j.install_request === a.request) &&
     j.machine_uid === a.uid && j.machine_id === a.id && j.node_id === a.node && j.executor === a.executor &&
     j.install_project === a.project && j.trigger === 'manual' && j.before_version === null &&
@@ -244,7 +245,7 @@ export function RouterRepair(target: Target) {
     return isError || !data?.admission || data.admission.host_block || data.admission.unverified_by_machine[machine.id];
   };
   const key = jobKey(machine.id, executor);
-  const current = fleet.data?.active_by_key?.[key];
+  const current = fleet.data?.active_by_slot?.[slotKey(machine.uid, executor)] ?? fleet.data?.active_by_key?.[key];
   const job = current?.machine_uid === machine.uid ? current : undefined;
   // The ref invalidates an in-flight read synchronously, even before React renders the cancellation.
   const intent = useRef<string | null>(null);
@@ -378,7 +379,7 @@ export function RouterRepair(target: Target) {
     : state === 'missing' && !plan ? t('mach.repair.manual')
     : state === 'missing' ? !pending && both
       ? t('mach.repair.notice', {name:verified ? humanizeDisplayPath(selected.name) : t('mach.repair.localAccount')})
-      : t('mach.exec.notInstalled')
+      : missingExecutorLabel(report, t)
     : state === 'unknown' ? t('v1.router.unknown')
     : action && !offer?.available ? (replace ? t('mach.repair.mismatch') + ' ' : '') + t('mach.repair.local')
     : t('mach.repair.' + state);

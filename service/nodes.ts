@@ -2,7 +2,7 @@ import {
   commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
 } from './node-delivery.ts';
 export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
-import { readInstallPlan } from '../shared/executor-updates.ts';
+import { probeEvidence, readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
@@ -276,7 +276,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
       ...(held.update_plan === undefined ? {} : { update_plan: readInstallPlan(held.update_plan) }),
-      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
+      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}), ...probeEvidence(held),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
       ...(held.credential == null ? {} : { credential: asCredential(held.credential, executor) }),
@@ -1166,9 +1166,9 @@ export function createNodes(options: NodeOptions) {
   // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
+    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update', 'executor_assist'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
-      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor'
+      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor' || delivery.command.kind === 'executor_assist'
           ? '节点未确认收到执行器升级指令，不自动重发'
           : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,

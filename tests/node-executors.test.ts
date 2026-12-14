@@ -145,6 +145,7 @@ test('没装的执行器：命令跑不起来就是没装，别的执行器照�
   const report = await probeExecutors({ questions: TWO, run });
   assert.deepEqual(report.executors[0], {
     executor: 'claude', installed: false, version: null, logged_in: null,
+    probe_failure: 'launch',
     error: '这台机器上没有 claude（PATH 里没有这个命令）',
   });
   assert.equal(report.executors[1]!.installed, true, '一个没装不影响另一个');
@@ -161,6 +162,7 @@ test('版本命令跑起来却没读出版本：原话留在说明里，也不�
   const [claude] = (await probeExecutors({ questions: TWO, run })).executors;
   assert.deepEqual(claude, {
     executor: 'claude', installed: true, version: null, logged_in: null,
+    probe_failure: 'version',
     error: 'claude --version 没有读出版本：unknown option --version',
   });
   assert.equal(asked.includes('claude auth status @6000'), false, '读不出执行器就不问它登录');

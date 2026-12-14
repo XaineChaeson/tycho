@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import { cliReference, isVersionBehind, jobKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
+import { cliReference, isVersionBehind, jobKey, slotKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { post, put } from '@/lib/api';
 import { providerLabelOf } from '@/lib/logical-accounts';
 import { useI18n } from '@/lib/i18n';
@@ -9,6 +9,7 @@ import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { V1Empty, V1Button, V1ConfirmDialog } from '../primitives';
 import { isLiveMachine, machineLabel } from './machine-status';
+import { missingExecutorLabel } from './executor-repair-card';
 import type { MachineActions } from './machine-actions';
 
 function approval(machine: Machine, executor: string) {
@@ -61,7 +62,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
     const candidates = machines.filter((machine, i) => machine.node.connected && cells[i]?.installed
       && cells[i]?.update_supported === true && isVersionBehind(cells[i]?.version, reference.ref));
     const eligible = candidates.filter(machine => {
-      const active = fleet?.active_by_key[jobKey(machine.id, executor)]?.state;
+      const active = (fleet?.active_by_slot?.[slotKey(machine.uid, executor)] ?? fleet?.active_by_key[jobKey(machine.id, executor)])?.state;
       return !unknownCount(machine) && active !== 'waiting_idle' && active !== 'updating' && active !== 'reconciling';
     });
     return { executor, cells, reference, candidates, eligible };
@@ -134,11 +135,11 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
           </th>
           {columns.map(({ executor, cells, candidates, eligible, reference }) => {
             const cell = cells[i];
-            const active = fleet?.active_by_key[jobKey(machine.id, executor)];
+            const active = fleet?.active_by_slot?.[slotKey(machine.uid, executor)] ?? fleet?.active_by_key[jobKey(machine.id, executor)];
             return <td key={executor}>
               <span className="tabular-nums">{cell?.installed
                 ? cell.version && versionOf(cell.version) || t('v1b3.compute.reportUnknown')
-                : cell ? t('mach.exec.notInstalled') : '—'}</span>
+                : cell ? missingExecutorLabel(cell, t) : '—'}</span>
               {cell?.installed && cell.update_supported !== true && <small className="block text-[var(--fg-secondary)]">
                 {t(cell.update_supported === false ? 'v1b3.compute.updateLocally' : 'v1b3.compute.updateUnknown')}</small>}
               {active && <JobStatus job={active} />}
