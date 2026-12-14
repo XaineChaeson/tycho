@@ -1,4 +1,4 @@
-// Isolated-copy rehearsal for the ledger the current release ships: v68 → v71 (the production
+// Isolated-copy rehearsal for the ledger the current release ships: v68 → v72 (the production
 // upgrade path since v1.4.0) and the refusal/rollback/idempotency around it (docs/guide/
 // operations.md, "v68 升到 v71").
 //
@@ -6,7 +6,7 @@
 // accepts; this one is about the step the owner is actually taking today. It opens a copy, never
 // the ledger itself, and checks the same things a person would before switching:
 //
-//   1. the copy was an offline v68–v71 ledger and it is byte-for-byte untouched afterwards;
+//   1. the copy was an offline v68–v72 ledger and it is byte-for-byte untouched afterwards;
 //   2. the one rollback copy `<ledger>.before-v<n+1>.db` was written and verifies at the old version;
 //   3. the upgraded ledger is at SCHEMA_VERSION, `PRAGMA user_version = 0`, integrity ok, no
 //      foreign-key violations;
@@ -224,7 +224,7 @@ export async function rehearseLedgerV71(options: RehearsalV71Options): Promise<{
       inputVersion = readVersion(pre);
       findings.check(
         'input_version',
-        '输入是 v68–v71 的离线副本',
+        '输入是 v68–v72 的离线副本',
         `副本版本 v${String(inputVersion)}`,
         inputVersion === SCHEMA_VERSION || (inputVersion !== null && inputVersion >= FIRST_VERSION && inputVersion <= SCHEMA_VERSION)
           ? []
@@ -296,9 +296,9 @@ export async function rehearseLedgerV71(options: RehearsalV71Options): Promise<{
       }
       findings.check('row_preservation', '存量表的行没有丢失', `${Object.keys(beforeRows).length} 张存量表`, lost);
 
-      const required = ['config_proposal', 'action_card', 'compute_instance', 'compute_operation'];
+      const required = ['config_proposal', 'action_card', 'compute_instance', 'compute_operation', 'desktop_client', 'machine_replacement_plan'];
       const missing = required.filter((table) => !listTables(up).includes(table));
-      findings.check('required_tables', 'v69–v71 的新表都在', required.join('、'), missing.map((table) => `缺少 ${table}`));
+      findings.check('required_tables', 'v69–v72 的新表都在', required.join('、'), missing.map((table) => `缺少 ${table}`));
     } finally {
       up.close();
     }

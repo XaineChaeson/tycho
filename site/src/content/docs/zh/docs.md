@@ -13,6 +13,8 @@ description: "按要完成的事选择入口。这份文档跟随 v1.3.0 控制�
 
 <span id="step-start"></span>
 
+机器重新接入后，固定任务可能仍在等待。先[核对登记](../how/connect-machine/)，升级前请[检查备份](../how/operate-host/)。
+
 ## 第一次在自己的机器上用
 
 [跑通第一轮](../tutorial/first-run/)带你安装、在聊天里建文件、收机器报告。[建立个人助手](../tutorial/personal-assistant/)可以留下偏好和提醒。

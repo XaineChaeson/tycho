@@ -1,3 +1,4 @@
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
@@ -213,11 +214,22 @@ test('两个真实账本离线移交，保留稳定项目、消息、任务和�
   const mail = source.receiveMessage({ channel: 'console', externalId: 'request', actor: 'console', text: '跑验证', projectId: id });
   const turn = source.takeNextTurn(id)!;
   const task = source.createTask({ projectId: id, title: '测试', goal: '跑验证', acceptance: '报告齐全' }, { ...owner, messageId: turn.message.id });
+  const selection = {executor:'test',model:'frozen'};
+  source.setWorkerModel(task.id,selection,owner);
+  source.addInput(task.id,'保留选择',owner);
+  source.setWorkerModel(task.id,null,owner);
   source.queueTask(task.id, owner);
   source.finishMessage(mail.id, 'processed');
   const trigger = source.createTrigger(id, { name: '复查', instruction: '复查验证结果', schedule: { kind: 'once', at: '2099-01-01T00:00:00Z' } }, owner);
   source.setProjectPaused(id, true, owner);
   source.close();
+  {
+    using local = new DatabaseSync(sourcePath);
+    local.exec(`INSERT INTO desktop_client(install_id,host_id,public_key,name,platform,created_at)
+        VALUES ('local-device','host','test-key','label','test','now');
+      INSERT INTO machine_replacement_plan(plan_id,actor_id,scope_hash,decision_json,decision_hash,state_fingerprint,created_at,expires_at)
+        VALUES ('local-plan','actor','scope','{}','digest','state','now','end')`);
+  }
   const backup = join(office.path, 'before-handoff.db');
   cpSync(sourcePath, backup);
 
@@ -259,6 +271,10 @@ test('两个真实账本离线移交，保留稳定项目、消息、任务和�
   assert.equal(moved.getProject(id).name, 'QL 验证');
   assert.equal(moved.getMessage(mail.id).text, '跑验证');
   assert.equal(moved.getTask(task.id).project_id, id);
+  assert.equal(moved.getTask(task.id).model_selection_version,2);
+  assert.deepEqual(moved.workerSelection(task.id),selection);
+  assert.equal(moved.desktopStore.get('host','local-device'),undefined);
+  assert.equal(moved.replacementStore.get('actor','scope','local-plan'),undefined);
   assert.equal(moved.getTrigger(trigger.id)?.id, trigger.id);
   assert.equal(moved.listChanges({ taskId: task.id }).find(({ action }) => action === 'task.create')?.message_id, mail.id);
   assert.equal(moved.getProject(nameConflict).name, '家用验证');

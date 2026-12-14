@@ -17,7 +17,9 @@ export interface BlockingSignals {
 export function classifyBlockingLayer(s: BlockingSignals): BlockingLayer | 'none' | 'unknown' {
   if (s.project_paused || s.dispatch_block) return 'policy_or_dispatch_error';
   if (s.source_error) return 'source_error';
-  if (s.command_missing || s.probe_failure || s.worker_issue || s.unusable) return 'executor_env_error';
+  if (s.probe_failure != null && !['missing', 'launch', 'timeout', 'version'].includes(s.probe_failure)) return 'unknown';
+  if (s.worker_issue != null && !['runtime', 'denied', 'exit', 'gui'].includes(s.worker_issue)) return 'unknown';
+  if (s.command_missing === true || s.probe_failure || s.worker_issue || s.unusable) return 'executor_env_error';
   if (s.executor_installed !== true) return 'unknown';
   if (s.logged_in === false || s.auth_error) return 'auth_error';
   return s.logged_in === true ? 'none' : 'unknown';

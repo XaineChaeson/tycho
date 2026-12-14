@@ -58,6 +58,9 @@ CREATE TABLE machine_replacement_plan (
 `;
 
 export function applyV72Migration(db: DatabaseSync): void {
+  if (!db.isTransaction || db.prepare("SELECT value_json FROM setting WHERE key='schema_version'").get()?.value_json !== '71') {
+    throw new Error('只能在 v71 升级事务内追加账本字段');
+  }
   db.exec(V72_DDL);
   // The old pin was a reusable name. Only an independent, matching folder registration
   // can identify it. A previous Run, including one still running, owns only its own pin.

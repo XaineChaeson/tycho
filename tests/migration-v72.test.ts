@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { applyV71Migration } from '../service/migrate-v71.ts';
+import { applyV72Migration } from '../service/migrate-v72.ts';
 import { Db, verifySnapshot } from '../service/db.ts';
 import { restoreBackup } from '../service/restore.ts';
 import { openLedger } from '../service/ledger.ts';
@@ -95,4 +97,17 @@ test('restore refuses a pre-upgrade copy over a newer ledger with new writes', t
   assert.throws(()=>restoreBackup(dir,copy),/旧版备份/);
   using c = new DatabaseSync(path);
   assert.equal(c.prepare('SELECT title FROM task').get()!.title,'new write');
+});
+
+test('only the original folder registration can confirm a legacy task pin', t => {
+  const { path } = fixture(t);
+  {
+    using c = new DatabaseSync(path);
+    assert.deepEqual(applyV71Migration(c), { applied:false, fromVersion:71, toVersion:71, superseded:[] });
+    assert.throws(() => applyV72Migration(c), /事务/);
+    c.exec(`UPDATE task SET source_json='{"pinned":{"kind":"folder","machine_uid":"new"}}'`);
+  }
+  new Db(path,false).close();
+  using c = new DatabaseSync(path);
+  assert.equal(c.prepare('SELECT machine_uid FROM task').get()!.machine_uid,'new');
 });

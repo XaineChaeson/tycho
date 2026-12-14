@@ -7,6 +7,14 @@ description: "升级前核对三件事：主机能正常启停，备份完整，
 
 <span id="step-system"></span>
 
+## 升级主机前先验证副本
+
+从账本 v71 升到 v72 前，保留完整备份和快照对象。将离线副本和空的演练目录放在数据目录之外，分开放置。在源码根目录运行下面的命令。
+
+`node scripts/rehearse-ledger-v71.ts --source /offline/ledger.db --workdir /trial`
+
+首次从 v71 升级会留下 `ledger.before-v72.db`。回退前停服，核清在途轮次和待停回合，另存新库。在独立空目录用匹配旧程序验证旧副本。有新写入或差异不明时先对账，禁止覆盖。
+
 ## 找到系统设置
 
 可在「系统」搜索，也可进入概览、连接与渠道、设备与安全、通知、更新与备份、高级参数六个分区。主机用 `tycho service install` 安装自启服务，用 `tycho status` 核对。Linux 用户服务需在注销后运行时启用 linger。

@@ -1,4 +1,4 @@
-import { normalizeMachineId, matchesTaskPin } from './task-machine-pin.ts';
+import { normalizeMachineId, normalizePoolIdOpt, matchesTaskPin } from './task-machine-pin.ts';
 import { desktopStore } from './ledger-desktop-store.ts';
 import { replacementStore } from './machine-replacement-store.ts';
 import { repairStore } from './executor-repair-store.ts';
@@ -376,6 +376,10 @@ export interface TaskRow {
   machine_id: string | null;
   machine_uid?: string | null;
   model_selection_version?: number;
+  model_selection_json?: string | null;
+  pending_round_json?: string | null;
+  recovery_json?: string | null;
+  recovery_consumed_epoch?: number | null;
   // Optional Node Pool scheduling target, required node labels JSON, and soft warm-machine affinity.
   pool_id?: string | null;
   target_labels_json?: string | null;
@@ -2681,16 +2685,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function requireMachine(task: TaskRow, held: Pick<LoginConfig, 'executor' | 'machine' | 'pool'>, id: string): void {
-    if (task.machine_id !== null && task.machine_id !== id) {
-      throw new InputError(`任务指定了目标机器 ${task.machine_id}，不能派发到 ${id}`);
-    }
     const login = {
       executor: held.executor,
       ...(held.machine === null ? {} : { machine: held.machine }),
       ...(held.pool ? { poolId: held.pool } : {}),
     };
     const machine = currentMachine(id);
-    if (!matchesTaskPin(task, machine)) throw new InputError('目标机器登记未核实或已更换，请重新指定机器');
+    if (!matchesTaskPin(task, machine)) throw new InputError(task.machine_id === id
+      ? '目标机器登记未核实或已更换，请取消固定后重新指定机器' : `任务指定了目标机器 ${task.machine_id}，不能派发到 ${id}`);
     if (task.pool_id) {
       const pool = nodePools.getPool(task.pool_id);
       if (!pool) throw new InputError(`任务指定的算力池不存在：${task.pool_id}`);
@@ -3070,13 +3072,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const chosen = sources.find((source) => source.id === sourceId);
     if (chosen === undefined) throw new InputError(`项目里没有这个代码来源：${sourceId}（用 get_project 看现在的清单）`);
     return { source_id: chosen.id, pinned: chosen };
-  }
-
-  function normalizePoolIdOpt(poolId: string | null | undefined): string | null | undefined {
-    if (poolId === undefined || poolId === null) return poolId;
-    const trimmed = normalizePoolId(poolId);
-    if (trimmed === '') throw new InputError('目标算力池不能为空字符串；取消指定请传 null');
-    return trimmed;
   }
 
   function validatePlacement(
@@ -5354,8 +5349,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // in flight to end (§8.7): the round running would otherwise work somewhere other than
         // the one being recorded for the next one.
         const sourceMoved = sourceJson !== task.source_json;
-        const nextUid = normalizedMachineId === undefined ? task.machine_uid ?? null : nextMachineId ? currentMachine(nextMachineId)!.uid : null;
-        const machineMoved = nextMachineId !== task.machine_id || nextUid !== task.machine_uid || nextPoolId !== (task.pool_id ?? null);
+        const nextUid = nextMachineId === task.machine_id ? task.machine_uid ?? null : nextMachineId ? currentMachine(nextMachineId)!.uid : null;
+        const machineMoved = nextMachineId !== task.machine_id || nextPoolId !== (task.pool_id ?? null);
         if (sourceMoved) requireNoActiveRun(task, '改派代码来源');
         if (machineMoved) requireNoActiveRun(task, '改派目标机器或算力池');
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
