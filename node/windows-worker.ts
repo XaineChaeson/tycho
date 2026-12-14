@@ -23,11 +23,13 @@ export function verifyWorkerEntry(name: string, path: string, env: NodeJS.Proces
   const local = envOf(env, 'LOCALAPPDATA');
   const entry = placesOf(name).find(place => place.kind === 'under' && place.firstInstall);
   if (local && entry?.kind === 'under' && !win32.relative(win32.join(local, ...entry.path), path)) {
-    const real = (options.realpath ?? realpathSync.native)(path);
-    if (win32.relative(path, real)) {
+    // TEMP and inherited user paths can use 8.3 names. Resolve the trusted base, never the suffix.
+    const resolve = options.realpath ?? realpathSync.native;
+    const real = resolve(path);
+    if (win32.relative(win32.join(resolve(local), ...entry.path), real)) {
       // The Codex installer publishes its bin through a junction into a versioned release.
       const home = envOf(env, 'USERPROFILE');
-      const release = home && win32.relative(win32.join(home, '.codex', 'packages', 'standalone', 'releases'), real);
+      const release = home && win32.relative(win32.join(resolve(home), '.codex', 'packages', 'standalone', 'releases'), real);
       if (name !== 'codex' || !release || !/^[^\\.][^\\]*\\(?:bin\\)?codex\.exe$/i.test(release))
         throw new Error('无法确认命令的实际安装位置');
     }

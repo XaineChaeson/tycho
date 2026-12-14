@@ -104,7 +104,7 @@ export function WorkerRepair({ machine, accounts, fleet, targets, locked }: {
   return <section data-slot="worker-repair" className="min-w-0 text-xs leading-5 wrap-anywhere">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong className="min-w-0">{label}</strong>
-      <V1Button variant="ghost" className="pointer-coarse:min-h-11" disabled={busy || offline}
+      <V1Button variant="ghost" className="pointer-coarse:min-h-[44px]" disabled={busy || offline}
         onClick={() => void perform()}>{t(busy ? 'mach.worker.checking' : 'mach.worker.check')}</V1Button>
     </div>
     <div className="grid gap-x-8 divide-y divide-[var(--border-subtle)] @min-[960px]/machines:grid-cols-2 @min-[960px]/machines:divide-y-0">
@@ -114,10 +114,10 @@ export function WorkerRepair({ machine, accounts, fleet, targets, locked }: {
           <span className="ml-2 text-[var(--fg-secondary)]">{row.status}</span>
           {row.detail && <p role="status">{row.detail}</p>}
         </div>
-        {row.install && <V1Button className="h-auto min-h-8 max-w-full whitespace-normal pointer-coarse:min-h-11" disabled={blocked || busy}
+        {row.install && <V1Button className="h-auto min-h-8 max-w-full whitespace-normal pointer-coarse:min-h-[44px]" disabled={blocked || busy}
           onClick={() => setApproval({ executor: row.executor, parts: row.parts })}>
           {t('mach.worker.install', { name: names[row.executor]! })}</V1Button>}
-        {row.canLogin && <V1Button className="pointer-coarse:min-h-11" disabled={busy}
+        {row.canLogin && <V1Button className="pointer-coarse:min-h-[44px]" disabled={busy}
           onClick={() => setSignIn(row.executor)}>{t('mach.worker.login', { name: names[row.executor]! })}</V1Button>}
       </div>)}
     </div>

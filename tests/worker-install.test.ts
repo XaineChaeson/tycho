@@ -19,7 +19,11 @@ for (const [executor, name, file, url] of cases) {
     const files = new Set([cli, win32.join(env.Path, name + '.exe')]);
     const options = { isFile: (p: string) => files.has(p), realpath: (p: string) => p };
     for (const arg of ['--version', 'exec']) assert.equal(launchOf([name, arg], env, 'win32', options).found, cli);
+    const longForm = (target: string) => target.replace('Fixture', 'Fixture Person');
+    assert.equal(launchOf([name, '--version'], env, 'win32', {...options, realpath:longForm}).found, cli);
     if (executor === 'codex') {
+      const released = win32.join(env.USERPROFILE, '.codex', 'packages', 'standalone', 'releases', '1.5.9', 'bin', 'codex.exe');
+      assert.equal(launchOf([name], env, 'win32', {...options, realpath:p=>p===cli ? released : p}).found, cli);
       const realpath = (target: string) => target === cli ? 'C:\\other\\unrelated.exe' : target;
       assert.throws(() => launchOf([name], env, 'win32', {...options, realpath}));
     }
@@ -44,7 +48,7 @@ for (const [executor, name, file, url] of cases) {
   });
 }
 
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { workerInstallable } from '../shared/executor-updates.ts';
 import { desktopPresent, consoleExecutable } from '../node/windows-worker.ts';
@@ -103,6 +107,7 @@ for (const [executor, name, file, url] of cases) {
       mkdirSync(win32.dirname(desktop), {recursive:true});
       writeFileSync(desktop, 'desktop marker only');
     }
+    const stages: string[] = [];
     let count = 0;
     const invoke = (argument: string) => {
       const launch = launchOf([name, argument], local, 'win32', native ? {} :
@@ -119,6 +124,7 @@ for (const [executor, name, file, url] of cases) {
           return {stdout:invoke('--version'),stderr:'',code:0,path:cli};
         }});
       const item = result.executors[0]!;
+      if (native) stages.push(item.probe_failure ?? (item.path === cli ? 'verified-path' : 'unexpected-path'));
       item.update_plan = installation(item, local, 'win32')?.descriptor;
       item.update_supported = !!item.update_plan;
       return result;
@@ -146,7 +152,9 @@ for (const [executor, name, file, url] of cases) {
           const source = win32.join(home, 'Fixture.cs');
           writeFileSync(source, 'class Fixture { static int Main(string[] args) { if (args[0]=="login") return 1; System.Console.WriteLine(args[0]=="--version" ? "1.5.9" : "fixture-ok"); return 0; } }');
           const compiler = win32.join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-          execFileSync(compiler, ['/nologo', '/out:' + cli, source], {cwd:home});
+          execFileSync(compiler, ['/nologo', '/target:exe', '/out:' + cli, source], {cwd:home});
+          stages.push(consoleExecutable(cli) ? 'console' : 'invalid-image');
+          stages.push(win32.relative(local.LOCALAPPDATA, realpathSync.native(local.LOCALAPPDATA)) ? 'expanded-base' : 'canonical-base');
         }
         return {stdout:'',stderr:'',code:0};
       }}});
@@ -159,6 +167,7 @@ for (const [executor, name, file, url] of cases) {
       send:async (_,command)=>{
         sent.push(command.kind);
         const reply = await attempts.execute({...command,id:'test'} as NodeExecutorAttempt);
+        if (native) stages.push(reply.ok ? 'receipt-ok' : reply.method);
         if (command.kind === 'apply_executor_update') throw new Error('lost response');
         return reply;
       },
@@ -189,7 +198,8 @@ for (const [executor, name, file, url] of cases) {
     attempts = node();
     await updates.pumpWaitingJobs();
     assert.deepEqual(sent,['apply_executor_update','executor_update_status']);
-    assert.equal(updates.status().jobs[0]?.state,'succeeded');
+    if (native) t.diagnostic(executor + ' fixture: ' + stages.join(' → '));
+    assert.equal(updates.status().jobs[0]?.state,'succeeded', stages.join(' → '));
     assert.equal(report.executors[0]?.logged_in,false);
     const ran: string[] = [];
     const dispatcher = createDispatcher({...DISPATCH_TUNED, ledger, executors:ADAPTERS, runTimeoutMs:tuned('run.timeoutMs'),
