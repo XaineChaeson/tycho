@@ -18,9 +18,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
-import type { Adapter, ExecutorIsolationCapability } from '../adapters/types.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
+import { ADAPTERS, executorIsolationCapability, registeredExecutors } from '../adapters/access.ts';
+import type { ExecutorIsolationCapability } from '../adapters/types.ts';
 import {
   BUILTIN_ISOLATED_SANDBOX_BACKENDS,
   IsolatedLaunchError,
@@ -746,8 +745,16 @@ test('v7 bidirectional compatibility: legacy node omits isolation, new node repo
 // 6. Dispatcher + Runner route-before-spawn & pre-start revocation
 // ---------------------------------------------------------------------------
 
-test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated external Workers, and withdraw on pre-start revocation', async (t) => {
-  const f = fixture(t);
+test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated external Workers, and withdraw on pre-start revocation', (t) => withFakeAdapters(async () => {
+  const executor = 'fake-full';
+  const registration = registeredExecutors([executor])[executor]!;
+  const supported = registration.isolation;
+  // A caller holding a stale positive declaration cannot grant isolation on its own.
+  const customAdapters = { [executor]: { ...registration } };
+  registration.isolation = { supported: false, reason: 'fixture', requirements: [] };
+  assert.equal(customAdapters[executor].isolation.supported, true);
+  assert.equal(executorIsolationCapability(executor, customAdapters).supported, false);
+  const f = fixture(t, { executors: customAdapters });
   const workDir = toCanonicalAbs(join(f.dir, 'disp-ro'));
   const isoRoot = toCanonicalAbs(join(f.dir, 'disp-iso'));
   mkdirSync(workDir, { recursive: true });
@@ -755,23 +762,13 @@ test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated 
 
   let currentNow = NOW_MS;
   let reportedIso: NodeIsolationCapabilities | null = null;
-  let adapterSupported = false;
-
-  const customAdapters: Record<string, Adapter> = {
-    claude: {
-      ...claudeAdapter,
-      get isolation(): ExecutorIsolationCapability {
-        return adapterSupported ? SUPPORTED_ADAPTER_ISOLATION : claudeAdapter.isolation;
-      },
-    },
-  };
 
   const machines = createMachines({ ledger: f.ledger });
   const accounts = createAccounts({
     ledger: f.ledger,
     executors: customAdapters,
-    credentialExecutors: ['claude'],
-    routingExecutors: ['claude'],
+    credentialExecutors: [executor],
+    routingExecutors: [executor],
     dataDir: f.dir,
   });
   const logins = createLogins({ ledger: f.ledger, accounts, executors: customAdapters });
@@ -785,7 +782,7 @@ test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated 
     source: null,
     ephemeral: false,
   }, USER);
-  f.ledger.putAccount({ id: 'acc-1', name: 'acc-1', executor: 'claude', tiers: { standard: claudeTier('sonnet') } }, USER, testCredentialRef('acc-1'));
+  f.ledger.putAccount({ id: 'acc-1', name: 'acc-1', executor, tiers: { standard: { kind: 'content', text: 'fixture' } } }, USER, testCredentialRef('acc-1'));
   writeTokenFile(f.dir, 'acc-1', 'sk-host-secret-must-not-leak');
   const login = logins.get('acc-1')!;
   f.ledger.setProjectLogins(f.projectId, [login.id], USER);
@@ -912,10 +909,12 @@ test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated 
   assert.equal(f.ledger.listRuns(isolatedTask.id).length, 0, 'adapter supported: false must block even with Host trust + passing probe');
 
   // Once adapter also supports isolation + Host trust + matching fresh boot probe -> Run launches isolated with ZERO credentials!
-  adapterSupported = true;
+  registration.isolation = supported;
+  assert.equal(executorIsolationCapability(executor, customAdapters).supported, true);
   await dispatcher.tick();
   const runs = f.ledger.listRuns(isolatedTask.id);
-  assert.equal(runs.length, 1);
+  assert.equal(runs.length, 1, f.ledger.getTask(isolatedTask.id).reason ?? 'expected a registered isolated worker');
+  assert.equal(JSON.parse(runs[0]!.snapshot_json).executor, executor);
   assert.equal(startedRequests.length, 1);
   assert.ok(startedRequests[0]!.isolatedLaunch !== undefined, 'isolated run must pass isolatedLaunch to node');
   assert.equal(startedRequests[0]!.credential, null, 'noHostCredentials: isolated run must never carry host credential');
@@ -933,7 +932,7 @@ test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated 
     nodeId: machine.nodeId,
     capabilities: reportedIso,
     trust: machines.getIsolationTrust(machine.id),
-    adapterIsolation: SUPPORTED_ADAPTER_ISOLATION,
+    adapterIsolation: executorIsolationCapability(executor, customAdapters),
     now: () => currentNow,
   });
   assert.equal(authBefore.decision, 'isolated_native_readonly');
@@ -958,7 +957,7 @@ test('Dispatcher and Runner enforce route-before-spawn, never launch unisolated 
   assert.equal(settled.state, 'ended');
   assert.equal(settled.exit_kind, 'lost');
   assert.match(settled.error_json ?? '', /not_started/);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 7. End-to-end signed inbound -> host_typed_query_only -> receipt readback

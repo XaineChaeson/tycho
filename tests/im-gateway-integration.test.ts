@@ -1,7 +1,9 @@
+// Guard channel admission, local-only media validation and deferred attachment ingestion.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createCipheriv, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { Agent as HttpsAgent, type RequestOptions } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createWecom } from '../channels/wecom.ts';
@@ -331,9 +333,18 @@ test('Unified IM Gateway Fast/Slow Path: unbound fallback, non-mention drop, @me
 test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimodal Media Ingest', async (t) => {
   const f = fixture(t);
 
+  // A network guard must reject the hostname before TLS can call the pinned
+  // resolver. Exercise the resolver supplied by production without opening a socket.
+  const connection = t.mock.method(HttpsAgent.prototype, 'createConnection',
+    (options: RequestOptions, fail: (error: Error) => void) => {
+      assert.equal(options.host, 'rebind.invalid');
+      assert.ok(options.lookup);
+      options.lookup(options.host, { all: true }, error => fail(error ?? new Error('unexpected DNS approval')));
+    });
+
   // 1. SSRF / protocol / non-public IPv6 / redirect / DNS-rebinding checks
   await assert.rejects(
-    () => downloadWecomMedia({ kind: 'image', url: 'http://cdn.example.com/a.png' }),
+    () => downloadWecomMedia({ kind: 'image', url: 'http://media.invalid/a.png' }),
     /HTTPS/,
   );
   for (const badUrl of [
@@ -368,7 +379,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
   await assert.rejects(
     () =>
       downloadWecomMedia(
-        { kind: 'image', url: 'https://qyapi.weixin.qq.com/media/redir' },
+        { kind: 'image', url: 'https://media.invalid/redir' },
         {
           fetchImpl: (async (_input, init) => {
             observedRedirect = init?.redirect;
@@ -380,20 +391,25 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
   );
   assert.equal(observedRedirect, 'error');
 
-  // DNS resolution returning a private IP is rejected inside pinned https lookup before connecting
+  const lookups: string[] = [];
   await assert.rejects(
     () =>
       downloadWecomMedia(
-        { kind: 'image', url: 'https://rebind.example.com/media/1' },
+        { kind: 'image', url: 'https://rebind.invalid/media/1' },
         {
-          lookupImpl: async () => [
-            { address: '93.184.216.34', family: 4 },
-            { address: '127.0.0.1', family: 4 },
-          ],
+          lookupImpl: async host => {
+            lookups.push(host);
+            return [
+              { address: '192.0.2.10', family: 4 },
+              { address: '127.0.0.1', family: 4 },
+            ];
+          },
         },
       ),
     /回环或内网/,
   );
+  assert.deepEqual(lookups, ['rebind.invalid']);
+  assert.equal(connection.mock.callCount(), 1);
 
   // 2. AES-256-CBC encryption -> downloadWecomMedia decrypts + sniffs PNG
   const aesKeyBuf = randomBytes(32);
@@ -417,7 +433,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
   }) as typeof fetch;
 
   const directDecrypted = await downloadWecomMedia(
-    { kind: 'image', url: 'https://qyapi.weixin.qq.com/media/12345', aes_key: aesKeyBase64NoPad },
+    { kind: 'image', url: 'https://media.invalid/12345', aes_key: aesKeyBase64NoPad },
     { fetchImpl: mockFetch },
   );
   assert.deepEqual(directDecrypted.bytes, TINY_PNG);
@@ -460,7 +476,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
     attachments: [
       {
         kind: 'image',
-        url: 'https://qyapi.weixin.qq.com/media/design-draft',
+        url: 'https://media.invalid/design-draft',
         aes_key: aesKeyBase64NoPad,
         name: 'mockup',
       },
@@ -509,7 +525,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
     actor: 'designer',
     text: '顺便看下这个坏链',
     mentionedBot: true,
-    attachments: [{ kind: 'image', url: 'https://qyapi.weixin.qq.com/media/broken.png', name: 'broken.png' }],
+    attachments: [{ kind: 'image', url: 'https://media.invalid/broken.png', name: 'broken.png' }],
   });
   assert.equal(step3.handled, true);
   assert.equal(step3.admitted, true);
@@ -541,7 +557,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
     actor: 'designer',
     text: '并发测试',
     mentionedBot: true,
-    attachments: [{ kind: 'image' as const, url: 'https://qyapi.weixin.qq.com/media/dup.png', name: 'dup.png' }],
+    attachments: [{ kind: 'image' as const, url: 'https://media.invalid/dup.png', name: 'dup.png' }],
   };
   const pA = slowGateway.ingestGroupMessage(dupMsg);
   const pB = slowGateway.ingestGroupMessage(dupMsg);
@@ -575,7 +591,7 @@ test('downloadWecomMedia SSRF guard + AES-256-CBC decryption, and Lazy Multimoda
     actor: 'designer',
     text: '只读项目消息',
     mentionedBot: true,
-    attachments: [{ kind: 'image', url: 'https://qyapi.weixin.qq.com/media/ro.png', name: 'ro.png' }],
+    attachments: [{ kind: 'image', url: 'https://media.invalid/ro.png', name: 'ro.png' }],
   });
   assert.equal(roRes.handled, true);
   assert.equal(roRes.admitted, false);

@@ -3,6 +3,8 @@ import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ADAPTERS, executorIsolationCapability, isRouterExecutor, requireLeadAccess, requireSideAsk, workerRoleError, registeredAdapter, registeredExecutors } from '../adapters/access.ts';
+import { ownLoginHere, reportedAuthState } from '../service/executor-status.ts';
+import { executionPermissionSummary } from '../shared/dispatch-slots.ts';
 import { prepareSnapshot } from '../runner/snapshot.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,6 +43,9 @@ test('C-01/02 worker dispatch freezes the selected registration and rechecks it 
     const logins = memoryLogins(Object.fromEntries(ids.map(executor => [executor, {
       id: executor, name: executor, executor, tiers: { standard: { kind: 'content', text: 'fixture' } },
     }])), ledger);
+    const status = { executor: 'fake-full', installed: true, version: '1.0.0', logged_in: true };
+    assert.equal(ownLoginHere(status), true);
+    assert.equal(executionPermissionSummary(status.executor, 'danger-full-access', { [status.executor]: ['danger-full-access'] }).autoFullAccess, false);
     const launches: string[] = [];
     let revoke = false;
     const dispatcher = createDispatcher({
@@ -64,6 +69,8 @@ test('C-01/02 worker dispatch freezes the selected registration and rechecks it 
         assert.equal(ledger.listRuns(task.id).length, revoke ? 0 : 1, JSON.stringify(f.task(task.id)));
       }
       assert.deepEqual(launches, ids);
+      assert.equal(ownLoginHere(status), false);
+      assert.equal(reportedAuthState(status), 'unusable');
     } finally { await dispatcher.stop(); }
   });
   assert.equal(Object.hasOwn(ADAPTERS, 'fake-full'), false);
