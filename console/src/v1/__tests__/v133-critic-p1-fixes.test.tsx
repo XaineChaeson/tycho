@@ -314,7 +314,8 @@ test('P2: Agent Settings Execution & Models global jump links expose >= 40px mob
   const links = within(globalLinksWrap!).getAllByRole('link');
   expect(links).toHaveLength(2);
   for (const link of links) {
-    expect(link.className).toContain('min-h-[40px]');
-    expect(link.className).toContain('pointer-coarse:min-h-[40px]');
+    // A breakpoint override used to shrink these links on wide screens.
+    const heights = [...link.classList].filter(token => /(^|:)min-h-/.test(token));
+    expect(heights).toEqual(['min-h-[40px]']);
   }
 });

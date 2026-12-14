@@ -7,7 +7,7 @@
 // A path here is spelled relative to a data directory, with the prefix the protocol has always
 // carried (".tycho/tasks/<task>/runs/<run>"): the client resolves it under its own data directory
 // (nodes.md §7). The host never learns where that is.
-import type { ModelInfo, QuotaWindow, Usage } from './adapter-types.ts';
+import type { ModelInfo, NormalizedEvent, QuotaWindow, ToolOutput, Usage } from './adapter-types.ts';
 import { t } from './i18n.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
@@ -507,6 +507,10 @@ export interface ExecutorInstallPlan {
 }
 
 export interface NodeExecutorAttempt {
+  authorized_ttl_ms?: number;
+  mode?: import('./executor-updates.ts').ExecutorUpdateMode;
+  channel?: import('./executor-updates.ts').ExecutorUpdateChannel;
+  install?: true;
   id: string;
   kind: 'apply_executor_update' | 'executor_update_status';
   executor: string;
@@ -540,6 +544,7 @@ export interface NodeUpdateExecutorResult {
 // Secrets (ephemeral MCP turn token + optional account credential) NEVER travel in the command:
 // the node fetches them once over POST /api/node/lead-turns/:turn_id/credential.
 export interface NodeLeadTurnStart {
+  attempt_seq?: number;
   id: string;
   kind: 'lead_turn_start';
   turn_id: string;
@@ -578,6 +583,33 @@ export interface NodeLeadTurnStatus {
   id: string;
   kind: 'lead_turn_status';
   turn_id: string;
+  // Optional cursor within protocol 7: older nodes ignore it and return no `events`.
+  event_after?: number;
+}
+
+export interface NodeLeadTurnOutput {
+  id: string;
+  kind: 'lead_turn_output';
+  turn_id: string;
+  call_id: string;
+}
+
+export interface NodeLeadTurnProcessEvent {
+  attempt_seq?: number;
+  channel?: import('./session-contract.ts').TurnEventChannel;
+  seq: number;
+  event: NormalizedEvent;
+  has_output?: true;
+  output_bytes?: number;
+}
+
+export interface NodeLeadTurnOutputResult {
+  turn_id: string;
+  call_id: string;
+  found: boolean;
+  reason?: 'not_found' | 'evicted' | 'no_output';
+  output?: ToolOutput;
+  reason_text?: string;
 }
 
 export interface NodeLeadTurnSteer {
@@ -648,9 +680,15 @@ export interface NodeLeadTurnStatusResult {
   error_kind?: NodeLeadTurnErrorKind;
   // Present only for a confirmed hard quota result on a node that observed native tool activity.
   quota_tool_activity?: boolean;
+  // Incremental public process events (optional within protocol 7; never carries hidden
+  // reasoning or native tool output bodies).
+  events?: NodeLeadTurnProcessEvent[];
+  events_first_seq?: number;
+  events_dropped?: number;
 }
 
 export interface NodeLeadTurnCredentialAnswer {
+  provider?: string;
   tools_token: string;
   credential_env?: string;
   credential_value?: string;
@@ -731,6 +769,8 @@ export interface NodeIsolatedLaunchSpec {
 }
 
 export interface NodeCapabilities {
+  executor_repair?: boolean;
+  attempt_seq?: boolean;
   task_cache_prune?: boolean;
   github_https_fetch?: boolean;
   lead_turns?: boolean;
@@ -771,6 +811,7 @@ export type NodeCommand =
   | NodeLeadTurnStart
   | NodeLeadTurnStop
   | NodeLeadTurnStatus
+  | NodeLeadTurnOutput
   | NodeLeadTurnSteer;
 
 // One sign-in this machine knows of, as it stands now. `url` and `code` are what the owner opens
@@ -922,6 +963,14 @@ export interface NodeStopResult {
 // usage, no other words of its own — is read. The login belongs to that machine and that user:
 // nothing here creates, merges or moves an account.
 export interface NodeExecutorStatus {
+  probe_failure?: import('./dispatch-diagnostics.ts').ProbeFailure;
+  worker_issue?: import('./dispatch-diagnostics.ts').WorkerIssue;
+  worker_path?: string;
+  desktop_present?: boolean;
+  adapter_hints?: Record<string, string | boolean>;
+  install_block?: string;
+  // Only a local lookup miss can authorize a first-install plan. Never infer it from a timeout.
+  command_missing?: true;
   // The name the host knows this executor by, which is what the adapter declares.
   executor: string;
   // Whether the executor's own command runs here at all. False is "not installed": nothing

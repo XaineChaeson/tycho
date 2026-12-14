@@ -1,15 +1,10 @@
-import { RouterAccountField } from './router-account-field';
-import { projectRouterAccounts } from '@/lib/project-router-accounts';
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { RouterFields } from './router-account-field';
+import { useCallback, useMemo, useState } from 'react';
 import { post, put, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { isPermanentActiveMachine } from '@/lib/machines';
-import { accountsQuery } from '@/lib/queries';
-import type { Project, ProjectLead, Placement } from '@/lib/types';
+import type { AccountsAndMachines, Machine, Placement, Project, ProjectLead } from '@/lib/types';
 import { Inspector } from '../inspector';
-import { PlacementFields, machineDisplayLabel, SelectField } from './placement-fields';
-export { machineDisplayLabel } from './placement-fields';
+import { machineDisplayLabel, needsMachine, SelectField } from './placement-fields';
 import { humanizeDisplayPath } from '../primitives';
 
 type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access' |
@@ -18,30 +13,31 @@ type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placeme
 const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue', local_access:'readonly',
   wiki_prefixes:[], grants_override:null, default_source_id:null, default_machine_id:null, default_pool_id:null,
   router_account:null, router_tier:null, dormant_after_days:null, pinned:false };
-const inputClass = 'h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
-const textareaClass = 'w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-2 text-xs leading-5 text-[var(--fg-primary)]';
-export function LeadEditor({ agent, lead, onClose, onSaved }: {
+const inputClass = 'min-h-10 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs leading-6 text-[var(--fg-primary)]';
+export type LeadTargets = { data?: AccountsAndMachines; machines: Machine[] };
+export function LeadEditor({ agent, lead, onClose, onSaved, data, machines }: LeadTargets & {
   agent: Project; lead: ProjectLead | null; onClose:()=>void; onSaved:(result:ProjectLead)=>Promise<void>;
 }) {
   const { t } = useI18n();
-  const { data } = useQuery(accountsQuery);
-  const base: Fields = {...empty, ...lead};
+  const base = useMemo(() => ({...empty, ...lead}), [lead]);
   const [patch, setPatch] = useState<Partial<Fields>>({});
   const [prefixes, setPrefixes] = useState((base.wiki_prefixes ?? []).join(', '));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const shown = {...base,...patch};
+  const invalidPlacement = needsMachine(shown);
   const dirty = Object.keys(patch).length > 0;
-  function edit<K extends keyof Placement>(key: K, value: Placement[K]): void;
-  function edit<K extends keyof Fields>(key: K, value: Fields[K]): void;
-  function edit(key: keyof Fields, value: Fields[keyof Fields]) {
+  const edit: {
+    <K extends keyof Placement>(key: K, value: Placement[K]): void;
+    <K extends keyof Fields>(key: K, value: Fields[K]): void;
+  } = useCallback((key: keyof Fields, value: Fields[keyof Fields]) => {
     setError(null);
     setPatch(prev=>{
       const next={...prev,[key]:value};
       if (JSON.stringify(value)===JSON.stringify(base[key])) delete next[key];
       return next;
     });
-  }
+  }, [base]);
   function discard() {
     setPatch({});
     setPrefixes((base.wiki_prefixes ?? []).join(', '));
@@ -49,13 +45,9 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
   }
   const path='/api/projects/'+encodeURIComponent(agent.id)+'/leads';
   async function save() {
-    if (busy || !dirty) return;
+    if (busy || !dirty || invalidPlacement) return;
     if (!shown.name.trim()) {
       setError(t('acct.alias.emptyError'));
-      return;
-    }
-    if (shown.placement_mode === 'machine' && !shown.placement_machines.length) {
-      setError(t('know.catalog.selectMachineHint'));
       return;
     }
     setBusy(true);
@@ -67,53 +59,46 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
       onClose();
     } catch(err) {setError(humanizeDisplayPath(messageOf(err)));} finally {setBusy(false);}
   }
-  const machines = (data?.machines ?? []).filter(isPermanentActiveMachine);
   const inherited = {id:'', name:t('w3b.agent.inherit')};
-  const machineChoices = machines.map(m=>({id:m.id, name:machineDisplayLabel(m)}));
-  const routers = projectRouterAccounts(agent, shown).map(c => {
-    const machine = machines.find(m => c.machine_refs.includes(m.id));
-    const label = humanizeDisplayPath(c.name);
-    const name = c.subscription ? t('v1.agentSettings.followSubscription', {name:label}) : machine ? machineDisplayLabel(machine) + ' · ' + label : label;
-    return { id: c.id, name: c.reason ? name + ' · ' + t(c.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : name,
-      disabled: !!c.reason };
-  });
+  const machineChoices = useMemo(() => machines.map(m => ({id:m.id, name:machineDisplayLabel(m)})), [machines]);
   return <Inspector
     open
     title={lead ? t('proj.leads.sheetEditTitle') : t('v1b3.agentSettings.leadsAddBtn')}
     dirty={dirty}
     busy={busy}
+    saveBlocked={invalidPlacement ? t('v1.placement.required') : null}
     error={error}
     onClose={onClose}
     onSave={() => void save()}
     onDiscard={discard}
   >
-    <div data-slot="v1-lead-editor" className="grid gap-4 text-xs">
-      <p className="leading-5 text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
+    <div data-slot="v1-lead-editor" className="grid min-w-0 grid-cols-1 gap-4 text-xs leading-6 wrap-anywhere">
+      <p className="text-balance text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
       <label className="grid gap-1.5 text-[var(--fg-secondary)]">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsNameLabel')}</span>
         <input className={inputClass} name="lead-name" autoComplete="off" value={shown.name} onChange={e=>edit('name',e.target.value)}/>
       </label>
       <label className="grid gap-1.5 text-[var(--fg-secondary)]">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsCharterLabel')}</span>
-        <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
+        <textarea className={inputClass + " py-2"} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <RouterAccountField label={t('w3b.agent.targetAccount')} inherited={inherited.name} value={shown.router_account}
-          options={routers} onChange={v=>edit('router_account',v)}/>
-        <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
-      </div>
+      <RouterFields lead={lead?.id ?? true} savedAccount={lead?.router_account} agent={agent} machines={machines} host={data?.host_machine} placement={shown}
+        account={shown.router_account} tier={shown.router_tier} disabled={busy} edit={edit}
+        onChange={({account,tier}) => {
+          if (shown.router_account !== account) edit('router_account',account);
+          if (shown.router_tier !== tier) edit('router_tier',tier);
+        }}/>
       <details className="border-t border-[var(--border-subtle)] pt-3">
-        <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
-        <div className="grid gap-3.5 pt-3">
-          <PlacementFields shown={shown} machines={machines} edit={edit}/>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
+        <summary className="min-h-10 cursor-pointer py-2 text-xs leading-6 font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
+        <div className="grid grid-cols-1 gap-3.5 pt-3">
+          <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 leading-6 text-[var(--fg-primary)]">
             <input type="checkbox" className="accent-[var(--cta-bg)]" checked={shown.grants_override!=null}
               onChange={e=>edit('grants_override',e.target.checked ? [...agent.grants ?? []] : null)}/>
             <span>{t('w3b.agent.customGrants')}</span>
           </label>
-          {shown.grants_override && <fieldset className="flex flex-wrap gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
+          {shown.grants_override && <fieldset className="flex min-w-0 flex-wrap gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
             <legend className="sr-only">{t('proj.leads.fieldGrants')}</legend>
-            {(['accept','integrate','release'] as const).map((id,i)=><label key={id} className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--fg-primary)]">
+            {(['accept','integrate','release'] as const).map((id,i)=><label key={id} className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 leading-6 text-[var(--fg-primary)]">
               <input type="checkbox" className="accent-[var(--cta-bg)]"
                 checked={shown.grants_override!.includes(id)} onChange={e=>edit('grants_override',e.target.checked ?
                   [...shown.grants_override!,id] : shown.grants_override!.filter(v=>v!==id))}/>
@@ -139,7 +124,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
             <input className={inputClass} name="lead-dormant-days" type="number" min={1}
               value={shown.dormant_after_days ?? ''} onChange={e=>edit('dormant_after_days',e.target.value ? Number(e.target.value) : null)}/>
           </label>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
+          <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 leading-6 text-[var(--fg-primary)]">
             <input className="accent-[var(--cta-bg)]" type="checkbox" checked={shown.pinned} onChange={e=>edit('pinned',e.target.checked)}/>
             <span>{t('proj.leads.fieldPinned')}</span>
           </label>

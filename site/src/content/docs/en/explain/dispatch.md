@@ -7,6 +7,8 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 <span id="step-scope"></span>
 
+A machine name can be reused. Dispatch also checks the registration recorded on the task. Each queued input keeps the choice made at acceptance. Changing the default affects future inputs. Missing probe data from an older node cannot establish that a tool is absent or authorize repair.
+
 ## Scope comes first
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
@@ -90,7 +92,11 @@ A project lead can call `list_logins({include_models:true})` and supply an order
 
 Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
 
-In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in.
+
+Project routers and domain leads check project grants, connectivity and node capabilities first. Among eligible machines with a usable login, they prefer the one holding the current context. Missing registration, revoked access or unknown connectivity cannot trigger Host fallback. External requests always run read-only.
+
+Saving records the choice. Each turn checks project grants, location, route, tier, quota and node reports again. A matching label or quota window alone cannot authorize another login. Chat waits for an eligible member. A pinned local login waits for its original machine even when offline. Existing bindings remain in place and may need new identity evidence. Tasks retain their own login references and frozen inputs.
 
 ## Why some projects resume first
 

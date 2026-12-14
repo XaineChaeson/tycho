@@ -528,7 +528,38 @@ function titleOf(name: string, input: Json): string {
     ?? string(input.command) ?? string(input.url) ?? string(input.query) ?? name;
 }
 
+const TOOL_CATEGORIES = new Set<ToolCategory>(['read', 'edit', 'run', 'search', 'other']);
+const FILE_OPS = new Set<FileChange['op']>(['add', 'update', 'delete']);
+
+// Validated normalized tool call forwarded by executor bridges (e.g. `service/router-codex.ts`)
+// so Local and Remote Leads match Worker category/title/path projection without duplicating parsers.
+function bridgedToolCall(raw: unknown): ToolCall | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Json;
+  const category = typeof rec.category === 'string' && TOOL_CATEGORIES.has(rec.category as ToolCategory) ? rec.category as ToolCategory : undefined;
+  const name = string(rec.name);
+  const title = string(rec.title);
+  if (!category || !name || !title) return undefined;
+  const input = string(rec.input);
+  const paths = Array.isArray(rec.paths) ? rec.paths.filter((p): p is string => typeof p === 'string' && p !== '') : [];
+  return { category, name, title, ...(input ? { input } : {}), ...(paths.length ? { paths } : {}) };
+}
+
+function bridgedChanges(raw: unknown): FileChange[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const rec = entry as Json;
+    const path = string(rec.path);
+    if (!path) return [];
+    const op = typeof rec.op === 'string' && FILE_OPS.has(rec.op as FileChange['op']) ? rec.op as FileChange['op'] : undefined;
+    return [{ path, ...(op ? { op } : {}) }];
+  });
+}
+
 function callOf(block: Json): ToolCall {
+  const bridged = bridgedToolCall(block.tycho_call);
+  if (bridged) return bridged;
   const name = String(block.name);
   const input = block.input !== null && typeof block.input === 'object' && !Array.isArray(block.input) ? block.input as Json : {};
   const path = string(input.file_path) ?? string(input.notebook_path);
@@ -542,10 +573,13 @@ function callOf(block: Json): ToolCall {
   };
 }
 
-// A tool result's content is a string or a list of blocks; the text blocks are what the
-// model was handed back.
+// A tool result's content is a string, a list of blocks, or an MCP `{ content: [...] }` wrapper;
+// the text blocks are what the model was handed back.
 function resultText(content: unknown): string | undefined {
   if (typeof content === 'string') return string(content);
+  if (content !== null && typeof content === 'object' && !Array.isArray(content) && Array.isArray((content as Json).content)) {
+    return resultText((content as Json).content);
+  }
   if (!Array.isArray(content)) return undefined;
   return string(content.flatMap((block) => (block?.type === 'text' && typeof block.text === 'string' ? [block.text] : [])).join('\n'));
 }
@@ -579,6 +613,25 @@ function endsOf(line: Json): NormalizedEvent[] {
   const extra = results.length === 1 ? line.tool_use_result : undefined;
   return results.map((block) => {
     const isError = block.is_error === true;
+    const te = block.tycho_end !== null && typeof block.tycho_end === 'object' && !Array.isArray(block.tycho_end) ? block.tycho_end as Json : undefined;
+    if (te) {
+      const call = bridgedToolCall(te.call);
+      const outObj = te.output !== null && typeof te.output === 'object' && !Array.isArray(te.output) ? te.output as Json : undefined;
+      const outText = string(outObj?.text);
+      const exitCode = typeof te.exitCode === 'number' && Number.isFinite(te.exitCode) ? te.exitCode : undefined;
+      const reason = string(te.reason);
+      const changes = isError ? [] : bridgedChanges(te.changes);
+      return {
+        kind: 'tool.end',
+        id: block.tool_use_id,
+        isError,
+        ...(call ? { call } : {}),
+        ...(outText ? { output: { text: outText, ...(outObj?.executorTruncated === true ? { executorTruncated: true as const } : {}) } } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(reason ? { reason } : {}),
+        ...(changes.length ? { changes } : {}),
+      };
+    }
     const said = resultText(block.content);
     const changes = isError ? [] : changesOf(extra);
     return {
@@ -682,6 +735,9 @@ export const claudeAdapter: Adapter = {
   // (docs/design/native-login.md). That is the one way in: a token is never typed into a page.
   accountLogin: ['page'],
   canRoute: true,
+  // A managed token may report an organization header shared by many users.
+  subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
+    !!quotaOwner || (!!organizationId && /^(pro|max)$/i.test(planLabel ?? '')),
   // Measured on `claude 2.1.332` (`claude -p --input-format stream-json --output-format stream-json`):
   // sending `control_request` `{ subtype: "steer" }` is explicitly rejected with
   // `error_code: "unsupported_request"` ("Unsupported control request subtype: steer").
@@ -816,6 +872,28 @@ export const claudeAdapter: Adapter = {
           .map((block) => ({ kind: 'tool.start', id: block.id, ...callOf(block) }));
       case 'user':
         return endsOf(line);
+      // Synthetic/SDK boundary (`tool_progress`): not yet recorded in real CLI fixtures under
+      // `tests/fixtures/claude/`; accepts only public progress fields without inventing tool starts.
+      case 'tool_progress': {
+        const id = typeof line.tool_use_id === 'string' && line.tool_use_id.trim() !== '' ? line.tool_use_id.trim() : undefined;
+        const name = typeof line.tool_name === 'string' && line.tool_name.trim() !== '' ? line.tool_name.trim() : undefined;
+        const elapsedSeconds = typeof line.elapsed_time_seconds === 'number' && Number.isFinite(line.elapsed_time_seconds) && line.elapsed_time_seconds >= 0
+          ? line.elapsed_time_seconds
+          : undefined;
+        const rawText = typeof line.status === 'string' ? line.status
+          : typeof line.message === 'string' ? line.message
+            : typeof line.progress === 'string' ? line.progress
+              : undefined;
+        const text = rawText !== undefined && rawText.trim() !== '' ? rawText.trim() : undefined;
+        if (id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) return [];
+        return [{
+          kind: 'tool.progress',
+          ...(id === undefined ? {} : { id }),
+          ...(name === undefined ? {} : { name }),
+          ...(text === undefined ? {} : { text }),
+          ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
+        }];
+      }
       case 'system':
         if (line.subtype !== 'api_retry') return [];
         // The turn is alive and trying again; `error` is the CLI's code for why.

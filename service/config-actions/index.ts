@@ -55,7 +55,7 @@ export type ConfigRegistryLedger = Pick<
   | 'setProjectGrants' | 'setProjectPaused' | 'setProjectArchived' | 'projectSources'
   | 'pinProjectFile' | 'deleteProjectFile' | 'getProjectFile' | 'listProjectFiles'
   | 'createLead' | 'updateLead' | 'activateLead' | 'retireLead' | 'revokeLeadAndMerge' | 'findLead' | 'listLeads'
-  | 'setProjectPlacement' | 'agentPlacement'
+  | 'setProjectPlacement' | 'agentPlacement' | 'hostMachine'
   // Wave B2 knowledge surface: skills, skill sources and the Git Wiki.
   | 'putSkillBinding' | 'skillRegistry' | 'skillSources' | 'wiki'
   // Wave B2 channels surface: triggers, IM group bindings, inbound sources.

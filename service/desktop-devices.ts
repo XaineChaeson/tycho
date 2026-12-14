@@ -380,6 +380,9 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         if (bound.reason === 'session_already_bound') {
           throw new DesktopAuthError(409, '当前会话已绑定到另一台桌面端安装', DESKTOP_ERROR_CODES.SESSION_ALREADY_BOUND);
         }
+        if (bound.reason === 'duplicate_key') {
+          throw new DesktopAuthError(403, '桌面端身份凭据已被其他安装使用');
+        }
         throw new DesktopAuthError(401, '控制台会话已失效，请重新登录');
       }
       return { device: toView(nextRecord, { current: true }) };
@@ -454,11 +457,12 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         record.install_id,
         {
           machine_uid: machine.uid,
+          node_id: machine.nodeId ?? null,
           execution_opt_in: true,
           last_seen_at: iso(),
         },
         'desktop_client.link_machine',
-        { machine_uid: machine.uid, machine_id: machine.id },
+        { machine_uid: machine.uid, machine_id: machine.id, node_id: machine.nodeId ?? null },
         { actor: `console:${session.id}` },
       );
       if (!updated) throw new DesktopAuthError(404, '未找到该桌面端登记');
@@ -475,6 +479,7 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         {
           execution_opt_in: false,
           machine_uid: null,
+          node_id: null,
           last_seen_at: iso(),
         },
         'desktop_client.disable_execution',

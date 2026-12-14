@@ -9,6 +9,7 @@ import { requiredNode } from '../cli/paths.ts';
 import { NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER } from '../shared/node-protocol.ts';
 import { DesktopAuthError, type DesktopDevices } from './desktop-devices.ts';
 import { HttpError, sendJson } from './http-response.ts';
+import type { Asked, Route, Visitor } from './http.ts';
 import type { ConsoleSession } from './ledger.ts';
 
 const APP_ROOT = resolve(import.meta.dirname, '..');
@@ -348,4 +349,32 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
     runtimeInfo,
     runtimePackage,
   };
+}
+
+export type DesktopDeviceHandlers = ReturnType<typeof createDesktopDeviceHandlers>;
+type ConsoleSessionHandler = (asked: Asked & { visitor: Visitor }) => void;
+
+// WP0 unified route module mounted by `service/http.ts` and statically checked by `check-architecture.ts`.
+export function desktopDeviceRoutes(
+  listConsoleSessions: ConsoleSessionHandler,
+  revokeConsoleSession: ConsoleSessionHandler,
+  revokeOtherConsoleSessions: ConsoleSessionHandler,
+  desktopHttp?: DesktopDeviceHandlers,
+): Route[] {
+  const routes: Route[] = [
+    { method: 'GET', path: '/api/console-sessions', outside: true, handle: listConsoleSessions },
+    { method: 'POST', path: '/api/console-sessions/:id/revoke', outside: true, handle: revokeConsoleSession },
+    { method: 'POST', path: '/api/console-sessions/revoke-others', outside: true, handle: revokeOtherConsoleSessions },
+    { method: 'GET', path: '/api/desktop/device', outside: true, handle: (asked) => desktopHttp?.getDesktopDevice(asked) },
+    { method: 'GET', path: '/api/desktop/devices', outside: true, handle: (asked) => desktopHttp?.listDesktopDevices(asked) },
+    { method: 'POST', path: '/api/desktop/bind/challenge', outside: true, handle: (asked) => desktopHttp?.bindChallenge(asked) },
+    { method: 'POST', path: '/api/desktop/bind/complete', anonymous: true, outside: true, handle: (asked) => desktopHttp?.bindComplete(asked) },
+    { method: 'POST', path: '/api/desktop/device/action-ticket', outside: true, handle: (asked) => desktopHttp?.actionTicket(asked) },
+    { method: 'POST', path: '/api/desktop/device/link-existing', anonymous: true, outside: true, handle: (asked) => desktopHttp?.linkExisting(asked) },
+    { method: 'POST', path: '/api/desktop/device/disable', outside: true, handle: (asked) => desktopHttp?.disableExecution(asked) },
+    { method: 'POST', path: '/api/desktop/devices/:id/revoke', outside: true, handle: (asked) => desktopHttp?.revokeDesktopClient(asked) },
+    { method: 'POST', path: '/api/desktop/runtime/info', anonymous: true, outside: true, handle: (asked) => desktopHttp?.runtimeInfo(asked) },
+    { method: 'POST', path: '/api/desktop/runtime/package', anonymous: true, outside: true, handle: (asked) => desktopHttp?.runtimePackage(asked) },
+  ];
+  return routes;
 }

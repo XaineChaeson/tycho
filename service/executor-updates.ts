@@ -1,5 +1,6 @@
 // Only upstream discovery and timers are ephemeral. The ledger owns approvals and
 // attempts, while the original node owns installer execution and completion evidence.
+import { repairTarget } from './router-repair.ts';
 import { scrubSecrets } from './run-diagnostics.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
@@ -55,7 +56,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'dispatchConditions' | 'getRestore'>;
+  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'composerMachines' | 'dispatchConditions' | 'getRestore'>;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -109,7 +110,6 @@ export function createExecutorUpdates({
     history.splice(0, history.length, ...retained);
     activeByKey.clear();
     for (const item of [...retained].reverse()) activeByKey.set(jobKey(item.machine_id, item.executor), item);
-    onChanged?.();
   }
 
   const permanentMachines = () => machines.list().filter(m => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
@@ -257,7 +257,8 @@ export function createExecutorUpdates({
   function wait(job: Job, reason: Job['wait_reason'], blocker?: string) {
     const state = job.state === 'waiting_idle' ? 'waiting_idle' : 'reconciling';
     if (state !== job.state || reason !== job.wait_reason || blocker !== job.blocker) {
-      recordJob({ ...job, state, wait_reason: reason, blocker });
+      recordJob({ ...job, state, wait_reason: reason, blocker,
+        ...(job.install_project && reason !== 'occupied' && { install_report_at: null }) });
     }
   }
 
@@ -292,6 +293,7 @@ export function createExecutorUpdates({
       if (facts.admission.unverified_by_machine[machine.id]) return wait(job, 'unknown');
       if (!current) return wait(job, 'unknown');
       if (current.update_supported === false || current.update_plan?.key !== job.plan?.key) return changed();
+      if (job.install_project && (current.installed || !repairTarget(ledger, job.install_project, machine.uid, job.executor))) return changed();
       if (job.target_version) {
         if (!current.installed || current.update_supported !== true || !current.version || !versionOf(current.version)) return changed();
         if (!isVersionBehind(current.version, job.target_version)) {
@@ -319,6 +321,7 @@ export function createExecutorUpdates({
     try {
       raw = await nodes.send(machine.id, job.plan ? {
         kind: checking ? 'executor_update_status' : 'apply_executor_update',
+        ...(job.install_project && { install: true as const }),
         executor: job.executor, node_id: machine.nodeId, attempt_id: running.attempt_id!,
         plan_key: job.plan.key, before_version: job.before_version, target_version: job.target_version, timeout_ms: timeoutMs,
       } : { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
@@ -347,13 +350,20 @@ export function createExecutorUpdates({
         (job.target_version && isVersionBehind(after, job.target_version)))) return wait(running, 'receipt');
     const unsupported = raw.method === 'unsupported' || raw.method === 'disabled';
     const done: Job = {
-      ...running, state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
+      ...running,
+      ...(job.install_project && !checking && job.install_report_at !== null && raw.ok && raw.updated === true &&
+        raw.report?.at && nodes.connected(machine.id) && { install_report_at: raw.report.at }),
+      state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
       wait_reason: undefined, blocker: undefined, method: raw.method, after_version: after,
       updated: raw.ok && raw.updated === true, error: raw.ok ? null : trimOutput(raw.error) ?? '更新失败',
       output: trimOutput(raw.output), finished_at: isoNow(),
     };
     recordJob(done);
-    if (raw.report) nodes.noteExecutors(machine.id, raw.report);
+    // Job progress already publishes through the ledger. A probe can also change project eligibility.
+    if (raw.report) {
+      nodes.noteExecutors(machine.id, raw.report);
+      onChanged?.();
+    }
     if (done.updated && job.trigger === 'auto') notify?.executorUpdated(machine.id, job.executor, done.before_version, after);
   }
 
@@ -386,6 +396,7 @@ export function createExecutorUpdates({
     outdatedOnly?: boolean;
     expectedVersion?: unknown;
     approvals?: unknown;
+    installRequest?: unknown;
   }): ExecutorUpdateJobView[] {
     const executor = input.executor.trim();
     if (!executor) return [];
@@ -407,6 +418,7 @@ export function createExecutorUpdates({
       nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor && item.installed)?.version,
     )).ref;
     if (input.expectedVersion !== undefined && input.expectedVersion !== reference) return [];
+    let installProject: string | undefined;
     const targetIds = allMachines.filter(machine => {
       if (selected && !selected.has(machine.id)) return false;
       if (!nodes.connected(machine.id) || facts.admission.unverified_by_machine[machine.id]) return false;
@@ -415,7 +427,16 @@ export function createExecutorUpdates({
         const approved = Array.isArray(input.approvals) && input.approvals[input.machineIds?.indexOf(machine.id) ?? -1];
         if (!Array.isArray(approved) || approved[0] !== machine.uid || approved[1] !== status?.version ||
             approved[2] !== (status?.update_plan?.key ?? null)) return false;
+        if (approved[3] === 'install') {
+          const project = approved[4];
+          if (typeof project !== 'string' || !project || trigger !== 'manual' || input.machineIds?.length !== 1 ||
+              outdatedOnly || !status?.update_supported || !status.update_plan || status.installed || status.version !== null ||
+              !repairTarget(ledger, project, machine.uid, executor)) return false;
+          installProject = project;
+          return true;
+        }
       }
+      if (status?.installed === false) return false;
       if (outdatedOnly) {
         return status?.installed && status.update_supported === true
           && isVersionBehind(status.version, reference);
@@ -437,6 +458,9 @@ export function createExecutorUpdates({
       const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
       const machine = allMachines.find(item => item.id === machineId)!;
       const job: ExecutorUpdateJobView = {
+        ...(installProject && { install_project: installProject }),
+        ...(installProject && typeof input.installRequest === 'string' && /^[a-f0-9]{32}$/.test(input.installRequest)
+          && { install_request: input.installRequest }),
         machine_uid: machine.uid, node_id: machine.nodeId, plan: status?.update_plan,
         id: ulid(),
         machine_id: machineId,

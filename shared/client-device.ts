@@ -1,5 +1,32 @@
-// Shared contracts for Desktop installation identity, session binding, in-app local execution,
-// and per-message / per-input verified sender origin ("本机").
+// Shared contracts for Desktop installation identity (v72 `desktop_client` table), session binding,
+// in-app local execution, and per-message / per-input verified sender origin ("本机").
+// A registration is evidence about the sender. It grants no project or placement rights.
+
+export interface DesktopClient {
+  readonly install_id: string;
+  readonly host_id: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly created_at: string;
+  readonly last_seen_at: string | null;
+  readonly execution_opt_in: boolean;
+  readonly machine_uid: string | null;
+  readonly node_id: string | null;
+  readonly revoked_at: string | null;
+}
+
+export type VerifiedMessageOrigin =
+  | {
+    readonly kind: 'desktop';
+    readonly verified: true;
+    readonly host_id: string;
+    readonly install_id: string;
+    readonly machine_uid: string | null;
+    readonly node_id: string | null;
+  }
+  | { readonly kind: 'web_browser' | 'channel'; readonly verified: true; readonly machine_uid: null };
+
+export type ForwardedOrigin = VerifiedMessageOrigin | { readonly kind: 'mixed' | 'revoked_or_superseded' } | null;
 
 export const DESKTOP_EXECUTION_STAGES = [
   'console_only',
@@ -60,23 +87,26 @@ export const DESKTOP_ACTION_KINDS = [
 
 export type DesktopActionKind = (typeof DESKTOP_ACTION_KINDS)[number];
 
-// Persisted in Host `setting` ('desktop_clients'). Never stores raw secrets or node tokens.
+// Internal server-side Desktop installation record backed by v72 `desktop_client` table.
+// `secret_hash` maps to `desktop_client.public_key` and is NEVER returned by public views or `desktopStore.get()`.
 export interface DesktopClientRecord {
+  host_id?: string;
   install_id: string;
   secret_hash: string;
   device_label: string;
   platform: string;
   arch: string;
   app_version: string;
-  // Links strictly to an existing `machine.uid` (never a second machine registry).
+  // Links strictly to an existing `machine.uid` + `node_id` pair (never a second machine registry).
   machine_uid: string | null;
+  node_id?: string | null;
   execution_opt_in: boolean;
   created_at: string;
   last_seen_at: string;
   revoked_at: string | null;
 }
 
-// Sanitized API/UI projection of a Desktop installation (never exposes secret_hash or tokens).
+// Sanitized API/UI projection of a Desktop installation (never exposes secret_hash/public_key or tokens).
 export interface DesktopClientView {
   install_id: string;
   device_label: string;
@@ -96,7 +126,8 @@ export interface DesktopClientView {
   current?: boolean;
 }
 
-// Immutable per-message / per-input snapshot captured strictly server-side at send time.
+// Immutable per-message / per-input snapshot captured strictly server-side at send time
+// and persisted in v72 `message.origin_json` / `input.origin_json`.
 export interface VerifiedOriginSnapshot {
   kind: VerifiedOriginKind;
   install_id?: string;
@@ -168,9 +199,10 @@ export interface DesktopRuntimeInfo {
 
 const INSTALL_ID_RE = /^[0-9a-f]{32}$/;
 const HEX_SECRET_RE = /^[0-9a-f]{64}$/;
-const APP_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const TICKET_RE = /^[0-9a-f]{64}$/;
+const APP_VERSION_RE = /^[0-9A-Za-z._+-]{1,32}$/;
 const PLATFORM_SET = new Set(['win32', 'darwin', 'linux', 'unknown']);
-const ARCH_SET = new Set(['x64', 'arm64', 'ia32', 'universal', 'unknown']);
+const ARCH_SET = new Set(['x64', 'arm64', 'ia32', 'unknown']);
 
 export function isValidInstallId(value: unknown): value is string {
   return typeof value === 'string' && INSTALL_ID_RE.test(value);
@@ -180,16 +212,16 @@ export function isValidHexSecret(value: unknown): value is string {
   return typeof value === 'string' && HEX_SECRET_RE.test(value);
 }
 
-export function isValidTicket(value: unknown): value is string {
-  return isValidHexSecret(value);
+export function isValidHmacProof(value: unknown): value is string {
+  return typeof value === 'string' && HEX_SECRET_RE.test(value);
 }
 
-export function isValidHmacProof(value: unknown): value is string {
-  return isValidHexSecret(value);
+export function isValidTicket(value: unknown): value is string {
+  return typeof value === 'string' && TICKET_RE.test(value);
 }
 
 export function isValidAppVersion(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 48 && APP_VERSION_RE.test(value.trim());
+  return typeof value === 'string' && APP_VERSION_RE.test(value.trim());
 }
 
 export function normalizePlatform(value: unknown): string {

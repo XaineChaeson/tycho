@@ -448,6 +448,7 @@
   "sh.machineInputs.memory.none": "Executor has no cross-task memory",
   "sh.machineInputs.memory.task": "Executor memory is scoped to this task only",
   "sh.machineInputs.memory.shared": "Executor cross-task memory: read/write as usual",
+  "sh.leadProcess.omittedBytes": "… (tycho omitted {bytes} bytes in the middle) …",
   "sh.machineInputs.memory.unknownWithWhy": "Executor cross-task memory status unclear ({why})",
   "sh.machineInputs.memory.unknown": "Executor cross-task memory status unclear",
   "sh.machineInputs.mcp.off": "Machine Knowledge MCP: disabled for this round ({reason})",

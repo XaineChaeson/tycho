@@ -384,7 +384,7 @@ test('worker supplemental inputs preserve per-input verified origins across cont
       },
       USER,
     ),
-    /原登记已失效或已被同名新机器替代/,
+    /目标机器登记未核实或已更换/,
   );
 
   // Dispatcher tick MUST hold the task instead of dispatching to the same-name replacement!

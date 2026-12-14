@@ -31,6 +31,13 @@ export function bounded(event: NormalizedEvent, limit: number): NormalizedEvent 
     ...(call.input === undefined ? {} : { input: clipped(call.input) }),
   });
   if (event.kind === 'diagnostic') return { ...event, message: clipped(event.message) };
+  if (event.kind === 'tool.progress') {
+    return {
+      ...event,
+      ...(event.name === undefined ? {} : { name: clipped(event.name) }),
+      ...(event.text === undefined ? {} : { text: clipped(event.text) }),
+    };
+  }
   if (event.kind === 'tool.start') return boundCall(event);
   if (event.kind !== 'tool.end') return event;
   const next = { ...event };

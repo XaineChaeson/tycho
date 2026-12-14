@@ -53,8 +53,25 @@ async function openSignedInContext(
   },
 ): Promise<{ context: BrowserContext; page: Page; problems: string[] }> {
   const context = await browserInst.newContext({ baseURL: stage.url, viewport: DESK });
-  const page = await context.newPage();
   const problems: string[] = [];
+  // Strict loopback-only browser guard: refuse any accidental outbound network request in E2E.
+  await context.route('**/*', (route) => {
+    const reqUrl = route.request().url();
+    if (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:') || reqUrl.startsWith('about:')) {
+      return route.continue();
+    }
+    try {
+      const parsed = new URL(reqUrl);
+      if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]') {
+        return route.continue();
+      }
+    } catch {
+      // Fall through to abort invalid URLs.
+    }
+    problems.push(`Blocked non-loopback browser request: ${reqUrl}`);
+    return route.abort('blockedbyclient');
+  });
+  const page = await context.newPage();
   page.on('console', (msg) => {
     if (msg.type() === 'error') problems.push(`${msg.location().url} ${msg.text()}`);
   });

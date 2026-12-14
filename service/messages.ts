@@ -15,45 +15,8 @@ import { scopeKey, type RouterScope } from './leads.ts';
 import { createApprovalReads } from './approval-reads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
 
-// `unassigned`: a message of the owner's that belongs to no project yet. It is never taken;
-// the owner gives it a project, which makes it `received` (docs/design/project-sessions.md §2).
-type MessageState = 'received' | 'unassigned' | 'processing' | 'processed' | 'ignored' | 'unverified';
-
-// Why a message belongs where it does (§1): the console page it was written on, the Task or Run
-// it names (or an internal event is about), the WeCom chat's current project, the owner's choice
-// or naming, the old global record (§6), or the trigger that delivered it (docs/design/triggers.md §3).
-type MessageBasis = 'console' | 'object' | 'current' | 'owner' | 'legacy' | 'trigger';
-
-export interface MessageRow {
-  id: string;
-  created_at: string;
-  channel: string;
-  external_id: string;
-  thread: string | null;
-  direction: 'in' | 'out';
-  actor: string | null;
-  text: string;
-  state: MessageState | null;
-  final: number;
-  at: string;
-  project_id: string | null;
-  // Set when the message is taken: what is queued follows the project's current segment.
-  segment_id: string | null;
-  basis: MessageBasis | null;
-  // What the WeCom front desk put to the owner when it could not place the message (§2): JSON of
-  // front-desk.ts Candidates. Null for every other message.
-  candidates_json: string | null;
-  // The Task an internal message is about; null for every other message.
-  task_id: string | null;
-  // Project file ids attached to this message as a JSON string array; null when none.
-  attachments_json: string | null;
-  // External message id this message replies to / quotes (from IM channel); null when none.
-  reply_to_external_id?: string | null;
-  // Optional domain lead inside the project (null = Project Router).
-  lead_id?: string | null;
-  // Derived on projection from the latest confirmed `message.take` (not a ledger column).
-  turn_message_id?: string | null;
-}
+import type { MessageBasis, MessageRow, MessageState } from './session-rows.ts';
+export type { MessageRow } from './session-rows.ts';
 
 // Among the messages a restart left processing, the first of each scope's turn, in the order
 // they were read (rowid): its audit rows are where the turn's committed operations hang, so a
@@ -173,6 +136,9 @@ export const projectStoppedIn = (db: Pick<Db, 'get'>, projectId: string | null):
 };
 
 export interface InputRow {
+  kind?: import('../shared/session-contract.ts').InputKind;
+  worker_model_json?: string | null;
+  origin_json?: string | null;
   id: string;
   created_at: string;
   task_id: string;
@@ -696,8 +662,8 @@ export function createMessages(
         const id = ulid();
         const at = nowIso();
         db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id, origin_json)
+           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           at,
           fields.channel,
@@ -709,7 +675,7 @@ export function createMessages(
           basis,
           attachmentsJson,
           fields.replyToExternalId ?? null,
-          allowed ? leadId : null,
+          allowed ? leadId : null, fields.senderOrigin ? JSON.stringify(fields.senderOrigin) : null,
         );
         if (allowed && fields.projectId !== undefined && options.policy) {
           const origin = options.policy.inferLegacyOrigin({
@@ -736,8 +702,9 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state, ...(basis && { router_model: topic.choice(fields.projectId!, leadId), project_id: fields.projectId, basis }),
-          ...(allowed && leadId !== null ? { lead_id: leadId } : {}), ...(fields.senderOrigin ? { sender_origin: fields.senderOrigin } : {}),
+          channel: fields.channel, state, ...(basis && {router_model:topic.freeze(id,fields.projectId!,leadId)}),
+          ...(basis === null ? {} : { project_id: fields.projectId, basis }),
+          ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
         });
         // `fresh`: written now, not a redelivery of one already here.
         return { id, state, fresh: true };
@@ -771,7 +738,7 @@ export function createMessages(
               messageId: row.id,
             });
           }
-          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.choice(projectId,row.lead_id??null) });
+          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.freeze(row.id,projectId,row.lead_id??null) });
         }
         return rows.map(({ id }) => loadMessage(id));
       });

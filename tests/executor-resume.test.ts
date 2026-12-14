@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { changedPayloadOf } from '../service/change-domains.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import { createClient } from '../node/client.ts';
 import type { NodeExecutorReport, NodeUpdateExecutorResult, NodeCommand } from '../shared/node-protocol.ts';
 import { createNodes } from '../service/nodes.ts';
 import { NODES_TUNED, USER, fixture } from './helpers.ts';
 
-async function rig(t: TestContext, shared = false) {
+async function rig(t: TestContext, shared = false, missing = false) {
   const f = fixture(t);
   const machine = f.ledger.listMachines()[0]!;
   const versions: Record<string, string> = { codex: '1.0.0', claude: '1.0.0' };
@@ -24,6 +25,12 @@ async function rig(t: TestContext, shared = false) {
     paths[executor] = join(dir, executor);
     writeFileSync(paths[executor]!, 'stub');
   }
+  if (missing) {
+    versions.codex = '';
+    const dir = join(f.dir, '.tycho', 'cli', ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', 'codex');
+    mkdirSync(dir, { recursive: true });
+    paths.codex = join(dir, 'codex');
+  }
   const entered = Promise.withResolvers<void>();
   let pause: Promise<void> | undefined;
   const client = () => createClient({
@@ -36,6 +43,8 @@ async function rig(t: TestContext, shared = false) {
       questions: Object.keys(versions).map(executor => ({ executor, command: executor, version: ['--version'] })),
       run: async argv => {
         const name = argv[0]!;
+        if (name === 'codex' && !versions.codex)
+          return { code: null, stdout: '', stderr: '', failure: 'missing', commandMissing: true };
         if (name !== 'npm') return { code: 0, stdout: versions[name]!, stderr: '', path: paths[name]! };
         installs.push(argv);
         entered.resolve();
@@ -48,9 +57,9 @@ async function rig(t: TestContext, shared = false) {
   });
   let node = client();
   let report = await node.execute({ kind: 'probe', id: 'probe' }) as NodeExecutorReport;
-  const manager = (ledger = f.ledger) => {
+  const manager = (ledger = f.ledger, onChanged?: () => void) => {
     const m = createExecutorUpdates({
-      ledger, machines: { list: () => [machine] },
+      ledger, onChanged, machines: { list: () => [machine] },
       nodes: {
         connected: () => online, reportedExecutors: () => report, reportedRuns: () => [],
         noteExecutors: (_, raw) => report = raw as NodeExecutorReport,
@@ -73,6 +82,22 @@ async function rig(t: TestContext, shared = false) {
     pause: (wait: Promise<void>) => { pause = wait; },
     online: (v: boolean) => { online = v; }, drop: (v: boolean) => { drop = v; }, timeout: () => { timeout = true; } };
 }
+
+test('job progress refreshes machine views once per commit and new reports still refresh the project', async t => {
+  const r = await rig(t);
+  const reports: string[] = [];
+  const m = r.manager(r.f.ledger, () => reports.push(r.report.at));
+  await m.refreshUpstream();
+  reports.length = 0;
+  const changes: (string[] | undefined)[] = [];
+  t.after(r.f.ledger.onChange(news => changes.push(changedPayloadOf(news).domains)));
+  m.triggerUpdate(r.request);
+  await m.pumpWaitingJobs();
+  assert.equal(m.status().jobs[0]?.state, 'succeeded');
+  assert.ok(changes.length >= 2);
+  assert.deepEqual(changes, changes.map(() => ['machines', 'accounts', 'quota']));
+  assert.deepEqual(reports, [r.report.at]);
+});
 
 test('approved queue survives a ledger reopen and waits for its original registration', async t => {
   const r = await rig(t);
@@ -314,4 +339,49 @@ test('restoring a pre-send ledger cannot mint another attempt for an already fin
   await next.pumpWaitingJobs();
   assert.equal(r.installs.length, 1);
   assert.equal(next.status().jobs[0]?.state, 'failed');
+});
+
+test('first install requires explicit project and plan approval, reuses the receipt and verifies the destination', async t => {
+  const r = await rig(t, false, true);
+  const m = r.manager();
+  const item = r.report.executors.find(e => e.executor === 'codex')!;
+  assert.ok(item.update_supported && item.update_plan);
+  const request = { executor: item.executor, machineIds: [r.machine.id] };
+  const approval = [r.machine.uid, null, item.update_plan.key];
+  assert.deepEqual(m.triggerUpdate(request), []);
+  assert.deepEqual(m.triggerUpdate({...request, approvals: [approval]}), []);
+  assert.deepEqual(m.triggerUpdate({...request, approvals: [[...approval, 'install', 'unrelated']]}), []);
+  const input = {...request, approvals: [[...approval, 'install', r.f.projectId]]};
+  assert.deepEqual(m.triggerUpdate({...input, trigger:'auto'}), []);
+  r.drop(true);
+  const [queued] = m.triggerUpdate(input);
+  assert.ok(queued);
+  assert.equal(m.triggerUpdate(input)[0]?.id, queued.id);
+  await m.pumpWaitingJobs();
+  assert.equal(m.status().jobs[0]?.state, 'reconciling');
+  m.stop();
+  r.restart();
+  r.drop(false);
+  const resumed = r.manager(r.f.open({}));
+  await resumed.pumpWaitingJobs();
+  assert.equal(resumed.status().jobs[0]?.state, 'succeeded');
+  assert.equal(resumed.status().jobs[0]?.after_version, '2.0.0');
+  assert.equal(r.installs.length, 1);
+  assert.ok(r.installs[0]?.includes(join(r.f.dir, '.tycho', 'cli')));
+  assert.deepEqual(resumed.triggerUpdate(input), []);
+});
+
+test('a missing CLI never runs from a legacy update or a different destination', async t => {
+  const r = await rig(t, false, true);
+  const item = r.report.executors.find(e => e.executor === 'codex')!;
+  const legacy = await r.node().execute({id:'old',kind:'update_executor',executor:'codex'}) as NodeUpdateExecutorResult;
+  assert.equal(legacy.ok,false);
+  assert.equal(r.installs.length,0);
+  r.paths.codex = r.paths.claude!;
+  const m = r.manager();
+  m.triggerUpdate({ executor:'codex', machineIds:[r.machine.id],
+    approvals:[[r.machine.uid,null,item.update_plan!.key,'install',r.f.projectId]] });
+  await m.pumpWaitingJobs();
+  assert.equal(m.status().jobs[0]?.state,'failed');
+  assert.equal(r.installs.length,1);
 });

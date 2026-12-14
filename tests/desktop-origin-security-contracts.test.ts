@@ -8,7 +8,19 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+
+// Strict loopback-only isolation: no test in this file may ever contact external networks or real providers.
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const rawFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (!LOOPBACK_HOSTS.has(url.hostname)) {
+    return Promise.reject(new Error(`Loopback-only test guard blocked non-loopback fetch: ${url.origin}${url.pathname}`));
+  }
+  return rawFetch(input, init);
+};
 import { openLedger } from '../service/ledger.ts';
 import { createNodes } from '../service/nodes.ts';
 import { createDesktopDevices } from '../service/desktop-devices.ts';
@@ -588,4 +600,181 @@ test('O-03: mixed-origin steer never spoofs head desktop origin, preserves verba
   assert.match(recovered.text, /原设备登记已失效/);
   // Browser message m2 stays untouched without injected `[来源: ...]` prefix.
   assert.ok(recovered.text.includes(`"${m2Text}"`));
+});
+
+test('WP0 v72 storage integration: desktop_client table, desktop_no_rebind trigger, origin_json columns with NULL-only legacy fallback, task.machine_uid pin, and zero v71 bypasses', async (t) => {
+  const f = fixture(t);
+  const nodes = createNodes({ ledger: f.ledger, ...NODES_TUNED });
+  const app = await consoleApp(t, { f, nodes });
+  const origin = new URL(app.url).origin;
+
+  const nodeToken = randHex(32);
+  const nodeId = randHex(16);
+  const mach = f.ledger.joinMachine(
+    { id: 'v72-desk', host: 'v72-desk', nodeId, tokenHash: createHash('sha256').update(nodeToken).digest('hex'), platform: 'win32', source: null, ephemeral: false },
+    USER,
+  );
+  f.ledger.setProjectMachines(f.projectId, [mach.uid], USER);
+
+  // 1. Bind desktop client and link machine via HTTP (mounted on WP0 desktopDeviceRoutes).
+  const cookie = await app.signIn();
+  const installId = randHex(16);
+  const installSecret = randHex(32);
+  const ch = (await (await fetch(`${app.url}/api/desktop/bind/challenge`, {
+    method: 'POST',
+    headers: { Cookie: cookie, origin },
+  })).json()) as { ticket: string };
+  assert.equal(
+    (await fetch(`${app.url}/api/desktop/bind/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ticket: ch.ticket,
+        install_id: installId,
+        install_secret: installSecret,
+        device_label: 'V72-PC',
+        platform: 'win32',
+        arch: 'x64',
+        app_version: '0.2.6',
+      }),
+    })).status,
+    200,
+  );
+  const act = (await (await fetch(`${app.url}/api/desktop/device/action-ticket`, {
+    method: 'POST',
+    headers: { Cookie: cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'enable_execution' }),
+  })).json()) as { ticket: string };
+  const linkRes = await fetch(`${app.url}/api/desktop/device/link-existing`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ticket: act.ticket,
+      install_id: installId,
+      proof: hmacProof(installSecret, 'enable_execution', act.ticket, installId),
+      node_id: nodeId,
+      node_token: nodeToken,
+    }),
+  });
+  const linkBody = await linkRes.text();
+  assert.equal(linkRes.status, 200, `link-existing failed: ${linkBody}`);
+
+  // 2. Verify WP0 canonical `ledger.desktopStore.get` omits `public_key` and reflects v72 columns.
+  const pubClient = f.ledger.desktopStore.get('local', installId);
+  assert.ok(pubClient);
+  assert.equal(pubClient.host_id, 'local');
+  assert.equal(pubClient.install_id, installId);
+  assert.equal(pubClient.execution_opt_in, true);
+  assert.equal(pubClient.machine_uid, mach.uid);
+  assert.equal(pubClient.node_id, nodeId);
+  assert.equal(pubClient.revoked_at, null);
+  assert.equal('public_key' in pubClient, false, 'WP0 desktopStore.get must never expose public_key');
+  assert.equal(f.ledger.desktopStore.get('other-host', installId), undefined, 'host_id isolation must hold');
+
+  // 3. Send desktop message + task + desktop task input; verify v72 origin_json & task.machine_uid.
+  const msgRes = await fetch(`${app.url}/api/messages`, {
+    method: 'POST',
+    headers: { Cookie: cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ project_id: f.projectId, text: '来自 v72 桌面消息' }),
+  });
+  assert.equal(msgRes.status, 201);
+  const { id: msgId } = (await msgRes.json()) as { id: string };
+
+  const task = f.ledger.createTask(
+    { projectId: f.projectId, title: 'v72 native pin', goal: 'verify task.machine_uid', machineId: mach.id, machineUid: mach.uid },
+    USER,
+  );
+  f.ledger.queueTask(task.id, USER);
+  const inRes = await fetch(`${app.url}/api/tasks/${task.id}/inputs`, {
+    method: 'POST',
+    headers: { Cookie: cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '来自 v72 桌面补充' }),
+  });
+  assert.equal(inRes.status, 201);
+  const { id: inId } = (await inRes.json()) as { id: string };
+
+  // Inspect raw SQLite schema & rows directly.
+  const rawDb = new DatabaseSync(join(f.dir, 'ledger.db'));
+  try {
+    // ZERO v71 setting bypass keys (`desktop_client:*` or `desktop_clients`).
+    const legacySettings = rawDb
+      .prepare(`SELECT key FROM setting WHERE key = 'desktop_clients' OR key LIKE 'desktop_client:%'`)
+      .all() as Array<{ key: string }>;
+    assert.deepEqual(legacySettings, [], 'v72 must not write any desktop_client setting bypasses');
+
+    // v72 desktop_client row exists with exact machine_uid & node_id.
+    const dcRow = rawDb
+      .prepare('SELECT install_id, host_id, execution_opt_in, machine_uid, node_id, revoked_at FROM desktop_client WHERE install_id = ?')
+      .get(installId) as Record<string, unknown> | undefined;
+    assert.ok(dcRow);
+    assert.equal(dcRow.host_id, 'local');
+    assert.equal(dcRow.execution_opt_in, 1);
+    assert.equal(dcRow.machine_uid, mach.uid);
+    assert.equal(dcRow.node_id, nodeId);
+
+    // message.origin_json & input.origin_json written natively; ZERO sender_origin in change.detail_json for new rows.
+    const msgRow = rawDb.prepare('SELECT origin_json FROM message WHERE id = ?').get(msgId) as { origin_json: string | null };
+    assert.ok(msgRow.origin_json);
+    const parsedMsgOrigin = JSON.parse(msgRow.origin_json) as { kind: string; install_id: string; machine_uid: string };
+    assert.equal(parsedMsgOrigin.kind, 'desktop');
+    assert.equal(parsedMsgOrigin.install_id, installId);
+    assert.equal(parsedMsgOrigin.machine_uid, mach.uid);
+
+    const inRow = rawDb.prepare('SELECT origin_json FROM input WHERE id = ?').get(inId) as { origin_json: string | null };
+    assert.ok(inRow.origin_json);
+    const parsedInOrigin = JSON.parse(inRow.origin_json) as { kind: string; install_id: string; machine_uid: string };
+    assert.equal(parsedInOrigin.kind, 'desktop');
+    assert.equal(parsedInOrigin.install_id, installId);
+    assert.equal(parsedInOrigin.machine_uid, mach.uid);
+
+    const newChangeBypass = rawDb
+      .prepare(`SELECT action, detail_json FROM change WHERE action IN ('message.receive', 'input.add') AND detail_json LIKE '%sender_origin%'`)
+      .all();
+    assert.deepEqual(newChangeBypass, [], 'new v72 messages/inputs must not duplicate sender_origin into change.detail_json');
+
+    // task.machine_uid populated natively; ZERO task.machine_pin change bypass rows.
+    const taskRow = rawDb.prepare('SELECT machine_uid FROM task WHERE id = ?').get(task.id) as { machine_uid: string | null };
+    assert.equal(taskRow.machine_uid, mach.uid);
+    const pinBypass = rawDb.prepare(`SELECT seq FROM change WHERE action = 'task.machine_pin'`).all();
+    assert.deepEqual(pinBypass, [], 'v72 must use task.machine_uid without task.machine_pin change bypass');
+
+    // Pre-v72 read-only fallback: a historical message/input with NULL origin_json still reads legacy change.detail_json.
+    const legacyMsg = f.ledger.receiveMessage({
+      channel: 'console',
+      externalId: `legacy-${randHex(8)}`,
+      thread: `project:${f.projectId}`,
+      actor: 'owner',
+      text: 'pre-v72 msg',
+      projectId: f.projectId,
+    });
+    rawDb.prepare('UPDATE message SET origin_json = NULL WHERE id = ?').run(legacyMsg.id);
+    const legacyInstallId = randHex(16);
+    rawDb
+      .prepare(`UPDATE change SET detail_json = json_set(detail_json, '$.sender_origin', json(?)) WHERE action = 'message.receive' AND json_extract(detail_json, '$.message_id') = ?`)
+      .run(JSON.stringify({
+        kind: 'desktop',
+        install_id: legacyInstallId,
+        device_label: 'Legacy-PC',
+        platform: 'win32',
+        machine_uid: mach.uid,
+        channel: 'console',
+        captured_at: new Date().toISOString(),
+      }), legacyMsg.id);
+    const fallbackMap = f.ledger.readMessageOrigins([legacyMsg.id]);
+    assert.equal(fallbackMap.get(legacyMsg.id)?.install_id, legacyInstallId);
+
+    // 4. Revoke desktop client & confirm SQLite `desktop_no_rebind` trigger rejects any raw resurrection attempt.
+    const revRes = await fetch(`${app.url}/api/desktop/devices/${installId}/revoke`, {
+      method: 'POST',
+      headers: { Cookie: cookie, origin },
+    });
+    assert.equal(revRes.status, 200);
+    assert.throws(
+      () => rawDb.prepare('UPDATE desktop_client SET revoked_at = NULL WHERE install_id = ?').run(installId),
+      /DEVICE_REVOKED/,
+      'SQLite desktop_no_rebind trigger must refuse un-revoking a desktop_client row',
+    );
+  } finally {
+    rawDb.close();
+  }
 });

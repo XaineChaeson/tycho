@@ -88,6 +88,7 @@
 - **开新段**（主人说"新话题"）：同样的切换步骤。已经排队的消息跟着当前段走，进入新段。
 - **歧义先做后说**（2026-11-11 主人认可，参照 Claude Code Projects）：主人的话有几种读法时，能撤回的步骤（建任务、派分析或验证、退回重做、预约）总控按最可能的读法先做，回复里写明怎么理解的；只有改变目标或范围的取舍、分不出哪种读法更可能时才 `ask_user`。提问会立即推给主人并让任务停下，问一件本可以先做的事等于让项目白等。收不回来的步骤（验收、上线、不经审阅验收）本来就有结构上的关卡，不靠这条。
 - **内部事件**（Run 结束、问题被答复、预约到时）按账本对象推出所属项目，送进那个项目的当前段，不看企微的当前项目。已自动回到队列的结算（额度用完、执行丢失、没机器接下、只读轮不采用后重派）和插话回执只记账、不投递：下一轮由服务自己接上，总控要看就用 `list_tasks` / `get_task`。排队中紧挨着的内部事件合成一个回合，最多 10 条，遇到主人或触发器的消息就停。
+- **统一公开过程与按需结果（零新表）。** 本机总控（`session-host.ts`）仅在 `phase === 'request'` 接入公开流；Codex 负责人桥（`service/router-codex.ts`）复用 `adapters/codex.ts` 的 `codexItemEvents` 投射 `commandExecution`、`fileChange`、`webSearch` 与非 Tycho `mcpToolCall` 起止、状态与按需结果（不外发 `reasoning`），Gemini 经 `service/router-gemini.ts` 既有 ACP `tool_call`/`tool_call_update` 进入，dsh 仅作 Worker（`canRoute: false`）。托管分管经节点协议 7 可选扩展（`lead_turn_status` 携带连续游标 `event_after`、增量公开事件、`events_first_seq` 与 `events_dropped`，`lead_turn_output` 按需取回脱敏截断后的原生工具输出）回传 Host 内存态有界 `LeadProcessStore`；可恢复空洞按连续游标补齐不乱序，中段驱逐显式记入 `dropped` 避免无限补读，首次收到合法终态（`completed`/`failed`/`interrupted`）立即锁定结算字段并撤权，剩余事件空洞仅在剩余预算内执行至多一次短时纯过程补读（失败、断线、过期 `running` 或新空洞直接有序刷出并计缺一次，绝不回退执行轮询、改写终稿或触发额外停止），主事件数组与 `seenKeys`/`nativeTools`/`tychoTools`/`evictedOutputs`/待补映射均设硬上限。隐藏推理与原生工具输出正文不经 SSE 或状态轮询广播，远端入站事件经白名单逐字段校验脱敏后再入账与广播，Tycho MCP 调用仅凭显式 `mcp__tycho__` 前缀过滤并通过 `router_call` 受理记账，不按工具名与时间猜测归并。完整重启后回看需待主人拍板持久化方案前不新增账本表或开启磁盘写入，缺失过程时如实标明 `history_missing`。
 
 **适用知识：** 总控读取本项目可读的 Wiki 页面：常驻页面的全文随材料送达，其余页面只给目录（正文用 `read_wiki` 读，检索用 `search_wiki`）。只有目录变化时，下一回合把新目录再送一遍，不换上下文。已经进入上下文的常驻正文被修订、退役或不再适用时，必须换上下文，失效的规则不能留在旧上下文里。
 
@@ -389,8 +390,18 @@ DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实�
 
 同一话题的消息流、已受理选择、旧话题预览和撤销按[对话连续性](chat-continuity.md)处理。
 
+## 按订阅接续
+
+保存只记录选择。每次对话前，主机重新核对项目允许的登录、目标机、线路、档位、额度和节点报告。账号同名或额度窗口相同，都不足以换用另一份登录。没有合格成员时对话会等待。已指定的本机登录即使离线也只等原机。旧绑定保留，身份凭据不足时需要重新核实。任务仍按任务指定的登录和冻结输入执行。
+
+候选和运行都从 `router-subscriptions.ts` 读取成员。适配器判断身份材料是否充分，再按执行器、归属和线路分组。脱敏标签冲突时显示短标记。项目设置不改写原生会话和历史任务。
+
+总控和分管先检查项目授权、连接和节点能力，再从符合要求的机器中优先选用保有当前上下文且有可用登录的一台。缺少机器登记、项目撤权或连接状态未知时，不能据此切回主机。外部来件始终只读。
+
+选择位置、核对订阅成员及读取模型目录在同一次同步判断内共用各机的报告。下次读取、启动和领取凭据重新核对。安装成功不能证明授权成功，设置表单须先回读机器和项目候选。
+
 ## 逐消息已验证来源设备（「本机」）
 
-- **四概念分离**：每条消息与 Worker 补充输入分别记录**来源设备（`sender_origin`）**、**执行目标（`machine` / `machine_uid`）**、**操作者（`actor`）**与**话题/段（`segment_id`）**，互不混用。来源快照在收件事务中由服务端按已验证会话写入 `change.detail_json`（`message.receive`、`input.add`、`task.continue`、`task.rework`；已预留 WP0 v72 `message.origin_json`/`input.origin_json` 列替换边界），后续消息永不覆盖既有消息的来源，也不信任客户端请求头、IP、主机名或消息体声明；已验证来源只表达发送设备事实，绝不代替项目执行授权（`enforceOriginExecutionTarget` 对未授权来源返 `ORIGIN_MACHINE_NOT_AUTHORIZED`，`allowFallbackToDefault: false`）。
+- **四概念分离**：每条消息与 Worker 补充输入分别记录**来源设备（`sender_origin`）**、**执行目标（`machine` / `machine_uid`）**、**操作者（`actor`）**与**话题/段（`segment_id`）**，互不混用。来源快照在收件事务中由服务端按已验证会话直接写入[账本 v72](ledger-v72.md) `message.origin_json` 与 `input.origin_json`（仅在旧行 `origin_json IS NULL` 时只读回退读取历史 `change.detail_json`，新行不再写旁路），后续消息永不覆盖既有消息的来源，也不信任客户端请求头、IP、主机名或消息体声明；已验证来源只表达发送设备事实，绝不代替项目执行授权（`enforceOriginExecutionTarget` 对未授权来源返 `ORIGIN_MACHINE_NOT_AUTHORIZED`，`allowFallbackToDefault: false`）。
 - **全链路透传、混合 Steer 隔离与实时恢复重验**：`service/message-origin.ts` 在项目总控、领域分管、排队、实时改向（`renderSteeredMessageOrigins`）、重启恢复（`router-chat-recovery.ts`）、Worker 输入冻结（`context.json` + `followup.md`）与 SSE 实时事件（`hydrateMessageEvent`）中逐条按最新账本与在线状态解析来源。单轮混合多来源（如桌面 A + 浏览器或桌面 B）时，`forwardedOriginOf` 结合触发消息与全批次 `ctx.messageIds` 显式标为 `kind: 'mixed'`（`machine_uid: undefined`），绝不沿用头消息来源串台；恢复回注历史桌面消息时实时经 `resolveOriginForProject` 按 `machine_uid` 核验（原登记已删或被同名新机替代时标注失效，绝不照抄旧 `machine_name`）；消息正文原文保持不变。显式 `@machine` / `machine_id` / `pool_id` 始终优先于「本机」；对于 `console_only`、`unauthorized_project`、`offline`、`revoked_or_superseded`、`mixed` 以及浏览器/IM/历史/触发器来源，禁止回退到 Host、默认机器或同名替换机。
-- **派发前强校验与真实连通态**：当任务或修改显式绑定 `machine_uid` 时，`service/ledger-desktop-store.ts` 记下 `task.machine_pin`（预留 WP0 v72 `task.machine_uid` + `repinTaskMachine` 替换边界），`service/dispatcher.ts` 在派发前核验该 `machine_uid` 仍活跃且在项目授权范围内，绝不落到删除后新建的同名机器；`ledger.createRun` 接收真实 `isMachineConnected`（由 `dispatcher` 注入 `options.connected`，不再硬编码 `() => true`），保证冻结的 Worker 输入来源如实反映目标节点离线状态。
+- **派发前强校验与真实连通态**：当任务或修改显式绑定 `machine_uid` 时，直接落账 WP0 原生 `task.machine_uid`（不再写任何 `change('task.machine_pin')` 旁路），`service/dispatcher.ts` 在派发前通过 `matchesTaskPin` 核验该 `machine_uid` 仍活跃且在项目授权范围内，绝不落到删除后新建的同名机器；`ledger.createRun` 接收真实 `isMachineConnected`（由 `dispatcher` 注入 `options.connected`），保证冻结的 Worker 输入来源如实反映目标节点离线状态。

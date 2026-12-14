@@ -20,6 +20,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
+import {
+  leadCauseOf as causeOf,
+  leadContextSize as contextSize,
+  leadExchangeAuditText as exchangeAuditText,
+  leadQuotaFigures as quotaFigures,
+  leadSteerLine as steerLine,
+  leadTurnUsage as turnUsage,
+  leadUserLine as userLine,
+  type LeadUserContentBlock as UserContentBlock,
+} from '../adapters/lead-stream.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
@@ -69,6 +79,7 @@ import { routerPromptForLocale } from './router-prompt.ts';
 import { localAccessForTurn, type AgentLocalAccess } from './agent-placement.ts';
 import { heldLaunch as heldDir } from './router-context-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
+import { createLeadProcessStore, type LeadProcessStore } from './lead-process-store.ts';
 import { hostname } from 'node:os';
 import type { RemoteLeadTurnRunner } from './remote-lead-contract.ts';
 export type { RemoteLeadPlacement, RemoteLeadTurnRunner } from './remote-lead-contract.ts';
@@ -83,11 +94,7 @@ import {
   readProjectFileBytes,
 } from './project-files.ts';
 
-export type { Processes };
-
-export type UserContentBlock =
-  | { type: 'text'; text: string }
-  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+export type { Processes, UserContentBlock };
 
 const MAX_TURN_IMAGES = 4;
 
@@ -257,6 +264,7 @@ export interface SessionHostOptions {
   // dead refresh token (`rejected`) or an expired lease that the Host broker just refreshed (`valid`).
   verifyAccountAuth?: (account: string, ref: string) => Promise<'rejected' | 'valid' | 'transient'>;
   publish?: <K extends SseEventName>(event: K, data: SseEventMap[K]) => void;
+  leadProcess?: LeadProcessStore;
   notify?: Pick<Notify, 'finalReply' | 'unverified'>;
   observer?: TurnObserver;
   onHalt?: (reason: string, scoped?: boolean) => void;
@@ -442,6 +450,7 @@ interface Exchange {
   resolve(outcome: Outcome): void;
   onDelta?: (text: string) => void;
   onBlock?: (block: Record<string, any>) => void;
+  onRawLine?: (line: string) => void;
   assistantUsageSeen?: boolean;
   initTimer?: NodeJS.Timeout;
   killTimer?: NodeJS.Timeout;
@@ -507,71 +516,10 @@ export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
 const claudeRouterEnv = (marker?: string, token?: string): NodeJS.ProcessEnv =>
   claudeAmbientEnv(routerEnv(marker, token));
 
-// The adapter's reading of the CLI's result line: what an authentication failure or a used-up
-// quota looks like is its knowledge.
-// The context a call was made with, from the usage its assistant line carries: what was read
-// fresh, written to the cache and read from it (recorded: tests/fixtures/claude/2.1.312-linux/
-// tools.ndjson). Undefined when the line says nothing of it.
-function contextSize(usage: unknown): number | undefined {
-  if (usage === null || typeof usage !== 'object') return undefined;
-  const { input_tokens: fresh, cache_creation_input_tokens: written, cache_read_input_tokens: read } = usage as Record<string, unknown>;
-  const parts = [fresh, written, read].map((each) => (typeof each === 'number' && Number.isFinite(each) ? each : 0));
-  return typeof fresh === 'number' && Number.isFinite(fresh) ? parts.reduce((sum, each) => sum + each, 0) : undefined;
-}
-
 const TOO_LONG = '上下文超过设定的长度';
-
-const causeOf = (line: string, cause: string): boolean =>
-  claudeAdapter.parse(line).some((event) => event.kind === 'diagnostic' && event.cause === cause);
-
-// What the CLI's rate-limit lines say about its login's quota, by window, as the adapter
-// reads them. The same figures a Worker's round reports, and kept the same way: the Router
-// runs as a login too, and what its turns learn is that login's.
-function quotaFigures(line: string): { window: string; used: number; resetsAt: string | null }[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'quota' ? [{ window: each.window, used: each.used, resetsAt: each.resetsAt }] : []));
-}
-
-// What a result line says this turn used, as the adapter reads it: the CLI's own figures
-// since its last result, so a process that runs on is not counted again (docs/design/usage.md).
-function turnUsage(line: string): Usage[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'usage' ? each.usage : []));
-}
-
-// What the process was started with, less the account's token: it is needed once, at the
-// spawn, and every reader of a launch afterwards is a page or a self-check.
 const heldLaunch = ({ token: _token, ...rest }: RouterLaunch): RouterLaunch => rest;
-
-// A token comes back in what a CLI writes about a failed login, and none of it may reach
-// a log, a page, an Outbox row or the ledger. The process's own token is the only text
-// worth taking out, and it is the one that can be there.
 const REDACTED = '[令牌已隐去]';
 const redact = (text: string, secret: string | undefined): string => hider([secret], REDACTED)(text);
-
-const userLine = (content: string | readonly UserContentBlock[]): string =>
-  `${JSON.stringify({
-    type: 'user',
-    session_id: '',
-    message: {
-      role: 'user',
-      content: typeof content === 'string' ? [{ type: 'text', text: content }] : content,
-    },
-    parent_tool_use_id: null,
-  })}\n`;
-
-function exchangeAuditText(input: string | readonly UserContentBlock[]): string {
-  if (typeof input === 'string') return input;
-  const parts: string[] = [];
-  let imageCount = 0;
-  for (const block of input) {
-    if (block.type === 'text') parts.push(block.text);
-    else if (block.type === 'image') imageCount += 1;
-  }
-  if (imageCount > 0) parts.push(`[附带 ${imageCount} 张图片，已作为多模态视觉输入发送]`);
-  return parts.join('\n');
-}
-
-const steerLine = (id: string, text: string): string =>
-  `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'steer', text } })}\n`;
 
 // One internal event as its line in the turn: the format a single event has always had.
 const internalLine = ({ id, actor, at, text }: MessageRow): string => JSON.stringify({ id, actor, at, text });
@@ -680,6 +628,7 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     options.publish(event, data);
   };
+  const leadProcess = options.leadProcess ?? createLeadProcessStore({ publish: (event, data) => publish(event, data) });
   const resolveMs = (given: number | (() => number) | undefined, fallback: number): number =>
     typeof given === 'function' ? given() : (given ?? fallback);
   const controlTimeoutMs = (): number => resolveMs(options.controlTimeoutMs, CONTROL_TIMEOUT_MS);
@@ -964,6 +913,10 @@ export function createSessionHost(options: SessionHostOptions) {
       ));
       log(`项目 ${d.projectId}${d.leadId ? `（分管 ${d.leadId}）` : ''} ${notice}`);
     }
+    waitForPlacement(d, notice);
+  }
+
+  function waitForPlacement(d: Driver, notice: string): void {
     if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== notice) {
       d.remoteNotice = { kind: 'offline', message: notice };
       publish('changed', {});
@@ -1246,6 +1199,7 @@ export function createSessionHost(options: SessionHostOptions) {
       return;
     }
     const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
+    mine?.onRawLine?.(line);
     const figures = quotaFigures(line);
     if (figures.length > 0) {
       const resets = figures.flatMap(({ resetsAt }) => (resetsAt ? [resetsAt] : [])).at(-1);
@@ -1568,6 +1522,14 @@ export function createSessionHost(options: SessionHostOptions) {
     return limit > 0 && context.context_tokens !== null && context.context_tokens >= limit;
   }
 
+  const hostSelected = (d: Driver) => !options.remoteLeadTurn || options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId).mode === 'host';
+
+  // The selected member can lose its grant while credentials or context are loading.
+  function launchCurrent(d: Driver, spec: RouterLaunch): boolean {
+    return mayStart() && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
+      (ledger.quotaGeneration(spec.account) === spec.loginGeneration && ledger.loginPool({ project_id: d.projectId }, true).ids.includes(spec.account)));
+  }
+
   // May return with no process and the Host not stopped: a barrier stood in the way.
   async function ensureProcess(d: Driver): Promise<void> {
     await d.reaping;
@@ -1580,15 +1542,11 @@ export function createSessionHost(options: SessionHostOptions) {
       await clearOrHalt(context);
       if (!mayStart()) return;
       // Never got an init, so there is nothing to resume and the id may be taken.
-      if (context.segment_id !== segment.id) {
-        await runPreCompactBeforeRebuild(d, context, '这一段已经结束');
-        if (stopped || !mayStart()) return;
-        closeContext(context, '这一段已经结束');
-        context = undefined;
-      } else if (context.host_machine_uid != null) {
-        await runPreCompactBeforeRebuild(d, context, '候选机器离线，切回主机重建上下文');
-        if (stopped || !mayStart()) return;
-        closeContext(context, '候选机器离线，切回主机重建上下文');
+      if (context.segment_id !== segment.id || context.host_machine_uid != null) {
+        const reason = context.segment_id !== segment.id ? '这一段已经结束' : '候选机器离线，切回主机重建上下文';
+        await runPreCompactBeforeRebuild(d, context, reason);
+        if (!mayStart() || !hostSelected(d)) return;
+        closeContext(context, reason);
         context = undefined;
       } else if (!context.session_ref) {
         closeContext(context, '上一次没有起来');
@@ -1603,7 +1561,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (workDir.missing !== undefined) log(`项目的代码目录 ${workDir.missing} 不在了或读不了：负责人这次在空目录里起，读不到代码`);
     // The last look: from here to the spawn nothing waits. A new topic may have come while the
     // CLI was asked about: the segment and the context are read again, not taken from before.
-    if (!spec || !mayStart() || d.binding !== bindingOf(d)) return;
+    if (!spec || !launchCurrent(d, spec)) return;
     segment = ledger.ensureSegment(d.projectId, d.leadId);
     let knowledge = knowledgeOf(d.projectId, d.leadId);
     let resident = 'failed' in knowledge ? [] : knowledge.resident;
@@ -1630,7 +1588,7 @@ export function createSessionHost(options: SessionHostOptions) {
         await runPreCompactBeforeRebuild(d, context, rebuildReason);
         closeContext(context, rebuildReason);
         context = undefined;
-        if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+        if (!launchCurrent(d, spec)) return;
         segment = ledger.ensureSegment(d.projectId, d.leadId);
         knowledge = knowledgeOf(d.projectId, d.leadId);
         resident = 'failed' in knowledge ? [] : knowledge.resident;
@@ -1685,11 +1643,13 @@ export function createSessionHost(options: SessionHostOptions) {
       await runPreCompactBeforeRebuild(d, context, WORKDIR_CHANGED);
       closeContext(context, WORKDIR_CHANGED);
       context = undefined;
-      if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+      if (!launchCurrent(d, spec)) return;
       segment = ledger.ensureSegment(d.projectId, d.leadId);
       knowledge = knowledgeOf(d.projectId, d.leadId);
       resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
+    // A node may have reconnected during credential lookup or context preparation.
+    if (!hostSelected(d)) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
       return;
@@ -1730,7 +1690,7 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  function exchange(d: Driver, input: string | readonly UserContentBlock[], handlers: Pick<Exchange, 'onDelta' | 'onBlock'> = {}): Promise<Outcome> {
+  function exchange(d: Driver, input: string | readonly UserContentBlock[], handlers: Pick<Exchange, 'onDelta' | 'onBlock' | 'onRawLine'> = {}): Promise<Outcome> {
     return new Promise((resolve) => {
       const current = d.proc;
       if (!current) {
@@ -2051,9 +2011,14 @@ export function createSessionHost(options: SessionHostOptions) {
     const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
       ? turnText
       : [{ type: 'text', text: turnText }, ...imageBlocks];
+    const reqProc = d.proc;
+    const reqHide = reqProc ? hider([reqProc.secret, reqProc.token], REDACTED) : undefined;
+    const reqScope = { messageId: current.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: current.message.segment_id };
+    if (reqProc) leadProcess.beginTurn(reqScope, { sourceKey: reqProc.context.id, ...(reqHide ? { hide: reqHide } : {}) });
     const outcome = await recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
+      onRawLine: (raw) => { if (reqProc) leadProcess.ingestLocalLine(reqScope, reqProc.context.id, raw, reqHide); },
     });
     if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
     return outcome;
@@ -2276,6 +2241,11 @@ export function createSessionHost(options: SessionHostOptions) {
       retries.forget(current);
     }
     publishTurn(message, attached);
+    leadProcess.markEnded(message.id, {
+      finalReplyPresent: finished && replied, ...(finished && replied ? { finalReplyText: (outcomeSeen?.kind === 'result' ? outcomeSeen.text : '') || current.draft } : {}),
+      ...(current.interrupted ? { interrupted: true } : {}),
+      ...(!finished && !current.interrupted && outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : {}),
+    });
     answerProject(askReply);
     observe((observer) => observer.onTurnEnd(message.id, finished ? 'processed' : 'unverified', replied));
     for (const each of attached) observe((observer) => observer.onTurnEnd(each.id, finished ? 'processed' : 'unverified', false));
@@ -2349,13 +2319,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // a machine, so `shouldHandle` is asked for every scope that has a remote runner.
       if (options.remoteLeadTurn !== undefined) {
         const placement = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
-        if (placement.mode === 'queue') {
-          if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== placement.reason) {
-            d.remoteNotice = { kind: 'offline', message: placement.reason };
-            publish('changed', {});
-          }
-          return;
-        }
+        if (placement.mode === 'queue') return waitForPlacement(d, placement.reason);
         if (d.remoteNotice?.kind === 'offline') {
           d.remoteNotice = undefined;
           publish('changed', {});
@@ -2380,7 +2344,7 @@ export function createSessionHost(options: SessionHostOptions) {
               return undefined;
             })
             : await launchSpec(d);
-          if (!spec || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+          if (!spec || heldBack() || !launchCurrent(d, spec)) return;
 
           let segment = ledger.ensureSegment(d.projectId, d.leadId);
           let context = ledger.currentContext(d.projectId, d.leadId);
@@ -2414,12 +2378,15 @@ export function createSessionHost(options: SessionHostOptions) {
               }
               closeContext(context, closeReason);
               context = undefined;
-              if (stopped || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+              if (heldBack() || !launchCurrent(d, spec)) return;
               segment = ledger.ensureSegment(d.projectId, d.leadId);
               knowledge = knowledgeOf(d.projectId, d.leadId);
               resident = 'failed' in knowledge ? [] : knowledge.resident;
             }
           }
+          // Recheck the owner's grant and the node report before taking the message.
+          const current = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
+          if (current.mode !== 'machine' || current.machineUid !== placement.machineUid || current.localAccess !== placement.localAccess) return;
           const nextRemoteMsg = ledger.peekNextMessage(d.projectId, d.leadId);
           if (!nextRemoteMsg) return;
           const { request: remoteExecRequest, auth: remoteExecAuth } = authorizeNextMessage(d, nextRemoteMsg, {
@@ -2536,6 +2503,8 @@ export function createSessionHost(options: SessionHostOptions) {
 
           let shouldYieldRetry = false;
           let undelivered: string | undefined;
+          const remoteScope = { messageId: taken.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: taken.message.segment_id };
+          leadProcess.beginTurn(remoteScope, { machineId: placement.machineId });
           try {
             const res = await options.remoteLeadTurn.runTurn({
               projectId: d.projectId,
@@ -2578,6 +2547,7 @@ export function createSessionHost(options: SessionHostOptions) {
                   }
                 }
               },
+              onProcessEvents: (batch) => { leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, batch); },
               onDraft: (chunk) => {
                 draftText = chunk;
                 if (draftText.trim() !== '') {
@@ -2629,6 +2599,7 @@ export function createSessionHost(options: SessionHostOptions) {
               replied = outRow !== undefined;
               if (outRow) publish('message', outRow);
               for (const msg of [taken.message, ...remoteTurn.attached]) publish('message', ledger.getMessage(msg.id));
+              leadProcess.markEnded(taken.message.id, { finalReplyPresent: replied, ...(replied ? { finalReplyText: finalBody } : {}) });
               quietly('记录远程负责人回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
               observe((o) => o.onTurnEnd(taken.message.id, 'processed', replied));
               for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
@@ -2732,6 +2703,10 @@ export function createSessionHost(options: SessionHostOptions) {
                   options.notify?.unverified(msg, reason === undefined ? {} : { reason });
                   observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
                 }
+                leadProcess.markEnded(taken.message.id, {
+                  finalReplyPresent: false,
+                  ...(res.interrupted ? { interrupted: true } : { abnormalError: (reason ?? safeErr).slice(0, REASON_CHARS) }),
+                });
                 retries.forget({ message: taken.message, attached: remoteTurn.attached });
                 publish('changed', {});
               }
@@ -2749,6 +2724,7 @@ export function createSessionHost(options: SessionHostOptions) {
               observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
             }
             closeContext(context, `托管回合异常：${safeErr.slice(0, 120)}`);
+            leadProcess.markEnded(taken.message.id, { finalReplyPresent: false, abnormalError: safeErr.slice(0, REASON_CHARS) });
             d.remoteNotice = { kind: 'failed', message: safeErr };
             publish('changed', {});
           } finally {
@@ -2815,7 +2791,7 @@ export function createSessionHost(options: SessionHostOptions) {
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
         if (!d.proc || heldBack()) return;
-        if (d.binding !== bindingOf(d) || (binding === null && options.globalTierChanged?.((d.proc as Proc).launch))) continue;
+        if (!hostSelected(d) || d.binding !== bindingOf(d) || (binding === null && options.globalTierChanged?.((d.proc as Proc).launch))) continue;
       }
       // The account this process was started under may be gone: none of what it answers
       // belongs to anybody, and the next start has nothing to bind to. The turn under way
@@ -3144,8 +3120,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const error = cleanup.error(d.scope) ?? d.error;
     if (error) return error;
     if (!defaultError || d.binding != null) return null;
-    const placement = options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId);
-    return !placement || placement.mode === 'host' ? defaultError : null;
+    return hostSelected(d) ? defaultError : null;
   }
 
   function isScopeBusy(projectId: string, leadId: string | null): boolean {

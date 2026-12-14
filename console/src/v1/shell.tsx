@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigationDrawer } from './use-navigation-drawer';
+import { focusInvoker, useNavigationDrawer } from './use-navigation-drawer';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
 import { EMPTY_SIDEBAR_GROUPS } from '@shared/agent-identity.ts';
@@ -187,7 +187,7 @@ function V1Banner({
 }
 
 const NAV_ROW = [
-  'group/v1nav flex h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-5',
+  'group/v1nav flex min-h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-snug',
   'text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms]',
   'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
   'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
@@ -210,7 +210,6 @@ export function V1Shell() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>(readExpandedAgents);
   const [dormantOpenByAgent, setDormantOpenByAgent] = useState<Record<string, boolean>>({});
-  const {drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef} = useNavigationDrawer();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [recentTargets, setRecentTargets] = useState<PaletteTarget[]>([]);
   const dialogInvoker = useRef<HTMLElement | null>(null);
@@ -223,6 +222,8 @@ export function V1Shell() {
   const [groupDialog, setGroupDialog] = useState<SidebarGroupDialogState | null>(null);
   const [dissolveTarget, setDissolveTarget] = useState<{ category: string; count: number } | null>(null);
   const [desktopDialogOpen, setDesktopDialogOpen] = useState(false);
+  const overlayOpen = paletteOpen || creatingAgent || desktopDialogOpen || identityTarget !== null || groupDialog !== null || dissolveTarget !== null;
+  const { inDrawer, drawerOpen, setDrawerOpen, drawerRef } = useNavigationDrawer(overlayOpen);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const sidebarOrg = useSidebarOrganization();
   useDesktopDialogTrigger(() => {
@@ -259,13 +260,13 @@ export function V1Shell() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       event.preventDefault();
-      if (creatingAgent) return;
+      if (overlayOpen && !paletteOpen) return;
       if (paletteOpen) setPaletteOpen(false);
       else openShellDialog(setPaletteOpen, document.activeElement);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paletteOpen, creatingAgent]);
+  }, [paletteOpen, overlayOpen]);
 
   useEffect(() => { live.showError(null); }, [live, location.pathname, location.search]);
 
@@ -438,12 +439,55 @@ export function V1Shell() {
     { to: '/system', label: t('v1.shell.navSystem'), icon: Settings },
   ];
 
-  const renderSidebarBody = (inDrawer: boolean) => (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--surface-chrome)] text-[var(--fg-primary)]">
+  const container = drawerOpen ? drawerRef.current : undefined;
+  const treeContainer = inDrawer ? drawerRef.current : undefined;
+  // Opening the modal changes the shell and quota controls, not the list or its menus.
+  const agentTree = useMemo(() => (
+    <SidebarAgentTree
+      portalContainer={treeContainer}
+      pathname={location.pathname}
+      projects={projects}
+      grouped={groups}
+      archivedIds={archivedIds}
+      directoryById={directoryById}
+      peers={peers.data}
+      activeAgentId={activeAgentId}
+      activeLeadId={activeLeadId}
+      expandedOverrides={expandedOverrides}
+      dormantOpenByAgent={dormantOpenByAgent}
+      leadActivity={leadActivity}
+      announcement={sidebarOrg.announcement}
+      smartAgentHref={smartAgentHref}
+      smartLeadHref={smartLeadHref}
+      onStartBrowsing={() => setBrowsingAgents(true)}
+      onNavigate={() => setDrawerOpen(false)}
+      onToggleAgentExpanded={toggleAgentExpanded}
+      onToggleDormantLeads={toggleDormantLeads}
+      onOpenNewAgent={(trigger) => openShellDialog(setCreatingAgent, trigger)}
+      onOpenNewGroup={trigger => setGroupDialog({ kind: 'create', trigger })}
+      onOpenAssignNewGroup={(agent) => setGroupDialog({ kind: 'create-and-assign', agent })}
+      onOpenRenameGroup={(category) => setGroupDialog({ kind: 'rename', from: category })}
+      onOpenDissolveGroup={(category, count) => setDissolveTarget({ category, count })}
+      onOpenEditIdentity={(agent) => setIdentityTarget(agent)}
+      onPatchAgent={sidebarOrg.patchAgent}
+      onReorderAgentsInBucket={sidebarOrg.reorderAgentsInBucket}
+      onMoveAgentAcrossBuckets={sidebarOrg.moveAgentAcrossBuckets}
+      onToggleGroupCollapsed={sidebarOrg.toggleGroupCollapsed}
+      onReorderGroups={sidebarOrg.reorderGroups}
+    />
+  ), [
+    treeContainer, location.pathname, projects, groups, archivedIds, directoryById, peers.data,
+    activeAgentId, activeLeadId, expandedOverrides, dormantOpenByAgent, leadActivity,
+    sidebarOrg.announcement, sidebarOrg.patchAgent, sidebarOrg.reorderAgentsInBucket,
+    sidebarOrg.moveAgentAcrossBuckets, sidebarOrg.toggleGroupCollapsed, sidebarOrg.reorderGroups,
+  ]);
+
+  const sidebar = (
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto scroll-pt-12 overscroll-none shell:overscroll-contain bg-[var(--surface-chrome)] text-[var(--fg-primary)]">
       {/* Top chrome: strictly locked to site-wide 48px baseline (`h-12`) */}
       <div
         data-slot="v1-sidebar-topbar"
-        className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3"
+        className="sticky top-0 z-10 flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-chrome)] px-3"
       >
         <div className="flex min-w-0 items-center gap-2">
           <V1BrandMark className="size-4 flex-none" />
@@ -468,6 +512,7 @@ export function V1Shell() {
         <div className="flex flex-none items-center gap-1">
           <button
             type="button"
+            id="sidebar-palette"
             onClick={event => openShellDialog(setPaletteOpen, event.currentTarget)}
             aria-label={t('v1.shell.commandTrigger')}
             title={t('v1.shell.commandTrigger')}
@@ -478,7 +523,7 @@ export function V1Shell() {
           </button>
           {inDrawer ? (
             <button
-              ref={closeDrawerBtnRef}
+              id="close-navigation"
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label={t('v1.shell.closeNav')}
@@ -491,7 +536,7 @@ export function V1Shell() {
       </div>
 
       {/* Scrollable nav region */}
-      <div className="flex min-h-0 flex-1 flex-col px-2 py-3">
+      <div className="v1-sidebar-body flex min-h-0 flex-1 flex-col px-2 py-2 shell:py-3">
 
         <nav aria-label={t('v1.shell.sectionGlobal')} className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1">
@@ -510,7 +555,7 @@ export function V1Shell() {
               {badge ? (
                 <span
                   className={cn(
-                    'inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10.5px] leading-none font-medium tabular-nums',
+                    'inline-flex min-h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10.5px] leading-none font-medium tabular-nums',
                     badge.tone === 'running'
                       ? 'text-[var(--fg-secondary)]'
                       : 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
@@ -527,42 +572,7 @@ export function V1Shell() {
         <div role="separator" className="my-3.5 mx-1 border-t border-[var(--border-section)]" />
 
         {/* Lower zone: Adaptive 1–2 level Personal Agents tree with server-persisted groups & ordering */}
-        <SidebarAgentTree
-          inDrawer={inDrawer}
-          portalContainer={inDrawer ? drawerRef.current : undefined}
-          pathname={location.pathname}
-          projects={projects}
-          grouped={groups}
-          archivedIds={archivedIds}
-          directoryById={directoryById}
-          peers={peers.data}
-          activeAgentId={activeAgentId}
-          activeLeadId={activeLeadId}
-          expandedOverrides={expandedOverrides}
-          dormantOpenByAgent={dormantOpenByAgent}
-          leadActivity={leadActivity}
-          announcement={sidebarOrg.announcement}
-          smartAgentHref={smartAgentHref}
-          smartLeadHref={smartLeadHref}
-          onStartBrowsing={() => setBrowsingAgents(true)}
-          onNavigate={() => setDrawerOpen(false)}
-          onToggleAgentExpanded={toggleAgentExpanded}
-          onToggleDormantLeads={toggleDormantLeads}
-          onOpenNewAgent={(trigger) => openShellDialog(setCreatingAgent, trigger)}
-          onOpenNewGroup={(trigger) => {
-            dialogInvoker.current = trigger instanceof HTMLElement ? trigger : null;
-            setGroupDialog({ kind: 'create' });
-          }}
-          onOpenAssignNewGroup={(agent) => setGroupDialog({ kind: 'create-and-assign', agent })}
-          onOpenRenameGroup={(category) => setGroupDialog({ kind: 'rename', from: category })}
-          onOpenDissolveGroup={(category, count) => setDissolveTarget({ category, count })}
-          onOpenEditIdentity={(agent) => setIdentityTarget(agent)}
-          onPatchAgent={sidebarOrg.patchAgent}
-          onReorderAgentsInBucket={sidebarOrg.reorderAgentsInBucket}
-          onMoveAgentAcrossBuckets={sidebarOrg.moveAgentAcrossBuckets}
-          onToggleGroupCollapsed={sidebarOrg.toggleGroupCollapsed}
-          onReorderGroups={sidebarOrg.reorderGroups}
-        />
+        {agentTree}
       </div>
 
       <nav aria-label={t('w2.shell.manage')} className="flex flex-none flex-col gap-0.5 border-t border-[var(--border-subtle)] px-2 py-2">
@@ -575,10 +585,10 @@ export function V1Shell() {
           setDrawerOpen(false);
           openShellDialog(setDesktopDialogOpen, trigger);
         }} />
-        <AccountQuotaPopover container={inDrawer ? drawerRef.current : undefined} onNavigate={() => setDrawerOpen(false)} />
+        <AccountQuotaPopover container={container} onNavigate={() => setDrawerOpen(false)} />
       </div>}
       {/* Streamlined chrome footer: borderless theme switcher & compact locale toggle */}
-      <div className="flex h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
+      <div className="flex min-h-12 shell:min-h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
         <div
           role="radiogroup"
           aria-label={t('v1.shell.themeAria')}
@@ -611,7 +621,7 @@ export function V1Shell() {
 
         <button
           type="button"
-          id={inDrawer ? 'drawer-language' : 'sidebar-language'}
+          id="sidebar-language"
           onClick={toggleLocale}
           aria-label={t('common.switchLanguage')}
           title={t('common.switchLanguage')}
@@ -625,14 +635,14 @@ export function V1Shell() {
 
   return (
     <V1MobileNavContext value={mobileNavValue}>
-      <div className="flex h-dvh w-full overflow-clip bg-[var(--surface-primary)] text-[var(--fg-primary)]">
+      <div data-slot="v1-shell" className="flex h-dvh max-h-full w-full overflow-clip bg-[var(--surface-primary)] text-[var(--fg-primary)]">
         {/* Desktop left rail (>= 840px) */}
         <aside
           data-slot="v1-sidebar"
           style={{ width: `${sidebarWidth}px` }}
-          className="hidden h-full flex-none flex-col overflow-clip shell:flex"
+          className="hidden h-full flex-none flex-col overflow-clip [container:sidebar/size] shell:flex"
         >
-          {renderSidebarBody(false)}
+          {!inDrawer && sidebar}
         </aside>
         <V1ResizeHandle
           side="right"
@@ -649,21 +659,21 @@ export function V1Shell() {
         <dialog
           ref={drawerRef}
           aria-label={t('v1.shell.sectionGlobal')}
-          className="v1-drawer-dialog shell:hidden"
+          className="v1-drawer-dialog"
           onClick={(event) => {
-            if (event.target === event.currentTarget) setDrawerOpen(false);
+            if (!overlayOpen && event.target === event.currentTarget) setDrawerOpen(false);
           }}
           onCancel={event => {
-            if (paletteOpen || creatingAgent || desktopDialogOpen || identityTarget !== null || groupDialog !== null || dissolveTarget !== null) {
+            if (overlayOpen) {
               event.preventDefault();
             } else {
               setDrawerOpen(false);
             }
           }}
-          onClose={() => setDrawerOpen(false)}
+          onClose={event => { if (!event.currentTarget.open) setDrawerOpen(false); }}
         >
-          <div className="h-full w-[min(264px,82vw)] border-r border-[var(--border-strong)] shadow-[var(--shadow-popover)]">
-            {renderSidebarBody(true)}
+          <div className="h-full w-[min(320px,88vw)] border-r border-[var(--border-strong)] shadow-[var(--shadow-popover)]">
+            {inDrawer && sidebar}
           </div>
         </dialog>
 
@@ -697,12 +707,12 @@ export function V1Shell() {
             setDrawerOpen(false);
             setRecentTargets(items => [target, ...items.filter(item => item.path !== target.path)].slice(0, 6));
           }}
-          container={drawerOpen ? drawerRef.current : undefined}
-          onDismiss={() => dialogInvoker.current?.focus()}
+          container={container}
+          onDismiss={() => focusInvoker(dialogInvoker.current, t('v1.shell.openNav'))}
           onNewProject={() => setCreatingAgent(true)} />}
         {creatingAgent && <NewProjectDialog
-          container={drawerOpen ? drawerRef.current : undefined}
-          onCloseAutoFocus={event => { event.preventDefault(); dialogInvoker.current?.focus(); }}
+          container={container}
+          onCloseAutoFocus={event => { event.preventDefault(); focusInvoker(dialogInvoker.current, t('v1.shell.openNav')); }}
           open={creatingAgent}
           onOpenChange={setCreatingAgent}
           title={t('v1.shell.newAgent')}
@@ -713,13 +723,13 @@ export function V1Shell() {
         />}
         <AgentIdentityDialog
           agent={identityTarget}
-          container={drawerOpen ? drawerRef.current : undefined}
+          container={container}
           onClose={() => setIdentityTarget(null)}
         />
         <SidebarGroupNameDialog
           state={groupDialog}
           existingCategories={groups.allCategories}
-          container={drawerOpen ? drawerRef.current : undefined}
+          container={container}
           onClose={() => setGroupDialog(null)}
           onCreateGroup={sidebarOrg.createGroup}
           onAssignNewGroup={sidebarOrg.assignNewGroup}

@@ -1,4 +1,3 @@
-// Responsive left-sidebar (desktop >= wide) / scrollable pill strip (mobile) navigation for Agent Settings.
 import {
   AlertTriangle,
   BookText,
@@ -9,7 +8,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { memo } from 'react';
 import { Link } from 'react-router';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -95,7 +94,7 @@ export function agentSettingsSectionTarget(
   return { search: qs ? `?${qs}` : '' };
 }
 
-export function AgentSettingsNav({
+export const AgentSettingsNav = memo(function AgentSettingsNav({
   active,
   search,
   dirtySections,
@@ -107,22 +106,13 @@ export function AgentSettingsNav({
   badges?: Partial<Record<AgentSettingsSectionId, number>>;
 }) {
   const { t } = useI18n();
-  const activeRef = useRef<HTMLAnchorElement | null>(null);
-
-  useEffect(() => {
-    const el = activeRef.current;
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
-  }, [active]);
-
   return (
     <nav
       data-slot="agent-settings-nav"
       aria-label={t('v1.agentSettings.navAria')}
       className="min-w-0 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] wide:overflow-y-auto wide:overscroll-contain wide:border-e wide:border-b-0 wide:bg-transparent wide:px-3 wide:py-5"
     >
-      <ul className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain px-3 py-2 [scrollbar-width:none] wide:flex-col wide:items-stretch wide:gap-0.5 wide:overflow-visible wide:p-0">
+      <ul className="grid grid-cols-2 gap-1 px-2 py-2 sm:grid-cols-3 shell:grid-cols-4 wide:grid-cols-1 wide:gap-0.5 wide:p-0">
         {AGENT_SETTINGS_SECTIONS.map((section) => {
           const isActive = active === section.id;
           const isDirty = dirtySections.has(section.id);
@@ -134,19 +124,18 @@ export function AgentSettingsNav({
             <li
               key={section.id}
               className={cn(
-                'flex-none wide:flex-auto',
+                'min-w-0',
                 section.danger && 'wide:mt-2 wide:border-t wide:border-[var(--border-subtle)] wide:pt-2',
               )}
             >
               <Link
-                ref={isActive ? activeRef : undefined}
                 to={to}
                 replace
                 aria-current={isActive ? 'page' : undefined}
                 data-settings-section={section.id}
                 data-dirty={isDirty ? 'true' : undefined}
                 className={cn(
-                  'inline-flex min-h-[40px] items-center gap-2 rounded-full border border-transparent px-3 text-xs font-medium whitespace-nowrap no-underline transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-focus)] wide:min-h-9 wide:w-full wide:rounded-[var(--radius-v1-sm)] wide:px-3 wide:text-[13px]',
+                  'flex h-full min-h-10 items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-transparent px-2 text-xs leading-6 font-medium wrap-anywhere no-underline transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-focus)] wide:px-3 wide:text-[13px]',
                   section.danger
                     ? isActive
                       ? 'border-[var(--failed-border)] bg-[var(--state-failed-soft)] font-semibold text-[var(--state-failed)] wide:border-transparent'
@@ -157,7 +146,7 @@ export function AgentSettingsNav({
                 )}
               >
                 <Icon className="size-4 flex-none" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t(section.labelKey)}</span>
+                <span className="text-balance">{t(section.labelKey)}</span>
                 {isDirty ? (
                   <span
                     data-slot="section-dirty-dot"
@@ -177,4 +166,5 @@ export function AgentSettingsNav({
       </ul>
     </nav>
   );
-}
+}, (a,b) => a.active === b.active && a.search === b.search && a.badges === b.badges &&
+  a.dirtySections.size === b.dirtySections.size && [...a.dirtySections].every(key => b.dirtySections.has(key)));

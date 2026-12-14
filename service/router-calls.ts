@@ -69,7 +69,7 @@ export function createRouterCalls(db: Db, write: <T>(fn: () => T) => T) {
       ));
     },
 
-    routerTurnTrace(projectId: string, messageId: string, after: string | null): RouterTurnTrace {
+    routerTurnTrace(projectId: string, messageId: string, after: string | null, callsOnly = false, callId: string | null = null): RouterTurnTrace {
       const internal = db.get('SELECT 1 FROM message WHERE id = ? AND project_id = ? AND channel = ?', messageId, projectId, 'internal');
       const shared = internal ? db.get<{ message_id: string }>(`
         WITH last_take AS (
@@ -79,12 +79,18 @@ export function createRouterCalls(db: Db, write: <T>(fn: () => T) => T) {
         SELECT first.id AS message_id FROM last_take
         JOIN message item ON item.id = ? AND item.project_id = ? AND item.channel = 'internal'
         JOIN message first ON first.id = json_extract(last_take.detail_json, '$.turn_message_id')
-          AND first.project_id = item.project_id AND first.segment_id = item.segment_id`, messageId, messageId, projectId) : undefined;
+          AND first.project_id = item.project_id AND first.segment_id = item.segment_id AND first.lead_id IS item.lead_id`, messageId, messageId, projectId) : undefined;
       const anchor = shared?.message_id ?? messageId;
+      if (callId !== null) {
+        if (after !== null || !/^[0-9A-Z]{26}$/.test(callId)) throw new InputError('无效的单次调用查询');
+        const call = db.get<Call>(`SELECT ${callFields} FROM router_call
+          WHERE project_id = ? AND message_id = ? AND id = ?`, projectId, anchor, callId);
+        return { message_id: messageId, turn_message_id: anchor, exchanges: [], calls: call ? [showCall(call)] : [], next_call: null };
+      }
       if (after !== null && !db.get('SELECT 1 FROM router_call WHERE id = ? AND project_id = ? AND message_id = ?', after, projectId, anchor)) {
         throw new InputError('调用游标无效，或不属于当前回合');
       }
-      const exchanges = after === null ? db.all<Omit<RouterTurnTrace['exchanges'][number], 'tool_catalog'>>(`
+      const exchanges = !callsOnly && after === null ? db.all<Omit<RouterTurnTrace['exchanges'][number], 'tool_catalog'>>(`
         SELECT x.id, x.phase, x.started_at, x.input, t.text AS template, x.output, x.outcome, x.finished_at
         FROM router_exchange x JOIN router_context c ON c.id = x.context_id JOIN router_template t ON t.hash = x.template_hash
         JOIN message m ON m.id = x.message_id

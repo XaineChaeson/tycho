@@ -14,9 +14,8 @@ import {
 } from '../shared/client-device.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
 const TRIGGER_PREFIX = '[tycho 触发器]';
-import type { Ctx, Ledger, MachineRecord, TaskRow } from './ledger.ts';
+import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { InputRow, MessageRow } from './messages.ts';
-import type { Machine } from '../runner/snapshot.ts';
 
 export { renderWorkerInputOriginLine };
 
@@ -331,10 +330,10 @@ export function hydrateTaskInputsWithOrigin(
   taskId: string,
   projectId: string | null | undefined,
   deps: OriginResolverDeps,
-): (InputRow & { sender_origin?: ResolvedMessageOrigin })[] {
+): (Omit<InputRow, 'origin_json' | 'worker_model_json'> & { sender_origin?: ResolvedMessageOrigin })[] {
   if (inputs.length === 0) return [];
   const origins = deps.ledger.readTaskInputOrigins(taskId);
-  return inputs.map((input) => {
+  return inputs.map(({ origin_json: _origin, worker_model_json: _choice, ...input }) => {
     const snap = origins.get(input.id);
     if (!snap) return input;
     return {
@@ -392,32 +391,4 @@ export function forwardedOriginOf(
     captured_at: latestAt,
     via: 'router',
   };
-}
-
-// Authoritative immutable-uid resolution for `task.machine_id` inside `dispatcher.fixOf`.
-// Prevents a deleted machine replaced by a same-name reinstall from silently inheriting pinned tasks.
-export function resolvePinnedTaskMachine(
-  task: Pick<TaskRow, 'id' | 'machine_id'>,
-  machines: readonly Machine[],
-  ledger: Pick<Ledger, 'readTaskMachinePin'>,
-): { ok: true; machine: Machine } | { ok: false; why: string } {
-  const pin = ledger.readTaskMachinePin(task.id);
-  if (pin?.machine_uid) {
-    const byUid = machines.find((each) => each.uid === pin.machine_uid && each.leftAt === undefined);
-    if (!byUid) {
-      return {
-        ok: false,
-        why: `任务指定的目标机器 ${task.machine_id} 原登记已失效或已被同名新机器替代：请改派到别的机器，或重新确认目标机器`,
-      };
-    }
-    return { ok: true, machine: byUid };
-  }
-  const target = machines.find((each) => each.id === task.machine_id && each.leftAt === undefined);
-  if (!target) {
-    return {
-      ok: false,
-      why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销：改派到别的机器，或者取消指定机器`,
-    };
-  }
-  return { ok: true, machine: target };
 }

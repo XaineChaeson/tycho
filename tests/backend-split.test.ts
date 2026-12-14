@@ -43,6 +43,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     // One project in the shape a save answers with, so a page reading a single project gets the
@@ -53,6 +54,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/messages/:id/process', outside: true, auth: 'login' },
   ];
   // Keyed by method and path: a new method on a path that already exists (a project read beside
   // its save and its delete) is its own addition, and must not drag the older rows into this list.

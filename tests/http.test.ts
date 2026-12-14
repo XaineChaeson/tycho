@@ -720,9 +720,10 @@ test('the default read answers keep every field the pages already read, and add 
   state.current = message.id;
   await post('/tools/call', { name: 'list_tasks', arguments: {} }, { Authorization: `Bearer ${TOOL_TOKEN}` });
 
-  // A turn's changes: the fields stay, `steps` comes only from a turn that called a tool.
-  const changes = (await (await get(`/api/messages/${message.id}/changes`)).json()) as { changes: unknown[]; tasks: unknown[]; steps?: unknown };
-  assert.deepEqual(Object.keys(changes).sort(), ['changes', 'steps', 'tasks']);
+  // A turn's changes: the fields stay, `steps` and `process` come only from a turn with recorded activity.
+  const changes = (await (await get(`/api/messages/${message.id}/changes`)).json()) as { changes: unknown[]; tasks: unknown[]; steps?: unknown; process?: { count: number } };
+  assert.deepEqual(Object.keys(changes).sort(), ['changes', 'process', 'steps', 'tasks']);
+  assert.ok((changes.process?.count ?? 0) > 0);
   const quiet = f.ledger.receiveMessage({ channel: 'console', externalId: 'compat-quiet', actor: 'console', text: '没有工具', projectId: f.projectId });
   const quietChanges = (await (await get(`/api/messages/${quiet.id}/changes`)).json()) as Record<string, unknown>;
   assert.deepEqual(Object.keys(quietChanges).sort(), ['changes', 'tasks'], '没有调用就不多一个键');
