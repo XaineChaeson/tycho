@@ -233,26 +233,30 @@ test('desktop client store never truncates past 200 devices and preserves revoca
   // Close and reopen ledger from disk (real restart consistency verification).
   f.ledger.close();
   const reopened = openLedger(dbPath);
-  t.after(() => reopened.close());
-  const devicesAfter = createDesktopDevices({ ledger: reopened });
+  try {
+    const devicesAfter = createDesktopDevices({ ledger: reopened });
 
-  assert.equal(reopened.listDesktopClients().length, 211);
-  assert.ok(reopened.getDesktopClient(revokedId)?.revoked_at !== null, 'revoked device must never be evicted past 200');
-  for (const id of [activeIds[0]!, activeIds[100]!, activeIds[209]!]) {
-    assert.ok(reopened.getDesktopClient(id), `active device ${id} must survive >200 registrations and restart`);
+    assert.equal(reopened.listDesktopClients().length, 211);
+    assert.ok(reopened.getDesktopClient(revokedId)?.revoked_at !== null, 'revoked device must never be evicted past 200');
+    for (const id of [activeIds[0]!, activeIds[100]!, activeIds[209]!]) {
+      assert.ok(reopened.getDesktopClient(id), `active device ${id} must survive >200 registrations and restart`);
+    }
+
+    // After restart, revoked device STILL cannot resurrect via completeBind.
+    const sFresh = { id: 'sess-fresh', created_at: new Date().toISOString(), last_seen_at: new Date().toISOString() };
+    reopened.addConsoleSession(sFresh, USER, new Date(0).toISOString());
+    const chFresh = devicesAfter.createBindChallenge(sFresh, false);
+    assert.throws(
+      () => devicesAfter.completeBind(
+        { ticket: chFresh.ticket, install_id: revokedId, install_secret: revokedSecret, device_label: 'Revoked-0', platform: 'win32', arch: 'x64', app_version: '0.2.6' },
+        false,
+      ),
+      (err: unknown) => (err as { status?: number; code?: string }).status === 403 && (err as { code?: string }).code === 'DEVICE_REVOKED',
+    );
+  } finally {
+    // Close explicitly before `fixture(t)`'s FIFO `t.after` hook removes the temp directory on Windows.
+    reopened.close();
   }
-
-  // After restart, revoked device STILL cannot resurrect via completeBind.
-  const sFresh = { id: 'sess-fresh', created_at: new Date().toISOString(), last_seen_at: new Date().toISOString() };
-  reopened.addConsoleSession(sFresh, USER, new Date(0).toISOString());
-  const chFresh = devicesAfter.createBindChallenge(sFresh, false);
-  assert.throws(
-    () => devicesAfter.completeBind(
-      { ticket: chFresh.ticket, install_id: revokedId, install_secret: revokedSecret, device_label: 'Revoked-0', platform: 'win32', arch: 'x64', app_version: '0.2.6' },
-      false,
-    ),
-    (err: unknown) => (err as { status?: number; code?: string }).status === 403 && (err as { code?: string }).code === 'DEVICE_REVOKED',
-  );
 });
 
 test('pool nodes cannot be linked as personal desktop devices, bound sessions reject cross-install overwrite, and HMAC proof works without resending install_secret', async (t) => {
