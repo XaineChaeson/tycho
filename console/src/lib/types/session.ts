@@ -10,4 +10,5 @@ export interface TaskInput {
   created_at: string;
   kind?: InputKind;
   worker_model?: RouterModel | null;
+  sender_origin?: import('@shared/client-device.ts').ResolvedMessageOrigin;
 }

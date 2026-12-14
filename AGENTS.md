@@ -91,6 +91,8 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
+- **桌面端设备身份与逐消息来源**（`service/ledger-desktop-store.ts`、`service/desktop-devices.ts`、`service/http-desktop-device.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。落账 v72 `desktop_client`（`desktop_no_rebind` 防复活）、`message/input.origin_json`（仅 `NULL` 只读回退旧 `change`）与 `task.machine_uid`。按「系统用户×Origin」持密（Win 用 DPAPI），重连与特权接口验 HMAC `proof`；撤销归 `manage_console_sessions` 安全卡，同事务吊销会话与节点令牌（`403 DEVICE_REVOKED`）且须重置重配，并暴露按 `machine_uid` 查/撤钩子；禁绑池节点与覆盖绑定。托管节点隔离在 `desktop-nodes/<hostHash>`，绝不误停独立 CLI/他机节点，仅 401/403 清自有令牌。`create_task(run_on_origin)` 在默认机前按受信任来源核实当前桌面权限与授权，拒未授权/混源/失效且不回退，不影响独立 CLI。
+
 - 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
 - 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。目录刷新用替身，Node TCP 和浏览器只连回环，CI 测试另用仅回环网络空间，本机端口仍须隔离。[复测方法](CONTRIBUTING.md#test-home-isolation)
 - 必过 `npm test`、`npm run typecheck`。全量含仅带 Node 选项（有值用 `--name=value`），由 `scripts/test.ts` 本机排队，端口被占时说明后直跑，强杀包装进程可能留下测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互加跑 `npm --prefix console run e2e`，用本机 Edge，不下载浏览器。

@@ -82,7 +82,7 @@ jobs:
 
       - name: Run Wave 2 dense-data UI geometry and regression E2E gates
         working-directory: console
-        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts
 
   desktop-rust:
     name: Desktop Rust Tests
@@ -122,3 +122,39 @@ jobs:
       - name: Run Rust unit tests
         working-directory: desktop/src-tauri
         run: bash ../../scripts/ci-loopback.sh cargo test --locked --offline
+
+
+  desktop-windows:
+    name: Desktop & Device Origin (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run Rust unit and clean-bootstrap tests on Windows
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Build Windows Desktop release binary
+        working-directory: desktop/src-tauri
+        run: cargo build --release
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run Windows Desktop device binding and origin routing tests
+        run: npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts

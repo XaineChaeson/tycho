@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { Login, LoginStore } from '../runner/snapshot.ts';
+import { inRange, type Login, type LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
-import { inRange } from '../runner/snapshot.ts';
+import { forwardedOriginOf, resolveCreateTaskTarget } from './message-origin.ts';
 import { resolveAttachments } from './task-project-files.ts';
 import { writeProjectText } from './project-text.ts';
 import {
@@ -835,7 +835,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: '为独立目标创建任务并排队。选择机器或池、档位及技能。跨模型独立复核默认关闭，可设置审阅焦点，或用 review_of 显式复核就绪产物。',
       inputSchema: (here) => object(
         {
-          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here),
+          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), machine_uid: described('可选：核验目标机器当前登记 UID'), run_on_origin: { type: 'boolean', description: '可选：仅当用户明确要求在「本条消息来源设备（本机）」执行且未显式指定 machine_id/pool_id 时传 true；服务端仅按可信回合上下文核验当前本机许可、项目授权与在线态并固定 UID，不可执行时拒绝创建且不回退默认机' },
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
           prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
@@ -856,7 +856,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
       async run(args, ctx, here) {
         const operation = taskOperation(args, ctx);
-        const { title, goal, acceptance, scope, parent_id, machine_id, pool_id, target_labels, prefer_machine_id, source, review_of, file_ids, on_ready } = args;
+        const { title, goal, acceptance, scope, parent_id, machine_id, machine_uid, pool_id, target_labels, prefer_machine_id, source, review_of, file_ids, on_ready } = args;
         // The preset, if one was named, is expanded before anything is checked: the tier it
         // carries is the one this Task is created with, and prefer_executor is its soft
         // preference (the same `task.prefer` storage the Router's old login list used).
@@ -902,8 +902,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             }
           }
           const leadScope = here.leadId ? ledger.findLead(here.leadId) : undefined;
-          const resolvedMachineId = machine_id !== undefined ? machine_id : (pool_id !== undefined ? undefined : (leadScope?.default_machine_id ?? undefined));
-          const resolvedPoolId = pool_id !== undefined ? pool_id : (machine_id !== undefined ? undefined : (leadScope?.default_pool_id ?? undefined));
+          const target = resolveCreateTaskTarget(ledger, ctx, here.projectId, { machineId: machine_id, machineUid: machine_uid, poolId: pool_id, runOnOrigin: args.run_on_origin === true, leadDefaultMachineId: leadScope?.default_machine_id, leadDefaultPoolId: leadScope?.default_pool_id }, (id) => nodes?.connected(id) ?? false);
           const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
@@ -915,8 +914,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               }) }),
               ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
-              ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }),
-              ...(resolvedPoolId === undefined ? {} : { poolId: resolvedPoolId }),
+              ...(target.machineId === undefined ? {} : { machineId: target.machineId }), ...(target.machineUid === undefined ? {} : { machineUid: target.machineUid }),
+              ...(target.poolId === undefined ? {} : { poolId: target.poolId }),
               ...(Array.isArray(target_labels) ? { targetLabels: target_labels as string[] } : {}),
               ...(prefer_machine_id === undefined ? {} : { preferMachineId: prefer_machine_id }),
               ...(preferExecutor === undefined ? {} : { prefer: { executor: preferExecutor } }),
@@ -943,7 +942,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: (here) => object(
         {
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, expected_revision: { type: 'integer' },
-          task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here),
+          task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here), machine_uid: { type: 'string', nullable: true },
           pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
           target_labels: { type: 'array', items: STRING, nullable: true, description: '可选：要求池节点具备的标签列表（传 null 或空数组清空）' },
           prefer_machine_id: { type: 'string', nullable: true, description: '可选：软亲和优先机器 ID（传 null 或空字符串清空）' },
@@ -953,7 +952,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         },
         ['task_id'],
       ),
-      run({ task_id, goal, acceptance, scope, login_id, machine_id, pool_id, target_labels, prefer_machine_id, prefer_executor, source, tier, requeue, independent_review, review_focus, owner_accept_required, expected_revision, pin_thread }, ctx, here) {
+      run({ task_id, goal, acceptance, scope, login_id, machine_id, machine_uid, pool_id, target_labels, prefer_machine_id, prefer_executor, source, tier, requeue, independent_review, review_focus, owner_accept_required, expected_revision, pin_thread }, ctx, here) {
         const clearingLogin = login_id === null || login_id === '';
         if (login_id !== undefined && !clearingLogin) login_id = idOf(login_id);
         const clearingMachine = machine_id === null || machine_id === '';
@@ -972,7 +971,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             goal, acceptance, scope,
             independentReview: independent_review, reviewFocus: review_focus, ownerAcceptRequired: owner_accept_required,
             loginId: clearingLogin ? null : login_id,
-            machineId: clearingMachine ? null : machine_id,
+            machineId: clearingMachine ? null : machine_id, machineUid: clearingMachine ? null : machine_uid,
             poolId: clearingPool ? null : pool_id,
             targetLabels: target_labels,
             preferMachineId: clearingPrefer ? null : prefer_machine_id,
@@ -1321,7 +1320,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const files = attachments(here, file_ids);
         const res = ledger.continueTask(task_id, note, expected_revision, ctx, {
           ...(typeof title === 'string' && title.trim() !== '' ? { title: title.trim() } : {}),
-          ...(files.length ? { scope: formatTaskProjectFilesScope(existing.scope ?? undefined, files), files } : {}),
+          ...(files.length ? { scope: formatTaskProjectFilesScope(existing.scope ?? undefined, files), files } : {}), senderOrigin: forwardedOriginOf(ledger, ctx),
         });
         return res.active
           ? `后续指令已排队：${task_id}，当前轮次结束后自动续跑（异步推进，无需本轮等待）`
@@ -1350,7 +1349,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           }
           cause = { reviewRunId: review_run_id, productRunId: product_run_id };
         }
-        ledger.reworkTask(task_id, note, expected_revision, ctx, cause);
+        ledger.reworkTask(task_id, note, expected_revision, ctx, cause, forwardedOriginOf(ledger, ctx));
         return `任务已退回接着做：${task_id}，说明会在下一轮送到机器上`;
       },
     },

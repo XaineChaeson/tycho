@@ -37,6 +37,7 @@ import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../share
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
+import { renderMessageOriginSectionFor, renderSteeredMessageOrigins } from './message-origin.ts';
 import type { Ledger, RouterScope } from './ledger.ts';
 import { mergeOrigins, type ActionKind, type PauseEpochToken } from './execution-policy.ts';
 import {
@@ -277,6 +278,7 @@ export interface SessionHostOptions {
   // The backoff ladder of an automatic retry after a transient network failure; its length is
   // also how many tries a message gets. Absent means `TRANSIENT_RETRY_MS`. Tests shorten it.
   transientRetryDelaysMs?: readonly number[];
+  isMachineConnected?: (machineId: string) => boolean;
   pollMs?: number;
 }
 
@@ -557,25 +559,6 @@ function renderTurn({ message, attached }: Pick<Turn, 'message' | 'attached'>): 
   return renderInternalGroup([message, ...attached]);
 }
 
-function renderSteeredBatch(rows: readonly MessageRow[]): string {
-  const parts: string[] = [];
-  let internalRun: MessageRow[] = [];
-  const flushInternal = (): void => {
-    if (internalRun.length === 0) return;
-    parts.push(renderInternalGroup(internalRun));
-    internalRun = [];
-  };
-  for (const row of rows) {
-    if (row.channel === 'internal') {
-      internalRun.push(row);
-    } else {
-      flushInternal();
-      parts.push(row.channel === TRIGGER_CHANNEL ? `${TRIGGER_PREFIX} ${row.text}` : `[主人实时追加消息]\n${row.text}`);
-    }
-  }
-  flushInternal();
-  return `[新到达消息（已实时插入当前回合，请一并处理）]\n${parts.join('\n\n')}`;
-}
 // An internal event or a trigger has no reader of its own; the reply goes where the owner looks.
 const replyChannel = (message: MessageRow): string => (fromOwner(message.channel) ? message.channel : 'console');
 
@@ -1961,7 +1944,8 @@ export function createSessionHost(options: SessionHostOptions) {
       ].join('\n'));
     }
     if (referenceSection !== null) sections.push(referenceSection);
-    const body = [baseText, ...sections].filter((part) => part !== '').join('\n\n');
+    const originSection = renderMessageOriginSectionFor(current.message, { ledger, isMachineConnected: options.isMachineConnected });
+    const body = [originSection, baseText, ...sections].filter((part): part is string => Boolean(part && part !== '')).join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
     return { text, imageBlocks };
   }
@@ -2975,7 +2959,7 @@ export function createSessionHost(options: SessionHostOptions) {
       d.steering = true;
       let shouldCheckMore = false;
       try {
-        const steerText = renderSteeredBatch(candidates);
+        const steerText = renderSteeredMessageOrigins(candidates, { ledger, isMachineConnected: options.isMachineConnected }, renderInternalGroup);
         const ids = candidates.map((m) => m.id);
         let outcome: { steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string };
         let localEntry: LocalSteerEntry | undefined;

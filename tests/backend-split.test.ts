@@ -20,6 +20,17 @@ test('every route retains its position, method, path, audience and authenticatio
   const { http } = await consoleApp(t);
   const additions = [
     { method: 'POST', path: '/api/provider-probe', outside: false, auth: 'token' },
+    // Desktop device identity, session binding, in-app execution opt-in, and private runtime download.
+    { method: 'GET', path: '/api/desktop/device', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/desktop/devices', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/bind/challenge', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/bind/complete', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/device/action-ticket', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/device/link-existing', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/device/disable', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/devices/:id/revoke', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/runtime/info', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/runtime/package', outside: true, auth: 'anonymous' },
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },

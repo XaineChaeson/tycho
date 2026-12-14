@@ -110,6 +110,10 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 
 回退到不能识别话题关联和模型选择的版本前，先停收新消息、排空已受理输入，撤销话题关联并清除对话和任务选择，备份账本。旧程序不会解释这些选择。见[话题与交接](design/chat-continuity.md)。
 
+### 桌面端设备绑定与应用内执行的升级与回退
+
+桌面端设备绑定、逐消息来源与任务固定机均持久化在[账本 v72](design/ledger-v72.md) 原生结构中（`desktop_client` 表及 `desktop_no_rebind` 触发器、`message.origin_json`、`input.origin_json`、`task.machine_uid`），不再新建第二套机器表，也不再使用任何 v71 临时 `setting` 旁路。从 v71 升级前请先按[生产运维手册](guide/operations.md)在独立空目录演练离线副本并留存完整备份与自动生成的 `ledger.before-v72.db`。回退到 v71 旧程序前须停服、核清在途工作并另存已升级的 v72 账本，再在独立目录使用匹配旧程序验证 `ledger.before-v72.db`，切勿用旧程序直接打开 v72 库或覆盖升级后的新增写入；新桌面端连接尚未升级的旧 Host 遇 `404` 时会自动保持兼容的仅控制台模式，已在运行的本地节点与普通浏览器不受影响。
+
 <a id="provider-probe"></a>
 
 ## 临时核对托管网关

@@ -31,17 +31,24 @@ import { LOGIN, MACHINE, until } from './stage.ts';
 const FAKE = join(import.meta.dirname, 'fake-claude.mjs');
 // The stand-in for `claude setup-token`: the code it takes and the token it prints.
 const FAKE_LOGIN = join(import.meta.dirname, 'fake-claude-login.mjs');
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
-  if (url.origin !== 'https://api.anthropic.com') return nativeFetch(input, init);
-  if (url.pathname === '/v1/models') {
-    return Promise.resolve(Response.json({ data: [{ id: '<模型名>', display_name: '<模型名>' }] }));
+  if (LOOPBACK_HOSTS.has(url.hostname)) return nativeFetch(input, init);
+  if (url.origin === 'https://registry.npmjs.org') {
+    return Promise.resolve(Response.json({ version: '1.6.0' }));
   }
-  if (url.pathname === '/v1/messages') {
-    return Promise.resolve(Response.json({}, { headers: { 'anthropic-ratelimit-unified-7d-utilization': '0.5' } }));
+  if (url.origin === 'https://api.anthropic.com') {
+    if (url.pathname === '/v1/models') {
+      return Promise.resolve(Response.json({ data: [{ id: '<模型名>', display_name: '<模型名>' }] }));
+    }
+    if (url.pathname === '/v1/messages') {
+      return Promise.resolve(Response.json({}, { headers: { 'anthropic-ratelimit-unified-7d-utilization': '0.5' } }));
+    }
+    return Promise.reject(new Error(`Unexpected Anthropic request in smoke test: ${url.pathname}`));
   }
-  return Promise.reject(new Error(`Unexpected Anthropic request in smoke test: ${url.pathname}`));
+  return Promise.reject(new Error(`Loopback-only console-stage guard blocked external request: ${url.origin}${url.pathname}`));
 };
 export const STAGE_LOGIN_CODE = 'smoke-code#smoke-state';
 const USER = { actor: 'test' };
@@ -814,6 +821,10 @@ try {
     project: projectId,
     neighbour,
     login: ('/login#' + service.auth.createLink().credential),
+    extraLogins: [
+      '/login#' + service.auth.createLink().credential,
+      '/login#' + service.auth.createLink().credential,
+    ],
     work: work.id,
     reported: reported.id,
     running: running.id,

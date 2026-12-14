@@ -53,7 +53,7 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 ## Upgrade with a recovery point
 
-Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
+Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema. Desktop device binding, in-app local execution, and per-message origin records live in ledger schema 72 (upgrading from v71 saves `ledger.before-v72.db`); older Host binaries refuse to open a v72 ledger, while a newer Desktop client degrades cleanly to console-only mode against an older Host.
 
 **Switching between v1.6.2 and v1.6.3**
 

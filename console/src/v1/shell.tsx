@@ -45,6 +45,11 @@ import { AgentIdentityDialog } from './sidebar/agent-identity-picker.tsx';
 import { SidebarAgentTree } from './sidebar/sidebar-agent-tree.tsx';
 import { DissolveGroupDialog, SidebarGroupNameDialog, type SidebarGroupDialogState } from './sidebar/sidebar-group-dialogs.tsx';
 import { useSidebarOrganization } from './sidebar/use-sidebar-organization.ts';
+import {
+  DesktopDeviceSidebarTrigger,
+  DesktopExecutionDialog,
+  useDesktopDialogTrigger,
+} from './desktop-device/device-control.tsx';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 const SIDEBAR_WIDTH_KEY = 'tycho.v1.sidebarWidth';
@@ -216,10 +221,15 @@ export function V1Shell() {
   const [identityTarget, setIdentityTarget] = useState<SidebarProject | null>(null);
   const [groupDialog, setGroupDialog] = useState<SidebarGroupDialogState | null>(null);
   const [dissolveTarget, setDissolveTarget] = useState<{ category: string; count: number } | null>(null);
-  const overlayOpen = paletteOpen || creatingAgent || identityTarget !== null || groupDialog !== null || dissolveTarget !== null;
+  const [desktopDialogOpen, setDesktopDialogOpen] = useState(false);
+  const overlayOpen = paletteOpen || creatingAgent || desktopDialogOpen || identityTarget !== null || groupDialog !== null || dissolveTarget !== null;
   const { inDrawer, drawerOpen, setDrawerOpen, drawerRef } = useNavigationDrawer(overlayOpen);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const sidebarOrg = useSidebarOrganization();
+  useDesktopDialogTrigger(() => {
+    dialogInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDesktopDialogOpen(true);
+  });
 
   // Keep `:root[data-ui="v1"]` locked before first paint and synchronize the active color scheme.
   useLayoutEffect(() => {
@@ -570,7 +580,11 @@ export function V1Shell() {
           <Icon className="size-[15px] flex-none" strokeWidth={1.65} aria-hidden="true" />{label}
         </NavLink>)}
       </nav>
-      {(!inDrawer || drawerOpen) && <div className="flex-none px-2 pb-2">
+      {(!inDrawer || drawerOpen) && <div className="flex flex-none flex-col gap-1.5 px-2 pb-2">
+        <DesktopDeviceSidebarTrigger onOpen={(trigger) => {
+          setDrawerOpen(false);
+          openShellDialog(setDesktopDialogOpen, trigger);
+        }} />
         <AccountQuotaPopover container={container} onNavigate={() => setDrawerOpen(false)} />
       </div>}
       {/* Streamlined chrome footer: borderless theme switcher & compact locale toggle */}
@@ -725,6 +739,13 @@ export function V1Shell() {
           target={dissolveTarget}
           onClose={() => setDissolveTarget(null)}
           onConfirmDissolve={sidebarOrg.dissolveGroup}
+        />
+        <DesktopExecutionDialog
+          open={desktopDialogOpen}
+          onClose={() => {
+            setDesktopDialogOpen(false);
+            dialogInvoker.current?.focus();
+          }}
         />
       </div>
     </V1MobileNavContext>

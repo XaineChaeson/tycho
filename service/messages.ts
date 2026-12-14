@@ -6,8 +6,8 @@ import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import type { LedgerPolicy } from './ledger-policy.ts';
-import { serializeMessagePayload } from '../shared/composer-references.ts';
-import type { ComposerReference } from '../shared/composer-references.ts';
+import { serializeMessagePayload, type ComposerReference } from '../shared/composer-references.ts';
+import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { OWNER_CHANNELS, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
@@ -572,7 +572,7 @@ export function createMessages(
       attachmentIds?: readonly string[];
       references?: readonly ComposerReference[];
       replyToExternalId?: string | null;
-      taskIntent?: unknown;
+      taskIntent?: unknown; senderOrigin?: VerifiedOriginSnapshot;
       // Trusted internal causal `accepted_event.id` ONLY; never populated from untrusted body text.
       causationId?: string | null;
     }) {
@@ -636,8 +636,8 @@ export function createMessages(
         const id = ulid();
         const at = nowIso();
         db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id, origin_json)
+           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           at,
           fields.channel,
@@ -649,7 +649,7 @@ export function createMessages(
           basis,
           attachmentsJson,
           fields.replyToExternalId ?? null,
-          allowed ? leadId : null,
+          allowed ? leadId : null, fields.senderOrigin ? JSON.stringify(fields.senderOrigin) : null,
         );
         if (allowed && fields.projectId !== undefined && options.policy) {
           const origin = options.policy.inferLegacyOrigin({

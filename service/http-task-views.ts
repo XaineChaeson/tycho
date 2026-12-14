@@ -21,6 +21,7 @@ import { workSummaries, type WorkSummary } from './work-summary.ts';
 import { runErrorView } from './run-view.ts';
 import { reportFilesOf } from './reports.ts';
 import { sendJson } from './http-response.ts';
+import { hydrateTaskInputsWithOrigin } from './message-origin.ts';
 import type { ExecutionModel } from './ledger-run-queries.ts';
 
 export interface TaskAssignment {
@@ -56,7 +57,9 @@ interface TaskViewOptions {
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
     'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
     'workerModel' | 'workerModelVersion' | 'workerPendingRound' | 'queuedInputMeta'
+    | 'readTaskInputOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'
   > & Parameters<typeof landableOf>[0];
+  isMachineConnected?: (machineId: string) => boolean;
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
   logins: Pick<Logins, 'get'>;
@@ -684,10 +687,13 @@ export function createTaskViews(options: TaskViewOptions) {
       }),
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
       inputs: (() => {
-        const list = ledger.listInputs(taskId);
+        const list = hydrateTaskInputsWithOrigin(ledger.listInputs(taskId), taskId, task.project_id, {
+        ledger: ledger as Ledger,
+        isMachineConnected: options.isMachineConnected,
+      });
         const hasQueued = list.some((input) => input.state === 'queued');
         const meta = hasQueued ? ledger.queuedInputMeta(taskId) : null;
-        return list.map(({ origin_json: _origin, worker_model_json: _choice, ...input }) => {
+        return list.map((input) => {
           if (input.state !== 'queued') return input;
           const info = meta?.get(input.id);
           return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? input.kind ?? 'followup' };

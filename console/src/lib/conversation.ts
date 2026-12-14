@@ -27,7 +27,7 @@ import type { ConversationCard } from './conversation-card-rows';
 export type Item =
   | ConversationCard
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; queued?: boolean; receipt?: Message['router_receipt']; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; queued?: boolean; receipt?: Message['router_receipt']; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; senderOrigin?: Message['sender_origin']; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
   // A cross-project message another project's Router sent here (project-sessions §4): a card,
   // not the owner's words; `body` is the wrapper and message with the metadata line taken off,
@@ -215,6 +215,7 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
       text: row.text,
       ...attachmentsOf(row.attachments, row.expired_attachment_ids),
       ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined),
+      ...(row.sender_origin ? { senderOrigin: row.sender_origin } : {}),
       ...trajectory,
       ...at(row.created_at),
     };
@@ -256,6 +257,7 @@ function dedupeMessages(messages: Iterable<Message>): Message[] {
         expired_attachment_ids: prev.expired_attachment_ids,
       } : {}),
       ...(row.references === undefined && prev.references !== undefined ? { references: prev.references } : {}),
+      ...(row.sender_origin === undefined && prev.sender_origin !== undefined ? { sender_origin: prev.sender_origin } : {}),
     });
   }
   return [...byId.values()].sort((a, b) => compareId(a.id, b.id));

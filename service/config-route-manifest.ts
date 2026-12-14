@@ -129,6 +129,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/admissions/reject': { kind: 'action_card', cardKind: 'admit_device_or_machine' },
   'POST /api/console-sessions/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/console-sessions/revoke-others': { kind: 'action_card', cardKind: 'manage_console_sessions' },
+  'POST /api/desktop/devices/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/pools': { kind: 'action_card', cardKind: 'pool_create_with_token' },
   'POST /api/pools/:id/token/rotate': { kind: 'action_card', cardKind: 'pool_token_manage' },
   'DELETE /api/pools/:id/token': { kind: 'action_card', cardKind: 'pool_token_manage' },
@@ -211,4 +212,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/action-cards/:id/submit': { kind: 'exempt', reason: 'Owner browser-only ticket-bound secret/action submission gate' },
   'POST /api/action-cards/:id/complete': { kind: 'exempt', reason: 'Owner browser-only ticket-bound interactive flow completion gate' },
   'POST /api/action-cards/:id/cancel': { kind: 'exempt', reason: 'Owner cancellation gate for open/in-progress action cards' },
+  'POST /api/desktop/bind/challenge': { kind: 'exempt', reason: 'Owner console session handshake ticket for native Desktop identity binding' },
+  'POST /api/desktop/device/action-ticket': { kind: 'exempt', reason: 'Owner console session single-use ticket for explicit Desktop local execution opt-in' },
+  'POST /api/desktop/device/disable': { kind: 'exempt', reason: 'Owner disable gate for Desktop local execution mode on current session' },
 };

@@ -9,7 +9,9 @@ import { dshCustomStarterTier, dshProvider } from '../../adapters/dsh-provider.t
 import { takesTypedLogin, typedLoginRefusal } from '../../shared/logins.ts';
 import type { AccountInput } from '../accounts.ts';
 import { assertNoSecretMaterial } from '../config-registry.ts';
+import { DesktopAuthError } from '../desktop-devices.ts';
 import { InputError } from '../errors.ts';
+import { HttpError } from '../http-response.ts';
 import type { ActionCardKind, ActionCardRecord } from '../../shared/config-parity.ts';
 import type { AccountsOps } from './util.ts';
 import {
@@ -180,15 +182,37 @@ export function directCardHandlers(services: CardServices): Partial<Record<Actio
     },
 
     manage_console_sessions(card, payload, actor): CardSubmitOutcome {
-      const auth = serviceOf(services.auth, '控制台登录');
       const caller = actor.startsWith('console:') ? actor.slice('console:'.length) : '';
+      const desktopTarget =
+        payload.op === 'revoke_desktop'
+        || typeof payload.desktop_install_id === 'string'
+        || typeof payload.install_id === 'string'
+        || typeof card.params.desktop_install_id === 'string'
+        || typeof card.params.install_id === 'string';
+      if (desktopTarget) {
+        const installId = idFrom(card, payload, 'desktop_install_id', 'install_id');
+        const desktop = serviceOf(services.desktopDevices, '桌面端设备管理');
+        try {
+          const result = desktop.revokeDesktopClient(installId, actorCtx(actor));
+          services.onDesktopRevoked?.({
+            installId: result.device.install_id,
+            revokedSessionIds: result.revokedSessionIds,
+            revokedMachineId: result.revokedMachineId,
+          });
+          return caller && result.revokedSessionIds.includes(caller) ? { clear_session_cookie: true } : {};
+        } catch (err) {
+          if (err instanceof DesktopAuthError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+      }
+      const auth = serviceOf(services.auth, '控制台登录');
       if (payload.op === 'revoke_others') {
         auth.revokeOthers(caller, actorCtx(actor));
         return {};
       }
       const id = idFrom(card, payload, 'session_id', 'id');
       if (!auth.revokeSession(id, actorCtx(actor))) throw new InputError('这台设备已经退出');
-      return {};
+      return caller && id === caller ? { clear_session_cookie: true } : {};
     },
 
     pool_create_with_token(_card, payload, actor): CardSubmitOutcome {

@@ -14,6 +14,7 @@ import { taskQuery } from '@/lib/queries';
 import type { TaskInput, TaskPage as TaskPageData } from '@/lib/types';
 import { formatWorkerModel } from './chat/chat-choice';
 import { TaskInputBody } from './work/task-input-renderer';
+import { MessageOriginBadge } from './desktop-device/origin-hint.tsx';
 
 export function QueuedInputCard({
   taskId,
@@ -126,6 +127,7 @@ export function QueuedInputCard({
               </span>
             );
           })() : null}
+          <MessageOriginBadge origin={input.sender_origin} />
         </div>
         {!editing ? (
           <div className="flex flex-wrap items-center gap-1">

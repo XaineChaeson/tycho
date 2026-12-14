@@ -392,6 +392,18 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // Desktop thin-shell release metadata & allowlisted binary downloads (anonymous, same-origin verified).
     'GET /api/desktop/latest',
     'GET /api/desktop/download/:name',
+    // Desktop installation binding, in-app local execution opt-in, and scoped private runtime bootstrap.
+    // Anonymous native-client routes require a single-use short-lived action/bind ticket + install_secret.
+    'GET /api/desktop/device',
+    'GET /api/desktop/devices',
+    'POST /api/desktop/bind/challenge',
+    'POST /api/desktop/bind/complete',
+    'POST /api/desktop/device/action-ticket',
+    'POST /api/desktop/device/link-existing',
+    'POST /api/desktop/device/disable',
+    'POST /api/desktop/devices/:id/revoke',
+    'POST /api/desktop/runtime/info',
+    'POST /api/desktop/runtime/package',
     // Logical-account priority slots, aliases, batch login updates, themes, and fleet CLI updaters.
     'PUT /api/dispatch/slots',
     'PUT /api/logins/alias',
