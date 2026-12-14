@@ -1,7 +1,7 @@
 // Real-browser Playwright E2E suite for Tycho Desktop device identity, in-app local execution
 // opt-in/approval/rejection/disable, browser non-inference hint, two alternating desktop devices
 // in the same topic, and Settings -> Security revocation against a real isolated Host service.
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -32,6 +32,11 @@ async function startStage(): Promise<Stage> {
     if (line.startsWith('{')) return JSON.parse(line) as Stage;
   }
   throw new Error(`stage service exited early with code ${child.exitCode}`);
+}
+
+function hmacProof(installSecret: string, action: string, ticket: string, installId: string): string {
+  const secretHash = createHash('sha256').update(installSecret).digest('hex');
+  return createHmac('sha256', secretHash).update(`tycho-desktop-v1:${action}:${ticket}:${installId}`).digest('hex');
 }
 
 async function openSignedInContext(
@@ -262,7 +267,7 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
     body: JSON.stringify({
       ticket: enableTicketA,
       install_id: desktopA.installId,
-      install_secret: desktopA.installSecret,
+      proof: hmacProof(desktopA.installSecret, 'enable_execution', enableTicketA, desktopA.installId),
       node_id: desktopA.nodeId,
       node_token: claimed.token,
     }),
@@ -342,6 +347,63 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
   await expect(confirm).toBeVisible();
   await confirm.getByRole('button', { name: '确认撤销' }).click();
   await expect(macRow).toHaveCount(0);
+
+  // O-01: MAC-HOME-02's previously bound console session MUST immediately return 401!
+  const revokedSessionRes = await sessionB.context.request.get('/api/desktop/device');
+  expect(revokedSessionRes.status()).toBe(401);
+
+  // O-01: Attempting to bind the revoked install_id on a fresh session returns 403 DEVICE_REVOKED (never resurrects).
+  const freshChallenge = await sessionA.page.evaluate(async () => {
+    const res = await fetch('/api/desktop/bind/challenge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    return { status: res.status, data: (await res.json()) as { ticket?: string } };
+  });
+  expect(freshChallenge.status).toBe(201);
+  const resurrectRes = await fetch(`${stage.url}/api/desktop/bind/complete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ticket: freshChallenge.data.ticket,
+      install_id: desktopB.installId,
+      proof: hmacProof(desktopB.installSecret, 'bind', freshChallenge.data.ticket!, desktopB.installId),
+      device_label: desktopB.deviceLabel,
+      platform: desktopB.platform,
+      arch: desktopB.arch,
+      app_version: '0.2.6',
+    }),
+  });
+  expect(resurrectRes.status).toBe(409); // sessionA already bound to desktopA (SESSION_ALREADY_BOUND) or 403 DEVICE_REVOKED on unbound session
+  const resurrectBody = (await resurrectRes.json()) as { error_code?: string };
+  expect(resurrectBody.error_code).toBe('SESSION_ALREADY_BOUND');
+
+  // Also prove 403 DEVICE_REVOKED on a fresh unbound browser session (sessionBrowser).
+  const browserChallenge = await sessionBrowser.page.evaluate(async () => {
+    const res = await fetch('/api/desktop/bind/challenge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    return (await res.json()) as { ticket: string };
+  });
+  const revokedRes = await fetch(`${stage.url}/api/desktop/bind/complete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ticket: browserChallenge.ticket,
+      install_id: desktopB.installId,
+      proof: hmacProof(desktopB.installSecret, 'bind', browserChallenge.ticket, desktopB.installId),
+      device_label: desktopB.deviceLabel,
+      platform: desktopB.platform,
+      arch: desktopB.arch,
+      app_version: '0.2.6',
+    }),
+  });
+  expect(revokedRes.status).toBe(403);
+  const revokedBody = (await revokedRes.json()) as { error_code?: string };
+  expect(revokedBody.error_code).toBe('DEVICE_REVOKED');
 
   // 7. Disable local execution on Desktop A via V1ConfirmDialog.
   await sessionA.page.locator('[data-slot="desktop-device-trigger"]').first().click();

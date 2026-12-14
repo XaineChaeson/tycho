@@ -1020,7 +1020,7 @@ export function createDispatcher(options: DispatcherOptions) {
     let run: RunRow;
     try {
       run = ledger.createRun(task.id, { login, machine, snapshot, expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
-        failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+        failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}), ...(options.connected ? { isMachineConnected: options.connected } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.

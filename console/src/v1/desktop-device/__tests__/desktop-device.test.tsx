@@ -31,6 +31,7 @@ function clearDesktopGlobals() {
   delete w.__TYCHO_DESKTOP_VERSION__;
   delete w.__TYCHO_DESKTOP_DEVICE_STATE__;
   delete w.__TYCHO_DESKTOP_BIND__;
+  delete w.__TYCHO_DESKTOP_RESET_IDENTITY__;
   delete w.__TYCHO_DESKTOP_ENABLE_EXECUTION__;
   delete w.__TYCHO_DESKTOP_RETRY_EXECUTION__;
   delete w.__TYCHO_DESKTOP_DISABLE_EXECUTION__;
@@ -335,4 +336,56 @@ test('older Host returning 404 degrades gracefully without alerts, and Security 
       body: {},
     }),
   );
+});
+
+test('revoked desktop shows one-way revocation alert and explicit reset-identity re-pair flow', async () => {
+  const triggered: Array<{ fn: string; args: unknown[] }> = [];
+  const w = window as unknown as Record<string, unknown>;
+  w.__TYCHO_DESKTOP__ = true;
+  w.__TYCHO_DESKTOP_VERSION__ = '0.2.6';
+  w.__TYCHO_DESKTOP_BIND__ = (ticket: string) => triggered.push({ fn: 'bind', args: [ticket] });
+  w.__TYCHO_DESKTOP_RESET_IDENTITY__ = (ticket: string) => triggered.push({ fn: 'reset', args: [ticket] });
+
+  const revokedState = {
+    stage: 'revoked',
+    bound: false,
+    device_label: 'WIN-STOLEN-01',
+    platform: 'win32',
+    arch: 'x64',
+    app_version: '0.2.6',
+    existing_node_detected: false,
+    join_code: null,
+    join_machine_name: null,
+    join_expires_at: null,
+    machine_id: null,
+    error: '该桌面端登记已被撤销',
+    updated_at: 10,
+  };
+  w.__TYCHO_DESKTOP_DEVICE_STATE__ = revokedState;
+
+  const { user } = open(`#/agents/${AGENT_ID}/chat`, (call) => {
+    if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: [makeAgent()] };
+    if (call.path.startsWith('/api/desktop/device') && call.method === 'GET') {
+      return { device: null };
+    }
+    if (call.path === '/api/desktop/bind/challenge' && call.method === 'POST') {
+      return { ticket: TICKET_BIND, expires_at: '2099-01-01T00:00:00Z' };
+    }
+  });
+
+  act(() => {
+    window.dispatchEvent(new CustomEvent(DESKTOP_DEVICE_EVENT, { detail: revokedState }));
+  });
+
+  const trigger = await screen.findByRole('button', { name: /WIN-STOLEN-01/ });
+  expect(trigger).toHaveAttribute('data-desktop-stage', 'revoked');
+  expect(trigger).toHaveTextContent('设备已撤销');
+
+  await user.click(trigger);
+  const dialog = document.querySelector('dialog[data-slot="desktop-execution-dialog"][open]') as HTMLDialogElement | null;
+  expect(dialog).not.toBeNull();
+  expect(within(dialog!).getByRole('alert')).toHaveTextContent('永久撤销');
+
+  await user.click(within(dialog!).getByRole('button', { name: '重置本机身份并重新配对' }));
+  await waitFor(() => expect(triggered).toContainEqual({ fn: 'reset', args: [TICKET_BIND] }));
 });

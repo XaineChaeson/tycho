@@ -9,6 +9,7 @@ import { isTychoDesktop } from './utils';
 interface TychoDesktopDeviceWindow {
   __TYCHO_DESKTOP_DEVICE_STATE__?: DesktopBridgeState | null;
   __TYCHO_DESKTOP_BIND__?: (ticket: string) => void;
+  __TYCHO_DESKTOP_RESET_IDENTITY__?: (ticket: string) => void;
   __TYCHO_DESKTOP_ENABLE_EXECUTION__?: (ticket: string, mode: 'join' | 'reuse', bootstrapTicket?: string) => void;
   __TYCHO_DESKTOP_RETRY_EXECUTION__?: (ticket: string, bootstrapTicket?: string) => void;
   __TYCHO_DESKTOP_DISABLE_EXECUTION__?: () => void;
@@ -42,6 +43,16 @@ export function triggerDesktopBind(ticket: string): void {
     win.__TYCHO_DESKTOP_BIND__(ticket);
   } else {
     window.location.assign(`tycho-desktop://bind?ticket=${encodeURIComponent(ticket)}`);
+  }
+}
+
+export function triggerDesktopResetIdentity(ticket: string): void {
+  const win = desktopWindow();
+  if (!win) return;
+  if (typeof win.__TYCHO_DESKTOP_RESET_IDENTITY__ === 'function') {
+    win.__TYCHO_DESKTOP_RESET_IDENTITY__(ticket);
+  } else {
+    window.location.assign(`tycho-desktop://reset-identity?ticket=${encodeURIComponent(ticket)}`);
   }
 }
 
@@ -147,7 +158,7 @@ export function useDesktopDeviceBridge(projectId?: string) {
     const onBridge = (event: Event) => {
       const detail = (event as CustomEvent<DesktopBridgeState | null>).detail ?? null;
       setBridge(detail);
-      if (detail && ['console_only', 'ready', 'offline', 'rejected', 'error'].includes(detail.stage)) {
+      if (detail && ['console_only', 'ready', 'offline', 'rejected', 'revoked', 'error'].includes(detail.stage)) {
         void client.invalidateQueries({ queryKey: ['desktop-device'] });
         void client.invalidateQueries({ queryKey: ['desktop-devices'] });
       }
@@ -238,6 +249,21 @@ export function useDesktopDeviceBridge(projectId?: string) {
     }
   }, [client]);
 
+  const resetIdentity = useCallback(async () => {
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const res = await privatePost<{ ticket: string }>('/api/desktop/bind/challenge', {});
+      if (typeof res.ticket === 'string' && res.ticket.length === 64) {
+        triggerDesktopResetIdentity(res.ticket);
+      }
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }, []);
+
   const disableExecution = useCallback(async () => {
     setActionBusy(true);
     setActionError(null);
@@ -269,6 +295,7 @@ export function useDesktopDeviceBridge(projectId?: string) {
     refetch: query.refetch,
     enableExecution,
     retryExecution,
+    resetIdentity,
     approveAdmission,
     rejectAdmission,
     disableExecution,

@@ -1014,17 +1014,12 @@ export function createHttp(options: HttpOptions) {
   const isMachineConnected = (machineId: string): boolean => options.nodes?.connected(machineId) ?? false;
   const desktopDevices = createDesktopDevices({ ledger, isMachineConnected, now: options.now });
   const desktopHttp = createDesktopDeviceHandlers({
-    desktopDevices,
-    readJson,
-    desktopReleasesDir: () => {
-      const base = options.dataDir ?? options.releases?.dataDir;
-      return base ? join(base, 'desktop-releases') : null;
-    },
-    nameIsSafe,
-    hostVersion: () => options.releases.version,
-    hostUpdate: options.hostUpdate,
-    nodeRelease: options.nodeRelease,
+    desktopDevices, readJson, nameIsSafe, hostVersion: () => options.releases.version,
+    desktopReleasesDir: () => { const base = options.dataDir ?? options.releases?.dataDir; return base ? join(base, 'desktop-releases') : null; },
+    hostUpdate: options.hostUpdate, nodeRelease: options.nodeRelease,
     onDeviceChange: () => stream.publish('changed', {}),
+    onDeviceRevoked: ({ revokedSessionIds, revokedMachineId }) => { auth.evictSessions(revokedSessionIds); for (const sid of revokedSessionIds) stream.detach(sid); if (revokedMachineId) options.nodes?.leave(revokedMachineId); },
+    clearSessionCookie: (outside) => auth.clearCookie(outside),
   });
   const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir, isMachineConnected);
 

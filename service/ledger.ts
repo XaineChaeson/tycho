@@ -7059,7 +7059,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         dispatchNow?: number;
         loginVersion?: string;
         failoverOf?: string;
-        sameExecutor?: SameExecutor;
+        sameExecutor?: SameExecutor; isMachineConnected?: (machineId: string) => boolean;
         placedBy?: PlacedBy;
         executionDecision?: {
           decision: ExecutionDecision;
@@ -7222,7 +7222,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const publisher=hostInstanceId(dirname(path));
             if (!('id' in publisher)) throw new InputError(publisher.problem);
             return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
-          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: () => true }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: fields.isMachineConnected ?? ((mid) => mid === machine.id) }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
           independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
           owner_accept_required: task.owner_accept_required === 1,
           placement_pool_id: machine.poolId ?? null,

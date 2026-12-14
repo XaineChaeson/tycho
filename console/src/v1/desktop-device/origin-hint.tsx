@@ -16,6 +16,22 @@ export function ComposerOriginHint({ agentId }: { agentId: string }) {
   const projectState = device?.project_state ?? device?.execution_state ?? 'console_only';
   const machineName = device?.machine_id ?? bridge?.machine_id;
 
+  if (bridge?.stage === 'revoked') {
+    return (
+      <button
+        type="button"
+        data-slot="composer-origin-hint"
+        data-origin-state="revoked"
+        onClick={openDesktopExecutionDialog}
+        className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2 text-[11px] text-[var(--state-failed)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:min-h-6"
+      >
+        <Laptop className="size-3 flex-none" strokeWidth={1.7} aria-hidden="true" />
+        <span>{t('v1.desktop.statusDeviceRevoked')}</span>
+        <span className="font-medium underline underline-offset-2">{t('v1.desktop.resetIdentityShort')}</span>
+      </button>
+    );
+  }
+
   if (projectState === 'ready' && machineName) {
     return (
       <button

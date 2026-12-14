@@ -36,10 +36,21 @@ export const VERIFIED_ORIGIN_KINDS = [
   'trigger',
   'internal',
   'project',
+  'mixed',
   'unknown',
 ] as const;
 
 export type VerifiedOriginKind = (typeof VERIFIED_ORIGIN_KINDS)[number];
+
+export const DESKTOP_ERROR_CODES = {
+  DEVICE_REVOKED: 'DEVICE_REVOKED',
+  SESSION_ALREADY_BOUND: 'SESSION_ALREADY_BOUND',
+  POOL_NODE_NOT_PERSONAL_DEVICE: 'POOL_NODE_NOT_PERSONAL_DEVICE',
+  ORIGIN_MACHINE_NOT_AUTHORIZED: 'ORIGIN_MACHINE_NOT_AUTHORIZED',
+  RATE_LIMITED: 'RATE_LIMITED',
+} as const;
+
+export type DesktopErrorCode = (typeof DESKTOP_ERROR_CODES)[keyof typeof DESKTOP_ERROR_CODES];
 
 export const DESKTOP_ACTION_KINDS = [
   'enable_execution',
@@ -173,6 +184,10 @@ export function isValidTicket(value: unknown): value is string {
   return isValidHexSecret(value);
 }
 
+export function isValidHmacProof(value: unknown): value is string {
+  return isValidHexSecret(value);
+}
+
 export function isValidAppVersion(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 48 && APP_VERSION_RE.test(value.trim());
 }
@@ -264,6 +279,9 @@ export function renderWorkerInputOriginLine(ctx: WorkerInputOriginContext | unde
   }
   if (ctx.kind === 'browser') {
     return `[来源设备：浏览器/网页端（无已验证本机绑定），注意：若补充指令提及“本机”，请勿默认当作当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）]`; // i18n-ignore
+  }
+  if (ctx.kind === 'mixed') {
+    return `[来源设备：混合多端回合（包含不同发送设备，无法归属为单一“本机”），注意：禁止将当前 Worker 执行机（${ctx.worker_machine_id ?? '未知'}）或首条消息设备当作默认“本机”]`; // i18n-ignore
   }
   return null;
 }

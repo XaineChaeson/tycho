@@ -1,5 +1,6 @@
 import type { Ledger } from './ledger.ts';
 import type { RecoveryChatRow } from './message-recovery.ts';
+import { resolveOriginForProject } from './message-origin.ts';
 
 const CHAT_RECOVERY_MESSAGES = 12;
 const CHAT_RECOVERY_BYTES = 12 * 1024;
@@ -7,12 +8,13 @@ const HEADING = '## 当前话题的近期对话（账本历史，仅供理解本
 const OMITTED = '更早或超限的问答见控制台当前话题的聊天记录。未结事项仍按下文的任务、待核实请求或未闭合要求查询。';
 
 export function recentRouterChat(
-  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'> & Partial<Pick<Ledger, 'readMessageOrigins'>>,
+  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'> & Partial<Pick<Ledger, 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'>>,
   projectId: string,
   segmentId: string,
   leadId: string | null,
   materialBytes: number,
   clean: (text: string) => string,
+  isMachineConnected?: (machineId: string) => boolean,
 ): { text: string; omitted: boolean; included: Set<string> } | null {
   const limit = Math.min(CHAT_RECOVERY_BYTES, Math.floor(materialBytes / 4));
   const rows = ledger.recoveryChatRows(projectId, segmentId, leadId, CHAT_RECOVERY_MESSAGES + 1, limit);
@@ -42,13 +44,33 @@ export function recentRouterChat(
       omitted = true;
       break;
     }
+    const canLiveResolve = Boolean(ledger.listMachines && ledger.machineRange && ledger.machineAllowedInRange);
     const formatInput = (row: RecoveryChatRow): string => {
       const origin = origins.get(row.id);
       const body = clean(row.text!);
       if (origin?.kind === 'desktop') {
         const label = origin.device_label ?? 'Tycho 桌面端';
-        const nodeTag = origin.machine_name ? ` / 节点 ${origin.machine_name}` : ' / 仅控制台';
-        return `[来源: ${label}${nodeTag}] ${body}`;
+        if (canLiveResolve) {
+          const resolved = resolveOriginForProject(origin, projectId, {
+            ledger: {
+              listMachines: ledger.listMachines!,
+              machineRange: ledger.machineRange!,
+              machineAllowedInRange: ledger.machineAllowedInRange!,
+            },
+            isMachineConnected,
+          });
+          const statusTag = resolved.state === 'revoked_or_superseded'
+            ? ' / 原设备登记已失效（禁止回退同名新机）'
+            : resolved.state === 'unauthorized_project'
+              ? ` / 节点 ${resolved.machine_id ?? ''}（未授权本项目）`
+              : resolved.state === 'console_only'
+                ? ' / 仅控制台'
+                : resolved.machine_id
+                  ? ` / 节点 ${resolved.machine_id}`
+                  : ' / 仅控制台';
+          return `[来源: ${label}${statusTag}] ${body}`;
+        }
+        return `[来源: ${label} / 仅控制台] ${body}`;
       }
       return body;
     };

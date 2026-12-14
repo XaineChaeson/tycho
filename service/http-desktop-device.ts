@@ -27,6 +27,8 @@ export interface DesktopHttpDeps {
     package: () => Promise<{ version: string; sha256: string; bytes: number; file: string } | { why: string }>;
   };
   onDeviceChange?: (installId: string) => void;
+  onDeviceRevoked?: (ev: { installId: string; revokedSessionIds: string[]; revokedMachineId: string | null }) => void;
+  clearSessionCookie?: (outside: boolean) => string;
 }
 
 export interface DesktopAsked {
@@ -41,15 +43,19 @@ export interface DesktopAuthedAsked extends DesktopAsked {
   visitor: ConsoleSession;
 }
 
-function rethrowDesktopError(err: unknown): never {
+function sendDesktopError(response: ServerResponse, err: unknown): void {
   if (err instanceof DesktopAuthError) {
-    throw new HttpError(err.status, err.message);
+    sendJson(response, err.status, {
+      error: err.message,
+      ...(err.code ? { error_code: err.code } : {}),
+    });
+    return;
   }
   throw err;
 }
 
 export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
-  const { desktopDevices, readJson, desktopReleasesDir, nameIsSafe, hostVersion, hostUpdate, nodeRelease, onDeviceChange } = deps;
+  const { desktopDevices, readJson, desktopReleasesDir, nameIsSafe, hostVersion, hostUpdate, nodeRelease, onDeviceChange, onDeviceRevoked, clearSessionCookie } = deps;
 
   async function desktopLatest({ response, url }: DesktopAsked): Promise<void> {
     const platform = url.searchParams.get('platform')?.trim() || '';
@@ -197,8 +203,12 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
   }
 
   function bindChallenge({ response, outside, visitor }: DesktopAuthedAsked): void {
-    const challenge = desktopDevices.createBindChallenge(visitor, outside);
-    sendJson(response, 201, challenge);
+    try {
+      const challenge = desktopDevices.createBindChallenge(visitor, outside);
+      sendJson(response, 201, challenge);
+    } catch (err) {
+      sendDesktopError(response, err);
+    }
   }
 
   async function bindComplete({ request, response, outside }: DesktopAsked): Promise<void> {
@@ -208,7 +218,7 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
       onDeviceChange?.(result.device.install_id);
       sendJson(response, 200, result);
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
     }
   }
 
@@ -218,7 +228,7 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
       const ticket = desktopDevices.createActionTicket(visitor, outside, body.action);
       sendJson(response, 201, ticket);
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
     }
   }
 
@@ -229,7 +239,7 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
       onDeviceChange?.(result.device.install_id);
       sendJson(response, 200, result);
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
     }
   }
 
@@ -239,13 +249,25 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
     sendJson(response, 200, result);
   }
 
-  function revokeDesktopClient({ response, params, visitor }: DesktopAuthedAsked): void {
+  function revokeDesktopClient({ response, params, outside, visitor }: DesktopAuthedAsked): void {
     try {
-      const device = desktopDevices.revokeDesktopClient(params[0] ?? '', { actor: `console:${visitor.id}` });
-      onDeviceChange?.(device.install_id);
-      sendJson(response, 200, { device });
+      const result = desktopDevices.revokeDesktopClient(params[0] ?? '', { actor: `console:${visitor.id}` });
+      onDeviceRevoked?.({
+        installId: result.device.install_id,
+        revokedSessionIds: result.revokedSessionIds,
+        revokedMachineId: result.revokedMachineId,
+      });
+      onDeviceChange?.(result.device.install_id);
+      if (result.revokedSessionIds.includes(visitor.id) && clearSessionCookie) {
+        response.setHeader('Set-Cookie', clearSessionCookie(outside));
+      }
+      sendJson(response, 200, {
+        device: result.device,
+        revoked_sessions: result.revokedSessionIds.length,
+        revoked_machine_id: result.revokedMachineId,
+      });
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
     }
   }
 
@@ -260,9 +282,11 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
         'runtime_bootstrap',
         body.install_id,
         body.install_secret,
+        body.proof,
       );
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
+      return;
     }
     const minNode = requiredNode(APP_ROOT);
     const held = nodeRelease === undefined ? { why: '这台主机当前未提供内置节点包' } : await nodeRelease.package();
@@ -291,9 +315,11 @@ export function createDesktopDeviceHandlers(deps: DesktopHttpDeps) {
         'runtime_bootstrap',
         body.install_id,
         body.install_secret,
+        body.proof,
       );
     } catch (err) {
-      rethrowDesktopError(err);
+      sendDesktopError(response, err);
+      return;
     }
     const held = nodeRelease === undefined ? { why: '这台主机当前未提供内置节点包' } : await nodeRelease.package();
     if ('why' in held) throw new HttpError(409, `主机没有可下发的发布包：${held.why}`);

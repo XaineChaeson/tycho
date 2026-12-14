@@ -592,13 +592,13 @@ test('runtime bootstrap endpoints require valid runtime_bootstrap action ticket 
   const downloaded = Buffer.from(await pkgRes.arrayBuffer());
   assert.deepEqual(downloaded, pkgBytes);
 
-  // Remote revoke unbinds the active session immediately.
+  // O-01: Remote revoke invalidates the bound session immediately (401 + Set-Cookie clear).
   const revokeRes = await fetch(`${app.url}/api/desktop/devices/${installId}/revoke`, {
     method: 'POST',
     headers: { Cookie: app.cookie, origin, 'content-type': 'application/json' },
     body: JSON.stringify({}),
   });
   assert.equal(revokeRes.status, 200);
-  const afterRevoke = (await (await app.get('/api/desktop/device')).json()) as { device: unknown };
-  assert.equal(afterRevoke.device, null);
+  const afterRevoke = await app.get('/api/desktop/device');
+  assert.equal(afterRevoke.status, 401);
 });

@@ -1,8 +1,9 @@
-// Minimal SQLite storage for Desktop client identities (`setting.desktop_clients`),
-// Console session ↔ Desktop installation bindings (on `setting.console_sessions`),
+// Minimal SQLite storage for Desktop client identities (per-device `setting` rows keyed by
+// `desktop_client:<install_id>` with transparent legacy `setting.desktop_clients` migration —
+// zero silent truncation cap and clean swap point for WP0's v72 `desktop_client` table),
+// Console session ↔ Desktop installation bindings, atomic revocation (sessions + node token),
 // indexed per-message / per-input verified origin reads, and task machine_uid pins.
-// Uses existing v71 `setting` and `change` tables — zero second machine registry and
-// zero DDL migration, preserving clean instant rollback to v1.6.4.
+// Stays on v71 schema here so WP0 stays the single owner of v72 DDL migrations.
 import {
   isValidInstallId,
   parseVerifiedOriginSnapshot,
@@ -13,8 +14,14 @@ import { nowIso, writeChange, type Db } from './db.ts';
 import { ulid } from './ids.ts';
 
 const CONSOLE_SESSIONS_KEY = 'console_sessions';
-const DESKTOP_CLIENTS_KEY = 'desktop_clients';
-const MAX_DESKTOP_CLIENTS = 200;
+const LEGACY_DESKTOP_CLIENTS_KEY = 'desktop_clients';
+const DESKTOP_CLIENT_KEY_PREFIX = 'desktop_client:';
+
+export interface DesktopRevokeResult {
+  record: DesktopClientRecord;
+  revokedSessionIds: string[];
+  revokedMachineId: string | null;
+}
 
 export interface StoredConsoleSession {
   id: string;
@@ -67,30 +74,69 @@ export function createDesktopLedgerStore(db: Db, write: <T>(fn: () => T) => T) {
   const listConsoleSessions = (): StoredConsoleSession[] =>
     readJsonSetting<StoredConsoleSession[]>(db, CONSOLE_SESSIONS_KEY, []);
 
-  const listDesktopClients = (): DesktopClientRecord[] => {
-    const raw = readJsonSetting<unknown>(db, DESKTOP_CLIENTS_KEY, []);
+  const isDesktopClientRecord = (item: unknown): item is DesktopClientRecord => (
+    Boolean(item)
+    && typeof item === 'object'
+    && isValidInstallId((item as DesktopClientRecord).install_id)
+    && typeof (item as DesktopClientRecord).secret_hash === 'string'
+  );
+
+  const clientKey = (installId: string): string => `${DESKTOP_CLIENT_KEY_PREFIX}${installId}`;
+
+  const readLegacyDesktopClients = (): DesktopClientRecord[] => {
+    const raw = readJsonSetting<unknown>(db, LEGACY_DESKTOP_CLIENTS_KEY, []);
     if (!Array.isArray(raw)) return [];
-    return raw.filter((item): item is DesktopClientRecord => (
-      Boolean(item)
-      && typeof item === 'object'
-      && isValidInstallId((item as DesktopClientRecord).install_id)
-      && typeof (item as DesktopClientRecord).secret_hash === 'string'
-    ));
+    return raw.filter(isDesktopClientRecord);
   };
 
-  function saveDesktopClients(records: DesktopClientRecord[]): void {
-    // Keep bounded: prune oldest unlinked revoked/console-only records if above ceiling.
-    let kept = records;
-    if (kept.length > MAX_DESKTOP_CLIENTS) {
-      kept = [...kept].sort((a, b) => {
-        const aLinked = a.machine_uid ? 1 : 0;
-        const bLinked = b.machine_uid ? 1 : 0;
-        if (aLinked !== bLinked) return bLinked - aLinked;
-        return b.last_seen_at.localeCompare(a.last_seen_at);
-      }).slice(0, MAX_DESKTOP_CLIENTS);
+  // Transparently promotes any v1 legacy array rows into per-device `desktop_client:<id>` rows
+  // inside an active write transaction so no device (especially revoked devices) is ever evicted.
+  const migrateLegacyClientsInTx = (): void => {
+    const legacyRow = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', LEGACY_DESKTOP_CLIENTS_KEY);
+    if (!legacyRow) return;
+    let parsed: unknown;
+    try { parsed = JSON.parse(legacyRow.value_json); } catch { parsed = []; }
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!isDesktopClientRecord(item)) continue;
+        const key = clientKey(item.install_id);
+        if (!db.get<{ key: string }>('SELECT key FROM setting WHERE key = ?', key)) {
+          writeJsonSetting(db, key, item);
+        }
+      }
     }
-    writeJsonSetting(db, DESKTOP_CLIENTS_KEY, kept);
-  }
+    db.run('DELETE FROM setting WHERE key = ?', LEGACY_DESKTOP_CLIENTS_KEY);
+  };
+
+  const listDesktopClients = (): DesktopClientRecord[] => {
+    const byId = new Map<string, DesktopClientRecord>();
+    for (const item of readLegacyDesktopClients()) byId.set(item.install_id, item);
+    const rows = db.all<{ value_json: string }>(
+      `SELECT value_json FROM setting WHERE key GLOB ?`,
+      `${DESKTOP_CLIENT_KEY_PREFIX}*`,
+    );
+    for (const row of rows) {
+      try {
+        const parsed: unknown = JSON.parse(row.value_json);
+        if (isDesktopClientRecord(parsed)) byId.set(parsed.install_id, parsed);
+      } catch {
+        // Ignore malformed row; never crash enumeration.
+      }
+    }
+    return [...byId.values()];
+  };
+
+  const getDesktopClient = (installId: string): DesktopClientRecord | undefined => {
+    if (!isValidInstallId(installId)) return undefined;
+    const direct = readJsonSetting<unknown>(db, clientKey(installId), null);
+    if (isDesktopClientRecord(direct)) return direct;
+    return readLegacyDesktopClients().find((each) => each.install_id === installId);
+  };
+
+  const saveDesktopClientRecord = (record: DesktopClientRecord): void => {
+    migrateLegacyClientsInTx();
+    writeJsonSetting(db, clientKey(record.install_id), record);
+  };
 
   return {
     listConsoleSessions,
@@ -152,28 +198,30 @@ export function createDesktopLedgerStore(db: Db, write: <T>(fn: () => T) => T) {
 
     listDesktopClients,
 
-    getDesktopClient(installId: string): DesktopClientRecord | undefined {
-      return listDesktopClients().find((each) => each.install_id === installId);
-    },
+    getDesktopClient,
 
     // Atomically upserts the Desktop client record AND binds it to the still-live Console session.
     // Returns false if the session disappeared before commit (e.g. concurrent logout/revoke).
+    // Refuses to silently overwrite a session already bound to a different installation or resurrect
+    // a revoked installation even under concurrent writes.
     upsertAndBindDesktopClient(
       sessionId: string,
       record: DesktopClientRecord,
       boundAt: string,
       ctx: StoreCtx,
-    ): boolean {
+    ): { ok: true } | { ok: false; reason: 'session_missing' | 'session_already_bound' | 'device_revoked' } {
       return write(() => {
         const sessions = listConsoleSessions();
         const target = sessions.find((each) => each.id === sessionId);
-        if (!target) return false;
-        const clients = listDesktopClients();
-        const exists = clients.some((each) => each.install_id === record.install_id);
-        const nextClients = exists
-          ? clients.map((each) => (each.install_id === record.install_id ? record : each))
-          : [...clients, record];
-        saveDesktopClients(nextClients);
+        if (!target) return { ok: false, reason: 'session_missing' };
+        if (target.desktop_install_id && target.desktop_install_id !== record.install_id) {
+          return { ok: false, reason: 'session_already_bound' };
+        }
+        const existing = getDesktopClient(record.install_id);
+        if (existing && existing.revoked_at !== null) {
+          return { ok: false, reason: 'device_revoked' };
+        }
+        saveDesktopClientRecord(record);
         const nextSessions = sessions.map((each) => (
           each.id === sessionId
             ? { ...each, desktop_install_id: record.install_id, desktop_bound_at: boundAt }
@@ -187,7 +235,7 @@ export function createDesktopLedgerStore(db: Db, write: <T>(fn: () => T) => T) {
           platform: record.platform,
           app_version: record.app_version,
         });
-        return true;
+        return { ok: true };
       });
     },
 
@@ -197,27 +245,87 @@ export function createDesktopLedgerStore(db: Db, write: <T>(fn: () => T) => T) {
       auditAction: string,
       auditDetail: Record<string, unknown>,
       ctx: StoreCtx,
-      unbindSessions = false,
     ): DesktopClientRecord | undefined {
       return write(() => {
-        const clients = listDesktopClients();
-        const existing = clients.find((each) => each.install_id === installId);
+        const existing = getDesktopClient(installId);
         if (!existing) return undefined;
         const updated: DesktopClientRecord = { ...existing, ...patch };
-        saveDesktopClients(clients.map((each) => (each.install_id === installId ? updated : each)));
-        if (unbindSessions) {
-          const sessions = listConsoleSessions();
-          const nextSessions = sessions.map((session) => {
-            if (session.desktop_install_id !== installId) return session;
-            const copy = { ...session };
-            delete copy.desktop_install_id;
-            delete copy.desktop_bound_at;
-            return copy;
-          });
-          writeJsonSetting(db, CONSOLE_SESSIONS_KEY, nextSessions);
-        }
+        saveDesktopClientRecord(updated);
         writeChange(db, auditAction, ctx, {}, { install_id: installId, ...auditDetail });
         return updated;
+      });
+    },
+
+    // O-01 atomic one-way revocation:
+    // 1. Permanently marks the Desktop installation `revoked_at = at` (never evicted or resurrected).
+    // 2. Deletes ALL Console sessions bound to this installation (`console.logout` audit).
+    // 3. Voids any linked active machine's `token_hash` + sets `left_at` (`machine.revoke` audit).
+    revokeDesktopClient(installId: string, at: string, ctx: StoreCtx): DesktopRevokeResult | undefined {
+      return write(() => {
+        const existing = getDesktopClient(installId);
+        if (!existing) return undefined;
+        const linkedMachineUid = existing.machine_uid;
+        const updated: DesktopClientRecord = {
+          ...existing,
+          execution_opt_in: false,
+          machine_uid: null,
+          revoked_at: existing.revoked_at ?? at,
+          last_seen_at: at,
+        };
+        saveDesktopClientRecord(updated);
+
+        // Invalidate ALL Console sessions bound to this revoked Desktop installation.
+        const sessions = listConsoleSessions();
+        const revokedSessionIds: string[] = [];
+        const remainingSessions: StoredConsoleSession[] = [];
+        for (const session of sessions) {
+          if (session.desktop_install_id === installId) {
+            revokedSessionIds.push(session.id);
+            writeChange(db, 'console.logout', ctx, {}, {
+              session_id: session.id,
+              device: session.device ?? '未知设备',
+              entry: session.outside ? 'outside' : 'inside',
+              desktop_install_id: installId,
+              reason: 'desktop_client_revoked',
+            });
+          } else {
+            remainingSessions.push(session);
+          }
+        }
+        if (revokedSessionIds.length > 0) {
+          writeJsonSetting(db, CONSOLE_SESSIONS_KEY, remainingSessions);
+        }
+
+        // Void the linked active machine's node_token immediately so its next poll/status fails 401.
+        let revokedMachineId: string | null = null;
+        if (linkedMachineUid) {
+          const machine = db.get<{ id: string; uid: string; node_id: string }>(
+            'SELECT id, uid, node_id FROM machine WHERE uid = ? AND left_at IS NULL',
+            linkedMachineUid,
+          );
+          if (machine) {
+            db.run(
+              `UPDATE machine SET token_hash = NULL, left_at = ?, left_reason = 'revoked',
+                 drain_at = COALESCE(drain_at, ?), updated_at = ? WHERE uid = ? AND left_at IS NULL`,
+              at, at, at, linkedMachineUid,
+            );
+            revokedMachineId = machine.id;
+            writeChange(db, 'machine.revoke', ctx, {}, {
+              machine_id: machine.id,
+              machine_uid: machine.uid,
+              at,
+              desktop_install_id: installId,
+              reason: 'desktop_client_revoked',
+            });
+          }
+        }
+
+        writeChange(db, 'desktop_client.revoke', ctx, {}, {
+          install_id: installId,
+          revoked_sessions: revokedSessionIds.length,
+          ...(revokedMachineId ? { revoked_machine_id: revokedMachineId } : {}),
+        });
+        return { record: updated, revokedSessionIds, revokedMachineId };
       });
     },
 

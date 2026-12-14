@@ -4,13 +4,14 @@ mod updater;
 
 use device::{
     complete_session_bind, current_device_label, current_platform_arch, default_data_dir,
-    default_prefix_dir, desktop_home_dir, find_existing_local_node, is_valid_hex,
-    link_existing_machine, load_or_create_identity, now_epoch_secs, DesktopBridgeState,
+    default_prefix_dir, desktop_home_dir, find_existing_local_node, find_managed_local_node,
+    is_valid_hex, link_existing_machine, load_or_create_identity, mark_identity_registered,
+    now_epoch_secs, reset_identity, write_managed_node_record, DesktopBridgeState,
 };
 use node_runtime::{
-    ensure_runtime_ready, installed_tycho_entry, parse_required_node_from_package_json,
-    perform_node_join, request_local_node_stop, resolve_existing_node, spawn_managed_node,
-    NodeJoinOutcome,
+    clear_managed_node_token_on_auth_failure, ensure_runtime_ready, installed_tycho_entry,
+    parse_required_node_from_package_json, perform_node_join, request_managed_node_stop,
+    resolve_existing_node, spawn_managed_node, NodeJoinOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -58,6 +59,9 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
   const isHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v);
   window.__TYCHO_DESKTOP_BIND__ = (ticket) => {
     if (isHex64(ticket)) window.location.assign(`tycho-desktop://bind?ticket=${ticket}`);
+  };
+  window.__TYCHO_DESKTOP_RESET_IDENTITY__ = (ticket) => {
+    if (isHex64(ticket)) window.location.assign(`tycho-desktop://reset-identity?ticket=${ticket}`);
   };
   window.__TYCHO_DESKTOP_ENABLE_EXECUTION__ = (ticket, mode, bootstrapTicket) => {
     if (!isHex64(ticket)) return;
@@ -249,6 +253,9 @@ pub enum DesktopIntent {
     Bind {
         ticket: String,
     },
+    ResetIdentity {
+        ticket: String,
+    },
     EnableExecution {
         ticket: String,
         mode: String,
@@ -279,6 +286,13 @@ pub fn parse_desktop_intent(url: &Url) -> Option<DesktopIntent> {
                 return None;
             }
             Some(DesktopIntent::Bind { ticket })
+        }
+        "reset-identity" => {
+            let ticket = query_param("ticket")?;
+            if !is_valid_hex(&ticket, 64) {
+                return None;
+            }
+            Some(DesktopIntent::ResetIdentity { ticket })
         }
         "enable-execution" => {
             let ticket = query_param("ticket")?;
@@ -345,7 +359,9 @@ impl DeviceSession {
         if let Some(child) = self.managed_child.as_mut() {
             let _ = child.try_wait();
         }
-        request_local_node_stop(data_dir, self.managed_pid);
+        if let Some(ref origin) = self.host {
+            request_managed_node_stop(data_dir, origin, self.managed_pid);
+        }
         self.managed_child = None;
         self.managed_pid = None;
     }
@@ -814,7 +830,7 @@ fn publish_device_state(app: &AppHandle, generation: u64, next: DesktopBridgeSta
     }
 }
 
-fn store_managed_child(app: &AppHandle, generation: u64, child: Child) {
+fn store_managed_child(app: &AppHandle, generation: u64, origin: &str, child: Child) {
     let pid = child.id();
     let data_dir = default_data_dir();
     if let Ok(mut dev) = app.state::<AppState>().device.lock() {
@@ -824,7 +840,15 @@ fn store_managed_child(app: &AppHandle, generation: u64, child: Child) {
             return;
         }
     }
-    request_local_node_stop(&data_dir, Some(pid));
+    request_managed_node_stop(&data_dir, origin, Some(pid));
+}
+
+fn stop_if_current_generation(app: &AppHandle, generation: u64, data_dir: &Path) {
+    if let Ok(mut dev) = app.state::<AppState>().device.lock() {
+        if dev.generation == generation {
+            dev.stop_managed_node(data_dir);
+        }
+    }
 }
 
 fn trigger_desktop_bind(app: &AppHandle, ticket: String) {
@@ -857,33 +881,42 @@ fn trigger_desktop_bind(app: &AppHandle, ticket: String) {
 
         match complete_session_bind(&origin, &ticket, &identity, &label, CURRENT_VERSION) {
             Ok(bound) => {
+                let _ = mark_identity_registered(&home, &origin);
                 let stage = if bound.execution_opt_in {
                     bound.execution_state.as_deref().unwrap_or("offline")
                 } else {
                     "console_only"
                 };
-                // If this installation already opted in earlier and has its local node + runtime ready,
-                // keep the resident client running cleanly after an app restart without prompting again.
-                if bound.execution_opt_in && existing_detected {
-                    let already_spawned = handle
-                        .state::<AppState>()
-                        .device
-                        .lock()
-                        .ok()
-                        .is_some_and(|mut d| {
-                            d.managed_child
-                                .as_mut()
-                                .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
-                        });
-                    if !already_spawned {
-                        if let Some(entry) = installed_tycho_entry(&prefix) {
-                            if let Some(root) = entry.parent().and_then(Path::parent) {
-                                if let Ok(pkg_text) = fs::read_to_string(root.join("package.json")) {
-                                    if let Some(req) = parse_required_node_from_package_json(&pkg_text) {
-                                        if let Some(node_bin) = resolve_existing_node(&prefix, req) {
-                                            let log_path = data_dir.join("logs").join("desktop-node.log");
-                                            if let Ok(child) = spawn_managed_node(&node_bin, &entry, &origin, &data_dir, &log_path) {
-                                                store_managed_child(&handle, generation, child);
+                // Auto-start ONLY Desktop's own isolated managed node after restart; never spawn
+                // a duplicate child for an external standalone CLI node.
+                if bound.execution_opt_in {
+                    if let Some(managed) = find_managed_local_node(&data_dir, &origin) {
+                        let already_spawned = handle
+                            .state::<AppState>()
+                            .device
+                            .lock()
+                            .ok()
+                            .is_some_and(|mut d| {
+                                d.managed_child
+                                    .as_mut()
+                                    .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+                            });
+                        if !already_spawned {
+                            if let Some(entry) = installed_tycho_entry(&prefix) {
+                                if let Some(root) = entry.parent().and_then(Path::parent) {
+                                    if let Ok(pkg_text) = fs::read_to_string(root.join("package.json")) {
+                                        if let Some(req) = parse_required_node_from_package_json(&pkg_text) {
+                                            if let Some(node_bin) = resolve_existing_node(&prefix, req) {
+                                                let log_path = managed.data_dir.join("logs").join("desktop-node.log");
+                                                if let Ok(child) = spawn_managed_node(
+                                                    &node_bin,
+                                                    &entry,
+                                                    &origin,
+                                                    &managed.data_dir,
+                                                    &log_path,
+                                                ) {
+                                                    store_managed_child(&handle, generation, &origin, child);
+                                                }
                                             }
                                         }
                                     }
@@ -909,10 +942,76 @@ fn trigger_desktop_bind(app: &AppHandle, ticket: String) {
                 );
             }
             Err(err) => {
+                let stage = if err.is_device_revoked() {
+                    stop_if_current_generation(&handle, generation, &data_dir);
+                    "revoked"
+                } else {
+                    "error"
+                };
+                publish_device_state(
+                    &handle,
+                    generation,
+                    build_bridge_state(stage, false, &label, existing_detected, None, None, None, None, Some(err.message)),
+                );
+            }
+        }
+    });
+}
+
+fn trigger_reset_identity(app: &AppHandle, ticket: String) {
+    let handle = app.clone();
+    let data_dir = default_data_dir();
+    let (host, generation) = {
+        let state = app.state::<AppState>();
+        let Ok(mut dev) = state.device.lock() else { return; };
+        let (h, g, _) = dev.begin_task();
+        dev.stop_managed_node(&data_dir);
+        (h, g)
+    };
+    let Some(origin) = host else { return; };
+
+    std::thread::spawn(move || {
+        let home = desktop_home_dir();
+        let label = current_device_label();
+        let existing_detected = find_existing_local_node(&data_dir, &origin).is_some();
+
+        let identity = match reset_identity(&home, &origin) {
+            Ok(id) => id,
+            Err(err) => {
                 publish_device_state(
                     &handle,
                     generation,
                     build_bridge_state("error", false, &label, existing_detected, None, None, None, None, Some(err)),
+                );
+                return;
+            }
+        };
+
+        match complete_session_bind(&origin, &ticket, &identity, &label, CURRENT_VERSION) {
+            Ok(bound) => {
+                let _ = mark_identity_registered(&home, &origin);
+                publish_device_state(
+                    &handle,
+                    generation,
+                    build_bridge_state(
+                        "console_only",
+                        true,
+                        &bound.device_label,
+                        existing_detected,
+                        None,
+                        None,
+                        None,
+                        bound.machine_id,
+                        None,
+                    ),
+                );
+            }
+            Err(err) => {
+                let stage = if err.is_device_revoked() { "revoked" } else { "error" };
+                publish_device_state(
+                    &handle,
+                    generation,
+                    build_bridge_state(stage, false, &label, existing_detected, None, None, None, None, Some(err.message)),
                 );
             }
         }
@@ -947,12 +1046,13 @@ fn trigger_enable_execution(
                        join_exp: Option<String>,
                        machine_id: Option<String>,
                        err: Option<String>| {
+            let bound = stage != "revoked";
             publish_device_state(
                 &handle,
                 generation,
                 build_bridge_state(
                     stage,
-                    true,
+                    bound,
                     &label,
                     existing_detected,
                     join_code,
@@ -982,7 +1082,12 @@ fn trigger_enable_execution(
         ) {
             Ok(pair) => pair,
             Err(err) => {
-                publish("error", None, None, None, None, Some(err));
+                if err.is_device_revoked() {
+                    stop_if_current_generation(&handle, generation, &data_dir);
+                    publish("revoked", None, None, None, None, Some(err.message));
+                } else {
+                    publish("error", None, None, None, None, Some(err.message));
+                }
                 return;
             }
         };
@@ -991,9 +1096,7 @@ fn trigger_enable_execution(
             return;
         }
 
-        let log_path = data_dir.join("logs").join("desktop-node.log");
-
-        // Mode 1: In-place reuse (or retry) of an existing manually joined local node.
+        // Mode 1: In-place reuse (or retry) of an existing local node.
         if mode == "reuse" || mode == "retry" {
             if let Some(existing) = existing_node {
                 publish("linking", None, None, None, None, None);
@@ -1006,30 +1109,47 @@ fn trigger_enable_execution(
                     CURRENT_VERSION,
                 ) {
                     Ok(bound) => {
-                        match spawn_managed_node(&node_bin, &entry_ts, &origin, &data_dir, &log_path) {
-                            Ok(child) => store_managed_child(&handle, generation, child),
-                            Err(err) => {
-                                publish("error", None, None, None, bound.machine_id, Some(err));
-                                return;
+                        if existing.is_external_cli {
+                            // Respect external CLI node ownership: record `reuse_external = true`
+                            // and never overwrite its files or spawn a conflicting process.
+                            let _ = write_managed_node_record(&data_dir, &origin, &existing.node_id, true);
+                        } else {
+                            let log_path = existing.data_dir.join("logs").join("desktop-node.log");
+                            match spawn_managed_node(&node_bin, &entry_ts, &origin, &existing.data_dir, &log_path) {
+                                Ok(child) => store_managed_child(&handle, generation, &origin, child),
+                                Err(err) => {
+                                    publish("error", None, None, None, bound.machine_id, Some(err));
+                                    return;
+                                }
                             }
                         }
-                        publish("ready", None, None, None, bound.machine_id, None);
+                        let ready_stage = bound.execution_state.as_deref().unwrap_or("ready");
+                        publish(ready_stage, None, None, None, bound.machine_id, None);
                         return;
                     }
                     Err(err) => {
-                        if mode == "reuse" {
-                            publish("error", None, None, None, None, Some(err));
+                        if err.is_device_revoked() {
+                            stop_if_current_generation(&handle, generation, &data_dir);
+                            publish("revoked", None, None, None, None, Some(err.message));
                             return;
                         }
-                        // On retry, a previously joined machine may have been deleted/revoked on Host;
-                        // drop the stale local token and fall through to a fresh 6-digit admission join.
-                        let _ = fs::remove_file(existing.identity_dir.join("token"));
+                        if mode == "reuse" || !err.is_auth_rejected() {
+                            // Never delete a healthy node token on transient network/5xx errors.
+                            publish("error", None, None, None, None, Some(err.message));
+                            return;
+                        }
+                        // On retry with explicit 401/403 rejection, clear ONLY Desktop's own
+                        // managed node token (never an external CLI node's token) before rejoining.
+                        if !existing.is_external_cli {
+                            clear_managed_node_token_on_auth_failure(&data_dir, &origin);
+                        }
                     }
                 }
             }
         }
 
-        // Mode 2: Standard admission join via existing POST /api/node/join + 6-digit approval.
+        // Mode 2: Standard admission join via existing POST /api/node/join + 6-digit approval
+        // inside Desktop's isolated per-Host directory (`<base>/desktop-nodes/<hostHash>`).
         publish("joining", None, None, None, None, None);
         match perform_node_join(
             &origin,
@@ -1064,6 +1184,7 @@ fn trigger_enable_execution(
                 node_id,
                 token,
                 machine_id,
+                managed_data_dir,
             }) => {
                 publish("linking", None, None, None, Some(machine_id.clone()), None);
                 match link_existing_machine(
@@ -1075,8 +1196,9 @@ fn trigger_enable_execution(
                     CURRENT_VERSION,
                 ) {
                     Ok(bound) => {
-                        match spawn_managed_node(&node_bin, &entry_ts, &origin, &data_dir, &log_path) {
-                            Ok(child) => store_managed_child(&handle, generation, child),
+                        let log_path = managed_data_dir.join("logs").join("desktop-node.log");
+                        match spawn_managed_node(&node_bin, &entry_ts, &origin, &managed_data_dir, &log_path) {
+                            Ok(child) => store_managed_child(&handle, generation, &origin, child),
                             Err(err) => {
                                 publish("error", None, None, None, bound.machine_id, Some(err));
                                 return;
@@ -1092,7 +1214,12 @@ fn trigger_enable_execution(
                         );
                     }
                     Err(err) => {
-                        publish("error", None, None, None, Some(machine_id), Some(err));
+                        if err.is_device_revoked() {
+                            stop_if_current_generation(&handle, generation, &data_dir);
+                            publish("revoked", None, None, None, None, Some(err.message));
+                        } else {
+                            publish("error", None, None, None, Some(machine_id), Some(err.message));
+                        }
                     }
                 }
             }
@@ -1428,6 +1555,9 @@ fn setup_main_window(app: &AppHandle) -> tauri::Result<()> {
                         }
                         DesktopIntent::Bind { ticket } if trusted_host => {
                             trigger_desktop_bind(&nav_app, ticket);
+                        }
+                        DesktopIntent::ResetIdentity { ticket } if trusted_host => {
+                            trigger_reset_identity(&nav_app, ticket);
                         }
                         DesktopIntent::EnableExecution {
                             ticket,
@@ -1848,6 +1978,7 @@ mod tests {
         assert!(init_script.contains("window.location.assign"));
         assert!(init_script.contains("__TYCHO_DESKTOP_SET_UPDATE__"));
         assert!(init_script.contains("__TYCHO_DESKTOP_BIND__"));
+        assert!(init_script.contains("__TYCHO_DESKTOP_RESET_IDENTITY__"));
         assert!(init_script.contains("__TYCHO_DESKTOP_ENABLE_EXECUTION__"));
         assert!(init_script.contains("__TYCHO_DESKTOP_DISABLE_EXECUTION__"));
         assert!(init_script.contains("__TYCHO_DESKTOP_SET_DEVICE__"));
@@ -1864,6 +1995,14 @@ mod tests {
         assert_eq!(
             parse_desktop_intent(&Url::parse(&format!("tycho-desktop://bind?ticket={valid_ticket}")).unwrap()),
             Some(DesktopIntent::Bind { ticket: valid_ticket.clone() })
+        );
+        assert_eq!(
+            parse_desktop_intent(&Url::parse(&format!("tycho-desktop://reset-identity?ticket={valid_ticket}")).unwrap()),
+            Some(DesktopIntent::ResetIdentity { ticket: valid_ticket.clone() })
+        );
+        assert_eq!(
+            parse_desktop_intent(&Url::parse("tycho-desktop://reset-identity?ticket=short").unwrap()),
+            None
         );
         assert_eq!(
             parse_desktop_intent(&Url::parse(&format!("tycho-desktop://enable-execution?ticket={valid_ticket}&mode=reuse&bootstrap={valid_boot}")).unwrap()),

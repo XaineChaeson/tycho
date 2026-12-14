@@ -39,6 +39,7 @@ type ResolvedViewStage =
   | 'ready'
   | 'offline'
   | 'revoked_or_superseded'
+  | 'revoked'
   | 'rejected'
   | 'error';
 
@@ -48,7 +49,7 @@ function resolveDisplayStage(
   unsupported: boolean,
 ): ResolvedViewStage {
   if (unsupported) return 'unsupported';
-  if (bridge && (PREPARING_STAGES.has(bridge.stage) || bridge.stage === 'awaiting_confirm' || bridge.stage === 'rejected' || bridge.stage === 'error')) {
+  if (bridge && (PREPARING_STAGES.has(bridge.stage) || bridge.stage === 'awaiting_confirm' || bridge.stage === 'rejected' || bridge.stage === 'revoked' || bridge.stage === 'error')) {
     return bridge.stage as ResolvedViewStage;
   }
   if (device) {
@@ -71,6 +72,7 @@ function statusDotClass(stage: ResolvedViewStage): string {
     case 'revoked_or_superseded':
     case 'rejected':
       return 'bg-[var(--state-waiting)]';
+    case 'revoked':
     case 'error':
       return 'bg-[var(--state-failed)]';
     case 'checking_runtime':
@@ -90,6 +92,7 @@ function statusLabelKey(stage: ResolvedViewStage): string {
     case 'ready': return 'v1.desktop.statusReady';
     case 'offline': return 'v1.desktop.statusOffline';
     case 'revoked_or_superseded': return 'v1.desktop.statusRevoked';
+    case 'revoked': return 'v1.desktop.statusDeviceRevoked';
     case 'awaiting_confirm': return 'v1.desktop.statusAwaiting';
     case 'rejected': return 'v1.desktop.statusRejected';
     case 'error': return 'v1.desktop.statusError';
@@ -177,6 +180,7 @@ export function DesktopExecutionDialog({
     clearActionError,
     enableExecution,
     retryExecution,
+    resetIdentity,
     approveAdmission,
     rejectAdmission,
     disableExecution,
@@ -260,7 +264,7 @@ export function DesktopExecutionDialog({
                     tone={
                       stage === 'ready'
                         ? 'success'
-                        : stage === 'error'
+                        : stage === 'error' || stage === 'revoked'
                           ? 'failed'
                           : stage === 'awaiting_confirm' || stage === 'offline' || stage === 'revoked_or_superseded' || stage === 'rejected'
                             ? 'waiting'
@@ -407,6 +411,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="primary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => void enableExecution(existingDetected ? 'reuse' : 'join')}
                 >
@@ -434,6 +439,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="secondary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => setConfirmDisable(true)}
                 >
@@ -452,6 +458,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="secondary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => setConfirmDisable(true)}
                 >
@@ -460,6 +467,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="primary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => void retryExecution()}
                 >
@@ -479,6 +487,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="secondary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => setConfirmDisable(true)}
                 >
@@ -487,10 +496,34 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="primary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => void retryExecution()}
                 >
                   {t('v1.desktop.reenableBtn')}
+                </V1Button>
+              </div>
+            </div>
+          ) : null}
+
+          {stage === 'revoked' ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2.5 text-xs leading-5 text-[var(--state-failed)]">
+                <AlertCircle className="mt-0.5 size-4 flex-none" aria-hidden="true" />
+                <span role="alert" className="wrap-anywhere">
+                  {t('v1.desktop.deviceRevokedDesc')}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <V1Button
+                  size="sm"
+                  variant="primary"
+                  className="min-h-10 sm:min-h-7"
+                  disabled={actionBusy}
+                  onClick={() => void resetIdentity()}
+                >
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <span>{t('v1.desktop.resetIdentityBtn')}</span>
                 </V1Button>
               </div>
             </div>
@@ -506,6 +539,7 @@ export function DesktopExecutionDialog({
                 <V1Button
                   size="sm"
                   variant="primary"
+                  className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
                   onClick={() => void retryExecution()}
                 >

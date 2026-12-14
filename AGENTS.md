@@ -85,7 +85,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
-- **桌面端设备身份与逐消息来源**（`service/desktop-devices.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。桌面端按「系统用户 × Host Origin」持本地秘密并在登录时经一次性票据绑定当前会话，默认仅控制台；密文与节点令牌绝不进 WebView 或日志，`tycho-desktop://` 只放行白名单意图。应用内启用复用既有 `/api/node/join`、`admissions` 与 `machine.uid`，Windows 下静默准备校验过的私有 Node 24 与运行时。每条消息与 Worker 补充输入在服务端固化来源设备，显式目标优先；未就绪或无绑定来源禁回退 Host、默认机或同名接替机，派发前复验 `machine_uid` 与项目授权。
+- **桌面端设备身份与逐消息来源**（`service/desktop-devices.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。按「系统用户 × Origin」持密（Win 用 DPAPI），重连与特权接口验 HMAC `proof`，撤销单向同时吊销会话与节点令牌（`403 DEVICE_REVOKED`）且须重置重配；禁绑池节点与覆盖绑定，按独立键存登记不截断。桌面托管节点隔离在 `desktop-nodes/<hostHash>`，绝不覆写或误停独立 CLI/他机节点，仅 401/403 清自有令牌。每条消息固化来源，异源 Steer 标 `mixed` 不串台，恢复按 `machine_uid` 实时重验，派发注真实在线态且禁回退。
 
 - 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
 - 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 保护起始与系统主目录，须设临时 `TYCHO_DATA`、`TYCHO_PREFIX`。[复测方法](CONTRIBUTING.md#test-home-isolation)

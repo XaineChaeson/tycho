@@ -2,9 +2,11 @@
 // Guarantees strict separation between sender origin, execution target, actor, and topic, and
 // prevents fallback to Host, default machine, or a same-name replacement registration.
 import {
+  DESKTOP_ERROR_CODES,
   mentionsLocalDevice,
   platformDisplayName,
   renderWorkerInputOriginLine,
+  type DesktopErrorCode,
   type OriginExecutionState,
   type ResolvedMessageOrigin,
   type VerifiedOriginSnapshot,
@@ -162,10 +164,68 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
     ? '浏览器 / 移动端网页或旧版客户端（无已验证本机绑定）'
     : resolved.kind === 'im'
       ? `即时通讯渠道（${resolved.channel}，无本机设备绑定）`
-      : '历史或未绑定设备来源（未知）';
+      : resolved.kind === 'mixed'
+        ? '混合多端回合（包含不同发送设备，无法归属为单一本机）'
+        : '历史或未绑定设备来源（未知）';
   lines.push(`- 发送端：${clientDesc}`);
   lines.push('- 派发规则：本条消息没有可核验的“本机”执行节点。若用户说“本机/这台电脑”，禁止猜测或回退到 Host、默认机器或最近用过的机器；请先请用户通过 @ 或明确机器名选择目标机器，或改用已开启本机执行的 Tycho 桌面端发送。若消息已显式指定目标机器/算力池，则按显式目标执行。');
   return lines.join('\n');
+}
+
+export type OriginTargetCheck =
+  | { ok: true; target?: { machineId: string; machineUid: string } }
+  | {
+    ok: false;
+    code: DesktopErrorCode | 'ORIGIN_NOT_EXECUTABLE';
+    allowFallbackToDefault: false;
+    message: string;
+    state: OriginExecutionState;
+  };
+
+// O-02 server-side enforcement: verified sender origin NEVER implies execution authorization
+// or silent fallback to a project's default machine / Host.
+export function enforceOriginExecutionTarget(
+  origin: VerifiedOriginSnapshot | null | undefined,
+  projectId: string | null | undefined,
+  request: {
+    explicitMachineId?: string | null;
+    explicitPoolId?: string | null;
+    ownerIntentRunOnOrigin: boolean;
+  },
+  deps: OriginLookupDeps,
+): OriginTargetCheck {
+  if (request.explicitMachineId || request.explicitPoolId || !request.ownerIntentRunOnOrigin) {
+    return { ok: true };
+  }
+  if (!origin) {
+    return {
+      ok: false,
+      code: 'ORIGIN_NOT_EXECUTABLE',
+      allowFallbackToDefault: false,
+      state: 'unidentified_client',
+      message: '当前消息缺少已验证的“本机”来源，禁止回退到 Host 或默认机器；请显式指定目标机器',
+    };
+  }
+  const resolved = resolveOriginForProject(origin, projectId, deps);
+  if (resolved.kind === 'desktop' && resolved.state === 'ready' && resolved.can_execute_here && resolved.machine_id && resolved.machine_uid) {
+    return { ok: true, target: { machineId: resolved.machine_id, machineUid: resolved.machine_uid } };
+  }
+  if (resolved.state === 'unauthorized_project') {
+    return {
+      ok: false,
+      code: DESKTOP_ERROR_CODES.ORIGIN_MACHINE_NOT_AUTHORIZED,
+      allowFallbackToDefault: false,
+      state: 'unauthorized_project',
+      message: `来源设备关联机器「${resolved.machine_id ?? ''}」未获本项目授权，禁止静默回退到项目默认机器或 Host`,
+    };
+  }
+  return {
+    ok: false,
+    code: 'ORIGIN_NOT_EXECUTABLE',
+    allowFallbackToDefault: false,
+    state: resolved.state,
+    message: '当前消息来源设备不可执行本机任务，禁止回退到 Host、默认机器或同名接替机',
+  };
 }
 
 // Resolves a frozen Worker input's sender origin relative to the ACTUAL Worker execution machine.
@@ -201,7 +261,7 @@ export function workerInputOriginFor(
 }
 
 function shouldRenderOriginBlock(resolved: ResolvedMessageOrigin, text?: string): boolean {
-  if (resolved.kind === 'desktop') return true;
+  if (resolved.kind === 'desktop' || resolved.kind === 'mixed') return true;
   if (resolved.kind === 'trigger' || resolved.kind === 'internal' || resolved.kind === 'project') return false;
   return text === undefined ? true : mentionsLocalDevice(text);
 }
@@ -284,13 +344,54 @@ export function hydrateTaskInputsWithOrigin(
   });
 }
 
+function originSignature(origin: VerifiedOriginSnapshot | undefined): string {
+  if (!origin) return 'unknown';
+  if (origin.kind === 'desktop') {
+    return `desktop:${origin.install_id ?? ''}:${origin.machine_uid ?? ''}`;
+  }
+  return `${origin.kind}:${origin.channel}`;
+}
+
+// O-03: Resolves the forwarded origin for a Lead tool call without letting a head desktop
+// message spoof steered messages from another device/browser in the same turn.
 export function forwardedOriginOf(
   ledger: Pick<Ledger, 'readMessageOrigins'>,
-  ctx: Pick<Ctx, 'messageId'>,
+  ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { triggerMessageId?: string },
 ): VerifiedOriginSnapshot | undefined {
-  if (!ctx.messageId) return undefined;
-  const origin = ledger.readMessageOrigins([ctx.messageId]).get(ctx.messageId);
-  return origin ? { ...origin, via: 'router' } : undefined;
+  if (ctx.triggerMessageId) {
+    const triggered = ledger.readMessageOrigins([ctx.triggerMessageId]).get(ctx.triggerMessageId);
+    return triggered
+      ? { ...triggered, via: 'router' }
+      : { kind: 'unknown', channel: 'console', captured_at: new Date().toISOString(), via: 'router' };
+  }
+  const ids = ctx.messageIds && ctx.messageIds.length > 0
+    ? [...new Set(ctx.messageIds)]
+    : ctx.messageId ? [ctx.messageId] : [];
+  if (ids.length === 0) return undefined;
+  const map = ledger.readMessageOrigins(ids);
+  if (ids.length === 1) {
+    const single = map.get(ids[0]!);
+    return single ? { ...single, via: 'router' } : undefined;
+  }
+  const resolvedList = ids.map((id) => map.get(id));
+  const nonSystem = resolvedList.filter((o) => !o || (o.kind !== 'internal' && o.kind !== 'trigger' && o.kind !== 'project'));
+  const candidates = nonSystem.length > 0 ? nonSystem : resolvedList;
+  const sigs = new Set(candidates.map(originSignature));
+  if (sigs.size === 1) {
+    const unanimous = candidates.find((o): o is VerifiedOriginSnapshot => o !== undefined);
+    return unanimous ? { ...unanimous, via: 'router' } : undefined;
+  }
+  const latestAt = candidates
+    .map((o) => o?.captured_at ?? '')
+    .filter(Boolean)
+    .sort()
+    .at(-1) ?? new Date().toISOString();
+  return {
+    kind: 'mixed',
+    channel: 'console',
+    captured_at: latestAt,
+    via: 'router',
+  };
 }
 
 // Authoritative immutable-uid resolution for `task.machine_id` inside `dispatcher.fixOf`.

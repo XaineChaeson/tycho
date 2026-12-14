@@ -1,7 +1,8 @@
 use crate::device::{
     build_strict_host_client, canonical_origin, current_device_label, current_platform_arch,
-    download_runtime_package, ensure_owner_only_dir, fetch_runtime_info, is_valid_hex,
-    machine_scope_dir, random_hex, sanitize_device_label, write_owner_only_atomic, DeviceIdentity,
+    desktop_node_data_dir, download_runtime_package, ensure_owner_only_dir, fetch_runtime_info,
+    is_valid_hex, machine_scope_dir, random_hex, read_managed_node_record, sanitize_device_label,
+    write_managed_node_record, write_owner_only_atomic, DeviceIdentity, HostApiError,
 };
 use crate::updater::{download_and_verify, parse_sha256sums};
 use reqwest::blocking::Client;
@@ -25,6 +26,7 @@ pub enum NodeJoinOutcome {
         node_id: String,
         token: String,
         machine_id: String,
+        managed_data_dir: PathBuf,
     },
     Rejected,
     Cancelled,
@@ -510,7 +512,7 @@ pub fn ensure_runtime_ready<F>(
     prefix: &Path,
     app_version: &str,
     mut on_stage: F,
-) -> Result<(PathBuf, PathBuf), String>
+) -> Result<(PathBuf, PathBuf), HostApiError>
 where
     F: FnMut(&str),
 {
@@ -530,10 +532,10 @@ where
 
     let ticket = bootstrap_ticket
         .filter(|t| is_valid_hex(t, 64))
-        .ok_or_else(|| "缺少运行时下载凭证，请重新点击启用本机执行".to_string())?;
+        .ok_or_else(|| HostApiError::local("缺少运行时下载凭证，请重新点击启用本机执行"))?;
     let info = fetch_runtime_info(raw_origin, ticket, identity, app_version)?;
     let min_node = parse_semver_triplet(&info.min_node)
-        .ok_or_else(|| format!("主机声明的最低 Node 版本无效：{}", info.min_node))?;
+        .ok_or_else(|| HostApiError::local(format!("主机声明的最低 Node 版本无效：{}", info.min_node)))?;
 
     let node_bin = if let Some(existing) = resolve_existing_node(prefix, min_node) {
         existing
@@ -547,7 +549,8 @@ where
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_NODE_DIST_URL.to_string());
-        bootstrap_private_node(prefix, min_node, &sums_url, &dist_url, app_version)?
+        bootstrap_private_node(prefix, min_node, &sums_url, &dist_url, app_version)
+            .map_err(HostApiError::local)?
     };
 
     if let Some(entry) = installed_tycho_entry(prefix) {
@@ -555,8 +558,9 @@ where
     }
 
     on_stage("preparing_runtime");
-    ensure_owner_only_dir(prefix)?;
-    let tarball = prefix.join(format!(".runtime-{}.tar.gz", random_hex(4)?));
+    ensure_owner_only_dir(prefix).map_err(HostApiError::local)?;
+    let nonce = random_hex(4).map_err(HostApiError::local)?;
+    let tarball = prefix.join(format!(".runtime-{nonce}.tar.gz"));
     if let Some(pkg) = info.package {
         if let Err(err) =
             download_runtime_package(raw_origin, ticket, identity, &pkg.sha256, &tarball, app_version)
@@ -570,34 +574,50 @@ where
     ) {
         if let Err(err) = download_and_verify(custom_url.trim(), custom_sha.trim(), &tarball) {
             let _ = fs::remove_file(&tarball);
-            return Err(err);
+            return Err(HostApiError::local(err));
         }
     } else {
         let why = info
             .why
             .unwrap_or_else(|| "主机未提供内置运行时安装包".to_string());
-        return Err(format!("无法自动准备 Tycho 本地运行时：{why}"));
+        return Err(HostApiError::local(format!("无法自动准备 Tycho 本地运行时：{why}")));
     }
 
-    let entry = install_tycho_tarball(prefix, &node_bin, &tarball);
+    let entry = install_tycho_tarball(prefix, &node_bin, &tarball).map_err(HostApiError::local);
     let _ = fs::remove_file(&tarball);
     Ok((node_bin, entry?))
 }
 
-/// Reuses or creates this machine's standard Tycho node identity directory (`<dataDir>/nodes/<machineScope>/<nodeId>`).
-pub fn ensure_local_node_identity(data_dir: &Path) -> Result<(String, PathBuf), String> {
-    let scope = machine_scope_dir(data_dir);
+/// Reuses or creates Desktop's isolated per-Host node identity directory under
+/// `<baseDataDir>/desktop-nodes/<sha256(origin)>/nodes/<machineScope>/<nodeId>`.
+/// Never touches standalone CLI nodes (`<baseDataDir>/nodes/*`) or any other Host's directory.
+pub fn ensure_managed_node_identity(
+    base_data_dir: &Path,
+    raw_origin: &str,
+) -> Result<(String, PathBuf, PathBuf), String> {
+    let origin = canonical_origin(raw_origin)?;
+    let managed_data_dir = desktop_node_data_dir(base_data_dir, &origin)?;
+    let scope = machine_scope_dir(&managed_data_dir);
+    if let Some(rec) = read_managed_node_record(base_data_dir, &origin) {
+        if !rec.reuse_external {
+            let dir = scope.join(&rec.node_id);
+            if dir.join("id").is_file() && !dir.join("left").exists() {
+                return Ok((rec.node_id, dir, managed_data_dir));
+            }
+        }
+    }
     if let Ok(entries) = fs::read_dir(&scope) {
         for entry in entries.flatten() {
             let dir = entry.path();
-            if !dir.is_dir() {
+            if !dir.is_dir() || dir.join("left").exists() {
                 continue;
             }
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
             if is_valid_hex(&name, 32) && dir.join("id").is_file() {
-                return Ok((name, dir));
+                write_managed_node_record(base_data_dir, &origin, &name, false)?;
+                return Ok((name, dir, managed_data_dir));
             }
         }
     }
@@ -605,7 +625,8 @@ pub fn ensure_local_node_identity(data_dir: &Path) -> Result<(String, PathBuf), 
     let dir = scope.join(&node_id);
     ensure_owner_only_dir(&dir)?;
     write_owner_only_atomic(&dir.join("id"), format!("{node_id}\n").as_bytes())?;
-    Ok((node_id, dir))
+    write_managed_node_record(base_data_dir, &origin, &node_id, false)?;
+    Ok((node_id, dir, managed_data_dir))
 }
 
 fn read_pending_join(identity_dir: &Path, origin: &str) -> Option<PendingJoinFile> {
@@ -646,7 +667,7 @@ where
     F: FnMut(String, String, Option<String>),
 {
     let origin = canonical_origin(raw_origin)?;
-    let (node_id, identity_dir) = ensure_local_node_identity(data_dir)?;
+    let (node_id, identity_dir, managed_data_dir) = ensure_managed_node_identity(data_dir, &origin)?;
     let machine_name = sanitize_device_label(device_label);
     let (platform, _arch) = current_platform_arch();
     let facts = serde_json::json!({
@@ -705,12 +726,14 @@ where
                     .unwrap_or_else(|| machine_name.clone());
                 write_owner_only_atomic(&identity_dir.join("token"), format!("{token}\n").as_bytes())?;
                 write_owner_only_atomic(&identity_dir.join("host"), format!("{origin}\n").as_bytes())?;
+                write_managed_node_record(data_dir, &origin, &node_id, false)?;
                 let _ = fs::remove_file(identity_dir.join("join.json"));
                 let _ = fs::remove_file(identity_dir.join("left"));
                 return Ok(NodeJoinOutcome::Approved {
                     node_id,
                     token,
                     machine_id,
+                    managed_data_dir,
                 });
             }
             Some("rejected") => {
@@ -779,26 +802,64 @@ pub fn spawn_managed_node(
         .map_err(|e| format!("启动本机执行客户端失败: {e}"))
 }
 
-/// Signals the local resident client to exit its poll loop without killing any active Watch/Worker
-/// rounds (`docs/design/nodes.md §4.2`).
-pub fn request_local_node_stop(data_dir: &Path, managed_pid: Option<u32>) {
-    let scope = machine_scope_dir(data_dir);
+fn write_stop_signal_for_dir(dir: &Path, managed_pid: Option<u32>) {
+    if !dir.is_dir() || !dir.join("id").is_file() {
+        return;
+    }
+    let lock_pid = fs::read_to_string(dir.join("client.lock"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<LockPidFile>(&s).ok())
+        .and_then(|f| f.pid);
+    if let Some(pid) = lock_pid.or(managed_pid) {
+        let _ = fs::write(dir.join("stop"), format!("{pid}\n"));
+    }
+}
+
+/// Signals ONLY THIS Host's Desktop-managed resident client to exit its poll loop without killing
+/// active Watch/Worker rounds (`docs/design/nodes.md §4.2`), and NEVER stops unrelated CLI nodes
+/// or another Host's Desktop node.
+pub fn request_managed_node_stop(base_data_dir: &Path, raw_origin: &str, managed_pid: Option<u32>) {
+    let Ok(origin) = canonical_origin(raw_origin) else {
+        return;
+    };
+    let Ok(managed_data_dir) = desktop_node_data_dir(base_data_dir, &origin) else {
+        return;
+    };
+    let scope = machine_scope_dir(&managed_data_dir);
+    if let Some(rec) = read_managed_node_record(base_data_dir, &origin) {
+        if rec.reuse_external {
+            return;
+        }
+        write_stop_signal_for_dir(&scope.join(&rec.node_id), managed_pid);
+        return;
+    }
     let Ok(entries) = fs::read_dir(&scope) else {
         return;
     };
     for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() || !dir.join("id").is_file() {
-            continue;
-        }
-        let lock_pid = fs::read_to_string(dir.join("client.lock"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<LockPidFile>(&s).ok())
-            .and_then(|f| f.pid);
-        if let Some(pid) = lock_pid.or(managed_pid) {
-            let _ = fs::write(dir.join("stop"), format!("{pid}\n"));
-        }
+        write_stop_signal_for_dir(&entry.path(), managed_pid);
     }
+}
+
+/// Clears ONLY THIS Host's Desktop-managed node token after explicit HTTP 401/403 token rejection.
+/// Never touches external CLI nodes or another Host's node token.
+pub fn clear_managed_node_token_on_auth_failure(base_data_dir: &Path, raw_origin: &str) {
+    let Ok(origin) = canonical_origin(raw_origin) else {
+        return;
+    };
+    let Some(rec) = read_managed_node_record(base_data_dir, &origin) else {
+        return;
+    };
+    if rec.reuse_external {
+        return;
+    }
+    let Ok(managed_data_dir) = desktop_node_data_dir(base_data_dir, &origin) else {
+        return;
+    };
+    let token_path = machine_scope_dir(&managed_data_dir)
+        .join(&rec.node_id)
+        .join("token");
+    let _ = fs::remove_file(token_path);
 }
 
 #[cfg(test)]
@@ -955,13 +1016,16 @@ mod tests {
                 node_id,
                 token,
                 machine_id,
+                managed_data_dir,
             } => {
                 assert_eq!(token, node_token);
                 assert_eq!(machine_id, "win-office");
-                let dir = machine_scope_dir(data.path()).join(&node_id);
+                let dir = machine_scope_dir(&managed_data_dir).join(&node_id);
                 assert_eq!(fs::read_to_string(dir.join("token")).unwrap().trim(), node_token);
                 assert_eq!(fs::read_to_string(dir.join("host")).unwrap().trim(), origin);
                 assert!(!dir.join("join.json").exists());
+                // Must live under isolated desktop-nodes/<hostHash>, NOT pollute standalone CLI nodes/.
+                assert!(!machine_scope_dir(data.path()).join(&node_id).exists());
             }
             other => panic!("expected Approved, got {other:?}"),
         }
@@ -1000,9 +1064,118 @@ mod tests {
         .unwrap();
         let _ = server.join().unwrap();
         assert_eq!(outcome, NodeJoinOutcome::Rejected);
-        let (_id, dir) = ensure_local_node_identity(data.path()).unwrap();
+        let (_id, dir, _managed_data_dir) = ensure_managed_node_identity(data.path(), &origin).unwrap();
         assert!(!dir.join("token").exists());
         assert!(!dir.join("join.json").exists());
+    }
+
+    #[test]
+    fn cross_host_and_cli_node_isolation_never_overwrites_or_stops_unrelated_nodes() {
+        let base = tempfile::tempdir().unwrap();
+
+        // 1. Existing standalone CLI node registered against Host A.
+        let cli_node_id = "11111111111111111111111111111111";
+        let cli_token = "c".repeat(64);
+        let cli_dir = machine_scope_dir(base.path()).join(cli_node_id);
+        fs::create_dir_all(&cli_dir).unwrap();
+        fs::write(cli_dir.join("id"), format!("{cli_node_id}\n")).unwrap();
+        fs::write(cli_dir.join("token"), format!("{cli_token}\n")).unwrap();
+        fs::write(cli_dir.join("client.lock"), r#"{"pid":4242}"#).unwrap();
+
+        // 2. Join Desktop managed node against Host A and Host B.
+        let token_a = "a".repeat(64);
+        let token_b = "b".repeat(64);
+        let (host_a, srv_a) = spawn_sequence_server(vec![(
+            "200 OK".into(),
+            serde_json::to_vec(&serde_json::json!({
+                "state": "approved",
+                "token": token_a,
+                "machine_id": "desk-a"
+            }))
+            .unwrap(),
+        )]);
+        fs::write(cli_dir.join("host"), format!("{host_a}\n")).unwrap();
+
+        let (host_b, srv_b) = spawn_sequence_server(vec![(
+            "200 OK".into(),
+            serde_json::to_vec(&serde_json::json!({
+                "state": "approved",
+                "token": token_b,
+                "machine_id": "desk-b"
+            }))
+            .unwrap(),
+        )]);
+
+        let cancel = AtomicBool::new(false);
+        let out_a = perform_node_join(
+            &host_a,
+            base.path(),
+            "DESK-A",
+            "0.2.6",
+            &cancel,
+            Duration::from_millis(10),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let _ = srv_a.join().unwrap();
+        let out_b = perform_node_join(
+            &host_b,
+            base.path(),
+            "DESK-B",
+            "0.2.6",
+            &cancel,
+            Duration::from_millis(10),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let _ = srv_b.join().unwrap();
+
+        let (dir_a, dir_b) = match (out_a, out_b) {
+            (
+                NodeJoinOutcome::Approved {
+                    node_id: id_a,
+                    managed_data_dir: md_a,
+                    ..
+                },
+                NodeJoinOutcome::Approved {
+                    node_id: id_b,
+                    managed_data_dir: md_b,
+                    ..
+                },
+            ) => {
+                assert_ne!(id_a, cli_node_id);
+                assert_ne!(id_b, cli_node_id);
+                assert_ne!(md_a, md_b);
+                (
+                    machine_scope_dir(&md_a).join(&id_a),
+                    machine_scope_dir(&md_b).join(&id_b),
+                )
+            }
+            other => panic!("expected both Approved, got {other:?}"),
+        };
+
+        // External CLI node credentials MUST remain completely untouched.
+        assert_eq!(fs::read_to_string(cli_dir.join("token")).unwrap().trim(), cli_token);
+        assert_eq!(fs::read_to_string(cli_dir.join("host")).unwrap().trim(), host_a);
+
+        // 3. Stopping Host B's managed node MUST NOT write `stop` to Host A or external CLI node.
+        request_managed_node_stop(base.path(), &host_b, Some(7777));
+        assert!(dir_b.join("stop").exists());
+        assert!(!dir_a.join("stop").exists());
+        assert!(!cli_dir.join("stop").exists());
+
+        // 4. Clearing Host B's token on auth failure MUST NOT touch Host A or external CLI token.
+        clear_managed_node_token_on_auth_failure(base.path(), &host_b);
+        assert!(!dir_b.join("token").exists());
+        assert_eq!(fs::read_to_string(dir_a.join("token")).unwrap().trim(), token_a);
+        assert_eq!(fs::read_to_string(cli_dir.join("token")).unwrap().trim(), cli_token);
+
+        // 5. When Host A is configured as `reuse_external`, stop & token-clear MUST NOT touch CLI node.
+        write_managed_node_record(base.path(), &host_a, cli_node_id, true).unwrap();
+        request_managed_node_stop(base.path(), &host_a, Some(8888));
+        clear_managed_node_token_on_auth_failure(base.path(), &host_a);
+        assert!(!cli_dir.join("stop").exists());
+        assert_eq!(fs::read_to_string(cli_dir.join("token")).unwrap().trim(), cli_token);
     }
 
     #[test]

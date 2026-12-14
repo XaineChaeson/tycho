@@ -393,6 +393,19 @@ export function createAuth({ ledger, dataDir, linkTtlMs, sessionDays, temporaryS
       return revoke(ledger.listConsoleSessions().filter(session => session.id !== currentId).map(session => session.id), ctx);
     },
 
+    // Drops sessions already removed in another atomic ledger transaction (e.g. Desktop revoke).
+    evictSessions(ids: readonly string[]): void {
+      for (const id of ids) {
+        verified.delete(id);
+        usedAt.delete(id);
+        extendedAt.delete(id);
+      }
+    },
+
+    clearCookie(outside = false): string {
+      return `${COOKIE}=; ${attributes(outside)}; Max-Age=0`;
+    },
+
     // Returns the Set-Cookie value that clears it.
     logout(id: string, outside = false): string {
       revoke([id], CONSOLE);
