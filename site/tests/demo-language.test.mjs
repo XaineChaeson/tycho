@@ -14,6 +14,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     const agy = desk.node.executors.executors.find(e => e.executor === 'gemini');
     assert.equal(agy.desktop_present, true);
     assert.equal(agy.update_plan.method, 'agy-install');
+    assert.equal(agy.worker_path, 'missing');
     const tasks = seedMap['/api/tasks?top=1'];
     const worker = Object.entries(seedMap).find(([path]) => /^\/api\/tasks\/[^/]+\/chat-model$/.test(path))?.[1];
     assert.ok(worker?.groups[0].models.length >= 30);

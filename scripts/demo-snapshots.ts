@@ -113,7 +113,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
         node.executors = { at: now, executors: [
           ...report.executors.filter(item => item.executor !== 'gemini'),
           { executor: 'gemini', installed: false, version: null, logged_in: null, probe_failure: 'missing',
-            desktop_present: true, command_missing: true, update_supported: true,
+            desktop_present: true, command_missing: true, worker_path: 'missing', update_supported: true,
             update_plan: { key: 'a'.repeat(64), method: 'agy-install', resources: null } },
         ] };
       }

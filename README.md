@@ -8,6 +8,8 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 In **Accounts & Nodes → Machine Nodes** or a blocked task’s **Dispatch diagnostics**, select **Check again**. A connected permanent Windows node can check Codex CLI and Antigravity CLI (agy) before it can run any task. If a command is missing, verify the machine and tool, then confirm installation. Tycho reuses an existing CLI. After installation, check login status and the original task’s dispatch diagnostics. Sign in separately if needed. If no login qualifies, check project permissions for accounts and machines. The task, draft and existing permissions stay in place.
 
+Checks refresh PATH for the node account. A terminal session, ChatGPT Desktop, Codex Desktop or the Antigravity desktop app cannot establish CLI availability. If the version command fails at a verified default location, approve **Repair** separately. The Host then checks the original task against its existing selection. Resolve sign-in, permissions and missing dependencies separately. SSH is optional. [Assistance and recovery](https://xainechaeson.github.io/tycho/en/how/operate-host/)
+
 [v1.6.5](https://xainechaeson.github.io/tycho/en/notes/releases/#v165) Reuse a ZIP after the original machine leaves the pool. Ask the lead to save it before Host cleanup and attach the copy by ID. Upgrading from v1.6.4 needs no ledger migration.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.

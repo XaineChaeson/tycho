@@ -135,3 +135,31 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 节点使用当前 Windows 用户的 PowerShell，无需全局 npm。默认入口为 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 和 `%LOCALAPPDATA%\agy\bin\agy.exe`。安装器可能修改用户 PATH。节点重新读取环境并核对实际路径和版本。Gemini 使用 `agy`，请勿用 `gemini` 代替。
 
 确认前按 Esc 即可取消。显示旧报告时，先升级节点再核对。命令无法启动、超时或版本核对失败时，检查原安装和权限。禁用或没有受支持的安装路径时，请在原机核对设置。断线后等原节点回传结果，别在别处重复安装。若明确失败，检查网络和写入权限，再重新核对。
+
+## 原机恢复与可选协助
+
+节点按自己的运行用户刷新 PATH。交互终端、ChatGPT Desktop、Codex Desktop 和 Antigravity 桌面版都不能证明命令可用。若默认位置的版本命令明确失败，可单独确认「修复」。主机等原节点核对后按原选择重新判断派发。登录、权限和依赖仍须分别处理。
+
+首选已在线节点的出站通道。无需先派任务、安装 SSH 或开放端口。先点「重新核对」。找到可用命令就继续用。遇到权限不足、缺运行库、超时、版本格式未知或非默认安装，先由原机管理员恢复依赖、权限或原安装。修复会运行供应商当前的官方安装器，可能覆盖版本、更新用户 PATH。它不能保证恢复旧版本。需要退回时，由管理员用已核实的原版本安装包恢复原用户环境，再核对。
+
+负责人用 `propose_config_change` 提交下列参数，再用 `list_config_actions` 传 `{"action_id":"machine.check"}` 查新报告时间。旧时间或离线只能说明上次状态。示例编号只作占位。
+
+```json
+{"action_id":"machine.check","params":{"machine_id":"desk"},"reason":"核对原节点命令","idempotency_key":"desk-check-1"}
+```
+
+首次安装或修复用 `executor.updates.run`，主人在配置提案中审核差异。示例为直连修复，首次安装改用 `install`，Antigravity CLI 的执行器编号是 `gemini`。每次新决定换一个幂等编号。
+
+```json
+{"action_id":"executor.updates.run","params":{"executor":"codex","machine_ids":["desk"],"task_id":"task-id","recovery":"repair"},"reason":"原机版本命令失败","idempotency_key":"desk-repair-1"}
+```
+
+只有已配受信 SSH 的项目才用协助。将两台常驻机器明确加入同一项目。Linux 或 macOS 协助机需要可用执行器和系统 OpenSSH。Windows 目标机须能以节点原用户在非交互环境调用同一份 tycho、访问同一节点数据目录。须已有经授权的公钥登录。在协助方节点身份目录中由管理员放置仅该用户可写的 `worker-assist.json`。示例值须换成实际登记、经独立渠道核对的 Ed25519 主机公钥和到期时间。不要在这里放私钥、口令或令牌。
+
+```json
+{"project":"project-id","helper":"helper-node-id","target":"target-node-id","executor":"codex","action":"repair","expires":0,"address":"example.invalid","port":22,"user":"nodeuser","hostKey":"BASE64_PUBLIC_KEY"}
+```
+
+`helper` 和 `target` 用节点登记编号。公钥仅填公开的 Base64 字段。`expires` 是 Unix 毫秒，0 表示已过期。在提案的 `params` 里同时加 `helper_id`（协助机器编号）、`host_key_sha256`（目标公钥的完整 `SHA256:…` 指纹）和 `expires_at`（ISO 8601，未来十分钟内且不超过本机授权）。仅协助核对时，两端动作都填 `check`。主机不接收地址和登录材料。协助机不读取个人 SSH 配置，使用既有默认密钥或本机代理，不转发。目标机只接收一次性确认。信任、用户、网络或授权不符时停止，绝不改走其他通道。要撤回，移除协助机授权及本机许可。已下发的操作无法撤销。
+
+回执不明时先看原机更新记录。主机只自动追查原尝试两次，之后用「重新核对」再查。未确认安装器退出时保留占用，请管理员检查原机进程和记录，勿删除尝试文件或重复下发。重检只唤醒正常调度，任务已取消、暂停或失去授权时不会启动。

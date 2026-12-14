@@ -116,3 +116,5 @@ In v1.3.0 you can trace a branch across colored swimlanes, compare the context s
 ## Windows executor checks
 
 Older reports could not distinguish a missing command from a launch failure. First installation now requires an explicit lookup miss and a local plan. It uses the existing upgrade queue and receipt checks. Older nodes keep their existing upgrade support.
+
+A failed version check could leave a completed upgrade waiting indefinitely. The node can now close that upgrade and accept a separately approved repair. Both routes share one attempt on the original node. A helper only confirms the approved action. [Assistance, approval and rollback](/tycho/en/how/operate-host/)

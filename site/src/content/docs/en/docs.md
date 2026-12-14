@@ -34,3 +34,5 @@ Read [who owns the work](../explain/threads/), [why a machine was chosen](../exp
 ## Windows has the desktop app but tasks still wait
 
 In **Accounts & Nodes → Machine Nodes** or a blocked task’s **Dispatch diagnostics**, select **Check again**. A connected permanent Windows node can check Codex CLI and Antigravity CLI (agy) before it can run any task. If a command is missing, verify the machine and tool, then confirm installation.
+
+Checks refresh PATH for the node account. A terminal session, ChatGPT Desktop, Codex Desktop or the Antigravity desktop app cannot establish CLI availability. If the version command fails at a verified default location, approve **Repair** separately. The Host then checks the original task against its existing selection. Resolve sign-in, permissions and missing dependencies separately. [Assistance, approval and rollback](/tycho/en/how/operate-host/)

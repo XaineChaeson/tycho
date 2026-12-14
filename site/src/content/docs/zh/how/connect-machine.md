@@ -70,3 +70,5 @@ macOS 节点也会从系统或用户的 Applications 文件夹发现 DeepSeek Ha
 节点使用当前 Windows 用户的 PowerShell，无需全局 npm。默认入口为 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 和 `%LOCALAPPDATA%\agy\bin\agy.exe`。安装器可能修改用户 PATH。节点重新读取环境并核对实际路径和版本。Gemini 使用 `agy`，请勿用 `gemini` 代替。
 
 确认前按 Esc 即可取消。显示旧报告时，先升级节点再核对。命令无法启动、超时或版本核对失败时，检查原安装和权限。禁用或没有受支持的安装路径时，请在原机核对设置。断线后等原节点回传结果，别在别处重复安装。若明确失败，检查网络和写入权限，再重新核对。
+
+节点按自己的运行用户刷新 PATH。交互终端、ChatGPT Desktop、Codex Desktop 和 Antigravity 桌面版都不能证明命令可用。若默认位置的版本命令明确失败，可单独确认「修复」。主机等原节点核对后按原选择重新判断派发。登录、权限和依赖仍须分别处理。 [协助范围、审批和回退](/tycho/zh/how/operate-host/)

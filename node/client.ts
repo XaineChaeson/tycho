@@ -33,15 +33,12 @@ import type {
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
-import {
-  createNodeIsolationProbe,
-  type IsolatedSandboxBackend,
-  type IsolationBackendProbe,
-} from './isolated-launch.ts';
+import { createNodeIsolationProbe, type IsolatedSandboxBackend, type IsolationBackendProbe } from './isolated-launch.ts';
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
 import { executorAttempts } from './executor-attempts.ts';
+import { assistIdentity, workerAssist } from './worker-assist.ts';
 import { installation, workerInstall } from './executor-install.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
@@ -638,8 +635,7 @@ export function createClient(options: ClientOptions) {
     runtime: { exclude: roundDirs(dataDir), signal: leaving.signal, run: options.executors?.run },
     probe: async () => {
       await looking;
-      const previous = executors;
-      const report = await look();
+      const previous = executors, report = await look();
       if (previous === report) throw new Error('未取得新的版本读数');
       return report;
     },
@@ -859,8 +855,10 @@ export function createClient(options: ClientOptions) {
       // The one command that asks nothing about a round: what the executors on this machine
       // are, asked again now (nodes.md §1.2). It carries no arguments, so what runs is this
       // machine's own closed set and nothing else.
-      case 'probe':
-        return look();
+      case 'worker_assist':
+        if (options.backend) throw new Error('桥接节点不支持协助');
+        return workerAssist(assistIdentity(dataDir, options.facts.node_id), command.step, command.request);
+      case 'probe': return look();
       // An ephemeral machine's work here is over (nodes.md §1.3). Answered first; the leave
       // goes out once the answer has (see pollLoop).
       case 'retire':

@@ -103,7 +103,7 @@ jobs:
           if ((git rev-parse HEAD) -ne '${{ github.event.pull_request.head.sha }}') { throw 'Unexpected checkout' }
           $env:TYCHO_DATA = Join-Path $env:RUNNER_TEMP 'worker-data'
           $env:TYCHO_PREFIX = Join-Path $env:RUNNER_TEMP 'worker-prefix'
-          node --test tests/worker-install.test.ts
+          node --test tests/worker-install.test.ts tests/worker-recovery.test.ts
 
   desktop-rust:
     name: Desktop Rust Tests

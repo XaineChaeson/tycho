@@ -1,4 +1,5 @@
 // Desktop evidence is informational. Neither an AppX install location nor a GUI is a launch target.
+import type { NodeExecutorStatus } from '../shared/node-protocol.ts';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, openSync, readSync, realpathSync } from 'node:fs';
@@ -47,12 +48,25 @@ export async function desktopPresent(executor: string, env: NodeJS.ProcessEnv, f
     file(win32.join(programs, dir, dir + '.exe')));
 }
 
-async function storeCodex(env: NodeJS.ProcessEnv) {
+export function workerPath(path: string, inherited: NodeJS.ProcessEnv, refreshed: NodeJS.ProcessEnv) {
+  const visible = (env: NodeJS.ProcessEnv) => envOf(env,'PATH')?.split(';').some(dir =>
+    win32.isAbsolute(dir) && !win32.relative(dir,win32.dirname(path)));
+  return visible(inherited) ? 'inherited' : visible(refreshed) ? 'refreshed' : 'fallback';
+}
+
+export async function workerContext(item: NodeExecutorStatus, env: NodeJS.ProcessEnv) {
+  if (!['codex','gemini'].includes(item.executor)) return;
+  item.worker_path = item.path ? workerPath(item.path, process.env, env) : item.command_missing ? 'missing' : 'unknown';
+  if (item.executor === 'codex' && item.command_missing && await storeCodex(env,true)) item.chatgpt_present = true;
+}
+
+async function storeCodex(env: NodeJS.ProcessEnv, chat = false) {
   const root = envOf(env, 'SystemRoot');
   if (!root || !/^[a-z]:\\/i.test(root) || testLookup) return false;
   try {
     const shell = win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     return (await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command',
+      chat ? "if (Get-AppxPackage -Name OpenAI.ChatGPT-Desktop -ErrorAction Stop) { 'present' }" :
       "if (Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop) { 'present' }"],
     { timeout: 3000, windowsHide: true, encoding: 'utf8', maxBuffer: 4096 })).stdout.trim() === 'present';
   } catch { return false; }

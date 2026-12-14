@@ -613,8 +613,15 @@ async function resident(
   }
 }
 
+import { acceptRequest, assistIdentity } from './worker-assist.ts';
+
 export async function nodeCommand(cli: NodeCli, args: string[]): Promise<number> {
   const [action, ...rest] = args;
+  if (action === 'worker-request') {
+    if (rest.length !== 1) throw new UsageError('协助请求不完整');
+    acceptRequest(assistIdentity(cli.dataDir),rest[0]!);
+    return 0;
+  }
   if (action === undefined || ['help', '--help', '-h'].includes(action)) {
     cli.out(NODE_HELP);
     return 0;

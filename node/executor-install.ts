@@ -5,6 +5,7 @@ import { basename, dirname, join, win32 } from 'node:path';
 import { readInstallPlan } from '../shared/executor-updates.ts';
 import type { ExecutorInstallPlan, NodeExecutorStatus } from '../shared/node-protocol.ts';
 import { inferNpmPrefix, isWritableNpmPrefix, resolveExecutorUpdaterPlan } from './executor-updater.ts';
+import { verifyWorkerEntry } from './windows-worker.ts';
 import { envOf, managedCliPrefix, placesOf } from './locate.ts';
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -21,10 +22,13 @@ function physical(path: string): string {
 }
 
 export function installation(item: NodeExecutorStatus, env: NodeJS.ProcessEnv, platform = process.platform) {
-  if (!item.installed && (!item.command_missing || item.probe_failure !== 'missing' || item.path || item.version !== null ||
+  const repair = !item.installed && item.probe_failure === 'version' && item.worker_issue === 'exit' &&
+    !item.command_missing && item.logged_in === null && item.version === null && !!item.path &&
+    platform === 'win32' && ['codex', 'gemini'].includes(item.executor);
+  if (!repair && !item.installed && (!item.command_missing || item.probe_failure !== 'missing' || item.path || item.version !== null ||
     platform !== 'win32' || !['codex', 'gemini'].includes(item.executor))) return;
   if (platform === 'win32' && item.installed && !item.path && ['codex', 'gemini'].includes(item.executor)) return;
-  const plan = resolveExecutorUpdaterPlan(item.executor, item.path, env, platform);
+  const plan = resolveExecutorUpdaterPlan(item.executor, repair ? undefined : item.path, env, platform);
   if (!item.installed) {
     const local = envOf(env, 'LOCALAPPDATA');
     const home = envOf(env, 'USERPROFILE');
@@ -35,18 +39,21 @@ export function installation(item: NodeExecutorStatus, env: NodeJS.ProcessEnv, p
         !home || !local || ![local, home, plan.argv[0]!].every(path => /^[a-z]:\\/i.test(path)) ||
         place?.kind !== 'under' || place.variable !== 'LOCALAPPDATA') return;
     const destination = win32.join(local, ...place.path);
+    if (repair && win32.relative(destination, item.path!)) return;
     // The official installer can update an existing standalone selection even without its visible launcher.
     if (process.platform === 'win32') {
       try {
         const inside = (base: string, path: string) =>
           physical(path).startsWith(physical(base) + '\\') && physical(path) === win32.join(physical(base), win32.relative(base, path)).toLowerCase();
-        if (!inside(home, local) || !inside(local, destination) || !existsSync(plan.argv[0]!) ||
+        if (repair) verifyWorkerEntry(codex ? 'codex' : 'agy', destination, env, {});
+        if (!inside(home, local) || (!repair && !inside(local, destination)) || !existsSync(plan.argv[0]!) ||
             (codex && !inside(home, win32.join(home, '.codex', 'packages', 'standalone'))) ||
             (!codex && !inside(local, win32.join(local, 'antigravity', 'staging')))) return;
       } catch { return; }
     }
-    if (existsSync(destination) || (codex && (Object.keys(env).some(key => /^CODEX_(HOME|RELEASE|INSTALL.*)$/i.test(key) && env[key])
-      || existsSync(win32.join(home, '.codex', 'packages', 'standalone', 'current'))))) return;
+    if ((!repair && existsSync(destination)) || (codex && (Object.keys(env).some(key => /^CODEX_(HOME|RELEASE|INSTALL.*)$/i.test(key) && env[key])
+      || (!repair && existsSync(win32.join(home, '.codex', 'packages', 'standalone', 'current')))))) return;
+    if (repair) plan.method = codex ? 'codex-repair' : 'agy-repair';
     delete item.install_block;
     const destinations = [digest(destination.toLowerCase())];
     const descriptor = { method: plan.method, resources: null, key: digest(['install', item.executor, plan, home, destinations]) };

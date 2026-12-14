@@ -396,7 +396,7 @@ export default function activateDemo(INITIAL, locale) {
           JSON.stringify(body.machine_ids) !== JSON.stringify([desk.id]) ||
           JSON.stringify(body.approvals) !== JSON.stringify([approval])) return unsupported();
       report.executors[report.executors.indexOf(item)] = { executor: 'gemini', installed: true,
-        logged_in: false, version: '1.107.0' };
+        logged_in: false, version: '1.107.0', worker_path:'refreshed' };
       report.at = new Date().toISOString();
       return jsonRes({ queued: [{ state: 'succeeded' }] });
     }

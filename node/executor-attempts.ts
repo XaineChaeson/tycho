@@ -146,6 +146,10 @@ export function executorAttempts(options: {
           const held = typeof occupant === 'string' ? claim(occupant) : occupant;
           if (conflict(held, record)) return busy(held.executor);
         }
+        if (install && command.authorized_until !== undefined &&
+            (!Number.isSafeInteger(command.authorized_until) || Date.now() >= command.authorized_until)) {
+          return finish({...base,error:'恢复授权已到期，请重新核对'});
+        }
         save(id, record);
         durable = true;
         const outcome = await runExecutorUpdate({
@@ -173,6 +177,9 @@ export function executorAttempts(options: {
       const version = after?.version && versionOf(after.version);
       if (install && (!outcome.ok || !after?.installed || !version || after.unusable)) {
         return finish({ ...result, ok: false, updated: false, error: outcome.error ?? after?.unusable ?? result.error });
+      }
+      if (!install && !after?.installed && after?.probe_failure && ['codex','gemini'].includes(executor)) {
+        return finish({ ...base, method:outcome.method, report, error:'更新进程已结束，原机命令不可用。请核对依赖和安装位置后单独确认修复。' });
       }
       if (!after?.installed || !version) return pending;
       const same = matches(after);

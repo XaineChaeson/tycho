@@ -46,7 +46,7 @@ export type ConfigRegistryLedger = Pick<
   'getProject' | 'dispatchSlots' | 'setTierDispatchSlots' | 'projectDispatchSlots' | 'setProjectDispatchSlots'
   | 'loginPool' | 'listAccounts' | 'listMachineLogins' | 'loginStates'
   | 'setProjectRouter' | 'setLoginMaxRuns' | 'noteAction' | 'dispatchConfigVersion' | 'transaction'
-  | 'getMachine' | 'projectMachines' | 'setProjectMachines'
+  | 'getMachine' | 'machineAllowedFor' | 'projectMachines' | 'setProjectMachines'
   | 'setPause' | 'dispatchConditions' | 'getRestore' | 'confirmRestore'
   // Wave B2 project & lead surface: the console's own ledger writers, never re-implemented here.
   | 'createProject' | 'setProjectName' | 'setProjectIdentity' | 'projectIdentity' | 'setProjectCategory' | 'setProjectPinned'
@@ -122,8 +122,8 @@ export interface HostOpsServices {
   readonly quota?: Lazy<Pick<QuotaReads, 'read' | 'readStale'>>;
   readonly runner?: Lazy<Pick<Runner, 'check' | 'checkMachine'>>;
   readonly machines?: Lazy<Pick<Machines, 'get' | 'list' | 'setNote' | 'setIsolationTrust' | 'getIsolationTrust'>>;
-  readonly nodes?: Lazy<Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'>>;
-  readonly executorUpdates?: Lazy<Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>>;
+  readonly nodes?: Lazy<Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> & Partial<Pick<Nodes,'reportedExecutors'>>>;
+  readonly executorUpdates?: Lazy<Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates,'preview'|'approveRecovery'|'queryOriginal'>>>;
 }
 
 export interface ConfigActionContext {

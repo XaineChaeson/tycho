@@ -21,7 +21,7 @@ import { createInterface } from 'node:readline';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { Adapter, CredentialCheck, MachineQuota, MinVersion, ModelInfo, ModelQuery, QuotaReading, QuotaStep, QuotaWindow } from '../adapters/types.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
-import { desktopPresent } from './windows-worker.ts';
+import { desktopPresent, workerContext } from './windows-worker.ts';
 import { versionOf, tooOld } from '../adapters/version.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_QUOTA_WINDOWS_MAX } from '../shared/node-protocol.ts';
 import type { NodeExecutorReport, NodeExecutorStatus, NodeQuotaStatus } from '../shared/node-protocol.ts';
@@ -124,6 +124,7 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
 }
 
 export interface CommandAnswer {
+  reason?: 'denied' | 'runtime';
   commandMissing?: true;
   timedOut?: true;
   stdout: string;
@@ -209,7 +210,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
     let ending = false;
     let timedOut = false;
     let child: ChildProcess;
-    const finish = (answer: { code: number | null; failure?: string; owed?: number }): void => {
+    const finish = (answer: { reason?: CommandAnswer['reason']; code: number | null; failure?: string; owed?: number }): void => {
       if (settled) return;
       settled = true;
       clearTimeout(clock);
@@ -218,7 +219,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
       resolve({
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
-        code: answer.code,
+        code: answer.code, ...(answer.reason && { reason: answer.reason }),
         ...(timedOut && { timedOut: true as const }),
         ...(answer.failure === undefined ? {} : { failure: answer.failure }),
         ...(path === undefined || answer.code === null ? {} : { path }),
@@ -270,6 +271,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
       const missing = error.code === 'ENOENT';
       finish({
         code: null,
+        ...(['EACCES','EPERM'].includes(error.code ?? '') && { reason: 'denied' as const }),
         // Found a moment ago, gone when started: the same words as not found, at that one place.
         failure: missing ? missingText(argv[0]!, [launch.found ?? command]) : `运行不了 ${argv[0]}：${error.message}`,
       });
@@ -609,6 +611,7 @@ export async function probeExecutors(options: ProbeOptions): Promise<NodeExecuto
   // Only inspect local executor state files when running live (no injected `run` stub) or when an explicit `env` was supplied.
   const localEnv = options.env !== undefined ? options.env : options.run === undefined ? process.env : undefined;
   const executors = await Promise.all(options.questions.map(async (question) => askOne(question, run, talk, localEnv, timeoutMs, modelsTimeoutMs)));
+  if (process.platform === 'win32' && localEnv) await Promise.all(executors.map(item => workerContext(item, localEnv)));
   return { at, executors };
 }
 
@@ -643,14 +646,19 @@ async function askOne(
     const probe_failure: NodeExecutorStatus['probe_failure'] = version.commandMissing ? 'missing' : version.timedOut ? 'timeout' : 'launch';
     const desktop = worker && version.commandMissing && process.platform === 'win32' && localEnv && await desktopPresent(question.executor, localEnv);
     return { executor: question.executor, installed: false, version: null, logged_in: null,
-      ...(worker && { probe_failure }), ...(desktop && { desktop_present: true as const }),
+      ...(worker && { probe_failure, ...(version.reason && { worker_issue: version.reason }) }), ...(desktop && { desktop_present: true as const }),
       ...(worker && version.commandMissing && { command_missing: true as const }), error: worker ? '未能核实命令，请重新核对' : version.failure ?? `运行不了 ${argv.join(' ')}` };
   }
   // Nothing is started on a machine that cannot run the executor's own command, and the
   // login question is not asked either.
   if (worker && (version.code !== 0 || !versionOf(versionLine(version.stdout, version.stderr) ?? ''))) {
-    return { executor: question.executor, installed: false, version: null, logged_in: null, probe_failure: 'version',
+    const broken: NodeExecutorStatus = { executor: question.executor, installed: false, version: null, logged_in: null, probe_failure: 'version',
+      ...((version.code >>> 0) === 0xc0000135 ? { worker_issue: 'runtime' as const } :
+        version.code > 0 && version.code < 126 && version.path ? { worker_issue: 'exit' as const } : {}),
       error: '命令没有返回可识别的版本' };
+    // The local planner needs the failed candidate. Do not serialize a private path on failure.
+    if (broken.worker_issue === 'exit') Object.defineProperty(broken,'path',{value:version.path});
+    return broken;
   }
   if (version.code !== 0) {
     const said = versionLine(version.stdout, version.stderr);

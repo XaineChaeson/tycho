@@ -134,3 +134,31 @@ Use trusted releases with the probe command on both the host and the registered 
 The node uses PowerShell as the current Windows user. No global npm is required. The default launchers are `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`. The installer may change the user PATH. The node refreshes its environment and verifies the resolved command and version. Gemini uses `agy`, a separate tool from `gemini`.
 
 Press Esc to cancel before confirming. Update older nodes and check again. For launch errors, timeouts or invalid versions, check the existing installation and permissions. For disabled or unsupported installs, review local settings. On disconnect, wait for the original node’s receipt. After a confirmed failure, check network and write access before checking again.
+
+## Recover on the original node
+
+Checks refresh PATH for the node account. A terminal session, ChatGPT Desktop, Codex Desktop or the Antigravity desktop app cannot establish CLI availability. If the version command fails at a verified default location, approve **Repair** separately. The Host then checks the original task against its existing selection. Resolve sign-in, permissions and missing dependencies separately.
+
+Use the connected node first. No Worker, SSH server or new port is required. Select **Check again**. A working CLI is reused. Resolve permission errors, missing libraries, timeouts, unfamiliar versions and custom locations on the original machine. Repair uses the current official installer and may replace a version or change the user PATH. To roll back, restore the verified previous package and environment under the same account, then check again.
+
+The project Router can call `propose_config_change` with the following arguments. Read the timestamp with `list_config_actions` and `{"action_id":"machine.check"}`. A cached report cannot establish current health.
+
+```json
+{"action_id":"machine.check","params":{"machine_id":"desk"},"reason":"Check the original node","idempotency_key":"desk-check-1"}
+```
+
+The owner must review the diff for installation or repair. Use `install` for first installation and `gemini` for Antigravity CLI. Give each new decision its own idempotency key.
+
+```json
+{"action_id":"executor.updates.run","params":{"executor":"codex","machine_ids":["desk"],"task_id":"task-id","recovery":"repair"},"reason":"Version check failed","idempotency_key":"desk-repair-1"}
+```
+
+Optional assistance requires both permanent machines explicitly listed in the project. The Linux or macOS helper needs a healthy executor and system OpenSSH. The Windows target must already accept authorized public-key login as the original node user with noninteractive access to the same tycho and data directory. The administrator provisions a user-protected `worker-assist.json` in the helper node identity directory. Replace the placeholders with registration IDs, an independently verified Ed25519 public host key and a deadline. Never put secrets here.
+
+```json
+{"project":"project-id","helper":"helper-node-id","target":"target-node-id","executor":"codex","action":"repair","expires":0,"address":"example.invalid","port":22,"user":"nodeuser","hostKey":"BASE64_PUBLIC_KEY"}
+```
+
+Use the Base64 public key field alone. The local deadline is in Unix milliseconds. Zero has expired. Add `helper_id` (helper machine ID), `host_key_sha256` (full `SHA256:…` fingerprint) and `expires_at` (ISO 8601 within ten minutes and within the local grant) to the proposal parameters. For diagnostics alone, set both actions to `check`. The Host receives no address or SSH credential. The helper skips personal SSH configuration, uses existing default keys or a local agent without forwarding and sends a single confirmation. Any mismatch or connection failure stops this route. Revoke the project grant and remove the local permission to prevent future assistance. An issued operation cannot be recalled.
+
+On a lost receipt the Host queries the original attempt up to twice automatically. **Check again** queries it manually after that. If exit remains uncertain, the administrator should inspect the process and records on that machine. Leave the attempt files intact. Recovery wakes normal dispatch. Cancellation, pause and withdrawn authorization still block a start.

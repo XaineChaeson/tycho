@@ -40,8 +40,7 @@ import { createSkillsManifestCache, packAuthorizedSkillBundle, type SkillsManife
 import { deleteDirectoryTheme, saveDirectoryTheme, themesDirOf } from './themes.ts';
 import { deleteDirectoryLocale, localesDirOf, saveDirectoryLocale, syncDirectoryLocales } from './locales.ts';
 import {
-  getActiveLocale,
-  getLocalePack,
+  getActiveLocale, getLocalePack,
   getResolvedMessages,
   listLocalePackSummaries,
   normalizeLocale,
@@ -405,7 +404,7 @@ export interface HttpOptions {
   // one, and then an account shows no list rather than a made-up one.
   models?: Pick<Models, 'state' | 'refresh' | 'reschedule'> & Partial<Pick<Models, 'readLine'>>;
   // Multi-machine CLI fleet updater (version drift check, idle-safe updates, scheduled policy).
-  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
+  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates,'queryOriginal'>>;
   // Host automatic update check and safe one-click upgrade from GitHub Releases.
   hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>
     & Partial<Pick<HostUpdateService, 'desktopLatestManifest' | 'resolveDesktopDownload'>>;
@@ -4621,6 +4620,7 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.get(id);
     if (!machine) throw new InputError('机器不存在：' + id);
     if (!options.runner) throw new HttpError(503, '执行服务不可用');
+    options.executorUpdates?.queryOriginal?.(id);
     sendJson(response, 200, await options.runner.checkMachine(machine));
   }
 

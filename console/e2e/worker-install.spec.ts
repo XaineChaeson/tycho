@@ -33,9 +33,11 @@ test('Windows worker setup from the machine and the blocked task', async ({ brow
       const machine = raw.machines[0];
       const node = { ...machine.node, connected:true, platform:'win32 v24', scope:null, ephemeral:false,
         executors:{at:at(),executors:executors.map(executor => installed && executor === 'codex' ?
-          {executor, installed:true, logged_in:false, version:'codex-cli 0.162.0'} :
+          {executor, installed:true, logged_in:false, version:'codex-cli 0.162.0',worker_path:'refreshed'} :
+          executor==='gemini' ? {executor,installed:false,logged_in:null,version:null,probe_failure:'version',worker_issue:'exit',
+            update_supported:true,update_plan:{key:'b'.repeat(64),method:'agy-repair',resources:null}} :
           {executor, installed:false, logged_in:null, version:null, command_missing:true, probe_failure:'missing',
-            desktop_present:executor === 'codex', update_supported:true,
+            chatgpt_present:true, desktop_present:executor === 'codex', update_supported:true,
             update_plan:{key:'a'.repeat(64),method:executor === 'codex' ? 'codex-install':'agy-install',resources:null}})} };
       const desk = {...machine,uid,id:'Studio',note:'设计工作站',host:'Studio',node,logins:[],managed_routes:{}};
       const others = Array.from({length:32},(_,i)=>({...machine,id:'build-'+i,uid:uid.slice(0,23)+String(200+i),
@@ -75,6 +77,12 @@ test('Windows worker setup from the machine and the blocked task', async ({ brow
     };
     await page.goto('/#/compute?tab=machines');
     await expect(install).toBeVisible();
+    await expect(panel).toContainText('ChatGPT Desktop');
+    const repair = panel.getByRole('button',{name:/修复 Antigravity/});
+    await repair.press('Enter');
+    await expect(page.getByRole('dialog',{name:/修复 Antigravity/})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(repair).toBeFocused();
     const retry = panel.getByRole('button',{name:'重新核对'});
     await retry.click();
     await expect(panel).toContainText('核对失败');

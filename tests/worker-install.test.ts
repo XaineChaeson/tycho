@@ -2,7 +2,16 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { win32 } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createAccounts } from '../service/accounts.ts';
+import { createConfigProposals } from '../service/config-proposals.ts';
+import { createLogins } from '../service/logins.ts';
+import { createSettings } from '../service/settings.ts';
+import { createMachines } from '../service/machines.ts';
+import type { HostOpsServices } from '../service/config-actions/index.ts';
+import { placementListener } from '../service/executor-status.ts';
+import { acceptRequest, workerAssist } from '../node/worker-assist.ts';
+import { join, win32 } from 'node:path';
 import { launchOf } from '../node/launch.ts';
 import { probeExecutors } from '../node/executors.ts';
 import { resolveExecutorUpdaterPlan } from '../node/executor-updater.ts';
@@ -50,7 +59,7 @@ for (const [executor, name, file, url] of cases) {
 
 import { writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { workerInstallable } from '../shared/executor-updates.ts';
+import { workerInstallable, workerRepairable } from '../shared/executor-updates.ts';
 import { desktopPresent, consoleExecutable } from '../node/windows-worker.ts';
 import { executorAttempts } from '../node/executor-attempts.ts';
 import { installation } from '../node/executor-install.ts';
@@ -85,15 +94,27 @@ test('only current-user desktop evidence, never a command', async () => {
 });
 
 for (const [executor, name, file, url] of cases) {
-  for (const revoke of ['', 'revoke', 'replace']) test(executor + (revoke ? ' ' + revoke + ' stops a queued install' : ' installs once, reconciles, then runs the original task'), async t => {
+  for (const mode of ['direct','repair','ssh-check','revoke','replace','ssh','cancel','paused','withdraw','lost','ssh-revoked']) test(executor+' recovery '+mode,async t=>{
+    const ssh = mode.startsWith('ssh');
+    const repair = mode==='repair';
+    const action = mode==='ssh-check' ? 'check' : 'install';
     const f = fixture(t, {}, false);
     const ledger = f.ledger;
     holdMachine(ledger, {id:'desk', host:'desk', nodeId:'fixture-node-001', platform:'win32 v24'});
     const machine = ledger.getMachine('desk')!;
+    const keyBytes = Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020','hex'),Buffer.alloc(32,1)]);
+    const fingerprint = 'SHA256:'+createHash('sha256').update(keyBytes).digest('base64').replace(/=$/,'');
+    if (ssh) {
+      holdMachine(ledger,{id:'helper',host:'helper',nodeId:'fixture-node-002',platform:'linux v24'});
+      ledger.setProjectMachines(f.projectId,[machine.uid,ledger.getMachine('helper')!.uid],USER);
+      writeFileSync(join(f.dir,'worker-assist.json'),JSON.stringify({project:f.projectId,executor,action,
+        helper:'fixture-node-002',target:machine.nodeId,hostKey:keyBytes.toString('base64'),address:'example.invalid',
+        user:'fixture',port:22,expires:Date.now()+600000}));
+    }
     const account = {id:'controlled', name:'fixture', executor, tiers:{standard:executor === 'codex' ? codexTier('standard') : content('{}')}};
     ledger.putAccount(account, USER, 'fixture-only');
     ledger.setProjectLogins(f.projectId, [account.id], USER);
-    const task = ledger.createTask({projectId:f.projectId, title:'合成任务', goal:'返回固定文本', acceptance:'完成'}, USER);
+    const task = ledger.createTask({projectId:f.projectId, title:'合成任务',sourceId:null,machineId:machine.id,tier:'standard',scope:'只读',goal:'返回固定文本', acceptance:'完成'}, USER);
     ledger.queueTask(task.id, USER);
     const target = workerTargets(ledger, ledger.getTask(task.id)).find(row => row.executor === executor)!;
     assert.equal(target.access, 'managed');
@@ -106,6 +127,13 @@ for (const [executor, name, file, url] of cases) {
       const desktop = win32.join(local.LOCALAPPDATA, 'Programs', app, app + '.exe');
       mkdirSync(win32.dirname(desktop), {recursive:true});
       writeFileSync(desktop, 'desktop marker only');
+      if (repair) {
+        mkdirSync(win32.dirname(cli),{recursive:true});
+        const broken = win32.join(home,'Broken.cs');
+        writeFileSync(broken,'class Broken { static int Main() { return 1; } }');
+        const compiler = win32.join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+        execFileSync(compiler,['/nologo','/target:exe','/out:'+cli,broken],{cwd:home});
+      }
     }
     const stages: string[] = [];
     let count = 0;
@@ -120,6 +148,7 @@ for (const [executor, name, file, url] of cases) {
       const result = await probeExecutors({questions:[{executor, command:name, version:['--version'],login:['login','status']}],
         env:local, run:native ? undefined : async args => {
           if (args[1] === 'login') return {stdout:'',stderr:'',code:1};
+          if (!count && repair) return {stdout:'',stderr:'',code:1,path:cli};
           if (!count) return {stdout:'',stderr:'',code:null,commandMissing:true};
           return {stdout:invoke('--version'),stderr:'',code:0,path:cli};
         }});
@@ -136,8 +165,9 @@ for (const [executor, name, file, url] of cases) {
     assert.equal(workerInstallable(old.executors[0]), false);
     let report: NodeExecutorReport = hub.noteExecutors(machine.id, rawReport)!;
     const missing = report.executors[0]!;
-    if (native) assert.equal(missing.desktop_present, true);
-    assert.equal(workerInstallable(missing), true);
+    if (native && !repair) assert.equal(missing.desktop_present, true);
+    assert.equal(workerInstallable(missing), !repair);
+    assert.equal(workerRepairable(missing), repair);
     for (const change of [{command_missing:undefined}, {probe_failure:undefined}, {logged_in:false},
       {version:'1.0.0'}, {update_supported:false}, {install_block:'disabled'}, {probe_failure:'timeout'},
       {probe_failure:'version'}, {probe_failure:'launch'}, {update_plan:undefined}] as const) {
@@ -161,10 +191,28 @@ for (const [executor, name, file, url] of cases) {
     let attempts = node();
     let busy = true;
     const sent: string[] = [];
-    const updates = createExecutorUpdates({ledger,machines:{list:()=>[machine]},nodes:{
+    const machines = createMachines({ledger});
+    const updates = createExecutorUpdates({ledger,machines,nodes:{
       connected:()=>true, reportedRuns:()=>busy ? [{task_id:'t',run_id:'r',alive:true}] : [],
-      reportedExecutors:()=>report, noteExecutors:(_,raw)=>report=hub.noteExecutors(machine.id,raw)!,
-      send:async (_,command)=>{
+      reportedExecutors:id=>id==='helper' ? {at:report.at,executors:[{executor,installed:true,version:'1.0.0',logged_in:true}]} : report, noteExecutors:(_,raw)=>report=hub.noteExecutors(machine.id,raw)!,
+      send:async (id,command,_,valid)=>{
+        if (command.kind==='probe') {
+          sent.push('probe');
+          return probe();
+        }
+        if (command.kind==='worker_assist') {
+          assert.ok(valid?.());
+          sent.push(command.step);
+          const local = {dir:f.dir,node:machine.nodeId,principal:()=> 'fixture'};
+          const result = await workerAssist({...local,node:ledger.getMachine(id)!.nodeId,
+            run:async args=>acceptRequest(local,args.at(-1)!.split(' ').at(-1)!)},command.step,command.request);
+          if (mode==='ssh-revoked') ledger.setProjectMachines(f.projectId,[machine.uid],USER);
+          return result;
+        }
+        if (mode==='lost' && command.kind==='executor_update_status') {
+          sent.push(command.kind);
+          throw Error('offline');
+        }
         sent.push(command.kind);
         const reply = await attempts.execute({...command,id:'test'} as NodeExecutorAttempt);
         if (native) stages.push(reply.ok ? 'receipt-ok' : reply.method);
@@ -175,38 +223,66 @@ for (const [executor, name, file, url] of cases) {
     t.after(()=>updates.stop());
     const key = report.executors[0]!.update_plan!.key;
     const request = {executor,machineIds:['desk']};
-    const approved = {...request, approvals:[[machine.uid,null,key,'install',f.projectId,task.id,target.revision,report.at,target.access,target.scope]]};
+    const approved = {...request, approvals:[[machine.uid,null,key,repair?'repair':'install',f.projectId,task.id,target.revision,report.at,target.access,target.scope]]};
     assert.deepEqual(updates.triggerUpdate(request), []);
     assert.deepEqual(updates.triggerUpdate({...approved,trigger:'auto'}), []);
+    if (ssh) {
+      const accounts = createAccounts({ledger,executors:ADAPTERS,credentialExecutors:[executor],routingExecutors:[],dataDir:f.dir,log:()=>{}});
+      const logins = createLogins({ledger,accounts,executors:ADAPTERS});
+      let checks = 0;
+      const proposals = createConfigProposals({ledger,settings:createSettings({ledger}),logins,connected:()=>true,
+        ops:{dataDir:f.dir,machines,executorUpdates:updates,
+          runner:{checkMachine:async()=>{checks++;return {reachable:true};}},
+          nodes:{connected:()=>true,reportedExecutors:()=>report}} as unknown as HostOpsServices});
+      proposals.proposeAction({actor:'router',projectId:f.projectId,actionId:'machine.check',params:{machine_id:machine.id},reason:'检查命令'});
+      assert.equal(checks,1);
+      const detail = proposals.inspectAction('machine.check',f.projectId);
+      assert.equal(JSON.stringify(detail.current).includes('fixture-only'),false);
+      assert.ok(JSON.stringify(detail.current).includes('missing'));
+      const params = {executor,machine_ids:['desk'],task_id:task.id,recovery:action,helper_id:'helper',
+        host_key_sha256:fingerprint,expires_at:new Date(Date.now()+500000).toISOString()};
+      const propose = (p:typeof params)=>proposals.proposeAction({actor:'router',actionId:'executor.updates.run',
+        params:p,projectId:f.projectId,reason:'恢复原机'});
+      assert.throws(()=>propose({...params,helper_id:'desk'}));
+      const {proposal} = propose(params);
+      assert.equal(proposal.status,'pending');
+      assert.equal(proposal.risk_level,'L2');
+      assert.equal(updates.status().jobs.length,0);
+      proposals.approve(proposal.id,USER);
+      await new Promise(resolve=>setImmediate(resolve));
+      if (mode==='ssh-check') {
+        busy = false;
+        await updates.pumpWaitingJobs();
+        assert.deepEqual(sent,['prepare','trigger','consume','probe']);
+        assert.equal(count,0);
+        assert.equal(updates.status().jobs[0]?.state,'succeeded');
+        return;
+      }
+    }
     const [job] = updates.triggerUpdate(approved);
     assert.ok(job);
     assert.equal(updates.triggerUpdate(approved)[0]?.id, job.id);
     assert.equal(count,0);
-    if (revoke === 'revoke') ledger.setProjectLogins(f.projectId, [], USER);
-    if (revoke === 'replace') {
+    if (mode === 'revoke') ledger.setProjectLogins(f.projectId, [], USER);
+    if (mode === 'replace') {
       ledger.putAccount({...account,id:'replacement',name:'second fixture'}, USER, 'fixture-only');
       ledger.setProjectLogins(f.projectId, ['replacement'], USER);
     }
     busy = false;
     await updates.pumpWaitingJobs();
-    if (revoke) {
+    if (['revoke','replace','ssh-revoked'].includes(mode)) {
+      if (ssh) assert.deepEqual(sent,['prepare']);
       assert.equal(count,0);
       assert.equal(updates.status().jobs[0]?.state,'failed');
       return;
     }
     assert.equal(updates.status().jobs[0]?.state,'reconciling');
-    attempts = node();
-    await updates.pumpWaitingJobs();
-    assert.deepEqual(sent,['apply_executor_update','executor_update_status']);
-    if (native) t.diagnostic(executor + ' fixture: ' + stages.join(' → '));
-    assert.equal(updates.status().jobs[0]?.state,'succeeded', stages.join(' → '));
-    assert.equal(report.executors[0]?.logged_in,false);
     const ran: string[] = [];
     const dispatcher = createDispatcher({...DISPATCH_TUNED, ledger, executors:ADAPTERS, runTimeoutMs:tuned('run.timeoutMs'),
       logins:{get:id=>ledger.getAccount(id),list:()=>ledger.listAccounts()},
       machines:{get:id=>ledger.getMachine(id), list:()=>ledger.listMachines()},
       reported:(_,key)=>report.executors.find(e=>e.executor===key) ?? null,
-      runner:{findMachine:async(_,offered)=>offered[0],launch:async run=>{
+      runner:{findMachine:async(_,offered)=>report.executors[0]?.installed ? offered[0] : undefined,launch:async run=>{
         assert.equal(run.machine_id,machine.id);
         assert.equal(run.login_id,account.id);
         assert.equal(invoke('synthetic'),'fixture-ok');
@@ -214,7 +290,35 @@ for (const [executor, name, file, url] of cases) {
       },watch:async()=>{},lostCandidates:()=>[],presume:async()=>'unknown',sweep:async()=>{}}, log:()=>{}});
     t.after(()=>dispatcher.stop());
     await dispatcher.tick();
-    assert.deepEqual(ran,[task.id]);
+    assert.equal(ledger.listRunsMeta(task.id).length,0);
+    if (mode==='cancel') ledger.abandonTask(task.id,'结束',USER);
+    if (mode==='paused') ledger.setProjectPaused(f.projectId,true,USER);
+    if (mode==='withdraw') ledger.setProjectLogins(f.projectId,[],USER);
+    let wakes = 0;
+    let woken: Promise<unknown> | undefined;
+    hub.onExecutors(placementListener(()=>{wakes++; woken=dispatcher.tick();}));
+    attempts = node();
+    await updates.pumpWaitingJobs();
+    if (mode==='lost') {
+      for (let i=0;i<5;i++) await updates.pumpWaitingJobs();
+      assert.deepEqual(sent,['apply_executor_update','executor_update_status','executor_update_status']);
+      assert.equal(updates.status().jobs[0]?.wait_reason,'unknown');
+      assert.equal(count,1);
+      return;
+    }
+    assert.deepEqual(sent,[...(ssh?['prepare','trigger','consume']:[]),'apply_executor_update','executor_update_status']);
+    if (native) t.diagnostic(executor + ' fixture: ' + stages.join(' → '));
+    assert.equal(updates.status().jobs[0]?.state,'succeeded', stages.join(' → '));
+    assert.equal(report.executors[0]?.logged_in,false);
+    hub.noteExecutors(machine.id,report);
+    hub.noteExecutors(machine.id,report);
+    await Promise.all([woken,dispatcher.tick(),dispatcher.tick()]);
+    assert.equal(wakes,1);
+    const expected = ['cancel','paused','withdraw'].includes(mode) ? [] : [task.id];
+    assert.deepEqual(ran,expected);
+    assert.equal(ledger.listRunsMeta(task.id).length,expected.length);
+    assert.equal(ledger.getTask(task.id).revision,target.revision);
+    t.diagnostic(mode+' '+executor+' sends='+sent.join(',')+' installs='+count+' wakes='+wakes+' runs='+ran.length);
     assert.equal(count,1);
   });
 }

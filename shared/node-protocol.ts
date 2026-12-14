@@ -506,7 +506,20 @@ export interface ExecutorInstallPlan {
   resources: string[] | null;
 }
 
+export interface WorkerAssistance {
+  helper: string;
+  target: string;
+  project: string;
+  executor: string;
+  action: 'check' | 'install' | 'repair';
+  fingerprint: string;
+  expires: number;
+  attempt: string;
+  plan: string;
+}
+
 export interface NodeExecutorAttempt {
+  authorized_until?: number;
   install?: true;
   id: string;
   kind: 'apply_executor_update' | 'executor_update_status';
@@ -767,6 +780,7 @@ export type NodeCommand =
   | NodeBrowseDirs
   | NodeCreateDir
   | NodeRenameDir
+  | { id: string; kind: 'worker_assist'; step: 'prepare' | 'trigger' | 'consume'; request: WorkerAssistance }
   | NodeUpdateExecutor
   | NodeExecutorAttempt
   | NodeLeadTurnStart
@@ -926,6 +940,9 @@ export interface NodeExecutorStatus {
   // Only a local lookup miss can authorize a first-install plan. Never infer it from a timeout.
   command_missing?: true;
   desktop_present?: true;
+  worker_issue?: 'runtime' | 'denied' | 'exit';
+  worker_path?: 'inherited' | 'refreshed' | 'fallback' | 'missing' | 'unknown';
+  chatgpt_present?: true;
   probe_failure?: 'missing' | 'launch' | 'timeout' | 'version';
   install_block?: 'disabled' | 'unsupported';
   // The name the host knows this executor by, which is what the adapter declares.

@@ -17,9 +17,9 @@ const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
 
 const machinesOf = (ctx: ConfigActionContext): Pick<Machines, 'get' | 'list' | 'setNote' | 'setIsolationTrust' | 'getIsolationTrust'> =>
   opsOf(ctx.ops?.machines, '机器管理');
-const nodesOf = (ctx: ConfigActionContext): Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> =>
+const nodesOf = (ctx: ConfigActionContext): Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'> & Partial<Pick<Nodes,'reportedExecutors'>> =>
   opsOf(ctx.ops?.nodes, '节点通道');
-const updatesOf = (ctx: ConfigActionContext): Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> =>
+const updatesOf = (ctx: ConfigActionContext): Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates,'preview'|'approveRecovery'|'queryOriginal'>> =>
   opsOf(ctx.ops?.executorUpdates, '执行器更新服务');
 
 function machineOf(ctx: ConfigActionContext, id: string) {
@@ -83,6 +83,18 @@ function createMachineCheck(): ConfigActionSpec<any> {
     title: '立即核对机器', summary: '让主机现在去问一台机器一次（是否在线、执行器版本与登录状态）；只读探测，不改配置',
     ulidFallback: '已删除机器',
     inputSchema: object({ machine_id: described('目标机器编号') }, ['machine_id']),
+    readCurrent(ctx,project) {
+      const nodes = nodesOf(ctx);
+      return machinesOf(ctx).list().filter(m=>project && ctx.ledger.machineAllowedFor(project,m)).map(m=>{
+        const report = nodes.reportedExecutors?.(m.id);
+        return {machine_id:m.id,connected:nodes.connected(m.id),at:report?.at ?? null,
+          workers:report?.executors.filter(e=>['codex','gemini'].includes(e.executor)).map(e=>({
+            executor:e.executor,installed:e.installed,version:e.version?.match(/\d+\.\d+\.\d+/)?.[0] ?? null,
+            logged_in:e.logged_in,issue:e.worker_issue,failure:e.probe_failure,path_source:e.worker_path,
+            desktop:e.desktop_present,chatgpt:e.chatgpt_present,method:e.update_plan?.method,
+          })) ?? []};
+      });
+    },
     targetKey: (p) => `machine_check:${p.machine_id}`,
     readState(params, ctx) {
       const machine = machinesOf(ctx).get(params.machine_id);
@@ -90,6 +102,7 @@ function createMachineCheck(): ConfigActionSpec<any> {
     },
     normalize(raw, callerProjectId, ctx) {
       const machine = machineOf(ctx, String(raw.machine_id ?? ''));
+      if (callerProjectId && !ctx.ledger.machineAllowedFor(callerProjectId,machine)) throw new InputError('机器不在本项目范围');
       const scope = globalScope(callerProjectId, ctx);
       return {
         ...scope, params: { machine_id: machine.id }, before: { machine_id: machine.id },
@@ -100,6 +113,7 @@ function createMachineCheck(): ConfigActionSpec<any> {
     apply(params, ctx) {
       const machine = machineOf(ctx, params.machine_id);
       fire(runnerOf(ctx).checkMachine(machine as never), ctx, '核对机器');
+      if (ctx.ops?.executorUpdates) updatesOf(ctx).queryOriginal?.(machine.id);
     },
   };
 }
@@ -292,12 +306,34 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     ulidFallback: '已删除执行器',
     inputSchema: object({
       executor: described('要更新的执行器编号'),
+      recovery: described('恢复原任务时填 install 或 repair。仅 SSH 协助核对用 check，直连核对用 machine.check'),
+      task_id: described('恢复时必填原任务编号'),
+      helper_id: described('可选，项目明确授权的协助机器编号'),
+      host_key_sha256: described('协助时必填，已核实的目标 SSH 主机公钥 SHA256 指纹'),
+      expires_at: described('协助到期时间，ISO 8601，最长十分钟'),
       machine_ids: { type: 'array', items: STRING, description: '只更新这些常驻机器；空清单不会派发，省略时只更新已报告更新能力且版本落后的在线常驻机器' },
       outdated_only: { type: 'boolean', description: '只派发到版本落后且已报告更新能力的在线节点' },
     }, ['executor']),
-    targetKey: (p) => `executor_updates_run:${p.executor}`,
-    readState: () => ({ ok: true, version: 'fleet', before: {} }),
+    targetKey: (p) => p.recovery ? `worker:${p.project}:${p.machine_ids[0]}:${p.executor}` : `executor_updates_run:${p.executor}`,
+    readState(p,ctx) {
+      if (!p.recovery) return { ok:true,version:'fleet',before:{} };
+      try {
+        const value = updatesOf(ctx).preview?.(p,p.project);
+        return value ? {ok:true,version:value.version,before:{}} : {ok:false};
+      } catch { return {ok:false}; }
+    },
     normalize(raw, callerProjectId, ctx) {
+      if (['recovery','helper_id','host_key_sha256','expires_at','task_id'].some(k=>raw[k]!==undefined)) {
+        const project = callerProjectId ?? (typeof raw.project==='string' ? raw.project : null);
+        const value = updatesOf(ctx).preview?.(raw,project);
+        if (!value) throw new InputError('请升级主机后重新核对');
+        const p = value.params;
+        const action = p.recovery==='check' ? '核对' : p.recovery==='repair' ? '修复' : '安装';
+        const where = p.helper_id ? `协助机器 ${p.helper_id} · ${p.host_key_sha256} · 截止 ${p.expires_at}` : '原节点直接执行';
+        const title = `${action} ${p.executor} · ${p.machine_ids[0]}`;
+        return {...globalScope(project,ctx),params:p,before:{},diff:[changeItem('原机恢复',null,value.version,'未下发',title+' · '+where)],
+          summary:title+' · '+where,beforeText:'未下发',afterText:where};
+      }
       const executor = String(raw.executor ?? '').trim();
       if (!executor) throw new InputError('请指定要更新的执行器');
       if (raw.machine_ids !== undefined && (!Array.isArray(raw.machine_ids) ||
@@ -314,6 +350,11 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
       };
     },
     apply(params, ctx) {
+      if (params.recovery) {
+        const apply = updatesOf(ctx).approveRecovery;
+        if (!apply) throw new InputError('当前主机不支持原机恢复');
+        return apply(params,params.project);
+      }
       updatesOf(ctx).triggerUpdate({
         executor: params.executor,
         ...(Array.isArray(params.machine_ids) ? { machineIds: params.machine_ids as string[] } : {}),

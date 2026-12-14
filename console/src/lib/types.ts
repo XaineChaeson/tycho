@@ -835,7 +835,7 @@ export interface SettingsPage {
 // line it printed, and whether it is signed in. `logged_in` is null when the executor has no
 // such command, or that command could not be run — `error` says which, in the owner's words.
 export interface MachineExecutor extends Pick<import('@shared/node-protocol.ts').NodeExecutorStatus,
-  'command_missing' | 'probe_failure' | 'desktop_present' | 'install_block'> {
+  'worker_path' | 'worker_issue' | 'chatgpt_present' | 'command_missing' | 'probe_failure' | 'desktop_present' | 'install_block'> {
   update_supported?: boolean;
   update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
   executor: string;

@@ -9979,7 +9979,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     noteAction(
       action:
-        | 'router.restart' | 'provider.probe'
+        | 'router.restart' | 'provider.probe' | 'worker.recovery'
         | 'wecom.secret_set'
         | 'task.integrate'
         | 'release.launch'

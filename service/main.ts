@@ -104,7 +104,7 @@ import { createQuotaReads } from './quota-read.ts';
 import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
-import { fitsHere } from './executor-status.ts';
+import { fitsHere, placementListener } from './executor-status.ts';
 import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
@@ -1023,16 +1023,9 @@ export async function startService(options: ServiceOptions) {
     // Whenever a machine connects or refreshes its executor probe, automatically sync centralized
     // accounts whose adapter relies on a machine-local CLI model catalog (e.g. Codex) if the
     // available model list changed or was never populated.
-    const placementReports = new Map<string, string>();
+    const heardPlacement = placementListener(()=>wakeDispatch('executor_probe'));
     nodes.onExecutors((machineId, report) => {
-      const placement = JSON.stringify(report.executors.map((status) => [
-        status.executor, status.installed, status.logged_in, status.unusable ?? null,
-        status.credential?.adopted,
-      ]));
-      if (placementReports.get(machineId) !== placement) {
-        placementReports.set(machineId, placement);
-        wakeDispatch('executor_probe');
-      }
+      heardPlacement(machineId, report);
       if (recovering) return;
       const reportedExecutors = new Set<string>();
       for (const status of report.executors) {

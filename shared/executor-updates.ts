@@ -1,6 +1,6 @@
 // Shared types and helpers for Multi-Machine CLI Fleet Updates (version matrix,
 // idle-safe remote executor CLI upgrades, and optional scheduled auto-update policy).
-import type { ExecutorInstallPlan, NodeExecutorStatus } from './node-protocol.ts';
+import type { ExecutorInstallPlan, NodeExecutorStatus, WorkerAssistance } from './node-protocol.ts';
 import { compareVersions, versionOf } from './version.ts';
 export { compareVersions, versionOf };
 
@@ -109,15 +109,19 @@ export function readInstallPlan(raw: unknown): ExecutorInstallPlan | undefined {
 }
 
 type ProbeFacts = Partial<Pick<NodeExecutorStatus, 'executor' | 'installed' | 'version' | 'path' | 'logged_in' |
-  'command_missing' | 'desktop_present' | 'probe_failure' | 'install_block' | 'update_supported' | 'update_plan'>> &
+  'worker_issue' | 'worker_path' | 'chatgpt_present' | 'command_missing' | 'desktop_present' | 'probe_failure' | 'install_block' | 'update_supported' | 'update_plan'>> &
   { identity?: unknown; credential?: unknown; quota?: unknown };
 
 export function probeEvidence(item: ProbeFacts): Partial<NodeExecutorStatus> {
-  if (item.installed || !item.probe_failure || !['launch','timeout','version','missing'].includes(item.probe_failure)) return {};
+  const facts: Partial<NodeExecutorStatus> = {};
+  if (item.worker_path && ['inherited','refreshed','fallback','missing','unknown'].includes(item.worker_path)) facts.worker_path = item.worker_path;
+  if (item.chatgpt_present === true && item.executor === 'codex') facts.chatgpt_present = true;
+  if (!item.installed && item.worker_issue && ['runtime','denied','exit'].includes(item.worker_issue)) facts.worker_issue = item.worker_issue;
+  if (item.installed || !item.probe_failure || !['launch','timeout','version','missing'].includes(item.probe_failure)) return facts;
   const probe_failure = item.probe_failure;
   if (probe_failure !== 'missing' || item.command_missing !== true || item.path != null || item.version !== null ||
-      item.logged_in !== null || item.identity || item.credential || item.quota) return { probe_failure };
-  return { probe_failure, command_missing: true,
+      item.logged_in !== null || item.identity || item.credential || item.quota) return { ...facts, probe_failure };
+  return { ...facts, probe_failure, command_missing: true,
     ...(item.desktop_present === true && { desktop_present: true }),
     ...(item.install_block === 'disabled' || item.install_block === 'unsupported' ? { install_block: item.install_block } : {}) };
 }
@@ -129,7 +133,17 @@ export function workerInstallable(item?: ProbeFacts) {
       (item.executor === 'gemini' && item.update_plan.method === 'agy-install'));
 }
 
+export function workerRepairable(item?: ProbeFacts) {
+  return !!item && item.installed === false && item.probe_failure === 'version' && item.worker_issue === 'exit' &&
+    !item.command_missing && item.version === null && item.logged_in === null && !item.install_block &&
+    item.update_supported === true && item.update_plan?.resources === null &&
+    ((item.executor === 'codex' && item.update_plan.method === 'codex-repair') ||
+      (item.executor === 'gemini' && item.update_plan.method === 'agy-repair'));
+}
+
 export interface ExecutorUpdateJobView {
+  queries?: number;
+  assist?: Omit<WorkerAssistance, 'attempt'> & { machine: string; uid: string };
   worker_install?: { scope?: string; access?: string; report: string; project: string | null; task: string | null; revision: number | null };
   machine_uid?: string;
   node_id?: string;

@@ -1164,9 +1164,9 @@ export function createNodes(options: NodeOptions) {
   // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
+    if (['start', 'lead_turn_start', 'handover_service', 'worker_assist', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
-      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor'
+      const error = new NodeCommandTimeout(['worker_assist','apply_executor_update','update_executor'].includes(delivery.command.kind)
           ? '节点未确认收到执行器升级指令，不自动重发'
           : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
