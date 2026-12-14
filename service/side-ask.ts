@@ -26,6 +26,7 @@ export interface SideAskContext {
 }
 
 export interface SideAskInput {
+  leadId?: string | null;
   question: string;
   quote?: { source?: string; excerpt: string } | undefined;
   history?: readonly SideAskTurn[] | undefined;

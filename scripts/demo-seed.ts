@@ -1,4 +1,5 @@
 // Capture actual Console responses from a disposable host and its local Git Wiki.
+import { registry } from '../adapters/registry.ts';
 import { ownLoginHere } from '../service/executor-status.ts';
 import { ADAPTERS, requireLeadAccess, workerRoleError } from '../adapters/access.ts';
 import { createHash } from 'node:crypto';
@@ -306,6 +307,11 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
+    // The Windows fixture's installed CLI and balance do not qualify it for lead conversations.
+    if (registry.supports('dsh', 'lead') || registry.supports('dsh', 'sideAsk') ||
+        !registry.supports('dsh', 'worker') || !registry.supports('dsh', 'review')) {
+      throw new Error('演示中的 dsh 资格与生产登记不符，请复核预览边界');
+    }
     requireLeadAccess(secondaryLogin.executor, 'readonly');
     if (!ownLoginHere(bootstrap().executors.find(row => row.executor === primaryLogin.executor) ?? null) ||
         workerRoleError(ADAPTERS, primaryLogin.executor, false)) {

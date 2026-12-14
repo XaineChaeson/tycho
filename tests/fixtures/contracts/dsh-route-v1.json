@@ -1,0 +1,447 @@
+{
+  "schema": "offline-lead-route-v1",
+  "selection": {
+    "provider": "tycho",
+    "model": "fixture-x",
+    "effort": "high"
+  },
+  "routes": {
+    "A": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "0d93d2a4a567ab3e98bad191a0b1e05e0904420c11a60fc753594807d2b70b43"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ],
+            "image": true
+          }
+        ]
+      }
+    },
+    "B": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "3476453539273577a52bea8cf8c816ddc23d16ef20b43f117079793d0b3cf095"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "anthropic-messages",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ],
+            "image": true
+          },
+          {
+            "id": "fixture-y",
+            "efforts": [
+              "low"
+            ]
+          }
+        ]
+      }
+    },
+    "protocolOnly": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "676fc49bbb67ccca9ca5535fe5937b014503bf256412669e1157fd11d73610df"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "anthropic-messages",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ],
+            "image": true
+          }
+        ]
+      }
+    },
+    "catalogOnly": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "910d390354eec835545b13c457a60fd694a5e1acc8b6bfe93e874b5acf38b0fa"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ],
+            "image": true
+          },
+          {
+            "id": "fixture-y",
+            "efforts": [
+              "low"
+            ]
+          }
+        ]
+      }
+    },
+    "loginOnly": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-2",
+        "revision": "19e96ccdd2044347dd4cccb159777d4f5c9f94d962cbebb57cb5ae1e7c68f081"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ],
+            "image": true
+          }
+        ]
+      }
+    },
+    "imageOnly": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "cd20246b9052c08f145d2c621c690e1a9580de9257ab434ba95c9f9b0e97347f"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "high"
+            ]
+          }
+        ]
+      }
+    },
+    "noEffort": {
+      "stamp": {
+        "v": 1,
+        "executor": "dsh",
+        "login_id": "login-1",
+        "revision": "7b483d1ea324822e5e8a60e768b301c499131b67f69db1032f4f8a69094f3263"
+      },
+      "provider": {
+        "line": "custom",
+        "api": "openai-completions",
+        "baseURL": "http://127.0.0.1:41991/v1",
+        "models": [
+          {
+            "id": "fixture-x",
+            "efforts": [
+              "low"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "base": {
+    "path": "host",
+    "role": "root",
+    "expected": "A",
+    "delivered": "A",
+    "current": "A",
+    "saved": "A",
+    "cap": true,
+    "echo": "A",
+    "grant": true,
+    "trust": true,
+    "uid": true,
+    "scope": true,
+    "epoch": true,
+    "ref": true,
+    "generation": true,
+    "loginVersion": true,
+    "allowed": true,
+    "access": "readonly",
+    "attempt": true,
+    "format": 1
+  },
+  "cases": [
+    {
+      "id": "root-resume",
+      "change": {},
+      "want": "resume"
+    },
+    {
+      "id": "lead-start",
+      "change": {
+        "role": "lead",
+        "saved": null
+      },
+      "want": "fresh"
+    },
+    {
+      "id": "side-lead",
+      "change": {
+        "path": "side",
+        "role": "lead"
+      },
+      "want": "zero-tools"
+    },
+    {
+      "id": "side-root-route-drift",
+      "change": {
+        "path": "side",
+        "current": "B"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-root",
+      "change": {
+        "path": "node"
+      },
+      "want": "resume"
+    },
+    {
+      "id": "remote-lead-b",
+      "change": {
+        "path": "node",
+        "role": "lead",
+        "expected": "B",
+        "current": "B",
+        "echo": "B",
+        "delivered": "B"
+      },
+      "want": "fresh"
+    },
+    {
+      "id": "remote-missing-cap",
+      "change": {
+        "path": "node",
+        "cap": false
+      },
+      "want": "queue"
+    },
+    {
+      "id": "remote-no-echo",
+      "change": {
+        "path": "node",
+        "echo": null
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-echo-substitution",
+      "change": {
+        "path": "node",
+        "echo": "B"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-unknown-format",
+      "change": {
+        "path": "node",
+        "format": 2
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-duplicate-url",
+      "change": {
+        "path": "node",
+        "current": "B"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-payload-substitution",
+      "change": {
+        "path": "node",
+        "delivered": "protocolOnly"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-stamp-tamper",
+      "change": {
+        "path": "node",
+        "tamper": true
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-no-route",
+      "change": {
+        "path": "node",
+        "delivered": null
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-registration",
+      "change": {
+        "path": "node",
+        "uid": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "remote-role-lost",
+      "change": {
+        "path": "node",
+        "allowed": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-protocol",
+      "change": {
+        "current": "protocolOnly"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-table",
+      "change": {
+        "current": "catalogOnly"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-image",
+      "change": {
+        "current": "imageOnly"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-member",
+      "change": {
+        "current": "loginOnly"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-unlisted-effort",
+      "change": {
+        "expected": "noEffort",
+        "current": "noEffort",
+        "delivered": "noEffort"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-version",
+      "change": {
+        "loginVersion": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-key-rotation",
+      "change": {
+        "ref": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "host-generation",
+      "change": {
+        "generation": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "revoked",
+      "change": {
+        "grant": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "paused",
+      "change": {
+        "epoch": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "scope-changed",
+      "change": {
+        "scope": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "controller-not-supported",
+      "change": {
+        "access": "controller"
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "candidate-in-ordinary-path",
+      "change": {
+        "trust": false
+      },
+      "want": "refuse"
+    },
+    {
+      "id": "old-context-no-stamp",
+      "change": {
+        "saved": null
+      },
+      "want": "fresh"
+    },
+    {
+      "id": "restart-table-changed",
+      "change": {
+        "saved": "catalogOnly"
+      },
+      "want": "fresh"
+    },
+    {
+      "id": "restart-login-changed",
+      "change": {
+        "saved": "loginOnly"
+      },
+      "want": "fresh"
+    },
+    {
+      "id": "late-result",
+      "change": {
+        "attempt": false
+      },
+      "want": "ignore"
+    }
+  ]
+}

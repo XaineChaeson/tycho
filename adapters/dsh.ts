@@ -6,6 +6,7 @@ import type { Adapter, AmbientPolicy, Launch, ModelInfo, NormalizedEvent, Readin
 import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
+import { dshLeadDrivers } from './dsh-lead.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { join } from 'node:path';
@@ -480,7 +481,9 @@ export const dshAdapter: Adapter = {
   // SDK has no per-turn cancellation, and headless exits after each task.
   // See tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json.
   roles: { worker: true, review: true, lead: false, sideAsk: false },
-  leadAccess: { readonlyEnforcement: 'none', controllerSupported: false },
+  // No live routes or production qualification. The isolated harness binds its own relay.
+  ...dshLeadDrivers([]),
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: false },
   get canRoute() { return this.roles.lead && this.lead != null; },
   tierFileName: 'tier.patch.yml',
   routerSteer: {
