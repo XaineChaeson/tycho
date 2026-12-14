@@ -116,6 +116,10 @@ export function confirmedSignedOut(item?: ExecutorAuthEvidence & {error?:string}
 }
 
 export interface ExecutorUpdateJobView {
+  mode?: ExecutorUpdateMode;
+  channel?: ExecutorUpdateChannel;
+  sent_status_queries?: number;
+  authorized_ttl_ms?: number;
   install_project?: string;
   // Correlates a lost HTTP response. Never accepted as approval or sent to the node.
   install_request?: string;
@@ -195,4 +199,18 @@ export function cliReference(upstream: string | null | undefined, installed: rea
 
 export function jobKey(machineId: string, executor: string): string {
   return `${machineId}/${executor}`;
+}
+
+export type ExecutorUpdateMode = 'update' | 'install' | 'repair';
+export type ExecutorUpdateChannel = 'direct' | 'assisted_ssh';
+export interface RecoveryIntent {
+  readonly task_id: string;
+  readonly expected_revision: number;
+  readonly blocked_epoch: number;
+  readonly blocked_layer: 'executor_env_error';
+  readonly machine_uid: string;
+  readonly node_id: string;
+  readonly executor: string;
+  readonly attempt_id: string;
+  readonly auto_recover_on_recheck: true;
 }

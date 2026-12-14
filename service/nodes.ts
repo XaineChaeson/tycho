@@ -1054,7 +1054,7 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
-  function reportedCapabilities(machineId: string): Required<NodeCapabilities> {
+  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq'>> & NodeCapabilities {
     const client = online.get(machineId);
     const version = releases.get(machineId)?.report.version;
     return {

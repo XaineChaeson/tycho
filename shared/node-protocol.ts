@@ -507,6 +507,9 @@ export interface ExecutorInstallPlan {
 }
 
 export interface NodeExecutorAttempt {
+  authorized_ttl_ms?: number;
+  mode?: import('./executor-updates.ts').ExecutorUpdateMode;
+  channel?: import('./executor-updates.ts').ExecutorUpdateChannel;
   install?: true;
   id: string;
   kind: 'apply_executor_update' | 'executor_update_status';
@@ -541,6 +544,7 @@ export interface NodeUpdateExecutorResult {
 // Secrets (ephemeral MCP turn token + optional account credential) NEVER travel in the command:
 // the node fetches them once over POST /api/node/lead-turns/:turn_id/credential.
 export interface NodeLeadTurnStart {
+  attempt_seq?: number;
   id: string;
   kind: 'lead_turn_start';
   turn_id: string;
@@ -591,6 +595,8 @@ export interface NodeLeadTurnOutput {
 }
 
 export interface NodeLeadTurnProcessEvent {
+  attempt_seq?: number;
+  channel?: import('./session-contract.ts').TurnEventChannel;
   seq: number;
   event: NormalizedEvent;
   has_output?: true;
@@ -682,6 +688,7 @@ export interface NodeLeadTurnStatusResult {
 }
 
 export interface NodeLeadTurnCredentialAnswer {
+  provider?: string;
   tools_token: string;
   credential_env?: string;
   credential_value?: string;
@@ -762,6 +769,8 @@ export interface NodeIsolatedLaunchSpec {
 }
 
 export interface NodeCapabilities {
+  executor_repair?: boolean;
+  attempt_seq?: boolean;
   task_cache_prune?: boolean;
   github_https_fetch?: boolean;
   lead_turns?: boolean;
@@ -954,6 +963,12 @@ export interface NodeStopResult {
 // usage, no other words of its own — is read. The login belongs to that machine and that user:
 // nothing here creates, merges or moves an account.
 export interface NodeExecutorStatus {
+  probe_failure?: import('./dispatch-diagnostics.ts').ProbeFailure;
+  worker_issue?: import('./dispatch-diagnostics.ts').WorkerIssue;
+  worker_path?: string;
+  desktop_present?: boolean;
+  adapter_hints?: Record<string, string | boolean>;
+  install_block?: string;
   // Only a local lookup miss can authorize a first-install plan. Never infer it from a timeout.
   command_missing?: true;
   // The name the host knows this executor by, which is what the adapter declares.

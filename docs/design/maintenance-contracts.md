@@ -81,6 +81,8 @@
 
 ## 账本迁移与项目移交
 
+[账本 v72](ledger-v72.md) 统一受理选择与登记编号。设备、接替计划只归原主机，带机器绑定或未核实恢复意图的任务禁止移交。
+
 - **一轮的窄元数据只有一处解析，位置是物理决定**（账本 v65）。`run` 的历史职能编号和名称、`tier`、`executor` 由 `service/run-meta.ts` 从这一轮的快照解析一次：`ledger.createRun`/`rehostRun` 写新轮次、`db.ts` 的 v64→v65 自建表回填都调它，严禁出现第二套解析。窄读路径（用量报表、可续线程列表、任务卡片的 executor）只读这些列，宽读路径（历史详情、会话恢复、归档导出）照旧整份读 `run.snapshot_json`——那份快照是当时真送出去的输入，任何迁移不得改写它的字节。列在记录里的**位置**是性能的一部分：SQLite 把放不进页面的记录尾部放进溢出页，所以 `run` 的建表定义（`service/db.ts` 的 `RUN_TABLE_COLUMNS`，新账本与迁移共用一个定义）一律「小列在前、`snapshot_json` 在最后」，往末尾追加列会让每次读它都走完溢出链；改这张表前先量（`scripts/measure-run-narrow-metadata.ts`）。
 
 - **账本 v66 → v67 原地增量、Wiki CLI 兼容与项目移交边界**（`service/migrate-v67.ts` 单一事实源）。当时的目标版本为 67、`PRAGMA user_version = 0`；新建库表与 `MIGRATIONS[66]` 唯一复用 `service/migrate-v67.ts` 导出的 DDL 片段与 `applyV67Migration`（`V67_PROJECT_LEAD_COLUMNS_DDL` 置于 `UNIQUE (project_id, name)` 之前），`LEDGER_TABLES[67]` 追加五张新表。保留 `project`/`project_lead`/`task`/`run` 物理表名及 `task.skills_json` 和既有 Run 职能编号、名称列（`run` 零新增物理列），不加 `execution_mode` 或 `episode` 表。`service/migrate-v66.ts` 重读落盘版本，在 v67 账本上继续核实并收敛 Wiki 索引与发布指针，当前程序支持 v68，对更高版本明确拒绝。`service/project-home-guard.ts` 与 `service/project-home-transfer.ts` 覆盖全部 v67 表与列：`project`/`project_lead`（含 `pause_epoch`/`paused_at`）、`accepted_event`（`pause_epoch` 兼容整数与 `PauseEpochToken`）、`approval.{origin_event_id,answer_revision}`、`breaker_scope` 与 `push` 路由列随包移交并校归属与在途门槛；`notification_batch`、`consolidation_cursor`/`consolidation_attempt` 与 `machine.external_isolation_trust_json` 为宿主本地对象不随包复制，未结清汇总批次或本项目房间未确认整理提交阻塞导出。
