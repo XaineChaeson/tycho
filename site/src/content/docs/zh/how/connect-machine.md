@@ -90,4 +90,4 @@ macOS 节点也会从系统或用户的 Applications 文件夹发现 DeepSeek Ha
 
 ## 受控修复与可选 SSH 协助
 
-目标节点在线时无需 SSH 或 AI，即可复用节点出站通道核对与修复执行器。若目标机离线且未配置可信协助节点，控制台直接展示本机最小引导命令（`local_minimal_bootstrap`），不开放远程 Shell 也不启动系统服务。仅当协助机获主机显式信任、与目标机同属项目授权常驻范围、本地普通文件 `executor-assist.json` 为 `0600` 非符号链接且有效期不超过 7 天、目标机 Ed25519 公钥指纹固定且动作属于封闭白名单（`readonly_probe`、`staged_verified_transfer`、`controlled_install_trigger`）时，才允许复用受控 SSH/SFTP 协助；直连与协助共享同一 `(machine_uid, executor)` 槽位。
+目标节点在线时无需 SSH 或 AI，即可复用节点出站通道核对与修复执行器。若目标机离线或未配置可信协助节点，控制台直接展示本机最小引导命令（`local_minimal_bootstrap`），不开放远程 Shell 也不启动系统服务。仅当通过主机显式信任入口（`GET/PUT /api/executors/assist/trust` 或 L2 提案 `executor.assist.trust`）授予协助机对该目标机 `machine_uid` 的信任、协助机与目标机均在线且同属项目授权常驻范围、协助机身份目录下普通文件 `executor-assist.json` 为 `0600` 非符号链接且有效期不超过 7 天、目标机 Ed25519 公钥指纹固定且动作属于封闭白名单（`readonly_probe`、`staged_verified_transfer`、`controlled_install_trigger`）时，才允许经双端三步握手（目标机 `prepare` → 协助机 `trigger` → 目标机 `consume`，每步实时复核双端身份、授权、信任与 TTL）执行受控 SSH/SFTP 协助；直连与协助共享同一 `(machine_uid, executor)` 槽位。

@@ -5,6 +5,7 @@ import type { Db } from './db.ts';
 
 interface RecoveryTaskRow {
   id: string;
+  project_id: string | null;
   state: string;
   revision: number;
   recovery_json: string | null;
@@ -13,6 +14,7 @@ interface RecoveryTaskRow {
 
 function parsePendingIntent(
   taskId: string,
+  projectId: string | null,
   revision: number,
   rawJson: string | null,
   consumedEpoch: number | null,
@@ -28,6 +30,7 @@ function parsePendingIntent(
   const intent = parsed as Partial<RecoveryIntent>;
   if (
     intent.task_id !== taskId
+    || (intent.project_id !== undefined && intent.project_id !== projectId)
     || intent.expected_revision !== revision
     || intent.auto_recover_on_recheck !== true
     || intent.blocked_layer !== 'executor_env_error'
@@ -43,6 +46,7 @@ function parsePendingIntent(
   }
   return {
     task_id: intent.task_id,
+    ...(typeof intent.project_id === 'string' && intent.project_id.trim() !== '' ? { project_id: intent.project_id.trim() } : {}),
     expected_revision: intent.expected_revision,
     blocked_epoch: intent.blocked_epoch,
     blocked_layer: 'executor_env_error',
@@ -60,22 +64,22 @@ export type RegisterRecoveryInput = Omit<RecoveryIntent, 'blocked_epoch' | 'bloc
 
 export function repairStore(db: Db) {
   function pending(taskId: string): RecoveryIntent | undefined {
-    const row = db.get<{ recovery_json: string; revision: number; recovery_consumed_epoch: number | null }>(
-      "SELECT recovery_json,revision,recovery_consumed_epoch FROM task WHERE id=? AND state='held' AND recovery_json IS NOT NULL",
+    const row = db.get<{ project_id: string | null; recovery_json: string; revision: number; recovery_consumed_epoch: number | null }>(
+      "SELECT project_id,recovery_json,revision,recovery_consumed_epoch FROM task WHERE id=? AND state='held' AND recovery_json IS NOT NULL",
       taskId,
     );
     if (!row) return undefined;
-    return parsePendingIntent(taskId, row.revision, row.recovery_json, row.recovery_consumed_epoch);
+    return parsePendingIntent(taskId, row.project_id, row.revision, row.recovery_json, row.recovery_consumed_epoch);
   }
 
   function listPendingForMachine(machineUid: string, nodeId?: string): RecoveryIntent[] {
     if (!machineUid) return [];
     const rows = db.all<RecoveryTaskRow>(
-      "SELECT id,state,revision,recovery_json,recovery_consumed_epoch FROM task WHERE state='held' AND recovery_json IS NOT NULL",
+      "SELECT id,project_id,state,revision,recovery_json,recovery_consumed_epoch FROM task WHERE state='held' AND recovery_json IS NOT NULL",
     );
     const out: RecoveryIntent[] = [];
     for (const row of rows) {
-      const intent = parsePendingIntent(row.id, row.revision, row.recovery_json, row.recovery_consumed_epoch);
+      const intent = parsePendingIntent(row.id, row.project_id, row.revision, row.recovery_json, row.recovery_consumed_epoch);
       if (!intent) continue;
       if (intent.machine_uid !== machineUid) continue;
       if (nodeId && intent.node_id !== nodeId) continue;
@@ -87,12 +91,13 @@ export function repairStore(db: Db) {
   function register(input: RegisterRecoveryInput): RecoveryIntent | undefined {
     return db.savepoint(() => {
       const row = db.get<RecoveryTaskRow>(
-        'SELECT id,state,revision,recovery_json,recovery_consumed_epoch FROM task WHERE id=?',
+        'SELECT id,project_id,state,revision,recovery_json,recovery_consumed_epoch FROM task WHERE id=?',
         input.task_id,
       );
       if (!row || row.state !== 'held' || row.revision !== input.expected_revision) return undefined;
+      if (input.project_id !== undefined && row.project_id !== input.project_id) return undefined;
       const consumed = row.recovery_consumed_epoch ?? -1;
-      const existing = parsePendingIntent(row.id, row.revision, row.recovery_json, row.recovery_consumed_epoch);
+      const existing = parsePendingIntent(row.id, row.project_id, row.revision, row.recovery_json, row.recovery_consumed_epoch);
       const nextEpoch = input.blocked_epoch !== undefined
         ? input.blocked_epoch
         : Math.max(row.recovery_consumed_epoch ?? 0, existing?.blocked_epoch ?? 0) + 1;
@@ -102,6 +107,7 @@ export function repairStore(db: Db) {
       }
       const intent: RecoveryIntent = {
         task_id: row.id,
+        ...(row.project_id ? { project_id: row.project_id } : {}),
         expected_revision: row.revision,
         blocked_epoch: nextEpoch,
         blocked_layer: 'executor_env_error',

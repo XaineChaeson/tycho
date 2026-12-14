@@ -24,6 +24,7 @@ interface StageInfo {
   login: string;
   projectId: string;
   taskEnvId: string;
+  taskEnvNoOptInId: string;
   taskSourceId: string;
   taskPausedId: string;
   taskNeedsOwnerId: string;
@@ -226,6 +227,14 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await probeAndAssert(page, 'diag-repair-390-light', { mobile: true, checkRepairCard: true });
     await captureShot(page, 'wp4-diag-repair-390-light');
 
+    // Mobile 390×844 confirmation dialog with default-OFF auto-recover toggle
+    await card.getByRole('button', { name: '修复执行器' }).click();
+    await expect(page.locator('[data-slot="v1-repair-auto-recover-toggle"]')).not.toBeChecked();
+    await probeAndAssert(page, 'diag-repair-modal-390-light', { mobile: true });
+    await captureShot(page, 'wp4-repair-modal-390-light');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0);
+
     // 20px root font-size stress check at 1440×900
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
@@ -247,7 +256,15 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await repairBtn.hover();
     await repairBtn.click();
     await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible();
+    // Explicit auto-recover opt-in MUST be rendered unchecked by default!
+    const optInCheckbox = page.locator('[data-slot="v1-repair-auto-recover-toggle"]');
+    await expect(optInCheckbox).toBeVisible();
+    await expect(optInCheckbox).not.toBeChecked();
     await captureShot(page, 'wp4-repair-modal-1440-light');
+
+    await setTheme(page, 'dark');
+    await captureShot(page, 'wp4-repair-modal-1440-dark');
+    await setTheme(page, 'light');
 
     // Esc closes modal, restores focus to repair button, and preserves unsaved draft text.
     await page.keyboard.press('Escape');
@@ -257,8 +274,54 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
       await expect(followUpInput).toHaveValue(draftText);
     }
 
-    // Confirm execution -> node runs apply_executor_update(repair:true) -> held task auto-recovers to queued via v72 repairStore!
+    // 5b. Conflict (409 ATTEMPT_IN_PROGRESS) & stale plan (409 PLAN_STALE_OR_NOT_ELIGIBLE) MUST display explicit error alert and NEVER "已提交"!
+    let interceptStage: 'conflict' | 'stale' | 'pass' = 'conflict';
+    await page.route('**/api/executors/updates/run', (route) => {
+      if (interceptStage === 'conflict') {
+        interceptStage = 'stale';
+        return route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '该机器此执行器已有进行中的安装或修复尝试', code: 'ATTEMPT_IN_PROGRESS' }),
+        });
+      }
+      if (interceptStage === 'stale') {
+        interceptStage = 'pass';
+        return route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '目标机器的执行器方案、版本或在线状态已变化，未提交修复', code: 'PLAN_STALE_OR_NOT_ELIGIBLE' }),
+        });
+      }
+      return route.continue();
+    });
+
     await repairBtn.click();
+    await expect(optInCheckbox).not.toBeChecked();
+    await page.getByRole('button', { name: '确认执行' }).click();
+    await expect(card.getByRole('alert')).toContainText('未提交修复：该机器此执行器已有进行中的安装或修复尝试');
+    await expect(card.getByRole('status')).toHaveCount(0);
+    await captureShot(page, 'wp4-repair-conflict-1440-light');
+
+    await setTheme(page, 'dark');
+    await captureShot(page, 'wp4-repair-conflict-1440-dark');
+    await setTheme(page, 'light');
+
+    await repairBtn.click();
+    await expect(optInCheckbox).not.toBeChecked();
+    await page.getByRole('button', { name: '确认执行' }).click();
+    await expect(card.getByRole('alert')).toContainText('未提交修复：目标机器的执行器方案、版本或在线状态已变化');
+    await expect(card.getByRole('status')).toHaveCount(0);
+    await captureShot(page, 'wp4-repair-stale-1440-light');
+
+    // 5c. Explicit opt-in execution -> check checkbox -> confirm -> real node runs apply_executor_update(repair:true) ->
+    //     ONLY the explicitly opted-in task auto-recovers to queued; sibling non-opted-in held task stays held!
+    await repairBtn.click();
+    await expect(optInCheckbox).not.toBeChecked();
+    await optInCheckbox.check();
+    await expect(optInCheckbox).toBeChecked();
+    await captureShot(page, 'wp4-repair-modal-checked-1440-light');
+
     await page.getByRole('button', { name: '确认执行' }).click();
     await expect(card.getByRole('status')).toContainText('已提交至 win-workstation');
 
@@ -268,8 +331,13 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
       return data.task?.state;
     }, { timeout: 10_000 }).toBe('queued');
 
+    const siblingRes = await page.request.get(`${stage.url}/api/tasks/${stage.taskEnvNoOptInId}`);
+    const siblingData = await siblingRes.json() as { task?: { state?: string } };
+    expect(siblingData.task?.state, 'sibling held task without explicit opt-in MUST remain held').toBe('held');
+
+    const unexpectedConsoleErrors = consoleErrors.filter((msg) => !msg.includes('status of 409 (Conflict)'));
     expect(externalRequests, 'zero non-loopback requests allowed in isolated E2E').toEqual([]);
-    expect(consoleErrors, 'browser console errors').toEqual([]);
+    expect(unexpectedConsoleErrors, 'browser console errors').toEqual([]);
     expect(pageErrors, 'browser page errors').toEqual([]);
   } finally {
     host.stdin.end();

@@ -44,6 +44,15 @@ export class AttemptInProgressError extends ConfigConflict {
   }
 }
 
+export class RepairPlanStaleError extends ConfigConflict {
+  readonly code = 'PLAN_STALE_OR_NOT_ELIGIBLE' as const;
+
+  constructor(message = '目标机器的执行器方案或版本已变化，未提交修复，请先重新核对') {
+    super();
+    this.message = message;
+  }
+}
+
 export type AssistGateCode =
   | 'HELPER_NOT_TRUSTED'
   | 'HELPER_CONFIG_INSECURE_PERMISSIONS'

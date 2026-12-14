@@ -3,9 +3,19 @@
 // `options.nodes.send`, `service/executor-updates.ts`). Node commands are asynchronous: the
 // action records the approved intent and hands the command over, the same way host-ops does.
 import { executorInstallable, executorRepairable, type ExecutorAutoUpdatePolicy } from '../../shared/executor-updates.ts';
-import { InputError } from '../errors.ts';
-import { createLedgerHelperTrustStore, validateProjectAssistAuthorization } from '../executor-assist.ts';
-import { registerTaskRecovery, repairTarget } from '../executor-repair.ts';
+import { InputError, RepairPlanStaleError } from '../errors.ts';
+import {
+  createLedgerHelperTrustStore,
+  setHelperTrustEntry,
+  validateProjectAssistAuthorization,
+  type HelperTrustRecord,
+} from '../executor-assist.ts';
+import {
+  evaluateHeldTaskRecoveryEligibility,
+  registerTaskRecovery,
+  repairTarget,
+  taskHoldEpoch,
+} from '../executor-repair.ts';
 import type { ExecutorUpdates } from '../executor-updates.ts';
 import type { Machines } from '../machines.ts';
 import type { Nodes } from '../nodes.ts';
@@ -212,6 +222,7 @@ export function createComputeMachineActions(): readonly ConfigActionSpec<any>[] 
     createMachineNote(), createMachineCheck(), createHandoverService(), createInviteRevoke(),
     createMachineDirCreate(), createMachineDirRename(),
     createExecutorUpdatesCheck(), createExecutorUpdatesRun(), createExecutorUpdatesPolicy(),
+    createExecutorAssistTrust(),
   ];
 }
 
@@ -332,11 +343,15 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
       project_id: { type: 'string', description: '首次安装、修复或受控协助所属项目编号' },
       machine_uid: { type: 'string', description: '目标机器唯一登记编号（uid），用于绑定当前登记防止错派' },
       plan_key: { type: 'string', description: '节点上报的安装/修复方案摘要（64 位十六进制）' },
+      before_version: { type: 'string', nullable: true, description: '可选：目标节点当前上报的版本号（未安装或损坏无版本时为 null），用于方案校验' },
       helper_machine_id: { type: 'string', description: '受控 SSH/SFTP 协助节点编号（channel=assisted_ssh 时必填）' },
       host_key_sha256: { type: 'string', description: '固定的目标机 Ed25519 主机密钥指纹（SHA256:...）' },
       assist_action: { type: 'string', description: '受控协助动作（仅限白名单动作）' },
-      task_id: { type: 'string', description: '可选：修复成功后按单次重检条件自动恢复的原任务编号' },
+      task_id: { type: 'string', description: '可选：与本次修复关联的原任务编号（需同时显式设置 auto_recover_on_recheck=true 才会登记恢复）' },
       task_revision: { type: 'integer', description: '可选：绑定原任务修订号，修订变更后不自动恢复' },
+      auto_recover_on_recheck: { type: 'boolean', description: '可选（默认 false）：仅显式设为 true 且原任务因该执行器环境错误处于 held 时，重检通过后自动恢复原任务至多一次' },
+      blocked_epoch: { type: 'integer', description: '可选：绑定原任务当前阻塞代次' },
+      request_id: { type: 'string', description: '可选：32 位十六进制幂等请求编号' },
       authorized_ttl_ms: { type: 'integer', description: '可选：相对授权有效期（毫秒，1000..600000）' },
     }, ['executor']),
     targetKey: (p) => p.machine_uid ? `executor_updates_run:${p.machine_uid}:${p.executor}` : `executor_updates_run:${p.executor}`,
@@ -359,7 +374,21 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
       const machineUid = typeof raw.machine_uid === 'string' && raw.machine_uid.trim() ? raw.machine_uid.trim() : undefined;
       const planKey = typeof raw.plan_key === 'string' && raw.plan_key.trim() ? raw.plan_key.trim() : undefined;
       const helperId = typeof raw.helper_machine_id === 'string' && raw.helper_machine_id.trim() ? raw.helper_machine_id.trim() : undefined;
+      const taskId = typeof raw.task_id === 'string' && raw.task_id.trim() ? raw.task_id.trim() : undefined;
+      const autoRecover = raw.auto_recover_on_recheck === true;
+      const explicitBeforeVersion = Object.hasOwn(raw, 'before_version')
+        ? (typeof raw.before_version === 'string' ? raw.before_version : raw.before_version === null ? null : (() => { throw new InputError('before_version 必须是字符串或 null'); })())
+        : undefined;
+      let resolvedBeforeVersion: string | null | undefined = explicitBeforeVersion;
       let machineIds = raw.machine_ids as string[] | undefined;
+      let targetNodeId: string | undefined;
+      let resolvedTaskRevision: number | undefined = typeof raw.task_revision === 'number' && Number.isInteger(raw.task_revision)
+        ? raw.task_revision
+        : undefined;
+      let resolvedBlockedEpoch: number | undefined = typeof raw.blocked_epoch === 'number' && Number.isInteger(raw.blocked_epoch)
+        ? raw.blocked_epoch
+        : undefined;
+      let targetTaskTitle: string | undefined;
 
       if (mode !== 'update' || channel === 'assisted_ssh') {
         if (!projectId || !machineUid || !planKey) {
@@ -369,6 +398,11 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         const target = repairTarget({ composerMachines: ctx.ledger.composerMachines }, projectId, machineUid, executor, { allowAnyAdapter: true });
         if (!target) throw new InputError('目标机器不在当前项目允许的常驻机器范围内');
         machineIds = [target.id];
+        targetNodeId = target.nodeId;
+        const reportedStatus = nodesOf(ctx).reportedExecutors?.(target.id)?.executors.find((item) => item.executor === executor) ?? null;
+        if (resolvedBeforeVersion === undefined) {
+          resolvedBeforeVersion = reportedStatus?.version ?? null;
+        }
         if (channel === 'assisted_ssh') {
           if (!helperId) throw new InputError('受控 SSH 协助必须指定受信任的协助机器 helper_machine_id');
           if (!ctx.ledger.jobWatermark || !ctx.ledger.noteJobWatermark) throw new InputError('当前账本不支持读取主机协助信任登记');
@@ -387,6 +421,32 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
             ttlMs: typeof raw.authorized_ttl_ms === 'number' ? raw.authorized_ttl_ms : undefined,
           });
         }
+        if (autoRecover) {
+          if (!taskId) throw new InputError('启用 auto_recover_on_recheck=true 时必须指定具体原任务 task_id');
+          const task = ctx.ledger.getTask(taskId);
+          if (!task) throw new InputError(`找不到要自动恢复的原任务：${taskId}`);
+          if (ctx.ledger.listChanges && ctx.ledger.listApprovals) {
+            const check = evaluateHeldTaskRecoveryEligibility({
+              ledger: ctx.ledger as Parameters<typeof evaluateHeldTaskRecoveryEligibility>[0]['ledger'],
+              task,
+              projectId,
+              machineUid,
+              nodeId: target.nodeId,
+              executor,
+              expectedRevision: resolvedTaskRevision ?? task.revision,
+              blockedEpoch: resolvedBlockedEpoch,
+              ...(reportedStatus !== null ? { currentBrokenStatus: reportedStatus } : {}),
+            });
+            if (!check.ok) {
+              throw new InputError(`原任务不符合执行器环境阻塞自动恢复条件（${check.reason}），拒绝在提案中勾选自动恢复`);
+            }
+            resolvedBlockedEpoch = check.blockedEpoch;
+          }
+          resolvedTaskRevision = resolvedTaskRevision ?? task.revision;
+          targetTaskTitle = task.title;
+        }
+      } else if (autoRecover) {
+        throw new InputError('普通更新模式不支持 auto_recover_on_recheck，请使用 install 或 repair 模式');
       }
 
       const scope = globalScope(callerProjectId, ctx);
@@ -395,6 +455,20 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         : '在线、可更新且版本落后的常驻机器';
       const actionLabel = mode === 'install' ? '安装' : mode === 'repair' ? '修复' : '更新';
       const channelLabel = channel === 'assisted_ssh' ? `（经 ${helperId} 受控 SSH 协助）` : '';
+      const diff = [
+        changeItem(`${actionLabel}范围`, null, `${executor}:${mode}:${channel}`, '未下发', `${executor} · ${actionLabel}${channelLabel} · ${where}`),
+        ...(mode !== 'update'
+          ? [changeItem(
+            '重检通过后自动恢复原任务',
+            false,
+            autoRecover,
+            '不自动恢复（默认关闭）',
+            autoRecover
+              ? `自动恢复原任务「${targetTaskTitle ?? taskId}」（修订 ${resolvedTaskRevision ?? '-'}，代次 ${resolvedBlockedEpoch ?? 1}，机器 ${where} / ${executor}）`
+              : '不自动恢复（默认关闭）',
+          )]
+          : []),
+      ];
       return {
         ...scope,
         params: {
@@ -405,19 +479,24 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
           ...(raw.outdated_only === true ? { outdated_only: true } : {}),
           ...(projectId ? { project_id: projectId } : {}),
           ...(machineUid ? { machine_uid: machineUid } : {}),
+          ...(targetNodeId ? { node_id: targetNodeId } : {}),
           ...(planKey ? { plan_key: planKey } : {}),
+          ...(resolvedBeforeVersion !== undefined ? { before_version: resolvedBeforeVersion } : {}),
           ...(helperId ? { helper_machine_id: helperId } : {}),
           ...(typeof raw.host_key_sha256 === 'string' ? { host_key_sha256: raw.host_key_sha256 } : {}),
           ...(typeof raw.assist_action === 'string' ? { assist_action: raw.assist_action } : {}),
-          ...(typeof raw.task_id === 'string' && raw.task_id.trim() ? { task_id: raw.task_id.trim() } : {}),
-          ...(typeof raw.task_revision === 'number' && Number.isInteger(raw.task_revision) ? { task_revision: raw.task_revision } : {}),
+          ...(taskId ? { task_id: taskId } : {}),
+          ...(resolvedTaskRevision !== undefined ? { task_revision: resolvedTaskRevision } : {}),
+          ...(autoRecover ? { auto_recover_on_recheck: true } : {}),
+          ...(autoRecover && resolvedBlockedEpoch !== undefined ? { blocked_epoch: resolvedBlockedEpoch } : {}),
+          ...(typeof raw.request_id === 'string' && /^[a-f0-9]{32}$/.test(raw.request_id) ? { request_id: raw.request_id } : {}),
           ...(typeof raw.authorized_ttl_ms === 'number' ? { authorized_ttl_ms: raw.authorized_ttl_ms } : {}),
         },
         before: machineUid ? { machine_uid: machineUid } : {},
-        diff: [changeItem(`${actionLabel}范围`, null, `${executor}:${mode}:${channel}`, '未下发', `${executor} · ${actionLabel}${channelLabel} · ${where}`)],
-        summary: `下发「${executor}」${actionLabel}${channelLabel}到 ${where}`,
+        diff,
+        summary: `下发「${executor}」${actionLabel}${channelLabel}到 ${where}${autoRecover ? `（重检通过后自动恢复原任务「${targetTaskTitle ?? taskId}」）` : ''}`,
         beforeText: '未下发',
-        afterText: `${actionLabel}${channelLabel} · ${where}`,
+        afterText: `${actionLabel}${channelLabel} · ${where}${autoRecover ? ' · 自动恢复原任务一次' : ''}`,
       };
     },
     apply(params, ctx) {
@@ -443,23 +522,38 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
           ttlMs: typeof params.authorized_ttl_ms === 'number' ? params.authorized_ttl_ms : undefined,
         });
       }
+      const beforeVersion = typeof params.before_version === 'string' ? params.before_version : null;
       const approvals = mode !== 'update' && params.machine_uid && params.plan_key && params.project_id
-        ? [[params.machine_uid, null, params.plan_key, mode, params.project_id]]
+        ? [[params.machine_uid, beforeVersion, params.plan_key, mode, params.project_id]]
         : undefined;
+      const isRepairOrAssist = mode !== 'update' || channel === 'assisted_ssh';
       const queued = updatesOf(ctx).triggerUpdate({
         executor: params.executor,
         ...(Array.isArray(params.machine_ids) ? { machineIds: params.machine_ids as string[] } : {}),
         ...(params.outdated_only === true ? { outdatedOnly: true } : {}),
         ...(approvals ? { approvals, outdatedOnly: false } : {}),
+        ...(typeof params.request_id === 'string' ? { installRequest: params.request_id } : {}),
         ...(mode === 'repair' ? { repair: true } : {}),
         ...(channel === 'assisted_ssh' ? { channel } : {}),
         ...(assistMeta ? { assist: assistMeta.assist, authorizedTtlMs: assistMeta.ttlMs } : {}),
         ...(typeof params.authorized_ttl_ms === 'number' && !assistMeta ? { authorizedTtlMs: params.authorized_ttl_ms } : {}),
         trigger: 'manual',
-        ...(mode !== 'update' || channel === 'assisted_ssh' ? { rejectIfActive: true } : {}),
+        ...(isRepairOrAssist ? { rejectIfActive: true } : {}),
       });
-      if (queued.length > 0 && typeof params.task_id === 'string' && params.project_id && params.machine_uid && ctx.ledger.repairStore) {
+      if (isRepairOrAssist && queued.length === 0) {
+        throw new RepairPlanStaleError('目标机器的执行器方案、版本或在线状态已变化，未能入队，请重新核对后再发起提案');
+      }
+      if (
+        queued.length > 0
+        && params.auto_recover_on_recheck === true
+        && typeof params.task_id === 'string'
+        && params.project_id
+        && params.machine_uid
+        && ctx.ledger.repairStore
+      ) {
         const machine = machinesOf(ctx).get(queued[0]!.machine_id);
+        const reportedStatus = nodesOf(ctx).reportedExecutors?.(queued[0]!.machine_id)?.executors
+          .find((item) => item.executor === String(params.executor)) ?? null;
         registerTaskRecovery(ctx.ledger as Parameters<typeof registerTaskRecovery>[0], {
           taskId: params.task_id,
           projectId: String(params.project_id),
@@ -467,7 +561,12 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
           nodeId: queued[0]!.node_id ?? machine?.nodeId ?? '',
           executor: String(params.executor),
           attemptId: queued[0]!.attempt_id ?? queued[0]!.id,
+          autoRecoverOnRecheck: true,
           expectedRevision: typeof params.task_revision === 'number' ? params.task_revision : undefined,
+          blockedEpoch: typeof params.blocked_epoch === 'number'
+            ? params.blocked_epoch
+            : (ctx.ledger.listChanges ? taskHoldEpoch({ listChanges: ctx.ledger.listChanges }, params.task_id) : undefined),
+          currentBrokenStatus: reportedStatus,
         });
       }
     },
@@ -514,6 +613,87 @@ function createExecutorUpdatesPolicy(): ConfigActionSpec<any> {
     revert(_params, before, ctx) {
       const snapshot = before as unknown as ExecutorAutoUpdatePolicy | undefined;
       if (snapshot) updatesOf(ctx).setPolicy(snapshot);
+    },
+  };
+}
+
+function createExecutorAssistTrust(): ConfigActionSpec<any> {
+  const trustStoreOf = (ctx: ConfigActionContext) => {
+    if (!ctx.ledger.jobWatermark || !ctx.ledger.noteJobWatermark) {
+      throw new InputError('当前账本不支持读写主机受控协助信任登记');
+    }
+    return createLedgerHelperTrustStore({
+      jobWatermark: ctx.ledger.jobWatermark,
+      noteJobWatermark: ctx.ledger.noteJobWatermark,
+    });
+  };
+  return {
+    actionId: 'executor.assist.trust', domain: 'machine', riskLevel: 'L2', delivery: 'approve_diff', scope: 'global',
+    rollbackMode: 'snapshot', allowAgentAutoApply: false,
+    title: '配置受控 SSH 协助信任关系', summary: '显式授权或撤销一台常驻协助机通过固定 Ed25519 指纹协助指定常驻目标机（绝不自动信任，不存私钥，不开新服务）',
+    ulidFallback: '已删除机器',
+    inputSchema: object({
+      helper_machine_id: described('常驻协助机器编号'),
+      target_machine_id: described('常驻目标机器编号'),
+      trusted: { type: 'boolean', description: 'true 表示显式授权受控协助，false 表示立即撤销信任' },
+      host_key_fingerprint: { type: 'string', description: '目标机固定 Ed25519 公钥指纹（SHA256:...；trusted=true 时必填）' },
+    }, ['helper_machine_id', 'target_machine_id', 'trusted']),
+    targetKey: (p) => `executor_assist_trust:${p.helper_machine_id}:${p.target_machine_id}`,
+    readCurrent: (ctx) => trustStoreOf(ctx).list(),
+    readState(_params, ctx) {
+      const list = trustStoreOf(ctx).list();
+      return { ok: true, version: versionOf(list), before: list };
+    },
+    normalize(raw, callerProjectId, ctx) {
+      const helperId = String(raw.helper_machine_id ?? '').trim();
+      const targetId = String(raw.target_machine_id ?? '').trim();
+      const trusted = raw.trusted === true;
+      const fp = typeof raw.host_key_fingerprint === 'string' ? raw.host_key_fingerprint.trim() : undefined;
+      const permanent = machinesOf(ctx).list().filter((m) => !m.leftAt && !m.drainAt && !m.ephemeral && !m.poolId);
+      const helper = permanent.find((m) => m.id === helperId);
+      const target = permanent.find((m) => m.id === targetId);
+      if (!helper) throw new InputError(`找不到可用的常驻协助机器：${helperId}`);
+      if (!target) throw new InputError(`找不到可用的常驻目标机器：${targetId}`);
+      if (helper.uid === target.uid) throw new InputError('协助机器与目标机器不能是同一台机器');
+      if (trusted && (!fp || !/^SHA256:[A-Za-z0-9+/=]{16,128}$/.test(fp))) {
+        throw new InputError('受控协助必须提供固定的 Ed25519 主机密钥指纹（SHA256:...）');
+      }
+      const before = trustStoreOf(ctx).list();
+      const existed = before.find((item) => item.helper_machine_uid === helper.uid && item.target_machine_uid === target.uid);
+      const scope = globalScope(callerProjectId, ctx);
+      const beforeText = existed ? `已信任（${existed.host_key_fingerprint}）` : '未信任';
+      const afterText = trusted ? `已信任（${fp}）` : '已撤销信任';
+      return {
+        ...scope,
+        params: {
+          helper_machine_id: helper.id,
+          target_machine_id: target.id,
+          trusted,
+          ...(trusted && fp ? { host_key_fingerprint: fp } : {}),
+        },
+        before,
+        diff: [changeItem(`受控协助信任（${helper.host} → ${target.host}）`, Boolean(existed), trusted, beforeText, afterText)],
+        summary: trusted
+          ? `显式授权「${helper.host}」以固定指纹协助「${target.host}」`
+          : `撤销「${helper.host}」协助「${target.host}」的受控信任`,
+        beforeText,
+        afterText,
+      };
+    },
+    apply(params, ctx, actorCtx) {
+      setHelperTrustEntry({
+        store: trustStoreOf(ctx),
+        machines: machinesOf(ctx),
+        helperMachineId: String(params.helper_machine_id),
+        targetMachineId: String(params.target_machine_id),
+        trusted: params.trusted === true,
+        hostKeyFingerprint: typeof params.host_key_fingerprint === 'string' ? params.host_key_fingerprint : undefined,
+        actor: actorCtx.actor,
+      });
+    },
+    revert(_params, before, ctx) {
+      const snapshot = before as unknown as HelperTrustRecord[] | undefined;
+      if (Array.isArray(snapshot)) trustStoreOf(ctx).save(snapshot);
     },
   };
 }

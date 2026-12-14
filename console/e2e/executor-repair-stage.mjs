@@ -32,7 +32,7 @@ const desktopMachine = 'win-desktop-only';
 const offlineMachine = 'linux-offline-lab';
 
 const db = openLedger(join(dataDir, 'ledger.db'));
-let projectId, taskEnvId, taskSourceId, taskPausedId, taskNeedsOwnerId;
+let projectId, taskEnvId, taskEnvNoOptInId, taskSourceId, taskPausedId, taskNeedsOwnerId;
 try {
   db.transaction(() => {
     projectId = db.createProject({ name: 'WP4 诊断与修复验收', loginMode: 'all' }, owner);
@@ -65,10 +65,16 @@ try {
     db.setWhitelist({ console: ['console'] }, owner);
 
     // 1. Task held on executor_env_error (corrupted version on win-workstation + offline machine)
-    const tEnv = db.createTask({ projectId, title: 'Windows 节点 Codex 损坏修复任务', goal: '修复并恢复执行', acceptance: '任务重检后自动入队', tier: 'standard' }, owner);
+    const tEnv = db.createTask({ projectId, title: 'Windows 节点 Codex 损坏修复任务', goal: '修复并恢复执行', acceptance: '显式勾选后任务重检自动入队', tier: 'standard' }, owner);
     taskEnvId = tEnv.id;
     db.queueTask(taskEnvId, owner);
     db.holdTask(taskEnvId, '机器 win-workstation 上的 codex 不可用（版本核对失败）', dispatcher);
+
+    // 1b. Sibling held task on same machine/executor WITHOUT auto-recover opt-in (must stay held after repair!)
+    const tEnvNoOpt = db.createTask({ projectId, title: '同机未勾选自动恢复的等待任务', goal: '验证默认不顺带恢复', acceptance: '修复后仍保持 held', tier: 'standard' }, owner);
+    taskEnvNoOptInId = tEnvNoOpt.id;
+    db.queueTask(taskEnvNoOptInId, owner);
+    db.holdTask(taskEnvNoOptInId, '机器 win-workstation 上的 codex 不可用（版本核对失败）', dispatcher);
 
     // 2. Task held on source_error (git launch ENOENT — must NEVER show ExecutorRepairCard)
     const tSrc = db.createTask({ projectId, title: '仓库克隆失败（取源层）', goal: '验证取源与执行器分层隔离', acceptance: '不误报执行器修复', tier: 'standard' }, owner);
@@ -189,6 +195,7 @@ console.log(JSON.stringify({
   login,
   projectId,
   taskEnvId,
+  taskEnvNoOptInId,
   taskSourceId,
   taskPausedId,
   taskNeedsOwnerId,

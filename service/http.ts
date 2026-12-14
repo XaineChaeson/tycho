@@ -66,7 +66,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { AssistGateError, AttemptInProgressError, ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
+import { AssistGateError, AttemptInProgressError, ConfigConflict, ConfirmationRequired, DegradedError, InputError, RepairPlanStaleError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess } from './project-knowledge.ts';
@@ -6859,7 +6859,7 @@ export function createHttp(options: HttpOptions) {
     if (response.headersSent) response.end();
     else sendJson(response, status, {
       error: (err as Error).message,
-      ...(policy || err instanceof AttemptInProgressError || err instanceof AssistGateError ? { code: err.code } : {}),
+      ...(policy || err instanceof AttemptInProgressError || err instanceof RepairPlanStaleError || err instanceof AssistGateError ? { code: err.code } : {}),
       ...(compute ? { code: err.code, detail: err.detail } : {}),
       ...(confirm ? { needs_confirm: true, ...err.detail } : {}),
     });

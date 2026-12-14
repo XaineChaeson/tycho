@@ -27,44 +27,35 @@ import {
   type TaskWaitCategory,
 } from '../shared/task-semantics.ts';
 import type { NodeExecutorReport, NodeExecutorStatus } from '../shared/node-protocol.ts';
-import { InputError } from './errors.ts';
+import { InputError, RepairPlanStaleError } from './errors.ts';
 import { createLedgerHelperTrustStore, localBootstrapFallback, validateProjectAssistAuthorization, type HelperTrustStore } from './executor-assist.ts';
-import { ownLoginHere, unusableHere, type Reported } from './executor-status.ts';
-import type { RepairStore } from './executor-repair-store.ts';
+import {
+  classifyHeldTask,
+  evaluateHeldTaskRecoveryEligibility,
+  looksLikeSourceError,
+  recoverHeldTasksOnRecheck,
+  registerTaskRecovery,
+  repairTarget,
+  taskHoldEpoch,
+} from './executor-recovery-guard.ts';
+import { unusableHere, type Reported } from './executor-status.ts';
 import type { HttpOptions } from './http.ts';
-import type { Ctx, Ledger, TaskRow } from './ledger.ts';
+import type { Ledger, TaskRow } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { routerPreferences } from './router-accounts.ts';
 import { freshRouterFacts } from './router-model.ts';
 import { isSubscription, reportedSubscription, routerSubscriptions, subscriptionChoice } from './router-subscriptions.ts';
 
-const OWNER_CONFIRM_HOLD_RE = /备份恢复待确认|目标、范围、验收或代码来源已变更|请确认后继续|待主人确认|需要主人|审批|请拍板|等待确认/;
-const SOURCE_ERROR_RE = /没能把仓库|克隆仓库|签不出提交|签不出它的 HEAD|代码来源|不是一个可以接着做的仓库|文件夹.*(?:不存在|不可写|读不了)|git_clone|source_error|代码目录不可用|仓库来源/i;
-
-export function looksLikeSourceError(reason: string | null | undefined): boolean {
-  return typeof reason === 'string' && reason.trim() !== '' && SOURCE_ERROR_RE.test(reason);
-}
-
-export function repairTarget(
-  ledger: Pick<Ledger, 'composerMachines'>,
-  project: string,
-  uid: unknown,
-  executor: unknown,
-  options?: { allowAnyAdapter?: boolean },
-) {
-  if (typeof executor !== 'string') return;
-  const validExecutor = options?.allowAnyAdapter ? Boolean(registry.get(executor)) : isRouterExecutor(executor);
-  if (!validExecutor) return;
-  try {
-    return ledger.composerMachines(project).find(
-      (m) => m.uid === uid && !m.drainAt && !m.ephemeral && !m.poolId
-        && (!m.scope?.executors || m.scope.executors.includes(executor)),
-    );
-  } catch {
-    return;
-  }
-}
+export {
+  classifyHeldTask,
+  evaluateHeldTaskRecoveryEligibility,
+  looksLikeSourceError,
+  recoverHeldTasksOnRecheck,
+  registerTaskRecovery,
+  repairTarget,
+  taskHoldEpoch,
+};
 
 export function checkRepairSignIn(ledger: Ledger, project: unknown, machine: unknown, uid: unknown, executor: unknown) {
   if (typeof project !== 'string' || typeof machine !== 'string' || !isRouterExecutor(executor)
@@ -214,9 +205,15 @@ export function createRepairRequests({
         installRequest: namedRepair.request_id ?? body.install_request,
         repair: namedRepair.mode === 'repair',
         channel: namedRepair.channel,
+        rejectIfActive: true,
         ...(assistMeta ? { assist: assistMeta.assist, authorizedTtlMs: assistMeta.ttlMs } : {}),
       });
-      if (queued.length > 0 && namedRepair.task_id && namedRepair.auto_recover_on_recheck !== false) {
+      if (queued.length === 0) {
+        throw new RepairPlanStaleError('目标机器的执行器方案、版本或在线状态已变化，未提交修复；请先重新核对');
+      }
+      if (namedRepair.auto_recover_on_recheck === true && namedRepair.task_id) {
+        const currentStatus = nodes.reportedExecutors(namedRepair.machine_id)?.executors
+          .find((item) => item.executor === namedRepair.executor) ?? null;
         registerTaskRecovery(ledger, {
           taskId: namedRepair.task_id,
           projectId: namedRepair.project_id,
@@ -224,8 +221,10 @@ export function createRepairRequests({
           nodeId: queued[0]!.node_id ?? target.nodeId,
           executor: namedRepair.executor,
           attemptId: queued[0]!.attempt_id ?? queued[0]!.id,
+          autoRecoverOnRecheck: true,
           expectedRevision: namedRepair.task_revision ?? undefined,
           blockedEpoch: namedRepair.blocked_epoch ?? undefined,
+          currentBrokenStatus: currentStatus,
         });
       }
       return {
@@ -345,143 +344,11 @@ export function createRepairRequests({
   return { run, check };
 }
 
-export function registerTaskRecovery(
-  ledger: Pick<Ledger, 'getTask' | 'transaction' | 'repairStore'>,
-  input: {
-    taskId: string;
-    projectId: string;
-    machineUid: string;
-    nodeId: string;
-    executor: string;
-    attemptId: string;
-    expectedRevision?: number;
-    blockedEpoch?: number;
-  },
-): RecoveryIntent | undefined {
-  let task: TaskRow | undefined;
-  try {
-    task = ledger.getTask(input.taskId);
-  } catch {
-    return undefined;
-  }
-  if (!task || task.project_id !== input.projectId || task.state !== 'held') return undefined;
-  const expectedRevision = input.expectedRevision ?? task.revision;
-  if (task.revision !== expectedRevision) return undefined;
-  return ledger.transaction(() => ledger.repairStore.register({
-    task_id: task!.id,
-    expected_revision: expectedRevision,
-    machine_uid: input.machineUid,
-    node_id: input.nodeId,
-    executor: input.executor,
-    attempt_id: input.attemptId,
-    ...(input.blockedEpoch !== undefined ? { blocked_epoch: input.blockedEpoch } : {}),
-  }));
-}
-
-export function classifyHeldTask(
-  ledger: Pick<Ledger, 'listChanges' | 'listApprovals'> & Partial<Pick<Ledger, 'repairStore'>>,
-  task: Pick<TaskRow, 'id' | 'state' | 'reason'>,
-  options?: { repairStore?: Pick<RepairStore, 'pending'> },
-): TaskWaitCategory {
-  if (task.state !== 'held') {
-    return task.state === 'waiting_person' ? 'needs_owner_approval' : 'env_waiting';
-  }
-  const openApprovals = ledger.listApprovals(task.id).filter((a) => a.state === 'open');
-  const changes = ledger.listChanges({ taskId: task.id });
-  const lastHold = [...changes].reverse().find((c) => c.action === 'task.hold');
-  const store = options?.repairStore ?? ledger.repairStore;
-  const recovery = store?.pending(task.id);
-  return classifyTaskWaitCategory({
-    state: task.state,
-    reason: task.reason,
-    holdActor: lastHold?.actor ?? null,
-    hasOpenApproval: openApprovals.length > 0,
-    isOwnerConfirmReason: OWNER_CONFIRM_HOLD_RE.test(task.reason ?? ''),
-    isOwnerPauseReason: task.reason === '主人暂停',
-    hasPendingAutoRecovery: Boolean(recovery),
-  });
-}
-
-// Single-use, CAS-protected recheck recovery for held tasks waiting on executor_env_error.
-// Reads pending RecoveryIntent from WP0's v72 ledger.repairStore and atomically advances
-// task.recovery_consumed_epoch in the same transaction as resumeTask so duplicate or
-// concurrent rechecks transition an eligible task at most once, while cancelled,
-// completed, owner-paused, or scope-paused tasks start zero times.
-export function recoverHeldTasksOnRecheck(options: {
-  ledger: Pick<
-    Ledger,
-    | 'getTask'
-    | 'getMachine'
-    | 'composerMachines'
-    | 'dispatchConditions'
-    | 'scopePaused'
-    | 'listChanges'
-    | 'listApprovals'
-    | 'resumeTask'
-    | 'transaction'
-    | 'repairStore'
-  >;
-  machineId: string;
-  report: NodeExecutorReport;
-  ctx?: Ctx;
-}): { recovered: string[] } {
-  const { ledger, machineId, report } = options;
-  const ctx: Ctx = options.ctx ?? { actor: 'service' };
-  const conditions = ledger.dispatchConditions();
-  if (conditions.degraded || conditions.recovering || conditions.paused) return { recovered: [] };
-  const machine = ledger.getMachine(machineId);
-  if (!machine || machine.leftAt || machine.drainAt) return { recovered: [] };
-
-  const statusByExecutor = new Map<string, NodeExecutorStatus>(
-    report.executors.map((item) => [item.executor, item]),
-  );
-
-  return ledger.transaction(() => {
-    const intents = ledger.repairStore.listPendingForMachine(machine.uid, machine.nodeId);
-    if (intents.length === 0) return { recovered: [] };
-    const recovered: string[] = [];
-
-    for (const intent of intents) {
-      const status = statusByExecutor.get(intent.executor);
-      if (!status || !status.installed || unusableHere(status) !== undefined) continue;
-      if (status.probe_failure || status.worker_issue) continue;
-
-      let task: TaskRow;
-      try {
-        task = ledger.getTask(intent.task_id);
-      } catch {
-        continue;
-      }
-      if (task.state !== 'held' || !task.project_id) continue;
-      if (task.revision !== intent.expected_revision) continue;
-      if (ledger.scopePaused(task.project_id, task.lead_id ?? null)) continue;
-
-      // Never auto-recover tasks paused intentionally by the owner.
-      const holdKind = classifyHeldTask(ledger, task);
-      if (holdKind === 'owner_paused') continue;
-
-      // Verify machine is still authorized for this project and executor scope.
-      const authorized = repairTarget(ledger, task.project_id, machine.uid, intent.executor, { allowAnyAdapter: true });
-      if (!authorized || authorized.id !== machine.id) continue;
-
-      // If the task is pinned to a machine-local login, require signed-in status too.
-      if (task.login_id !== null && status.logged_in === false && !ownLoginHere(status)) continue;
-
-      // Atomic SQLite CAS inside this transaction before resuming the task.
-      if (!ledger.repairStore.consume(task.id, intent.expected_revision, intent.blocked_epoch)) continue;
-      ledger.resumeTask(task.id, ctx);
-      recovered.push(task.id);
-    }
-
-    return { recovered };
-  });
-}
-
 export function repairTargetsForTask(options: {
-  ledger: Pick<Ledger, 'composerMachines' | 'dispatchConditions' | 'scopePaused'>;
+  ledger: Pick<Ledger, 'composerMachines' | 'dispatchConditions' | 'scopePaused'> & Partial<Pick<Ledger, 'getTask' | 'listChanges' | 'listApprovals' | 'getProject' | 'getAccount' | 'listAccounts' | 'listMachineLogins' | 'loginPool' | 'listRuns' | 'repairStore'>>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors'>;
   machines: Pick<Machines, 'list'>;
-  task: Pick<TaskRow, 'id' | 'project_id' | 'lead_id' | 'state' | 'reason' | 'revision'>;
+  task: Pick<TaskRow, 'id' | 'project_id' | 'lead_id' | 'state' | 'reason' | 'revision'> & Partial<Pick<TaskRow, 'login_id' | 'machine_id' | 'machine_uid'>>;
   executors: readonly string[];
   blockingLayer: BlockingLayer | 'none' | 'unknown';
   trustStore?: HelperTrustStore;
@@ -494,6 +361,7 @@ export function repairTargetsForTask(options: {
   const allPermanent = machines.list().filter((m) => !m.leftAt && !m.drainAt && !m.ephemeral && !m.poolId);
   const targets: TaskRepairSuggestion[] = [];
   const seen = new Set<string>();
+  const holdEpoch = task.state === 'held' && ledger.listChanges ? taskHoldEpoch({ listChanges: ledger.listChanges }, task.id) : null;
 
   for (const machine of allowed) {
     const connected = nodes.connected(machine.id);
@@ -509,7 +377,7 @@ export function repairTargetsForTask(options: {
       const problem = unusableHere(status);
       const installable = executorInstallable(status ?? undefined);
       const repairable = executorRepairable(status ?? undefined);
-      const trustedHelper = trustStore
+      const trustedHelper = connected && trustStore
         ? trustStore.list().find(
           (item) => item.trusted
             && item.target_machine_uid === machine.uid
@@ -536,11 +404,14 @@ export function repairTargetsForTask(options: {
             channel,
             reason: `机器 ${machine.id} 上已安装 ${executor}，但尚未登录`,
             plan_key: null,
+            before_version: status.version ?? null,
+            report_at: report?.at ?? null,
+            blocked_epoch: null,
             probe_failure: status.probe_failure ?? null,
             worker_issue: status.worker_issue ?? null,
             desktop_present: Boolean(status.desktop_present),
             login_required_after_install: false,
-            can_auto_recover: true,
+            can_auto_recover: false,
           });
         }
         continue;
@@ -548,7 +419,7 @@ export function repairTargetsForTask(options: {
 
       if (!connected || !status || problem !== undefined) {
         const action: TaskRepairSuggestion['action'] = !connected
-          ? (channel === 'assisted_ssh' ? 'install' : 'local_bootstrap')
+          ? 'local_bootstrap'
           : repairable
             ? 'repair'
             : installable
@@ -559,6 +430,19 @@ export function repairTargetsForTask(options: {
           : problem && problem !== '没装'
             ? `机器 ${machine.id} 上的 ${executor} 不可用（${problem}）`
             : `机器 ${machine.id} 未检测到 ${executor}`;
+        const canAutoRecover = task.state === 'held'
+          && Boolean(ledger.getTask && ledger.listChanges && ledger.listApprovals)
+          && evaluateHeldTaskRecoveryEligibility({
+            ledger: ledger as Parameters<typeof evaluateHeldTaskRecoveryEligibility>[0]['ledger'],
+            task: task as TaskRow,
+            projectId: task.project_id,
+            machineUid: machine.uid,
+            nodeId: machine.nodeId,
+            executor,
+            expectedRevision: task.revision,
+            blockedEpoch: holdEpoch ?? undefined,
+            currentBrokenStatus: status,
+          }).ok;
         targets.push({
           project_id: task.project_id,
           machine_id: machine.id,
@@ -570,13 +454,16 @@ export function repairTargetsForTask(options: {
           channel,
           reason,
           plan_key: status?.update_plan?.key ?? null,
+          before_version: status?.version ?? null,
+          report_at: report?.at ?? null,
+          blocked_epoch: canAutoRecover ? holdEpoch : null,
           probe_failure: status?.probe_failure ?? null,
           worker_issue: status?.worker_issue ?? null,
           desktop_present: Boolean(status?.desktop_present),
           ...(trustedHelper ? { helper_machine_id: trustedHelper.helper_machine_id } : {}),
           ...(action === 'local_bootstrap' ? { local_bootstrap_steps: [...bootstrap.commands] } : {}),
           login_required_after_install: true,
-          can_auto_recover: true,
+          can_auto_recover: canAutoRecover,
         });
       }
     }
@@ -632,11 +519,11 @@ export function classifyTaskDiagnosticsLayer(input: {
 
 // Compute layered diagnostic fields for dispatcher.diagnostics(task) without bloating dispatcher.ts.
 export function buildTaskDiagnosticsExtras(input: {
-  ledger: Pick<Ledger, 'composerMachines' | 'dispatchConditions' | 'scopePaused' | 'listChanges' | 'listApprovals' | 'jobWatermark' | 'noteJobWatermark'> & Partial<Pick<Ledger, 'repairStore'>>;
+  ledger: Pick<Ledger, 'composerMachines' | 'dispatchConditions' | 'scopePaused' | 'listChanges' | 'listApprovals' | 'jobWatermark' | 'noteJobWatermark'> & Partial<Pick<Ledger, 'getTask' | 'getProject' | 'getAccount' | 'listAccounts' | 'listMachineLogins' | 'loginPool' | 'listRuns' | 'repairStore'>>;
   machines: { list(): readonly { id: string; uid?: string; nodeId?: string; platform?: string; drainAt?: string; ephemeral?: boolean; poolId?: string; leftAt?: string; scope?: { executors?: string[] | null } }[] };
   connected?: (machineId: string) => boolean;
   reported?: Reported;
-  task: Pick<TaskRow, 'id' | 'project_id' | 'lead_id' | 'state' | 'reason' | 'revision'>;
+  task: Pick<TaskRow, 'id' | 'project_id' | 'lead_id' | 'state' | 'reason' | 'revision'> & Partial<Pick<TaskRow, 'login_id' | 'machine_id' | 'machine_uid'>>;
   executors: readonly string[];
   blockedBy: string | null;
   projectPaused: boolean;

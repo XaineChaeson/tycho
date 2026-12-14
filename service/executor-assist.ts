@@ -2,18 +2,21 @@
 // Completely independent of AI turns: enforces closed action allowlist, explicit Host-stored
 // helper trust, project authorization, config permission checks, pinned Ed25519 host key,
 // and relative TTL; falls back to local minimal bootstrap when SSH assist is unavailable.
+import { createHash } from 'node:crypto';
 import { registry } from '../adapters/registry.ts';
 import {
   ALLOWED_ASSIST_ACTIONS,
   type ExecutorAssistAction,
   type ExecutorAssistTransfer,
+  type ExecutorAssistance,
   type NodeExecutorAssist,
+  type NodeExecutorReport,
 } from '../shared/node-protocol.ts';
 import type { ExecutorJobAssistMeta, ExecutorUpdateJobView } from '../shared/executor-updates.ts';
 import { AssistGateError, InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
 import type { Machines } from './machines.ts';
-import type { Nodes } from './nodes.ts';
+import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 
 const HELPER_TRUST_SETTING_KEY = 'wp4_helper_trust_v1';
 const ASSIST_COMMAND_TIMEOUT_MS = 180_000;
@@ -21,6 +24,27 @@ const MIN_TTL_MS = 1_000;
 const MAX_TTL_MS = 600_000;
 export const DEFAULT_ASSIST_TTL_MS = 300_000;
 const ED25519_FINGERPRINT_RE = /^SHA256:[A-Za-z0-9+/=]{16,128}$/;
+const SAFE_ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+// Canonical assist token matching node/executor-assist.ts:assistTokenOf.
+function canonicalAssistToken(request: ExecutorAssistance): string {
+  return createHash('sha256').update(JSON.stringify([
+    request.project,
+    request.helper_uid,
+    request.helper_node_id,
+    request.target_uid,
+    request.target_node_id,
+    request.action,
+    request.executor,
+    request.fingerprint,
+    request.authorized_ttl_ms,
+    request.expires,
+    request.attempt,
+    request.plan,
+    request.transfer ?? null,
+  ])).digest('hex');
+}
 
 export interface HelperTrustRecord {
   helper_machine_id: string;
@@ -88,6 +112,41 @@ export function revokeHelperTrust(
       (item) => !(item.helper_machine_uid === helperMachineUid && item.target_machine_uid === targetMachineUid),
     ),
   );
+}
+
+export function setHelperTrustEntry(options: {
+  store: HelperTrustStore;
+  machines: Pick<Machines, 'list'>;
+  helperMachineId: string;
+  targetMachineId: string;
+  trusted: boolean;
+  hostKeyFingerprint?: string;
+  actor: string;
+}): { trusted: boolean; record: HelperTrustRecord | null; list: HelperTrustRecord[] } {
+  const permanent = options.machines.list().filter((m) => !m.leftAt && !m.drainAt && !m.ephemeral && !m.poolId);
+  const helper = permanent.find((m) => m.id === options.helperMachineId);
+  const target = permanent.find((m) => m.id === options.targetMachineId);
+  if (!helper) throw new InputError(`找不到可用的常驻协助机器：${options.helperMachineId}`);
+  if (!target) throw new InputError(`找不到可用的常驻目标机器：${options.targetMachineId}`);
+  if (helper.uid === target.uid) throw new InputError('协助机器与目标机器不能是同一台机器');
+  if (!options.trusted) {
+    revokeHelperTrust(options.store, helper.uid, target.uid);
+    return { trusted: false, record: null, list: options.store.list() };
+  }
+  const fp = typeof options.hostKeyFingerprint === 'string' ? options.hostKeyFingerprint.trim() : '';
+  if (!ED25519_FINGERPRINT_RE.test(fp)) {
+    throw new InputError('受控协助必须提供固定的 Ed25519 主机密钥指纹（SHA256:...）');
+  }
+  const record = grantHelperTrust(options.store, {
+    helper_machine_id: helper.id,
+    helper_machine_uid: helper.uid,
+    helper_node_id: helper.nodeId,
+    target_machine_id: target.id,
+    target_machine_uid: target.uid,
+    host_key_fingerprint: fp,
+    granted_by: options.actor,
+  });
+  return { trusted: true, record, list: options.store.list() };
 }
 
 export function findTrustedHelperRecord(
@@ -254,6 +313,9 @@ export function validateProjectAssistAuthorization(options: {
   if (!helper) {
     throw new AssistGateError('HELPER_NOT_TRUSTED', `找不到可用的常驻协助机器：${options.helperId}`);
   }
+  if (helper.uid === target.uid) {
+    throw new AssistGateError('HELPER_NOT_TRUSTED', '协助机器与目标机器不能是同一台机器');
+  }
   const helperAuthorized = allowed.some((m) => m.uid === helper.uid);
   const trust = findTrustedHelperRecord(
     options.trustStore,
@@ -275,11 +337,23 @@ export function validateProjectAssistAuthorization(options: {
     },
     ttlMs: options.ttlMs,
   });
+  if (checked.action === 'staged_verified_transfer') {
+    if (!options.transfer
+      || !SAFE_ARTIFACT_NAME_RE.test(options.transfer.artifact_name)
+      || !SHA256_HEX_RE.test(options.transfer.sha256)) {
+      throw new InputError('staged_verified_transfer 必须提供合法的制品名与 64 位 SHA-256 摘要');
+    }
+  } else if (options.transfer) {
+    throw new InputError(`协助动作 ${checked.action} 不允许携带传输制品参数`);
+  }
   if (options.hostKeySha256 && trust && options.hostKeySha256 !== trust.host_key_fingerprint) {
     throw new AssistGateError('HELPER_NOT_TRUSTED', '协助通道请求的主机密钥指纹与主机登记不一致');
   }
   if (!options.nodes.connected(helper.id)) {
     throw new InputError(`协助机器「${helper.id}」当前离线，无法执行受控协助`);
+  }
+  if (!options.nodes.connected(target.id)) {
+    throw new InputError(`目标机器「${target.id}」当前离线，无法完成双端受控协助握手；请使用本地最小引导`);
   }
   const nowMs = (options.now ?? Date.now)();
   return {
@@ -303,63 +377,216 @@ export function validateProjectAssistAuthorization(options: {
   };
 }
 
+export function isAssistStillValid(options: {
+  ledger: Pick<Ledger, 'composerMachines'> & Partial<Pick<Ledger, 'scopePaused'>>;
+  machines: Pick<Machines, 'list'>;
+  trustStore: HelperTrustStore;
+  job: ExecutorUpdateJobView;
+  now?: () => number;
+}): boolean {
+  const assist = options.job.assist;
+  if (!assist) return false;
+  if (!(ALLOWED_ASSIST_ACTIONS as readonly string[]).includes(assist.action)) return false;
+  const currentTime = (options.now ?? Date.now)();
+  if (!Number.isFinite(assist.expires) || currentTime >= assist.expires) return false;
+  if (options.ledger.scopePaused?.(assist.project, null)) return false;
+  const permanent = options.machines.list().filter((m) => !m.leftAt && !m.drainAt && !m.ephemeral && !m.poolId);
+  const target = permanent.find((m) => m.id === options.job.machine_id);
+  const helper = permanent.find((m) => m.id === assist.helper_machine_id);
+  if (!target || target.uid !== assist.target_uid || target.nodeId !== assist.target_node_id) return false;
+  if (!helper || helper.uid !== assist.helper_uid || helper.nodeId !== assist.helper_node_id) return false;
+  if (helper.uid === target.uid) return false;
+  let allowed: ReturnType<Ledger['composerMachines']>;
+  try {
+    allowed = options.ledger.composerMachines(assist.project);
+  } catch {
+    return false;
+  }
+  const targetAllowed = allowed.some(
+    (m) => m.uid === target.uid && !m.drainAt && !m.ephemeral && !m.poolId
+      && (!m.scope?.executors || m.scope.executors.includes(assist.executor)),
+  );
+  const helperAllowed = allowed.some((m) => m.uid === helper.uid && !m.drainAt && !m.ephemeral && !m.poolId);
+  if (!targetAllowed || !helperAllowed) return false;
+  const trust = findTrustedHelperRecord(
+    options.trustStore,
+    helper as typeof helper & { helperTrust?: boolean },
+    target,
+  );
+  if (!trust || !trust.trusted || trust.host_key_fingerprint !== assist.fingerprint) return false;
+  return true;
+}
+
+export type AssistConfirmOutcome =
+  | { outcome: 'confirmed'; token: string }
+  | { outcome: 'failed_before_send'; reason: 'revoked' | 'assist_failed'; error: string; errorCode?: string }
+  | { outcome: 'receipt_unknown'; step: 'prepare' | 'trigger' | 'consume'; error: string };
+
 export async function confirmExecutorAssistance(options: {
   nodes: Pick<Nodes, 'send' | 'connected'>;
   job: ExecutorUpdateJobView;
   valid: () => boolean;
-}): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+}): Promise<AssistConfirmOutcome> {
   const assist = options.job.assist;
   if (!assist || !options.job.attempt_id) {
-    return { ok: false, error: '缺少受控协助元数据' };
-  }
-  if (!options.valid()) {
-    return { ok: false, error: '协助授权或机器登记已变化，已中止' };
-  }
-  if (!options.nodes.connected(assist.helper_machine_id)) {
-    return { ok: false, error: `协助机器 ${assist.helper_machine_id} 已离线` };
+    return { outcome: 'failed_before_send', reason: 'assist_failed', error: '缺少受控协助元数据' };
   }
   if (!(ALLOWED_ASSIST_ACTIONS as readonly string[]).includes(assist.action)) {
     throw new AssistGateError('ACTION_NOT_IN_ALLOWLIST', `受控协助动作不在白名单内：${assist.action}`);
   }
-  const steps: readonly ('prepare' | 'trigger' | 'consume')[] = assist.transfer
-    ? ['prepare', 'trigger', 'consume']
-    : ['prepare', 'consume'];
-  for (const step of steps) {
+  if (!options.valid()) {
+    return { outcome: 'failed_before_send', reason: 'revoked', error: '协助授权、信任、时效或机器登记已变化，已中止' };
+  }
+  if (!options.nodes.connected(options.job.machine_id)) {
+    return { outcome: 'failed_before_send', reason: 'assist_failed', error: `目标机器 ${options.job.machine_id} 已离线` };
+  }
+  if (!options.nodes.connected(assist.helper_machine_id)) {
+    return { outcome: 'failed_before_send', reason: 'assist_failed', error: `协助机器 ${assist.helper_machine_id} 已离线` };
+  }
+
+  // Identical request payload across prepare (target) -> trigger (helper) -> consume (target)
+  // so assistTokenOf(request) matches across all three steps and remote assist-confirm.
+  const request: ExecutorAssistance = {
+    helper_uid: assist.helper_uid,
+    helper_node_id: assist.helper_node_id,
+    target_uid: assist.target_uid,
+    target_node_id: assist.target_node_id,
+    project: assist.project,
+    executor: assist.executor,
+    action: assist.action,
+    fingerprint: assist.fingerprint,
+    authorized_ttl_ms: assist.authorized_ttl_ms,
+    expires: assist.expires,
+    attempt: options.job.attempt_id,
+    plan: assist.plan,
+    ...(assist.transfer ? { transfer: assist.transfer } : {}),
+  };
+  const expectedToken = canonicalAssistToken(request);
+
+  const planSteps: readonly { step: 'prepare' | 'trigger' | 'consume'; recipient: string }[] = [
+    { step: 'prepare', recipient: options.job.machine_id },
+    { step: 'trigger', recipient: assist.helper_machine_id },
+    { step: 'consume', recipient: options.job.machine_id },
+  ];
+
+  for (const { step, recipient } of planSteps) {
     if (!options.valid()) {
-      return { ok: false, error: '协助过程中机器登记或项目授权已变化，已停止后续步骤' };
+      return {
+        outcome: 'failed_before_send',
+        reason: 'revoked',
+        error: `协助步骤 ${step} 前授权、信任、时效或机器登记已变化，已停止后续步骤`,
+      };
+    }
+    if (!options.nodes.connected(recipient)) {
+      return {
+        outcome: 'failed_before_send',
+        reason: 'assist_failed',
+        error: `协助步骤 ${step} 前节点 ${recipient} 已离线`,
+      };
     }
     const payload: Omit<NodeExecutorAssist, 'id'> = {
       kind: 'executor_assist',
       step,
-      request: {
-        helper_uid: assist.helper_uid,
-        helper_node_id: assist.helper_node_id,
-        target_uid: assist.target_uid,
-        target_node_id: assist.target_node_id,
-        project: assist.project,
-        executor: assist.executor,
-        action: step === 'prepare' && assist.transfer ? 'staged_verified_transfer' : assist.action,
-        fingerprint: assist.fingerprint,
-        authorized_ttl_ms: assist.authorized_ttl_ms,
-        expires: assist.expires,
-        attempt: options.job.attempt_id,
-        plan: assist.plan,
-        ...(assist.transfer ? { transfer: assist.transfer } : {}),
-      },
+      request,
     };
-    const reply = await options.nodes.send(
-      assist.helper_machine_id,
-      payload,
-      ASSIST_COMMAND_TIMEOUT_MS,
-      options.valid,
-    ) as { ok?: boolean; error?: string; code?: string } | undefined;
-    if (!reply || reply.ok !== true) {
+    let reply: { ok?: boolean; confirmed?: string; error?: string; code?: string } | undefined;
+    try {
+      reply = await options.nodes.send(
+        recipient,
+        payload,
+        ASSIST_COMMAND_TIMEOUT_MS,
+        options.valid,
+      ) as { ok?: boolean; confirmed?: string; error?: string; code?: string } | undefined;
+    } catch (err) {
+      if ((err instanceof NodeAway || err instanceof NodeCommandTimeout) && err.phase === 'queued') {
+        return {
+          outcome: 'failed_before_send',
+          reason: 'revoked',
+          error: err.message || '命令下发前机器登记、信任或授权已变化，未向节点派发',
+        };
+      }
+      if (err instanceof NodeRefused) {
+        return {
+          outcome: 'failed_before_send',
+          reason: 'assist_failed',
+          error: err.message || `节点 ${recipient} 拒绝执行受控协助步骤 ${step}`,
+        };
+      }
+      // Post-send timeout / disconnect / handed_out unknown receipt: NEVER fake terminal failure!
       return {
-        ok: false,
-        error: typeof reply?.error === 'string' && reply.error.trim() ? reply.error.trim() : '受控 SSH/SFTP 协助步骤未通过',
-        ...(typeof reply?.code === 'string' ? { errorCode: reply.code } : {}),
+        outcome: 'receipt_unknown',
+        step,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    if (reply && reply.ok === false) {
+      return {
+        outcome: 'failed_before_send',
+        reason: 'assist_failed',
+        error: typeof reply.error === 'string' && reply.error.trim() ? reply.error.trim() : '受控 SSH/SFTP 协助步骤未通过',
+        ...(typeof reply.code === 'string' ? { errorCode: reply.code } : {}),
+      };
+    }
+    if (!reply || reply.ok !== true || reply.confirmed !== expectedToken) {
+      return {
+        outcome: 'receipt_unknown',
+        step,
+        error: `受控协助步骤 ${step} 回执不完整或令牌不匹配，保持互斥并转入只读对账`,
       };
     }
   }
-  return { ok: true };
+  return { outcome: 'confirmed', token: expectedToken };
+}
+
+export type AssistedPreludeOutcome =
+  | { status: 'proceed' }
+  | { status: 'probed'; report?: NodeExecutorReport; afterVersion: string | null }
+  | { status: 'failed'; reason: 'revoked' | 'assist_failed'; error: string }
+  | { status: 'reconcile'; reason: 'receipt' | 'offline' };
+
+export async function runAssistedPrelude(options: {
+  nodes: Pick<Nodes, 'send' | 'connected'>;
+  job: ExecutorUpdateJobView;
+  valid: () => boolean;
+  probeTimeoutMs: number;
+}): Promise<AssistedPreludeOutcome> {
+  const res = await confirmExecutorAssistance({
+    nodes: options.nodes,
+    job: options.job,
+    valid: options.valid,
+  }).catch((err: unknown): AssistConfirmOutcome => ({
+    outcome: 'receipt_unknown',
+    step: 'trigger',
+    error: err instanceof Error ? err.message : String(err),
+  }));
+  if (res.outcome === 'failed_before_send') {
+    return { status: 'failed', reason: res.reason, error: res.error };
+  }
+  if (res.outcome === 'receipt_unknown') {
+    return { status: 'reconcile', reason: options.nodes.connected(options.job.machine_id) ? 'receipt' : 'offline' };
+  }
+  if (!options.valid()) {
+    return { status: 'failed', reason: 'revoked', error: '协助授权、信任、时效或机器登记已变化，已中止下发' };
+  }
+  if (options.job.assist?.action !== 'readonly_probe') {
+    return { status: 'proceed' };
+  }
+  try {
+    const report = await options.nodes.send(
+      options.job.machine_id,
+      { kind: 'probe' },
+      options.probeTimeoutMs,
+      options.valid,
+    ) as NodeExecutorReport | undefined;
+    const afterVersion = report?.executors.find((e) => e.executor === options.job.executor)?.version ?? null;
+    return { status: 'probed', report, afterVersion };
+  } catch (err) {
+    if ((err instanceof NodeAway || err instanceof NodeCommandTimeout) && err.phase === 'queued') {
+      return { status: 'failed', reason: 'revoked', error: err.message || '只读探测派发前授权或机器登记已变化' };
+    }
+    if (err instanceof NodeRefused) {
+      return { status: 'failed', reason: 'assist_failed', error: err.message || '只读探测被节点拒绝' };
+    }
+    return { status: 'reconcile', reason: options.nodes.connected(options.job.machine_id) ? 'receipt' : 'offline' };
+  }
 }

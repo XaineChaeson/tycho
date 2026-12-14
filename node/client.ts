@@ -38,7 +38,7 @@ import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSk
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
 import { executorAttempts } from './executor-attempts.ts';
-import { assistIdentity, executeExecutorAssist } from './executor-assist.ts';
+import { assistContextForStep, executeExecutorAssist, type AssistLocalContext } from './executor-assist.ts';
 import { installation, workerInstall } from './executor-install.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
@@ -112,7 +112,7 @@ interface ClientOptions {
   // How this machine asks its own executors about themselves (nodes.md §1.2). The program's
   // own declarations and this machine's login shell unless a test stands them in: no test may
   // run a real executor's command.
-  executors?: { questions?: ExecutorQuestion[]; run?: CommandRun; talk?: TalkRun; timeoutMs?: number; modelsTimeoutMs?: number; quotaTimeoutMs?: number; now?: () => number };
+  executors?: { questions?: ExecutorQuestion[]; run?: CommandRun; talk?: TalkRun; timeoutMs?: number; modelsTimeoutMs?: number; quotaTimeoutMs?: number; now?: () => number; assist?: Partial<Omit<AssistLocalContext, 'dir' | 'node'>> };
   // The version this client tells an executor it is, where an executor's own conversation names
   // one (the Codex app-server handshake). The program's own version unless a test gives one.
   version?: string;
@@ -858,7 +858,7 @@ export function createClient(options: ClientOptions) {
       // machine's own closed set and nothing else.
       case 'executor_assist':
         if (options.backend) throw new Error('桥接节点不支持受控协助');
-        return executeExecutorAssist(assistIdentity(dataDir, options.facts.node_id), command.step, command.request);
+        return executeExecutorAssist(assistContextForStep(dataDir, options.facts.node_id, command.step, command.request, options.executors?.assist), command.step, command.request);
       case 'probe':
         return look();
       // An ephemeral machine's work here is over (nodes.md §1.3). Answered first; the leave

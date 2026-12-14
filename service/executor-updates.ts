@@ -1,7 +1,12 @@
 // Only upstream discovery and timers are ephemeral. The ledger owns approvals and
 // attempts, while the original node owns installer execution and completion evidence.
 import { repairTarget } from './executor-repair.ts';
-import { confirmExecutorAssistance, DEFAULT_ASSIST_TTL_MS } from './executor-assist.ts';
+import {
+  createLedgerHelperTrustStore,
+  DEFAULT_ASSIST_TTL_MS,
+  isAssistStillValid,
+  runAssistedPrelude,
+} from './executor-assist.ts';
 import { scrubSecrets } from './run-diagnostics.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeExecutorReport, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
@@ -30,7 +35,7 @@ import {
 } from '../shared/executor-updates.ts';
 import { ulid } from './ids.ts';
 import { AttemptInProgressError, DegradedError } from './errors.ts';
-import { NodeAway } from './node-delivery.ts';
+import { NodeAway, NodeCommandTimeout } from './node-delivery.ts';
 import type { Ledger } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
@@ -65,7 +70,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'composerMachines' | 'dispatchConditions' | 'getRestore'>;
+  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'composerMachines' | 'dispatchConditions' | 'getRestore'> & Partial<Pick<Ledger, 'jobWatermark' | 'noteJobWatermark' | 'scopePaused'>>;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -357,7 +362,7 @@ export function createExecutorUpdates({
     }
 
     const assisted = job.channel === 'assisted_ssh' && job.assist !== undefined;
-    if (!assisted && !nodes.connected(machine.id)) {
+    if ((!assisted || checking) && !nodes.connected(machine.id)) {
       // Offline polls must never increment sent_status_queries.
       return wait(job, 'offline');
     }
@@ -409,6 +414,9 @@ export function createExecutorUpdates({
       };
     recordJob(running);
 
+    const trustStore = ledger.jobWatermark && ledger.noteJobWatermark
+      ? createLedgerHelperTrustStore({ jobWatermark: ledger.jobWatermark, noteJobWatermark: ledger.noteJobWatermark })
+      : { list: () => [], save: () => {} };
     const registrationStillValid = () => {
       if (stopped || hostBlock()) return false;
       const latest = permanentMachines().find((m) => m.id === machine.id);
@@ -416,32 +424,36 @@ export function createExecutorUpdates({
       if (job.install_project && !repairTarget(ledger, job.install_project, latest.uid, job.executor, { allowAnyAdapter: true })) return false;
       return true;
     };
+    const deliveryValid = assisted
+      ? () => registrationStillValid() && isAssistStillValid({ ledger, machines, trustStore, job: running, now })
+      : registrationStillValid;
 
     if (assisted && !checking) {
-      const res = await confirmExecutorAssistance({
+      const prelude = await runAssistedPrelude({
         nodes,
         job: running,
-        valid: registrationStillValid,
-      }).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        valid: deliveryValid,
+        probeTimeoutMs: UPDATE_COMMAND_TIMEOUT_SLACK_MS,
+      });
       if (stopped || activeBySlot.get(slotOf(running))?.attempt_id !== running.attempt_id) return;
-      if (!res.ok) {
-        recordJob({
-          ...running,
-          state: 'failed',
-          termination_reason: 'assist_failed',
-          error: trimOutput(res.error) ?? '受控 SSH/SFTP 协助失败',
-          finished_at: isoNow(),
-        });
+      if (prelude.status === 'failed') {
+        recordJob({ ...running, state: 'failed', termination_reason: prelude.reason, error: trimOutput(prelude.error) ?? '受控 SSH/SFTP 协助失败', finished_at: isoNow() });
         return;
       }
-      if (!nodes.connected(machine.id)) {
+      if (prelude.status === 'reconcile') return wait(running, prelude.reason);
+      if (prelude.status === 'probed') {
         const done: Job = {
           ...running,
-          state: 'reconciling',
-          wait_reason: 'offline',
+          state: 'succeeded',
+          method: 'readonly-probe',
+          after_version: prelude.afterVersion,
+          updated: false,
           error: null,
+          finished_at: isoNow(),
         };
         recordJob(done);
+        if (prelude.report) { nodes.noteExecutors(machine.id, prelude.report); onChanged?.(); }
+        onJobFinished?.(done, prelude.report);
         return;
       }
     }
@@ -467,11 +479,11 @@ export function createExecutorUpdates({
           timeout_ms: timeoutMs,
         } : { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
         checking ? UPDATE_COMMAND_TIMEOUT_SLACK_MS : timeoutMs + UPDATE_COMMAND_TIMEOUT_SLACK_MS,
-        registrationStillValid,
+        checking ? registrationStillValid : deliveryValid,
       ) as NodeUpdateExecutorResult;
     } catch (error) {
       if (stopped) return;
-      if (!checking && error instanceof NodeAway && error.phase === 'queued') {
+      if (!checking && (error instanceof NodeAway || error instanceof NodeCommandTimeout) && error.phase === 'queued') {
         recordJob({
           ...running,
           state: 'failed',
@@ -497,7 +509,7 @@ export function createExecutorUpdates({
       || (job.plan && (raw.attempt_id !== running.attempt_id || raw.plan_key !== job.plan.key
         || raw.before_version !== job.before_version))) return wait(running, job.plan ? 'receipt' : 'legacy');
     if (raw.pending) return wait(running, raw.manual_check ? 'unknown' : 'receipt');
-    if (raw.busy && !raw.ok && !raw.updated) {
+    if (raw.busy && !raw.ok && !raw.updated && !(assisted && raw.method === 'not-started')) {
       recordJob({ ...running, state: 'waiting_idle', wait_reason: 'occupied', blocker: raw.blocker });
       return;
     }
@@ -616,7 +628,7 @@ export function createExecutorUpdates({
       if (input.approvals !== undefined) {
         const approved = Array.isArray(input.approvals) && input.approvals[input.machineIds?.indexOf(machine.id) ?? -1];
         if (!Array.isArray(approved) || approved[0] !== machine.uid) return false;
-        if (!assisted && (approved[1] !== status?.version || approved[2] !== (status?.update_plan?.key ?? null))) return false;
+        if ((!assisted || status !== undefined) && (approved[1] !== status?.version || approved[2] !== (status?.update_plan?.key ?? null))) return false;
         if (approved[3] === 'install' || approved[3] === 'repair') {
           const project = approved[4];
           const isRepair = approved[3] === 'repair' || input.repair === true;
@@ -642,17 +654,42 @@ export function createExecutorUpdates({
       return (selected && trigger === 'manual') || activeBySlot.get(slotKey(machine.uid, executor))?.state !== 'unsupported';
     }).map((machine) => machine.id);
 
+    const reqId = typeof input.installRequest === 'string' && /^[a-f0-9]{32}$/.test(input.installRequest)
+      ? input.installRequest
+      : undefined;
     const queued: ExecutorUpdateJobView[] = [];
     for (const machineId of targetIds) {
       const machine = allMachines.find((item) => item.id === machineId)!;
       const slot = slotKey(machine.uid, executor);
+      const jobMode = approvedMode ?? (input.repair ? 'repair' : installProject ? 'install' : 'update');
+      const expectedPlanKey = Array.isArray(input.approvals) && Array.isArray(input.approvals[input.machineIds?.indexOf(machineId) ?? -1])
+        ? input.approvals[input.machineIds?.indexOf(machineId) ?? -1][2]
+        : undefined;
+      const sameReq = (j: Job) => reqId !== undefined
+        && j.install_request === reqId
+        && j.machine_uid === machine.uid
+        && j.executor === executor
+        && j.install_project === installProject
+        && (j.channel ?? 'direct') === (input.channel ?? 'direct')
+        && (expectedPlanKey === undefined || j.plan?.key === expectedPlanKey);
       const existing = activeBySlot.get(slot);
       if (existing && !existing.finished_at) {
+        if (sameReq(existing)) {
+          queued.push(existing);
+          continue;
+        }
         if (input.rejectIfActive) {
           throw new AttemptInProgressError(`机器 ${machineId} 上的 ${executor} 已有进行中的安装或修复尝试（${existing.id}）`);
         }
         queued.push(existing);
         continue;
+      }
+      if (input.rejectIfActive && reqId) {
+        const prev = history.find(sameReq);
+        if (prev) {
+          queued.push(prev);
+          continue;
+        }
       }
       const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
       const assistMeta = input.assist
@@ -668,12 +705,10 @@ export function createExecutorUpdates({
             report_at: nodes.reportedExecutors(machineId)?.at ?? isoNow(),
           }
           : undefined);
-      const jobMode = approvedMode ?? (input.repair ? 'repair' : installProject ? 'install' : 'update');
       const job: ExecutorUpdateJobView = {
         mode: jobMode,
         ...(installProject && { install_project: installProject }),
-        ...(installProject && typeof input.installRequest === 'string' && /^[a-f0-9]{32}$/.test(input.installRequest)
-          && { install_request: input.installRequest }),
+        ...(installProject && reqId && { install_request: reqId }),
         ...(repairMeta && { repair: repairMeta }),
         ...(assistMeta && { assist: assistMeta, authorized_ttl_ms: assistMeta.authorized_ttl_ms }),
         channel: input.channel ?? 'direct',

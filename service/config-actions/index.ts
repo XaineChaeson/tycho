@@ -73,6 +73,7 @@ export type ConfigRegistryLedger = Pick<
   'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
   | 'listProjects' | 'listMachines' | 'getTunables' | 'onChange' | 'nodePools' | 'computePool'
   | 'composerMachines' | 'jobWatermark' | 'noteJobWatermark' | 'repairStore'
+  | 'listChanges' | 'listApprovals' | 'listRuns' | 'scopePaused'
 >>;
 
 export interface ConfigNameResolver {

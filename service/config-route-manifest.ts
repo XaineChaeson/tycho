@@ -104,6 +104,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/executors/updates/check': { kind: 'registered', actionIds: ['executor.updates.check'] },
   'POST /api/executors/updates/run': { kind: 'registered', actionIds: ['executor.updates.run'] },
   'PUT /api/executors/updates/policy': { kind: 'registered', actionIds: ['executor.updates.policy'] },
+  'PUT /api/executors/assist/trust': { kind: 'registered', actionIds: ['executor.assist.trust'], note: 'L2: explicit owner-approved pinned Ed25519 helper trust grant or revoke; zero secrets' },
   'DELETE /api/invites/:id': { kind: 'registered', actionIds: ['machine.invite.revoke'] },
   'POST /api/machines/:id/check': { kind: 'registered', actionIds: ['machine.check'] },
   'POST /api/machines/:id/handover-service': { kind: 'registered', actionIds: ['machine.handover_service'] },

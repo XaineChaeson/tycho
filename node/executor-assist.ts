@@ -373,11 +373,26 @@ async function runHelperTrigger(local: AssistLocalContext, request: ExecutorAssi
   }
 }
 
+export function assistContextForStep(
+  dataDir: string,
+  nodeId: string,
+  step: 'prepare' | 'trigger' | 'consume',
+  request: ExecutorAssistance,
+  overrides?: Partial<Omit<AssistLocalContext, 'dir' | 'node'>>,
+): AssistLocalContext {
+  const expectedUid = step === 'trigger' ? request.helper_uid : request.target_uid;
+  if (overrides?.machineUid && overrides.machineUid !== expectedUid) {
+    throw new NodeAssistError('ASSIST_VERIFICATION_FAILED', '节点登记 UID 与受控协助请求不匹配');
+  }
+  const base = assistIdentity(dataDir, nodeId, overrides?.machineUid ?? expectedUid);
+  return overrides ? { ...base, ...overrides, machineUid: overrides.machineUid ?? expectedUid } : base;
+}
+
 export async function executeExecutorAssist(
   local: AssistLocalContext,
   step: 'prepare' | 'trigger' | 'consume',
   request: ExecutorAssistance,
-): Promise<{ confirmed: string }> {
+): Promise<{ ok: true; confirmed: string }> {
   assertActionAllowed(request.action);
   const now = (local.now ?? Date.now)();
   if (
@@ -393,14 +408,14 @@ export async function executeExecutorAssist(
   const token = assistTokenOf(request);
   if (step === 'trigger') {
     await runHelperTrigger(local, request, token);
-    return { confirmed: token };
+    return { ok: true, confirmed: token };
   }
   if (local.node !== request.target_node_id || (local.machineUid && local.machineUid !== request.target_uid)) {
     throw new NodeAssistError('ASSIST_VERIFICATION_FAILED', '目标节点登记标识与协助请求不匹配');
   }
   if (step === 'consume') {
     advanceRequest(local, token, 'ready');
-    return { confirmed: token };
+    return { ok: true, confirmed: token };
   }
   if (step === 'prepare') {
     const dir = requestsFolder(local);
@@ -425,7 +440,7 @@ export async function executeExecutorAssist(
       }),
       { flag: 'wx', mode: 0o600 },
     );
-    return { confirmed: token };
+    return { ok: true, confirmed: token };
   }
   throw new NodeAssistError('ASSIST_VERIFICATION_FAILED', '未知协助步骤');
 }

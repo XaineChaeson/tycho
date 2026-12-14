@@ -113,22 +113,40 @@ test('TaskDiagnosticsPane enforces 4-layer separation: source_error, paused, and
   r3.unmount();
 });
 
-test('TaskDiagnosticsPane renders unified ExecutorRepairCard on executor_env_error, handles 409 conflict, and shows local bootstrap guide', async () => {
+test('TaskDiagnosticsPane renders unified ExecutorRepairCard with explicit default-OFF auto-recover opt-in, forwards real before_version, handles 409/stale/empty-queue errors without faking submitted, and shows local bootstrap guide', async () => {
   const user = userEvent.setup();
   const requests: { url: string; body: unknown }[] = [];
-  let returnConflict = true;
+  let mode: 'conflict' | 'stale' | 'empty' | 'ok' = 'conflict';
 
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ url, body });
-    if (url.endsWith('/api/executors/updates/run') && returnConflict) {
-      return new Response(JSON.stringify({ error: 'already running', code: 'ATTEMPT_IN_PROGRESS' }), {
-        status: 409,
+    if (url.endsWith('/api/executors/updates/run')) {
+      if (mode === 'conflict') {
+        return new Response(JSON.stringify({ error: 'already running', code: 'ATTEMPT_IN_PROGRESS' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (mode === 'stale') {
+        return new Response(JSON.stringify({ error: 'plan changed', code: 'PLAN_STALE_OR_NOT_ELIGIBLE' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (mode === 'empty') {
+        return new Response(JSON.stringify({ queued: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ queued: [{ id: 'job-1', machine_id: 'win-desk', executor: 'codex' }] }), {
+        status: 200,
         headers: { 'content-type': 'application/json' },
       });
     }
-    return new Response(JSON.stringify({ ok: true, queued: [] }), {
+    return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
@@ -150,6 +168,9 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard on executor_env_err
         channel: 'direct',
         reason: '机器 win-desk 上的 codex 不可用（版本核对失败）',
         plan_key: 'a'.repeat(64),
+        before_version: '0.150.0',
+        report_at: '2026-12-14T00:00:00.000Z',
+        blocked_epoch: 3,
         probe_failure: 'version',
         worker_issue: 'exit',
         desktop_present: false,
@@ -172,7 +193,7 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard on executor_env_err
         desktop_present: false,
         local_bootstrap_steps: ['curl -fsSL https://example.invalid/install.sh | sh'],
         login_required_after_install: true,
-        can_auto_recover: true,
+        can_auto_recover: false,
       },
     ],
   });
@@ -183,19 +204,64 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard on executor_env_err
   expect(screen.getByText('本机最小引导（不执行远程 shell，不启动系统服务）')).toBeInTheDocument();
   expect(screen.getByText('curl -fsSL https://example.invalid/install.sh | sh')).toBeInTheDocument();
 
-  // Click "修复执行器" -> opens confirmation modal -> click "确认执行" -> hits 409 ATTEMPT_IN_PROGRESS.
+  // 1. Open modal -> explicit auto_recover checkbox MUST be unchecked by default!
+  //    Submit without checking -> sends auto_recover_on_recheck: false & real before_version/report_at/blocked_epoch -> hits 409 ATTEMPT_IN_PROGRESS.
   await user.click(screen.getByRole('button', { name: '修复执行器' }));
+  const toggle1 = screen.getByRole('checkbox', { name: /重检通过后自动恢复当前任务/ });
+  expect(toggle1).not.toBeChecked();
   await user.click(screen.getByRole('button', { name: '确认执行' }));
 
   await waitFor(() => {
-    expect(screen.getByRole('alert')).toHaveTextContent('已有进行中的安装或修复尝试');
+    expect(screen.getByRole('alert')).toHaveTextContent('未提交修复：该机器此执行器已有进行中的安装或修复尝试');
   });
-  expect(requests[0]?.url).toContain('/api/executors/updates/run');
-  expect((requests[0]?.body as { repair?: { mode?: string; task_id?: string } })?.repair?.mode).toBe('repair');
-  expect((requests[0]?.body as { repair?: { task_id?: string } })?.repair?.task_id).toBe('task-1');
+  expect(screen.queryByText(/已提交至/)).toBeNull();
+  const firstRepair = (requests[0]?.body as { repair?: Record<string, unknown> })?.repair;
+  expect(firstRepair?.mode).toBe('repair');
+  expect(firstRepair?.task_id).toBe('task-1');
+  expect(firstRepair?.before_version).toBe('0.150.0');
+  expect(firstRepair?.report_at).toBe('2026-12-14T00:00:00.000Z');
+  expect(firstRepair?.blocked_epoch).toBe(3);
+  expect(firstRepair?.auto_recover_on_recheck).toBe(false);
 
-  // Click "重新核对" on win-desk -> posts /api/machines/win-desk/check.
-  returnConflict = false;
+  // 2. 409 PLAN_STALE_OR_NOT_ELIGIBLE shows explicit stale-plan error, never "已提交".
+  mode = 'stale';
+  await user.click(screen.getByRole('button', { name: '修复执行器' }));
+  await user.click(screen.getByRole('button', { name: '确认执行' }));
+  await waitFor(() => {
+    expect(screen.getByRole('alert')).toHaveTextContent('未提交修复：目标机器的执行器方案、版本或在线状态已变化');
+  });
+  expect(screen.queryByText(/已提交至/)).toBeNull();
+
+  // 3. Defensive empty queued: [] response shows explicit not-submitted alert, never "已提交".
+  mode = 'empty';
+  await user.click(screen.getByRole('button', { name: '修复执行器' }));
+  await user.click(screen.getByRole('button', { name: '确认执行' }));
+  await waitFor(() => {
+    expect(screen.getByRole('alert')).toHaveTextContent('未提交修复：目标机器当前没有可执行的安装或修复方案');
+  });
+  expect(screen.queryByText(/已提交至/)).toBeNull();
+
+  // 4. Explicit opt-in checked -> sends auto_recover_on_recheck: true, shows submittedWithRecover on non-empty queued,
+  //    and re-opening resets checkbox back to default-OFF!
+  mode = 'ok';
+  await user.click(screen.getByRole('button', { name: '修复执行器' }));
+  const toggleOptIn = screen.getByRole('checkbox', { name: /重检通过后自动恢复当前任务/ });
+  expect(toggleOptIn).not.toBeChecked();
+  await user.click(toggleOptIn);
+  expect(toggleOptIn).toBeChecked();
+  await user.click(screen.getByRole('button', { name: '确认执行' }));
+
+  await waitFor(() => {
+    expect(screen.getByRole('status')).toHaveTextContent('已提交至 win-desk，等待节点回报；重检通过后将按原任务条件最多恢复一次');
+  });
+  const optInRepair = (requests[3]?.body as { repair?: Record<string, unknown> })?.repair;
+  expect(optInRepair?.auto_recover_on_recheck).toBe(true);
+
+  await user.click(screen.getByRole('button', { name: '修复执行器' }));
+  expect(screen.getByRole('checkbox', { name: /重检通过后自动恢复当前任务/ })).not.toBeChecked();
+  await user.click(screen.getByRole('button', { name: '取消' }));
+
+  // 5. Click "重新核对" on win-desk -> posts /api/machines/win-desk/check.
   const recheckButtons = screen.getAllByRole('button', { name: '重新核对' });
   await user.click(recheckButtons[0]!);
   await waitFor(() => {

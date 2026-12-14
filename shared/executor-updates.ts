@@ -178,6 +178,9 @@ export interface TaskRepairSuggestion {
   channel: 'direct' | 'assisted_ssh' | 'local_minimal_bootstrap';
   reason: string;
   plan_key: string | null;
+  before_version?: string | null;
+  report_at?: string | null;
+  blocked_epoch?: number | null;
   probe_failure: NodeExecutorStatus['probe_failure'] | null;
   worker_issue: NodeExecutorStatus['worker_issue'] | null;
   desktop_present: boolean;
@@ -409,6 +412,7 @@ export type ExecutorUpdateMode = 'update' | 'install' | 'repair';
 export type ExecutorUpdateChannel = 'direct' | 'assisted_ssh';
 export interface RecoveryIntent {
   readonly task_id: string;
+  readonly project_id?: string;
   readonly expected_revision: number;
   readonly blocked_epoch: number;
   readonly blocked_layer: 'executor_env_error';

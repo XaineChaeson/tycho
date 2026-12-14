@@ -425,6 +425,18 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   // 1. Eligible held task (blocked on executor_env_error by dispatcher) -> stored in v72 task.recovery_json via ledger.repairStore
   const eligible = f.queuedTask();
   f.ledger.holdTask(eligible.id, '机器 win-desk 未检测到 codex', DISPATCHER);
+  // Default-OFF check: omitting autoRecoverOnRecheck must NOT register anything.
+  assert.equal(registerTaskRecovery(f.ledger, {
+    taskId: eligible.id,
+    projectId: f.projectId,
+    machineUid: machine.uid,
+    nodeId: machine.nodeId,
+    executor: 'codex',
+    attemptId: 'att-eligible-off',
+    expectedRevision: eligible.revision,
+    blockedEpoch: taskSpec.blocked_epoch,
+  }), undefined, 'registerTaskRecovery must require explicit autoRecoverOnRecheck === true');
+
   const registered = registerTaskRecovery(f.ledger, {
     taskId: eligible.id,
     projectId: f.projectId,
@@ -434,14 +446,15 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-eligible-1',
     expectedRevision: eligible.revision,
     blockedEpoch: taskSpec.blocked_epoch,
+    autoRecoverOnRecheck: true,
   });
   assert.ok(registered, 'registerTaskRecovery must persist RecoveryIntent into v72 task.recovery_json');
   assert.deepEqual(f.ledger.repairStore.pending(eligible.id), registered);
 
-  // 2. Owner-paused held task (must NEVER auto-recover)
+  // 2. Owner-paused held task (must NEVER auto-recover: rejected at registration AND consumption)
   const ownerPaused = f.queuedTask();
   f.ledger.holdTask(ownerPaused.id, '主人暂停', USER);
-  registerTaskRecovery(f.ledger, {
+  assert.equal(registerTaskRecovery(f.ledger, {
     taskId: ownerPaused.id,
     projectId: f.projectId,
     machineUid: machine.uid,
@@ -450,12 +463,24 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-owner-paused-1',
     expectedRevision: ownerPaused.revision,
     blockedEpoch: 1,
+    autoRecoverOnRecheck: true,
+  }), undefined, 'owner_paused task must be rejected at registration');
+  // Even if an intent is manually written to repairStore, consumption must still refuse owner_paused.
+  f.ledger.repairStore.register({
+    project_id: f.projectId,
+    task_id: ownerPaused.id,
+    expected_revision: ownerPaused.revision,
+    blocked_epoch: 1,
+    machine_uid: machine.uid,
+    node_id: machine.nodeId,
+    executor: 'codex',
+    attempt_id: 'att-owner-paused-forged',
   });
 
   // 3. Cancelled (abandoned) task (must NEVER auto-recover)
   const cancelled = f.queuedTask();
   f.ledger.holdTask(cancelled.id, '机器 win-desk 未检测到 codex', DISPATCHER);
-  registerTaskRecovery(f.ledger, {
+  assert.ok(registerTaskRecovery(f.ledger, {
     taskId: cancelled.id,
     projectId: f.projectId,
     machineUid: machine.uid,
@@ -464,14 +489,15 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-cancelled-1',
     expectedRevision: cancelled.revision,
     blockedEpoch: 1,
-  });
+    autoRecoverOnRecheck: true,
+  }));
   f.ledger.abandonTask(cancelled.id, '不再需要', USER);
   assert.equal(f.ledger.repairStore.pending(cancelled.id), undefined, 'abandoned task is never pending recovery');
 
   // 4. Revision-bumped held task (must NEVER auto-recover for stale revision)
   const staleRev = f.queuedTask();
   f.ledger.holdTask(staleRev.id, '机器 win-desk 未检测到 codex', DISPATCHER);
-  registerTaskRecovery(f.ledger, {
+  assert.ok(registerTaskRecovery(f.ledger, {
     taskId: staleRev.id,
     projectId: f.projectId,
     machineUid: machine.uid,
@@ -480,7 +506,8 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-stale-1',
     expectedRevision: staleRev.revision,
     blockedEpoch: 1,
-  });
+    autoRecoverOnRecheck: true,
+  }));
   f.ledger.updateTask(staleRev.id, { expectedRevision: staleRev.revision, goal: 'updated goal' }, USER);
   assert.equal(f.ledger.repairStore.pending(staleRev.id), undefined, 'revision mismatch invalidates pending RecoveryIntent');
 
@@ -507,7 +534,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   assert.equal(f.ledger.getTask(staleRev.id).state, 'held');
 
   // Monotonic epoch guard: re-holding and re-registering the same already-consumed blocked_epoch is rejected.
-  f.ledger.holdTask(eligible.id, '再次阻塞', DISPATCHER);
+  f.ledger.holdTask(eligible.id, '机器 win-desk 未检测到 codex', DISPATCHER);
   assert.equal(registerTaskRecovery(f.ledger, {
     taskId: eligible.id,
     projectId: f.projectId,
@@ -517,12 +544,13 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-replay-epoch',
     expectedRevision: f.ledger.getTask(eligible.id).revision,
     blockedEpoch: taskSpec.blocked_epoch,
+    autoRecoverOnRecheck: true,
   }), undefined, 'replaying an already-consumed blocked_epoch must be rejected');
 
   // 5. Paused project must also start zero times!
   const pausedProjTask = f.queuedTask();
   f.ledger.holdTask(pausedProjTask.id, '机器 win-desk 未检测到 codex', DISPATCHER);
-  registerTaskRecovery(f.ledger, {
+  assert.ok(registerTaskRecovery(f.ledger, {
     taskId: pausedProjTask.id,
     projectId: f.projectId,
     machineUid: machine.uid,
@@ -531,7 +559,8 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     attemptId: 'att-paused-proj-1',
     expectedRevision: pausedProjTask.revision,
     blockedEpoch: 1,
-  });
+    autoRecoverOnRecheck: true,
+  }));
   f.ledger.setProjectPaused(f.projectId, true, USER);
   const pausedRes = recoverHeldTasksOnRecheck({ ledger: f.ledger, machineId: machine.id, report: healthyReport });
   assert.deepEqual(pausedRes.recovered, []);
@@ -730,6 +759,7 @@ test('hold and attention separation: only needs_owner_approval enters attention_
 
   // 3. env_waiting (held with pending auto-recovery on recheck in v72 ledger.repairStore)
   const m = joinTestMachine(f.ledger, 'win-desk', 'n1', 'win32');
+  f.ledger.setProjectMachines(f.projectId, [m.uid], USER);
   const tEnv = f.queuedTask();
   f.ledger.holdTask(tEnv.id, '机器 win-desk 未检测到 codex', DISPATCHER);
   registerTaskRecovery(f.ledger, {
@@ -741,6 +771,7 @@ test('hold and attention separation: only needs_owner_approval enters attention_
     attemptId: 'att-env-wait-1',
     expectedRevision: tEnv.revision,
     blockedEpoch: 1,
+    autoRecoverOnRecheck: true,
   });
   assert.ok(f.ledger.repairStore.pending(tEnv.id));
   const pEnv = views.present(f.ledger.getTask(tEnv.id));

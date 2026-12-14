@@ -109,18 +109,31 @@ export function ExecutorRepairCard({
   const { t } = useI18n();
   const client = useQueryClient();
   const [confirming, setConfirming] = useState<TaskRepairSuggestion | null>(null);
+  const [autoRecover, setAutoRecover] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'status' | 'error'; text: string } | null>(null);
 
   if (suggestions.length === 0) return null;
 
+  function openConfirm(target: TaskRepairSuggestion) {
+    // Explicit opt-in MUST start unchecked every time the confirmation dialog opens.
+    setAutoRecover(false);
+    setConfirming(target);
+  }
+
+  function closeConfirm() {
+    setConfirming(null);
+    setAutoRecover(false);
+  }
+
   async function runRepair(target: TaskRepairSuggestion) {
     if (!target.plan_key || (target.action !== 'install' && target.action !== 'repair')) return;
     const key = `${target.machine_uid}::${target.executor}`;
+    const optInRecover = Boolean(taskId && target.can_auto_recover && autoRecover);
     setBusyKey(key);
     setNotice(null);
     try {
-      await post('/api/executors/updates/run', {
+      const res = await post<{ queued?: unknown[] }>('/api/executors/updates/run', {
         repair: {
           project_id: target.project_id,
           machine_id: target.machine_id,
@@ -128,10 +141,13 @@ export function ExecutorRepairCard({
           executor: target.executor,
           mode: target.action,
           channel: target.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct',
-          before_version: null,
+          before_version: target.before_version ?? null,
           plan_key: target.plan_key,
           access: 'none',
           request_id: operationKey(),
+          auto_recover_on_recheck: optInRecover,
+          ...(target.report_at ? { report_at: target.report_at } : {}),
+          ...(typeof target.blocked_epoch === 'number' ? { blocked_epoch: target.blocked_epoch } : {}),
           ...(taskId ? { task_id: taskId } : {}),
           ...(typeof taskRevision === 'number' ? { task_revision: taskRevision } : {}),
           ...(target.channel === 'assisted_ssh' && target.helper_machine_id
@@ -139,17 +155,29 @@ export function ExecutorRepairCard({
             : {}),
         },
       });
-      setNotice({ kind: 'status', text: t('mach.repair.submitted', { machine: target.machine_id }) });
-      setConfirming(null);
+      if (!Array.isArray(res?.queued) || res.queued.length === 0) {
+        setNotice({ kind: 'error', text: t('mach.repair.notSubmitted') });
+        closeConfirm();
+        return;
+      }
+      setNotice({
+        kind: 'status',
+        text: t(optInRecover ? 'mach.repair.submittedWithRecover' : 'mach.repair.submitted', { machine: target.machine_id }),
+      });
+      closeConfirm();
       await invalidateDomains(client, ['machines', 'tasks']);
       onCompleted?.();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setNotice({ kind: 'error', text: t('mach.repair.conflictActive') });
+        const code = typeof err.body.code === 'string' ? err.body.code : '';
+        setNotice({
+          kind: 'error',
+          text: code === 'PLAN_STALE_OR_NOT_ELIGIBLE' ? t('mach.repair.planStale') : t('mach.repair.conflictActive'),
+        });
       } else {
         setNotice({ kind: 'error', text: err instanceof Error ? err.message : t('mach.repair.failed') });
       }
-      setConfirming(null);
+      closeConfirm();
     } finally {
       setBusyKey(null);
     }
@@ -248,7 +276,7 @@ export function ExecutorRepairCard({
                       variant="primary"
                       className="min-h-11 touch-manipulation sm:min-h-8"
                       disabled={Boolean(busyKey)}
-                      onClick={() => setConfirming(item)}
+                      onClick={() => openConfirm(item)}
                     >
                       {busyKey === itemKey ? t('mach.repair.submitting') : actionText}
                     </V1Button>
@@ -276,7 +304,7 @@ export function ExecutorRepairCard({
 
       <V1ConfirmDialog
         open={Boolean(confirming)}
-        onClose={() => setConfirming(null)}
+        onClose={closeConfirm}
         title={confirming ? t('mach.repair.confirmTitle', {
           action: confirmActionVerb,
           executor: providerLabelOf(confirming.executor),
@@ -289,7 +317,24 @@ export function ExecutorRepairCard({
         confirmLabel={t('mach.repair.confirmBtn')}
         busy={Boolean(busyKey)}
         onConfirm={() => { if (confirming) void runRepair(confirming); }}
-      />
+      >
+        {confirming && taskId && confirming.can_auto_recover ? (
+          <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--fg-primary)]">
+            <input
+              type="checkbox"
+              data-slot="v1-repair-auto-recover-toggle"
+              checked={autoRecover}
+              disabled={Boolean(busyKey)}
+              onChange={(e) => setAutoRecover(e.target.checked)}
+              className="mt-0.5 size-4 flex-none accent-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="font-medium leading-4">{t('mach.repair.autoRecoverLabel')}</span>
+              <span className="text-[11px] leading-4 text-[var(--fg-secondary)]">{t('mach.repair.autoRecoverHint')}</span>
+            </span>
+          </label>
+        ) : null}
+      </V1ConfirmDialog>
     </section>
   );
 }
