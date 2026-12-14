@@ -1,3 +1,4 @@
+// Guard against competing previews while the lazy module loads.
 // Verify role alignment against rendered reply text and image delivery against the native CLI input.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
@@ -219,3 +220,97 @@ test('reference owner and run images from chat, recent files, picker and file de
   await mobileMessage.locator('img').first().tap();
   await expect(page.getByRole('dialog').getByRole('button', { name: '引用此图' })).toBeVisible();
 });
+
+async function holdPreview() {
+  let release!: () => void;
+  const chunk = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/file-preview-*.js', async route => {
+    await chunk;
+    await route.continue();
+  });
+  return release;
+}
+
+test('loading the first attachment preview leaves the chat and its reading position intact', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = log().getByRole('button', { name: /放大查看图片：值班页面/ });
+  const image = trigger.locator('img');
+  const pane = page.locator('[data-scroll]').filter({ has: log() });
+  await pane.press('Home');
+  // The reading indicator appears on keydown, before the compositor finishes scrolling.
+  await expect.poll(() => pane.evaluate(box => box.scrollTop)).toBe(0);
+  await image.scrollIntoViewIfNeeded();
+  await image.evaluate(async img => {
+    await (img as HTMLImageElement).decode();
+    await document.fonts.ready;
+  });
+  const geometry = () => image.evaluate(img => {
+    const pane = img.closest('[data-scroll]')!;
+    return [pane.scrollTop, pane.scrollHeight, pane.clientHeight, img.getBoundingClientRect().top];
+  });
+  const release = await holdPreview();
+  await trigger.focus();
+  const before = await geometry();
+  await page.keyboard.press('Enter');
+  const loading = page.getByRole('status').filter({ hasText: '加载中…' });
+  try {
+    await expect(loading).toHaveCount(1);
+    expect(await geometry()).toEqual(before);
+    await expect(loading).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(page.locator('dialog[open][data-slot="image-lightbox"]')).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await geometry()).toEqual(before);
+});
+
+for (const imageLast of [false, true]) {
+  test(`only the last message preview opens while loading (${imageLast ? 'text to image' : 'image to text'})`, async () => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const image = log().getByRole('button', { name: /放大查看图片：值班页面/ });
+    const text = log().getByRole('button', { name: /接班手册.md/ });
+    const [first, last] = imageLast ? [text, image] : [image, text];
+    const pane = page.locator('[data-scroll]').filter({ has: log() });
+    await pane.press('Home');
+    await expect.poll(() => pane.evaluate(box => box.scrollTop)).toBe(0);
+    await image.locator('img').evaluate(async img => {
+      await (img as HTMLImageElement).decode();
+      await document.fonts.ready;
+    });
+    await text.evaluate(el => el.scrollIntoView({ block: 'end' }));
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const position = () => last.evaluate(el => [el.closest('[data-scroll]')!.scrollTop, el.getBoundingClientRect().y]);
+    const before = await position();
+    const loading = page.getByRole('status').filter({ hasText: '加载中…' });
+    const release = await holdPreview();
+    try {
+      await first.click();
+      await expect(loading).toBeInViewport();
+      await last.click();
+      await expect(last).toBeFocused();
+      await expect(loading).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(loading).toHaveCount(0);
+      await expect(last).toBeFocused();
+      await first.click();
+      await last.click();
+      await last.click();
+      await expect(loading).toHaveCount(1);
+      await expect(loading).toBeInViewport();
+      expect(await position()).toEqual(before);
+    } finally {
+      release();
+    }
+    const dialog = page.locator('dialog[open]');
+    await expect(dialog).toHaveAccessibleName(imageLast ? /值班页面/ : /接班手册/);
+    await expect(loading).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(last).toBeFocused();
+    expect(await position()).toEqual(before);
+  });
+}

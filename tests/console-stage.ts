@@ -303,6 +303,9 @@ try {
     // turns atomically before commit so the live SessionHost poll cannot take a turn first
     // and silently block `seedSettledChat`.
     drainLeadInbox(chatId, null);
+    if (process.env.TYCHO_CHAT_IMAGES_STAGE === '1') {
+      seedSettledChat(chatId, null, 'preview-guide', '接班时看哪份材料？', `[接班手册.md](tycho-file://${olderFile})`);
+    }
     if (process.env.TYCHO_MOBILE_SCROLL_STAGE === '1') {
       const checks = [
         ['流量切换前的基线', '已对齐旧版本的分位延迟、错误率和采样时段。'],

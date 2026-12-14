@@ -67,6 +67,15 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
+      await attachment.click();
+      await page.getByRole('dialog').getByText(/P99.*42 ms/).waitFor();
+      const download = page.waitForEvent('download');
+      await page.getByRole('dialog').locator('a[download]').click();
+      assert.equal((await download).suggestedFilename(), 'webhook.txt');
+      await page.keyboard.press('Escape');
+      await attachment.and(page.locator(':focus')).waitFor();
       await page.goto(demo + '/inbox');
       await page.getByRole('tab', { name: en ? 'Handled by AI' : 'AI 已代办' }).click();
       const decision = page.getByRole('button', { name: en ? /Choose a staging baseline/ : /预发压测的对照版本/ });

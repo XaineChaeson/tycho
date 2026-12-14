@@ -25,6 +25,13 @@ export default function activateDemo(INITIAL, locale) {
     if (card.answered_via === 'advisory') card.decided_at = new Date().toISOString();
   }
   let db = deepClone(INITIAL.seedMap);
+  // Native download links bypass the demo's fetch handler.
+  document.addEventListener('click', event => {
+    const link = event.target.closest?.('a[download]');
+    if (link?.origin === demoBase.origin && link.pathname.endsWith('/raw') && typeof db[link.pathname] === 'string') {
+      link.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(db[link.pathname]);
+    }
+  });
   const inboxReviewBatches = new Map();
   const DEFAULT_PROJECT = INITIAL.projectId;
   const DEFAULT_WORK = INITIAL.workId;
@@ -671,6 +678,7 @@ export default function activateDemo(INITIAL, locale) {
         const report = db[parsed.pathname + '/' + days + '/' + (params.get('project_id') || '')];
         return report ? jsonRes(report) : jsonRes({ error: 'No demo sample for this window' }, 404);
       }
+      if (pathWithQuery.endsWith('/raw') && typeof db[pathWithQuery] === 'string') return new Response(db[pathWithQuery]);
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname === '/api/tasks/ended' && parsed.searchParams.has('q')) {
         const scope = new URLSearchParams(parsed.searchParams);
