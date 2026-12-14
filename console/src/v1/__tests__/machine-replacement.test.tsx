@@ -655,4 +655,128 @@ describe('Machine replacement and stale registration UI', () => {
     expect(isReplacementApply(applyCall?.body)).toBe(true);
     expect(applyCall?.body).toMatchObject({ plan_id: 'mrp-l2-confirmed' });
   });
+
+  test('surfaces desktop-only stale registration and guides blocked stale replace into visible confirmed retire cleanup', async () => {
+    const DESK_ONLY_UID = '01M9DSK0000000000000000004';
+    const { user, calls } = mountMachines((call) => {
+      if (call.path === '/api/accounts') return accountsBase();
+      if (call.path === '/api/machines') {
+        const fx = machinesFixture();
+        fx.stale_registrations.push({
+          uid: DESK_ONLY_UID,
+          last_known_name: 'laptop-retired',
+          last_known_host: 'laptop-retired.local',
+          deleted_at: '2026-12-14T08:00:00.000Z',
+          project_count: 0,
+          sole_machine_project_count: 0,
+          folder_source_count: 0,
+          default_source_count: 0,
+          placement_count: 0,
+          unfinished_task_count: 0,
+          desktop_client_count: 2,
+        } as any);
+        return fx;
+      }
+      if (call.path === '/api/state') return { degraded: null, recovering: false, paused: false };
+      if (call.path === '/api/node/joins') return { joins: [] };
+      if (call.path === '/api/executors/updates') {
+        return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+      }
+      if (call.path === '/api/machines/replacement/preview') {
+        const body = (call.body ?? {}) as Record<string, unknown>;
+        if (body.mode === 'replace') {
+          return {
+            preview: makePreview({
+              plan_id: 'mrp-stale-rep-blocked',
+              mode: 'replace',
+              retire_old: false,
+              can_apply: false,
+              requires_offline_output_ack: false,
+              old_registration: {
+                ...makePreview().old_registration,
+                uid: STALE_UID,
+                kind: 'stale',
+                id: null,
+                name: 'workstation-old',
+                desktop_client_count: 1,
+                output_state: 'clean',
+              },
+              blockers: [
+                {
+                  code: 'stale_desktop_client_requires_cleanup',
+                  severity: 'blocker',
+                  message: '该已注销旧登记仍绑定了 1 个未撤销的桌面端设备；请先切换至「单独退役 / 清理」确认撤销旧绑定，再继续接替',
+                },
+              ],
+            }),
+          };
+        }
+        const isConfirm = body.confirm_l2_changes === true;
+        return {
+          preview: makePreview({
+            plan_id: isConfirm ? 'mrp-stale-clean-ok' : 'mrp-stale-clean-base',
+            mode: 'retire',
+            retire_old: false,
+            confirmed: isConfirm,
+            can_apply: true,
+            requires_l2_confirm: true,
+            requires_offline_output_ack: false,
+            projects: [],
+            old_registration: {
+              ...makePreview().old_registration,
+              uid: String(body.old_uid ?? STALE_UID),
+              kind: 'stale',
+              id: null,
+              name: 'workstation-old',
+              desktop_client_count: 1,
+              output_state: 'clean',
+            },
+            blockers: [],
+          }),
+        };
+      }
+      if (call.path === '/api/machines/replacement/apply') {
+        return {
+          ok: true,
+          idempotent_replay: false,
+          mode: 'retire',
+          old_uid: STALE_UID,
+          target_uid: null,
+          retired_old: false,
+          revoked_desktop_clients: 1,
+          updated_projects: [],
+          audit_seq: 120,
+          summary: '已清理旧登记并撤销 1 个桌面端绑定',
+        };
+      }
+      return {};
+    });
+
+    // Desktop-only stale registration shows active desktop count badge and ONLY "安全清理" (no "接替此旧登记").
+    expect(await screen.findByText('原设备：laptop-retired')).toBeInTheDocument();
+    const deskOnlyRow = document.querySelector<HTMLElement>(`[data-stale-uid="${DESK_ONLY_UID}"]`)!;
+    expect(within(deskOnlyRow).getByText('2 个未撤销桌面端')).toBeInTheDocument();
+    expect(within(deskOnlyRow).queryByRole('button', { name: '接替此旧登记' })).toBeNull();
+    expect(within(deskOnlyRow).getByRole('button', { name: '安全清理' })).toBeInTheDocument();
+
+    // Open stale workstation-old in replace mode -> blocked with stale_desktop_client_requires_cleanup -> click guide button -> switches to retire!
+    const staleRow = document.querySelector<HTMLElement>(`[data-stale-uid="${STALE_UID}"]`)!;
+    await user.click(within(staleRow).getByRole('button', { name: '接替此旧登记' }));
+    const dialog = await screen.findByRole('dialog');
+    const switchBtn = await within(dialog).findByRole('button', { name: /切换至「单独退役 \/ 清理」/ });
+    expect(within(dialog).getByRole('button', { name: '确认接替' })).toBeDisabled();
+
+    await user.click(switchBtn);
+    expect(await within(dialog).findByTestId('desktop-revoke-summary')).toBeInTheDocument();
+    const submitCleanup = within(dialog).getByRole('button', { name: '确认清理旧登记' });
+    expect(submitCleanup).toBeDisabled();
+    await user.click(within(dialog).getByLabelText(/L2 主人确认/));
+    expect(submitCleanup).toBeEnabled();
+    await user.click(submitCleanup);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
+    expect(isReplacementApply(applyCall?.body)).toBe(true);
+    expect(applyCall?.body).toMatchObject({ plan_id: 'mrp-stale-clean-ok' });
+  });
 });

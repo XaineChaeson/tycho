@@ -79,23 +79,28 @@ export function StaleRegistrationsSection({
                   {item.unfinished_task_count > 0 ? (
                     <V1Badge tone="waiting">{t('mach.replace.refQueued', { count: item.unfinished_task_count })}</V1Badge>
                   ) : null}
+                  {(item.desktop_client_count ?? 0) > 0 ? (
+                    <V1Badge tone="waiting">{t('mach.replace.refDesktopClients', { count: item.desktop_client_count! })}</V1Badge>
+                  ) : null}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {item.project_count > 0 || item.folder_source_count > 0 || item.unfinished_task_count > 0 ? (
+                  <V1Button
+                    size="xs"
+                    variant="primary"
+                    className="min-h-[36px] [@media(pointer:coarse)]:min-h-[44px]"
+                    disabled={disabled}
+                    onClick={() => onOpen({ oldUid: item.uid, oldName: name, oldKind: 'stale', initialMode: 'replace' })}
+                  >
+                    <ArrowRightLeft className="size-3" aria-hidden="true" />
+                    <span>{t('mach.replace.staleAdoptBtn')}</span>
+                  </V1Button>
+                ) : null}
                 <V1Button
                   size="xs"
-                  variant="primary"
-                  className="min-h-[36px] [@media(pointer:coarse)]:min-h-[44px]"
-                  disabled={disabled}
-                  onClick={() => onOpen({ oldUid: item.uid, oldName: name, oldKind: 'stale', initialMode: 'replace' })}
-                >
-                  <ArrowRightLeft className="size-3" aria-hidden="true" />
-                  <span>{t('mach.replace.staleAdoptBtn')}</span>
-                </V1Button>
-                <V1Button
-                  size="xs"
-                  variant="secondary"
+                  variant={item.project_count === 0 && item.folder_source_count === 0 && item.unfinished_task_count === 0 ? 'primary' : 'secondary'}
                   className="min-h-[36px] [@media(pointer:coarse)]:min-h-[44px]"
                   disabled={disabled}
                   onClick={() => onOpen({ oldUid: item.uid, oldName: name, oldKind: 'stale', initialMode: 'retire' })}

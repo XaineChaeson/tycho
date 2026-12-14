@@ -535,8 +535,8 @@ export function buildReplacementPlan(
     });
   }
 
-  if (!oldMachine && projectImpacts.length === 0) {
-    throw new InputError('这条旧设备登记已不存在，且没有任何项目或任务引用它');
+  if (!oldMachine && projectImpacts.length === 0 && desktopClientCount === 0) {
+    throw new InputError('这条旧设备登记已不存在，且没有任何项目、任务或未撤销桌面端引用它');
   }
 
   // Machine scope L2 boundary: replacement NEVER executes raw UPDATE project.machines_json.
@@ -623,21 +623,30 @@ export function buildReplacementPlan(
   if (oldMachine?.externalIsolationTrust) {
     warnings.push({ code: 'isolation_trust_not_copied', severity: 'warning', message: '旧设备的外部隔离信任配置不会复制到新设备，请在新设备单独核验并开启' });
   }
+  const willRevokeDesktopClients = desktopClientCount > 0 && ((Boolean(oldMachine) && retireOld) || (!oldMachine && mode === 'retire'));
   if (desktopClientCount > 0) {
-    if (retireOld || (!oldMachine && mode === 'retire')) {
+    if (willRevokeDesktopClients) {
       if (!planMeta.canRevokeDesktopBindings) {
         blockers.push({
           code: 'desktop_client_revoke_unavailable',
           severity: 'blocker',
-          message: `旧设备仍绑定了 ${desktopClientCount} 个未撤销的桌面端设备，当前服务尚未接入桌面端撤销接口（依赖 #225），为防止退役后留下可用旧绑定，暂不允许直接退役`,
+          message: `旧登记仍绑定了 ${desktopClientCount} 个未撤销的桌面端设备，当前服务尚未接入桌面端撤销接口（依赖 #225），为防止清理后留下可用旧绑定，暂不允许结案`,
         });
       } else {
         warnings.push({
           code: 'desktop_clients_not_copied',
           severity: 'warning',
-          message: `旧设备关联了 ${desktopClientCount} 个桌面端绑定；退役时将经桌面域接口仅撤销旧设备绑定且绝不复制到新设备，请在新设备重新配对`,
+          message: `旧登记关联了 ${desktopClientCount} 个桌面端绑定；本次确认清理后将经桌面端撤销接口仅撤销该旧登记的绑定，绝不复制到新设备或影响同名新设备及其他设备`,
         });
       }
+    } else if (!oldMachine && mode === 'replace') {
+      blockers.push({
+        code: 'stale_desktop_client_requires_cleanup',
+        severity: 'blocker',
+        message: planMeta.canRevokeDesktopBindings
+          ? `该已注销旧登记仍绑定了 ${desktopClientCount} 个未撤销的桌面端设备；接替模式不会悄悄遗漏或静默扩大撤销范围，请先切换至「单独退役 / 清理」确认撤销旧登记的桌面端绑定，再继续接替`
+          : `该已注销旧登记仍绑定了 ${desktopClientCount} 个未撤销的桌面端设备；接替模式不会悄悄遗漏或静默扩大撤销范围，且当前服务尚未接入桌面端撤销接口（依赖 #225），请待接入后先经「单独退役 / 清理」撤销旧绑定再继续接替`,
+      });
     } else {
       warnings.push({
         code: 'desktop_clients_not_copied',
@@ -705,6 +714,7 @@ export function buildReplacementPlan(
       .map(([key, entry]) => ({ key, status: entry.status })),
   };
 
+  const requiresL2Confirm = hasAnyProjectMutation || willRevokeDesktopClients;
   const decisionPayload = {
     actor,
     mode,
@@ -712,7 +722,7 @@ export function buildReplacementPlan(
     target_uid: targetMachine?.uid ?? null,
     retire_old: retireOld,
     repin_unfinished_tasks: repinTasks,
-    requires_l2_confirm: hasAnyProjectMutation,
+    requires_l2_confirm: requiresL2Confirm,
     requires_offline_output_ack: retireOld && outputState === 'offline_unknown',
     projects: [...projectImpacts]
       .sort((a, b) => a.project_id.localeCompare(b.project_id))
@@ -763,7 +773,7 @@ export function buildReplacementPlan(
   const requiresOfflineOutputAck = retireOld && outputState === 'offline_unknown';
   const confirmedWidenSet = new Set(request.confirm_widen_projects ?? []);
   const confirmedDefaultSet = new Set(request.confirm_default_changes ?? []);
-  const confirmed = (!hasAnyProjectMutation || request.confirm_l2_changes === true)
+  const confirmed = (!requiresL2Confirm || request.confirm_l2_changes === true)
     && (!requiresOfflineOutputAck || request.acknowledge_offline_output_risk === true)
     && widenProjects.every((p) => confirmedWidenSet.has(p.project_id))
     && defaultSourceChanges.every((d) => confirmedDefaultSet.has(d.project_id));
@@ -816,7 +826,7 @@ export function buildReplacementPlan(
     placement_handoffs: placementHandoffs,
     blockers,
     warnings,
-    requires_l2_confirm: hasAnyProjectMutation,
+    requires_l2_confirm: requiresL2Confirm,
     requires_offline_output_ack: retireOld && outputState === 'offline_unknown',
     widen_projects: widenProjects,
     default_source_changes: defaultSourceChanges,

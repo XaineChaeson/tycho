@@ -537,6 +537,25 @@ function MachineReplaceDialogBody({
                           <li key={`${item.code}-${idx}`}>{humanizeDisplayPath(item.message)}</li>
                         ))}
                       </ul>
+                      {mode === 'replace' && preview.blockers.some((b) => b.code === 'stale_desktop_client_requires_cleanup') ? (
+                        <div className="pt-1">
+                          <V1Button
+                            type="button"
+                            size="xs"
+                            variant="secondary"
+                            className="max-sm:min-h-[44px]"
+                            disabled={applying}
+                            onClick={() => {
+                              setMode('retire');
+                              setSourceDecisions({});
+                              setConfirmWiden(false);
+                              setConfirmDefaultChange(false);
+                            }}
+                          >
+                            {t('mach.replace.switchToRetireBtn')}
+                          </V1Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -555,10 +574,17 @@ function MachineReplaceDialogBody({
                     </div>
                   ) : null}
 
-                  {/* Independent L2 handoffs: project.machines.update + agent.placement.set */}
+                  {/* Independent L2 handoffs: desktop revocation summary + project.machines.update + agent.placement.set */}
                   <MachineReplaceHandoffs
                     scopeHandoffs={preview.machine_scope_handoffs ?? []}
                     placementHandoffs={preview.placement_handoffs ?? []}
+                    desktopRevokeCount={
+                      (preview.old_registration.desktop_client_count ?? 0) > 0
+                      && (preview.retire_old || (preview.old_registration.kind === 'stale' && preview.mode === 'retire'))
+                        ? preview.old_registration.desktop_client_count
+                        : 0
+                    }
+                    desktopRevokeUnavailable={preview.blockers.some((b) => b.code === 'desktop_client_revoke_unavailable')}
                     disabled={loading || applying || readOnly}
                     stagingScope={stagingScope}
                     approvingProposalId={approvingProposalId}

@@ -1790,3 +1790,278 @@ test('L2 negative controls & stale cleanup: widen_all via project.machines.updat
   assert.equal(f.ledger.getProject(staleProjId).router_account, null, '失效清理必须清空项目悬空的旧机 router_account');
   assert.equal(f.ledger.findLead(staleLead.id)!.router_account, null, '失效清理必须清空分管悬空的旧机 router_account');
 });
+
+test('stale deleted UID desktop_client isolation: replace blocks until visible cleanup, zero-project stale UID stays discoverable/cleanable, rollback on port failure, idempotent replay, never touches same-name new UID or kept live machine', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-same', 'dev-kept', 'dev-other']),
+    dirsByMachine: new Map([
+      ['dev-same', new Set(['/srv/same-app'])],
+      ['dev-other', new Set(['/srv/kept-app'])],
+    ]),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const customNodes = makeFakeNodes(f.ledger, state);
+
+  // 1) Seed old dev-same (will be deleted -> stale UID), live dev-kept (will stay alive with retire_old=false), and dev-other.
+  const oldSame = seedMachineWithLogins(f, 'dev-same', 'node-same-v1');
+  holdMachine(f.ledger, testMachine('dev-kept', 'dev-kept.local', 'node-kept-1'));
+  const keptUid = f.ledger.getMachine('dev-kept')!.uid;
+  holdMachine(f.ledger, testMachine('dev-other', 'dev-other.local', 'node-other-1'));
+  const otherUid = f.ledger.getMachine('dev-other')!.uid;
+
+  // Project A references oldSame (sole machine + folder source).
+  assert.equal((await (await makeAppWithL2(t, f, customNodes)).app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [oldSame.uid],
+    sources: [{ kind: 'folder', machine_uid: oldSame.uid, path: '/srv/same-app' }],
+  })).status, 200);
+  const srcSameId = f.ledger.projectSources(f.projectId)[0]!.id;
+
+  // Project B references live dev-kept (to prove kept live old device with retire_old=false is separated from deleted old UID).
+  const keptProjId = f.ledger.createProject({ name: 'Kept Live Project', machines: [keptUid] }, USER);
+  f.force(
+    'UPDATE project SET sources_json = ? WHERE id = ?',
+    JSON.stringify([{ id: 'src-kept-1', kind: 'folder', machine_uid: keptUid, path: '/srv/kept-app' }]),
+    keptProjId,
+  );
+
+  // Delete old dev-same, then reinstall SAME-NAME dev-same with a brand-new UID!
+  f.ledger.deleteMachine('dev-same', USER);
+  holdMachine(f.ledger, testMachine('dev-same', 'dev-same.local', 'node-same-v2'));
+  const freshSameUid = f.ledger.getMachine('dev-same')!.uid;
+  assert.notEqual(freshSameUid, oldSame.uid);
+
+  // Seed desktop_client rows on: (a) deleted oldSame.uid, (b) same-name freshSameUid, (c) kept live keptUid!
+  f.force(
+    `INSERT INTO desktop_client(install_id, host_id, public_key, name, platform, created_at, execution_opt_in, machine_uid, node_id)
+     VALUES ('desk-old-same', 'host-s', 'pk-old-same', 'Old Same Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-same-v1'),
+            ('desk-new-same', 'host-s', 'pk-new-same', 'Fresh Same Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-same-v2'),
+            ('desk-kept-live', 'host-s', 'pk-kept-live', 'Kept Live Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-kept-1')`,
+    oldSame.uid, freshSameUid, keptUid,
+  );
+
+  const revokeCalls: string[] = [];
+  let failMode: 'none' | 'throw' | 'noop' = 'none';
+  const desktopPort: NonNullable<NonNullable<Parameters<typeof consoleApp>[1]>['revokeDesktopBindings']> = (machineUid, _ctx, db) => {
+    revokeCalls.push(machineUid);
+    if (failMode === 'throw') throw new Error('simulated desktop revoke failure');
+    if (failMode === 'noop') return { revoked_install_ids: [] };
+    const ids = db!.all<{ install_id: string }>(
+      'SELECT install_id FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL',
+      machineUid,
+    ).map((r) => r.install_id);
+    if (ids.length > 0) {
+      db!.run(`UPDATE desktop_client SET revoked_at = '2026-12-14T12:30:00.000Z' WHERE machine_uid = ? AND revoked_at IS NULL`, machineUid);
+    }
+    return { revoked_install_ids: ids };
+  };
+  const { app: appNoPort } = await makeAppWithL2(t, f, customNodes);
+  const { app: appWithPort } = await makeAppWithL2(t, f, customNodes, { revokeDesktopBindings: desktopPort });
+
+  // A. Separation check: live dev-kept with retire_old=false MUST NOT block or revoke its desktop_client!
+  const keptReq = { old_uid: keptUid, mode: 'replace', target_uid: otherUid, retire_old: false };
+  const keptBase = await approveScopeHandoffs(appWithPort, keptReq);
+  assert.equal(keptBase.can_apply, true, '仍存在且明确保留的旧机(retire_old=false)不应被桌面绑定阻断');
+  const keptAttested = await attestPreview(appWithPort, keptReq, keptBase, { confirm_l2_changes: true });
+  assert.equal((await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: keptAttested.plan_id,
+    idempotency_key: 'idem-kept-live-1',
+  })).status, 200);
+  assert.equal(revokeCalls.length, 0, '保留仍存在的旧机时绝不调用 desktop_client 撤销端口');
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-kept-live')[0]?.revoked_at, null);
+
+  // B. Counter-example 1: deleted oldSame.uid + active desktop_client + mode='replace' (same-name new UID)
+  //    MUST NOT silently omit or silently widen revocation — MUST explicitly block even when port IS injected!
+  const replaceBase = await approveScopeHandoffs(appWithPort, {
+    old_uid: oldSame.uid,
+    mode: 'replace',
+    target_uid: freshSameUid,
+  });
+  assert.equal(replaceBase.can_apply, false, '已删除旧 UID 仍有活跃 desktop_client 时，replace 必须明确阻止而非悄悄遗漏或静默撤销');
+  assert.ok(
+    replaceBase.blockers.some((b: any) => b.code === 'stale_desktop_client_requires_cleanup'),
+    `expected stale_desktop_client_requires_cleanup blocker, got ${JSON.stringify(replaceBase.blockers)}`,
+  );
+  const blockedReplaceApply = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: replaceBase.plan_id,
+    idempotency_key: 'idem-stale-replace-blocked',
+  });
+  assert.equal(blockedReplaceApply.status, 409);
+  assert.equal((await json(blockedReplaceApply)).code, 'STALE_DESKTOP_CLEANUP_REQUIRED');
+  assert.equal(revokeCalls.length, 0, 'replace 被阻止时绝不静默调用撤销端口');
+
+  // C. Counter-example 2: remove the LAST remaining project/folder reference so oldSame.uid has ZERO project refs,
+  //    leaving ONLY its unrevoked desktop_client!
+  assert.equal((await appWithPort.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    sources: [{ kind: 'folder', machine_uid: freshSameUid, path: '/srv/same-app' }],
+  })).status, 200);
+  const p1SrcAfter = f.ledger.projectSources(f.projectId)[0]!;
+  assert.equal(p1SrcAfter.kind === 'folder' ? p1SrcAfter.machine_uid : null, freshSameUid);
+
+  // GET /api/machines MUST still discover oldSame.uid in stale_registrations with desktop_client_count=1!
+  const machinesRes = await json(await appWithPort.get('/api/machines'));
+  const staleEntry = machinesRes.stale_registrations.find((s: any) => s.uid === oldSame.uid);
+  assert.ok(staleEntry, '最后一处项目引用消失后，仍有未撤销桌面绑定的已删除旧 UID 必须继续出现在 stale_registrations');
+  assert.equal(staleEntry.project_count, 0);
+  assert.equal(staleEntry.desktop_client_count, 1);
+
+  // Without port: zero-project stale cleanup MUST be previewable (NOT 400!) and fail closed with desktop_client_revoke_unavailable!
+  const zeroProjNoPort = await appNoPort.send('POST', '/api/machines/replacement/preview', {
+    old_uid: oldSame.uid,
+    mode: 'retire',
+  });
+  assert.equal(zeroProjNoPort.status, 200, '零项目引用但仍有未撤销桌面绑定的失效旧 UID 必须允许预览清理');
+  const zeroProjNoPortBody = await json(zeroProjNoPort);
+  assert.equal(zeroProjNoPortBody.preview.can_apply, false);
+  assert.ok(zeroProjNoPortBody.preview.blockers.some((b: any) => b.code === 'desktop_client_revoke_unavailable'));
+  const zeroProjNoPortApply = await appNoPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjNoPortBody.preview.plan_id,
+    idempotency_key: 'idem-zero-proj-no-port',
+  });
+  assert.equal(zeroProjNoPortApply.status, 409);
+  assert.equal((await json(zeroProjNoPortApply)).code, 'DESKTOP_REVOKE_UNAVAILABLE');
+
+  // With port: visible & confirmed cleanup requires explicit confirmation (requires_l2_confirm=true)!
+  const zeroProjReq = { old_uid: oldSame.uid, mode: 'retire' };
+  const zeroProjPrev = (await json(await appWithPort.send('POST', '/api/machines/replacement/preview', zeroProjReq))).preview;
+  assert.equal(zeroProjPrev.can_apply, true);
+  assert.equal(zeroProjPrev.requires_l2_confirm, true, '撤销桌面端绑定必须显式确认');
+  const unconfirmedCleanup = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjPrev.plan_id,
+    idempotency_key: 'idem-zero-proj-unconfirmed',
+  });
+  assert.equal(unconfirmedCleanup.status, 400);
+
+  // Failure rollback test 1: port throws inside write transaction -> plan stays uncommitted, zero audit/DB writes!
+  const zeroProjAttested = await attestPreview(appWithPort, zeroProjReq, zeroProjPrev, { confirm_l2_changes: true });
+  failMode = 'throw';
+  const throwRes = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjAttested.plan_id,
+    idempotency_key: 'idem-zero-proj-throw',
+  });
+  assert.ok(throwRes.status >= 400, `port 抛错必须失败并回滚，实际 ${throwRes.status}`);
+  assert.equal(
+    f.peek<{ committed_at: string | null }>('SELECT committed_at FROM machine_replacement_plan WHERE plan_id = ?', zeroProjAttested.plan_id)[0]?.committed_at,
+    null,
+    '撤销端口抛错后计划必须回滚为未提交',
+  );
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-same')[0]?.revoked_at, null);
+
+  // Failure rollback test 2: port returns empty / leaves active desktop_client behind -> blocks false completion & rolls back!
+  failMode = 'noop';
+  const noopRes = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjAttested.plan_id,
+    idempotency_key: 'idem-zero-proj-noop',
+  });
+  assert.equal(noopRes.status, 409, '撤销端口未实际撤销旧绑定时必须阻止错误结案并回滚');
+  assert.equal(
+    f.peek<{ committed_at: string | null }>('SELECT committed_at FROM machine_replacement_plan WHERE plan_id = ?', zeroProjAttested.plan_id)[0]?.committed_at,
+    null,
+  );
+
+  // Success test: working port revokes ONLY oldSame.uid, NEVER touches same-name freshSameUid or keptUid!
+  failMode = 'none';
+  revokeCalls.length = 0;
+  const okRes = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjAttested.plan_id,
+    idempotency_key: 'idem-zero-proj-ok',
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await json(okRes);
+  assert.equal(okBody.revoked_desktop_clients, 1);
+  assert.deepEqual(revokeCalls, [oldSame.uid]);
+  assert.ok(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-same')[0]?.revoked_at !== null);
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-new-same')[0]?.revoked_at, null, '绝不误伤同名新 UID 的桌面绑定');
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-kept-live')[0]?.revoked_at, null, '绝不误伤仍存在且保留的旧机桌面绑定');
+
+  // Duplicate submit replay -> returns 200 idempotent_replay=true WITHOUT invoking revokeMachineBindings a second time!
+  const replayRes = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: zeroProjAttested.plan_id,
+    idempotency_key: 'idem-zero-proj-ok',
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal((await json(replayRes)).idempotent_replay, true);
+  assert.deepEqual(revokeCalls, [oldSame.uid], '重复提交幂等重放绝不重复调用撤销端口');
+
+  // Stale registration disappears cleanly once desktop bindings are revoked!
+  const afterMachines = await json(await appWithPort.get('/api/machines'));
+  assert.equal(afterMachines.stale_registrations.some((s: any) => s.uid === oldSame.uid), false);
+  assert.ok(srcSameId);
+
+  // D. 2-step flow & multi-table rollback: stale UID with BOTH folder source AND active desktop_client!
+  //    1) Throwing port during mode='retire' rolls back BOTH folder source removal AND committed_at!
+  //    2) Keeping folder source in mode='retire' revokes ONLY old UID desktop_client, then mode='replace' unblocks & remaps folder!
+  const oldBoth = seedMachineWithLogins(f, 'dev-both', 'node-both-v1');
+  const bothProjId = f.ledger.createProject({ name: 'Both Refs Project', machines: [oldBoth.uid] }, USER);
+  assert.equal((await appWithPort.send('PUT', `/api/projects/${encodeURIComponent(bothProjId)}`, {
+    sources: [{ kind: 'folder', machine_uid: oldBoth.uid, path: '/srv/same-app' }],
+  })).status, 200);
+  const bothSrcId = f.ledger.projectSources(bothProjId)[0]!.id;
+  f.ledger.deleteMachine('dev-both', USER);
+  holdMachine(f.ledger, testMachine('dev-both', 'dev-both.local', 'node-both-v2'));
+  const freshBothUid = f.ledger.getMachine('dev-both')!.uid;
+  state.connected.add('dev-both');
+  state.dirsByMachine.set('dev-both', new Set(['/srv/same-app']));
+  f.force(
+    `INSERT INTO desktop_client(install_id, host_id, public_key, name, platform, created_at, execution_opt_in, machine_uid, node_id)
+     VALUES ('desk-old-both', 'host-b', 'pk-old-both', 'Old Both Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-both-v1'),
+            ('desk-new-both', 'host-b', 'pk-new-both', 'New Both Desk', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-both-v2')`,
+    oldBoth.uid, freshBothUid,
+  );
+
+  // Approve L2 project.machines.update for bothProjId -> [freshBothUid], leaving folder source + active desktop_client on oldBoth.uid.
+  const bothReplaceBlocked = await approveScopeHandoffs(appWithPort, {
+    old_uid: oldBoth.uid,
+    mode: 'replace',
+    target_uid: freshBothUid,
+  });
+  assert.ok(bothReplaceBlocked.blockers.some((b: any) => b.code === 'stale_desktop_client_requires_cleanup'));
+
+  // Multi-table rollback: try mode='retire' removing folder source with throwing port -> folder source MUST survive rollback!
+  const retireRemoveReq = { old_uid: oldBoth.uid, mode: 'retire' };
+  const retireRemoveBase = (await json(await appWithPort.send('POST', '/api/machines/replacement/preview', retireRemoveReq))).preview;
+  const retireRemoveAttested = await attestPreview(appWithPort, retireRemoveReq, retireRemoveBase, {
+    confirm_l2_changes: true,
+    confirm_default_changes: [bothProjId],
+  });
+  failMode = 'throw';
+  const rollbackRes = await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: retireRemoveAttested.plan_id,
+    idempotency_key: 'idem-both-rollback',
+  });
+  assert.ok(rollbackRes.status >= 400);
+  assert.equal(f.ledger.projectSources(bothProjId).length, 1, '端口抛错时同一事务内的目录移除必须一并回滚');
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-both')[0]?.revoked_at, null);
+
+  // 2-step operator path: mode='retire' with source_decisions=[keep] revokes ONLY oldBoth.uid desktop_client, keeping folder source intact!
+  failMode = 'none';
+  const retireKeepReq = {
+    old_uid: oldBoth.uid,
+    mode: 'retire',
+    source_decisions: [{ project_id: bothProjId, source_id: bothSrcId, action: 'keep' }],
+  };
+  const retireKeepBase = (await json(await appWithPort.send('POST', '/api/machines/replacement/preview', retireKeepReq))).preview;
+  assert.equal(retireKeepBase.can_apply, true);
+  const retireKeepAttested = await attestPreview(appWithPort, retireKeepReq, retireKeepBase, { confirm_l2_changes: true });
+  assert.equal((await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: retireKeepAttested.plan_id,
+    idempotency_key: 'idem-both-clean-desk',
+  })).status, 200);
+  assert.ok(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-old-both')[0]?.revoked_at !== null);
+  assert.equal(f.peek<{ revoked_at: string | null }>('SELECT revoked_at FROM desktop_client WHERE install_id = ?', 'desk-new-both')[0]?.revoked_at, null);
+  const bothSrcKept = f.ledger.projectSources(bothProjId)[0]!;
+  assert.equal(bothSrcKept.kind === 'folder' ? bothSrcKept.machine_uid : null, oldBoth.uid, '保留的目录来源完好，等待随后接替');
+
+  // Now mode='replace' immediately unblocks and remaps the kept folder source to freshBothUid!
+  const bothReplaceReq = { old_uid: oldBoth.uid, mode: 'replace', target_uid: freshBothUid };
+  const bothReplaceReady = (await json(await appWithPort.send('POST', '/api/machines/replacement/preview', bothReplaceReq))).preview;
+  assert.equal(bothReplaceReady.can_apply, true, `清理旧桌面绑定后接替应立即解除阻断，实际: ${JSON.stringify(bothReplaceReady.blockers)}`);
+  const bothReplaceAttested = await attestPreview(appWithPort, bothReplaceReq, bothReplaceReady, { confirm_l2_changes: true });
+  assert.equal((await appWithPort.send('POST', '/api/machines/replacement/apply', {
+    plan_id: bothReplaceAttested.plan_id,
+    idempotency_key: 'idem-both-replace-done',
+  })).status, 200);
+  const bothSrcFinal = f.ledger.projectSources(bothProjId)[0]!;
+  assert.equal(bothSrcFinal.kind === 'folder' ? bothSrcFinal.machine_uid : null, freshBothUid);
+});

@@ -7,6 +7,8 @@ import { V1Badge, V1Button } from '../primitives';
 export function MachineReplaceHandoffs({
   scopeHandoffs,
   placementHandoffs,
+  desktopRevokeCount,
+  desktopRevokeUnavailable,
   disabled,
   stagingScope,
   approvingProposalId,
@@ -16,6 +18,8 @@ export function MachineReplaceHandoffs({
 }: {
   scopeHandoffs: readonly MachineScopeHandoffItem[];
   placementHandoffs: readonly PlacementHandoffItem[];
+  desktopRevokeCount?: number;
+  desktopRevokeUnavailable?: boolean;
   disabled: boolean;
   stagingScope: boolean;
   approvingProposalId: string | null;
@@ -28,6 +32,24 @@ export function MachineReplaceHandoffs({
 
   return (
     <>
+      {(desktopRevokeCount ?? 0) > 0 ? (
+        <div
+          data-testid="desktop-revoke-summary"
+          className="grid gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--state-waiting)] bg-[var(--state-waiting-soft)] p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-[var(--fg-primary)]">
+              <ShieldAlert className="size-3.5 flex-none text-[var(--state-waiting)]" aria-hidden="true" />
+              <span>{t('mach.replace.desktopRevokeTitle', { count: desktopRevokeCount! })}</span>
+            </div>
+            <V1Badge tone={desktopRevokeUnavailable ? 'failed' : 'waiting'}>
+              {t(desktopRevokeUnavailable ? 'mach.replace.desktopRevokeBlockedBadge' : 'mach.replace.desktopRevokeConfirmBadge')}
+            </V1Badge>
+          </div>
+          <p className="text-[11.5px] text-[var(--fg-secondary)]">{t('mach.replace.desktopRevokeNote')}</p>
+        </div>
+      ) : null}
+
       {scopeHandoffs.length > 0 ? (
         <div
           data-testid="machine-scope-l2-handoffs"

@@ -76,6 +76,7 @@ export interface StaleRegistrationSummary {
   default_source_count: number;
   placement_count: number;
   unfinished_task_count: number;
+  desktop_client_count?: number;
 }
 
 export interface MachineReferenceSummary {
@@ -138,6 +139,7 @@ export interface MachineReplacementIssue {
     | 'placement_not_migrated'
     | 'machine_scope_requires_l2'
     | 'desktop_client_revoke_unavailable'
+    | 'stale_desktop_client_requires_cleanup'
     | 'target_required'
     | 'target_offline'
     | 'path_missing'

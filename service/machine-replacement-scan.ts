@@ -355,12 +355,13 @@ export function scanStaleRegistrations(db: Db, machines: readonly MachineRecord[
     defaultSources: number;
     placements: number;
     unfinishedTasks: Set<string>;
+    desktopClients: number;
   }
   const byUid = new Map<string, Acc>();
   const touch = (uid: string): Acc => {
     let acc = byUid.get(uid);
     if (!acc) {
-      acc = { projects: new Set(), soleProjects: new Set(), folderSources: 0, defaultSources: 0, placements: 0, unfinishedTasks: new Set() };
+      acc = { projects: new Set(), soleProjects: new Set(), folderSources: 0, defaultSources: 0, placements: 0, unfinishedTasks: new Set(), desktopClients: 0 };
       byUid.set(uid, acc);
     }
     return acc;
@@ -414,6 +415,14 @@ export function scanStaleRegistrations(db: Db, machines: readonly MachineRecord[
       acc.unfinishedTasks.add(task.id);
     }
   }
+  for (const row of db.all<{ machine_uid: string; n: number }>(
+    `SELECT machine_uid, COUNT(*) AS n FROM desktop_client
+     WHERE revoked_at IS NULL AND machine_uid IS NOT NULL AND machine_uid != ''
+     GROUP BY machine_uid`,
+  )) {
+    if (!row.machine_uid || liveUids.has(row.machine_uid)) continue;
+    touch(row.machine_uid).desktopClients += row.n;
+  }
 
   const uids = [...byUid.keys()];
   const meta = lookupHistoryMeta(db, uids);
@@ -431,6 +440,7 @@ export function scanStaleRegistrations(db: Db, machines: readonly MachineRecord[
       default_source_count: acc.defaultSources,
       placement_count: acc.placements,
       unfinished_task_count: acc.unfinishedTasks.size,
+      desktop_client_count: acc.desktopClients,
     };
   });
 }

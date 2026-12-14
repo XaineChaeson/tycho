@@ -31,6 +31,7 @@ import {
   type VerifiedPathEntry,
 } from './machine-replacement-plan.ts';
 import {
+  countDesktopClients,
   loadLeads,
   loadProjects,
   parseSourcesSafe,
@@ -51,7 +52,9 @@ export class MachineReplacementConflictError extends ConfigConflict {
     | 'IDEMPOTENCY_CONFLICT'
     | 'PLACEMENT_REQUIRES_L2'
     | 'MACHINE_SCOPE_REQUIRES_L2'
-    | 'DESKTOP_REVOKE_UNAVAILABLE';
+    | 'DESKTOP_REVOKE_UNAVAILABLE'
+    | 'STALE_DESKTOP_CLEANUP_REQUIRED'
+    | 'DESKTOP_REVOKE_INCOMPLETE';
 
   constructor(
     code: MachineReplacementConflictError['code'],
@@ -460,6 +463,10 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
       if (placementBlocker) {
         throw new MachineReplacementConflictError('PLACEMENT_REQUIRES_L2', placementBlocker.message);
       }
+      const staleDesktopBlocker = preview.blockers.find((b) => b.code === 'stale_desktop_client_requires_cleanup');
+      if (staleDesktopBlocker) {
+        throw new MachineReplacementConflictError('STALE_DESKTOP_CLEANUP_REQUIRED', staleDesktopBlocker.message);
+      }
       const desktopBlocker = preview.blockers.find((b) => b.code === 'desktop_client_revoke_unavailable');
       if (desktopBlocker) {
         throw new MachineReplacementConflictError('DESKTOP_REVOKE_UNAVAILABLE', desktopBlocker.message);
@@ -471,7 +478,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
       // Enforce all explicit owner confirmations recorded in the attested plan.
       const conf = stored.confirmations;
       if (preview.requires_l2_confirm && conf?.confirm_l2_changes !== true) {
-        throw new InputError('本次操作会变更目录来源、未完成任务或清理旧机登录引用，请先完成确认后再提交');
+        throw new InputError('本次操作会变更目录来源、未完成任务、撤销旧登记桌面端绑定或清理旧机登录引用，请先完成确认后再提交');
       }
       if (preview.requires_offline_output_ack && conf?.acknowledge_offline_output_risk !== true) {
         throw new InputError('旧设备当前离线，请先勾选确认知晓离线输出风险后再退役');
@@ -628,6 +635,18 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         }
       };
 
+      const revokeOldDesktopBindings = (targetUid: string): readonly string[] => {
+        if ((preview.old_registration.desktop_client_count ?? 0) <= 0) return [];
+        if (!opts.revokeDesktopBindings) {
+          throw new MachineReplacementConflictError('DESKTOP_REVOKE_UNAVAILABLE', '当前服务尚未接入桌面端撤销接口（依赖 #225），已阻止错误结案');
+        }
+        const ids = opts.revokeDesktopBindings(targetUid, ctx, db).revoked_install_ids;
+        if (countDesktopClients(db, targetUid) > 0) {
+          throw new MachineReplacementConflictError('DESKTOP_REVOKE_INCOMPLETE', '桌面端撤销接口执行后旧登记仍有未撤销的桌面端绑定，已回滚本次清理');
+        }
+        return ids;
+      };
+
       if (preview.retire_old && oldMachine) {
         d.scrubDispatchOrders(oldLoginIds);
         for (const project of loadProjects(db)) {
@@ -644,9 +663,7 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
           }
         }
         clearDanglingRouterBindings(oldMachine.id);
-        if ((preview.old_registration.desktop_client_count ?? 0) > 0 && opts.revokeDesktopBindings) {
-          revokedDesktopIds = opts.revokeDesktopBindings(oldMachine.uid, ctx, db).revoked_install_ids;
-        }
+        revokedDesktopIds = revokeOldDesktopBindings(oldMachine.uid);
         db.run('DELETE FROM machine WHERE uid = ?', oldMachine.uid);
         for (const login of db.all<{ id: string; machine_id: string; executor: string }>(
           'SELECT id, machine_id, executor FROM machine_login WHERE machine_uid = ?',
@@ -672,14 +689,16 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
         retiredOld = true;
       } else if (!oldMachine) {
         clearDanglingRouterBindings(preview.old_registration.name);
-        if (preview.mode === 'retire' && (preview.old_registration.desktop_client_count ?? 0) > 0 && opts.revokeDesktopBindings) {
-          revokedDesktopIds = opts.revokeDesktopBindings(oldUid, ctx, db).revoked_install_ids;
+        if (preview.mode === 'retire') {
+          revokedDesktopIds = revokeOldDesktopBindings(oldUid);
         }
       }
 
       const summary = preview.mode === 'replace' && targetMachine
         ? `已由「${targetMachine.id}」接替旧登记（更新 ${updatedProjects.length} 个项目${retiredOld ? '，并已退役旧登记' : ''}）`
-        : `已清理旧登记引用（更新 ${updatedProjects.length} 个项目${retiredOld ? '，并已退役旧登记' : ''}）`;
+        : updatedProjects.length === 0 && revokedDesktopIds.length > 0
+          ? `已清理旧登记并撤销 ${revokedDesktopIds.length} 个桌面端绑定`
+          : `已清理旧登记引用（更新 ${updatedProjects.length} 个项目${revokedDesktopIds.length > 0 ? `，撤销 ${revokedDesktopIds.length} 个桌面端绑定` : ''}${retiredOld ? '，并已退役旧登记' : ''}）`;
 
       writeChange(db, preview.mode === 'replace' ? 'machine.replace' : 'machine.retire_cleanup', ctx, {}, {
         idempotency_key: idempotencyKey,
