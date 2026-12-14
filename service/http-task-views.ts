@@ -266,7 +266,9 @@ export function createTaskViews(options: TaskViewOptions) {
   // so a listing never asks twice for the same one. Null for a round whose login is gone.
   function loginsOf(runs: readonly { login_id: string | null }[]): Map<string, Login | undefined> {
     const logins = new Map<string, Login | undefined>();
-    for (const run of runs) if (run.login_id !== null) loginOf(run.login_id, logins);
+    for (const run of runs) {
+      if (run.login_id !== null) loginOf(run.login_id, logins);
+    }
     return logins;
   }
 

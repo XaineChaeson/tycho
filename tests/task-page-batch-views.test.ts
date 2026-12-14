@@ -11,6 +11,7 @@
 //      behave without cross-request stale state.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { Login } from '../runner/snapshot.ts';
@@ -549,7 +550,7 @@ test('taskPage preserves historical snapshot executor, model/effort, resume, int
   assert.ok(childPage.runs[0]!.worker_receipt);
 });
 
-test('taskPage throws on corrupted run.report and reflects concurrent run additions and HTTP auth revocation without cross-request cache', async (t) => {
+test('taskPage returns 400 on corrupted run.report, rejects unauthenticated requests with 401, and reflects sequential run additions without cross-request cache', async (t) => {
   let clock = Date.parse('2026-01-01T00:00:00Z');
   const f = fixture(t, { clock: () => clock });
   const app = await consoleApp(t, { f });
@@ -568,7 +569,7 @@ test('taskPage throws on corrupted run.report and reflects concurrent run additi
   const body1 = await res1.json() as { runs: { id: string }[] };
   assert.deepEqual(body1.runs.map((r) => r.id), [r0.id]);
 
-  // Concurrent addition of a second run is immediately visible on the next request.
+  // Sequential addition of a second run is immediately visible on the next request.
   clock += 600_000;
   const r1 = seedEndedRun(f, task.id, {
     index: 1,
@@ -580,12 +581,176 @@ test('taskPage throws on corrupted run.report and reflects concurrent run additi
   const body2 = await res2.json() as { runs: { id: string }[] };
   assert.deepEqual(body2.runs.map((r) => r.id), [r0.id, r1.id]);
 
-  // Unauthenticated request is rejected with 401.
+  // Unauthenticated request (no Cookie) is rejected with 401.
   const unauth = await fetch(`${app.url}/api/tasks/${task.id}`);
   assert.equal(unauth.status, 401);
 
-  // Corrupted `run.report` row surfaces as an error (consistent with `runReport`).
+  // Corrupted `run.report` row surfaces as 400 (consistent with `runReport`).
   f.force("UPDATE change SET detail_json = ? WHERE action = 'run.report' AND run_id = ?", '{"corrupt":true}', r1.id);
   const corruptRes = await get(`/api/tasks/${task.id}`);
   assert.equal(corruptRes.status, 400);
+});
+
+test('revoking an authenticated console session rejects subsequent taskPage and report reads on that cookie while independent valid sessions still succeed', async (t) => {
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const f = fixture(t, { clock: () => clock });
+  const app = await consoleApp(t, { f });
+  const task = f.newTask();
+
+  clock += 600_000;
+  const reportText = 'synthetic-secret-history-report-body';
+  const r0 = seedEndedRun(f, task.id, {
+    index: 0,
+    placedBy: 'order',
+    receipt: { status: 'done', summary: 'session-check', artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }] },
+    finalReply: reportText,
+  });
+
+  const signIn = async (): Promise<{ cookie: string; sessionId: string }> => {
+    const link = await app.newLink();
+    const res = await fetch(`${app.url}/login`, {
+      method: 'POST',
+      headers: { Origin: app.url, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ credential: link.slice('/login#'.length) }),
+      redirect: 'manual',
+    });
+    assert.equal(res.status, 303);
+    const cookie = res.headers.get('set-cookie')!.split(';')[0]!;
+    const rawSecret = cookie.split('=')[1]!;
+    const sessionId = createHash('sha256').update(rawSecret).digest('hex');
+    return { cookie, sessionId };
+  };
+
+  const victim = await signIn();
+  const sibling = await signIn();
+  const reportPath = `/api/runs/${r0.id}/report?ref=${encodeURIComponent(FINAL_MESSAGE_REF)}`;
+
+  // 1. Before revocation: victim session gets 200 and sees task history + saved report.
+  const beforeTask = await fetch(`${app.url}/api/tasks/${task.id}`, { headers: { Cookie: victim.cookie } });
+  assert.equal(beforeTask.status, 200);
+  const beforeBody = await beforeTask.json() as { runs: { id: string; report_files: { state?: string }[] }[] };
+  assert.deepEqual(beforeBody.runs.map((r) => r.id), [r0.id]);
+  assert.equal(beforeBody.runs[0]!.report_files[0]!.state, 'saved');
+
+  const beforeReport = await fetch(`${app.url}${reportPath}`, { headers: { Cookie: victim.cookie } });
+  assert.equal(beforeReport.status, 200);
+  assert.equal((await beforeReport.json() as { text: string }).text, reportText);
+
+  // 2. Revoke victim session via the supported session revocation endpoint.
+  const revokeRes = await app.post(`/api/console-sessions/${victim.sessionId}/revoke`, {});
+  assert.equal(revokeRes.status, 200);
+  assert.deepEqual(await revokeRes.json(), { ok: true });
+
+  // 3. Re-reading with the SAME old victim cookie is rejected with 401 and leaks no history or report.
+  const afterTask = await fetch(`${app.url}/api/tasks/${task.id}`, { headers: { Cookie: victim.cookie } });
+  assert.equal(afterTask.status, 401);
+  const afterTaskText = await afterTask.text();
+  assert.equal(afterTaskText.includes(r0.id), false);
+  assert.equal(afterTaskText.includes('report_files'), false);
+
+  const afterReport = await fetch(`${app.url}${reportPath}`, { headers: { Cookie: victim.cookie } });
+  assert.equal(afterReport.status, 401);
+  assert.equal((await afterReport.text()).includes(reportText), false);
+
+  // 4. Other independent valid sessions (primary app session + sibling session) continue working normally.
+  for (const cookie of [app.cookie, sibling.cookie]) {
+    const okTask = await fetch(`${app.url}/api/tasks/${task.id}`, { headers: { Cookie: cookie } });
+    assert.equal(okTask.status, 200);
+    const okBody = await okTask.json() as { runs: { id: string; report_files: { state?: string }[] }[] };
+    assert.deepEqual(okBody.runs.map((r) => r.id), [r0.id]);
+    assert.equal(okBody.runs[0]!.report_files[0]!.state, 'saved');
+
+    const okReport = await fetch(`${app.url}${reportPath}`, { headers: { Cookie: cookie } });
+    assert.equal(okReport.status, 200);
+    assert.equal((await okReport.json() as { text: string }).text, reportText);
+  }
+});
+
+test('interleaved async HTTP reads and run writes preserve per-run placement/report pairing without cross-request stale cache', async (t) => {
+  // Note: `GET /api/tasks/:id` (`service/http.ts`) and `taskPage()` (`service/http-task-views.ts`)
+  // execute synchronously over `node:sqlite` (`DatabaseSync`), so within one Node.js event loop
+  // no JS write interleaves mid-`taskPage`. This test exercises controlled interleaving across
+  // event-loop turns (in-flight HTTP reads overlapping multi-round writes) to verify monotonic
+  // prefix visibility, zero cross-run placement/report mixups, and zero stale caching.
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const f = fixture(t, { clock: () => clock });
+  const app = await consoleApp(t, { f });
+  const task = f.newTask();
+
+  const placements: PlacedBy[] = ['order', 'pinned', 'prefer', 'spread', 'same_executor'];
+  const expectedById = new Map<string, { placedBy: PlacedBy; hasReport: boolean; sha256?: string }>();
+  const writtenOrder: string[] = [];
+
+  const writeOne = (index: number): void => {
+    clock += 600_000;
+    const placedBy = placements[index % placements.length]!;
+    const hasReport = index % 2 === 0;
+    const body = `interleaved-report-${index}`;
+    const run = seedEndedRun(f, task.id, {
+      index,
+      placedBy,
+      receipt: {
+        status: 'done',
+        summary: `interleaved-${index}`,
+        artifacts: hasReport ? [{ kind: 'report', ref: FINAL_MESSAGE_REF }] : [{ kind: 'report', ref: 'report.md' }],
+      },
+      finalReply: hasReport ? body : undefined,
+    });
+    writtenOrder.push(run.id);
+    expectedById.set(run.id, {
+      placedBy,
+      hasReport,
+      ...(hasReport ? { sha256: createHash('sha256').update(body).digest('hex') } : {}),
+    });
+  };
+
+  // Seed initial round before starting interleaved reads/writes.
+  writeOne(0);
+
+  const inFlightReads: Promise<{ status: number; runs: { id: string; placed_by: string | null; report_files: { ref: string; state?: string; sha256?: string }[] }[] }>[] = [];
+  for (let i = 1; i < 10; i += 1) {
+    // Launch an HTTP read before writing round `i`, and another right after writing round `i`.
+    inFlightReads.push(
+      app.get(`/api/tasks/${task.id}`).then(async (res) => ({
+        status: res.status,
+        runs: ((await res.json()) as { runs: { id: string; placed_by: string | null; report_files: { ref: string; state?: string; sha256?: string }[] }[] }).runs,
+      })),
+    );
+    writeOne(i);
+    inFlightReads.push(
+      app.get(`/api/tasks/${task.id}`).then(async (res) => ({
+        status: res.status,
+        runs: ((await res.json()) as { runs: { id: string; placed_by: string | null; report_files: { ref: string; state?: string; sha256?: string }[] }[] }).runs,
+      })),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  const snapshots = await Promise.all(inFlightReads);
+  assert.ok(snapshots.length === 18);
+  for (const snap of snapshots) {
+    assert.equal(snap.status, 200);
+    assert.ok(snap.runs.length >= 1 && snap.runs.length <= writtenOrder.length);
+    // Every snapshot must be an exact prefix of `writtenOrder` with exact per-run placement & report sha256.
+    assert.deepEqual(snap.runs.map((r) => r.id), writtenOrder.slice(0, snap.runs.length));
+    for (const run of snap.runs) {
+      const expected = expectedById.get(run.id)!;
+      assert.equal(run.placed_by, expected.placedBy);
+      if (expected.hasReport) {
+        assert.equal(run.report_files.length, 1);
+        assert.equal(run.report_files[0]!.ref, FINAL_MESSAGE_REF);
+        assert.equal(run.report_files[0]!.state, 'saved');
+        assert.equal(run.report_files[0]!.sha256, expected.sha256);
+      } else {
+        assert.equal(run.report_files.length, 1);
+        assert.equal(run.report_files[0]!.ref, 'report.md');
+      }
+    }
+  }
+
+  // Final read after all writes complete must see every run immediately.
+  const finalRes = await app.get(`/api/tasks/${task.id}`);
+  assert.equal(finalRes.status, 200);
+  const finalBody = await finalRes.json() as { runs: { id: string }[] };
+  assert.deepEqual(finalBody.runs.map((r) => r.id), writtenOrder);
 });
