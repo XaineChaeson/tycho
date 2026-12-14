@@ -12,7 +12,7 @@ import { routerPreferences, validateProjectRouter, parseRouterForm, subscription
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
-import { HttpError, parseObject, sendJson } from './http-response.ts';
+import { HttpError, parseNodePoll, parseObject, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
@@ -4116,7 +4116,7 @@ export function createHttp(options: HttpOptions) {
   }
 
   async function nodePoll({ request, response, node }: Asked & { node: MachineRecord }): Promise<void> {
-    const body = await readJson(request);
+    const body = parseNodePoll(await readText(request), MAX_BODY_BYTES);
     checkProtocol(body, node);
     requireNodeSteady();
     const runs = Array.isArray(body.runs) ? body.runs as NodeRunSummary[] : [];

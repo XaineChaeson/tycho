@@ -1068,3 +1068,11 @@ test('never leaks route URLs, provider fields, login IDs, or credentials in erro
     }
   }
 });
+
+test('explicit null is not an omitted route and protocol 7 is a legacy echo only', () => {
+  assert.equal(checkLeadRouteLaunchPolicy({ requiresRouteV1: false, route: null }).ok, false);
+  assert.equal(checkNodeLeadRouteCommand({ requiresRouteV1: false, commandExecutor: 'legacy', commandLeadRoute: null, commandTierText: undefined }).ok, false);
+  assert.deepEqual(parseLeadRouteCredentialEcho('{"protocol":7}'), { ok: true, value: { kind: 'legacy' } });
+  for (const raw of ['{"protocol":7,"protocol":7}', '{"protocol":7,"lead_route":null}', '{"protocol":"7"}', '{"protocol":6}'])
+    assert(!parseLeadRouteCredentialEcho(raw).ok);
+});

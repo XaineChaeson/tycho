@@ -84,7 +84,7 @@ function makeFakeExecutable(dir: string, cmdName: string, scriptBody: string): {
   if (process.platform === 'win32') {
     writeFileSync(
       join(binDir, `${cmdName}.cmd`),
-      `@ECHO off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
+      `SET "_prog=%dp0%\\node.exe"\r\nSET "_prog=node"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\\${cmdName}.cjs" %*\r\n`,
       'utf8',
     );
   } else {
@@ -216,7 +216,9 @@ function registerSyntheticV1Adapter(
       discover: () => undefined,
       leadRouteV1: (provider, tier) => projectSyntheticProvider(provider, tier),
     },
+    checkRouterTier: tier => tier.text === TIER_HIGH.text || tier.text === TIER_LOW_Y.text ? undefined : "invalid tier",
     lead: {
+      verifyInstallation: () => true,
       locateCommand: () => [opts.cmdName],
       credentialEnvVar: () => 'FAKE_V1_API_KEY',
       buildLaunch(input) {
@@ -255,7 +257,37 @@ function makeRoute(executor: string, loginId: string, provider: Provider): LeadR
   return built.value;
 }
 
-type RouteAwareLaunch = RouterLaunch & { route?: LeadRoute; loginVersion?: string };
+// These runner tests own settlement, normally done by SessionHost after runTurn returns.
+const prior = new WeakMap<ReturnType<typeof fixture>, string>();
+function claim(f: ReturnType<typeof fixture>, id: string) {
+  const previous = prior.get(f);
+  if (previous) f.ledger.finishMessage(previous, 'unverified');
+  prior.set(f, id);
+  const row = f.ledger.getMessage(id);
+  const segment = f.ledger.ensureSegment(f.projectId, row.lead_id);
+  const taken = f.ledger.takeNextTurn(f.projectId, segment.id, row.lead_id);
+  assert.equal(taken?.message.id, id);
+  return taken!.message;
+}
+
+function loginStore(f: ReturnType<typeof fixture>) {
+  return { get: (id: string) => f.ledger.getAccount(id), list: () => f.ledger.listAccounts() };
+}
+
+function frozenSpec(f: ReturnType<typeof fixture>, route: LeadRoute): RouterLaunch {
+  const { login_id: account, executor } = route.stamp;
+  const { ledger, projectId } = f;
+  if (account === 'login-1') {
+    ledger.putAccount({ id: account, name: account, executor, provider: route.provider, tiers: { standard: TIER_HIGH } }, USER, 'fixture-ref');
+    ledger.setProjectRouter(projectId, account, 'standard', USER);
+    ledger.setProjectLogins(projectId, [account], USER, 'selected');
+  }
+  return { claude: [executor], executor, account, tier: TIER_HIGH, token: FAKE_SECRET, route,
+    loginGeneration: ledger.quotaGeneration(account), credentialRef: ledger.accountCredentialRef(account) ?? undefined,
+    loginVersion: ledger.loginConfigVersion(account), expectedStamp: route.stamp,
+    launchReady: () => { throw new Error('already claimed'); },
+    routeCurrent: (_, stamp) => !stamp || stamp.revision === route.stamp.revision };
+}
 
 test('nodes.ts tracks lead_route_v1 strictly per current registration online poll and clears on omission, disconnect, or re-registration', async (t) => {
   const f = fixture(t);
@@ -356,6 +388,7 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
   const remote = createRemoteLeadTurns({
     ledger: f.ledger,
     nodes,
+    logins: loginStore(f),
     leadTurnAuth,
     toolNamesFor: () => ['get_project'],
     pollIntervalMs: 40,
@@ -369,6 +402,7 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
   mkdirSync(nodeData, { recursive: true });
   const newFacts: NodeFacts = { node_id: 'node-new-1', name: 'new-node', platform: process.platform, hostname: 'new.local' };
   const client = createClient({
+    executors: { questions: [] },
     dataDir: nodeData,
     origin: app.url,
     token: tokNew,
@@ -398,6 +432,12 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
   assert.equal(nodes.supportsLeadTurns(oldMach.id), true);
   assert.equal(nodes.reportedCapabilities(oldMach.id).lead_route_v1, false);
 
+  // A malformed capability report must never acquire a grant through last-key wins.
+  const duplicate = await fetch(app.url + '/api/node/poll', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + tokOld, 'Content-Type': 'application/json' },
+    body: '{"protocol":7,"runs":[],"capabilities":{"lead_route_v1":false,"lead_route_v1":true}}',
+  });
+  assert.equal(duplicate.status, 400);
   // 1) New Host + New Node (Route A and Route B with same baseURL).
   const routeA = makeRoute(execId, 'login-1', ROUTE_A.provider);
   const routeB = makeRoute(execId, 'login-1', ROUTE_B.provider);
@@ -412,16 +452,10 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
     knowledge: [],
   });
   for (const [label, route] of [['A', routeA], ['B', routeB]] as const) {
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({
+    const msg = claim(f, f.ledger.receiveMessage({
       projectId: f.projectId, leadId: lead.id, channel: 'console', externalId: `m-${label}`, actor: 'console', text: `run-${label}`,
     }).id);
-    const spec: RouteAwareLaunch = {
-      claude: ['fake-v1-cli'],
-      executor: execId,
-      tier: TIER_HIGH,
-      token: FAKE_SECRET,
-      route,
-    };
+    const spec = frozenSpec(f, route);
     const res = await remote.runner.runTurn({
       projectId: f.projectId,
       leadId: lead.id,
@@ -465,7 +499,7 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
     material: null,
     knowledgeCatalog: '',
     inputText: 'queue-me',
-    spec: { claude: ['fake-v1-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+    spec: frozenSpec(f, routeA),
     turnTimeoutMs: 5_000,
     onDraft: () => {},
   });
@@ -480,6 +514,7 @@ test('4-way Host/Node matrix: new+new v1 succeeds (A & B), new+old queues withou
   const oldHostDir = join(dir, 'node-old-host');
   mkdirSync(oldHostDir, { recursive: true });
   const oldHostClient = createClient({
+    executors: { questions: [] },
     dataDir: oldHostDir,
     origin: 'http://127.0.0.1:1',
     token: tokNew,
@@ -630,7 +665,7 @@ test('HTTP credential echo rejects missing echo, same-table tier swap, route swa
     log: () => {},
   });
   const auth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: (id) => nodes.connected(id) });
-  const remote = createRemoteLeadTurns({ ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => ['get_project'], log: () => {} });
+  const remote = createRemoteLeadTurns({ ledger: f.ledger, nodes, logins: loginStore(f), leadTurnAuth: auth, toolNamesFor: () => ['get_project'], log: () => {} });
   const app = await consoleApp(t, { f, nodes, leadTurnAuth: auth, remoteLeadTurns: remote });
 
   const routeA = makeRoute(execId, 'login-1', ROUTE_A.provider);
@@ -640,26 +675,21 @@ test('HTTP credential echo rejects missing echo, same-table tier swap, route swa
 
   const seg = f.ledger.ensureSegment(f.projectId, null);
   const ctx = f.ledger.openContext({ segmentId: seg.id, projectId: f.projectId, leadId: null, hostMachineUid: mach.uid, marker: 'm-echo', launch: {}, knowledge: [] });
-  const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'm-e1', actor: 'console', text: 'check' }).id);
+  const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'm-e1', actor: 'console', text: 'check' }).id);
 
   // Use routeB (which lists both fixture-x/high and fixture-y/low) to test same-table tier swap!
-  const running = remote.runner.runTurn({
-    projectId: f.projectId,
-    leadId: null,
-    machineId: mach.id,
-    machineUid: mach.uid,
-    localAccess: 'readonly',
-    context: ctx,
-    message: msg,
-    attached: [],
-    prompt: 'sys',
-    material: null,
-    knowledgeCatalog: '',
-    inputText: 'check',
-    spec: { claude: ['fake-v1-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeB } as RouteAwareLaunch,
-    turnTimeoutMs: 10_000,
-    onDraft: () => {},
-  });
+  const request = {
+    projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly' as const,
+    context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '',
+    inputText: 'check', spec: frozenSpec(f, routeB), turnTimeoutMs: 10_000, onDraft: () => {},
+  };
+  const missing = createRemoteLeadTurns({ ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => [], log: () => {} });
+  assert.equal((await missing.runner.runTurn(request)).notDelivered, true);
+  for (const change of [{ expectedStamp: routeA.stamp }, { loginVersion: undefined }, { routeCurrent: undefined },
+    { routeCurrent: () => false }, { baseUrl: ROUTE_A.provider.baseURL as string }]) {
+    assert.equal((await remote.runner.runTurn({ ...request, spec: { ...request.spec, ...change } })).notDelivered, true);
+  }
+  const running = remote.runner.runTurn(request);
   const start = await poll;
   assert.equal(start?.kind, 'lead_turn_start');
   assert.deepEqual(start.lead_route, routeB.stamp);
@@ -759,6 +789,7 @@ test('Node refuses duplicate JSON keys in credential response, tampered/substitu
     const clientDataDir = join(dir, 'nd-' + Math.random().toString(36).slice(2));
     mkdirSync(clientDataDir, { recursive: true });
     const client = createClient({
+      executors: { questions: [] },
       dataDir: clientDataDir,
       origin: 'http://127.0.0.1:1',
       token: 'd'.repeat(64),
@@ -950,11 +981,11 @@ test('Revocation before/after credential pickup and before/after tool submission
   // A) Revoke BEFORE credential pickup via route change (A -> B on same baseURL) -> HTTP 409, zero secret, cannot resurrect even if reverted!
   {
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-pre', actor: 'console', text: 'pre' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-pre', actor: 'console', text: 'pre' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'pre',
-      spec: { claude: ['fake-v1-cli'], executor: execId, account: loginId, loginGeneration: f.ledger.quotaGeneration(loginId), credentialRef: f.ledger.accountCredentialRef(loginId) ?? undefined, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+      spec: frozenSpec(f, routeA),
       turnTimeoutMs: 10_000, onDraft: () => {},
     });
     const start = await poll;
@@ -985,11 +1016,11 @@ test('Revocation before/after credential pickup and before/after tool submission
   // B) Revoke AFTER credential pickup, BEFORE tools/list -> tools/list returns 401!
   {
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-list', actor: 'console', text: 'list' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-list', actor: 'console', text: 'list' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'list',
-      spec: { claude: ['fake-v1-cli'], executor: execId, account: loginId, loginGeneration: f.ledger.quotaGeneration(loginId), credentialRef: f.ledger.accountCredentialRef(loginId) ?? undefined, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+      spec: frozenSpec(f, routeA),
       turnTimeoutMs: 10_000, onDraft: () => {},
     });
     const start = await poll;
@@ -1019,11 +1050,11 @@ test('Revocation before/after credential pickup and before/after tool submission
   {
     const pollAbort = new AbortController();
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } }, pollAbort.signal);
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-tool-stop', actor: 'console', text: 'tool' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'r-tool-stop', actor: 'console', text: 'tool' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'tool',
-      spec: { claude: ['fake-v1-cli'], executor: execId, account: loginId, loginGeneration: f.ledger.quotaGeneration(loginId), credentialRef: f.ledger.accountCredentialRef(loginId) ?? undefined, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+      spec: frozenSpec(f, routeA),
       turnTimeoutMs: 15_000, onDraft: () => {},
     });
     const start = await poll;
@@ -1097,7 +1128,7 @@ test('External origin on v1 driver suspends without issuing credentials or comma
     log: () => {},
   });
   const auth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: (id) => nodes.connected(id) });
-  const remote = createRemoteLeadTurns({ ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => ['get_project'], log: () => {} });
+  const remote = createRemoteLeadTurns({ ledger: f.ledger, nodes, logins: loginStore(f), leadTurnAuth: auth, toolNamesFor: () => ['get_project'], log: () => {} });
   const app = await consoleApp(t, { f, nodes, leadTurnAuth: auth, remoteLeadTurns: remote });
 
   const facts: NodeFacts = { node_id: 'node-ext-1', name: 'ext-node', platform: 'linux', hostname: 'ext.local' };
@@ -1109,13 +1140,13 @@ test('External origin on v1 driver suspends without issuing credentials or comma
 
   // 1) External origin message on v1 driver MUST suspend without issuing token or sending command!
   f.ledger.setWhitelist({ console: ['console'], trigger: ['inbound:ext'] }, USER);
-  const extMsg = f.ledger.getMessage(f.ledger.receiveMessage({
+  const extMsg = claim(f, f.ledger.receiveMessage({
     projectId: f.projectId, leadId: null, channel: 'trigger', actor: 'inbound:ext', externalId: 'ext-1', text: 'external ask',
   }).id);
   const extRes = await remote.runner.runTurn({
     projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
     context: ctx, message: extMsg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'external ask',
-    spec: { claude: ['fake-v1-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+    spec: frozenSpec(f, routeA),
     turnTimeoutMs: 5_000, onDraft: () => {},
   });
   assert.equal(extRes.ok, false);
@@ -1125,13 +1156,13 @@ test('External origin on v1 driver suspends without issuing credentials or comma
 
   // 2) Pause/resume epoch bump between lead_turn_start and credential pickup -> 409 even after unpausing!
   const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-  const ownerMsg = f.ledger.getMessage(f.ledger.receiveMessage({
+  const ownerMsg = claim(f, f.ledger.receiveMessage({
     projectId: f.projectId, leadId: null, channel: 'console', actor: 'console', externalId: 'own-1', text: 'owner ask',
   }).id);
   const running = remote.runner.runTurn({
     projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
     context: ctx, message: ownerMsg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'owner ask',
-    spec: { claude: ['fake-v1-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+    spec: frozenSpec(f, routeA),
     turnTimeoutMs: 10_000, onDraft: () => {},
   });
   const start = await poll;
@@ -1163,6 +1194,7 @@ test('Legacy driver on New Node refuses v1 lead_route in command or credential r
   const bridgeDir = join(dir, 'bridge-node');
   mkdirSync(bridgeDir, { recursive: true });
   const bridgeClient = createClient({
+    executors: { questions: [] },
     dataDir: bridgeDir,
     origin: 'http://127.0.0.1:1',
     token: '1'.repeat(64),
@@ -1264,22 +1296,12 @@ test('Mid-flight capability loss, re-registration, pre/post-tool route drift, an
   const seg = f.ledger.ensureSegment(f.projectId, null);
   const ctx = f.ledger.openContext({ segmentId: seg.id, projectId: f.projectId, leadId: null, hostMachineUid: mach.uid, marker: 'm-mid', launch: {}, knowledge: [] });
 
-  const makeSpec = (): RouteAwareLaunch => ({
-    claude: ['fake-v1-cli'],
-    executor: execId,
-    account: loginId,
-    loginGeneration: f.ledger.quotaGeneration(loginId),
-    credentialRef: f.ledger.accountCredentialRef(loginId) ?? undefined,
-    loginVersion: f.ledger.loginConfigVersion(loginId),
-    tier: TIER_HIGH,
-    token: FAKE_SECRET,
-    route: routeA,
-  });
+  const makeSpec = () => frozenSpec(f, routeA);
 
   // 1) Capability drops (poll omits lead_route_v1) between lead_turn_start and /credential -> 409!
   {
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'mid-cap', actor: 'console', text: 'cap' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'mid-cap', actor: 'console', text: 'cap' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'cap',
@@ -1303,7 +1325,7 @@ test('Mid-flight capability loss, re-registration, pre/post-tool route drift, an
   // 2) Re-registration mid-flight rejects /credential AND prevents deferred stop from reaching new registration!
   {
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'mid-rereg', actor: 'console', text: 'rereg' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'mid-rereg', actor: 'console', text: 'rereg' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'rereg',
@@ -1327,7 +1349,7 @@ test('Mid-flight capability loss, re-registration, pre/post-tool route drift, an
   for (const stage of ['before-first-tool', 'after-first-tool'] as const) {
     currentProvider = ROUTE_A.provider;
     const poll = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: `mid-${stage}`, actor: 'console', text: stage }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: `mid-${stage}`, actor: 'console', text: stage }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: stage,
@@ -1410,6 +1432,7 @@ test('Disconnect queries only original turn without resending start, timeout rev
   //    timeout revokes auth, clears pending credential, sends one-shot lead_turn_stop, and returns outcomeUnknown!
   {
     const f = fixture(t);
+    f.ledger.setWhitelist({ console: ['console'] }, USER);
     const tok = '8'.repeat(64);
     f.ledger.joinMachine({ id: 'res-node', host: 'res.local', nodeId: 'node-res-1', tokenHash: sha256(tok), platform: 'linux', source: null, ephemeral: false }, USER);
     const mach = f.ledger.getMachine('res-node')!;
@@ -1426,7 +1449,7 @@ test('Disconnect queries only original turn without resending start, timeout rev
     });
     const auth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: (id) => nodes.connected(id) });
     const remote = createRemoteLeadTurns({
-      ledger: f.ledger, nodes, leadTurnAuth: auth, toolNamesFor: () => [],
+      ledger: f.ledger, nodes, logins: loginStore(f), leadTurnAuth: auth, toolNamesFor: () => [],
       pollIntervalMs: 50, commandTimeoutMs: 2_000, log: () => {},
     });
     const facts: NodeFacts = { node_id: 'node-res-1', name: 'res-node', platform: 'linux', hostname: 'res.local' };
@@ -1434,12 +1457,12 @@ test('Disconnect queries only original turn without resending start, timeout rev
     const ctx = f.ledger.openContext({ segmentId: seg.id, projectId: f.projectId, leadId: null, hostMachineUid: mach.uid, marker: 'm-res', launch: {}, knowledge: [] });
 
     // Disconnect + reconnect -> original turn queried by status, never resent!
-    const msg1 = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'res-disc', actor: 'console', text: 'disc' }).id);
+    const msg1 = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'res-disc', actor: 'console', text: 'disc' }).id);
     const poll1 = nodes.poll(mach.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
     const turn1 = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg1, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'disc',
-      spec: { claude: ['fake-resil-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+      spec: frozenSpec(f, routeA),
       turnTimeoutMs: 10_000, onDraft: () => {},
     });
     const start1 = await poll1;
@@ -1458,12 +1481,12 @@ test('Disconnect queries only original turn without resending start, timeout rev
     assert.equal(out1.finalText, 'recovered');
 
     // Timeout -> revokes auth & pending cred, sends one-shot lead_turn_stop, preserves admittedCount!
-    const msg2 = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'res-to', actor: 'console', text: 'timeout' }).id);
+    const msg2 = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'res-to', actor: 'console', text: 'timeout' }).id);
     const poll3 = nodes.poll(mach.id, { runs: [], facts, cursor: nextCmd.id, capabilities: { lead_turns: true, lead_route_v1: true } });
     const turn2 = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach.id, machineUid: mach.uid, localAccess: 'readonly',
       context: ctx, message: msg2, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'timeout',
-      spec: { claude: ['fake-resil-cli'], executor: execId, tier: TIER_HIGH, token: FAKE_SECRET, route: routeA } as RouteAwareLaunch,
+      spec: frozenSpec(f, routeA),
       turnTimeoutMs: 250, onDraft: () => {},
     });
     const start2 = await poll3;
@@ -1527,6 +1550,7 @@ test('In-flight lead_turn_stop aborts credential pickup with zero launch, and cl
     const dataDir = join(dir, 'nd-abort');
     mkdirSync(dataDir, { recursive: true });
     const client = createClient({
+      executors: { questions: [] },
       dataDir, origin: 'http://127.0.0.1:1', token: 'a'.repeat(64),
       facts: { node_id: 'a1b2c3d4e5f607aa', name: 'n-abort', platform: process.platform, hostname: 'n-abort' },
       procs: IDLE_PROCS,
@@ -1585,6 +1609,7 @@ test('In-flight lead_turn_stop aborts credential pickup with zero launch, and cl
     const dataDir = join(dir, 'nd-rep');
     mkdirSync(dataDir, { recursive: true });
     const client = createClient({
+      executors: { questions: [] },
       dataDir, origin: 'http://127.0.0.1:1', token: 'b'.repeat(64),
       facts: { node_id: 'a1b2c3d4e5f607bb', name: 'n-rep', platform: process.platform, hostname: 'n-rep' },
       procs: IDLE_PROCS,
@@ -1694,17 +1719,11 @@ test('Controller refusal, role loss, grant/version/credentialRef/generation/atte
   const seg = f.ledger.ensureSegment(f.projectId, null);
   const ctx = f.ledger.openContext({ segmentId: seg.id, projectId: f.projectId, leadId: null, hostMachineUid: mach1.uid, marker: 'm-grd', launch: {}, knowledge: [] });
 
-  const makeSpec = (): RouteAwareLaunch => ({
-    claude: ['fake-v1-cli'], executor: execId, account: loginId,
-    loginGeneration: f.ledger.quotaGeneration(loginId),
-    credentialRef: f.ledger.accountCredentialRef(loginId) ?? undefined,
-    loginVersion: f.ledger.loginConfigVersion(loginId),
-    tier: TIER_HIGH, token: FAKE_SECRET, route: routeA,
-  });
+  const makeSpec = () => frozenSpec(f, routeA);
 
   // 1) controller-not-supported on v1 driver with controllerSupported: false -> refused before token/command!
   await nodes.poll(mach1.id, { runs: [], facts, capabilities: { lead_turns: true, controller_turns: true, lead_route_v1: true } });
-  const ctrlMsg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'grd-ctrl', actor: 'console', text: 'ctrl' }).id);
+  const ctrlMsg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'grd-ctrl', actor: 'console', text: 'ctrl' }).id);
   const ctrlRes = await remote.runner.runTurn({
     projectId: f.projectId, leadId: null, machineId: mach1.id, machineUid: mach1.uid, localAccess: 'controller',
     context: ctx, message: ctrlMsg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'ctrl',
@@ -1744,7 +1763,7 @@ test('Controller refusal, role loss, grant/version/credentialRef/generation/atte
 
   for (const [label, mutate] of revokeCases) {
     const poll = nodes.poll(mach1.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: `grd-${label}`, actor: 'console', text: label }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: `grd-${label}`, actor: 'console', text: label }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach1.id, machineUid: mach1.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: label,
@@ -1771,7 +1790,7 @@ test('Controller refusal, role loss, grant/version/credentialRef/generation/atte
   // 3) Deferred lead_turn_stop MUST NOT be delivered to a re-registered machine sharing the same machineId!
   {
     const poll = nodes.poll(mach1.id, { runs: [], facts, capabilities: { lead_turns: true, lead_route_v1: true } });
-    const msg = f.ledger.getMessage(f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'grd-rereg-stop', actor: 'console', text: 'stop' }).id);
+    const msg = claim(f, f.ledger.receiveMessage({ projectId: f.projectId, leadId: null, channel: 'console', externalId: 'grd-rereg-stop', actor: 'console', text: 'stop' }).id);
     const turn = remote.runner.runTurn({
       projectId: f.projectId, leadId: null, machineId: mach1.id, machineUid: mach1.uid, localAccess: 'readonly',
       context: ctx, message: msg, attached: [], prompt: 'sys', material: null, knowledgeCatalog: '', inputText: 'stop',

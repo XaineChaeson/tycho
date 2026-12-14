@@ -742,7 +742,7 @@ status: draft
       reports.set(id, report);
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
-        capabilities: { lead_turns: id !== winMachine.id, controller_turns: id === macMachine.id },
+        capabilities: { lead_turns: id !== winMachine.id, lead_route_v1: false, controller_turns: id === macMachine.id },
         executors: report,
         skills: {
           digest: 'demo-skills', synced: [demoSkills[0]!.slug],

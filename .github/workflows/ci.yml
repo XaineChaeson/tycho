@@ -116,8 +116,8 @@ jobs:
           . ./scripts/ci-windows-test.ps1
           npm test -- tests/executor-status-registry.test.ts tests/executor-repair.test.ts tests/executor-repair-rework.test.ts tests/executor-m04-gaps.test.ts tests/executor-recovery.test.ts tests/source-classification.test.ts tests/shared-contracts.test.ts tests/executor-resume.test.ts tests/node-executors.test.ts
 
-  native-dsh-lead:
-    name: Native dsh lead (${{ matrix.os }})
+  managed-route:
+    name: Offline managed routes (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     strategy:
@@ -134,15 +134,19 @@ jobs:
         with:
           node-version: '24'
 
-      - run: npm ci
-      - run: node scripts/dsh-lead-preview.ts --install "${{ runner.temp }}/dsh-preview"
+      - name: Record tested head and tree
+        shell: bash
+        run: |
+          git rev-parse HEAD 'HEAD^{tree}'
+          node --version
+      - run: npm ci --ignore-scripts
       - if: runner.os == 'Linux'
-        run: bash scripts/ci-loopback.sh node scripts/dsh-lead-preview.ts --test "$RUNNER_TEMP/dsh-preview"
+        run: bash scripts/ci-loopback.sh npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           . ./scripts/ci-windows-test.ps1
-          node scripts/dsh-lead-preview.ts --test "$env:RUNNER_TEMP/dsh-preview"
+          npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
 
   desktop-rust:
     name: Desktop Rust Tests

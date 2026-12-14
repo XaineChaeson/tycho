@@ -72,15 +72,14 @@ export function sameLogin(context: ContextRow, spec: RouterLaunch, login: string
 
 export function launchAllowed(spec: RouterLaunch, sideLead?: string | null) {
   const requiresRouteV1 = requiresLeadRouteV1(registeredAdapter(spec.executor ?? ''));
-  // #235 treats null as absent at these optional boundaries.
   if (spec.route === null || (requiresRouteV1 && ('baseUrl' in spec || 'base_url' in spec || 'provider' in spec))) return false;
   const decision = checkLeadRouteLaunchPolicy({
-    requiresRouteV1, route: spec.route, expectedExecutor: spec.executor, expectedLoginId: spec.account,
+    requiresRouteV1, route: spec.route, expectedStamp: spec.expectedStamp, expectedExecutor: spec.executor, expectedLoginId: spec.account,
     legacyBaseUrl: spec.baseUrl,
   });
   if (!decision.ok) return false;
   if (decision.value.mode === 'legacy') return spec.routeCurrent === undefined;
-  return !!(spec.account && spec.token && spec.tier?.text && spec.credentialRef && spec.loginVersion
+  return !!(spec.expectedStamp && spec.account && spec.token && spec.tier?.text && spec.credentialRef && spec.loginVersion
     && spec.loginGeneration !== undefined && spec.routeCurrent?.(spec, decision.value.route.stamp, sideLead));
 }
 

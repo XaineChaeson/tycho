@@ -169,7 +169,7 @@ test('side asks see the selected host route, a disposable home, and no tool or s
   dshAdapter.sideAsk = {
     buildLaunch(input) {
       home = input.workDir;
-      assert.deepEqual(Object.keys(input).sort(), ['prompt', 'route', 'secret', 'tier', 'workDir']);
+      assert.deepEqual(Object.keys(input).sort(), ['expectedStamp', 'prompt', 'route', 'secret', 'tier', 'workDir']);
       assert.deepEqual(input.route, routes.A);
       if (drift) save(routes.catalogOnly);
       return { command: process.execPath, args: ['-e', 'console.log(process.cwd()===process.env.USERPROFILE ? "ok" : "bad")'], env: {} };
@@ -288,4 +288,46 @@ test('remote lead cannot revive an observed authorization change while the node 
     assert(received);
     assert(!h.outbound().some(row => row.text.includes('revoked')));
   } finally { await host.stop(); }
+});
+
+test('a path-only managed install never reaches the credential reader', async t => {
+  const { projectId, send, reads, launch } = world(t);
+  send('pending');
+  delete dshAdapter.lead!.verifyInstallation;
+  await assert.rejects(launch(projectId, null));
+  await assert.rejects(launch(projectId, null, undefined, true));
+  assert.deepEqual(reads, []);
+});
+
+test('the node capability and version alone cannot attest a remote install', async t => {
+  const { ledger, projectId, send, launch, reads } = world(t);
+  ledger.joinMachine({ id: 'remote', host: 'remote', nodeId: 'other', platform: 'linux',
+    tokenHash: 'remote-fixture', ephemeral: false, source: null }, USER);
+  ledger.setProjectPlacement(projectId, { placement_mode: 'machine', placement_machines: ['remote'] }, USER);
+  send('pending');
+  delete dshAdapter.lead!.verifyRemoteInstallation;
+  await assert.rejects(launch(projectId, null, 'remote'));
+  assert.deepEqual(reads, []);
+});
+
+test('ledger write failure while leasing invalidates the launch and stops further reads', async t => {
+  let fail = false;
+  const { source, projectId, launch, send, save, reads, ledger, builds } = world(t, {
+    ledgerOptions: { testHooks: { beforeCommit() {
+      if (fail) throw Object.assign(new Error('fixture disk full'), { errcode: 13 });
+    } } },
+  });
+  send('pending');
+  const credential = source.credential;
+  source.credential = async id => {
+    const answer = await credential(id);
+    fail = true;
+    assert.throws(() => save(routes.B));
+    return answer;
+  };
+  await assert.rejects(launch(projectId, null));
+  assert(ledger.dispatchConditions().degraded);
+  await assert.rejects(launch(projectId, null));
+  assert.deepEqual(reads, [account]);
+  assert.deepEqual(builds, []);
 });

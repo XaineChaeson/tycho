@@ -530,7 +530,7 @@ export function parseLeadRouteJson(
 }
 
 // Parses `POST /api/node/lead-turns/:turn_id/credential` raw JSON body at the HTTP boundary.
-// Legacy clients send an empty body or `{}`; v1 clients echo `{ lead_route, tier_text }`.
+// Protocol 7 clients send an empty body, `{}` or just their protocol number; v1 clients echo `{ lead_route, tier_text }`.
 export function parseLeadRouteCredentialEcho(
   raw: string,
   options?: LeadRouteLimits,
@@ -547,7 +547,7 @@ export function parseLeadRouteCredentialEcho(
 
   const keysRes = inspectOwnObjectKeys(parsed.value);
   if (!keysRes.ok) return keysRes;
-  if (keysRes.value.length === 0) return ok({ kind: 'legacy' });
+  if (keysRes.value.length === 0 || (keysRes.value.length === 1 && keysRes.value[0] === 'protocol' && parsed.value.protocol === 7)) return ok({ kind: 'legacy' });
   if (!sameExactKeySet(keysRes.value, ECHO_KEYS)) return fail('invalid_structure');
 
   const stampRes = validateLeadRouteStamp(parsed.value.lead_route);
@@ -580,14 +580,13 @@ export function checkLeadRouteLaunchPolicy(
   input: LeadRouteLaunchPolicyInput,
   options?: LeadRouteLimits,
 ): LeadRouteResult<LeadRouteLaunchDecision> {
-  const hasRoute = input.route !== undefined && input.route !== null;
-  const hasLegacySource = (input.legacyBaseUrl !== undefined && input.legacyBaseUrl !== null)
-    || (input.legacyProvider !== undefined && input.legacyProvider !== null);
+  const hasRoute = input.route !== undefined;
+  const hasLegacySource = input.legacyBaseUrl !== undefined || input.legacyProvider !== undefined;
 
   if (!input.requiresRouteV1) {
     return hasRoute || input.expectedStamp !== undefined ? fail('route_unexpected') : ok({ mode: 'legacy' });
   }
-  if (!hasRoute) return fail('route_required');
+  if (!hasRoute || input.route === null) return fail('route_required');
   if (hasLegacySource) return fail('ambiguous_route_source');
 
   const validated = validateLeadRoute(input.route, {
@@ -618,9 +617,9 @@ export function checkNodeLeadRouteCommand(input: {
   readonly commandLeadRoute: unknown;
   readonly commandTierText: unknown;
 }): LeadRouteResult<LeadRouteNodeCommandDecision> {
-  const hasStamp = input.commandLeadRoute !== undefined && input.commandLeadRoute !== null;
+  const hasStamp = input.commandLeadRoute !== undefined;
   if (!input.requiresRouteV1) return hasStamp ? fail('route_unexpected') : ok({ mode: 'legacy' });
-  if (!hasStamp) return fail('route_required');
+  if (!hasStamp || input.commandLeadRoute === null) return fail('route_required');
 
   const stampRes = validateLeadRouteStamp(input.commandLeadRoute, { executor: input.commandExecutor });
   if (!stampRes.ok) return stampRes;
@@ -641,7 +640,7 @@ export function decideLeadRouteContextReuse(input: {
   const hasSaved = input.savedStampRaw !== undefined && input.savedStampRaw !== null;
   if (!input.requiresRouteV1) {
     if (input.currentStamp !== undefined) return fail('route_unexpected');
-    return hasSaved
+    return input.savedStampRaw !== undefined
       ? ok({ reuse: false, reason: 'saved_v1_on_legacy' })
       : ok({ reuse: true, reason: 'legacy' });
   }

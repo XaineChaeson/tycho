@@ -2,7 +2,7 @@ import { createStopDelivery, STOP_REQUEST_MS, type StopDelivery, type StopTarget
 import type { LoginStore } from '../runner/snapshot.ts';
 import { readRouterMachine, routerScopeChoice, routerTargetReader, subscriptionPicker } from './router-target-reader.ts';
 import { machineRouterCwd } from './router-placement.ts';
-import { routerModelTier } from './router-model.ts';
+import { managedTier } from './router-model.ts';
 export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // Host-side orchestration runner for node-hosted Domain Leads (`placement_mode = 'machine'`).
 // - Ledger remains 100% on Host; only the executor turn runs on an online candidate node.
@@ -18,12 +18,12 @@ import { authorizeNodeExecution } from '../runner/snapshot.ts';
 import { parseExecutionRequestSnapshot, type ExecutionRequestSnapshot, type RequestOrigin } from './execution-isolation.ts';
 import {
   checkLeadRouteLaunchPolicy, checkNodeLeadRouteNegotiation, createLeadRoute, LEAD_ROUTE_MAX_BYTES, LeadRouteError,
-  leadRouteErrorMessage, parseLeadRouteCredentialEcho, parseStrictJson, requiresLeadRouteV1, sameLeadRouteStamp,
+  leadRouteErrorMessage, parseLeadRouteCredentialEcho, requiresLeadRouteV1, sameLeadRouteStamp,
   verifyLeadRouteCredentialEcho, verifyLeadRouteProjection,
-  type LeadRoute, type LeadRouteResult, type LeadRouteStamp, type ParsedLeadRouteCredentialEcho,
+  type LeadRoute, type LeadRouteStamp, type ParsedLeadRouteCredentialEcho,
 } from '../shared/lead-route.ts';
 import {
-  ENV_NAME, NODE_PROTOCOL, type LeadTurnSteerOutcome, type NodeLeadTurnCredentialAnswer, type NodeLeadTurnOutputResult,
+  ENV_NAME, type LeadTurnSteerOutcome, type NodeLeadTurnCredentialAnswer, type NodeLeadTurnOutputResult,
   type NodeLeadTurnProcessEvent, type NodeLeadTurnStartResult, type NodeLeadTurnStatusResult,
   type NodeLeadTurnSteerResult, type NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
@@ -37,32 +37,16 @@ import { localAccessForTurn } from './agent-placement.ts';
 import type { Ledger } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
+import { launchAllowed, ownsAttempt } from './router-context-launch.ts';
 import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
 
 export { LEAD_ROUTE_MAX_BYTES };
 
-type RouteAwareRouterLaunch = RouterLaunch & { route?: LeadRoute; loginVersion?: string };
 
 export interface TurnCredentialPickup {
   readonly echo: ParsedLeadRouteCredentialEcho;
   readonly machineUid?: string;
   readonly onReject?: (message: string) => void;
-}
-
-export function parseLeadTurnCredentialBody(raw: string): LeadRouteResult<ParsedLeadRouteCredentialEcho> {
-  const parsed = parseLeadRouteCredentialEcho(raw, { maxBytes: LEAD_ROUTE_MAX_BYTES });
-  if (parsed.ok || parsed.code !== 'invalid_structure') return parsed;
-  // Pre-v1 Node clients (`node/client-transport.ts`) inject `{"protocol":7}` on every POST.
-  // Accept ONLY that exact single-key integer shape as legacy; reject duplicates, nulls, and extra keys.
-  const strict = parseStrictJson(raw, { maxBytes: LEAD_ROUTE_MAX_BYTES });
-  if (strict.ok && strict.value !== null && typeof strict.value === 'object' && !Array.isArray(strict.value)) {
-    const obj = strict.value as Record<string, unknown>;
-    const keys = Object.getOwnPropertyNames(obj);
-    if (keys.length === 1 && keys[0] === 'protocol' && obj.protocol === NODE_PROTOCOL) {
-      return { ok: true, value: { kind: 'legacy' } };
-    }
-  }
-  return parsed;
 }
 
 export function pickupLeadTurnCredential(
@@ -71,7 +55,7 @@ export function pickupLeadTurnCredential(
   node: { id: string; uid?: string },
   rawBody: string,
 ): { ok: true; answer: NodeLeadTurnCredentialAnswer } | { ok: false; status: 400 | 409; message: string } {
-  const parsed = parseLeadTurnCredentialBody(rawBody);
+  const parsed = parseLeadRouteCredentialEcho(rawBody);
   if (!parsed.ok) return { ok: false, status: 400, message: parsed.message };
   let rejectMessage: string | undefined;
   const answer = remoteLeadTurns?.credentialForTurn(turnId, node.id, {
@@ -101,7 +85,7 @@ function validateV1RouteForTurn(
   try { projected = adapter.provider!.leadRouteV1!(checked.provider, tier); }
   catch (err) { return { ok: false, message: err instanceof LeadRouteError ? err.message : leadRouteErrorMessage('provider_mismatch') }; }
   const exact = verifyLeadRouteProjection(route, projected, {
-    expectedStamp: route.stamp, expectedExecutor: executor, ...(accountId !== undefined ? { expectedLoginId: accountId } : {}),
+    expectedExecutor: executor, ...(accountId !== undefined ? { expectedLoginId: accountId } : {}),
   });
   return exact.ok ? { ok: true, route: exact.value, tierText: tier.text } : { ok: false, message: exact.message };
 }
@@ -467,11 +451,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       if (requiresRouteV1 && executionAuth.decision !== 'standard_trusted') return notDelivered('托管线路 v1 仅允许受信来源执行，外部请求已挂起', { executionSuspended: true });
       const isTypedQueryOnly = executionAuth.decision === 'host_typed_query_only';
 
-      const rawSpec = args.spec as RouteAwareRouterLaunch;
-      if (rawSpec.route === null) return notDelivered(leadRouteErrorMessage(requiresRouteV1 ? 'route_required' : 'route_unexpected'));
-      if (requiresRouteV1 && rawSpec.baseUrl !== undefined) return notDelivered(leadRouteErrorMessage('ambiguous_route_source'));
+      const rawSpec = args.spec;
+      // The message has already been claimed. A queue-head check here would reject its rightful owner.
+      if ((requiresRouteV1 && !options.logins) || !launchAllowed(rawSpec)) return notDelivered(leadRouteErrorMessage('stamp_mismatch'));
       const launchPolicy = checkLeadRouteLaunchPolicy({
-        requiresRouteV1, route: rawSpec.route, expectedExecutor: executor,
+        requiresRouteV1, route: rawSpec.route, expectedStamp: rawSpec.expectedStamp, expectedExecutor: executor,
         ...(rawSpec.account !== undefined ? { expectedLoginId: rawSpec.account } : {}), legacyBaseUrl: rawSpec.baseUrl,
       });
       if (!launchPolicy.ok) return notDelivered(launchPolicy.message);
@@ -487,7 +471,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         frozenTierText = checkedRoute.tierText;
       }
       const routeAccountId = rawSpec.account ?? frozenRoute?.stamp.login_id;
-      const frozenLoginVersion = rawSpec.loginVersion ?? (frozenRoute && options.logins && routeAccountId ? ledger.loginConfigVersion(routeAccountId) : undefined);
+      const frozenLoginVersion = rawSpec.loginVersion;
       if (rawSpec.loginVersion !== undefined && routeAccountId && ledger.loginConfigVersion(routeAccountId) !== rawSpec.loginVersion) return notDelivered('登录配置版本已变化，已取消本次启动');
       const initialAttemptSeq = ledger.messageAttemptSeq(args.message.id);
       let storedMsgScope: { projectId: string | null; leadId: string | null } | undefined;
@@ -497,7 +481,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           return notDelivered('消息所属项目或分管已变化');
         }
         storedMsgScope = { projectId: row.project_id, leadId: row.lead_id ?? null };
-      } catch { /* synthetic message in tests */ }
+      } catch { if (frozenRoute) return notDelivered('无法核实原消息'); }
       const initialTurnModelJson = JSON.stringify(ledger.turnModel(args.projectId, args.leadId));
 
       const turnId = ulid();
@@ -525,6 +509,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         const cur = activeTurns.get(key);
         if (!cur || cur.turnId !== turnId || cur.stopping || cur.terminalLocked || cur.cancel.signal.aborted) return false;
         try {
+          if (frozenRoute && (!messages.every(row => ownsAttempt(ledger, row)) || !launchAllowed(rawSpec))) return false;
           const curAdapter = registeredAdapter(executor);
           if (!nodes.connected(machineId) || !nodes.supportsLeadTurns?.(machineId) || requiresLeadRouteV1(curAdapter) !== requiresRouteV1
             || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
@@ -551,11 +536,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         if (frozenLoginVersion !== undefined && routeAccountId && ledger.loginConfigVersion(routeAccountId) !== frozenLoginVersion) return false;
         if (frozenRoute) {
           if (JSON.stringify(ledger.turnModel(projectId, leadId)) !== initialTurnModelJson) return false;
-          if (!options.logins) return true;
+          if (!options.logins) return false;
           const target = routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
           if (target.problem || target.machineUid !== machineUid || target.account_id !== (routeAccountId ?? null) || target.executor !== executor) return false;
           const curLogin = routeAccountId ? options.logins.get(routeAccountId) : undefined;
-          const curTier = curLogin ? routerModelTier(curLogin, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []) : undefined;
+          const curTier = curLogin ? managedTier(curLogin, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []) : undefined;
           return curTier?.text === frozenTierText && verifyLiveV1Route(registeredAdapter(executor), curLogin, curTier, executor, frozenRoute.stamp);
         }
         if (!options.logins) return false;
@@ -578,7 +563,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       };
       activeTurns.set(key, active);
       pendingCredentials.set(turnId, pending);
-      if (frozenRoute && options.logins && !valid()) {
+      if (frozenRoute && !valid()) {
         snapshotAndRevoke(turnId);
         activeTurns.delete(key);
         return notDelivered('托管线路或登录授权在启动前已变更');

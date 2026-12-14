@@ -60,10 +60,14 @@ function verifyTree(root: string, npmEntry?: string) {
 
 // Synthetic npm layout used only by tests. The pin is held by the test, outside the install.
 export function inspectFixture(pin: {
+  interpreter: string; interpreterSha256: string;
   prefix: string; manifest: string; version: string; bridgeSha256: string; extension: unknown;
 }, env: NodeJS.ProcessEnv) {
   try {
-    const { prefix, version } = pin;
+    const { prefix, version, interpreter } = pin;
+    assert.equal(realpathSync.native(interpreter), interpreter);
+    assert.ok(lstatSync(interpreter).isFile());
+    assert.equal(digest(interpreter), pin.interpreterSha256);
     assert.equal(realpathSync.native(prefix), prefix);
     const windows = process.platform === 'win32';
     const bin = windows ? 'dsh.cmd' : 'bin/dsh';

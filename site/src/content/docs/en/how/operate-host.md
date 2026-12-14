@@ -82,6 +82,8 @@ For a live check, use the trusted host and registered node’s existing echo rel
 
 Prepare an isolated directory with `node scripts/dsh-lead-preview.ts --install <new-directory>`. Verify the version and patches, then disable external networking. Run `node scripts/dsh-lead-preview.ts --test <preview-directory>` to exercise native host and node sessions and a six-step loopback simulation. Verify exit before removing the isolated directory. Production dsh remains available for Worker and review tasks only.
 
+To check the local package, build the console and run `node scripts/check-dsh-release.ts`. The report includes a manifest digest and keeps production eligibility off. Managed route v1 requires a fresh capability report for the current registration on protocol 7. After a disconnect or missing receipt, check the original turn and stop record on that machine. Confirm exit before resuming.
+
 ## Keep chatting after changing a lead’s login or model
 
 Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.

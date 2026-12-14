@@ -77,22 +77,27 @@ export function dshLeadDrivers(lines: readonly Provider[]) {
 
 // Input is the trusted installer's resolved launch, never user settings or a
 // command supplied by the node protocol. Path checks do not attest an install.
-export function dshManagedLeadDrivers(verified?: Launch) {
+export function dshManagedLeadDrivers(verified?: Launch, attest?: (argv: readonly string[]) => boolean) {
   const bound = verified && [verified.command, ...verified.args];
   const files = [...(bound ?? []), ...(verified?.found === undefined ? [] : [verified.found])];
   if (verified && (verified.verbatim !== false || verified.args.length > 1 ||
       files.some(path => typeof path !== 'string' || !isAbsolute(path) || /^(?:dsh|dsh-lead-preview)(?:\..*)?$/i.test(basename(path))))) {
     throw new LeadRouteError('invalid_structure');
   }
+  function verifyInstallation(argv: readonly string[]) {
+    try {
+      return !!bound && bound.length === argv.length && bound.every((v, i) => argv[i] === v)
+        && files.every(path => statSync(path).isFile()) && attest?.(Object.freeze([...bound])) === true;
+    } catch { return false; }
+  }
+  const managed = drivers(() => {
+    if (!bound) throw new LeadRouteError('route_required');
+    if (!verifyInstallation(bound)) throw new LeadRouteError('invalid_structure');
+    return [...bound];
+  });
   return {
-    ...drivers(() => {
-      if (!bound) throw new LeadRouteError('route_required');
-      try {
-        if (!files.every(path => statSync(path).isFile())) throw new LeadRouteError('invalid_structure');
-      } catch { throw new LeadRouteError('invalid_structure'); }
-      return [...bound];
-    }),
-    provider: bound ? dshProvider : dshWorkerProvider,
+    ...managed, lead: { ...managed.lead, verifyInstallation },
+    provider: bound && attest ? dshProvider : dshWorkerProvider,
     checkRouterTier(tier: Tier) {
       try { dshLeadSelection(tier); return undefined; }
       catch { return new LeadRouteError('tier_mismatch').message; }
@@ -100,9 +105,13 @@ export function dshManagedLeadDrivers(verified?: Launch) {
   };
 }
 
-function managedProvider(route: LeadRoute | undefined, baseUrl: string | undefined, tier: Tier) {
+type RouteInput = Pick<LeadLaunchContext, 'route' | 'baseUrl' | 'expectedStamp'>;
+function managedProvider(input: RouteInput, tier: Tier) {
+  const { route, baseUrl, expectedStamp } = input;
+  if (!expectedStamp) throw new LeadRouteError('stamp_mismatch');
+  if ('provider' in input || 'base_url' in input) throw new LeadRouteError('ambiguous_route_source');
   if (baseUrl === null) throw new LeadRouteError('ambiguous_route_source');
-  const policy = checkLeadRouteLaunchPolicy({ requiresRouteV1: true, expectedExecutor: 'dsh', route, legacyBaseUrl: baseUrl });
+  const policy = checkLeadRouteLaunchPolicy({ requiresRouteV1: true, expectedExecutor: 'dsh', expectedStamp, route, legacyBaseUrl: baseUrl });
   if (!policy.ok) throw new LeadRouteError(policy.code);
   if (policy.value.mode !== 'v1') throw new LeadRouteError('route_required');
   const received = policy.value.route;
@@ -113,10 +122,10 @@ function managedProvider(route: LeadRoute | undefined, baseUrl: string | undefin
 }
 
 function drivers(locateCommand: () => string[], preview?: ReadonlyMap<string, Provider>) {
-  function profile(input: Pick<LeadLaunchContext, 'route' | 'baseUrl'>, model?: string, effort?: string, tier?: Tier) {
+  function profile(input: RouteInput, model?: string, effort?: string, tier?: Tier) {
     let provider: Provider;
     if (preview) {
-      if (input.route !== undefined) throw new LeadRouteError('route_unexpected');
+      if (input.route !== undefined || input.expectedStamp !== undefined) throw new LeadRouteError('route_unexpected');
       const found = input.baseUrl && preview.get(input.baseUrl);
       if (!found) throw new LeadRouteError('route_required');
       provider = found;
@@ -130,7 +139,7 @@ function drivers(locateCommand: () => string[], preview?: ReadonlyMap<string, Pr
       const selected = tier ?? { kind: 'content', text: PATCH_LIST.render(fields, '') };
       const parsed = dshLeadSelection(selected);
       if (parsed.model !== model || parsed.effort !== fields.effort) throw new LeadRouteError('tier_mismatch');
-      provider = managedProvider(input.route, input.baseUrl, selected);
+      provider = managedProvider(input, selected);
     }
     const selected = dshProvider.models(provider)?.find(row => row.id === model);
     if (!model || !selected || (effort && !selected.efforts?.includes(effort))) {

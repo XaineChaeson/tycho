@@ -249,7 +249,17 @@ export async function whilePreparing<T>(ledger: Ledger, spec: RouterLaunch, work
   finally { release(); }
 }
 
-// Keep the selection reader synchronous. The same reader is used after each async boundary.
+// Validate the stored text before an override can discard unrecognized patches or duplicate selectors.
+export function managedTier(login: Login, key: string, selection: RouterModel | null, models: ModelInfo[]): Tier | undefined {
+  const adapter = registeredAdapter(login.executor);
+  const raw = resolveTier(key, login)?.value;
+  if (!raw || !adapter?.checkRouterTier || !adapter.tierForm || adapter.checkRouterTier(raw)) return;
+  const resolved = routerModelTier(login, key, selection, models);
+  if (!resolved || adapter.checkRouterTier(resolved)) return;
+  const fields = adapter.tierForm.parse(resolved.text);
+  if (fields) return { kind: 'content', text: adapter.tierForm.render(fields, '') };
+}
+
 export function managedLauncher(sources: ManagedLaunchSources) {
   const { ledger, logins, nodes } = sources;
   const authorize = executionCheck({ ledger, reportedIsolation: nodes.reportedIsolation });
@@ -286,8 +296,9 @@ export function managedLauncher(sources: ManagedLaunchSources) {
       } else requireLeadAccess(executor, access);
       const selection = target.model_view?.selection ?? null;
       const plan = routerModelPlan(ledger, project, login, choice.tier, selection, id, nodes.reportedExecutors(id));
-      const tier = routerModelTier(login, choice.tier, selection, plan.models);
+      const tier = managedTier(login, choice.tier, selection, plan.models);
       const checked = provider.check(login.provider);
+      if (machine && (!plan.version || adapter.lead?.verifyRemoteInstallation?.(uid, plan.version) !== true)) return refuse();
       if (plan.problem || !tier?.text || !requestedModel(executor, tier).model || routerTierProblem(executor, choice.tier, tier)
         || 'problem' in checked || !sameLeadRouteProvider(login.provider, checked.provider) || provider.tierProblem(checked.provider, tier)) return refuse();
       const built = createLeadRoute({ executor, loginId: account, provider: provider.leadRouteV1(checked.provider, tier) });
@@ -300,7 +311,7 @@ export function managedLauncher(sources: ManagedLaunchSources) {
     }
     try {
       const { key, ...selected } = read();
-      const routeCurrent = routeGuard(read, key, selected.route.stamp, side ? lead : undefined);
+      const current = routeGuard(read, key, selected.route.stamp, side ? lead : undefined);
       const message = side ? undefined : ledger.peekNextMessage(project, lead);
       function launchReady() {
         if (side) return true;
@@ -312,13 +323,23 @@ export function managedLauncher(sources: ManagedLaunchSources) {
       }
       const { executor, account } = selected;
       const found = machine ? undefined : sources.locate(executor);
+      const argv = Object.freeze(found ? [found.command, ...found.args] : [executor]);
+      const verify = registeredAdapter(executor)?.lead?.verifyInstallation;
+      let trusted = !!verify;
+      const routeCurrent: NonNullable<RouterLaunch['routeCurrent']> = (...args) => {
+        try {
+          trusted = trusted && registeredAdapter(executor)?.lead?.verifyInstallation === verify
+            && (!!machine || verify?.(argv) === true);
+          return trusted && current(...args);
+        } catch { trusted = false; return false; }
+      };
       if (!launchReady() || !routeCurrent()) return refuse();
       const release = watchRoute(ledger, routeCurrent);
       try {
         const credential = await sources.credential(account, !!registeredAdapter(executor)?.credentialLease);
         if (!credential?.value || credential.ref !== selected.credentialRef || !launchReady() || !routeCurrent()) return refuse();
-        return Object.freeze({ ...selected, routeCurrent, launchReady, token: credential.value, accountName: selected.target.account_name ?? undefined,
-          claude: found ? [found.command, ...found.args] : [executor], path: found?.found });
+        return Object.freeze({ ...selected, expectedStamp: selected.route.stamp, routeCurrent, launchReady, token: credential.value, accountName: selected.target.account_name ?? undefined,
+          claude: [...argv], path: found?.found });
       } finally { release(); }
     } catch (error) {
       if (error instanceof LeadRouteError) throw new LeadRouteError(error.code);

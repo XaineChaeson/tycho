@@ -7,8 +7,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerMessageEvidence } from './router-model-store.ts';
-import type { LeadRoute, LeadRouteStamp } from '../shared/lead-route.ts';
-import { LeadRouteError, leadRouteErrorMessage } from '../shared/lead-route.ts';
+import { type LeadRoute, type LeadRouteStamp, LeadRouteError, leadRouteErrorMessage } from '../shared/lead-route.ts';
 import { requestedModel, runtimeReceipt, watchRoute, whilePreparing } from './router-model.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { routerTurnText } from './router-call-text.ts';
@@ -138,6 +137,7 @@ export interface TurnObserver {
 // What one Router process is started with.
 export interface RouterLaunch {
   route?: LeadRoute;
+  expectedStamp?: LeadRouteStamp;
   launchReady?: () => boolean;
   loginVersion?: string;
   routeCurrent?: (spec?: RouterLaunch, stamp?: LeadRouteStamp, sideLead?: string | null) => boolean;
@@ -1207,7 +1207,7 @@ export function createSessionHost(options: SessionHostOptions) {
         argv: claude, env: routerEnv(context.marker), marker: context.marker, access: heldLocalAccess(context),
         settingsPath: settings, mcpConfigPath: mcpConfig, prompt: routerPrompt, tools: mount.mountedNames,
         cwd: cwd !== emptyDir ? cwd : null, resume: resume ? context.session_ref! : undefined,
-        managedHome, token: loginToken, ...(spec.route ? { route: spec.route } : { baseUrl: spec.baseUrl }), ...requestedModel(routerExecutorOf(spec.executor), tier),
+        managedHome, token: loginToken, ...(spec.route ? { route: spec.route, expectedStamp: heldStamp(context) } : { baseUrl: spec.baseUrl }), ...requestedModel(routerExecutorOf(spec.executor), tier),
         proxy: { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } },
       });
       if (spec.route && !launchCurrent(d, spec)) { await clearOrHalt(context); return bindingUnavailable(staleRoute, d); }
@@ -1395,7 +1395,7 @@ export function createSessionHost(options: SessionHostOptions) {
   const hostSelected = (d: Driver) => !options.remoteLeadTurn || options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId).mode === 'host';
 
   function launchCurrent(d: Driver, spec: RouterLaunch): boolean {
-    return mayStart() && spec.launchReady?.() !== false && launchAllowed(spec) && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
+    return mayStart() && (!spec.route || spec.launchReady?.() === true) && launchAllowed(spec) && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
       (ledger.quotaGeneration(spec.account) === spec.loginGeneration && ledger.loginPool({ project_id: d.projectId }, true).ids.includes(spec.account)));
   }
 

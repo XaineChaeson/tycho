@@ -1,3 +1,4 @@
+import { parseStrictJson } from '../shared/lead-route.ts';
 import type { ServerResponse } from 'node:http';
 
 export class HttpError extends Error {
@@ -27,4 +28,11 @@ export function parseObject(text: string): Record<string, unknown> {
   } catch {
     throw new HttpError(400, '请求体不是 JSON 对象');
   }
+}
+
+export function parseNodePoll(text: string, maxBytes: number): Record<string, unknown> {
+  const parsed = parseStrictJson(text, { maxBytes, maxDepth: 128 });
+  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value))
+    throw new HttpError(400, '机器轮询正文无效');
+  return parsed.value as Record<string, unknown>;
 }

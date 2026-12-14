@@ -72,21 +72,37 @@ test('only an explicit, round-trippable selector may accompany a managed profile
 
 const entry = { command: process.execPath, args: [join(import.meta.dirname, 'dsh-route-acp.mjs')], verbatim: false };
 const argv = [entry.command, ...entry.args];
+test('a complete valid replacement cannot choose its own expected stamp', () => {
+  const drivers = dshManagedLeadDrivers(entry, () => true);
+  assert.throws(() => drivers.lead.buildLaunch({ ...leadInput(A), route: B }), safe);
+  assert.throws(() => drivers.sideAsk.buildLaunch({ ...sideInput(A), route: B }), safe);
+});
+
+test('paths alone do not attest the interpreter, script and dependency closure', () => {
+  assert.throws(() => dshManagedLeadDrivers(entry).lead.locateCommand(), safe);
+  let current = true;
+  const drivers = dshManagedLeadDrivers(entry, () => current);
+  assert.deepEqual(drivers.lead.locateCommand(), argv);
+  current = false;
+  assert.throws(() => drivers.lead.locateCommand(), safe);
+  assert.throws(() => drivers.sideAsk.buildLaunch(sideInput(A)), safe);
+});
+
 function leadInput(route: LeadRoute): LeadLaunchContext {
   return {
     argv, env: { HOME: 'ambient', DEEPSEEK_API_KEY: 'ambient', TYCHO_TOOLS_TOKEN: 'ambient' },
     access: 'readonly', marker: 'test', cwd: null, prompt: 'fixture', managedHome: import.meta.dirname,
-    route, model: selection.model, effort: selection.effort, token: secret, tools: ['get_project'],
+    route, expectedStamp: route?.stamp, model: selection.model, effort: selection.effort, token: secret, tools: ['get_project'],
     proxy: { command: process.execPath, args: [], env: {} }, settingsPath: '', mcpConfigPath: '',
   };
 }
 function sideInput(route: LeadRoute) {
-  return { route, tier, secret, prompt: 'fixture', workDir: import.meta.dirname };
+  return { route, expectedStamp: route?.stamp, tier, secret, prompt: 'fixture', workDir: import.meta.dirname };
 }
 
 test('managed lead and side use the same verified entry and the whole profile, never ambient or URL fallback', () => {
   const bound = { ...entry, args: [...entry.args] };
-  const drivers = dshManagedLeadDrivers(bound);
+  const drivers = dshManagedLeadDrivers(bound, () => true);
   assert(requiresLeadRouteV1(drivers));
   bound.args[0] = 'changed';
   assert.deepEqual(drivers.lead.locateCommand(), argv);
@@ -150,7 +166,7 @@ test('default registry, unbound installation and preview reject managed calls be
 });
 
 test('the bridge pins the entry across PATH changes, checks ACP before input and redacts a split side answer', t => {
-  const drivers = dshManagedLeadDrivers(entry);
+  const drivers = dshManagedLeadDrivers(entry, () => true);
   const root = mkdtempSync(join(tmpdir(), 'acp-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'bridge.json');
@@ -184,7 +200,7 @@ for (const mode of ['lead', 'no-image']) test('lead checks image support and red
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'bridge.json');
   writeFileSync(join(root, 'scenario'), mode);
-  const plan = dshManagedLeadDrivers(entry).lead.buildLaunch({
+  const plan = dshManagedLeadDrivers(entry, () => true).lead.buildLaunch({
     ...leadInput(mode === 'lead' ? B : routes.imageOnly), managedHome: root, cwd: root, mcpConfigPath: config,
   });
   writeFileSync(config, JSON.stringify(plan.config));
@@ -247,7 +263,7 @@ test('a removed absolute entry or a corrupt payload cannot trigger credential ac
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = join(root, 'installed.mjs');
   writeFileSync(script, 'throw Error();');
-  const drivers = dshManagedLeadDrivers({ ...entry, args: [script] });
+  const drivers = dshManagedLeadDrivers({ ...entry, args: [script] }, () => true);
   const resolved = drivers.lead.locateCommand();
   let reads = 0;
   const token = () => { reads++; return secret; };

@@ -33,6 +33,7 @@ import type {
   NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
 import { ENV_NAME, NODE_LEAD_TOOLS_PREFIX, routerInterruptLine } from '../shared/node-protocol.ts';
+import { boundedNodeText } from './client-transport.ts';
 import { launchOf } from './launch.ts';
 import { prepareIsolatedLaunch, readNodeBootId, type IsolatedSandboxBackend } from './isolated-launch.ts';
 
@@ -40,7 +41,7 @@ const TOOLS_PROXY_PATH = fileURLToPath(new URL('../service/tools-proxy.ts', impo
 const FINISHED_KEEP_MS = 10 * 60_000, MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000, MANAGED_HOME_SWEEP_MS = 60 * 60_000;
 const MAX_FINISHED_TURNS = 64, STDERR_TAIL = 2000, FORCE_STOP_MS = 5_000;
 const CREDENTIAL_RESPONSE_MAX_BYTES = LEAD_ROUTE_MAX_BYTES + 64 * 1024;
-const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+
 
 interface ExecutableFingerprint { readonly dev: number; readonly ino: number; readonly size: number; readonly mtimeMs: number; }
 function executableFingerprint(path: string): ExecutableFingerprint | null {
@@ -58,6 +59,7 @@ export interface PreparedLeadStart {
   readonly env?: NodeJS.ProcessEnv;
   readonly argv?: string[];
   readonly commandPath?: string;
+  readonly entry?: string;
   readonly fingerprint?: ExecutableFingerprint;
 }
 
@@ -78,6 +80,9 @@ function validateLeadStartCommand(command: NodeLeadTurnStart, supported: boolean
   });
   if (!cmdCheck.ok) return { ok: false, error: cmdCheck.message };
   if (cmdCheck.value.mode === 'v1') {
+    if (['baseUrl', 'base_url', 'provider', 'route'].some(key => Object.hasOwn(command, key))) {
+      return { ok: false, error: leadRouteErrorMessage('ambiguous_route_source') };
+    }
     if (command.isolated_launch !== undefined || (command.execution_decision !== undefined && command.execution_decision !== 'standard_trusted')) {
       return { ok: false, error: '托管线路 v1 仅允许受信来源执行' };
     }
@@ -85,7 +90,7 @@ function validateLeadStartCommand(command: NodeLeadTurnStart, supported: boolean
       || (command.lead_id !== null && typeof command.lead_id !== 'string') || typeof command.marker !== 'string' || !command.marker) {
       return { ok: false, error: leadRouteErrorMessage('invalid_structure') };
     }
-    if (adapter.checkRouterTier?.({ kind: 'content', text: cmdCheck.value.tierText })) {
+    if (!adapter.checkRouterTier || adapter.checkRouterTier({ kind: 'content', text: cmdCheck.value.tierText })) {
       return { ok: false, error: leadRouteErrorMessage('tier_mismatch') };
     }
     const envVar = lead.credentialEnvVar?.();
@@ -106,43 +111,15 @@ export async function fetchLeadTurnCredential(opts: {
   const body = opts.mode.mode === 'v1' ? JSON.stringify({ lead_route: opts.mode.stamp, tier_text: opts.mode.tierText }) : '{}';
   try {
     const response = await doFetch(`${opts.base}/api/node/lead-turns/${encodeURIComponent(opts.turnId)}/credential`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.token}` }, body, signal,
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.token}` }, body, signal, redirect: 'error',
     });
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    if (response.body) {
-      const reader = response.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > CREDENTIAL_RESPONSE_MAX_BYTES) {
-          await reader.cancel().catch(() => {});
-          return { ok: false, error: leadRouteErrorMessage('payload_too_large') };
-        }
-        chunks.push(value);
-      }
-    } else {
-      const buf = new Uint8Array(await response.arrayBuffer());
-      if (buf.byteLength > CREDENTIAL_RESPONSE_MAX_BYTES) return { ok: false, error: leadRouteErrorMessage('payload_too_large') };
-      chunks.push(buf);
-      total = buf.byteLength;
-    }
-    const merged = Buffer.concat(chunks, total);
-    let raw: string;
-    try { raw = UTF8_FATAL.decode(merged); } catch { return { ok: false, error: leadRouteErrorMessage('invalid_unicode') }; }
     if (!response.ok) {
-      let message = `主机回答 ${response.status}`;
-      const errParsed = parseStrictJson(raw, { maxBytes: CREDENTIAL_RESPONSE_MAX_BYTES });
-      if (errParsed.ok && errParsed.value && typeof errParsed.value === 'object' && !Array.isArray(errParsed.value)
-        && typeof (errParsed.value as { error?: unknown }).error === 'string' && (errParsed.value as { error: string }).error) {
-        message = (errParsed.value as { error: string }).error;
-      }
-      return { ok: false, error: message };
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, error: `主机回答 ${response.status}` };
     }
-    return { ok: true, raw };
+    return { ok: true, raw: await boundedNodeText(response, CREDENTIAL_RESPONSE_MAX_BYTES) };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: err instanceof LeadRouteError ? err.message : '未能领取负责人登录凭据' };
   } finally { clearTimeout(timer); }
 }
 
@@ -160,7 +137,7 @@ function verifyLeadTurnCredentialObject(
   if (Object.hasOwn(rawRec, 'lead_route') && rawRec.lead_route === null) {
     return { ok: false, error: leadRouteErrorMessage(isV1 ? 'route_required' : 'route_unexpected') };
   }
-  if (isV1 && (Object.hasOwn(rawRec, 'base_url') || Object.hasOwn(rawRec, 'provider'))) {
+  if (isV1 && Object.keys(rawRec).some(key => !['tools_token', 'credential_env', 'credential_value', 'lead_route'].includes(key))) {
     return { ok: false, error: leadRouteErrorMessage('ambiguous_route_source') };
   }
   const policy = checkLeadRouteLaunchPolicy({
@@ -442,6 +419,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         : { kind: 'refuse', phase: 'executor', error: '托管回合身份不符' };
     }
     const requiresIsolation = command.execution_decision === 'isolated_native_readonly' || command.isolated_launch !== undefined;
+    if (validated.mode.mode === 'v1' && options.customRunner) return { kind: 'refuse', phase: 'executor', error: leadRouteErrorMessage('invalid_structure') };
     if (options.customRunner || requiresIsolation) {
       return { kind: 'ready', prepared: { mode: validated.mode, lead: validated.lead } };
     }
@@ -452,16 +430,17 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       if (requireLeadAccess(command.executor, access, supported) !== validated.lead) return { kind: 'refuse', phase: 'executor', error: '负责人执行器已变化' };
     } catch (err) { return { kind: 'refuse', phase: 'executor', error: String(err) }; }
     const adapter = registeredAdapter(command.executor)!;
-    const commandLine = validated.lead.locateCommand();
     let found;
-    try { found = launchOf(commandLine, env, process.platform, { places: adapter.installs, ...(options.exclude ? { exclude: [...options.exclude] } : {}) }); }
+    try { found = launchOf(validated.lead.locateCommand(), env, process.platform, { places: adapter.installs, ...(options.exclude ? { exclude: [...options.exclude] } : {}) }); }
     catch (err) { return { kind: 'refuse', phase: 'executor', error: err instanceof Error ? err.message : String(err) }; }
-    if (found.verbatim) return { kind: 'refuse', phase: 'executor', error: `本机未找到可直接启动的 ${commandLine[0]} 可执行文件` };
-    const fingerprint = executableFingerprint(found.command);
-    if (!fingerprint) return { kind: 'refuse', phase: 'executor', error: `本机未找到可直接启动的 ${commandLine[0]} 可执行文件` };
+    if (found.verbatim || (validated.mode.mode === 'v1' && validated.lead.verifyInstallation?.([found.command, ...found.args]) !== true))
+      return { kind: 'refuse', phase: 'executor', error: '无法确认执行器安装来源' };
+    const entry = found.found ?? found.command;
+    const fingerprint = executableFingerprint(entry);
+    if (!fingerprint) return { kind: 'refuse', phase: 'executor', error: '无法核实执行器入口' };
     return {
       kind: 'ready',
-      prepared: { mode: validated.mode, lead: validated.lead, env, argv: [found.command, ...found.args], commandPath: found.command, fingerprint },
+      prepared: { mode: validated.mode, lead: validated.lead, env, argv: [found.command, ...found.args], commandPath: found.command, entry, fingerprint },
     };
   }
 
@@ -479,8 +458,14 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     if (!activePrepared) {
       const validated = validateLeadStartCommand(command, true);
       if (!validated.ok) return refuse(validated.error);
-      activePrepared = { mode: validated.mode, lead: validated.lead };
+      if (validated.mode.mode === 'v1') {
+        const result = await prepareStart(command, true);
+        if (result.kind !== 'ready') return result.kind === 'replay' ? result.result : refuse(result.error);
+        activePrepared = result.prepared;
+      } else activePrepared = { mode: validated.mode, lead: validated.lead };
     }
+    if (activePrepared.mode.mode === 'v1' && (!sameLeadRouteStamp(command.lead_route, activePrepared.mode.stamp)
+      || command.tier_text !== activePrepared.mode.tierText)) return refuse(leadRouteErrorMessage('stamp_mismatch'));
     const lead = activePrepared.lead;
     const replay = checkReplay(command, activePrepared.mode);
     if (replay) {
@@ -596,7 +581,9 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         if (argv && activePrepared.commandPath && activePrepared.fingerprint) {
           const commandLine = lead.locateCommand();
           const recheck = launchOf(commandLine, env, process.platform, { places: adapter.installs, ...(options.exclude ? { exclude: [...options.exclude] } : {}) });
-          if (recheck.verbatim || recheck.command !== activePrepared.commandPath || !sameFingerprint(executableFingerprint(activePrepared.commandPath), activePrepared.fingerprint)) {
+          if (recheck.verbatim || recheck.command !== activePrepared.commandPath || (recheck.found ?? recheck.command) !== activePrepared.entry
+            || JSON.stringify([recheck.command, ...recheck.args]) !== JSON.stringify(argv)
+            || !sameFingerprint(executableFingerprint(activePrepared.entry!), activePrepared.fingerprint)) {
             throw new Error('执行器安装文件在启动前已变化');
           }
         } else {
@@ -611,13 +598,14 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           mkdirSync(managedHome, { recursive: true, mode: 0o700 });
           try { chmodSync(managedHome, 0o700); } catch { /* Windows */ }
         }
+        if (verifiedRoute && lead.verifyInstallation?.(argv) !== true) throw new LeadRouteError('invalid_structure');
         const fields = adapter.tierForm?.parse(command.tier_text ?? '');
         const plan = lead.buildLaunch({
           argv, env, marker: command.marker, access,
           settingsPath: tierFilePath, mcpConfigPath, prompt: command.system_prompt, tools: command.tools_names,
           cwd: cwd !== emptyDir ? cwd : null, resume: command.session_ref,
           managedHome, token: verifiedSecrets.credential_value,
-          ...(verifiedRoute ? { route: verifiedRoute } : { baseUrl: verifiedSecrets.base_url }),
+          ...(verifiedRoute ? { route: verifiedRoute, expectedStamp: turn.routeStamp } : { baseUrl: verifiedSecrets.base_url }),
           ...modelFields(fields?.model, fields?.effort),
           proxy: {
             command: process.execPath, args: [TOOLS_PROXY_PATH, '--marker', command.marker],
@@ -634,6 +622,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         spawnCmd = plan.command; spawnArgs = plan.args; spawnEnv = plan.env;
       }
 
+      if (verifiedRoute && (!activePrepared.argv || activePrepared.lead.verifyInstallation?.(activePrepared.argv) !== true)) throw new LeadRouteError('invalid_structure');
+      abort.signal.throwIfAborted();
       const child = spawn(spawnCmd, spawnArgs, { cwd: spawnCwd, env: spawnEnv, ...rootSpawnOptions(process.platform), stdio: ['pipe', 'pipe', 'pipe'] });
       turn.child = child;
       turn.pid = child.pid ?? null;

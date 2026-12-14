@@ -15,6 +15,7 @@ export interface SideAskLaunchContext {
   // Validated non-secret v1 managed route projection. Mandatory for drivers declaring
   // `provider.leadRouteV1` (mutually exclusive with `baseUrl`); undeclared drivers reject it.
   route?: LeadRoute;
+  expectedStamp?: LeadRoute['stamp'];
   tier?: Tier;
 }
 

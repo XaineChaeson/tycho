@@ -66,7 +66,9 @@ function fixture(t: TestContext) {
   }
   // Hold the reference outside both trees, before changing any installed bytes.
   writeManifest(prefix);
-  const pin = { prefix, version, manifest: digest(join(prefix, MANIFEST)),
+  const interpreter = join(home, 'fixture-runtime');
+  put(interpreter, 'synthetic runtime');
+  const pin = { prefix, version, interpreter, interpreterSha256: digest(interpreter), manifest: digest(join(prefix, MANIFEST)),
     bridgeSha256: digest(join(REPO, bridge)), extension: { version: 1, receipts: true } };
   cpSync(prefix, worker, { recursive: true, verbatimSymlinks: true });
   put(join(preview, launcher), 'renamed preview');
@@ -97,6 +99,8 @@ const faults: Record<string, (f: Fixture) => void> = {
   '版本不明': f => withMetadata(f, { version: null }),
   '版本有误': f => withMetadata(f, { version: '0.0.0-fixture.2' }),
   '官方标识不符': f => withMetadata(f, { name: 'other' }),
+  '解释器同长度替换': f => put(f.pin.interpreter, 'different runtime'),
+  '解释器未登记': f => { f.pin.interpreterSha256 = ''; },
   '替换入口': f => put(join(f.prefix, entry), 'changed'),
   '依赖替换': f => put(join(f.prefix, dependency), 'changed'),
   '锁替换': f => put(join(f.prefix, 'package-lock.json'), '{}'),

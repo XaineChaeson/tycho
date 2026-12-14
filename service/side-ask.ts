@@ -181,7 +181,7 @@ export async function runSideAsk(
     if (!bin) throw new Error('未找到可用的负责人执行器命令');
 
     const { command, args, env: driverEnv, stdin } = driver.buildLaunch({
-      workDir, prompt, secret, tier: launch.tier, ...(launch.route ? { route: launch.route } : { baseUrl: launch.baseUrl }),
+      workDir, prompt, secret, tier: launch.tier, ...(launch.route ? { route: launch.route, expectedStamp: launch.expectedStamp } : { baseUrl: launch.baseUrl }),
     });
     const env = { ...driverEnv };
     if (launch.route) {

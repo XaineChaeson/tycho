@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { dshAdapter } from '../adapters/dsh.ts';
 import type { LeadRoute } from '../shared/lead-route.ts';
-import type { RouterLaunch, SessionHostOptions } from '../service/session-host.ts';
+import type { RouterLaunch } from '../service/session-host.ts';
 import { managedLauncher } from '../service/router-model.ts';
 import { routerScopeChoice, routerTargetReader } from '../service/router-target-reader.ts';
 import { join } from 'node:path';
@@ -19,13 +19,13 @@ export const secret = 'fixture-only-secret';
 export const account = routes.A.stamp.login_id;
 export const tier = content(dshAdapter.tierForm!.render({ provider: 'tycho', model: 'fixture-x', effort: 'high' }, ''));
 
-export function world(t: TestContext, extra: Partial<SessionHostOptions> = {}) {
+export function world(t: TestContext, extra: NonNullable<Parameters<typeof setup>[2]> = {}) {
   const { lead, roles, provider, checkRouterTier, sideAsk } = dshAdapter;
   t.after(() => { Object.assign(dshAdapter, { lead, roles, provider, checkRouterTier, sideAsk }); });
   const builds: string[] = [];
   Object.assign(dshAdapter, {
     roles: { ...roles, lead: true, sideAsk: true }, checkRouterTier: () => undefined,
-    lead: { ...claudeAdapter.lead, buildLaunch(input: Parameters<NonNullable<typeof lead>['buildLaunch']>[0]) {
+    lead: { ...claudeAdapter.lead, verifyInstallation: () => true, verifyRemoteInstallation: () => true, buildLaunch(input: Parameters<NonNullable<typeof lead>['buildLaunch']>[0]) {
       if (!input.route || 'baseUrl' in input) throw new Error('invalid launch');
       builds.push(input.route.stamp.revision);
       return {
