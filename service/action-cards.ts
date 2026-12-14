@@ -58,6 +58,7 @@ const CARD_META: Readonly<Record<ActionCardKind, { scope: ConfigScope; title: st
 // returned to the authenticated browser in the `no-store` answer and written nowhere.
 export interface ActionCardSubmitResult {
   readonly one_time_secret?: string;
+  readonly clear_session_cookie?: boolean;
 }
 
 export type ActionCardSubmitHandler = (
@@ -200,7 +201,7 @@ export function createActionCards(options: ActionCardsOptions) {
   async function finalizeCard(
     id: string,
     input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null; payload?: Record<string, unknown>; isSubmit: boolean },
-  ): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
+  ): Promise<{ card: ActionCardRecord; one_time_secret?: string; clear_session_cookie?: boolean }> {
     requireWritable();
     const atMs = now();
     const at = new Date(atMs).toISOString();
@@ -209,21 +210,21 @@ export function createActionCards(options: ActionCardsOptions) {
     verifyTicket(existing, input.ticket, input.sessionId, atMs);
     const meta = CARD_META[existing.card_kind];
     const createsAccount = existing.card_kind === 'account_create_api_key';
-    const submit = (): string | undefined => {
+    const submit = (): ActionCardSubmitResult => {
       if (!options.onSubmit) throw new HttpError(503, '这个服务没有启用安全卡执行器，不能提交这张卡片');
-      return options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor)?.one_time_secret || undefined;
+      return options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor) ?? {};
     };
 
     // Only the card's own shape may close it: a single-step card is submitted, an interactive one
     // is completed after the server verified the flow. Both are checked before anything is burnt.
-    let oneTimeSecret: string | undefined;
+    let outcome: ActionCardSubmitResult = {};
     if (meta.flow === true) {
       if (input.isSubmit) throw new HttpError(409, '这张安全卡要在真实交互流程结束后用 complete 结束，不能直接提交');
       if (!options.onVerifyComplete) throw new HttpError(503, '这个服务没有启用安全卡流程核验，不能完成需要真实交互的卡片');
       await options.onVerifyComplete(sanitizeCard(existing), input.flowSessionId ?? null, input.actor);
     } else {
       if (!input.isSubmit) throw new HttpError(409, '这张安全卡要用 submit 提交，不能直接 complete');
-      if (!createsAccount) oneTimeSecret = submit();
+      if (!createsAccount) outcome = submit();
     }
 
     // Closed server-side sanitized template: never echoes submitted secrets or free-form user input.
@@ -242,7 +243,7 @@ export function createActionCards(options: ActionCardsOptions) {
         throw new HttpError(409, '安全卡已被消费或已过期，不能重复提交');
       }
       // Account creation joins this transaction. Its staged credential file is managed by Accounts.
-      if (createsAccount) oneTimeSecret = submit();
+      if (createsAccount) outcome = submit();
       let receiptMessageId: string | null = null;
       let finalRow = consumed;
       if (consumed.project_id) {
@@ -274,7 +275,11 @@ export function createActionCards(options: ActionCardsOptions) {
 
     options.onChanged?.();
     if (finalized.project_id) options.onWakeScope?.(finalized.project_id, finalized.lead_id);
-    return { card: sanitizeCard(finalized), ...(oneTimeSecret === undefined ? {} : { one_time_secret: oneTimeSecret }) };
+    return {
+      card: sanitizeCard(finalized),
+      ...(outcome.one_time_secret ? { one_time_secret: outcome.one_time_secret } : {}),
+      ...(outcome.clear_session_cookie ? { clear_session_cookie: true } : {}),
+    };
   }
 
   return {
@@ -418,11 +423,11 @@ export function createActionCards(options: ActionCardsOptions) {
       return { card: sanitizeCard(started), ticket, ticket_expires_at: ticketExpiresAt };
     },
 
-    submit(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; payload?: Record<string, unknown> }): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
+    submit(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; payload?: Record<string, unknown> }): Promise<{ card: ActionCardRecord; one_time_secret?: string; clear_session_cookie?: boolean }> {
       return finalizeCard(id, { ...input, isSubmit: true });
     },
 
-    complete(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null }): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
+    complete(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null }): Promise<{ card: ActionCardRecord; one_time_secret?: string; clear_session_cookie?: boolean }> {
       return finalizeCard(id, { ...input, isSubmit: false });
     },
 

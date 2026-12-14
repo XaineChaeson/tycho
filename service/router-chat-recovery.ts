@@ -8,7 +8,7 @@ const HEADING = '## 当前话题的近期对话（账本历史，仅供理解本
 const OMITTED = '更早或超限的问答见控制台当前话题的聊天记录。未结事项仍按下文的任务、待核实请求或未闭合要求查询。';
 
 export function recentRouterChat(
-  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'> & Partial<Pick<Ledger, 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'>>,
+  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'> & Partial<Pick<Ledger, 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient'>>,
   projectId: string,
   segmentId: string,
   leadId: string | null,
@@ -44,7 +44,7 @@ export function recentRouterChat(
       omitted = true;
       break;
     }
-    const canLiveResolve = Boolean(ledger.listMachines && ledger.machineRange && ledger.machineAllowedInRange);
+    const canLiveResolve = Boolean(ledger.listMachines && ledger.machineRange && ledger.machineAllowedInRange && ledger.getDesktopClient);
     const formatInput = (row: RecoveryChatRow): string => {
       const origin = origins.get(row.id);
       const body = clean(row.text!);
@@ -56,6 +56,7 @@ export function recentRouterChat(
               listMachines: ledger.listMachines!,
               machineRange: ledger.machineRange!,
               machineAllowedInRange: ledger.machineAllowedInRange!,
+              getDesktopClient: ledger.getDesktopClient!,
             },
             isMachineConnected,
           });

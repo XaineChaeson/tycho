@@ -47,10 +47,9 @@ import { createAcceptor, reviewArtifactSnapshot } from './accept.ts';
 import { createRetention } from './retention.ts';
 import type { BackupClock, BackupHooks, Backups } from './backup.ts';
 import { createBackups } from './backup.ts';
-import type { ClaudeInspection } from './claude-cli.ts';
-import { claudePath, inspectClaude, loginState, missingClaudeSetting } from './claude-cli.ts';
-import type { Instance } from './config.ts';
-import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile } from './config.ts';
+import { claudePath, inspectClaude, loginState, missingClaudeSetting, type ClaudeInspection } from './claude-cli.ts';
+import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile, type Instance } from './config.ts';
+import { createDesktopDevices } from './desktop-devices.ts';
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { approveRelease, launchFailed } from './release-handoff.ts';
@@ -880,8 +879,9 @@ export async function startService(options: ServiceOptions) {
       onChanged: () => publishConfigChange?.(), onRouterChanged: () => kickRouterAfterProposal?.(),
       ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log, wecomReconnect: wecomReconnectNow, githubCheck: () => github?.check(), accounts: () => accounts, logins: () => logins, models: () => models, quota: () => quotaReads, runner: () => runner, machines: () => machines, nodes: () => nodes, executorUpdates: () => executorUpdates },
     });
+    const desktopDevices = createDesktopDevices({ ledger, isMachineConnected: nodes.connected, ...(options.now ? { now: options.now } : {}) });
     const actionCards = createActionCards({
-      ledger, ...createCardHandlers({ ledger, settings, accounts: () => accounts, logins: () => logins, inbounds: () => inbounds, wecomSecret: () => wecomSecret, weixin: () => weixin, github: () => github, claudeLogin: () => claudeLogin, codexLogin: () => codexLogin, signIns: () => signIns, auth: () => auth, nodes: () => nodes, log }),
+      ledger, ...createCardHandlers({ ledger, settings, accounts: () => accounts, logins: () => logins, inbounds: () => inbounds, wecomSecret: () => wecomSecret, weixin: () => weixin, github: () => github, claudeLogin: () => claudeLogin, codexLogin: () => codexLogin, signIns: () => signIns, auth: () => auth, nodes: () => nodes, desktopDevices: () => desktopDevices, onDesktopRevoked: ({ revokedSessionIds, revokedMachineId }) => { auth.evictSessions(revokedSessionIds); for (const sid of revokedSessionIds) stream.detach(sid); if (revokedMachineId) nodes.leave(revokedMachineId); }, log }),
       onChanged: () => publishConfigChange?.(),
       onWakeScope: () => kickRouterAfterProposal?.(),
       ...(options.now ? { now: options.now } : {}),
@@ -1736,7 +1736,7 @@ export async function startService(options: ServiceOptions) {
       weixin,
       github,
       runKnowledgeAuth,
-      leadTurnAuth, remoteLeadTurns, leadProcess, ledger, claudeLogin, codexLogin, signIns, runner, tools, accept,
+      leadTurnAuth, remoteLeadTurns, leadProcess, ledger, desktopDevices, claudeLogin, codexLogin, signIns, runner, tools, accept,
       deliverables: { ingestTask: deliverables.ingestTask },
       auth,
       session,

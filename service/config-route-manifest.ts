@@ -129,6 +129,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/admissions/reject': { kind: 'action_card', cardKind: 'admit_device_or_machine' },
   'POST /api/console-sessions/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/console-sessions/revoke-others': { kind: 'action_card', cardKind: 'manage_console_sessions' },
+  'POST /api/desktop/devices/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/pools': { kind: 'action_card', cardKind: 'pool_create_with_token' },
   'POST /api/pools/:id/token/rotate': { kind: 'action_card', cardKind: 'pool_token_manage' },
   'DELETE /api/pools/:id/token': { kind: 'action_card', cardKind: 'pool_token_manage' },
@@ -214,5 +215,4 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/desktop/bind/challenge': { kind: 'exempt', reason: 'Owner console session handshake ticket for native Desktop identity binding' },
   'POST /api/desktop/device/action-ticket': { kind: 'exempt', reason: 'Owner console session single-use ticket for explicit Desktop local execution opt-in' },
   'POST /api/desktop/device/disable': { kind: 'exempt', reason: 'Owner disable gate for Desktop local execution mode on current session' },
-  'POST /api/desktop/devices/:id/revoke': { kind: 'exempt', reason: 'Owner revocation gate for a bound Desktop installation' },
 };

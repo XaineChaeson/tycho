@@ -116,6 +116,18 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
     return row && { ...row, execution_opt_in: row.execution_opt_in === 1 };
   };
 
+  // Public read-only query (strictly omits `public_key`) for machine retirement / #226 preview reuse.
+  const listByMachineUid = (machineUid: string, hostId = DEFAULT_DESKTOP_HOST_ID): DesktopClient[] =>
+    db.all<Omit<DesktopClient, 'execution_opt_in'> & { execution_opt_in: number }>(
+      `SELECT host_id, install_id, name, platform, created_at, last_seen_at,
+              execution_opt_in, machine_uid, node_id, revoked_at
+       FROM desktop_client
+       WHERE host_id = ? AND machine_uid = ? AND revoked_at IS NULL
+       ORDER BY created_at ASC`,
+      hostId,
+      machineUid,
+    ).map((row) => ({ ...row, execution_opt_in: row.execution_opt_in === 1 }));
+
   const getDesktopClient = (installId: string, hostId = DEFAULT_DESKTOP_HOST_ID): DesktopClientRecord | undefined => {
     const row = db.get<DesktopClientRow>(
       `SELECT install_id, host_id, public_key, name, platform, created_at, last_seen_at,
@@ -136,8 +148,9 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
     ).map(toRecord);
 
   return {
-    // WP0 canonical public read — strictly omits `public_key`!
+    // WP0 canonical public reads — strictly omit `public_key`!
     get: getPublic,
+    listByMachineUid,
     listConsoleSessions,
 
     addConsoleSession(session: StoredConsoleSession, ctx: StoreCtx, expiredBefore: string): void {

@@ -14,18 +14,19 @@ import {
 } from '../shared/client-device.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
 const TRIGGER_PREFIX = '[tycho 触发器]';
+import { InputError } from './errors.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { InputRow, MessageRow } from './messages.ts';
 
 export { renderWorkerInputOriginLine };
 
 export interface OriginLookupDeps {
-  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange'>;
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient'>;
   isMachineConnected?: (machineId: string) => boolean;
 }
 
 export interface OriginResolverDeps extends OriginLookupDeps {
-  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'readMessageOrigins' | 'readTaskInputOrigins'>;
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient' | 'readMessageOrigins' | 'readTaskInputOrigins'>;
 }
 
 export function fallbackOriginForRow(row: Pick<MessageRow, 'channel' | 'created_at'>): VerifiedOriginSnapshot {
@@ -69,7 +70,21 @@ export function resolveOriginForProject(
     };
   }
 
-  if (!origin.machine_uid) {
+  // Always verify CURRENT desktop registration & local execution opt-in in addition to the
+  // historical origin snapshot, so disabling/unbinding/revoking a desktop client immediately
+  // stops historical messages from executing while leaving independent CLI permissions intact.
+  const client = origin.install_id ? ledger.getDesktopClient(origin.install_id) : undefined;
+  if (!client || client.revoked_at !== null) {
+    return {
+      ...base,
+      state: 'revoked_or_superseded',
+      machine_id: null,
+      machine_uid: origin.machine_uid ?? null,
+      can_execute_here: false,
+    };
+  }
+
+  if (!origin.machine_uid || !client.execution_opt_in || !client.machine_uid) {
     return {
       ...base,
       state: 'console_only',
@@ -79,9 +94,24 @@ export function resolveOriginForProject(
     };
   }
 
+  if (client.machine_uid !== origin.machine_uid) {
+    return {
+      ...base,
+      state: 'revoked_or_superseded',
+      machine_id: null,
+      machine_uid: origin.machine_uid,
+      can_execute_here: false,
+    };
+  }
+
   // Always resolve strictly by immutable `machine.uid` — never by display name or hostname.
   const machine: MachineRecord | undefined = ledger.listMachines().find((each) => each.uid === origin.machine_uid);
-  if (!machine || machine.leftAt !== undefined) {
+  if (
+    !machine
+    || machine.leftAt !== undefined
+    || machine.poolId !== undefined
+    || (client.node_id !== null && machine.nodeId !== client.node_id)
+  ) {
     return {
       ...base,
       state: 'revoked_or_superseded',
@@ -132,7 +162,7 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
       case 'ready':
         lines.push(`- 对应本机节点：machine_id="${resolved.machine_id}"，machine_uid="${resolved.machine_uid}"（在线且已授权本项目）`);
         lines.push(
-          `- 派发规则：仅当本条消息明确指代“本机/这台电脑”且未指定其他目标机器或算力池时，派发目标才可指向 machine_id="${resolved.machine_id}"（并校验 machine_uid="${resolved.machine_uid}"）。若消息已显式指定其他机器/算力池（如 @machine 或机器名），显式目标始终优先。本来源绝不覆盖同一话题中其他消息的来源。`,
+          `- 派发规则：仅当本条消息明确指代“本机/这台电脑”且未指定其他目标机器或算力池时，调用 create_task 传 run_on_origin=true（不填其他机器或池），由服务端按可信上下文校验并固定 machine_id="${resolved.machine_id}"（machine_uid="${resolved.machine_uid}"）。若消息已显式指定其他机器/算力池（如 @machine 或机器名），显式目标始终优先。本来源绝不覆盖同一话题中其他消息的来源。`,
         );
         break;
       case 'console_only':
@@ -205,6 +235,15 @@ export function enforceOriginExecutionTarget(
       message: '当前消息缺少已验证的“本机”来源，禁止回退到 Host 或默认机器；请显式指定目标机器',
     };
   }
+  if (origin.kind === 'mixed') {
+    return {
+      ok: false,
+      code: 'ORIGIN_NOT_EXECUTABLE',
+      allowFallbackToDefault: false,
+      state: 'unidentified_client',
+      message: '当前回合包含多个不同来源的消息（混合来源），无法确认“本机”指代哪台设备，禁止回退到 Host 或默认机器；请显式指定目标机器',
+    };
+  }
   const resolved = resolveOriginForProject(origin, projectId, deps);
   if (resolved.kind === 'desktop' && resolved.state === 'ready' && resolved.can_execute_here && resolved.machine_id && resolved.machine_uid) {
     return { ok: true, target: { machineId: resolved.machine_id, machineUid: resolved.machine_uid } };
@@ -215,15 +254,69 @@ export function enforceOriginExecutionTarget(
       code: DESKTOP_ERROR_CODES.ORIGIN_MACHINE_NOT_AUTHORIZED,
       allowFallbackToDefault: false,
       state: 'unauthorized_project',
-      message: `来源设备关联机器「${resolved.machine_id ?? ''}」未获本项目授权，禁止静默回退到项目默认机器或 Host`,
+      message: `${DESKTOP_ERROR_CODES.ORIGIN_MACHINE_NOT_AUTHORIZED}：来源设备关联机器「${resolved.machine_id ?? ''}」未获本项目授权，禁止静默回退到项目默认机器或 Host`,
     };
   }
+  const reasonByState: Record<Exclude<OriginExecutionState, 'ready' | 'unauthorized_project'>, string> = {
+    console_only: '当前消息来源设备未开启本机执行（或已停用/解绑），禁止回退到 Host 或默认机器；请显式指定目标机器或在桌面端启用本机执行',
+    offline: `当前消息来源设备关联节点「${resolved.machine_id ?? ''}」当前离线，禁止回退到 Host 或默认机器；请等待上线或显式指定其他在线机器`,
+    revoked_or_superseded: '当前消息来源设备登记已撤销、已失效或已被替换，禁止回退到 Host、默认机器或同名新机；请重新确认并显式指定目标机器',
+    unidentified_client: '当前消息没有已验证的可执行“本机”设备（浏览器/IM/历史/未知来源），禁止回退到 Host 或默认机器；请显式指定目标机器',
+  };
+  const fallbackState = resolved.state === 'ready' ? 'unidentified_client' : resolved.state;
   return {
     ok: false,
     code: 'ORIGIN_NOT_EXECUTABLE',
     allowFallbackToDefault: false,
-    state: resolved.state,
-    message: '当前消息来源设备不可执行本机任务，禁止回退到 Host、默认机器或同名接替机',
+    state: fallbackState,
+    message: reasonByState[fallbackState],
+  };
+}
+
+// Resolves the final machine/pool target for `create_task` BEFORE applying lead defaults:
+// explicit machine_id/pool_id always wins; `runOnOrigin` resolves strictly from trusted `ctx`
+// (never model-claimed origin or text keyword guessing) and refuses without default fallback.
+export function resolveCreateTaskTarget(
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient' | 'readMessageOrigins'>,
+  ctx: Pick<Ctx, 'messageId' | 'messageIds'>,
+  projectId: string,
+  input: {
+    machineId?: string;
+    machineUid?: string;
+    poolId?: string;
+    runOnOrigin?: boolean;
+    leadDefaultMachineId?: string | null;
+    leadDefaultPoolId?: string | null;
+  },
+  isMachineConnected: (machineId: string) => boolean,
+): { machineId?: string; machineUid?: string; poolId?: string } {
+  if (input.machineId !== undefined || input.poolId !== undefined) {
+    return {
+      ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
+      ...(input.machineUid === undefined ? {} : { machineUid: input.machineUid }),
+      ...(input.poolId === undefined ? {} : { poolId: input.poolId }),
+    };
+  }
+  if (input.runOnOrigin) {
+    const origin = forwardedOriginOf(ledger, ctx);
+    const check = enforceOriginExecutionTarget(
+      origin,
+      projectId,
+      { explicitMachineId: null, explicitPoolId: null, ownerIntentRunOnOrigin: true },
+      { ledger, isMachineConnected },
+    );
+    if (!check.ok || !check.target) throw new InputError(check.ok ? '当前消息来源设备不可执行本机任务' : check.message);
+    if (input.machineUid !== undefined && input.machineUid !== check.target.machineUid) {
+      throw new InputError('目标机器 UID 与当前消息服务端核验来源不一致，已拒绝创建');
+    }
+    return { machineId: check.target.machineId, machineUid: check.target.machineUid };
+  }
+  const machineId = input.leadDefaultMachineId ?? undefined;
+  const poolId = machineId !== undefined ? undefined : (input.leadDefaultPoolId ?? undefined);
+  return {
+    ...(machineId === undefined ? {} : { machineId }),
+    ...(input.machineUid === undefined ? {} : { machineUid: input.machineUid }),
+    ...(poolId === undefined ? {} : { poolId }),
   };
 }
 

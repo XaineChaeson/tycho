@@ -68,6 +68,7 @@ export async function consoleApp(
     // token one round may ask for. Absent means a hub that has seen no machine.
     configProposals?: HttpOptions['configProposals'];
     actionCards?: HttpOptions['actionCards'];
+    desktopDevices?: HttpOptions['desktopDevices'];
     nodes?: HttpOptions['nodes'];
     session?: Partial<HttpOptions['session']>;
     roundSnapshot?: HttpOptions['roundSnapshot'];
@@ -223,6 +224,7 @@ export async function consoleApp(
     ledger: f.ledger,
     configProposals: options.configProposals,
     actionCards: options.actionCards,
+    desktopDevices: options.desktopDevices,
     tools,
     accept,
     cleanupAfterProjectDelete: options.cleanupAfterProjectDelete ?? (() => accept.sweep()),

@@ -58,7 +58,7 @@ function messagePayloadOf(
 
 // Best effort by design: a client that missed something reads the snapshot again.
 export function hydrateMessageEvent(
-  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds' | 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'>,
+  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds' | 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient'>,
   payload: unknown,
   dataDir?: string,
   isMachineConnected?: (machineId: string) => boolean,

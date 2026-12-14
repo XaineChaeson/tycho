@@ -396,17 +396,34 @@ test('O-02: verified desktop origin never authorizes execution target or silentl
   );
   // Project authorizes ONLY work-linux (not home-win).
   f.ledger.setProjectMachines(f.projectId, [machWorkLinux.uid], USER);
+  const instHomeWin = randHex(16);
+  const nowIso = new Date().toISOString();
+  f.ledger.addConsoleSession({ id: 'sess-home-win', created_at: nowIso, last_seen_at: nowIso, device: 'Home-Win' }, USER, new Date(0).toISOString());
+  f.ledger.upsertAndBindDesktopClient('sess-home-win', {
+    install_id: instHomeWin,
+    secret_hash: createHash('sha256').update(randHex(32)).digest('hex'),
+    device_label: 'Home-Win',
+    platform: 'win32',
+    arch: 'x64',
+    app_version: '0.2.6',
+    machine_uid: null,
+    execution_opt_in: false,
+    created_at: nowIso,
+    last_seen_at: nowIso,
+    revoked_at: null,
+  }, nowIso, USER);
+  f.ledger.updateDesktopClient(instHomeWin, { execution_opt_in: true, machine_uid: machHomeWin.uid, node_id: machHomeWin.nodeId ?? null, last_seen_at: nowIso }, 'desktop_client.link_machine', {}, USER);
 
   const check = enforceOriginExecutionTarget(
     {
       kind: 'desktop',
-      install_id: randHex(16),
+      install_id: instHomeWin,
       device_label: 'Home-Win',
       platform: 'win32',
       machine_uid: machHomeWin.uid,
       machine_name: machHomeWin.id,
       channel: 'console',
-      captured_at: new Date().toISOString(),
+      captured_at: nowIso,
     },
     f.projectId,
     { explicitMachineId: null, explicitPoolId: null, ownerIntentRunOnOrigin: true },

@@ -389,3 +389,79 @@ test('revoked desktop shows one-way revocation alert and explicit reset-identity
   await user.click(within(dialog!).getByRole('button', { name: '重置本机身份并重新配对' }));
   await waitFor(() => expect(triggered).toContainEqual({ fn: 'reset', args: [TICKET_BIND] }));
 });
+
+test('manage_console_sessions action card lists bound desktop installations and submits one-way revoke_desktop', async () => {
+  const CARD_ID = '01M99CARD11111111111111111';
+  let status: 'open' | 'in_progress' | 'completed' = 'open';
+  const card = () => ({
+    id: CARD_ID,
+    card_kind: 'manage_console_sessions',
+    scope: 'global',
+    status,
+    title: '管理控制台已登录会话',
+    reason: '撤销已遗失的桌面端绑定',
+    params: { desktop_install_id: INSTALL_ID },
+    project_id: AGENT_ID,
+    lead_id: null,
+    segment_id: null,
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    completed_at: status === 'completed' ? '2026-12-14T10:05:00Z' : null,
+    receipt_summary: status === 'completed' ? '主人已完成控制台登录会话管理' : null,
+  });
+
+  const { user, calls } = open('#/inbox?tab=pending', (call) => {
+    if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: [makeAgent()] };
+    if (call.path.startsWith('/api/action-cards') && call.method === 'GET') return { cards: [card()] };
+    if (call.path === `/api/action-cards/${CARD_ID}/begin` && call.method === 'POST') {
+      status = 'in_progress';
+      return { card: card(), ticket: 'd'.repeat(64), ticket_expires_at: new Date(Date.now() + 300_000).toISOString() };
+    }
+    if (call.path === `/api/action-cards/${CARD_ID}/submit` && call.method === 'POST') {
+      status = 'completed';
+      return { card: card() };
+    }
+    if (call.path === '/api/console-sessions' && call.method === 'GET') {
+      return { sessions: [], session_days: 30, temporary_ms: 3600_000 };
+    }
+    if (call.path === '/api/desktop/devices' && call.method === 'GET') {
+      return {
+        devices: [
+          {
+            install_id: INSTALL_ID,
+            device_label: 'WIN-LOST-PC',
+            platform: 'win32',
+            arch: 'x64',
+            app_version: '0.2.6',
+            execution_opt_in: true,
+            machine_uid: MACHINE_UID,
+            machine_id: 'win-lost-pc',
+            machine_connected: false,
+            execution_state: 'offline',
+            created_at: '2026-12-14T10:00:00Z',
+            last_seen_at: '2026-12-14T10:01:00Z',
+            revoked_at: null,
+          },
+        ],
+      };
+    }
+  });
+
+  await user.click(await screen.findByRole('button', { name: /管理控制台已登录会话/ }));
+  const beginBtn = await screen.findByRole('button', { name: '开始办理' });
+  await user.click(beginBtn);
+
+  const select = await screen.findByLabelText('登录会话');
+  expect(select).toHaveTextContent(/桌面端 · WIN-LOST-PC · Windows/);
+  expect(select.textContent).not.toContain(INSTALL_ID);
+  expect(screen.getByRole('note')).toHaveTextContent(/单向生效/);
+
+  await user.click(screen.getByRole('button', { name: '撤销桌面端绑定' }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      path: `/api/action-cards/${CARD_ID}/submit`,
+      method: 'POST',
+      body: { op: 'revoke_desktop', desktop_install_id: INSTALL_ID },
+    }),
+  );
+});

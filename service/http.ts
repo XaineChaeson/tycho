@@ -18,7 +18,7 @@ export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 import { createProjectOrgHandlers } from './http-project-org.ts';
 import { createConfigHttpHandlers } from './http-config-routes.ts';
-import { createDesktopDevices } from './desktop-devices.ts';
+import { createDesktopDevices, type DesktopDevices } from './desktop-devices.ts';
 import type { ActionCards } from './action-cards.ts';
 import { hider } from '../runner/redact.ts';
 import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
@@ -421,7 +421,7 @@ export interface HttpOptions {
   // Self-configuration proposal & safe-tuning engine (project & global operational settings).
   configProposals?: ConfigProposals;
   // Zero-secret 3-state action card engine for credential/OAuth/destructive owner actions.
-  actionCards?: ActionCards;
+  actionCards?: ActionCards; desktopDevices?: DesktopDevices;
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -1019,7 +1019,7 @@ export function createHttp(options: HttpOptions) {
   }
 
   const isMachineConnected = (machineId: string): boolean => options.nodes?.connected(machineId) ?? false;
-  const desktopDevices = createDesktopDevices({ ledger, isMachineConnected, now: options.now });
+  const desktopDevices = options.desktopDevices ?? createDesktopDevices({ ledger, isMachineConnected, now: options.now });
   const desktopHttp = createDesktopDeviceHandlers({
     desktopDevices, readJson, nameIsSafe, hostVersion: () => options.releases.version,
     desktopReleasesDir: () => { const base = options.dataDir ?? options.releases?.dataDir; return base ? join(base, 'desktop-releases') : null; },
@@ -3393,7 +3393,7 @@ export function createHttp(options: HttpOptions) {
     agentAutoApply: () => options.settings.get('config.agentAutoApply'),
     publishChanged: () => stream.publish('changed', {}),
     configProposals: options.configProposals,
-    actionCards: options.actionCards,
+    actionCards: options.actionCards, clearSessionCookie: (outside) => auth.clearCookie(outside),
   });
 
   function accountId(encoded: string): string {
@@ -6299,7 +6299,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/config-proposals/:id/revert', outside: true, handle: ({ response, params }) => configHttp.revertProposal(response, params[0]!) },
     { method: 'GET', path: '/api/action-cards', outside: true, handle: ({ response, url }) => configHttp.listActionCards(response, url) },
     { method: 'POST', path: '/api/action-cards/:id/begin', outside: true, handle: ({ request, response, params, visitor }) => configHttp.beginActionCard(request, response, params[0]!, visitor.id) },
-    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, handle: ({ request, response, params, visitor }) => configHttp.submitActionCard(request, response, params[0]!, visitor.id) },
+    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, handle: ({ request, response, params, visitor, outside }) => configHttp.submitActionCard(request, response, params[0]!, visitor.id, outside) },
     { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, handle: ({ request, response, params, visitor }) => configHttp.completeActionCard(request, response, params[0]!, visitor.id) },
     { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, handle: ({ request, response, params, visitor }) => configHttp.cancelActionCard(request, response, params[0]!, visitor.id) },
     {

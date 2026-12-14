@@ -197,9 +197,24 @@ test('non-ready origins (console_only, unauthorized_project, offline, revoked/re
   f.ledger.setProjectMachines(f.projectId, [machA.uid], USER);
   f.ledger.setProjectMachines(projectB, [other.uid], USER);
 
+  const nowIso = new Date().toISOString();
+  const instConsole = randHex(16);
+  const instLinked = randHex(16);
+  f.ledger.addConsoleSession({ id: 'sess-c', created_at: nowIso, last_seen_at: nowIso, device: 'Win-Console' }, USER, new Date(0).toISOString());
+  f.ledger.upsertAndBindDesktopClient('sess-c', {
+    install_id: instConsole, secret_hash: createHash('sha256').update(randHex(32)).digest('hex'), device_label: 'Win-Console', platform: 'win32', arch: 'x64', app_version: '0.2.6',
+    machine_uid: null, execution_opt_in: false, created_at: nowIso, last_seen_at: nowIso, revoked_at: null,
+  }, nowIso, USER);
+  f.ledger.addConsoleSession({ id: 'sess-l', created_at: nowIso, last_seen_at: nowIso, device: 'Win-Laptop' }, USER, new Date(0).toISOString());
+  f.ledger.upsertAndBindDesktopClient('sess-l', {
+    install_id: instLinked, secret_hash: createHash('sha256').update(randHex(32)).digest('hex'), device_label: 'Win-Laptop', platform: 'win32', arch: 'x64', app_version: '0.2.6',
+    machine_uid: null, execution_opt_in: false, created_at: nowIso, last_seen_at: nowIso, revoked_at: null,
+  }, nowIso, USER);
+  f.ledger.updateDesktopClient(instLinked, { execution_opt_in: true, machine_uid: machA.uid, node_id: machA.nodeId ?? null, last_seen_at: nowIso }, 'desktop_client.link_machine', {}, USER);
+
   // 1. console_only
   const consoleOnly = resolveOriginForProject(
-    { kind: 'desktop', install_id: randHex(16), device_label: 'Win-Console', platform: 'win32', machine_uid: null, machine_name: null, channel: 'console', captured_at: new Date().toISOString() },
+    { kind: 'desktop', install_id: instConsole, device_label: 'Win-Console', platform: 'win32', machine_uid: null, machine_name: null, channel: 'console', captured_at: nowIso },
     f.projectId,
     { ledger: f.ledger, isMachineConnected: () => true },
   );
@@ -210,7 +225,7 @@ test('non-ready origins (console_only, unauthorized_project, offline, revoked/re
 
   // 2. unauthorized_project (Project B excludes machA)
   const unauth = resolveOriginForProject(
-    { kind: 'desktop', install_id: randHex(16), device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: new Date().toISOString() },
+    { kind: 'desktop', install_id: instLinked, device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: nowIso },
     projectB,
     { ledger: f.ledger, isMachineConnected: () => true },
   );
@@ -220,7 +235,7 @@ test('non-ready origins (console_only, unauthorized_project, offline, revoked/re
 
   // 3. offline
   const offline = resolveOriginForProject(
-    { kind: 'desktop', install_id: randHex(16), device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: new Date().toISOString() },
+    { kind: 'desktop', install_id: instLinked, device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: nowIso },
     f.projectId,
     { ledger: f.ledger, isMachineConnected: () => false },
   );
@@ -235,7 +250,7 @@ test('non-ready origins (console_only, unauthorized_project, offline, revoked/re
   );
   assert.notEqual(replacement.uid, machA.uid);
   const replaced = resolveOriginForProject(
-    { kind: 'desktop', install_id: randHex(16), device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: new Date().toISOString() },
+    { kind: 'desktop', install_id: instLinked, device_label: 'Win-Laptop', platform: 'win32', machine_uid: machA.uid, machine_name: machA.id, channel: 'console', captured_at: nowIso },
     f.projectId,
     { ledger: f.ledger, isMachineConnected: () => true },
   );

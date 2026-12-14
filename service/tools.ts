@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { inRange, type Login, type LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
-import { forwardedOriginOf } from './message-origin.ts';
+import { forwardedOriginOf, resolveCreateTaskTarget } from './message-origin.ts';
 import { resolveAttachments } from './task-project-files.ts';
 import { writeProjectText } from './project-text.ts';
 import {
@@ -835,7 +835,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description: '为独立目标创建任务并排队。选择机器或池、档位及技能。跨模型独立复核默认关闭，可设置审阅焦点，或用 review_of 显式复核就绪产物。',
       inputSchema: (here) => object(
         {
-          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), machine_uid: described('可选：核验目标机器当前登记 UID'),
+          title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), machine_uid: described('可选：核验目标机器当前登记 UID'), run_on_origin: { type: 'boolean', description: '可选：仅当用户明确要求在「本条消息来源设备（本机）」执行且未显式指定 machine_id/pool_id 时传 true；服务端仅按可信回合上下文核验当前本机许可、项目授权与在线态并固定 UID，不可执行时拒绝创建且不回退默认机' },
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
           prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
@@ -902,8 +902,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             }
           }
           const leadScope = here.leadId ? ledger.findLead(here.leadId) : undefined;
-          const resolvedMachineId = machine_id !== undefined ? machine_id : (pool_id !== undefined ? undefined : (leadScope?.default_machine_id ?? undefined));
-          const resolvedPoolId = pool_id !== undefined ? pool_id : (machine_id !== undefined ? undefined : (leadScope?.default_pool_id ?? undefined));
+          const target = resolveCreateTaskTarget(ledger, ctx, here.projectId, { machineId: machine_id, machineUid: machine_uid, poolId: pool_id, runOnOrigin: args.run_on_origin === true, leadDefaultMachineId: leadScope?.default_machine_id, leadDefaultPoolId: leadScope?.default_pool_id }, (id) => nodes?.connected(id) ?? false);
           const resolvedSourceId = source !== undefined ? source : (leadScope?.default_source_id ?? undefined);
           const created = ledger.createTask(
             {
@@ -915,8 +914,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               }) }),
               ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
-              ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }), ...(machine_uid === undefined ? {} : { machineUid: machine_uid }),
-              ...(resolvedPoolId === undefined ? {} : { poolId: resolvedPoolId }),
+              ...(target.machineId === undefined ? {} : { machineId: target.machineId }), ...(target.machineUid === undefined ? {} : { machineUid: target.machineUid }),
+              ...(target.poolId === undefined ? {} : { poolId: target.poolId }),
               ...(Array.isArray(target_labels) ? { targetLabels: target_labels as string[] } : {}),
               ...(prefer_machine_id === undefined ? {} : { preferMachineId: prefer_machine_id }),
               ...(preferExecutor === undefined ? {} : { prefer: { executor: preferExecutor } }),

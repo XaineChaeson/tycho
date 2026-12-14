@@ -149,4 +149,4 @@ jobs:
         run: npm ci
 
       - name: Run Windows Desktop device binding and origin routing tests
-        run: npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts
+        run: npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts

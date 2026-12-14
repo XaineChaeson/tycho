@@ -21,6 +21,7 @@ export interface ConfigHttpDeps {
   readonly publishChanged: () => void;
   readonly configProposals?: ConfigProposals;
   readonly actionCards?: ActionCards;
+  readonly clearSessionCookie?: (outside: boolean) => string;
 }
 
 const TICKET_HEADER_LOWER = ACTION_CARD_TICKET_HEADER.toLowerCase();
@@ -37,7 +38,7 @@ function readTicketHeader(request: IncomingMessage): string | undefined {
 }
 
 export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
-  const { actor, readJson, readJsonOrNone, requireSteady, agentAutoApply, publishChanged, configProposals, actionCards } = deps;
+  const { actor, readJson, readJsonOrNone, requireSteady, agentAutoApply, publishChanged, configProposals, actionCards, clearSessionCookie } = deps;
 
   return {
     listConfigProposals(response: ServerResponse, url: URL): void {
@@ -119,17 +120,20 @@ export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
       sendJson(response, 200, started);
     },
 
-    async submitActionCard(request: IncomingMessage, response: ServerResponse, id: string, sessionId: string): Promise<void> {
+    async submitActionCard(request: IncomingMessage, response: ServerResponse, id: string, sessionId: string, outside = false): Promise<void> {
       applyActionCardHeaders(response);
       if (!actionCards) throw new HttpError(503, '此服务未启用安全卡功能');
       requireSteady('提交安全卡操作');
       const payload = await readJsonOrNone(request);
-      const { card, one_time_secret } = await actionCards.submit(id, {
+      const { card, one_time_secret, clear_session_cookie } = await actionCards.submit(id, {
         ticket: readTicketHeader(request),
         sessionId,
         actor: `console:${sessionId}`,
         payload,
       });
+      if (clear_session_cookie && clearSessionCookie) {
+        response.setHeader('Set-Cookie', clearSessionCookie(outside));
+      }
       publishChanged();
       // A minted plaintext (pool token, inbound signing key) exists exactly once, in this
       // `Cache-Control: no-store` answer: it is never stored in the card, change or message.

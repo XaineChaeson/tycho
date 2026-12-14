@@ -512,6 +512,29 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       };
     },
 
+    // Stable read & revocation entry points exposed for #226 machine-replacement/retirement reuse
+    // without touching replacement-domain storage. Never copies or migrates desktop bindings.
+    listForMachineUid(machineUid: string) {
+      return ledger.desktopStore.listByMachineUid(machineUid);
+    },
+
+    revokeForMachineUid(
+      machineUid: string,
+      ctx: Ctx,
+    ): { revokedInstallIds: string[]; revokedSessionIds: string[]; revokedMachineId: string | null } {
+      const bound = ledger.desktopStore.listByMachineUid(machineUid);
+      const revokedInstallIds: string[] = [];
+      const revokedSessionIds: string[] = [];
+      let revokedMachineId: string | null = null;
+      for (const item of bound) {
+        const res = this.revokeDesktopClient(item.install_id, ctx);
+        revokedInstallIds.push(item.install_id);
+        revokedSessionIds.push(...res.revokedSessionIds);
+        if (res.revokedMachineId) revokedMachineId = res.revokedMachineId;
+      }
+      return { revokedInstallIds, revokedSessionIds: [...new Set(revokedSessionIds)], revokedMachineId };
+    },
+
     currentSessionDevice(session: ConsoleSession, projectId?: string): DesktopClientView | null {
       const installId = session.desktop_install_id;
       if (!installId) return null;
