@@ -1,0 +1,211 @@
+// Worker model selection must explicitly separate current/queued rounds, queued inputs,
+// and next-input choices while preserving drafts, focus, and rapid task-switch ownership.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { expect, test } from 'vitest';
+import { serve } from '@/test/harness';
+import { ChatChoice } from '../chat/chat-choice';
+import { QueuedInputCard } from '../task-inputs';
+import type { TaskInput } from '@/lib/types';
+
+const TASK_A_URL = '/api/tasks/task-a/chat-model';
+const TASK_B_URL = '/api/tasks/task-b/chat-model';
+
+function picker() {
+  return screen.getByRole('button', { name: /选择执行器和模型/ });
+}
+
+test('W0 queued task explicitly separates already-queued default round from next-input selection (closed and open)', async () => {
+  const query = new QueryClient();
+  let selection: unknown = null;
+  serve((call) => {
+    if (call.path !== TASK_A_URL) return;
+    if (call.method === 'PUT') selection = (call.body as { selection: unknown }).selection;
+    return {
+      selection,
+      requested: selection ?? {},
+      inherited: {},
+      groups: [{ executor: 'claude', models: [{ id: 'model-B', efforts: ['medium', 'high'] }] }],
+      models: [],
+      problem: null,
+      worker_effect: {
+        scope: 'next_input',
+        queued_round: { selection: null, input_count: 0, source: 'queue' },
+      },
+    };
+  });
+
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={query}>
+      <ChatChoice
+        url={TASK_A_URL}
+        workerContext={{
+          queuedRound: { selection: null, input_count: 0, source: 'queue' },
+          queuedInputCount: 0,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(picker()).toHaveTextContent('下一条补充'));
+  expect(picker()).toHaveTextContent('沿用默认');
+  expect(screen.getByText(/已排队轮次：沿用默认/)).toBeVisible();
+
+  await user.click(picker());
+  expect(await screen.findByText(/仅对下一条新补充生效；进行中、已排队轮次及已排队输入保持各自原选择/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'model-B' }));
+
+  await waitFor(() => expect(picker()).toHaveTextContent('claude · model-B'));
+  const notice = screen.getByRole('status');
+  expect(notice).toHaveTextContent('已排队轮次：沿用默认');
+  expect(notice).toHaveTextContent('不受此项影响');
+});
+
+test('running round and retry round display their locked model alongside next-input choice', async () => {
+  const query = new QueryClient();
+  serve((call) => {
+    if (call.path !== TASK_A_URL) return;
+    return {
+      selection: { executor: 'claude', model: 'model-B', effort: 'medium' },
+      requested: { executor: 'claude', model: 'model-B', effort: 'medium' },
+      inherited: {},
+      groups: [{ executor: 'claude', models: [{ id: 'model-B', efforts: ['medium'] }] }],
+      models: [],
+      problem: null,
+    };
+  });
+
+  const { rerender } = render(
+    <QueryClientProvider client={query}>
+      <ChatChoice
+        url={TASK_A_URL}
+        workerContext={{
+          liveRun: {
+            round: 2,
+            executor: 'claude',
+            worker_receipt: { executor: 'claude', requested: { model: 'model-A', effort: 'high' }, confirmed: {} },
+          },
+          queuedRound: null,
+          queuedInputCount: 1,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(picker()).toHaveTextContent('claude · model-B · medium'));
+  expect(screen.getByRole('status')).toHaveTextContent('当前第 2 轮：claude · model-A · high');
+  expect(screen.getByRole('status')).toHaveTextContent('不受此项影响');
+
+  rerender(
+    <QueryClientProvider client={query}>
+      <ChatChoice
+        url={TASK_A_URL}
+        workerContext={{
+          liveRun: null,
+          queuedRound: { selection: { executor: 'claude', model: 'model-A', effort: 'high' }, input_count: 0, source: 'retry' },
+          queuedInputCount: 0,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('重试轮次：claude · model-A · high');
+  expect(screen.getByRole('status')).toHaveTextContent('不受此项影响');
+});
+
+test('rapid task switch prevents an in-flight PUT for task A from overwriting task B', async () => {
+  const query = new QueryClient();
+  let resolvePutA!: (value: unknown) => void;
+  serve((call) => {
+    if (call.path === TASK_A_URL && call.method === 'PUT') {
+      return new Promise((resolve) => { resolvePutA = resolve; });
+    }
+    if (call.path === TASK_A_URL) {
+      return {
+        selection: null,
+        requested: {},
+        inherited: {},
+        groups: [{ executor: 'claude', models: [{ id: 'model-B' }] }],
+        models: [],
+        problem: null,
+      };
+    }
+    if (call.path === TASK_B_URL) {
+      return {
+        selection: { executor: 'codex', model: 'codex-C', effort: 'medium' },
+        requested: { executor: 'codex', model: 'codex-C', effort: 'medium' },
+        inherited: {},
+        groups: [{ executor: 'codex', models: [{ id: 'codex-C', efforts: ['medium'] }] }],
+        models: [],
+        problem: null,
+      };
+    }
+    return undefined;
+  });
+
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <QueryClientProvider client={query}>
+      <ChatChoice key="task-a" url={TASK_A_URL} workerContext={{ queuedRound: null, queuedInputCount: 0 }} />
+    </QueryClientProvider>,
+  );
+
+  await user.click(picker());
+  await user.click(await screen.findByRole('button', { name: 'model-B' }));
+
+  // Switch immediately to task B while task A PUT is still pending.
+  rerender(
+    <QueryClientProvider client={query}>
+      <ChatChoice key="task-b" url={TASK_B_URL} workerContext={{ queuedRound: null, queuedInputCount: 0 }} />
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(picker()).toHaveTextContent('codex · codex-C · medium'));
+
+  // Now resolve task A's in-flight PUT — task B's picker must remain untouched!
+  resolvePutA({
+    selection: { executor: 'claude', model: 'model-B' },
+    requested: { executor: 'claude', model: 'model-B' },
+    inherited: {},
+    groups: [{ executor: 'claude', models: [{ id: 'model-B' }] }],
+    models: [],
+    problem: null,
+  });
+
+  await waitFor(() => expect(picker()).toHaveTextContent('codex · codex-C · medium'));
+  expect(picker()).not.toHaveTextContent('model-B');
+});
+
+test('QueuedInputCard renders each queued input frozen model when explicit selections exist', () => {
+  const query = new QueryClient();
+  const explicitInput: TaskInput = {
+    id: 'inp-1',
+    text: '用 B/medium 跑这条',
+    state: 'queued',
+    run_id: null,
+    created_at: '2026-12-14T00:00:00Z',
+    worker_model: { executor: 'claude', model: 'model-B', effort: 'medium' },
+  };
+  const defaultInput: TaskInput = {
+    id: 'inp-2',
+    text: '这条按默认',
+    state: 'queued',
+    run_id: null,
+    created_at: '2026-12-14T00:00:01Z',
+    worker_model: null,
+  };
+
+  render(
+    <QueryClientProvider client={query}>
+      <MemoryRouter>
+        <QueuedInputCard taskId="task-a" input={explicitInput} showModel />
+        <QueuedInputCard taskId="task-a" input={defaultInput} showModel />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(screen.getByText('claude · model-B · medium')).toBeVisible();
+  expect(screen.getByText('沿用默认')).toBeVisible();
+});

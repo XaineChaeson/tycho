@@ -2,6 +2,15 @@ import type { ModelInfo } from './adapter-types.ts';
 
 export type RouterModel = { executor?: string; model?: string; effort?: string };
 export type ModelOption = ModelInfo & { requiresEffort?: true };
+export interface WorkerPendingRound {
+  selection: RouterModel | null;
+  input_count: number;
+  source: 'input' | 'retry' | 'queue' | 'resume';
+}
+export interface WorkerRoundEffect {
+  scope: 'next_input';
+  queued_round?: WorkerPendingRound;
+}
 export interface RouterModelView {
   selection: RouterModel | null;
   requested: RouterModel;
@@ -11,6 +20,7 @@ export interface RouterModelView {
   models: ModelInfo[];
   version?: string;
   problem: string | null;
+  worker_effect?: WorkerRoundEffect;
 }
 export interface RouterModelReceipt {
   requested: RouterModel;

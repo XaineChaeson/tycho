@@ -54,7 +54,8 @@ interface TaskViewOptions {
     'listTaskSummaries' | 'listTasks' | 'loginState' | 'lostLimitReached' | 'placementOf' | 'placementsOf' |
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
-    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
+    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
+    'workerModel' | 'workerPendingRound' | 'queuedInputModels'
   > & Parameters<typeof landableOf>[0];
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
@@ -679,7 +680,14 @@ export function createTaskViews(options: TaskViewOptions) {
         };
       }),
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
-      inputs: ledger.listInputs(taskId),
+      inputs: (() => {
+        const list = ledger.listInputs(taskId);
+        if (!list.some((input) => input.state === 'queued')) return list;
+        const models = ledger.queuedInputModels(taskId);
+        return list.map((input) => (input.state === 'queued' ? { ...input, worker_model: models.get(input.id) ?? null } : input));
+      })(),
+      worker_model: ledger.workerModel(taskId),
+      queued_round: task.state === 'queued' ? ledger.workerPendingRound(taskId) : null,
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({

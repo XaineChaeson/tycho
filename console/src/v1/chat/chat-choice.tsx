@@ -3,8 +3,9 @@ import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
+import type { ModelOption, RouterModel, RouterModelReceipt, RouterModelView, WorkerPendingRound } from '@shared/router-model';
 import { api, messageOf, post, put } from '@/lib/api';
+import { useMounted } from '@/hooks/use-mounted';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Conversation } from '@/lib/types';
@@ -96,13 +97,45 @@ function ChoicePanel({
   );
 }
 
+export interface WorkerChoiceContext {
+  liveRun?: { round: number; executor: string | null; worker_receipt?: RouterModelReceipt } | null;
+  queuedRound?: WorkerPendingRound | null;
+  queuedInputCount?: number;
+  onSaved?: (selection: RouterModel | null) => void;
+}
+
+export function formatWorkerModel(selection: RouterModel | null | undefined, fallback: string): string {
+  if (!selection) return fallback;
+  return [selection.executor, selection.model, selection.effort]
+    .filter(Boolean)
+    .map((x) => humanizeDisplayPath(x!))
+    .join(' · ') || fallback;
+}
+
+function sameChoice(a: RouterModel | null | undefined, b: RouterModel | null | undefined): boolean {
+  return (a?.executor ?? null) === (b?.executor ?? null)
+    && (a?.model ?? null) === (b?.model ?? null)
+    && (a?.effort ?? null) === (b?.effort ?? null);
+}
+
 function revealEfforts(el: HTMLFieldSetElement | null) {
   el?.scrollIntoView({ block: 'nearest' });
 }
 
-export function ChatChoice({ url, topic, initial }: { url: string; topic?: string | null; initial?: RouterModelView }) {
+export function ChatChoice({
+  url,
+  topic,
+  initial,
+  workerContext,
+}: {
+  url: string;
+  topic?: string | null;
+  initial?: RouterModelView;
+  workerContext?: WorkerChoiceContext;
+}) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const mounted = useMounted();
   const [open, setOpen] = useState(false);
   const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
@@ -117,17 +150,56 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
   const view = query.data ?? initial;
   const selection = view?.selection;
   const current = selection?.executor ?? view?.executor;
+  const defaultLabel = t('router.choice.default');
   const label =
     [current, view?.requested?.model, view?.requested?.effort]
       .filter(Boolean)
       .map((x) => humanizeDisplayPath(x!))
-      .join(' · ') || t('router.choice.default');
+      .join(' · ') || defaultLabel;
   const groups = open ? view?.groups ?? [] : [];
   const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
   const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
   const draft = browse?.model;
   const expanded = draft && group?.models.includes(draft) ? draft : undefined;
-  const title = t('chat.pick');
+  const title = workerContext ? t('chat.taskPickAria') : t('chat.pick');
+
+  const queuedRound = workerContext ? (workerContext.queuedRound ?? view?.worker_effect?.queued_round ?? null) : null;
+  const activeRound = (() => {
+    if (!workerContext) return null;
+    if (workerContext.liveRun) {
+      const rec = workerContext.liveRun.worker_receipt;
+      const model: RouterModel | null = rec?.requested?.model
+        ? { executor: rec.executor, model: rec.requested.model, ...(rec.requested.effort ? { effort: rec.requested.effort } : {}) }
+        : null;
+      const roundLabel = formatWorkerModel(model, defaultLabel);
+      return {
+        model,
+        label: roundLabel,
+        fact: t('chat.taskRunningRound', { round: workerContext.liveRun.round, model: roundLabel }),
+        summaryLabel: t('chat.taskSummaryRunning', { round: workerContext.liveRun.round }),
+      };
+    }
+    if (!queuedRound) return null;
+    const roundLabel = formatWorkerModel(queuedRound.selection, defaultLabel);
+    const factKey = queuedRound.source === 'retry'
+      ? 'chat.taskRetryRound'
+      : queuedRound.source === 'input'
+        ? 'chat.taskHeadInputRound'
+        : 'chat.taskQueuedRound';
+    const summaryKey = queuedRound.source === 'retry'
+      ? 'chat.taskSummaryRetry'
+      : queuedRound.source === 'input'
+        ? 'chat.taskSummaryHeadInput'
+        : 'chat.taskSummaryQueued';
+    return {
+      model: queuedRound.selection,
+      label: roundLabel,
+      fact: t(factKey, { model: roundLabel }),
+      summaryLabel: t(summaryKey),
+    };
+  })();
+  const roundDiffers = Boolean(activeRound && !sameChoice(selection ?? null, activeRound.model));
+
   async function select(value: RouterModel | null) {
     if (pending) return;
     setPending(true);
@@ -136,14 +208,19 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       const next = await put<RouterModelView>(url, { topic, selection: value });
       await client.cancelQueries({ queryKey });
       client.setQueryData(queryKey, next);
-      setOpen(false);
-      void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
+      if (mounted()) {
+        setOpen(false);
+        workerContext?.onSaved?.(next.selection);
+      }
+      if (topic !== undefined) void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
     } catch (err) {
-      setBrowse((active) => active && { executor: active.executor });
-      setError(messageOf(err));
-      void query.refetch();
+      if (mounted()) {
+        setBrowse((active) => active && { executor: active.executor });
+        setError(messageOf(err));
+        void query.refetch();
+      }
     } finally {
-      setPending(false);
+      if (mounted()) setPending(false);
     }
   }
   function effortOptions(model: ModelOption) {
@@ -166,7 +243,7 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
       </fieldset>
     );
   }
-  return (
+  const panelNode = (
     <ChoicePanel
       open={open}
       title={title}
@@ -179,16 +256,48 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         <button
           type="button"
           aria-label={title + ' · ' + label}
-          title={label}
-          className="inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 pointer-coarse:min-h-10"
+          title={workerContext ? `${t('chat.taskNextPrefix')} · ${label}` : label}
+          className={
+            workerContext
+              ? 'inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] max-sm:min-h-11 pointer-coarse:min-h-11'
+              : 'inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 pointer-coarse:min-h-10'
+          }
         >
+          {workerContext ? (
+            <span className="shrink-0 font-normal text-[var(--fg-secondary)]">{`${t('chat.taskNextPrefix')} · `}</span>
+          ) : null}
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
         </button>
       }
     >
       {open && <fieldset disabled={pending} className="min-w-0">
-        <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
+        <p className="px-2.5 py-2 text-xs leading-5 text-[var(--fg-secondary)]">
+          {workerContext ? t('chat.taskApply') : t('chat.apply')}
+        </p>
+        {workerContext && (activeRound || (workerContext.queuedInputCount ?? 0) > 0) ? (
+          <dl
+            data-slot="worker-effect-summary"
+            className="mx-1 mb-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2 text-xs leading-5"
+          >
+            {activeRound ? (
+              <>
+                <dt className="text-[var(--fg-secondary)]">{activeRound.summaryLabel}</dt>
+                <dd className="min-w-0 font-medium wrap-anywhere text-[var(--fg-primary)]">{activeRound.label}</dd>
+              </>
+            ) : null}
+            {(workerContext.queuedInputCount ?? 0) > 0 ? (
+              <>
+                <dt className="text-[var(--fg-secondary)]">{t('chat.taskSummaryQueuedInputs')}</dt>
+                <dd className="min-w-0 wrap-anywhere text-[var(--fg-primary)]">
+                  {t('chat.taskSummaryQueuedInputsCount', { count: workerContext.queuedInputCount! })}
+                </dd>
+              </>
+            ) : null}
+            <dt className="text-[var(--fg-secondary)]">{t('chat.taskSummaryNext')}</dt>
+            <dd className="min-w-0 font-medium wrap-anywhere text-[var(--fg-primary)]">{label}</dd>
+          </dl>
+        ) : null}
         {groups.length > 1 && (
           <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
             {groups.map((g) => (
@@ -252,6 +361,29 @@ export function ChatChoice({ url, topic, initial }: { url: string; topic?: strin
         </button>
       </fieldset>}
     </ChoicePanel>
+  );
+  if (!workerContext) return panelNode;
+  return (
+    <div data-slot="worker-choice-bar" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {panelNode}
+      {activeRound ? (
+        <span
+          data-slot="worker-round-effect"
+          data-differs={roundDiffers ? 'true' : 'false'}
+          role={roundDiffers ? 'status' : undefined}
+          className={
+            roundDiffers
+              ? 'inline-flex max-w-full min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 text-xs leading-5 text-[var(--fg-primary)]'
+              : 'min-w-0 px-1 text-xs leading-5 text-[var(--fg-secondary)]'
+          }
+        >
+          <span className="truncate">
+            {activeRound.fact}
+            {roundDiffers ? t('chat.taskRoundUnchanged') : ''}
+          </span>
+        </span>
+      ) : null}
+    </div>
   );
 }
 

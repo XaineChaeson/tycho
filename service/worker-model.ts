@@ -1,7 +1,7 @@
 import { ADAPTERS } from '../adapters/all.ts';
 import { tooOld, versionOf } from '../adapters/version.ts';
 import { machineAllowed, type Login, type Machine } from '../runner/snapshot.ts';
-import type { RouterModel } from '../shared/router-model.ts';
+import type { RouterModel, WorkerPendingRound } from '../shared/router-model.ts';
 import type { Executors } from '../adapters/types.ts';
 import { resolveTier } from '../shared/tiers.ts';
 import { parseTaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
@@ -15,6 +15,26 @@ import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { inForce } from './settings.ts';
 
+function parseModelJson(raw: string | null | undefined): RouterModel | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as RouterModel | null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameWorkerModel(a: RouterModel | null, b: RouterModel | null): boolean {
+  return (a?.executor ?? null) === (b?.executor ?? null)
+    && (a?.model ?? null) === (b?.model ?? null)
+    && (a?.effort ?? null) === (b?.effort ?? null);
+}
+
+const QUEUED_INPUT_ACTIONS = "'task.continue','task.rework','input.add','approval.answer','approval.auto_proceed'";
+const LIFECYCLE_ACTIONS =
+  "'run.create','task.queue','task.resume','task.wake','task.early_failover','task.auto_continue','task.rework','task.hold','task.revert_ready','approval.answer','approval.auto_proceed'";
+
 export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
   function workerModel(task: string): RouterModel | null {
     const row = db.get<{ detail_json: string }>(
@@ -24,26 +44,77 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
     return row ? JSON.parse(row.detail_json).selection : null;
   }
   const queued = `(SELECT json_extract(c.detail_json,'$.worker_model') FROM change c
-        WHERE c.task_id=i.task_id AND c.action IN ('task.continue','task.rework','input.add')
+        WHERE c.task_id=i.task_id AND c.action IN (${QUEUED_INPUT_ACTIONS})
         AND json_extract(c.detail_json,'$.input_id')=i.id ORDER BY c.seq DESC LIMIT 1) model
       FROM input i WHERE i.task_id=? AND i.state='queued' ORDER BY i.rowid`;
+  function runWorkerModel(task: string, runId: string | null): RouterModel | null {
+    const row = runId
+      ? db.get<{ model: string | null }>("SELECT json_extract(snapshot_json,'$.worker_model') model FROM run WHERE id=?", runId)
+      : db.get<{ model: string | null }>("SELECT json_extract(snapshot_json,'$.worker_model') model FROM run WHERE task_id=? ORDER BY rowid DESC LIMIT 1", task);
+    return parseModelJson(row?.model);
+  }
+  function pendingUnattached(task: string): { selection: RouterModel | null; source: 'queue' | 'resume' | 'retry'; strict: boolean } | null {
+    const row = db.get<{ action: string; run_id: string | null; model: string | null }>(
+      `SELECT action, run_id, json_extract(detail_json,'$.worker_model') model FROM change
+       WHERE task_id=? AND (action IN (${LIFECYCLE_ACTIONS}) OR (action='task.continue' AND json_extract(detail_json,'$.input_id') IS NULL))
+       ORDER BY seq DESC LIMIT 1`,
+      task,
+    );
+    if (!row) return null;
+    if (row.action === 'task.queue') {
+      const selection = parseModelJson(row.model);
+      return { selection, source: 'queue', strict: selection !== null };
+    }
+    if (row.action === 'task.resume') {
+      return { selection: parseModelJson(row.model), source: 'resume', strict: false };
+    }
+    if (row.action === 'task.continue' || row.action === 'task.early_failover' || row.action === 'task.wake') {
+      return { selection: runWorkerModel(task, row.run_id), source: 'retry', strict: true };
+    }
+    return null;
+  }
+  function resolveBatch(task: string): { inputs: { id: string; text: string }[]; selection: RouterModel | null; source: WorkerPendingRound['source'] } {
+    const rows = db.all<{ id: string; text: string; model: string | null }>('SELECT i.id,i.text,' + queued, task);
+    const pending = pendingUnattached(task);
+    if (pending && (rows.length === 0 || pending.strict)) {
+      const inputs: { id: string; text: string }[] = [];
+      for (const row of rows) {
+        if (!sameWorkerModel(parseModelJson(row.model), pending.selection)) break;
+        inputs.push({ id: row.id, text: row.text });
+      }
+      return { inputs, selection: pending.selection, source: pending.source };
+    }
+    if (rows.length > 0) {
+      const selection = parseModelJson(rows[0]!.model);
+      const inputs: { id: string; text: string }[] = [];
+      for (const row of rows) {
+        if (!sameWorkerModel(parseModelJson(row.model), selection)) break;
+        inputs.push({ id: row.id, text: row.text });
+      }
+      return { inputs, selection, source: 'input' };
+    }
+    return { inputs: [], selection: null, source: 'queue' };
+  }
   function workerSelection(task: string) {
-    const model = db.get<{ model: string | null }>('SELECT ' + queued + ' LIMIT 1', task)?.model;
-    return model ? (JSON.parse(model) as RouterModel) : null;
+    return resolveBatch(task).selection;
   }
   function workerBatch(task: string) {
-    const rows = db.all<{ id: string; text: string; model: string | null }>('SELECT i.id,i.text,' + queued, task);
-    const model = rows[0]?.model;
-    const inputs: { id: string; text: string }[] = [];
-    for (const row of rows) {
-      if (row.model !== model) break;
-      inputs.push({ id: row.id, text: row.text });
-    }
-    return { inputs, selection: model ? (JSON.parse(model) as RouterModel) : null };
+    const { inputs, selection } = resolveBatch(task);
+    return { inputs, selection };
+  }
+  function workerPendingRound(task: string): WorkerPendingRound {
+    const { inputs, selection, source } = resolveBatch(task);
+    return { selection, input_count: inputs.length, source };
+  }
+  function queuedInputModels(task: string): Map<string, RouterModel | null> {
+    const rows = db.all<{ id: string; model: string | null }>('SELECT i.id,' + queued, task);
+    return new Map(rows.map((row) => [row.id, parseModelJson(row.model)]));
   }
   return {
     workerSelection,
     workerBatch,
+    workerPendingRound,
+    queuedInputModels,
     workerModel,
     setWorkerModel(task: string, raw: unknown, ctx: Ctx) {
       write(() => {

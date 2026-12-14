@@ -5429,7 +5429,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const task = loadTask(taskId);
         requireState(task, ['draft'], '入队');
         moveTask(taskId, 'queued');
-        writeChange(db, 'task.queue', ctx, { taskId });
+        writeChange(db, 'task.queue', ctx, { taskId }, { worker_model: worker.workerModel(taskId) ?? undefined });
       });
     },
 
@@ -5458,7 +5458,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         requireNoActiveRun(task, '继续');
         moveTask(taskId, 'queued');
-        writeChange(db, 'task.resume', ctx, { taskId }, { from: task.state });
+        writeChange(db, 'task.resume', ctx, { taskId }, { from: task.state, worker_model: worker.workerModel(taskId) ?? undefined });
       });
     },
 
@@ -8242,7 +8242,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           project_id: task.project_id,
           task_id: task.id,
         });
-        writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, via });
+        writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, input_id: inputId, via, worker_model: worker.workerModel(task.id) ?? undefined });
         return { status: 'accepted', input_id: inputId };
       });
     },
@@ -8443,9 +8443,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               auto_proceeded: true,
             });
             writeChange(db, 'approval.auto_proceed', TIMER, { taskId: task.id }, {
-              approval_id: approval.id,
+              approval_id: approval.id, input_id: inputId,
               project_id: task.project_id,
-              answers,
+              answers, worker_model: worker.workerModel(task.id) ?? undefined,
             });
             proceeded.push(approval.id);
             continue;

@@ -1,4 +1,5 @@
-import {ChatChoice} from './chat/chat-choice';
+import type { RouterModel } from '@shared/router-model';
+import { ChatChoice } from './chat/chat-choice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Send } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -216,6 +217,7 @@ function Detail({
   const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [savedPickerModel, setSavedPickerModel] = useState<RouterModel | null | undefined>(undefined);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const liveStreamRef = useRef<HTMLElement | null>(null);
   const deliverablesRef = useRef<HTMLDivElement | null>(null);
@@ -259,6 +261,23 @@ function Detail({
   }, [runs, selectedRunId]);
 
   const liveRun = useMemo(() => runs.findLast((run) => run.state !== 'ended') ?? null, [runs]);
+  const taskInputs = taskDetail.data?.inputs ?? [];
+  const queuedInputCount = useMemo(() => taskInputs.filter((i) => i.state === 'queued').length, [taskInputs]);
+  const showQueuedModel = useMemo(
+    () => Boolean(
+      (savedPickerModel !== undefined ? savedPickerModel : taskDetail.data?.worker_model)
+      ?? taskDetail.data?.queued_round?.selection,
+    ) || taskInputs.some((i) => i.state === 'queued' && i.worker_model != null),
+    [savedPickerModel, taskDetail.data?.worker_model, taskDetail.data?.queued_round?.selection, taskInputs],
+  );
+  const workerContext = useMemo(() => ({
+    liveRun: liveRun
+      ? { round: runs.indexOf(liveRun) + 1, executor: liveRun.executor, worker_receipt: liveRun.worker_receipt }
+      : null,
+    queuedRound: task?.state === 'queued' ? (taskDetail.data?.queued_round ?? null) : null,
+    queuedInputCount,
+    onSaved: setSavedPickerModel,
+  }), [liveRun, runs, task?.state, taskDetail.data?.queued_round, queuedInputCount]);
   const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching' || Boolean(liveRun);
   useEffect(() => {
     if (!isRunning) return undefined;
@@ -568,9 +587,10 @@ function Detail({
                   task={task}
                   run={activeRun}
                   runs={runs}
-                  inputs={taskDetail.data?.inputs ?? []}
+                  inputs={taskInputs}
                   round={activeRun ? runs.indexOf(activeRun) + 1 : 0}
                   hideQueued={runs.length > 0}
+                  showQueuedModel={showQueuedModel}
                 />
               ) : null}
 
@@ -643,7 +663,7 @@ function Detail({
                 taskId={taskId}
                 detail={taskDetail.data}
                 runs={runs}
-                inputs={taskDetail.data?.inputs ?? []}
+                inputs={taskInputs}
                 activeRun={activeRun}
                 liveRun={liveRun}
                 liveSite={site}
@@ -657,6 +677,7 @@ function Detail({
                 registerRoundElement={registerRoundElement}
                 nowMs={nowMs}
                 sectionRef={(el) => { liveStreamRef.current = el; }}
+                showQueuedModel={showQueuedModel}
               />
             </PageScroll>
 
@@ -670,7 +691,11 @@ function Detail({
                 className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
               >
                 {quote && <V1Button size="xs" type="button" onClick={() => { setFollowUp(prev => [prev, quote].filter(Boolean).join('\n')); setQuote(''); }}>{t('v1.w2.quote')}</V1Button>}
-                <div><ChatChoice key={task.id} url={`/api/tasks/${encodeURIComponent(task.id)}/chat-model`}/></div>
+                <ChatChoice
+                  key={task.id}
+                  url={`/api/tasks/${encodeURIComponent(task.id)}/chat-model`}
+                  workerContext={workerContext}
+                />
                 {followUpError ? (
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}
