@@ -6,7 +6,7 @@
 
 ## 受理和执行
 
-聊天和任务共用紧凑按钮（控制台由 `useChatModelChoice` 与 `useTaskModelChoice` 解耦维护各自状态，共用薄展示壳）。浏览执行器不写入。选定写入当前话题或任务覆盖，恢复默认移除覆盖。任务选模经单写源存储适配层 `service/worker-model-storage.ts` 维护当前选择、单调 `model_selection_version`、待发无附着轮次及每条排队输入的 `kind` 与冻结 `worker_model`（当 v72 正式列就绪时直读直写原生列、零 `change` 扫描；v71 过渡期经单任务 `setting` 键值原子落账，不额外写入 `change`）。主人消息与任务补充受理时冻结选择，只有选择一致的输入才可合并；决策回答（`approval.answer` / `auto_proceed`）与决策改选（`approval.override`）写入带冻结选择的输入并在解阻首轮优先领跑，定时唤醒（`task.wake`）仅切回 `queued`、绝不改写冻结选择或插入空轮次；撤回/删光由返工或自动续跑带入的最后一条排队输入时按原状态回退而不触发空默认轮。任务写操作支持 `expected_model_version` 乐观并发校验（冲突返 `409 MODEL_SELECTION_STALE`，旧客户端省略时保留兼容并附加 `X-Tycho-Model-Cas: legacy_unverified` 响应头），恢复挂起任务显式指定与已有排队输入冲突的模型时返 `409 MODEL_BATCH_CONFLICT`（除非明确传 `override_queued_inputs: true`）。派发器起 Run 前把预期批次指纹（`expectedInputIdsHash`、`expectedSelectionHash`）送入 `createRun` 事务复验，阻断竞态漂移。运行中不切换，队头失配时等待，恢复默认只影响之后的新输入。主动开新话题清空选择。目录按授权、绑定、位置、版本和适配器渲染校验复查，固定登录与订阅不跨界，额度替换必须满足显式组合。没有声明并可回读的速度能力就隐藏，沿用原策略。
+聊天和任务共用紧凑按钮（控制台由 `useChatModelChoice` 与 `useTaskModelChoice` 解耦维护各自状态，共用薄展示壳）。浏览执行器不写入。选定写入当前话题或任务覆盖，恢复默认移除覆盖。话题选择沿用 `setting` 并随 `router_segment.model_selection_version` 做乐观并发校验，消息受理或指派时写入 `message.router_model_json` 并保留 `message.attempt_seq`（初始 `0` 不代表已尝试）；任务选择、版本、待发无附着轮次及每条排队输入的 `kind` 与冻结 `worker_model` 按[账本 v72](ledger-v72.md)经 `service/worker-model-storage.ts` 在原事务直读直写原生列（零 `change` 扫描），`change` 保留审计，旧选择没有执行器时沿用原绑定。主人消息与任务补充受理时冻结选择，只有选择一致的输入才可合并；决策回答（`approval.answer` / `approval.auto_proceed`）与决策改选（`approval.override`）写入带冻结选择的输入并在解阻首轮优先领跑，定时唤醒（`task.wake`）仅切回 `queued`、绝不改写冻结选择或插入空轮次；撤回/删光由返工或自动续跑带入的最后一条排队输入时按原状态回退而不触发空默认轮。话题与任务写操作支持 `expected_model_version` 乐观并发校验（冲突返 `409 MODEL_SELECTION_STALE`，省略时保留兼容并返回 `model_cas: 'legacy_unverified'` 及 `X-Tycho-Model-Cas: legacy_unverified` 响应头），恢复挂起任务显式指定与已有排队输入冲突的模型时返 `409 MODEL_BATCH_CONFLICT`（除非明确传 `override_queued_inputs: true`）。派发器起 Run 前把预期批次指纹（`expectedInputIdsHash`、`expectedSelectionHash`）送入 `createRun` 事务复验，阻断竞态漂移。运行中不切换，队头失配时等待，恢复默认只影响之后的新输入。主动开新话题清空选择。目录按授权、绑定、位置、版本和适配器渲染校验复查，固定登录与订阅不跨界，额度替换必须满足显式组合。没有声明并可回读的速度能力就隐藏，沿用原策略。
 
 当前可写话题的 conversation 与 new-topic 响应把 model_selection 和段号一起交给控制台，复用现有作用域选择。null 表示跟随默认，缺字段表示未确认。首次创建段之前，段号可以为 null，已指定的选择仍然有效。历史段不附当前选择，旧消息保留当时的请求和运行回执。项目和分管的 model_view 没有话题归属，不能用作新话题的选择。
 
@@ -16,7 +16,7 @@
 
 兼容时续接，切换执行器或权限域时重建。沿用项目会话设计的恢复材料预算，近期问答最多 12 条、12 KiB，问答与方案依据各不超过总额四分之一。已关联的话题按相同权限进入原有查询，原文、操作与收讫证据仍按原消息核对。恢复材料与按需续读共用同一份已提交记录。按项目和分管核对任务编号，并带上当前脱敏短标题，避免仅凭顺序猜测已结束任务的归属。标题超过 256 字节或预算紧张时先舍标题，保留原答复和收讫证据。汇报时分别说明任务现状和工具返回是否收到，收讫不明须明说，不能据此推断任务未提交。新输入只交付一次，未知操作先核对。远程停止继续使用持久补停和退出证据。任务使用原有快照、历史回执、未送达输入和来源租约。
 
-无建表和删表。回退前停止受理并排空显式选择的输入，解除关联、清除覆盖、备份账本，再切回兼容版本。旧程序不解释新选择，不能在还有冻结输入时直接切换。保留变更记录供复查。
+回退前停止受理，核对在途轮次与已冻结输入。按[运维手册](../guide/operations.md)隔离恢复，保留升级后新增记录。旧程序不解释新选择，不能在还有冻结输入时直接切换。保留变更记录供复查。
 
 ## 隔离验收
 

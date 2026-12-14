@@ -7,6 +7,14 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 <span id="step-system"></span>
 
+## Rehearse a host upgrade
+
+Before moving from ledger v71 to v72, keep a full backup with its snapshot objects. Put an offline copy and an empty rehearsal directory outside the data directory and separate from each other. From the source root run the following command.
+
+`node scripts/rehearse-ledger-v71.ts --source /offline/ledger.db --workdir /trial`
+
+Upgrading directly from v71 saves `ledger.before-v72.db`. Before rollback, stop the host, reconcile active runs and pending stops, and preserve the upgraded database. Validate the old copy with its matching program in a separate empty directory. Never overwrite later writes. Reconcile uncertain differences first.
+
 ## Find a system setting
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.

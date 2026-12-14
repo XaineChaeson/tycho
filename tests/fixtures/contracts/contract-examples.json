@@ -1,0 +1,598 @@
+{
+  "$schema_version": "tycho-architecture-contract-examples/v1",
+  "generated_for_task": "01M9SRFSAYGN9YNYJTTSFKJVGC",
+  "baseline_commit": "34d816bb",
+  "purpose": "Pure-data golden request/event/assertion fixtures for parallel implementation teams (WP0-WP5). Zero external credentials, zero live host/SSH/vendor side effects.",
+  "suites": {
+    "session_turn_batching": [
+      {
+        "id": "S-01-approval-override-freezes-model",
+        "covers": ["#224 counterexample A", "explicit selection freeze on approval.override"],
+        "kind": "positive",
+        "initial_state": {
+          "task_id": "task_01",
+          "task_state": "held",
+          "task_revision": 3,
+          "current_model_selection": { "executor": "codex", "model": "tier-standard-custom", "effort": "high" },
+          "model_selection_version": 2,
+          "queued_inputs": [],
+          "pending_unattached": null
+        },
+        "request": {
+          "action": "approval.override",
+          "approval_id": "appr_01",
+          "expected_task_revision": 3,
+          "expected_model_version": 2,
+          "input_id": "inp_ov_1",
+          "text": "Override: proceed with narrower scope"
+        },
+        "expected": {
+          "status": 200,
+          "frozen_input_model": { "executor": "codex", "model": "tier-standard-custom", "effort": "high" },
+          "resolved_batch": {
+            "inputs": ["inp_ov_1"],
+            "selection": { "executor": "codex", "model": "tier-standard-custom", "effort": "high" },
+            "source": "input",
+            "locked": true
+          }
+        }
+      },
+      {
+        "id": "S-02-task-wake-never-overwrites-or-injects-empty-round",
+        "covers": ["#224 counterexample B", "zero-input prevention on task.wake"],
+        "kind": "negative_regression",
+        "initial_state": {
+          "task_id": "task_02",
+          "task_state": "waiting_timer",
+          "task_revision": 2,
+          "last_run_model": null,
+          "queued_inputs": [
+            { "id": "inp_1", "kind": "followup", "worker_model": { "executor": "claude", "model": "sonnet-next" } }
+          ],
+          "pending_unattached": { "source": "queue", "selection": { "executor": "claude", "model": "sonnet-next" }, "strict": true }
+        },
+        "event": {
+          "action": "task.wake",
+          "wake_id": "wake_01"
+        },
+        "expected": {
+          "next_task_state": "queued",
+          "resolved_batch": {
+            "inputs": ["inp_1"],
+            "selection": { "executor": "claude", "model": "sonnet-next" },
+            "source": "input",
+            "locked": true
+          },
+          "forbid_empty_round_ahead_of_inputs": true
+        }
+      },
+      {
+        "id": "S-03-approval-answer-atomically-leads-unblock-round",
+        "covers": ["#224 counterexample C", "waiting_person followup + different-model approval.answer"],
+        "kind": "positive",
+        "initial_state": {
+          "task_id": "task_03",
+          "task_state": "waiting_person",
+          "task_revision": 4,
+          "queued_inputs": [
+            { "id": "inp_pre", "kind": "followup", "worker_model": { "executor": "claude", "model": "m1" } }
+          ]
+        },
+        "request": {
+          "action": "approval.answer",
+          "approval_id": "appr_03",
+          "input_id": "inp_appr",
+          "text": "Approved option B",
+          "worker_model": { "executor": "codex", "model": "m2" }
+        },
+        "expected": {
+          "next_task_state": "queued",
+          "resolved_batch": {
+            "inputs": ["inp_appr"],
+            "selection": { "executor": "codex", "model": "m2" },
+            "source": "approval",
+            "locked": true
+          },
+          "remaining_queued_inputs": ["inp_pre"],
+          "approval_answer_must_be_in_first_round": true
+        }
+      },
+      {
+        "id": "S-04-delete-all-rework-inputs-reverts-instead-of-empty-default-run",
+        "covers": ["#224 counterexample D", "zero-input fallback guard"],
+        "kind": "negative_regression",
+        "initial_state": {
+          "task_id": "task_04",
+          "task_state": "queued",
+          "entry_reason": "task.rework",
+          "return_state_when_empty": "ready",
+          "queued_inputs": [
+            { "id": "inp_rw", "kind": "rework", "worker_model": { "executor": "codex", "model": "m1" } }
+          ],
+          "pending_unattached": null
+        },
+        "request": {
+          "action": "input.delete",
+          "input_id": "inp_rw"
+        },
+        "expected": {
+          "next_task_state": "ready",
+          "resolved_batch": null,
+          "forbid_empty_default_run": true
+        }
+      },
+      {
+        "id": "S-05-concurrent-model-put-vs-continue-cas-conflict",
+        "covers": ["#224 counterexample F", "concurrent arrival CAS"],
+        "kind": "negative",
+        "initial_state": {
+          "task_id": "task_05",
+          "task_state": "queued",
+          "model_selection_version": 5,
+          "current_model_selection": { "executor": "codex", "model": "m2" }
+        },
+        "request": {
+          "action": "task.continue",
+          "expected_model_version": 4,
+          "text": "Please also update docs"
+        },
+        "expected": {
+          "status": 409,
+          "error_code": "MODEL_SELECTION_STALE"
+        }
+      },
+      {
+        "id": "S-06-resume-explicit-model-conflicts-with-preexisting-different-input",
+        "covers": ["#224 counterexample E", "no silent swallow of explicit resume selection"],
+        "kind": "negative",
+        "initial_state": {
+          "task_id": "task_06",
+          "task_state": "held",
+          "queued_inputs": [
+            { "id": "inp_old", "kind": "followup", "worker_model": { "executor": "claude", "model": "m1" } }
+          ]
+        },
+        "request": {
+          "action": "task.resume",
+          "explicit_selection": { "executor": "codex", "model": "m2" },
+          "override_queued_inputs": false
+        },
+        "expected": {
+          "status": 409,
+          "error_code": "MODEL_BATCH_CONFLICT"
+        }
+      },
+      {
+        "id": "S-07-process-stream-isolates-final-draft-and-attempt-seq",
+        "covers": ["#227 c3ef0204 text_delta eviction", "retry TurnEntry contamination", "terminal publish ordering"],
+        "kind": "positive",
+        "scenario": {
+          "turn_id": "msg_100",
+          "attempt_1": {
+            "attempt_seq": 1,
+            "placement": "machine",
+            "remote_turn_id": "rt_1",
+            "events": [
+              { "channel": "process", "kind": "tool.start", "id": "t1", "name": "read_file" },
+              { "channel": "process", "kind": "tool.end", "id": "t1", "ok": true }
+            ],
+            "outcome": "transient_retry"
+          },
+          "attempt_2": {
+            "attempt_seq": 2,
+            "placement": "host",
+            "remote_turn_id": null,
+            "events": [
+              { "channel": "process", "kind": "tool.start", "id": "t2", "name": "list_tasks" },
+              { "channel": "process", "kind": "tool.end", "id": "t2", "ok": true },
+              { "channel": "final_draft", "kind": "text_delta", "chunks": 600 }
+            ],
+            "final_reply_text": "All tasks inspected.",
+            "outcome": "completed"
+          },
+          "ring_capacity": 500
+        },
+        "expected": {
+          "active_attempt_seq": 2,
+          "remote_turn_id_cleared": true,
+          "attempt_1_events_excluded": true,
+          "process_ring_count": 2,
+          "process_ring_dropped": 0,
+          "tools_preserved": ["t2"],
+          "final_reply_authoritative_source": "message.final",
+          "publish_order": ["process.markEnded", "message.terminal"]
+        }
+      }
+    ],
+    "capability_and_fake_adapter": [
+      {
+        "id": "C-01-fake-full-adapter-passes-worker-lead-readonly-sideask",
+        "covers": ["FakeAdapter test-only registration", "zero core executor-name branching"],
+        "kind": "positive",
+        "adapter": {
+          "id": "fake-full",
+          "displayName": "Fake Full Harness",
+          "roles": { "worker": true, "lead": true, "review": true, "sideAsk": true },
+          "leadAccess": { "readonlyEnforcement": "tool_sandbox", "controllerSupported": true },
+          "routerSteer": { "supported": true, "minVersion": "1.0.0" },
+          "isolation": { "supported": true, "mechanisms": ["linux_namespace"] },
+          "mcp": { "workerInjection": true, "leadStrictVerify": true },
+          "resume": { "supported": true, "withTierChange": false },
+          "installer": { "supportedPlatforms": ["linux", "win32"], "firstInstall": true, "repair": true }
+        },
+        "checks": [
+          { "op": "worker_dispatch", "origin": "owner", "expect_allowed": true },
+          { "op": "lead_turn", "origin": "owner", "local_access": "readonly", "node_controller_cap": false, "expect_allowed": true },
+          { "op": "lead_turn", "origin": "owner", "local_access": "controller", "node_controller_cap": true, "expect_allowed": true },
+          { "op": "lead_turn", "origin": "external", "local_access": "controller", "node_controller_cap": true, "expect_effective_access": "readonly", "expect_allowed": true },
+          { "op": "external_isolated_run", "node_trusted": true, "node_mechanisms": ["linux_namespace"], "expect_decision": "isolated_native_readonly" },
+          { "op": "side_ask", "expect_allowed": true }
+        ]
+      },
+      {
+        "id": "C-02-fake-worker-only-rejects-lead-and-sideask",
+        "covers": ["role isolation", "no silent fallback to claude"],
+        "kind": "negative",
+        "adapter": {
+          "id": "fake-worker-only",
+          "displayName": "Fake Worker Only",
+          "roles": { "worker": true, "lead": false, "review": true, "sideAsk": false },
+          "leadAccess": { "readonlyEnforcement": "none", "controllerSupported": false },
+          "routerSteer": { "supported": false, "reason": "worker-only" },
+          "isolation": { "supported": false, "mechanisms": [] },
+          "mcp": { "workerInjection": false, "leadStrictVerify": false },
+          "resume": { "supported": false, "withTierChange": false },
+          "installer": { "supportedPlatforms": [], "firstInstall": false, "repair": false }
+        },
+        "checks": [
+          { "op": "lead_turn", "origin": "owner", "local_access": "readonly", "expect_allowed": false, "expect_code": "ROLE_NOT_ALLOWED" },
+          { "op": "side_ask", "expect_allowed": false, "expect_code": "CAPABILITY_UNSUPPORTED" },
+          { "op": "external_isolated_run", "node_trusted": true, "node_mechanisms": ["linux_namespace"], "expect_decision": "suspend_unisolated" }
+        ]
+      },
+      {
+        "id": "C-03-fake-lead-no-controller-fails-closed-even-if-node-supports",
+        "covers": ["adapter x node capability intersection", "#178 controller gap"],
+        "kind": "negative",
+        "adapter": {
+          "id": "fake-readonly-lead",
+          "displayName": "Fake Readonly Lead",
+          "roles": { "worker": true, "lead": true, "review": false, "sideAsk": true },
+          "leadAccess": { "readonlyEnforcement": "tool_sandbox", "controllerSupported": false },
+          "routerSteer": { "supported": false, "reason": "single-turn" },
+          "isolation": { "supported": false, "mechanisms": [] },
+          "mcp": { "workerInjection": true, "leadStrictVerify": true },
+          "resume": { "supported": true, "withTierChange": false },
+          "installer": { "supportedPlatforms": [], "firstInstall": false, "repair": false }
+        },
+        "checks": [
+          { "op": "lead_turn", "origin": "owner", "local_access": "controller", "node_controller_cap": true, "expect_allowed": false, "expect_code": "ACCESS_MODE_UNSUPPORTED" },
+          { "op": "lead_turn", "origin": "owner", "local_access": "readonly", "node_controller_cap": false, "expect_allowed": true }
+        ]
+      },
+      {
+        "id": "C-04-unknown-executor-fails-closed-everywhere",
+        "covers": ["unknown capability rejection", "authorizeNodeExecution null fail-open fix", "ownLoginHere unknown fix"],
+        "kind": "negative",
+        "executor_id": "unknown-unregistered-exec",
+        "checks": [
+          { "op": "external_isolated_run", "node_trusted": true, "node_mechanisms": ["linux_namespace"], "expect_decision": "suspend_unisolated" },
+          { "op": "lead_turn", "origin": "owner", "local_access": "readonly", "expect_allowed": false, "expect_code": "EXECUTOR_UNKNOWN" },
+          { "op": "side_ask", "expect_allowed": false, "expect_code": "EXECUTOR_UNKNOWN" },
+          { "op": "own_login_probe", "installed": true, "logged_in": null, "expect_usable": false },
+          { "op": "tier_check", "expect_allowed": false, "expect_code": "EXECUTOR_UNKNOWN" }
+        ]
+      }
+    ],
+    "origin_device_and_replacement": [
+      {
+        "id": "O-01-revoked-desktop-device-cannot-resurrect",
+        "covers": ["#225/#226 1c0de20a P0 revoke resurrection defect"],
+        "kind": "negative",
+        "device_record": {
+          "install_id": "inst_stolen_laptop",
+          "secret_hash": "sha256:aaa",
+          "revoked_at": "2026-12-14T08:00:00Z",
+          "bound_session_ids": []
+        },
+        "request": {
+          "action": "desktop.bind.complete",
+          "install_id": "inst_stolen_laptop",
+          "secret_hash": "sha256:aaa"
+        },
+        "expected": {
+          "status": 403,
+          "error_code": "DEVICE_REVOKED",
+          "must_stay_revoked": true
+        }
+      },
+      {
+        "id": "O-02-verified-origin-never-implies-execution-target-or-project-grant",
+        "covers": ["origin vs target separation", "device registration vs execution authorization"],
+        "kind": "positive",
+        "message_origin": {
+          "kind": "desktop",
+          "install_id": "inst_home_win",
+          "verified": true,
+          "linked_machine_uid": "mach_home_win",
+          "machine_connected": true
+        },
+        "project_policy": {
+          "authorized_machine_uids": ["mach_work_linux"],
+          "default_machine_uid": "mach_work_linux"
+        },
+        "request": {
+          "action": "create_task",
+          "explicit_machine_uid": null,
+          "owner_intent_run_on_origin": true
+        },
+        "expected": {
+          "origin_authorized_as_target": false,
+          "allow_silent_fallback_to_default": false,
+          "error_code": "ORIGIN_MACHINE_NOT_AUTHORIZED"
+        }
+      },
+      {
+        "id": "O-03-steer-mixed-origins-never-spoof-head-origin",
+        "covers": ["1c0de20a steer forwardedOriginOf spoofing defect"],
+        "kind": "negative_regression",
+        "turn_messages": [
+          { "message_id": "m1", "origin": { "kind": "desktop", "machine_uid": "mach_a", "verified": true } },
+          { "message_id": "m2", "origin": { "kind": "web_browser", "machine_uid": null, "verified": true } }
+        ],
+        "tool_call_trigger_message_id": "m2",
+        "expected": {
+          "forwarded_origin_kind": "web_browser",
+          "forwarded_machine_uid": null,
+          "same_machine_with_mach_a": false
+        }
+      },
+      {
+        "id": "R-01-replacement-apply-rejects-mutated-decision-despite-same-db-state",
+        "covers": ["73e26789 P0 plan_fingerprint omission defect"],
+        "kind": "negative",
+        "preview_plan": {
+          "plan_id": "plan_01",
+          "state_fingerprint": "sha256:state_1",
+          "decision": {
+            "mode": "replace",
+            "old_uid": "mach_old",
+            "target_uid": "mach_new",
+            "retire_old": false,
+            "project_ids": ["proj_1"],
+            "source_decisions": [{ "project_id": "proj_1", "source_id": "src_1", "action": "remap", "path": "/repo-a" }],
+            "sole_machine_decisions": []
+          }
+        },
+        "apply_request": {
+          "plan_id": "plan_01",
+          "idempotency_key": "idem_01",
+          "override_decision": {
+            "retire_old": true,
+            "source_decisions": [{ "project_id": "proj_1", "source_id": "src_1", "action": "remove" }]
+          }
+        },
+        "expected": {
+          "status": 409,
+          "error_code": "PLAN_DECISION_MISMATCH"
+        }
+      },
+      {
+        "id": "R-02-replacement-forbids-implicit-migration-of-logins-trust-controller-placement",
+        "covers": ["73e26789 P0 silent controller inheritance & raw SQL placement bypass"],
+        "kind": "negative_regression",
+        "old_machine": {
+          "uid": "mach_old",
+          "has_machine_login": true,
+          "has_isolation_trust": true,
+          "linked_desktop_client": "inst_1",
+          "referenced_by_placement": [
+            { "scope": "project:proj_1", "placement_mode": "machine", "local_access": "controller" }
+          ]
+        },
+        "replacement_apply": {
+          "mode": "replace",
+          "old_uid": "mach_old",
+          "target_uid": "mach_new",
+          "retire_old": true
+        },
+        "expected": {
+          "migrated_machine_logins": 0,
+          "migrated_isolation_trust": false,
+          "migrated_desktop_binding": false,
+          "direct_placement_sql_allowed": false,
+          "target_inherited_controller": false,
+          "retire_blocked_until_placement_l2": true,
+          "required_placement_action": "agent.placement.set",
+          "required_placement_risk_level": "L2"
+        }
+      },
+      {
+        "id": "R-03-replacement-idempotency-replay-vs-conflict",
+        "covers": ["73e26789 idempotency binding"],
+        "kind": "positive",
+        "committed_plan": {
+          "plan_id": "plan_02",
+          "idempotency_key": "idem_02",
+          "decision_hash": "sha256:dec_2"
+        },
+        "same_retry": { "plan_id": "plan_02", "idempotency_key": "idem_02", "decision_hash": "sha256:dec_2" },
+        "mutated_retry": { "plan_id": "plan_03", "idempotency_key": "idem_02", "decision_hash": "sha256:dec_3" },
+        "expected": {
+          "same_retry_status": 200,
+          "same_retry_replay": true,
+          "mutated_retry_status": 409,
+          "mutated_retry_code": "IDEMPOTENCY_CONFLICT"
+        }
+      }
+    ],
+    "diagnostics_repair_and_recovery": [
+      {
+        "id": "M-01-unconfirmed-receipt-never-resends-and-offline-never-burns-query-budget",
+        "covers": ["unconfirmed no-resend", "#228 offline query budget bug"],
+        "kind": "negative_regression",
+        "attempt": {
+          "attempt_id": "att_01",
+          "machine_uid": "mach_win_1",
+          "executor": "codex",
+          "state": "reconciling",
+          "sent_status_queries": 0,
+          "max_status_queries": 2
+        },
+        "events": [
+          { "kind": "poll_tick", "node_connected": false },
+          { "kind": "poll_tick", "node_connected": false },
+          { "kind": "poll_tick", "node_connected": false },
+          { "kind": "user_retry_click", "request_id": "req_dup" },
+          { "kind": "poll_tick", "node_connected": true, "status_reply": { "pending": true, "manual_check": true } }
+        ],
+        "expected": {
+          "resend_apply_command_count": 0,
+          "sent_status_queries_after_offline_ticks": 0,
+          "sent_status_queries_after_reconnect": 1,
+          "can_still_reconcile_on_reconnect": true,
+          "final_state": "reconciling"
+        }
+      },
+      {
+        "id": "M-02-direct-and-assisted-share-slot-and-proposal-never-swallows-as-applied",
+        "covers": ["#228 P0 approveRecovery swallowing active direct job as applied"],
+        "kind": "negative",
+        "active_attempt": {
+          "attempt_id": "att_direct_1",
+          "slot_key": "mach_win_1::codex",
+          "channel": "direct",
+          "state": "updating"
+        },
+        "proposal_approve": {
+          "proposal_id": "prop_assist_1",
+          "slot_key": "mach_win_1::codex",
+          "channel": "assisted_ssh"
+        },
+        "expected": {
+          "status": 409,
+          "error_code": "ATTEMPT_IN_PROGRESS",
+          "proposal_marked_applied": false
+        }
+      },
+      {
+        "id": "M-03-reregistered-machine-uid-never-deadlocks-slot",
+        "covers": ["#227/#228 P0 same-name reregistration deadlock"],
+        "kind": "negative_regression",
+        "old_attempt": {
+          "attempt_id": "att_old_uid",
+          "machine_id": "win-desk",
+          "machine_uid": "uid_1",
+          "executor": "codex",
+          "state": "reconciling"
+        },
+        "new_registration": {
+          "machine_id": "win-desk",
+          "machine_uid": "uid_2",
+          "boot_epoch": 1
+        },
+        "request": {
+          "action": "executor.repair.start",
+          "machine_uid": "uid_2",
+          "executor": "codex"
+        },
+        "expected": {
+          "old_attempt_terminated_reason": "registration_changed",
+          "new_attempt_allowed": true,
+          "slot_key": "uid_2::codex"
+        }
+      },
+      {
+        "id": "M-04-recheck-pass-recovers-original-task-at-most-once",
+        "covers": ["recheck pass recovers original task once", "duplicate poll/recheck idempotency"],
+        "kind": "positive",
+        "task": {
+          "task_id": "task_win_1",
+          "state": "held",
+          "revision": 2,
+          "blocked_layer": "executor_env_error",
+          "blocked_epoch": 1,
+          "auto_recover_on_recheck": true,
+          "recovery_consumed_epoch": null
+        },
+        "recheck_events": [
+          { "event_id": "ev_1", "machine_uid": "mach_win_1", "executor": "codex", "installed": true, "logged_in": true, "unusable": false, "probe_failure": null, "worker_issue": null },
+          { "event_id": "ev_2", "machine_uid": "mach_win_1", "executor": "codex", "installed": true, "logged_in": true, "unusable": false, "probe_failure": null, "worker_issue": null }
+        ],
+        "expected": {
+          "recovery_transitions": 1,
+          "final_task_state": "queued",
+          "recovery_consumed_epoch": 1
+        }
+      },
+      {
+        "id": "M-05-layered-error-separation-path-vs-auth-vs-source-vs-policy",
+        "covers": ["layered failure classification", "#228 task-diagnostics & dispatch-reasons conflation fix"],
+        "kind": "positive",
+        "cases": [
+          {
+            "name": "source_git_clone_failed_with_healthy_executor",
+            "signals": { "source_error": "git_clone_auth_failed", "executor_installed": true, "logged_in": true, "probe_failure": null, "worker_issue": null, "project_paused": false },
+            "expect_layer": "source_error",
+            "expect_show_executor_repair": false
+          },
+          {
+            "name": "binary_present_runtime_missing",
+            "signals": { "source_error": null, "executor_installed": false, "logged_in": null, "probe_failure": "launch", "worker_issue": "runtime", "project_paused": false },
+            "expect_layer": "executor_env_error",
+            "expect_show_executor_repair": true,
+            "expect_not_reported_as_not_found": true
+          },
+          {
+            "name": "path_usable_but_login_failed",
+            "signals": { "source_error": null, "executor_installed": true, "logged_in": false, "probe_failure": null, "worker_issue": null, "project_paused": false },
+            "expect_layer": "auth_error",
+            "expect_show_executor_repair": false,
+            "expect_show_sign_in": true
+          },
+          {
+            "name": "project_paused_with_missing_executor",
+            "signals": { "source_error": null, "executor_installed": false, "logged_in": null, "probe_failure": "missing", "worker_issue": null, "project_paused": true },
+            "expect_layer": "policy_or_dispatch_error",
+            "expect_show_executor_repair": false
+          }
+        ]
+      },
+      {
+        "id": "M-06-ssh-assist-gate-rejects-untrusted-or-freeform-or-service-start",
+        "covers": ["trusted & authorized SSH/SFTP gate", "no remote shell / no service start", "local bootstrap fallback"],
+        "kind": "negative",
+        "cases": [
+          {
+            "name": "untrusted_helper_rejected",
+            "helper": { "trusted": false, "authorized_for_target": true, "config_mode": 384, "config_is_symlink": false, "host_key_pinned": true },
+            "action": { "kind": "controlled_install_trigger" },
+            "expect_allowed": false,
+            "expect_code": "HELPER_NOT_TRUSTED"
+          },
+          {
+            "name": "group_writable_assist_config_rejected",
+            "helper": { "trusted": true, "authorized_for_target": true, "config_mode": 420, "config_is_symlink": false, "host_key_pinned": true },
+            "action": { "kind": "controlled_install_trigger" },
+            "expect_allowed": false,
+            "expect_code": "HELPER_CONFIG_INSECURE_PERMISSIONS"
+          },
+          {
+            "name": "arbitrary_remote_command_or_service_start_rejected",
+            "helper": { "trusted": true, "authorized_for_target": true, "config_mode": 384, "config_is_symlink": false, "host_key_pinned": true },
+            "action": { "kind": "start_system_service" },
+            "expect_allowed": false,
+            "expect_code": "ACTION_NOT_IN_ALLOWLIST"
+          },
+          {
+            "name": "no_ssh_falls_back_to_local_minimal_bootstrap",
+            "helper": null,
+            "target_connected": false,
+            "expect_mode": "local_minimal_bootstrap",
+            "expect_remote_exec": false
+          }
+        ]
+      }
+    ]
+  }
+}

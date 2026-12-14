@@ -4,6 +4,7 @@
 // while losing native Read / tool_progress / api_retry order, leaking thinking or tool result
 // bodies over SSE/status polls, duplicate/out-of-order events across polls or reconnects,
 // unauthorized or cross-project process/result reads, and fabricating missing legacy history.
+import './loopback-net-guard.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

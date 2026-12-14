@@ -71,7 +71,7 @@ export function useLeadProcessSnapshot(
         if (lastSeq !== undefined && Number.isSafeInteger(lastSeq) && lastSeq >= 0) {
           after = lastSeq;
           params.set('after', String(lastSeq));
-          if (held.attempt_seq !== undefined) params.set('attempt', String(held.attempt_seq));
+          if (held.attempt_seq !== undefined && held.attempt_seq >= 1) params.set('attempt', String(held.attempt_seq));
         }
       }
       const queryStr = params.toString();

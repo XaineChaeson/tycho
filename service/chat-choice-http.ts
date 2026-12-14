@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { t } from '../shared/i18n.ts';
-import type { ChatIssue, RouterModelView } from '../shared/router-model.ts';
+import type { ChatIssue, ModelCAS, RouterModelView } from '../shared/router-model.ts';
 import { usesMachineCatalog } from './router-model.ts';
 import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import type { HttpOptions } from './http.ts';
@@ -11,18 +11,23 @@ import type { WorkerModelWriteOptions } from './worker-model.ts';
 import { workerView } from './worker-model-view.ts';
 import { machineReporter } from './task-route.ts';
 
+// Validates optional `expected_model_version` and emits `X-Tycho-Model-Cas: verified | legacy_unverified`.
+export function parseExpectedModelVersion(raw: unknown, response?: ServerResponse): { expectedModelVersion?: number; modelCas: ModelCAS } {
+  if (raw !== undefined) {
+    if (!Number.isInteger(raw) || (raw as number) < 0) {
+      throw new InputError('expected_model_version 要是非负整数');
+    }
+    if (response && !response.headersSent) response.setHeader('X-Tycho-Model-Cas', 'verified');
+    return { expectedModelVersion: raw as number, modelCas: 'verified' };
+  }
+  if (response && !response.headersSent) response.setHeader('X-Tycho-Model-Cas', 'legacy_unverified');
+  return { modelCas: 'legacy_unverified' };
+}
+
 // Parses optional WP1 model CAS / override fields from task/approval write bodies and marks
 // legacy clients that omit `expected_model_version` with `X-Tycho-Model-Cas: legacy_unverified`.
 export function workerModelWriteFromBody(body: Record<string, unknown>, response?: ServerResponse): WorkerModelWriteOptions {
-  let expectedModelVersion: number | undefined;
-  if (body.expected_model_version !== undefined) {
-    if (!Number.isInteger(body.expected_model_version) || (body.expected_model_version as number) < 0) {
-      throw new InputError('expected_model_version 要是非负整数');
-    }
-    expectedModelVersion = body.expected_model_version as number;
-  } else if (response && !response.headersSent) {
-    response.setHeader('X-Tycho-Model-Cas', 'legacy_unverified');
-  }
+  const { expectedModelVersion } = parseExpectedModelVersion(body.expected_model_version, response);
   if (body.override_queued_inputs !== undefined && typeof body.override_queued_inputs !== 'boolean') {
     throw new InputError('override_queued_inputs 要是布尔值');
   }
@@ -59,12 +64,13 @@ export function chatChoiceHttp(
   function inspect(id: string, url: URL): { view: RouterModelView; run?: () => Promise<boolean> } {
     const lead = scope(id, url);
     const topic = ledger.currentSegment(id, lead)?.id ?? null;
+    const version = ledger.routerModelVersion(id, lead);
     const choice = routerScopeChoice(ledger, id, lead);
     const target = read(id, lead, choice, true, true);
-    const view: RouterModelView = { ...target.model_view!, topic };
+    const view: RouterModelView = { ...target.model_view!, topic, model_selection_version: version };
     const { selection } = view;
     function unavailable(issue: ChatIssue) {
-      return { view: { selection, requested: selection ?? {}, inherited: {}, topic, issue, problem: t(issue), groups: [], models: [] } };
+      return { view: { selection, requested: selection ?? {}, inherited: {}, topic, model_selection_version: version, issue, problem: t(issue), groups: [], models: [] } };
     }
     // Queue mode has no target. In particular the host's report cannot stand in for a remote.
     if (target.mode === 'queue') {
@@ -137,7 +143,7 @@ export function chatChoiceHttp(
     return inspect(id, url).view;
   }
 
-  const project = (id: string, url: URL, body?: Record<string, unknown>): RouterModelView => {
+  const project = (id: string, url: URL, body?: Record<string, unknown>, response?: ServerResponse): RouterModelView => {
     if (!body) return inspect(id, url).view;
     const lead = scope(id, url);
     const view = () => read(id, lead, routerScopeChoice(ledger, id, lead), true, true).model_view!;
@@ -145,29 +151,39 @@ export function chatChoiceHttp(
     const result = ledger.transaction(() => {
       const current = ledger.currentSegment(id, lead)?.id ?? null;
       if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
+      let modelCas: ModelCAS | undefined;
       if (body.history !== undefined) {
         if (!current || typeof body.history !== 'string' || typeof body.link !== 'boolean')
           throw new InputError('请选择历史话题');
         ledger.linkTopic(id, lead, current, body.history, body.link, ctx);
-      } else ledger.setRouterModel(id, lead, body.selection, ctx);
+      } else {
+        const cas = parseExpectedModelVersion(body.expected_model_version, response);
+        modelCas = cas.modelCas;
+        ledger.setRouterModel(id, lead, body.selection, ctx, ...(cas.expectedModelVersion === undefined ? [] : [{ expectedModelVersion: cas.expectedModelVersion }]));
+      }
       const next = view();
       if (body.selection && next.problem) throw new InputError(next.problem);
-      return next;
+      return {
+        ...next,
+        topic: current,
+        model_selection_version: ledger.routerModelVersion(id, lead),
+        ...(modelCas === undefined ? {} : { model_cas: modelCas }),
+      };
     });
     session.kick();
     return result;
   };
-  const task = (id: string, body?: Record<string, unknown>) => {
+  const task = (id: string, body?: Record<string, unknown>, response?: ServerResponse) => {
     const row = ledger.getTask(id);
     const view = () => workerView(ledger, logins, row, machineReporter(nodes.reportedExecutors), nodes.connected, nodes.supportsIndependentReview);
     if (!body) return view();
     steady('调整任务模型');
-    const expectedModelVersion = body.expected_model_version !== undefined ? body.expected_model_version as number : undefined;
+    const { expectedModelVersion, modelCas } = parseExpectedModelVersion(body.expected_model_version, response);
     return ledger.transaction(() => {
       ledger.setWorkerModel(id, body.selection, ctx, ...(expectedModelVersion === undefined ? [] : [{ expectedModelVersion }]));
       const next = view();
       if (next.problem) throw new InputError(next.problem);
-      return next;
+      return { ...next, model_cas: modelCas };
     });
   };
   return { project, task, check };

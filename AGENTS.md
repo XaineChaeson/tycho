@@ -24,6 +24,8 @@
 - 常规重启先认领旧轮次和在途消息，按机器、池、负责人作用域隔离核实。未结束轮次占容量，派发和换机都在事务内复查，启动回执不明只核原轮。写库失败、备份恢复和归属不明全局保护。恢复按项目和分管编号核实，空值只指总控。见[重启顺序](docs/design/phase1-design.md#56-服务重启)。
 - **九条底线不删：** 启动前持久化意图、旧执行判定不在之前不重派（判定可以靠看到、机器被移除、或失联超过宽限期；之后旧执行的结果不被采用，它自己退出或在重连时被清掉）、单活跃 Run、修订绑定、原子单次结算、答复校验、写库失败停止副作用、总控进程唯一归属（每项目一个驱动进程）、输入如实记录（tycho 送去的记进快照、确定送达；机器上执行器自己的配置照常生效，只记录可能读到什么，不控制）。
 
+- [账本 v72](docs/design/ledger-v72.md) 冻结已受理选择，固定机核登记编号，同名不续权。设备和接替计划只留原主机。旧备份不得覆盖升级后写入。协议 7 缺新能力时拒绝新动作。
+
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
 - 列表每次共读机器与登录，逐项目核池和限机，侧栏不读机器。负责人与工具共用 `service/router-binding.ts`、`resolveRouterTarget`。订阅逐轮核身份、线路、授权与机器能力，固定登录标明并限原机。继承获准订阅或独立托管账号，后者只安装，保存留空。订阅核近期无错身份，未知不替换。安装授权复核上游、档位和成员。每机一条进度，完整显示「安装中」。仅停后续授权。凭任务号与一次性证明核项目、机名、登记、连接、计划、权限、账号和新报告。拒装回读，install_request 仅关联。未知不重发，错号本人选替换。导航换行，键盘接焦显字段及机名，超高保框，排序保焦。安装标已选机，聚焦先补显半露提示，原行消失按请求与登记反馈。未露全共用回看，保焦点环，不抢滚动。进度刷机器域，新报告仍全读。保存条齐正文避焦点框。换机只重核可达性。旧读不关新窗，交码与取消按原会话拦旧读。取消在途不重发，关窗后失败或不明补停原会话。登录变化只通知回读，保留轮询，禁广播会话及凭据。继承替换记双方及原因。额度接续须证实零副作用，每条输入限一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色按名推导（`shared/agent-identity.ts`）。
@@ -40,7 +42,7 @@
 - **主线只合 PR。** 受管树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。逐档继承覆盖、Host、适配器，缺轻量取标准，可恢复继承。[原聊天选模](docs/design/chat-continuity.md)按话题或任务，受理冻结、运行复验；新话题只认本话题选择，缺证显示未确认；按授权核对，不改选择、不发送。任务选模经单写源存储（v72 原生列就绪直读、v71 单任务键值过渡）带 `model_selection_version` CAS（`409 MODEL_SELECTION_STALE` / `MODEL_BATCH_CONFLICT`）与派发前批次指纹复验；决策回答优先领跑，定时唤醒不插空轮，删光返工输入回退原态。负责人公开过程按 `attempt_seq` 隔离重试、`final_draft` 物理出环与 `text_delta` 合并，增量 `?after&attempt` 拉取，撤权清实时步骤与折叠标题。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
+- `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。逐档继承覆盖、Host、适配器，缺轻量取标准，可恢复继承。[原聊天选模](docs/design/chat-continuity.md)按话题或任务，受理冻结、运行复验；新话题只认本话题选择，缺证显示未确认；按授权核对，不改选择、不发送。话题与任务选模在 v72 原生列（`router_segment` / `task` `model_selection_version`、`task.pending_round_json`、`input.kind/worker_model_json`）上做 CAS（`409 MODEL_SELECTION_STALE` / `MODEL_BATCH_CONFLICT`、`X-Tycho-Model-Cas`）与派发前批次指纹复验；决策回答优先领跑，定时唤醒不插空轮，删光返工输入回退原态。负责人公开过程按 `message.attempt_seq`（初始 0 不代表已尝试）隔离重试、`final_draft` 物理出环与 `text_delta` 合并，增量 `?after&attempt` 拉取，撤权清实时步骤与折叠标题。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **统一放置。** 总控与分管共用 `service/agent-placement.ts`（v70 四列）。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控），Host 独占账本。仅候选全确认离线才按 `offline_policy` 排队或切回主机。能力不足或撤权不回落，启动和领凭据前复核。`local_access = 'controller'` 限主人经控制台或配置注册表写入（`agent.placement.set` 必经 L2 `approve_diff`）。外部入站强制只读。缺 `capabilities.controller_turns` 只排队，不降级或换机。提示词与节点 `--disallowedTools` 同步，`readonly` 从严，`controller` 去除「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
@@ -54,7 +56,7 @@
 - **项目与渠道。** 每项目一个总控驱动，企微承载对话。外部副作用按项目 grants 和主人拍板。触发器只投消息，调度与去重入账。 [完整约束](docs/design/maintenance-contracts.md#项目与渠道)
 - **主人最新要求优先。** 等待、自行发起或撤销优先于 `needs_review` 和 `grants`，硬权限和审阅关不变。恢复与 `get_task` 共用 `taskOwnerRequests` 按项目因果回读主人原话。同话题问答与方案依据按分管隔离、有界续读。引用和相邻答复均不授权，不重放。附件按项目核对引用。交接按任务编号关联脱敏短标题，分开报告任务现状与工具收讫，未知明说，先核实。
 
-- **内外监听隔离。** `service/http.ts` 路由每行一个，`http.port` 有全部接口。同机反代 `http.reverseProxyPort` 与 SSH 门牌 `gateway.localPort` 只绑回环，提供页面及标记 `outside: true` 的主人登录接口。本机令牌路由类型禁止外放。唯一入站 `POST /inbound/<来源编号>` 标 `inbound: true`，只认签名，登录和令牌均无效。外部监听无论对端都按互联网处理，会话内外不通用，Cookie 带 `Secure`，写来源只认 `http.publicUrl`。门牌受信任，断开或端口被占不影响服务。可信通道设置 HTTPS 和专用端口，重启后接 Nginx，新设备经 Web 六位码放行。[远程接入](docs/guide/remote-access.md)
+- **内外监听隔离。** 接口由 `service/http.ts` 及登记的四个路由模块组合，`http.port` 有全部接口。同机反代 `http.reverseProxyPort` 与 SSH 门牌 `gateway.localPort` 只绑回环，提供页面及标记 `outside: true` 的主人登录接口。本机令牌路由类型禁止外放。唯一入站 `POST /inbound/<来源编号>` 标 `inbound: true`，只认签名，登录和令牌均无效。外部监听无论对端都按互联网处理，会话内外不通用，Cookie 带 `Secure`，写来源只认 `http.publicUrl`。门牌受信任，断开或端口被占不影响服务。可信通道设置 HTTPS 和专用端口，重启后接 Nginx，新设备经 Web 六位码放行。[远程接入](docs/guide/remote-access.md)
 - **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 仅在 consoleSession 兼容旧 Host，服务和原生登录除外。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；英文注释只写隐含原因。

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { matchesTaskPin } from './task-machine-pin.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { tooOld, versionOf } from '../adapters/version.ts';
 import { machineAllowed, type Login, type Machine } from '../runner/snapshot.ts';
@@ -24,6 +25,24 @@ import {
   type QueuedInputRecord,
   type TaskEmptyReturnState,
 } from './worker-model-storage.ts';
+
+// Called only from the accepting ledger transaction. An omitted choice remains the default.
+export function insertQueuedInputWithModel(
+  db: Db,
+  kind: WorkerInputKind,
+  id: string,
+  at: string,
+  taskId: string,
+  text: string,
+  actor: string,
+  messageId: string | null,
+): void {
+  db.run(
+    `INSERT INTO input (id,created_at,task_id,text,actor,message_id,state,kind,worker_model_json)
+     VALUES (?,?,?,?,?,?,'queued',?,(SELECT model_selection_json FROM task WHERE id=?))`,
+    id, at, taskId, text, actor, messageId, kind, taskId,
+  );
+}
 
 export interface WorkerModelWriteOptions {
   expectedModelVersion?: number;
@@ -201,7 +220,7 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
 
     // S-03: Approval answers lead the unblocking round atomically so the worker always receives
     // the decision first, merging only other queued inputs with the same frozen model.
-    const approvalIdx = rows.findIndex((item) => item.kind === 'approval' || item.kind === 'auto_proceed');
+    const approvalIdx = rows.findIndex((item) => item.kind === 'approval');
     if (approvalIdx >= 0) {
       const head = rows[approvalIdx]!;
       return {
@@ -424,7 +443,7 @@ export function workerMachines(ledger: Ledger, task: TaskRow, source: ReturnType
   const failover = ledger.earlyFailoverPlacement(task);
   return (machine: Machine, login: Login) => {
     if ('conflict' in range || (folder && folder.machine_uid !== machine.uid) ||
-      (task.machine_id && task.machine_id !== machine.id)) return false;
+      !matchesTaskPin(task,machine)) return false;
     if (machine.poolId !== undefined) {
       const pool = ledger.nodePools.getPool(machine.poolId);
       if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;

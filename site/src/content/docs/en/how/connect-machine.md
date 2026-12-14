@@ -7,6 +7,10 @@ Start on the computer that will do the work. It needs a route to the host. Check
 
 <span id="step-join"></span>
 
+## When a machine rejoins under the same name
+
+Check the machine, project permissions and folder binding. A task with only a name on record waits. Once you verify the target, clear the pin, save, then select the machine again. Editing the title preserves the old registration. Earlier runs keep their original target.
+
 ## Join from the machine
 
 Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In **Accounts & Nodes → Machine Nodes** verify the machine is online and reports its executors.

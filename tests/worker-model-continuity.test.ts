@@ -1,5 +1,6 @@
 // Prevent Worker model selection from misleading users across queued/running rounds,
 // dropping frozen selections on unattached retries/approvals, or breaking continuity boundaries.
+import './loopback-net-guard.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';

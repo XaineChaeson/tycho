@@ -15,45 +15,8 @@ import { scopeKey, type RouterScope } from './leads.ts';
 import { createApprovalReads } from './approval-reads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
 
-// `unassigned`: a message of the owner's that belongs to no project yet. It is never taken;
-// the owner gives it a project, which makes it `received` (docs/design/project-sessions.md §2).
-type MessageState = 'received' | 'unassigned' | 'processing' | 'processed' | 'ignored' | 'unverified';
-
-// Why a message belongs where it does (§1): the console page it was written on, the Task or Run
-// it names (or an internal event is about), the WeCom chat's current project, the owner's choice
-// or naming, the old global record (§6), or the trigger that delivered it (docs/design/triggers.md §3).
-type MessageBasis = 'console' | 'object' | 'current' | 'owner' | 'legacy' | 'trigger';
-
-export interface MessageRow {
-  id: string;
-  created_at: string;
-  channel: string;
-  external_id: string;
-  thread: string | null;
-  direction: 'in' | 'out';
-  actor: string | null;
-  text: string;
-  state: MessageState | null;
-  final: number;
-  at: string;
-  project_id: string | null;
-  // Set when the message is taken: what is queued follows the project's current segment.
-  segment_id: string | null;
-  basis: MessageBasis | null;
-  // What the WeCom front desk put to the owner when it could not place the message (§2): JSON of
-  // front-desk.ts Candidates. Null for every other message.
-  candidates_json: string | null;
-  // The Task an internal message is about; null for every other message.
-  task_id: string | null;
-  // Project file ids attached to this message as a JSON string array; null when none.
-  attachments_json: string | null;
-  // External message id this message replies to / quotes (from IM channel); null when none.
-  reply_to_external_id?: string | null;
-  // Optional domain lead inside the project (null = Project Router).
-  lead_id?: string | null;
-  // Derived on projection from the latest confirmed `message.take` (not a ledger column).
-  turn_message_id?: string | null;
-}
+import type { MessageBasis, MessageRow, MessageState } from './session-rows.ts';
+export type { MessageRow } from './session-rows.ts';
 
 // Among the messages a restart left processing, the first of each scope's turn, in the order
 // they were read (rowid): its audit rows are where the turn's committed operations hang, so a
@@ -173,6 +136,9 @@ export const projectStoppedIn = (db: Pick<Db, 'get'>, projectId: string | null):
 };
 
 export interface InputRow {
+  kind?: import('../shared/session-contract.ts').InputKind;
+  worker_model_json?: string | null;
+  origin_json?: string | null;
   id: string;
   created_at: string;
   task_id: string;
@@ -376,7 +342,7 @@ export function createMessages(
       const headDomain = options.policy?.resolveMessagePolicy(next).privilegeDomain;
       if (leadId !== null) options.touchLead?.(leadId, nowIso(), HOST);
       const take = (row: QueuedMessage, firstId?: string): MessageRow => {
-        db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segment.id, row.id);
+        db.run(`UPDATE message SET state = 'processing', segment_id = ?, attempt_seq = attempt_seq + 1 WHERE id = ?`, segment.id, row.id);
         lifecycle('message.take', HOST, row.id, {
           project_id: projectId, segment_id: segment.id,
           ...(leadId ? { lead_id: leadId } : {}),
@@ -384,7 +350,7 @@ export function createMessages(
         });
         const { rowid: _rowid, ...rest } = row;
         options.taken?.(rest);
-        return { ...rest, state: 'processing', segment_id: segment.id };
+        return { ...rest, state: 'processing', segment_id: segment.id, attempt_seq: (row.attempt_seq ?? 0) + 1 };
       };
       const message = take(next);
       const attached: MessageRow[] = [];
@@ -736,7 +702,7 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state, ...(basis && {router_model:topic.choice(fields.projectId!,leadId)}),
+          channel: fields.channel, state, ...(basis && {router_model:topic.freeze(id,fields.projectId!,leadId)}),
           ...(basis === null ? {} : { project_id: fields.projectId, basis }),
           ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
         });
@@ -772,7 +738,7 @@ export function createMessages(
               messageId: row.id,
             });
           }
-          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.choice(projectId,row.lead_id??null) });
+          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.freeze(row.id,projectId,row.lead_id??null) });
         }
         return rows.map(({ id }) => loadMessage(id));
       });
@@ -918,7 +884,7 @@ export function createMessages(
           );
           if (!row) continue;
           options.policy?.ensureLegacyAcceptedEvents([row]);
-          db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segmentId, id);
+          db.run(`UPDATE message SET state = 'processing', segment_id = ?, attempt_seq = attempt_seq + 1 WHERE id = ?`, segmentId, id);
           lifecycle('message.take', HOST, id, {
             project_id: projectId,
             ...(segmentId ? { segment_id: segmentId } : {}),
@@ -927,7 +893,7 @@ export function createMessages(
             steered: true,
           });
           options.taken?.(row);
-          attached.push({ ...row, state: 'processing', segment_id: segmentId });
+          attached.push({ ...row, state: 'processing', segment_id: segmentId, attempt_seq: (row.attempt_seq ?? 0) + 1 });
         }
         return attached;
       });
@@ -1116,7 +1082,7 @@ export function createMessages(
 
     // ---- Segments and executor contexts (docs/design/project-sessions.md §1, §3) ----
 
-    currentSegment, turnModel:topic.turnModel, topicSources:topic.sources, findTopicMessages:topic.findTopicMessages,
+    currentSegment, turnModel:topic.turnModel, topicSources:topic.sources, findTopicMessages:topic.findTopicMessages, beginMessageAttempt:topic.beginAttempt, messageAttemptSeq:topic.attemptSeq,
     linkTopic(project:string,lead:string|null,segment:string,source:string,link:boolean,ctx:Ctx) {
       write(()=>{ topic.linkTopic(project,lead,segment,source,link,ctx); this.closeScopeContext(project,lead,'调整话题关联',ctx); });
     },

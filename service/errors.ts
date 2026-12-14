@@ -1,3 +1,6 @@
+import type { ModelConflict as ModelConflictCode } from '../shared/router-model.ts';
+export type { ModelConflictCode };
+
 export class InputError extends Error {
   override name = 'InputError';
 }
@@ -34,8 +37,6 @@ export class ConfigConflict extends InputError {
     super(message);
   }
 }
-
-export type ModelConflictCode = 'MODEL_SELECTION_STALE' | 'MODEL_BATCH_CONFLICT';
 
 export class ModelConflict extends ConfigConflict {
   readonly code: ModelConflictCode;

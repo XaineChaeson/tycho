@@ -3,8 +3,10 @@
 // wake non-interference, empty-input reversion, CAS/batch conflict 409s, pre-dispatch drift verification,
 // v72 column readiness, attempt_seq isolation, 600-chunk text_delta non-eviction, terminal publish order,
 // and honest post-restart process unavailability.
+import './loopback-net-guard.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Db } from '../service/db.ts';
 import { createLeadProcessStore } from '../service/lead-process-store.ts';
 import { openLedger } from '../service/ledger.ts';
-import { workerModelStore } from '../service/worker-model.ts';
+import { insertQueuedInputWithModel, workerModelStore } from '../service/worker-model.ts';
 import type { LeadProcessSnapshot } from '../shared/lead-process.ts';
 import { consoleApp } from './console-helpers.ts';
 import { claudeTier, codexTier, fixture, testCredentialRef, USER } from './helpers.ts';
@@ -281,18 +283,9 @@ test('WP0 v72 native columns readiness: workerModelStore uses first-class v72 co
   const task = l1.createTask({ projectId, title: 'v72 native cols', goal: 'verify v72 columns' }, USER);
   l1.close();
 
-  const raw = new DatabaseSync(dbPath);
-  raw.exec(`
-    ALTER TABLE task ADD COLUMN model_selection_json TEXT;
-    ALTER TABLE task ADD COLUMN model_selection_version INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE task ADD COLUMN pending_round_json TEXT;
-    ALTER TABLE input ADD COLUMN kind TEXT NOT NULL DEFAULT 'followup';
-    ALTER TABLE input ADD COLUMN worker_model_json TEXT;
-  `);
-  raw.close();
-
   const db = new Db(dbPath, false);
   const store = workerModelStore(db, (fn) => db.transaction(fn));
+  assert.equal(store.storageMode, 'v72_columns');
   store.setWorkerModel(task.id, CODEX_M2, USER);
   const taskRow = db.get<{ model_selection_json: string | null; model_selection_version: number }>(
     'SELECT model_selection_json, model_selection_version FROM task WHERE id = ?',
@@ -450,4 +443,325 @@ test('S-07: LeadProcessStore isolates attempt_seq, prevents 600 text_delta chunk
   assert.equal(afterRestartSnap.available, false);
   assert.equal(afterRestartSnap.persisted, false);
   assert.equal(afterRestartSnap.reason, 'history_missing');
+});
+
+test('WP0-v72: fresh ledger runs workerModelStore in native v72_columns mode, preserves #224 queued inputs, and strips raw JSON columns', async (t) => {
+  const f = setupMultiExecutorFixture(t);
+  assert.equal(f.ledger.workerModelStore.storageMode, 'v72_columns', 'WP0 v72 ledger must use native v72_columns mode');
+
+  const task = f.newTask();
+  f.ledger.workerModelStore.setWorkerModel(task.id, CLAUDE_M1, USER);
+  assert.deepEqual(f.ledger.workerModelStore.workerModel(task.id), CLAUDE_M1);
+
+  f.ledger.queueTask(task.id, USER);
+  const firstInputId = f.ledger.addInput(task.id, 'frozen under claude', USER);
+
+  // Switch task picker to CODEX_M2; already queued input must NEVER be overwritten (#224).
+  f.ledger.setWorkerModel(task.id, CODEX_M2, USER);
+  const continueRes = f.ledger.continueTask(task.id, 'active continue under codex', undefined, USER);
+  assert.equal(continueRes.active, true);
+
+  // Inspect raw SQLite v72 columns directly — zero v71 setting bridge rows.
+  const rawDb = new DatabaseSync(join(f.dir, 'ledger.db'), { readOnly: true });
+  try {
+    const bridgeRows = rawDb.prepare("SELECT key FROM setting WHERE key LIKE 'worker_model_state.%'").all();
+    assert.equal(bridgeRows.length, 0, 'v72 must not write v71 setting bridge rows');
+
+    const taskRow = rawDb.prepare('SELECT model_selection_json, model_selection_version, pending_round_json FROM task WHERE id = ?').get(task.id) as {
+      model_selection_json: string | null;
+      model_selection_version: number;
+      pending_round_json: string | null;
+    };
+    assert.deepEqual(JSON.parse(taskRow.model_selection_json!), CODEX_M2);
+    assert.equal(taskRow.model_selection_version, 2);
+    assert.ok(taskRow.pending_round_json !== null, 'pending_round_json must be populated on task');
+
+    const inputRows = rawDb.prepare('SELECT id, kind, worker_model_json FROM input WHERE task_id = ? ORDER BY rowid').all(task.id) as Array<{
+      id: string;
+      kind: string;
+      worker_model_json: string | null;
+    }>;
+    assert.equal(inputRows.length, 2);
+    assert.equal(inputRows[0]!.id, firstInputId);
+    assert.equal(inputRows[0]!.kind, 'followup');
+    assert.deepEqual(JSON.parse(inputRows[0]!.worker_model_json!), CLAUDE_M1, '#224 queued input must never be overwritten');
+    assert.equal(inputRows[1]!.id, continueRes.id);
+    assert.equal(inputRows[1]!.kind, 'continue');
+    assert.deepEqual(JSON.parse(inputRows[1]!.worker_model_json!), CODEX_M2);
+  } finally {
+    rawDb.close();
+  }
+
+  // HTTP task detail strips raw worker_model_json/origin_json while surfacing parsed worker_model & kind.
+  const app = await consoleApp(t, { f });
+  const taskRes = await app.get(`/api/tasks/${task.id}`);
+  assert.equal(taskRes.status, 200);
+  const detail = (await taskRes.json()) as {
+    inputs: Array<Record<string, unknown>>;
+    worker_model_version: number;
+  };
+  assert.equal(detail.worker_model_version, 2);
+  assert.equal(detail.inputs.length, 2);
+  assert.equal('worker_model_json' in detail.inputs[0]!, false, 'raw worker_model_json must not leak in HTTP view');
+  assert.equal('origin_json' in detail.inputs[0]!, false, 'raw origin_json must not leak in HTTP view');
+  assert.deepEqual(detail.inputs[0]!.worker_model, CLAUDE_M1);
+  assert.equal(detail.inputs[0]!.kind, 'followup');
+  assert.deepEqual(detail.inputs[1]!.worker_model, CODEX_M2);
+  assert.equal(detail.inputs[1]!.kind, 'continue');
+});
+
+test('WP0-v72: topic CAS via router_segment.model_selection_version, message.router_model_json freeze, and X-Tycho-Model-Cas headers', async (t) => {
+  const reportAt = new Date().toISOString();
+  const report = {
+    at: reportAt,
+    executors: [
+      { executor: 'claude', installed: true, logged_in: true, asked_at: reportAt, version: '2.1.309', credential: { adopted: true }, models: { list: [{ id: 'default-claude', efforts: ['medium', 'high'] }, { id: 'sonnet-next', efforts: ['medium', 'high'] }] } },
+      { executor: 'codex', installed: true, logged_in: true, asked_at: reportAt, version: '0.162.0', credential: { adopted: true }, models: { list: [{ id: 'default-codex', efforts: ['medium', 'high'] }, { id: 'tier-standard-custom', efforts: ['medium', 'high'] }] } },
+    ],
+  };
+  let hostId = 'local-host';
+  const f = fixture(t, {
+    localRouteModels: (login) => (login.executor === 'claude' ? report.executors[0]!.models.list : report.executors[1]!.models.list),
+  });
+  f.ledger.setWhitelist({ console: ['console', 'user'], user: ['user'] }, USER);
+  hostId = f.ledger.hostMachine() ?? 'local-host';
+  if (!f.ledger.hostMachine()) {
+    f.ledger.joinMachine({
+      id: hostId, nodeId: hostId, host: '127.0.0.1', platform: 'linux',
+      tokenHash: 'fake', ephemeral: false, source: null, local: true,
+    }, USER);
+  }
+  f.ledger.putMachineLogin({ machine: hostId, executor: 'claude', tiers: { standard: claudeTier('default-claude') } }, USER);
+  f.ledger.putMachineLogin({ machine: hostId, executor: 'codex', tiers: { standard: codexTier('default-codex') } }, USER);
+  const mlClaude = f.ledger.getMachineLogin(hostId, 'claude')!.id;
+  const mlCodex = f.ledger.getMachineLogin(hostId, 'codex')!.id;
+  f.ledger.setProjectMachines(f.projectId, [f.ledger.getMachine(hostId)!.uid], USER);
+  f.ledger.setProjectLogins(f.projectId, [mlClaude, mlCodex], USER);
+  f.ledger.setTierDispatchSlots('standard', { p1: [mlClaude, mlCodex], p2: [], off: [] });
+  f.ledger.setProjectRouter(f.projectId, mlClaude, 'standard', USER);
+  const seg = f.ledger.ensureSegment(f.projectId, null);
+  const stubNodes = {
+    connected: (id: string) => id === hostId,
+    reportedExecutors: (id: string) => (id === hostId ? report : null),
+    supportsLeadTurns: () => true,
+    supportsIndependentReview: () => true,
+    reportedCapabilities: () => ({}),
+    lastSeen: () => reportAt,
+    online: () => [hostId],
+  } as unknown as NonNullable<Parameters<typeof consoleApp>[1]>['nodes'];
+  const app = await consoleApp(t, { f, nodes: stubNodes });
+
+  // GET /api/projects/:id/chat-model returns model_selection_version: 0 on fresh segment.
+  const getRes = await app.get(`/api/projects/${f.projectId}/chat-model`);
+  assert.equal(getRes.status, 200);
+  const getBody = (await getRes.json()) as { topic: string | null; model_selection_version?: number };
+  assert.equal(getBody.topic, seg.id);
+  assert.equal(getBody.model_selection_version, 0);
+
+  // PUT with expected_model_version: 0 -> 200 verified + increments router_segment.model_selection_version to 1.
+  const putOk = await app.send('PUT', `/api/projects/${f.projectId}/chat-model`, {
+    topic: seg.id,
+    selection: CLAUDE_M1,
+    expected_model_version: 0,
+  });
+  const putOkText = await putOk.text();
+  assert.equal(putOk.status, 200, `putOk failed: ${putOkText}`);
+  assert.equal(putOk.headers.get('x-tycho-model-cas'), 'verified');
+  const putOkBody = JSON.parse(putOkText) as { model_selection_version?: number; model_cas?: string };
+  assert.equal(putOkBody.model_selection_version, 1);
+  assert.equal(putOkBody.model_cas, 'verified');
+
+  // PUT with stale expected_model_version: 0 -> 409 MODEL_SELECTION_STALE.
+  const CLAUDE_ALT = { executor: 'claude', model: 'default-claude', effort: 'high' } as const;
+  const putStale = await app.send('PUT', `/api/projects/${f.projectId}/chat-model`, {
+    topic: seg.id,
+    selection: CLAUDE_ALT,
+    expected_model_version: 0,
+  });
+  assert.equal(putStale.status, 409);
+  const putStaleBody = (await putStale.json()) as { code?: string };
+  assert.equal(putStaleBody.code, 'MODEL_SELECTION_STALE');
+
+  // Legacy PUT omitting expected_model_version -> 200 legacy_unverified + increments to 2.
+  const putLegacy = await app.send('PUT', `/api/projects/${f.projectId}/chat-model`, {
+    topic: seg.id,
+    selection: CLAUDE_ALT,
+  });
+  assert.equal(putLegacy.status, 200);
+  assert.equal(putLegacy.headers.get('x-tycho-model-cas'), 'legacy_unverified');
+  const putLegacyBody = (await putLegacy.json()) as { model_selection_version?: number; model_cas?: string };
+  assert.equal(putLegacyBody.model_selection_version, 2);
+  assert.equal(putLegacyBody.model_cas, 'legacy_unverified');
+
+  // POST /api/messages with stale expected_model_version -> 409 MODEL_SELECTION_STALE.
+  const staleMsg = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'stale send should fail',
+    topic: seg.id,
+    expected_model_version: 1,
+  });
+  assert.equal(staleMsg.status, 409);
+  assert.equal(((await staleMsg.json()) as { code?: string }).code, 'MODEL_SELECTION_STALE');
+
+  // POST /api/messages with current expected_model_version: 2 -> 201 verified & freezes message.router_model_json.
+  const okMsg = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'verified send freezes claude alt',
+    topic: seg.id,
+    expected_model_version: 2,
+  });
+  assert.equal(okMsg.status, 201);
+  assert.equal(okMsg.headers.get('x-tycho-model-cas'), 'verified');
+  const okMsgBody = (await okMsg.json()) as { id: string };
+
+  // Legacy POST /api/messages omitting expected_model_version -> 201 legacy_unverified.
+  const legacyMsg = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'legacy send accepted under current model',
+    topic: seg.id,
+  });
+  assert.equal(legacyMsg.status, 201);
+  assert.equal(legacyMsg.headers.get('x-tycho-model-cas'), 'legacy_unverified');
+
+  // Changing topic model later must NOT overwrite frozen message.router_model_json.
+  await app.send('PUT', `/api/projects/${f.projectId}/chat-model`, {
+    topic: seg.id,
+    selection: null,
+    expected_model_version: 2,
+  });
+  const rawDb = new DatabaseSync(join(f.dir, 'ledger.db'), { readOnly: true });
+  try {
+    const segRow = rawDb.prepare('SELECT model_selection_version FROM router_segment WHERE id = ?').get(seg.id) as { model_selection_version: number };
+    assert.equal(segRow.model_selection_version, 3);
+    const msgRow = rawDb.prepare('SELECT router_model_json FROM message WHERE id = ?').get(okMsgBody.id) as { router_model_json: string | null };
+    assert.deepEqual(JSON.parse(msgRow.router_model_json!), CLAUDE_ALT);
+  } finally {
+    rawDb.close();
+  }
+
+  // Task PUT /api/tasks/:id/chat-model also emits X-Tycho-Model-Cas and model_cas.
+  const task = f.newTask();
+  const taskPutVerified = await app.send('PUT', `/api/tasks/${task.id}/chat-model`, {
+    selection: CLAUDE_M1,
+    expected_model_version: 0,
+  });
+  const taskPutVerifiedText = await taskPutVerified.text();
+  assert.equal(taskPutVerified.status, 200, `taskPutVerified failed: ${taskPutVerifiedText}`);
+  assert.equal(taskPutVerified.headers.get('x-tycho-model-cas'), 'verified');
+  assert.equal((JSON.parse(taskPutVerifiedText) as { model_cas?: string }).model_cas, 'verified');
+
+  const taskPutLegacy = await app.send('PUT', `/api/tasks/${task.id}/chat-model`, {
+    selection: null,
+  });
+  assert.equal(taskPutLegacy.status, 200);
+  assert.equal(taskPutLegacy.headers.get('x-tycho-model-cas'), 'legacy_unverified');
+  assert.equal(((await taskPutLegacy.json()) as { model_cas?: string }).model_cas, 'legacy_unverified');
+});
+
+test('WP0-v72: message.attempt_seq starts at 0 (unattempted), increments atomically on takeNextTurn/beginMessageAttempt, and reports honestly after restart', async (t) => {
+  const f = setupMultiExecutorFixture(t);
+  const store = createLeadProcessStore();
+  const app = await consoleApp(t, { f, leadProcess: store });
+
+  const received = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'wp0-attempt-seq-1',
+    actor: 'console',
+    text: 'Check attempt_seq persistence',
+    projectId: f.projectId,
+  });
+
+  // Unattempted message must have attempt_seq === 0 (0 never proves an attempt).
+  assert.equal(f.ledger.getMessage(received.id).attempt_seq, 0);
+  const beforeRes = await app.get(`/api/messages/${received.id}/process`);
+  assert.equal(beforeRes.status, 200);
+  const beforeSnap = (await beforeRes.json()) as LeadProcessSnapshot;
+  assert.equal(beforeSnap.available, false);
+  assert.equal(beforeSnap.attempt_seq, 0, 'unattempted message must report attempt_seq 0');
+
+  // Taking the turn increments attempt_seq atomically from 0 -> 1.
+  const taken = f.ledger.takeNextTurn(f.projectId);
+  assert.ok(taken);
+  assert.equal(taken.message.id, received.id);
+  assert.equal(taken.message.attempt_seq, 1);
+  assert.equal(f.ledger.getMessage(received.id).attempt_seq, 1);
+
+  // Explicit retry attempt increments atomically 1 -> 2.
+  const nextAttempt = (f.ledger as unknown as { beginMessageAttempt?: (id: string) => number }).beginMessageAttempt?.(received.id);
+  assert.equal(nextAttempt, 2, 'beginMessageAttempt must atomically advance attempt_seq to 2');
+  assert.equal(f.ledger.getMessage(received.id).attempt_seq, 2);
+
+  // After Host restart (empty in-memory store), /process honestly preserves persisted attempt_seq === 2 without fabricating events.
+  const afterRestartRes = await app.get(`/api/messages/${received.id}/process`);
+  assert.equal(afterRestartRes.status, 200);
+  const afterRestartSnap = (await afterRestartRes.json()) as LeadProcessSnapshot;
+  assert.equal(afterRestartSnap.available, false);
+  assert.equal(afterRestartSnap.reason, 'history_missing');
+  assert.equal(afterRestartSnap.attempt_seq, 2);
+  assert.deepEqual(afterRestartSnap.events, []);
+});
+
+test('WP0-v72: revocation clears LeadProcessStore project cache with zero leaked headlines or events', async (t) => {
+  const f = setupMultiExecutorFixture(t);
+  const store = createLeadProcessStore();
+  const app = await consoleApp(t, { f, leadProcess: store });
+
+  const msg = f.ledger.receiveMessage({
+    channel: 'console',
+    externalId: 'wp0-revoke-clear-1',
+    actor: 'console',
+    text: 'Run private check',
+    projectId: f.projectId,
+  });
+  const scope = { messageId: msg.id, projectId: f.projectId, leadId: null };
+  store.beginTurn(scope, { attemptSeq: 1 });
+  store.recordNativeEvent(scope, {
+    event: { kind: 'tool.start', id: 'priv_1', category: 'read', name: 'Read', title: 'SECRET_HEADLINE_MUST_CLEAR' },
+    source: 'native',
+  });
+  assert.equal(store.snapshot(scope).events.length, 1);
+
+  // Revoke/clear project process cache: zero leaked headlines or events on read.
+  store.clearProject(f.projectId);
+  const res = await app.get(`/api/messages/${msg.id}/process`);
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.equal(body.includes('SECRET_HEADLINE_MUST_CLEAR'), false, 'revoked/cleared process must not leak headlines');
+  const snap = JSON.parse(body) as LeadProcessSnapshot;
+  assert.equal(snap.available, false);
+  assert.deepEqual(snap.events, []);
+});
+
+test('WP0-v72: v71->v72 migration transitions cleanly to native v72_columns and insertQueuedInputWithModel interops with workerBatch', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-wp1-mig-v72-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'ledger.db');
+  const raw = new DatabaseSync(dbPath);
+  raw.exec(readFileSync(new URL('./fixtures/ledger/schema-v71.sql', import.meta.url), 'utf8'));
+  raw.exec("INSERT INTO setting VALUES ('s','now','schema_version','71');");
+  raw.close();
+
+  const ledger = openLedger(dbPath);
+  t.after(() => ledger.close());
+  assert.equal(ledger.workerModelStore.storageMode, 'v72_columns');
+  const projectId = ledger.createProject({ name: 'migrated-v72', loginMode: 'all' }, USER);
+  const task = ledger.createTask({ projectId, title: 'migrated task', goal: 'verify v72 interop' }, USER);
+  ledger.workerModelStore.setWorkerModel(task.id, CLAUDE_M1, USER);
+  ledger.close();
+
+  const db = new Db(dbPath, false);
+  t.after(() => db.close());
+  insertQueuedInputWithModel(db, 'continue', 'inp-interop-1', new Date().toISOString(), task.id, 'from WP0 helper', 'console', null);
+  const store = workerModelStore(db, (fn) => db.transaction(fn));
+  assert.equal(store.storageMode, 'v72_columns');
+  const batch = store.workerBatch(task.id);
+  assert.deepEqual(batch.inputs.map((i) => i.id), ['inp-interop-1']);
+  assert.deepEqual(batch.selection, CLAUDE_M1);
+});
+
+test('Loopback network isolation guard rejects non-loopback fetch before DNS or socket I/O', async () => {
+  await assert.rejects(
+    () => fetch('https://example.invalid/v1/models'),
+    /\[loopback-net-guard\] Blocked non-loopback outbound request/,
+  );
 });

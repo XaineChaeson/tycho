@@ -67,6 +67,9 @@ export async function handleLeadProcessRequest(args: {
 
   const ended = message.state !== 'received' && message.state !== 'processing';
   const finalReplyPresent = trace.exchanges.some((ex) => ex.outcome === 'completed' && Boolean(ex.output?.trim()));
+  const persistedAttemptSeq = (turnMessageId === message.id
+    ? message.attempt_seq
+    : ledger.getMessage(turnMessageId).attempt_seq) ?? 0;
 
   const snapshot = leadProcess.snapshot(
     { messageId: message.id, turnMessageId, projectId: message.project_id, leadId },
@@ -77,7 +80,11 @@ export async function handleLeadProcessRequest(args: {
       finalReplyPresent,
     },
   );
-  sendNoStoreJson(response, 200, snapshot);
+  sendNoStoreJson(
+    response,
+    200,
+    snapshot.attempt_seq === undefined ? { ...snapshot, attempt_seq: persistedAttemptSeq } : snapshot,
+  );
 }
 
 export function buildMessagesChangesMap<TaskView>(args: {

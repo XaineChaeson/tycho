@@ -13,6 +13,8 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 <span id="step-start"></span>
 
+A pinned task may wait after a machine rejoins. [Check its registration](../how/connect-machine/) and [verify backups before upgrading](../how/operate-host/).
+
 ## Try it on your machine
 
 [Run your first thread](../tutorial/first-run/) to install the host, create a project file in chat and collect a machine report. [Set up a personal assistant](../tutorial/personal-assistant/) to keep preferences and reminders.

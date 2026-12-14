@@ -409,11 +409,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     const clusterTask = ledger.createTask({
       projectId: p2,
       leadId: clusterScheduleLead.id,
+      machineId: gpuMachine.id,
       title: s('均衡 Q4 批量回测队列的 GPU 显存水位', "Balance GPU memory across batch jobs"),
       goal: s('按弹性算力池可用槽位重排回测作业并发窗口，减少队列抖动。', "Tune the concurrency window to match available GPU capacity."),
       acceptance: s('并发利用率提升且零 OOM', "Increase utilization without out-of-memory failures"),
       loginId: primaryLogin.id,
     }, USER);
+    if (clusterTask.machine_uid !== ledger.getMachine(gpuMachine.id)?.uid) throw new Error('Demo registration mismatch');
     ledger.queueTask(clusterTask.id, USER);
     const clusterRun = await launched(clusterTask.id);
     remote.runOf(clusterRun.id).stdout = said(s('正在采样集群节点显存水位与弹性算力池排队情况。', "Sampling GPU memory and the pool queue."))

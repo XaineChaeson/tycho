@@ -98,7 +98,11 @@ export function useChatModelChoice({ url, topic, savedProp, initial }: ChatModel
     setPending(true);
     setError('');
     try {
-      const next = await put<RouterModelView>(url, { topic, selection: value });
+      const next = await put<RouterModelView>(url, {
+        topic,
+        selection: value,
+        ...(view.model_selection_version === undefined ? {} : { expected_model_version: view.model_selection_version }),
+      });
       if (savedProp === undefined) {
         await client.cancelQueries({ queryKey });
         client.setQueryData(queryKey, next);

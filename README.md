@@ -44,6 +44,8 @@ After an interrupted Host upgrade, check the original installation attempt. A co
 
 On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 
+Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:

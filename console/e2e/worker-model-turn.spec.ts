@@ -50,6 +50,14 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     if (msg.type() === 'error') errors.push(msg.text());
   });
   page.on('pageerror', (err) => errors.push(String(err)));
+  await page.context().route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname) || url.protocol === 'data:' || url.protocol === 'blob:') {
+      return route.continue();
+    }
+    errors.push(`Blocked non-loopback browser request: ${url.origin}${url.pathname}`);
+    return route.abort('blockedbyclient');
+  });
 
   try {
     await page.setViewportSize({ width: 1440, height: 900 });

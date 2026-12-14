@@ -35,7 +35,7 @@ export const EMPTY_PENDING_ROUND: StoredPendingRound = {
   return_state_when_empty: null,
 };
 
-const VALID_INPUT_KINDS = new Set<WorkerInputKind>(['followup', 'rework', 'approval', 'override', 'auto_proceed']);
+const VALID_INPUT_KINDS = new Set<WorkerInputKind>(['followup', 'approval', 'override', 'continue', 'rework', 'auto_continue']);
 const VALID_RETURN_STATES = new Set<TaskEmptyReturnState>(['ready', 'held', 'done', 'draft', 'waiting_timer']);
 const LEGACY_INPUT_ACTIONS = "'task.continue','task.rework','input.add','approval.answer','approval.auto_proceed','approval.override'";
 
@@ -56,6 +56,7 @@ export function sameWorkerModel(a: RouterModel | null | undefined, b: RouterMode
 }
 
 function normalizeKind(raw: unknown): WorkerInputKind {
+  if (raw === 'auto_proceed') return 'approval';
   return typeof raw === 'string' && VALID_INPUT_KINDS.has(raw as WorkerInputKind) ? (raw as WorkerInputKind) : 'followup';
 }
 

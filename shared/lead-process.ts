@@ -6,8 +6,10 @@ import type { DiagnosticLevel, FileChange, NormalizedEvent, ReadingError, ToolCa
 import { t } from './i18n.ts';
 import { ROUTER_RECEIPT } from './trajectory.ts';
 
+import type { TurnEventChannel } from './session-contract.ts';
+export type { TurnEventChannel } from './session-contract.ts';
+
 export type LeadProcessSource = 'native' | 'tycho';
-export type TurnEventChannel = 'process' | 'final_draft';
 
 export interface LeadProcessEvent {
   seq: number;

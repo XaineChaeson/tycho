@@ -382,6 +382,8 @@ export function createTaskViews(options: TaskViewOptions) {
   function present<T extends {
     id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null;
     target_labels_json?: string | null; tier?: string | null;
+    machine_uid?: string | null; model_selection_json?: string | null; pending_round_json?: string | null;
+    recovery_json?: string | null; recovery_consumed_epoch?: number | null;
     revision?: number;
     login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null;
     thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
@@ -405,7 +407,8 @@ export function createTaskViews(options: TaskViewOptions) {
       ? null
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
+    const { machine_uid: _uid, model_selection_json: _choice, pending_round_json: _pending,
+      recovery_json: _recovery, recovery_consumed_epoch: _consumed, source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
       ...row } = task;
     let targetLabels: string[] | undefined;
     if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
@@ -682,12 +685,12 @@ export function createTaskViews(options: TaskViewOptions) {
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
       inputs: (() => {
         const list = ledger.listInputs(taskId);
-        if (!list.some((input) => input.state === 'queued')) return list;
-        const meta = ledger.queuedInputMeta(taskId);
-        return list.map((input) => {
+        const hasQueued = list.some((input) => input.state === 'queued');
+        const meta = hasQueued ? ledger.queuedInputMeta(taskId) : null;
+        return list.map(({ origin_json: _origin, worker_model_json: _choice, ...input }) => {
           if (input.state !== 'queued') return input;
-          const info = meta.get(input.id);
-          return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? 'followup' };
+          const info = meta?.get(input.id);
+          return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? input.kind ?? 'followup' };
         });
       })(),
       worker_model: ledger.workerModel(taskId),

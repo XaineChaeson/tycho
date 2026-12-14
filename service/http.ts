@@ -1,5 +1,9 @@
+import { machineReplacementRoutes } from './http-machine-replacement.ts';
+import { desktopDeviceRoutes } from './http-desktop-device.ts';
+import { executorRepairRoutes } from './http-executor-repair.ts';
+import { chatChoiceRoutes } from './http-chat-choice.ts';
 import { createProviderProbe } from './provider-probe.ts';
-import { chatChoiceHttp, workerModelWriteFromBody } from './chat-choice-http.ts';
+import { parseExpectedModelVersion, workerModelWriteFromBody } from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
 import { freshRouterFacts } from './router-model.ts';
 import { routerExecutorView } from './router-subscriptions.ts';
@@ -262,9 +266,9 @@ function sameSecret(shown: unknown, expected: string | undefined): boolean {
 // A Task whose machine is out of contact is being worked on by the rules, not by the owner.
 const MOVING = new Set(['queued', 'running', 'stopping', 'needs_verification']);
 
-type Visitor = ConsoleSession & { fromMemory?: true };
+export type Visitor = ConsoleSession & { fromMemory?: true };
 
-interface Asked {
+export interface Asked {
   request: IncomingMessage;
   response: ServerResponse;
   url: URL;
@@ -1179,41 +1183,30 @@ export function createHttp(options: HttpOptions) {
     const rawAttachmentIds = body.attachment_ids;
     let attachmentIds: string[] = [];
     if (rawAttachmentIds !== undefined) {
-      if (!Array.isArray(rawAttachmentIds) || rawAttachmentIds.some((each) => typeof each !== 'string' || each.trim() === '')) {
-        throw new HttpError(400, 'attachment_ids 应为非空字符串数组');
-      }
+      if (!Array.isArray(rawAttachmentIds) || rawAttachmentIds.some((each) => typeof each !== 'string' || each.trim() === '')) throw new HttpError(400, 'attachment_ids 应为非空字符串数组');
       attachmentIds = [...new Set(rawAttachmentIds as string[])];
-      if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
-        throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
-      }
+      if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
     }
     const requested = composerRequestReferences(body.references);
-    if (requested === null) {
-      throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
-    }
+    if (requested === null) throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
     let resolvedReferences: ComposerReference[] = [];
     if (requested.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带引用的消息必须指定项目：project_id');
-      // The labels, revisions and slugs are the catalogue's: the client names an object, the
-      // server says what it is. A reference of another project is refused here.
       resolvedReferences = await composerRefs.resolve(projectId, requested);
     }
     if (text.trim() === '' && attachmentIds.length === 0 && resolvedReferences.length === 0) throw new HttpError(400, '消息不能为空');
     if (attachmentIds.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带附件的消息必须指定项目：project_id');
       ledger.getProject(projectId);
-      const found = ledger.listProjectFilesByIds(projectId, attachmentIds);
-      if (found.length !== attachmentIds.length) {
-        throw new HttpError(400, '存在无效或不属于当前项目的附件');
-      }
+      if (ledger.listProjectFilesByIds(projectId, attachmentIds).length !== attachmentIds.length) throw new HttpError(400, '存在无效或不属于当前项目的附件');
     }
+    const modelCas = projectId === undefined ? undefined : parseExpectedModelVersion(body.expected_model_version, response);
     const received = ledger.transaction(() => {
       if (projectId !== undefined && leadId !== null) {
         const lead = requireProjectLead(projectId, leadId);
-        if (lead.state === 'dormant') {
-          ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
-        }
+        if (lead.state === 'dormant') ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
       }
+      if (projectId !== undefined) ledger.assertRouterModelVersion(projectId, leadId, modelCas?.expectedModelVersion);
       const result = ledger.receiveMessage({
         channel: 'console', externalId: externalId ?? ulid(),
         actor: CONSOLE_ACTOR,
@@ -1227,9 +1220,7 @@ export function createHttp(options: HttpOptions) {
       if (!result.fresh) return result;
       if (body.topic !== undefined && (!projectId || body.topic !== ledger.currentSegment(projectId, leadId)?.id)) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
       ledger.setMessageTaskIntent(result.id, taskIntent);
-      if (projectId !== undefined && attachmentIds.length > 0) {
-        ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
-      }
+      if (projectId !== undefined && attachmentIds.length > 0) ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
       return result;
     });
     if (!received.fresh) {
@@ -2547,7 +2538,7 @@ export function createHttp(options: HttpOptions) {
   // What a project's Router runs as and where, in one read: the same inheritance chain and
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
-  const chatChoice = chatChoiceHttp(options,CONSOLE_ACTOR,requireSteady);
+
   function runtimeReader(ledger: Ledger, logins: HttpOptions['logins'], inventory?: MachineRecord[]) {
     const readRouter = routerTargetReader(ledger, logins, options.nodes);
     return createEffectiveRouterReader({
@@ -5423,9 +5414,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/admissions/lookup', outside: true, handle: asked => admission(asked, 'lookup') },
     { method: 'POST', path: '/api/admissions/approve', outside: true, handle: asked => admission(asked, 'approve') },
     { method: 'POST', path: '/api/admissions/reject', outside: true, handle: asked => admission(asked, 'reject') },
-    { method: 'GET', path: '/api/console-sessions', outside: true, handle: listConsoleSessions },
-    { method: 'POST', path: '/api/console-sessions/:id/revoke', outside: true, handle: revokeConsoleSession },
-    { method: 'POST', path: '/api/console-sessions/revoke-others', outside: true, handle: revokeOtherConsoleSessions },
+    ...desktopDeviceRoutes(listConsoleSessions, revokeConsoleSession, revokeOtherConsoleSessions),
     { method: 'GET', path: '/api/messages', outside: true, handle: listMessages },
     { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response }) => postMessage(request, response) },
     { method: 'GET', path: '/api/stream', outside: true, handle: attachStream },
@@ -5866,42 +5855,12 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { ok: true, machine_id: machine.id, retained_at: retained.at, retained_by: retained.by });
       },
     },
-    {
-      method: 'GET', path: '/api/executors/updates', outside: true,
-      handle: ({ response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        sendJson(response, 200, options.executorUpdates.status());
-      },
-    },
-    {
-      method: 'POST', path: '/api/executors/updates/check', outside: true,
-      handle: async ({ response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        await options.executorUpdates.refreshUpstream(true);
-        sendJson(response, 200, options.executorUpdates.status());
-      },
-    },
-    {
-      method: 'POST', path: '/api/executors/updates/run', outside: true,
-      handle: async ({ request, response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        sendJson(response, 200, repairs.run(options.executorUpdates, await readJson(request)));
-      },
-    },
-    {
-      method: 'PUT', path: '/api/executors/updates/policy', outside: true,
-      handle: async ({ request, response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        const body = await readJson(request);
-        const policy = options.executorUpdates.setPolicy(body);
-        sendJson(response, 200, { policy, status: options.executorUpdates.status() });
-      },
-    },
+    ...executorRepairRoutes(options, repairs, readJson),
     { method: 'DELETE', path: '/api/invites/:id', outside: true, handle: revokeInvite },
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
-    { method: 'DELETE', path: '/api/machines/:id', outside: true, handle: ({ response, url, params }) => deleteMachine(response, accountId(params[0]!), url.searchParams.get('confirm') === '1') },
+    ...machineReplacementRoutes(deleteMachine, accountId),
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
     // route without a token: the six digits point at a request, and the secret the machine
     // kept is what exchanges for the token. Everything else takes a node token only.
@@ -6269,11 +6228,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params, url }) => deleteProjectFile(response, params[0]!, params[1]!, url.searchParams.get('only') === 'ephemeral') },
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, handle: async ({request,response,params,url}) => sendJson(response,200,ledger.findTopicMessages(params[0]!,url.searchParams.get('lead')||null,String((await readJson(request)).query??''))) },
-    { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!,await readJson(request))) },
-    { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!)) },
-    { method: 'POST', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, await chatChoice.check(params[0]!,url,await readJson(request))) },
-    { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url,await readJson(request))) },
-    { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url)) },
+    ...chatChoiceRoutes(options, CONSOLE_ACTOR, requireSteady, readJson),
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/pause', outside: true, handle: ({ request, response, params }) => pauseProject(request, response, params[0]!) },

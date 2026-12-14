@@ -1,5 +1,5 @@
 // Exhaustive manifest of every browser write route (`auth === 'login'`, `method !== 'GET'`)
-// in `service/http.ts`. Mechanically audited by `scripts/check-architecture.ts`
+// in `service/http.ts` and the statically mounted HTTP_ROUTE_MODULES. Mechanically audited by `scripts/check-architecture.ts`
 // (`require-config-route-registration`, maxAllowed = 0) to prevent silent drift between
 // the Owner Console HTTP surface and the Agent MCP / Action Card configuration surface.
 //
