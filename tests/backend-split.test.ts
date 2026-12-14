@@ -23,6 +23,8 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/machines/replacement/preview', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/machines/replacement/apply', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/node/provider-probe', outside: true, auth: 'node' },
     { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, auth: 'login' },
