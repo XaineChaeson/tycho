@@ -27,7 +27,7 @@
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
 - **常驻节点技能**：授权的全局技能默认投影到原生目录。共享 HOME 可关闭投影，项目限定技能始终随授权轮次交付。
 - **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Wiki MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66`、`v66 → v67`、`v67 → v68`、`v68 → v71` 与 `v71 → v72` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；升级至账本 v68 会留存 `ledger.before-v68.db`——从 v66 跨级升级时留存 `ledger.before-v67.db`——并在同一升级事务内安装 `compute_instance`、`compute_operation` 及 `node_pool.provider_binding_json`；`v68 → v71` 升级前留存 `ledger.before-v69.db`；生产放行前对独立脱机副本运行 `node scripts/rehearse-ledger-v71.ts --source <副本> --workdir <空隔离目录>` 核验 v68–v71 的 GO 判据，v66/v67 副本用 `node scripts/rehearse-ledger-v67.ts`；`tycho wiki migrate-v66` 在 v66 及之后的账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本（`v72+`），收尾被中断可重跑补齐）
+- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66`、`v66 → v67`、`v67 → v68`、`v68 → v71` 与 `v71 → v72` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；升级至账本 v68 会留存 `ledger.before-v68.db`——从 v66 跨级升级时留存 `ledger.before-v67.db`——并在同一升级事务内安装 `compute_instance`、`compute_operation` 及 `node_pool.provider_binding_json`；`v68 → v71` 升级前留存 `ledger.before-v69.db`；生产放行前对独立脱机副本运行 `node scripts/rehearse-ledger-v71.ts --source <副本> --workdir <空隔离目录>` 核验 v68–v72 的 GO 判据，v66/v67 副本用 `node scripts/rehearse-ledger-v67.ts`；`tycho wiki migrate-v66` 在 v66 及之后的账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本（`v73+`），收尾被中断可重跑补齐）
 - 绑定远端的 Wiki 在主机启动后，会在后台补推升级导出或上次停机前积压的提交（提交后自动非强制推送并核验远端 ref）；远端分叉或连接失败时，可在控制台 Wiki 页查看推送错误。
 - **v60 知识离线迁移与 v61 升级的两条硬约束**：运行离线迁移脚本前先 `tycho stop`，或改用 SQLite 一致性快照当输入；系统 `/usr/bin/node` 低于 24 时，显式使用 Tycho 托管的 `~/.tycho/app/node/bin/node`（Node >= 24.3.0）。
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)
@@ -35,9 +35,9 @@
 
 完整目录请访问 **[Tycho 文档中心](README.md)**。
 
-先停止受理，核对仍在运行的任务、待传输出、排队输入与待停回合，再停服备份。升级后先核对旧任务和一次新输入。回退时若有新写入或无法证实没有差异，保留新库并用兼容程序对账，不能直接切旧程序或覆盖新库。仅在独立目录用匹配版本演练恢复。此前试验构建的 v72 库结构可能不同，不要用作升级起点。
+## 从 v1.6.5 升到 v1.7.0
 
-从账本 v71 升级前，按[生产运维手册](guide/operations.md)演练离线副本。保留完整备份及 `ledger.before-v72.db`。旧程序拒读新库。停服核清在途工作和新增写入后，只在独立空目录验证旧备份。
+先按[生产运维手册](guide/operations.md#v71-升到-v72)停服备份，用正式 v71 的离线副本演练。确认迁移后升级主机，核对 v72 和旧任务，再检查节点跟版和桌面端 0.2.6 的设备授权。节点协议仍为 7，缺少能力时不能执行相应新动作。旧程序拒读新库，回退前保全新库和快照对象。只要有新写入或差异不明，就保留新库对账。
 
 ## 反向代理的上传上限
 

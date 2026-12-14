@@ -9,13 +9,19 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 ## Rehearse a host upgrade
 
-Before moving from ledger v71 to v72, keep a full backup with its snapshot objects. Put an offline copy and an empty rehearsal directory outside the data directory and separate from each other. From the source root run the following command.
+**Upgrading from v1.6.5 to v1.7.0 moves the ledger from 71 to 72.** Pause intake. Check active runs, pending output, queued inputs, stop requests and installation receipts. Stop the host and back up the program and full data directory, including snapshot objects, secrets and the wiki. Rehearse with an offline copy from stable v71. Experimental v72 databases may have a different structure.
+
+Keep the copy and an empty rehearsal directory separate, both outside the data directory. Run this command from the v1.7.0 source root. Continue only if the verdict is `GO`.
 
 `node scripts/rehearse-ledger-v71.ts --source /offline/ledger.db --workdir /trial`
 
-Upgrading directly from v71 saves `ledger.before-v72.db`. Before rollback, stop the host, reconcile active runs and pending stops, and preserve the upgraded database. Validate the old copy with its matching program in a separate empty directory. Never overwrite later writes. Reconcile uncertain differences first.
+**Manual upgrade.** Download the official v1.7.0 archive. Replace `<SHA256>` with its digest from `SHA256SUMS`. Run this command once you authorize migration.
 
-Pause intake, reconcile active work, pending output, queued input and stop requests, then stop the host and back it up. Verify existing work and one new input after upgrade. If there are new writes or differences are uncertain, retain the new ledger and reconcile with compatible software. Never switch the binary alone or overwrite newer data. Restore in a separate directory with the matching release. Earlier experimental v72 databases may differ and are unsuitable as upgrade sources.
+`tycho update --from ./tycho.tar.gz --expect-version 1.7.0 --expect-sha256 <SHA256> --allow-ledger-migration`
+
+Start the installed service with `tycho service start` or run `tycho run` in the foreground. The first writable open saves `ledger.before-v72.db` before migration. Compare `tycho version` with `tycho status`. Check earlier tasks, receipts and one new input. Protocol 7 still applies. Older nodes cannot perform new actions without the required capabilities. Verify online nodes after they update and check offline nodes when they reconnect.
+
+**Before rollback, stop the host and preserve the new ledger and snapshot objects.** Older hosts refuse v72. Only if there are no later writes or pending receipts and external state agrees, validate the full pre-upgrade backup with v1.6.5 in a separate empty directory before switching. If anything changed or remains uncertain, keep the new ledger and reconcile with compatible software. Never overwrite it with an older backup.
 
 ## Find a system setting
 
@@ -145,7 +151,7 @@ Online older nodes may lack support for agent turns or local operations. Check t
 
 Back up the ledger, configuration and secrets. Keep node data. Review project grants for logins and machines, especially pinned logins. Check the effective location in **Execution & Models** after upgrading. If an older node reports no installation method, update the node or install the official tool as the node user. Sign-in still requires your consent.
 
-Before rollback, pause automatic updates and settle pending installations and authorizations. If delivery is uncertain, check the attempt and version on the original node before taking any further action. Ledger version 71 and node protocol 7 are unchanged. After switching to compatible host and node programs, verify bindings and pending work before resuming dispatch. Changing programs cannot uninstall an executor or restore the previous local login. Protect newer tasks from being overwritten by an older backup.
+Before rollback, pause automatic updates and settle pending installations and authorizations. If delivery is uncertain, check the attempt and version on the original node before taking any further action. For a schema change, check backups and later writes as described above. After switching to compatible host and node programs, verify bindings and pending work before resuming dispatch. Changing programs cannot uninstall an executor or restore the previous local login. Protect newer tasks from being overwritten by an older backup.
 
 **Install and Authorize** continues only in the original editor. After a Host restart, node disconnect or lost response, check the original installation and a fresh probe. If the tool is installed and sign-in is still needed, the owner can choose **Authorize on This Machine**. Never replay authorization from an installation record. If the editor already has a fresh report with the same install timestamp and version, it still reloads project permissions. The Host verifies the original connection and the single-use proof again.
 
