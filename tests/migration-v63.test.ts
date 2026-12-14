@@ -118,7 +118,7 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
     if (table === 'task') {
       assert.deepEqual(after.task!.map(row => ({...row})), before.task!.map(row => ({ ...row,
         machine_uid: null, model_selection_json: null, model_selection_version: 0,
-      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null })));
+      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null, origin_message_id: null })));
       continue;
     }
     if (table === 'project') {

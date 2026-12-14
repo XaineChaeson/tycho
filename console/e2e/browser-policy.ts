@@ -2,7 +2,7 @@
 // initiated by Chromium itself. A fresh local sink never forwards any bytes.
 import '../../tests/loopback.ts';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,8 +23,13 @@ export async function browserBoundary(source: NodeJS.ProcessEnv = process.env) {
     throw new Error('浏览器测试的回环代理启动失败');
   }
   const home = mkdtempSync(join(tmpdir(), 'tycho-browser-'));
+  // Edge resolves Windows known folders before accepting a temporary debug profile.
+  const local = join(home, 'AppData', 'Local');
+  const roaming = join(home, 'AppData', 'Roaming');
+  mkdirSync(local, { recursive: true });
+  mkdirSync(roaming, { recursive: true });
   const env: Record<string, string> = {
-    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    HOME: home, USERPROFILE: home, APPDATA: roaming, LOCALAPPDATA: local,
     XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, TMP: home, TEMP: home, TMPDIR: home,
   };
   for (const key of ['PATH', 'SystemRoot', 'SystemDrive', 'WINDIR', 'COMSPEC', 'PATHEXT',
@@ -38,6 +43,8 @@ export async function browserBoundary(source: NodeJS.ProcessEnv = process.env) {
       '--proxy-server=http://127.0.0.1:' + address.port,
       '--proxy-bypass-list=<-loopback>;127.0.0.1;[::1]',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE [::1]',
+      // Avoid a driver-owned DX cache surviving the isolated Edge profile.
+      ...(process.platform === 'win32' ? ['--use-angle=swiftshader'] : []),
       '--disable-background-networking', '--disable-component-update', '--disable-sync',
       '--disable-domain-reliability', '--disable-quic', '--dns-prefetch-disable',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',

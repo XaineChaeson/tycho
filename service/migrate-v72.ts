@@ -5,6 +5,7 @@ export const V72_NEW_TABLES = ['desktop_client', 'machine_replacement_plan'] as 
 
 export const V72_DDL = `
 ALTER TABLE task ADD COLUMN machine_uid TEXT CHECK(machine_uid IS NULL OR machine_id IS NOT NULL);
+ALTER TABLE task ADD COLUMN origin_message_id TEXT;
 ALTER TABLE task ADD COLUMN model_selection_json TEXT;
 ALTER TABLE task ADD COLUMN model_selection_version INTEGER NOT NULL DEFAULT 0 CHECK(model_selection_version >= 0);
 ALTER TABLE task ADD COLUMN pending_round_json TEXT;

@@ -141,9 +141,14 @@ export function createExecutorUpdates({
   function recordJob(job: ExecutorUpdateJobView): void {
     const next = [job, ...history.filter((item) => item.id !== job.id)];
     let completed = 0;
-    const retained = next.filter((item) => !item.finished_at || ++completed <= EXECUTOR_UPDATE_HISTORY_MAX);
+    const retired: ExecutorUpdateJobView[] = [];
+    const retained = next.filter(item => {
+      if (!item.finished_at || ++completed <= EXECUTOR_UPDATE_HISTORY_MAX) return true;
+      retired.push(item);
+      return false;
+    });
     // Persist to ledger first; only update in-memory state after durable commit succeeds.
-    ledger.saveExecutorUpdateJobs(retained);
+    ledger.saveExecutorUpdateJobs(retained, retired);
     history.splice(0, history.length, ...retained);
     rebuildMaps(retained);
   }

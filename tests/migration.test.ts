@@ -397,7 +397,7 @@ function clearedV4(rows: ReturnType<ReturnType<typeof version4>['dump']>) {
       placement_mode: 'host', placement_machines_json: '[]', offline_policy: 'queue', local_access: 'readonly',
     })),
     task: rows.task!.map((row) => ({ ...row, target_id: null, machine_uid: null, model_selection_json: null, model_selection_version: 0,
-      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null })),
+      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null, origin_message_id: null })),
     run: rows.run!.map((row) => ({ ...row, target_id: null })),
   };
 }

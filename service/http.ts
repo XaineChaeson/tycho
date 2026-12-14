@@ -878,12 +878,12 @@ export function createHttp(options: HttpOptions) {
     publish: stream.publish,
     ...(options.remoteLeadTurns?.readTurnOutput ? { remoteOutputReader: options.remoteLeadTurns.readTurnOutput } : {}),
   });
-  function announceRouterStep(callId: string, phase: 'start' | 'end'): void {
+  function announceRouterStep(callId: string, phase: 'start' | 'end', attemptSeq: number): void {
     try {
       const row = ledger.routerStepRow(callId);
       if (!row) return;
       const turnCount = phase === 'start' ? ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count : undefined;
-      leadProcess.recordTychoStep(row, phase, ...(turnCount === undefined ? [] : [{ turnCount }]));
+      leadProcess.recordTychoStep(row, phase, { ...(attemptSeq > 0 ? { attemptSeq } : {}), ...(turnCount === undefined ? {} : { turnCount }) });
     } catch (err) {
       log(`广播负责人步骤 ${callId} 失败：${String(err)}`);
     }
@@ -899,6 +899,7 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     try {
+      const attemptSeq = ledger.messageAttemptSeq(admission.messageId);
       const { name, arguments: args } = await readJson(request);
       if (typeof name !== 'string') throw new HttpError(400, '缺少工具名');
       // Asked again right before it acts: the service may have gone degraded or into an
@@ -916,11 +917,11 @@ export function createHttp(options: HttpOptions) {
         name: knownTool ? name : '未知工具',
         request: knownTool ? routerCallText(args ?? {}, redact) : null,
       });
-      announceRouterStep(toolCallId, 'start');
+      announceRouterStep(toolCallId, 'start', attemptSeq);
       const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
         try {
           ledger.finishRouterCall(toolCallId, state, text);
-          announceRouterStep(toolCallId, 'end');
+          announceRouterStep(toolCallId, 'end', attemptSeq);
         } catch {
           log(`记录负责人工具 ${toolCallId} 的返回失败`);
         }
@@ -1023,12 +1024,17 @@ export function createHttp(options: HttpOptions) {
 
   const isMachineConnected = (machineId: string): boolean => options.nodes?.connected(machineId) ?? false;
   const desktopDevices = options.desktopDevices ?? createDesktopDevices({ ledger, isMachineConnected, now: options.now });
+  function onDeviceRevoked({ revokedSessionIds, revokedMachineId }: { revokedSessionIds: string[]; revokedMachineId: string | null }) {
+    auth.evictSessions(revokedSessionIds);
+    for (const sid of revokedSessionIds) stream.detach(sid);
+    if (revokedMachineId) options.nodes?.leave(revokedMachineId);
+  }
   const desktopHttp = createDesktopDeviceHandlers({
     desktopDevices, readJson, nameIsSafe, hostVersion: () => options.releases.version,
     desktopReleasesDir: () => { const base = options.dataDir ?? options.releases?.dataDir; return base ? join(base, 'desktop-releases') : null; },
     hostUpdate: options.hostUpdate, nodeRelease: options.nodeRelease,
     onDeviceChange: () => stream.publish('changed', {}),
-    onDeviceRevoked: ({ revokedSessionIds, revokedMachineId }) => { auth.evictSessions(revokedSessionIds); for (const sid of revokedSessionIds) stream.detach(sid); if (revokedMachineId) options.nodes?.leave(revokedMachineId); },
+    onDeviceRevoked,
     clearSessionCookie: (outside) => auth.clearCookie(outside),
   });
   const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir, isMachineConnected);
@@ -2928,6 +2934,7 @@ export function createHttp(options: HttpOptions) {
       ledger.forceEndProjectRuns(projectId, '删除项目时由主人立即中止', { actor: CONSOLE_ACTOR });
     }
     ledger.deleteProject(projectId, confirmName, { actor: CONSOLE_ACTOR });
+    leadProcess.clearProject(projectId);
     // Housekeeping, not part of the answer: a sweep that cannot finish leaves the bytes for
     // the next pass, and must not turn a deletion that committed into a failed request.
     try {
@@ -4415,6 +4422,7 @@ export function createHttp(options: HttpOptions) {
     const token = shownToken(request);
     const turnSession = options.leadTurnAuth?.authenticate(token);
     if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    const attemptSeq = ledger.messageAttemptSeq(turnSession.messageId);
     const { name, arguments: args } = await readJson(request);
     if (typeof name !== 'string') throw new HttpError(400, '缺少工具名');
     // Re-verify barrier & ephemeral token right before acting (disconnect/interrupt/degraded).
@@ -4451,11 +4459,11 @@ export function createHttp(options: HttpOptions) {
       name: knownTool ? name : '未知工具',
       request: knownTool ? routerCallText(args ?? {}, redact) : null,
     });
-    announceRouterStep(toolCallId, 'start');
+    announceRouterStep(toolCallId, 'start', attemptSeq);
     const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
       try {
         ledger.finishRouterCall(toolCallId, state, text);
-        announceRouterStep(toolCallId, 'end');
+        announceRouterStep(toolCallId, 'end', attemptSeq);
       } catch {
         log(`记录节点托管分管工具 ${toolCallId} 的返回失败`);
       }
@@ -5685,7 +5693,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
-    ...machineReplacementRoutes({ deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings }),
+    ...machineReplacementRoutes({ auth, deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings, desktopDevices: options.desktopDevices, onDeviceRevoked }),
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
     // route without a token: the six digits point at a request, and the secret the machine
     // kept is what exchanges for the token. Everything else takes a node token only.

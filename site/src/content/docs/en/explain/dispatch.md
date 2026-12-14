@@ -13,6 +13,10 @@ The permission summary describes configuration. If the executor or mode is uncon
 
 ## Scope comes first
 
+After signing in to Desktop, enable local execution separately. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination.
+
+Check the original device and directories before replacement. Preview again if the bound devices change, even when their count stays the same. Project membership and agent placement need separate approvals. A reused name carries over no credentials, trust or control privileges.
+
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created. A reinstalled permanent machine gets a new registration UID and never inherits old project scopes by name; retiring a project's sole allowed machine stays fail-closed until the owner explicitly replaces or cleans it up in **Machine Nodes**.
 
 ### How “this machine” resolves per message

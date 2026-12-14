@@ -985,3 +985,53 @@ test('Gap 2: authoritative hold epoch (exact match, rejects stale/future/unverif
   );
   assert.ok(wakeCount >= 1);
 });
+
+test('retiring job history never turns a previous repair into another install after restart', async t => {
+  const f = fixture(t);
+  const win = joinMachine(f.ledger, 'repair-history', 'a1b2c3d4e5f61002', 'win32');
+  f.ledger.setProjectMachines(f.projectId, [win.uid], USER);
+  let sends = 0;
+  const nodes = {
+    connected: (id: string) => id === win.id,
+    reportedExecutors: () => brokenCodexReport(PLAN_KEY_A),
+    reportedRuns: () => [],
+    noteExecutors: () => null,
+    send: async (_id: string, cmd: Record<string, unknown>) => {
+      sends++;
+      return { ok: true, executor: 'codex', attempt_id: cmd.attempt_id, plan_key: cmd.plan_key,
+        before_version: null, method: 'npm-tycho-local', after_version: '2.1.0', updated: true,
+        report: healthyCodexReport('2.1.0') } as NodeUpdateExecutorResult;
+    },
+  };
+  const start = async (ledger: typeof f.ledger) => {
+    const executorUpdates = createExecutorUpdates({ ledger, machines: createMachines({ ledger }), nodes, fetch: OFFLINE_FETCH });
+    t.after(() => executorUpdates.stop());
+    const app = await consoleApp(t, { f: { ...f, ledger }, nodes: nodes as never, executorUpdates });
+    return {
+      request: (index: number, key = PLAN_KEY_A) => app.post('/api/executors/updates/run', { repair: {
+        project_id: f.projectId, machine_id: win.id, machine_uid: win.uid, executor: 'codex',
+        mode: 'install', channel: 'direct', before_version: null, plan_key: key, access: 'none',
+        request_id: index.toString(16).padStart(32, '0'),
+      } }),
+      executorUpdates,
+    };
+  };
+  const first = await start(f.ledger);
+  for (let i = 1; i <= 201; i++) {
+    const res = await first.request(i);
+    assert.equal(res.status, 200, await res.text());
+    await first.executorUpdates.pumpWaitingJobs();
+  }
+  assert.equal(sends, 201);
+  assert.equal(first.executorUpdates.status().jobs.length, 30);
+  first.executorUpdates.stop();
+  const next = await start(f.open({}));
+  const retained = await next.request(2);
+  assert.equal(retained.status, 200);
+  const oldest = await next.request(1);
+  assert.equal(sends, 201, 'eviction must not authorize another installation');
+  assert.equal(oldest.status, 409);
+  assert.equal((await next.request(1, PLAN_KEY_B)).status, 409);
+  assert.equal((await next.request(2, PLAN_KEY_B)).status, 409);
+  assert.equal(((await retained.json()) as { queued: { state: string }[] }).queued[0]?.state, 'succeeded');
+});

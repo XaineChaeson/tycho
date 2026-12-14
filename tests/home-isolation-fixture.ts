@@ -11,6 +11,12 @@ import { dataDirOf } from '../service/config.ts';
 import { executorDirOf } from '../service/home-paths.ts';
 
 function checkChild(first: string, scratch: string, mode: string): void {
+  // On Windows libuv can copy USERPROFILE from the parent even with env: {}.
+  // Exercise the intended OS fallback inside this disposable child.
+  if (mode === 'missing') {
+    delete process.env.USERPROFILE;
+    delete process.env.HOME;
+  }
   const account = userInfo().homedir;
   assert.notEqual(first, account);
   assert.equal(process.env.TYCHO_TEST_OWNER_HOME, first);
@@ -18,8 +24,17 @@ function checkChild(first: string, scratch: string, mode: string): void {
   if (mode === 'override') assert.equal(homedir(), scratch);
   if (mode === 'missing') assert.equal(homedir(), account);
 
+  let current: string;
+  try { current = homedir(); }
+  catch (err) {
+    // An explicitly empty Windows USERPROFILE can make libuv reject the lookup itself.
+    assert.equal(process.platform, 'win32');
+    assert.equal(mode, 'empty');
+    assert.equal((err as { info?: { code?: string } }).info?.code, 'ENOENT');
+    current = account;
+  }
   for (const [read, name, dir] of [[dataDirOf, 'TYCHO_DATA', 'host'], [defaultPrefix, 'TYCHO_PREFIX', 'app']] as const) {
-    if (mode !== 'override') assert.throws(() => read({}, homedir()), new RegExp(name));
+    if (mode !== 'override') assert.throws(() => read({}, current), new RegExp(name));
     for (const home of [first, account]) {
       assert.throws(() => read({ [name]: '' }, home), new RegExp(name));
       const target = join(home, '.tycho', dir);

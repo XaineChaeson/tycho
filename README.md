@@ -66,6 +66,8 @@ If two starts race after a crash, only one can take over the old lock. If Tycho 
 
 ## Why Tycho
 
+After signing in to Desktop, enable local execution separately. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination.
+
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
 
 In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Open a recent live step directly to read its result without paging through earlier calls. Once a call ends, both chat indicators reflect its confirmed status even after you collapse the steps. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.

@@ -2,7 +2,7 @@
 // Merges first-install / repair authorization, task diagnostic repair targets, and idempotent
 // recheck-driven recovery onto WP0's v72 ledger.repairStore & classifyBlockingLayer contracts.
 import { randomUUID } from 'node:crypto';
-import { isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import { registry } from '../adapters/registry.ts';
 import {
   confirmedSignedOut,

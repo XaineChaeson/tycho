@@ -13,6 +13,8 @@ description: 获取主机、节点与桌面安装包，并核对当前运行版�
 
 [查看全部 GitHub 发行与校验清单](https://github.com/XaineChaeson/tycho/releases)
 
+[演进记录：排到队以后，谁还有权开工](/tycho/history/dispatch-authority/) 记录了隔离候选的撤权、重放与迁移对照。
+
 ## v1.6.5
 
 **把旧任务的 ZIP 交给新任务。** 即使原任务后来放弃、原机已经退池，只要主机还保留成功轮次的登记文件，负责人就能在授权范围内[转存并按编号派发](/tycho/zh/how/trace-run/#reuse-file)。同名文件按轮次和完整路径区分。转存后，原件清退不影响副本。派发前选中的转存件缺失或内容有变，任务会挂起。

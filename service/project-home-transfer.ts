@@ -201,7 +201,7 @@ function requirePortable(db: Db, projectId: string, materials = false): void {
     ['派生节点接入记录', 'SELECT 1 FROM machine_invite WHERE project_id = ?1'],
     ['本机代码目录', "SELECT 1 FROM project, json_each(sources_json) item WHERE project.id = ?1 AND json_extract(item.value, '$.kind') != 'repo'"],
     ['工作绑定了本机代码目录、登录或技能', `SELECT 1 FROM task WHERE id IN (${taskIds}) AND
-      (login_id IS NOT NULL OR machine_id IS NOT NULL OR machine_uid IS NOT NULL OR recovery_json IS NOT NULL OR prefer_json IS NOT NULL OR json_extract(source_json, '$.pinned.kind') = 'folder')`],
+      (login_id IS NOT NULL OR machine_id IS NOT NULL OR machine_uid IS NOT NULL OR origin_message_id IS NOT NULL OR recovery_json IS NOT NULL OR prefer_json IS NOT NULL OR json_extract(source_json, '$.pinned.kind') = 'folder')`],
     ['需单独迁移的文件证据或技能知识', `SELECT 1 FROM run WHERE id IN (${runIds}) AND
       ((artifacts_json IS NOT NULL AND releases_dropped_at IS NULL)
        OR COALESCE(json_array_length(snapshot_json, '$.knowledge'), 0) > 0
@@ -362,7 +362,7 @@ function validateBundleScope(db: Db, bundle: Bundle): void {
     || rows.router_call.some(row => row.finished_at === null) || rows.router_exchange.some(row => row.finished_at === null)
     || rows.message.some(row => row.state === 'processing' || row.state === 'unverified')
     || rows.push.some(row => row.state === 'open' || row.route_status === 'pending' || row.route_status === 'batched')) throw new InputError('项目移交包仍有在途工作');
-  if (rows.task.some(row => row.login_id !== null || row.prefer_json !== null || row.machine_id !== null || row.machine_uid !== null || row.recovery_json !== null)) throw new InputError('任务仍绑定源服务的登录');
+  if (rows.task.some(row => row.login_id !== null || row.prefer_json !== null || row.machine_id !== null || row.machine_uid !== null || row.origin_message_id !== null || row.recovery_json !== null)) throw new InputError('任务仍绑定源服务的登录或设备');
   const ids = Object.fromEntries(tables.map((table) => [table, new Set(rows[table].map((row) => row?.id))]));
   const leadIdSet = new Set(rows.project_lead.map((row) => String(row.id)));
   const contained = (table: string, field: string, value: unknown, target: string): void => {

@@ -31,7 +31,7 @@ import {
   type VerifiedPathEntry,
 } from './machine-replacement-plan.ts';
 import {
-  countDesktopClients,
+  desktopBindingsFor,
   loadLeads,
   loadProjects,
   parseSourcesSafe,
@@ -641,8 +641,10 @@ export function replacementStore(db: Db, deps?: MachineReplacementStoreDeps) {
           throw new MachineReplacementConflictError('DESKTOP_REVOKE_UNAVAILABLE', '当前服务尚未接入桌面端撤销接口（依赖 #225），已阻止错误结案');
         }
         const ids = opts.revokeDesktopBindings(targetUid, ctx, db).revoked_install_ids;
-        if (countDesktopClients(db, targetUid) > 0) {
-          throw new MachineReplacementConflictError('DESKTOP_REVOKE_INCOMPLETE', '桌面端撤销接口执行后旧登记仍有未撤销的桌面端绑定，已回滚本次清理');
+        const expected = built.desktopInstallIds;
+        if (ids.length !== expected.size || new Set(ids).size !== expected.size
+          || ids.some(id => !expected.has(id)) || desktopBindingsFor(db, targetUid).length > 0) {
+          throw new MachineReplacementConflictError('DESKTOP_REVOKE_INCOMPLETE', '桌面端撤销结果与预览不一致，已回滚本次清理');
         }
         return ids;
       };

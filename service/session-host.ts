@@ -882,9 +882,7 @@ export function createSessionHost(options: SessionHostOptions) {
       for (const each of taken.attached) options.notify?.finalReply(each, written, { supplementRun: false, turnMessageId: taken.message.id });
       return written;
     });
-    publish('message', outRow);
-    publishTurn(taken.message, taken.attached);
-    answerProject(askReply);
+    publishSettled(taken, outRow, askReply);
     observe((observer) => observer.onTurnEnd(taken.message.id, 'processed', true));
     for (const each of taken.attached) observe((observer) => observer.onTurnEnd(each.id, 'processed', false));
     publish('changed', {});
@@ -1746,11 +1744,23 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  // Ledger first: the row is what stands after a crash, so a turn that cannot be
-  // recorded must not be reported as finished.
-  function finishProcessed(current: Turn, text: string): boolean {
+  // The ledger must commit first. Close the process cursor before the first terminal frame
+  // so a reader reacting synchronously to that frame can see the flushed tail.
+  function publishSettled(
+    { message, attached }: Pick<Turn, 'message' | 'attached'>, row?: MessageRow, askReply?: MessageRow | null,
+    failure?: { interrupted?: boolean; abnormalError?: string },
+  ): void {
+    leadProcess.settleTurnAndPublish(message.id, {
+      attemptSeq: message.attempt_seq, finalReplyPresent: !!row, ...(row && { finalReplyText: row.text }), ...failure,
+    }, () => {
+      if (row) publish('message', row);
+      publishTurn(message, attached);
+      if (askReply) answerProject(askReply);
+    });
+  }
+
+  function finishProcessed(current: Turn | RemoteTurnState, reply: string): boolean {
     const { message, attached } = current;
-    const reply = text || current.draft;
     let askReply: MessageRow | null = null;
     const row = ledger.transaction(() => {
       const written = reply.trim()
@@ -1777,13 +1787,13 @@ export function createSessionHost(options: SessionHostOptions) {
       // Without a reply too: a result is still said, in the service's words (project-sessions §2.1).
       // The reply hangs on the first message; an event taken with it already has its own sentence,
       // but a subscription riding on that event still gets this turn's final reply.
-      options.notify?.finalReply(message, written, { turnMessageId: message.id });
-      for (const each of attached) options.notify?.finalReply(each, written, { supplementRun: false, turnMessageId: message.id });
+      if (written || 'draft' in current) {
+        options.notify?.finalReply(message, written, { turnMessageId: message.id });
+        for (const each of attached) options.notify?.finalReply(each, written, { supplementRun: false, turnMessageId: message.id });
+      }
       return written;
     });
-    if (row) publish('message', row);
-    for (const each of attached) publish('message', ledger.getMessage(each.id));
-    answerProject(askReply);
+    publishSettled(current, row, askReply);
     return row !== undefined;
   }
 
@@ -1991,12 +2001,12 @@ export function createSessionHost(options: SessionHostOptions) {
     const reqHide = reqProc ? hider([reqProc.secret, reqProc.token], REDACTED) : undefined;
     const reqScope = { messageId: current.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: current.message.segment_id };
     const tracker = createLeadPublicTracker({ hide: reqHide });
-    if (reqProc) leadProcess.beginTurn(reqScope);
+    const attemptSeq = current.message.attempt_seq;
     const outcome = await recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
       onRawLine: (events, raw) => {
-        for (const item of tracker.ingest(events, raw)) leadProcess.recordNativeEvent(reqScope, item);
+        for (const item of tracker.ingest(events, raw)) leadProcess.recordNativeEvent(reqScope, item, { attemptSeq, streamDelta: raw.type === 'stream_event' });
       },
     });
     if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
@@ -2055,6 +2065,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (running) current.proc = running;
     d.turn = current;
     clearTimeout(d.idleTimer);
+    leadProcess.beginTurn({ messageId: message.id, projectId: d.projectId, leadId: d.leadId, segmentId: message.segment_id }, { attemptSeq: message.attempt_seq });
     publish('message', message);
     observe((observer) => observer.onTurnStart(message.id));
     for (const each of attached) {
@@ -2114,7 +2125,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (d.steeringPromise) await d.steeringPromise;
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
         current.settledAs = 'processed';
-        replied = finishProcessed(current, outcome.text);
+        replied = finishProcessed(current, outcome.text || current.draft);
         d.remoteNotice = undefined;
         finished = true;
         retries.forget(current);
@@ -2219,13 +2230,8 @@ export function createSessionHost(options: SessionHostOptions) {
       });
       retries.forget(current);
     }
-    publishTurn(message, attached);
-    leadProcess.markEnded(message.id, {
-      finalReplyPresent: finished && replied, ...(finished && replied ? { finalReplyText: (outcomeSeen?.kind === 'result' ? outcomeSeen.text : '') || current.draft } : {}),
-      ...(current.interrupted ? { interrupted: true } : {}),
-      ...(!finished && !current.interrupted && outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : {}),
-    });
-    answerProject(askReply);
+    if (!finished) publishSettled(current, undefined, askReply, current.interrupted
+      ? { interrupted: true } : outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : undefined);
     observe((observer) => observer.onTurnEnd(message.id, finished ? 'processed' : 'unverified', replied));
     for (const each of attached) observe((observer) => observer.onTurnEnd(each.id, finished ? 'processed' : 'unverified', false));
     armIdle(d);
@@ -2459,8 +2465,10 @@ export function createSessionHost(options: SessionHostOptions) {
           };
           d.remoteActive = true;
           d.remoteTurn = remoteTurn;
-          publish('message', ledger.getMessage(taken.message.id));
-          for (const each of taken.attached) publish('message', ledger.getMessage(each.id));
+          const remoteScope = { messageId: taken.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: taken.message.segment_id };
+          const attemptSeq = taken.message.attempt_seq;
+          leadProcess.beginTurn(remoteScope, { machineId: placement.machineId, attemptSeq });
+          publishTurn(taken.message, taken.attached);
           publish('changed', {});
           observe((o) => o.onTurnStart(taken.message.id));
           for (const each of taken.attached) observe((o) => o.onTurnStart(each.id));
@@ -2484,8 +2492,6 @@ export function createSessionHost(options: SessionHostOptions) {
 
           let shouldYieldRetry = false;
           let undelivered: string | undefined;
-          const remoteScope = { messageId: taken.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: taken.message.segment_id };
-          leadProcess.beginTurn(remoteScope, { machineId: placement.machineId });
           try {
             const res = await options.remoteLeadTurn.runTurn({
               projectId: d.projectId,
@@ -2528,8 +2534,12 @@ export function createSessionHost(options: SessionHostOptions) {
                   }
                 }
               },
-              onProcessEvents: (batch) => { leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, batch); },
+              onProcessEvents: (batch) => {
+                if (d.remoteTurn !== remoteTurn || remoteTurn.ending) return;
+                leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, { ...batch, attemptSeq });
+              },
               onDraft: (chunk) => {
+                if (d.remoteTurn !== remoteTurn || remoteTurn.ending) return;
                 draftText = chunk;
                 if (draftText.trim() !== '') {
                   const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
@@ -2564,23 +2574,7 @@ export function createSessionHost(options: SessionHostOptions) {
               remoteResumeRetried.delete(taken.message.id);
               retries.forget({ message: taken.message, attached: remoteTurn.attached });
               remoteTurn.settledAs = 'processed';
-              let outRow: MessageRow | undefined;
-              ledger.transaction(() => {
-                if (finalBody !== '') {
-                  outRow = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: finalBody, final: true, replyTo: taken.message.id });
-                }
-                for (const msg of [taken.message, ...remoteTurn.attached]) {
-                  ledger.finishMessage(msg.id, 'processed');
-                }
-                if (outRow) {
-                  options.notify?.finalReply(taken.message, outRow, { turnMessageId: taken.message.id });
-                  for (const each of remoteTurn.attached) options.notify?.finalReply(each, outRow, { supplementRun: false, turnMessageId: taken.message.id });
-                }
-              });
-              replied = outRow !== undefined;
-              if (outRow) publish('message', outRow);
-              for (const msg of [taken.message, ...remoteTurn.attached]) publish('message', ledger.getMessage(msg.id));
-              leadProcess.markEnded(taken.message.id, { finalReplyPresent: replied, ...(replied ? { finalReplyText: finalBody } : {}) });
+              replied = finishProcessed(remoteTurn, finalBody);
               quietly('记录远程负责人回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
               observe((o) => o.onTurnEnd(taken.message.id, 'processed', replied));
               for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
@@ -2679,15 +2673,12 @@ export function createSessionHost(options: SessionHostOptions) {
                   closeContext(context, requestRejected ? REQUEST_REJECTED_CLOSED : `托管回合失败：${safeErr.slice(0, 120)}`);
                   d.remoteNotice = { kind: 'failed', message: reason ?? safeErr };
                 }
+                publishSettled(remoteTurn, undefined, undefined, res.interrupted
+                  ? { interrupted: true } : { abnormalError: (reason ?? safeErr).slice(0, REASON_CHARS) });
                 for (const msg of allMsgs) {
-                  publish('message', ledger.getMessage(msg.id));
                   options.notify?.unverified(msg, reason === undefined ? {} : { reason });
                   observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
                 }
-                leadProcess.markEnded(taken.message.id, {
-                  finalReplyPresent: false,
-                  ...(res.interrupted ? { interrupted: true } : { abnormalError: (reason ?? safeErr).slice(0, REASON_CHARS) }),
-                });
                 retries.forget({ message: taken.message, attached: remoteTurn.attached });
                 publish('changed', {});
               }
@@ -2698,14 +2689,15 @@ export function createSessionHost(options: SessionHostOptions) {
             remoteTurn.settledAs = 'unverified';
             quietly('记录远程负责人回合异常', () => ledger.finishRouterExchange(exchangeId, 'exited', routerTurnText(safeErr, hide)));
             const allMsgs = [taken.message, ...remoteTurn.attached];
+            ledger.transaction(() => {
+              for (const msg of allMsgs) ledger.finishMessage(msg.id, 'unverified');
+            });
+            publishSettled(remoteTurn, undefined, undefined, { abnormalError: safeErr.slice(0, REASON_CHARS) });
             for (const msg of allMsgs) {
-              quietly('标记托管回合待核实', () => ledger.finishMessage(msg.id, 'unverified'));
-              publish('message', ledger.getMessage(msg.id));
               options.notify?.unverified(msg);
               observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
             }
             closeContext(context, `托管回合异常：${safeErr.slice(0, 120)}`);
-            leadProcess.markEnded(taken.message.id, { finalReplyPresent: false, abnormalError: safeErr.slice(0, REASON_CHARS) });
             d.remoteNotice = { kind: 'failed', message: safeErr };
             publish('changed', {});
           } finally {

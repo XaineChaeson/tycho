@@ -15,6 +15,8 @@ Before moving from ledger v71 to v72, keep a full backup with its snapshot objec
 
 Upgrading directly from v71 saves `ledger.before-v72.db`. Before rollback, stop the host, reconcile active runs and pending stops, and preserve the upgraded database. Validate the old copy with its matching program in a separate empty directory. Never overwrite later writes. Reconcile uncertain differences first.
 
+Pause intake, reconcile active work, pending output, queued input and stop requests, then stop the host and back it up. Verify existing work and one new input after upgrade. If there are new writes or differences are uncertain, retain the new ledger and reconcile with compatible software. Never switch the binary alone or overwrite newer data. Restore in a separate directory with the matching release. Earlier experimental v72 databases may differ and are unsuitable as upgrade sources.
+
 ## Find a system setting
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.

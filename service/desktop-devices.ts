@@ -283,6 +283,25 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
     proof?: unknown,
   ) => verifyActionTicket(rawTicket, outside, expectedAction, installId, installSecret, true, proof);
 
+  function revokeInstallation(installId: string, ctx: Ctx) {
+    if (!isValidInstallId(installId)) throw new DesktopAuthError(400, 'install_id 格式无效');
+    const result = ledger.revokeDesktopClient(installId, iso(), ctx);
+    if (!result) throw new DesktopAuthError(404, '未找到该桌面端登记');
+    return result;
+  }
+
+  function forgetRevokedTickets(revokedInstallIds: readonly string[], revokedSessionIds: readonly string[]) {
+    const installations = new Set(revokedInstallIds);
+    const sessions = new Set(revokedSessionIds);
+    for (const [k, v] of bindTickets) {
+      if (sessions.has(v.sessionId)) bindTickets.delete(k);
+    }
+    for (const [k, v] of actionTickets) {
+      if (installations.has(v.installId) || sessions.has(v.sessionId)) actionTickets.delete(k);
+    }
+    for (const sid of sessions) bindAttemptsBySession.delete(sid);
+  }
+
   return {
     createBindChallenge(session: ConsoleSession, outside: boolean): { ticket: string; expires_at: string } {
       enforceBindRateLimit(session.id);
@@ -493,18 +512,8 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       installId: string,
       ctx: Ctx,
     ): { device: DesktopClientView; revokedSessionIds: string[]; revokedMachineId: string | null } {
-      if (!isValidInstallId(installId)) throw new DesktopAuthError(400, 'install_id 格式无效');
-      const at = iso();
-      const result = ledger.revokeDesktopClient(installId, at, ctx);
-      if (!result) throw new DesktopAuthError(404, '未找到该桌面端登记');
-      const deadSessions = new Set(result.revokedSessionIds);
-      for (const [k, v] of bindTickets) {
-        if (deadSessions.has(v.sessionId)) bindTickets.delete(k);
-      }
-      for (const [k, v] of actionTickets) {
-        if (v.installId === installId || deadSessions.has(v.sessionId)) actionTickets.delete(k);
-      }
-      for (const sid of result.revokedSessionIds) bindAttemptsBySession.delete(sid);
+      const result = revokeInstallation(installId, ctx);
+      forgetRevokedTickets([installId], result.revokedSessionIds);
       return {
         device: toView(result.record),
         revokedSessionIds: result.revokedSessionIds,
@@ -518,6 +527,8 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       return ledger.desktopStore.listByMachineUid(machineUid);
     },
 
+    // Retirement owns the outer transaction. Invalidate tickets only after it commits.
+    forgetRevokedTickets,
     revokeForMachineUid(
       machineUid: string,
       ctx: Ctx,
@@ -527,7 +538,7 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       const revokedSessionIds: string[] = [];
       let revokedMachineId: string | null = null;
       for (const item of bound) {
-        const res = this.revokeDesktopClient(item.install_id, ctx);
+        const res = revokeInstallation(item.install_id, ctx);
         revokedInstallIds.push(item.install_id);
         revokedSessionIds.push(...res.revokedSessionIds);
         if (res.revokedMachineId) revokedMachineId = res.revokedMachineId;

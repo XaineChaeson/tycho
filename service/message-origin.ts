@@ -4,6 +4,7 @@
 import {
   DESKTOP_ERROR_CODES,
   mentionsLocalDevice,
+  parseVerifiedOriginSnapshot,
   platformDisplayName,
   renderWorkerInputOriginLine,
   type DesktopErrorCode,
@@ -15,7 +16,8 @@ import {
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
 const TRIGGER_PREFIX = '[tycho 触发器]';
 import { InputError } from './errors.ts';
-import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
+import type { Ctx, Ledger, MachineRecord, TaskRow } from './ledger.ts';
+import type { Db } from './db.ts';
 import type { InputRow, MessageRow } from './messages.ts';
 
 export { renderWorkerInputOriginLine };
@@ -289,7 +291,7 @@ export function resolveCreateTaskTarget(
     leadDefaultPoolId?: string | null;
   },
   isMachineConnected: (machineId: string) => boolean,
-): { machineId?: string; machineUid?: string; poolId?: string } {
+): { machineId?: string; machineUid?: string; poolId?: string; originMessageId?: string } {
   if (input.machineId !== undefined || input.poolId !== undefined) {
     return {
       ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
@@ -298,18 +300,18 @@ export function resolveCreateTaskTarget(
     };
   }
   if (input.runOnOrigin) {
-    const origin = forwardedOriginOf(ledger, ctx);
+    const { origin, messageId } = forwardedOriginProof(ledger, ctx);
     const check = enforceOriginExecutionTarget(
       origin,
       projectId,
       { explicitMachineId: null, explicitPoolId: null, ownerIntentRunOnOrigin: true },
       { ledger, isMachineConnected },
     );
-    if (!check.ok || !check.target) throw new InputError(check.ok ? '当前消息来源设备不可执行本机任务' : check.message);
+    if (!check.ok || !check.target || !messageId) throw new InputError(check.ok ? '当前消息来源设备不可执行本机任务' : check.message);
     if (input.machineUid !== undefined && input.machineUid !== check.target.machineUid) {
       throw new InputError('目标机器 UID 与当前消息服务端核验来源不一致，已拒绝创建');
     }
-    return { machineId: check.target.machineId, machineUid: check.target.machineUid };
+    return { machineId: check.target.machineId, machineUid: check.target.machineUid, originMessageId: messageId };
   }
   const machineId = input.leadDefaultMachineId ?? undefined;
   const poolId = machineId !== undefined ? undefined : (input.leadDefaultPoolId ?? undefined);
@@ -318,6 +320,30 @@ export function resolveCreateTaskTarget(
     ...(input.machineUid === undefined ? {} : { machineUid: input.machineUid }),
     ...(poolId === undefined ? {} : { poolId }),
   };
+}
+
+export class OriginDispatchRefused extends InputError {}
+
+// An ordinary CLI pin can name the same registration. Only an origin pin needs the
+// original desktop's permission, which may have changed while preparing the snapshot.
+export function requireOriginDispatch(
+  db: Db, task: TaskRow, machine: MachineRecord, ledger: OriginLookupDeps['ledger'],
+  isMachineConnected?: (id: string) => boolean,
+): void {
+  const id = task.origin_message_id;
+  if (id == null) return;
+  // The compatibility reader may recover display data from an old audit entry.
+  // Execution requires the original, project-scoped receipt itself.
+  const message = db.get<{ origin_json: string }>(`SELECT origin_json FROM message WHERE id = ? AND direction = 'in'
+    AND channel = 'console' AND project_id = ? AND json_valid(origin_json)`, id, task.project_id);
+  const origin = message && parseVerifiedOriginSnapshot(JSON.parse(message.origin_json));
+  const check = enforceOriginExecutionTarget(origin, task.project_id, { ownerIntentRunOnOrigin: true }, { ledger, isMachineConnected });
+  if (!check.ok) {
+    if (check.state === 'offline') throw new InputError(check.message);
+    throw new OriginDispatchRefused('原消息的本机执行权限已失效。请核对设备授权，或新建任务并指定机器。');
+  }
+  if (!check.target || check.target.machineId !== machine.id || check.target.machineUid !== machine.uid
+      || task.machine_uid !== machine.uid) throw new OriginDispatchRefused('来源设备登记或任务目标已变更。若要改派，请新建任务并指定机器。');
 }
 
 // Resolves a frozen Worker input's sender origin relative to the ACTUAL Worker execution machine.
@@ -450,38 +476,39 @@ export function forwardedOriginOf(
   ledger: Pick<Ledger, 'readMessageOrigins'>,
   ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { triggerMessageId?: string },
 ): VerifiedOriginSnapshot | undefined {
+  return forwardedOriginProof(ledger, ctx).origin;
+}
+
+function forwardedOriginProof(
+  ledger: Pick<Ledger, 'readMessageOrigins'>,
+  ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { triggerMessageId?: string },
+): { origin?: VerifiedOriginSnapshot; messageId?: string } {
   if (ctx.triggerMessageId) {
     const triggered = ledger.readMessageOrigins([ctx.triggerMessageId]).get(ctx.triggerMessageId);
-    return triggered
-      ? { ...triggered, via: 'router' }
-      : { kind: 'unknown', channel: 'console', captured_at: new Date().toISOString(), via: 'router' };
+    return {
+      messageId: ctx.triggerMessageId,
+      origin: triggered
+        ? { ...triggered, via: 'router' }
+        : { kind: 'unknown', channel: 'console', captured_at: new Date().toISOString(), via: 'router' },
+    };
   }
   const ids = ctx.messageIds && ctx.messageIds.length > 0
     ? [...new Set(ctx.messageIds)]
     : ctx.messageId ? [ctx.messageId] : [];
-  if (ids.length === 0) return undefined;
+  if (ids.length === 0) return {};
   const map = ledger.readMessageOrigins(ids);
-  if (ids.length === 1) {
-    const single = map.get(ids[0]!);
-    return single ? { ...single, via: 'router' } : undefined;
-  }
-  const resolvedList = ids.map((id) => map.get(id));
-  const nonSystem = resolvedList.filter((o) => !o || (o.kind !== 'internal' && o.kind !== 'trigger' && o.kind !== 'project'));
+  const resolvedList = ids.map(messageId => ({ messageId, origin: map.get(messageId) }));
+  const nonSystem = resolvedList.filter(({ origin }) => !origin || (origin.kind !== 'internal' && origin.kind !== 'trigger' && origin.kind !== 'project'));
   const candidates = nonSystem.length > 0 ? nonSystem : resolvedList;
-  const sigs = new Set(candidates.map(originSignature));
+  const sigs = new Set(candidates.map(({ origin }) => originSignature(origin)));
   if (sigs.size === 1) {
-    const unanimous = candidates.find((o): o is VerifiedOriginSnapshot => o !== undefined);
-    return unanimous ? { ...unanimous, via: 'router' } : undefined;
+    const { messageId, origin } = candidates[0]!;
+    return origin ? { messageId, origin: { ...origin, via: 'router' } } : {};
   }
   const latestAt = candidates
-    .map((o) => o?.captured_at ?? '')
+    .map(({ origin }) => origin?.captured_at ?? '')
     .filter(Boolean)
     .sort()
     .at(-1) ?? new Date().toISOString();
-  return {
-    kind: 'mixed',
-    channel: 'console',
-    captured_at: latestAt,
-    via: 'router',
-  };
+  return { origin: { kind: 'mixed', channel: 'console', captured_at: latestAt, via: 'router' } };
 }

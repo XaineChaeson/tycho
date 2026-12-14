@@ -100,6 +100,87 @@ async function bindAndLinkDesktop(
   return { installId, installSecret };
 }
 
+// The CLI registration and machine name stay identical under all three selection modes.
+// Only the origin-selected task depends on the desktop permission.
+for (const change of ['disable', 'unlink', 'revoke', 'race', 'explicit', 'default', 'unpin', 'unknown'] as const) {
+  test(`O-02 queued origin after restart (${change}): desktop permission is distinct from independent CLI`, async t => {
+    const f = fixture(t);
+    const token = randHex(32);
+    const cli = f.ledger.joinMachine({
+      id: 'independent', host: 'independent', nodeId: randHex(16), platform: 'win32',
+      tokenHash: createHash('sha256').update(token).digest('hex'), source: null, ephemeral: false,
+    }, USER);
+    f.ledger.setProjectMachines(f.projectId, [cli.uid], USER);
+    const lead = f.ledger.createLead(f.projectId, { name: '测试分管', default_machine_id: cli.id }, USER);
+    const connected = (id: string) => id === cli.id;
+    const nodes = { ...createNodes({ ledger: f.ledger, ...NODES_TUNED }), connected };
+    const app = await consoleApp(t, { f, nodes });
+    const { installId } = await bindAndLinkDesktop(app.url, app.cookie, {
+      label: '桌面端', nodeId: cli.nodeId, nodeToken: token,
+    });
+    const msg = await app.post('/api/messages', { project_id: f.projectId, lead_id: lead.id, text: '在本机执行' });
+    assert.equal(msg.status, 201);
+    const messageId = ((await msg.json()) as { id: string }).id;
+    const login = { id: 'approved', name: 'approved', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
+    f.ledger.putAccount(login, USER, testCredentialRef(login.id));
+    const logins = memoryLogins({ [login.id]: login });
+    const tools = createTools({ ledger: f.ledger, dataDir: f.dir, runner: app.runner, logins,
+      machines: createMachines({ ledger: f.ledger }), accept: noAccept, nodes });
+    const target = change === 'default' ? {} : change === 'explicit'
+      ? { run_on_origin: true, machine_id: cli.id } : { run_on_origin: true };
+    const res = await tools.call('create_task', { title: change, goal: change, ...target },
+      { actor: 'router', messageId }, { projectId: f.projectId, leadId: lead.id });
+    assert.equal(res.isError, undefined, res.content[0]?.text);
+    const task = res.content[0]!.text.match(/任务已创建并排队：([0-9A-Z]+)/)![1]!;
+    if (change === 'unknown') {
+      f.force("UPDATE message SET origin_json = '{}' WHERE id = ?", messageId);
+    } else if (change === 'disable' || change === 'explicit' || change === 'default') {
+      assert.equal((await app.post('/api/desktop/device/disable')).status, 200);
+    } else if (change === 'unpin') {
+      f.ledger.updateTask(task, { machineId: null }, { actor: 'router', messageId });
+    } else if (change !== 'race') {
+      f.ledger.updateDesktopClient(installId, { machine_uid: null, node_id: null }, 'desktop_client.unlink', {}, USER);
+      if (change === 'revoke') {
+        const other = await app.signIn();
+        assert.equal((await app.post(`/api/desktop/devices/${installId}/revoke`, {}, { Cookie: other, ...app.origin })).status, 200);
+      }
+    }
+    await app.http.close();
+    f.ledger.close();
+    const ledger = f.open();
+    assert.equal(ledger.getMachine(cli.id)?.uid, cli.uid);
+    const independent = change === 'explicit' || change === 'default';
+    assert.equal(ledger.getTask(task).origin_message_id, independent ? null : messageId);
+    if (change === 'race') {
+      assert.throws(() => ledger.createRun(task, {
+        expectedRevision: ledger.getTask(task).revision, login,
+        machine: { id: cli.id, host: cli.host, uid: cli.uid, nodeId: cli.nodeId },
+        snapshot: { brief: 'test', timeout_ms: 60_000 },
+      }, USER), /离线/);
+    }
+    const started: string[] = [];
+    const dispatcher = createDispatcher({
+      ledger, logins, connected, machines: createMachines({ ledger }), executors: ADAPTERS,
+      runner: {
+        lostCandidates: () => [], presume: async () => 'unknown', sweep: async () => {},
+        findMachine: async (_login, offered) => {
+          if (change === 'race' && ledger.getDesktopClient(installId)?.execution_opt_in) {
+            ledger.updateDesktopClient(installId, { execution_opt_in: false }, 'desktop_client.disable_execution', {}, USER);
+          }
+          return offered.find(m => connected(m.id));
+        },
+        launch: async run => { started.push(run.task_id); },
+        watch: async () => {},
+      },
+      ...DISPATCH_TUNED, runTimeoutMs: () => 60_000,
+    });
+    await dispatcher.tick();
+    assert.equal(ledger.listRuns(task).length, independent ? 1 : 0);
+    assert.deepEqual(started, independent ? [task] : []);
+    if (!independent) assert.equal(ledger.getTask(task).state, 'held');
+  });
+}
+
 test('O-02 real pipeline: create_task(run_on_origin) -> queue -> dispatcher/createRun handles A/B alternation, default-machine counterexamples, disable/unlink with live CLI, mixed steer, and UID replacement', async (t) => {
   const f = fixture(t);
   const connected = new Set<string>();

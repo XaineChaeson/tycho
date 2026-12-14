@@ -82,7 +82,7 @@ jobs:
 
       - name: Run Wave 2 dense-data UI geometry and regression E2E gates
         working-directory: console
-        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts e2e/executor-repair.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts e2e/executor-repair.spec.ts e2e/chat-cas-conflict.spec.ts
 
   windows-worker:
     name: Windows Node Diagnostics & Recovery (Node 24)
@@ -91,6 +91,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -111,8 +113,7 @@ jobs:
       - name: Verify Windows PE32+ probing, C-04 registry status, executor repair, recovery & source classification
         shell: pwsh
         run: |
-          $env:TYCHO_DATA = Join-Path $env:RUNNER_TEMP 'wp4-win-data'
-          $env:TYCHO_PREFIX = Join-Path $env:RUNNER_TEMP 'wp4-win-prefix'
+          . ./scripts/ci-windows-test.ps1
           npm test -- tests/executor-status-registry.test.ts tests/executor-repair.test.ts tests/executor-repair-rework.test.ts tests/executor-m04-gaps.test.ts tests/executor-recovery.test.ts tests/source-classification.test.ts tests/shared-contracts.test.ts tests/executor-resume.test.ts tests/node-executors.test.ts
 
   desktop-rust:
@@ -162,6 +163,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -176,16 +179,23 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Fetch locked Windows dependencies
+        working-directory: desktop/src-tauri
+        run: cargo fetch --locked
+
       - name: Run Rust unit and clean-bootstrap tests on Windows
         working-directory: desktop/src-tauri
-        run: cargo test
+        run: cargo test --locked --offline
 
       - name: Build Windows Desktop release binary
         working-directory: desktop/src-tauri
-        run: cargo build --release
+        run: cargo build --locked --offline --release
 
       - name: Install root dependencies
         run: npm ci
 
       - name: Run Windows Desktop device binding and origin routing tests
-        run: npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts
+        shell: pwsh
+        run: |
+          . ./scripts/ci-windows-test.ps1
+          npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts tests/machine-retirement-desktop.test.ts

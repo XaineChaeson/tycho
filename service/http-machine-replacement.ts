@@ -11,6 +11,7 @@ import {
   type SourceReplacementDecision,
 } from '../shared/machine-replacement.ts';
 import type { ConfigProposals } from './config-proposals.ts';
+import type { DesktopDevices } from './desktop-devices.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import type { Asked, HttpOptions, Route, Visitor } from './http.ts';
 import { HttpError, sendJson } from './http-response.ts';
@@ -56,12 +57,15 @@ export interface MachineDirsHttpDeps {
 }
 
 export interface MachineReplacementRouteDeps extends MachineDirsHttpDeps {
+  readonly auth: Pick<HttpOptions['auth'], 'authenticate'>;
   readonly deleteMachine: (response: ServerResponse, id: string, confirmed: boolean) => void;
   readonly accountId: (encoded: string) => string;
   readonly requireSteady: (action: string) => void;
   readonly kickSession: () => void;
   readonly publishChanged: () => void;
   readonly configProposals?: ConfigProposals;
+  readonly desktopDevices?: DesktopDevices;
+  readonly onDeviceRevoked: (result: ReturnType<DesktopDevices['revokeForMachineUid']>) => void;
   readonly revokeDesktopBindings?: DesktopClientRetirementPort['revokeMachineBindings'];
 }
 
@@ -369,18 +373,26 @@ export function machineReplacementRoutes(deps: MachineReplacementRouteDeps): Rou
     return verified;
   }
 
-  const desktopRevoker: DesktopClientRetirementPort['revokeMachineBindings'] | undefined =
-    deps.revokeDesktopBindings
-    ?? (deps.ledger.desktopStore as unknown as Partial<DesktopClientRetirementPort> | undefined)?.revokeMachineBindings;
+  const { desktopDevices, revokeDesktopBindings } = deps;
+
+  // Reading a request body or probing a directory can outlive the owner's session.
+  function requireOperator(request: IncomingMessage, visitor: Visitor): void {
+    const current = deps.auth.authenticate(request.headers.cookie, visitor.outside);
+    if (!current || current.fromMemory || current.id !== visitor.id) {
+      throw new HttpError(401, '当前登录已失效，请重新登录后再核对设备');
+    }
+  }
 
   async function handlePreview({ request, response, visitor }: Asked & { visitor: Visitor }): Promise<void> {
     const body = await deps.readJson(request);
+    requireOperator(request, visitor);
     const parsed = parsePreviewBody(body);
     const { actorId, scopeHash } = operatorBinding(visitor);
     try {
       const verified = await verifyTargetPaths(parsed);
+      requireOperator(request, visitor);
       const preview = deps.ledger.replacementStore.preview(parsed, observe, verified, actorId, true, scopeHash, {
-        canRevokeDesktopBindings: Boolean(desktopRevoker),
+        canRevokeDesktopBindings: Boolean(revokeDesktopBindings || desktopDevices),
       });
 
       if (parsed.stage_machine_scope_proposals === true && preview.machine_scope_handoffs.length > 0) {
@@ -435,6 +447,7 @@ export function machineReplacementRoutes(deps: MachineReplacementRouteDeps): Rou
   async function handleApply({ request, response, visitor }: Asked & { visitor: Visitor }): Promise<void> {
     deps.requireSteady('接替旧设备或清理失效登记');
     const body = await deps.readJson(request);
+    requireOperator(request, visitor);
     const { actorId, scopeHash } = operatorBinding(visitor);
     const ctx: Ctx = { actor: actorId };
 
@@ -464,9 +477,20 @@ export function machineReplacementRoutes(deps: MachineReplacementRouteDeps): Rou
         })
         : new Map<string, VerifiedPathEntry>();
 
+      requireOperator(request, visitor);
+      deps.requireSteady('接替旧设备或清理失效登记');
+      // Keep the receipt request-local. A rolled-back apply must leave the live session intact.
+      let revocation: ReturnType<DesktopDevices['revokeForMachineUid']> | undefined;
       const { result, routerChanged } = deps.ledger.replacementStore.apply(parsed, observe, verified, ctx, scopeHash, {
-        revokeDesktopBindings: desktopRevoker,
+        revokeDesktopBindings: revokeDesktopBindings ?? (desktopDevices ? (uid, actor) => {
+          revocation = desktopDevices.revokeForMachineUid(uid, actor);
+          return { revoked_install_ids: revocation.revokedInstallIds };
+        } : undefined),
       });
+      if (revocation && desktopDevices) {
+        desktopDevices.forgetRevokedTickets(revocation.revokedInstallIds, revocation.revokedSessionIds);
+        deps.onDeviceRevoked(revocation);
+      }
       if (routerChanged) deps.kickSession();
       deps.publishChanged();
       sendJson(response, 200, result);

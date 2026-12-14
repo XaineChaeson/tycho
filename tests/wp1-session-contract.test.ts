@@ -3,8 +3,8 @@
 // wake non-interference, empty-input reversion, CAS/batch conflict 409s, pre-dispatch drift verification,
 // v72 column readiness, attempt_seq isolation, 600-chunk text_delta non-eviction, terminal publish order,
 // and honest post-restart process unavailability.
-import './loopback-net-guard.ts';
 import './guard.ts';
+import './loopback-net-guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -275,7 +275,6 @@ test('Pre-dispatch drift guard (Counterexample F): createRun rejects drifted inp
 
 test('WP0 v72 native columns readiness: workerModelStore uses first-class v72 columns with zero change-table scans and survives reopen', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-wp1-v72-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'ledger.db');
 
   const l1 = openLedger(dbPath);
@@ -315,6 +314,7 @@ test('WP0 v72 native columns readiness: workerModelStore uses first-class v72 co
 
   const db2 = new Db(dbPath, false);
   t.after(() => db2.close());
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store2 = workerModelStore(db2, (fn) => db2.transaction(fn));
   assert.deepEqual(store2.workerModel(task.id), CODEX_M2);
   assert.equal((store2 as unknown as { workerModelVersion: (id: string) => number }).workerModelVersion(task.id), 1);
@@ -734,7 +734,6 @@ test('WP0-v72: revocation clears LeadProcessStore project cache with zero leaked
 
 test('WP0-v72: v71->v72 migration transitions cleanly to native v72_columns and insertQueuedInputWithModel interops with workerBatch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-wp1-mig-v72-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'ledger.db');
   const raw = new DatabaseSync(dbPath);
   raw.exec(readFileSync(new URL('./fixtures/ledger/schema-v71.sql', import.meta.url), 'utf8'));
@@ -751,6 +750,7 @@ test('WP0-v72: v71->v72 migration transitions cleanly to native v72_columns and 
 
   const db = new Db(dbPath, false);
   t.after(() => db.close());
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   insertQueuedInputWithModel(db, 'continue', 'inp-interop-1', new Date().toISOString(), task.id, 'from WP0 helper', 'console', null);
   const store = workerModelStore(db, (fn) => db.transaction(fn));
   assert.equal(store.storageMode, 'v72_columns');

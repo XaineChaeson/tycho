@@ -32,8 +32,7 @@ import type { Ledger, TaskRow } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 
-const REPAIR_REQUEST_INDEX_KEY = 'wp4_repair_requests_v1';
-const REPAIR_REQUEST_INDEX_MAX = 200;
+import { checkRetiredRequest, readRepairRequestIndex, saveRepairRequestRecord } from './executor-repair-index.ts';
 const REQUEST_ID_RE = /^[a-f0-9]{32}$/;
 
 export interface CanonicalRepairIntent {
@@ -52,15 +51,6 @@ export interface CanonicalRepairIntent {
   task_revision: number | null;
   blocked_epoch: number | null;
   auto_recover_on_recheck: boolean;
-}
-
-interface StoredRepairRequestRecord {
-  request_id: string;
-  intent_digest: string;
-  intent: CanonicalRepairIntent;
-  job_id: string;
-  job_snapshot: ExecutorUpdateJobView;
-  recorded_at: string;
 }
 
 export function normalizeRequestId(raw: unknown): string | undefined {
@@ -109,39 +99,6 @@ export function canonicalRepairIntentDigest(intent: CanonicalRepairIntent): stri
     blocked_epoch: intent.blocked_epoch,
     auto_recover_on_recheck: intent.auto_recover_on_recheck,
   })).digest('hex');
-}
-
-type RequestIndexLedger = Partial<Pick<Ledger, 'jobWatermark' | 'noteJobWatermark'>>;
-
-function readRepairRequestIndex(ledger: RequestIndexLedger): StoredRepairRequestRecord[] {
-  const raw = ledger.jobWatermark?.(REPAIR_REQUEST_INDEX_KEY);
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is StoredRepairRequestRecord => Boolean(
-        item
-        && typeof item === 'object'
-        && typeof (item as StoredRepairRequestRecord).request_id === 'string'
-        && typeof (item as StoredRepairRequestRecord).intent_digest === 'string'
-        && typeof (item as StoredRepairRequestRecord).job_id === 'string'
-        && (item as StoredRepairRequestRecord).intent
-        && typeof (item as StoredRepairRequestRecord).intent === 'object'
-        && (item as StoredRepairRequestRecord).job_snapshot
-        && typeof (item as StoredRepairRequestRecord).job_snapshot === 'object',
-      ),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveRepairRequestRecord(ledger: RequestIndexLedger, record: StoredRepairRequestRecord): void {
-  if (!ledger.noteJobWatermark) return;
-  const rest = readRepairRequestIndex(ledger).filter((item) => item.request_id !== record.request_id);
-  const next = [record, ...rest].slice(0, REPAIR_REQUEST_INDEX_MAX);
-  ledger.noteJobWatermark(REPAIR_REQUEST_INDEX_KEY, JSON.stringify(next));
 }
 
 function canonicalIntentFromJob(job: ExecutorUpdateJobView): { intent: CanonicalRepairIntent; digest: string } | null {
@@ -234,14 +191,19 @@ function checkExistingRequestId(options: {
   const liveMatch = status.jobs.find((j) => j.install_request === reqId);
   const indexed = readRepairRequestIndex(ledger).find((entry) => entry.request_id === reqId);
 
-  if (!liveMatch && !indexed) return null;
+  if (!liveMatch && !indexed) {
+    checkRetiredRequest(ledger, reqId);
+    return null;
+  }
 
   let storedIntent: CanonicalRepairIntent | null = null;
   let storedDigest: string | null = null;
   let resultJob: ExecutorUpdateJobView | null = null;
 
   if (indexed) {
-    if (canonicalRepairIntentDigest(indexed.intent) !== indexed.intent_digest) {
+    if (indexed.job_snapshot.id !== indexed.job_id || indexed.job_snapshot.install_request !== reqId
+        || indexed.job_snapshot.repair?.intent_digest !== indexed.intent_digest
+        || canonicalRepairIntentDigest(indexed.intent) !== indexed.intent_digest) {
       throw new RepairRequestConflictError(
         `请求编号 ${reqId} 的历史记录缺少有效意图摘要，为防止越权复用已拒绝；请生成新的 request_id 重试`,
       );

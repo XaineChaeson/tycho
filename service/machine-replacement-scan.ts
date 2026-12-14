@@ -130,11 +130,12 @@ export function loadLeads(db: Db): LeadScanRow[] {
   );
 }
 
-export function countDesktopClients(db: Db, oldUid: string): number {
-  return db.get<{ n: number }>(
-    'SELECT COUNT(*) AS n FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL',
+export function desktopBindingsFor(db: Db, oldUid: string) {
+  return db.all<{ host_id: string; install_id: string; node_id: string }>(
+    `SELECT host_id, install_id, node_id FROM desktop_client
+     WHERE machine_uid = ? AND revoked_at IS NULL ORDER BY install_id`,
     oldUid,
-  )?.n ?? 0;
+  );
 }
 
 // Finds historical machine_login IDs that belonged to an already-deleted `oldUid`

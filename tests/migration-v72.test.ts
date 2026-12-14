@@ -60,7 +60,7 @@ test('v71 → v72 keeps the original active registration, frozen input and exact
   assert.deepEqual(c.prepare('pragma foreign_key_check').all(),[]);
   assert.equal(c.prepare('pragma integrity_check').get()!.integrity_check,'ok');
   assert.equal(c.prepare("SELECT name FROM pragma_table_info('run') ORDER BY cid DESC LIMIT 1").get()!.name,'snapshot_json');
-  assert.deepEqual(Object.values(c.prepare('SELECT machine_uid,model_selection_json,model_selection_version FROM task').get()!),[null,null,2]);
+  assert.deepEqual(Object.values(c.prepare('SELECT machine_uid,model_selection_json,model_selection_version,origin_message_id FROM task').get()!),[null,null,2,null]);
   assert.deepEqual(Object.values(c.prepare('SELECT text,state,origin_json,router_model_json,attempt_seq FROM message').get()!),[' 原话 ','processing',null,'{"model":"old"}',0]);
   assert.deepEqual(Object.values(c.prepare('SELECT state,session_ref,login_id,credential_ref,host_machine_uid FROM router_context').get()!),['open','resume','login','opaque','old']);
   assert.deepEqual(Object.values(c.prepare('SELECT node_id,state,login_id,hex(snapshot_json) FROM run').get()!),['old-node','running','login',Buffer.from(snapshot).toString('hex').toUpperCase()]);

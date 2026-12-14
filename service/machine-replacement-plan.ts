@@ -30,7 +30,7 @@ import {
   collectProjectPlacementHandoffs,
 } from './machine-replacement-l2.ts';
 import {
-  countDesktopClients,
+  desktopBindingsFor,
   countPendingLeadStops,
   countUndisposedOutputs,
   hasAnyMatch,
@@ -72,6 +72,7 @@ export interface BuiltReplacementPlan {
   targetMachine: MachineRecord | undefined;
   oldMatchSet: Set<string>;
   oldLoginIds: Set<string>;
+  desktopInstallIds: Set<string>;
   projectRows: Map<string, ProjectScanRow>;
   leadRows: Map<string, LeadScanRow[]>;
   taskRows: Map<string, UnfinishedTaskScanRow>;
@@ -158,7 +159,8 @@ export function buildReplacementPlan(
   const unreadRuns = oldMachine ? rounds.unread : 0;
   const undisposedOutputs = countUndisposedOutputs(db, oldUid, oldMachine);
   const pendingLeadStops = countPendingLeadStops(db, oldUid, oldMachine);
-  const desktopClientCount = countDesktopClients(db, oldUid);
+  const desktopBindings = desktopBindingsFor(db, oldUid);
+  const desktopClientCount = desktopBindings.length;
 
   // Offline machines must never be misread as clean from stale in-memory cache.
   const outputState: MachineReplacementOutputState = !oldMachine
@@ -669,6 +671,8 @@ export function buildReplacementPlan(
     : (db.get<{ n: number }>(`SELECT count(DISTINCT r.task_id) AS n FROM run r JOIN task t ON t.id = r.task_id WHERE json_valid(r.snapshot_json) AND json_extract(r.snapshot_json, '$.machine_uid') = ? AND t.state IN ('done', 'abandoned')`, oldUid)?.n ?? 0);
 
   const statePayload = {
+    // A different installation can replace one the operator saw without changing the count.
+    desktopBindings,
     old: oldMachine
       ? {
         kind: 'active', uid: oldMachine.uid, id: oldMachine.id, nodeId: oldMachine.nodeId, leftAt: oldMachine.leftAt ?? null,
@@ -835,5 +839,6 @@ export function buildReplacementPlan(
     can_apply: blockers.length === 0,
   };
 
-  return { preview, oldMachine, targetMachine, oldMatchSet, oldLoginIds, projectRows, leadRows: leadsByProject, taskRows };
+  const desktopInstallIds = new Set(desktopBindings.map(binding => binding.install_id));
+  return { preview, oldMachine, targetMachine, oldMatchSet, oldLoginIds, desktopInstallIds, projectRows, leadRows: leadsByProject, taskRows };
 }

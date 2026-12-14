@@ -27,21 +27,18 @@ import {
 } from './execution-isolation.ts';
 import { snapshotAttachments } from './task-project-files.ts';
 import { InputError } from './errors.ts';
+import { OriginDispatchRefused } from './message-origin.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
 import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
-import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
-import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
-import type { Wait } from './pick.ts';
-import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
-import type { PlacementGroup } from './pick.ts';
+import { loginRefused, neverStarted, workerNeverRan, type Ctx, type Ledger, type RunMetaRow, type RunResumeFields, type RunRow, type TaskRow } from './ledger.ts';
+import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable, type PlacementGroup, type Wait } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { buildTaskDiagnosticsExtras } from './executor-repair.ts';
 import { workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
-import type { PlacedBy } from '../shared/tasks.ts';
-import { parseTaskPrefer, preferredExecutorOf } from '../shared/tasks.ts';
+import { parseTaskPrefer, preferredExecutorOf, type PlacedBy } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 import { workerMachines } from './worker-model.ts';
 import { poolAllowedForProject } from './node-pools.ts';
@@ -1019,6 +1016,7 @@ export function createDispatcher(options: DispatcherOptions) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
       if (!(err instanceof InputError || err instanceof PolicyError)) throw err;
+      if (err instanceof OriginDispatchRefused) return ledger.holdQueuedTask(task, err.message, DISPATCHER) ? 'held' : 'raced';
       log(`任务 ${task.id} 本轮未派发：${err.message}`);
       return err instanceof PolicyError && (err.code === 'BREAKER_OPEN' || err.code === 'BREAKER_HALF_OPEN_BUSY')
         ? 'blocked'

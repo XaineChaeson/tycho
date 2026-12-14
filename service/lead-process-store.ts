@@ -148,7 +148,7 @@ export interface LeadProcessStore {
   recordNativeEvent(
     scope: LeadTurnScope,
     item: SanitizedLeadEvent,
-    opts?: { sourceKey?: string; sourceSeq?: number; dedupeKey?: string; attemptSeq?: number },
+    opts?: { sourceKey?: string; sourceSeq?: number; dedupeKey?: string; attemptSeq?: number; streamDelta?: boolean },
   ): LeadProcessEvent | null;
   recordRemoteBatch(
     scope: LeadTurnScope,
@@ -224,6 +224,8 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   function isStaleEventAttempt(messageId: string, attemptSeq: number | undefined): boolean {
     const entry = turns.get(messageId);
     const fence = attemptFence.get(messageId);
+    // A cleared or evicted process may still settle, but only beginTurn can reopen its stream.
+    if (fence && !entry) return true;
     if (attemptSeq !== undefined) {
       if (!Number.isSafeInteger(attemptSeq) || attemptSeq < 1) return true;
       if (fence && (attemptSeq < fence.activeAttempt || attemptSeq <= fence.settledAttempt)) return true;
@@ -591,6 +593,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         source: item.source,
         hasOutput: outRes !== undefined,
         outputBytes: item.outputBytes ?? outRes?.rawBytes,
+        streamDelta: opts?.streamDelta && safe.kind === 'text',
       });
     },
 
@@ -736,7 +739,13 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         if (entry.results.isEvicted(callId)) return reply(false, { reason: 'evicted' });
         if (entry.remoteTurnId && entry.remoteMachineId && options.remoteOutputReader) {
           try {
-            const remote = await options.remoteOutputReader(entry.remoteMachineId, entry.remoteTurnId, callId);
+            // Retry mutates the same entry; revocation removes it. Check both after the round trip.
+            const { attemptSeq, remoteMachineId, remoteTurnId } = entry;
+            const remote = await options.remoteOutputReader(remoteMachineId, remoteTurnId, callId);
+            if (turns.get(scope.messageId) !== entry || entry.attemptSeq !== attemptSeq ||
+                entry.remoteMachineId !== remoteMachineId || entry.remoteTurnId !== remoteTurnId) {
+              return reply(false, { reason: 'not_found' });
+            }
             if (!remote) return reply(false, { reason: 'node_offline' });
             if (!remote.found) return reply(false, { reason: remote.reason ?? 'not_found' });
             const output = sanitizeToolOutput(remote.output, { limits })?.output;

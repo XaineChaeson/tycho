@@ -1,6 +1,7 @@
 import { normalizeMachineId, normalizePoolIdOpt, matchesTaskPin } from './task-machine-pin.ts';
 import { desktopStore, type StoredConsoleSession } from './ledger-desktop-store.ts';
 import { replacementStore } from './machine-replacement-store.ts';
+import { retireRepairJobs } from './executor-repair-index.ts';
 import { repairStore } from './executor-repair-store.ts';
 import { leadStopStore } from './lead-stops.ts';
 import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
@@ -49,7 +50,7 @@ import {
 } from './compute-provider-factory.ts';
 import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
 import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
-import { attachWorkerInputOrigins } from './message-origin.ts';
+import { attachWorkerInputOrigins, requireOriginDispatch } from './message-origin.ts';
 import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import {
   isNodeTransport,
@@ -377,6 +378,7 @@ export interface TaskRow {
   // Optional target machine pinned on the Task (machine.id); null lets the dispatcher pick.
   machine_id: string | null;
   machine_uid?: string | null;
+  origin_message_id?: string | null;
   model_selection_version?: number;
   model_selection_json?: string | null;
   pending_round_json?: string | null;
@@ -5112,6 +5114,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // Optional target machine (machine.id) to pin this Task to, with optional immutable uid check.
         machineId?: string | null;
         machineUid?: string | null;
+        originMessageId?: string;
         // Optional Node Pool scheduling target, required capability labels, and soft warm-machine affinity.
         poolId?: string | null;
         targetLabels?: readonly string[] | null;
@@ -5210,8 +5213,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, landing_json, prefer_json, source_json, machine_id, machine_uid, pool_id, target_labels_json, prefer_machine_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, landing_json, prefer_json, source_json, machine_id, machine_uid, origin_message_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -5230,7 +5233,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields.landing === undefined ? null : landingJson(fields.landing),
           prefer === null ? null : JSON.stringify(prefer),
           source === null ? null : JSON.stringify(source),
-          machineId, machineId ? currentMachine(machineId)!.uid : null,
+          machineId, pinnedMachine?.uid ?? null, fields.originMessageId ?? null,
           poolId,
           targetLabels.length === 0 ? null : JSON.stringify(targetLabels),
           preferMachineId,
@@ -6716,7 +6719,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     }),
 
     executorUpdateJobs: () => readSetting<ExecutorUpdateJobView[]>('executor_update_jobs_v1', []),
-    saveExecutorUpdateJobs: (jobs: ExecutorUpdateJobView[]) => write(() => {
+    saveExecutorUpdateJobs: (jobs: ExecutorUpdateJobView[], retired: ExecutorUpdateJobView[] = []) => write(() => {
+      retireRepairJobs(retired, readSetting, writeSetting);
       writeSetting('executor_update_jobs_v1', jobs);
       db.noteAction('machine.executor_update');
     }),
@@ -7114,6 +7118,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
         requireMachine(task, held, machine.id);
+        requireOriginDispatch(db, task, machine, api, fields.isMachineConnected);
         if (machine.drainAt !== undefined || machine.evidenceAt !== undefined || !computeAcceptsDispatch(machine)) throw new InputError('机器已停止接收派发');
         if (fields.loginVersion !== undefined && api.loginConfigVersion(loginId) !== fields.loginVersion) {
           throw new InputError('登录或凭据在准备快照期间更新');

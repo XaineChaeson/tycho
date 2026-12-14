@@ -3,7 +3,8 @@
 // Shared across Direct HTTP repair, L2 config proposals, diagnostics, and recheck listeners
 // so registration and consumption enforce identical scope, identity, revision, authoritative
 // hold epoch, positive target/fault-origin proof, and authorization checks.
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import { registry } from '../adapters/registry.ts';
 import { classifyBlockingLayer } from '../shared/dispatch-diagnostics.ts';
 import type { RecoveryIntent } from '../shared/executor-updates.ts';

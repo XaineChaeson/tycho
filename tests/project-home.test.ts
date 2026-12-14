@@ -318,6 +318,27 @@ test('导出与冻结之间改动会失效，在途审批之外的未知副作�
   assert.throws(() => exportProjectHandoff(office.path, id), /还在发送/);
 });
 
+test('移交两端均拒绝已取消固定但仍需原桌面授权的任务', t => {
+  const { office, home } = sites(t);
+  const path = join(office.path, 'ledger.db');
+  const source = openLedger(path, { projectHome: office.home });
+  const owner = { actor: 'console' };
+  const projectId = source.createProject({ name: '设备权限', loginMode: 'all' }, owner);
+  const task = source.createTask({ projectId, title: '本机', goal: '测试' }, owner);
+  source.setProjectPaused(projectId, true, owner);
+  source.close();
+  openLedger(join(home.path, 'ledger.db'), { projectHome: home.home }).close();
+  const bundle = JSON.parse(exportProjectHandoff(office.path, projectId).toString('utf8'));
+  bundle.rows.task[0].origin_message_id = 'original';
+  const invalid = Buffer.from(JSON.stringify(bundle));
+  assert.throws(() => stageProjectHandoff(home.path, invalid, office.home.identity), /绑定源服务/);
+  {
+    using db = new DatabaseSync(path);
+    db.prepare("UPDATE task SET origin_message_id = 'original' WHERE id = ?").run(task.id);
+  }
+  assert.throws(() => exportProjectHandoff(office.path, projectId), /绑定了本机/);
+});
+
 test('源拒绝冻结过期数据后，目标能重新准备同一来源和代次', (t) => {
   const { office, home } = sites(t);
   const sourcePath = join(office.path, 'ledger.db');
