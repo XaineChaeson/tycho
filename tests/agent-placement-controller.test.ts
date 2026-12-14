@@ -85,10 +85,10 @@ const openWritable = (path: string): void => {
 };
 
 test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, and reruns converge', (t) => {
-  assert.equal(SCHEMA_VERSION, 71);
+  assert.equal(SCHEMA_VERSION, 72);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.tycho.ledger, 71);
+  assert.equal(pkg.tycho.ledger, 72);
   assert.ok(pkg.tycho.basis.includes('70 → 71'), 'the ledger basis names the step it upgrades from');
 
   const { dir, path } = seedFrom(SCHEMA_V69_URL, 'b4-v70');
@@ -99,7 +99,7 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, 
 
   using upgraded = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 0);
   assert.deepEqual(schemaShape(upgraded), schemaShape(fresh), 'an upgraded ledger is the ledger a fresh program makes');
 
@@ -119,7 +119,7 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, 
   assert.equal(hashOf(path), before, 'a rerun of the same version writes nothing');
   {
     using conn = new DatabaseSync(path);
-    assert.deepEqual(applyV71Migration(conn), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
+    assert.throws(() => applyV71Migration(conn), /schema_version 为 72/);
   }
 });
 
@@ -131,7 +131,7 @@ test('v68 -> v69 -> v70 -> v71 chains losslessly to the same schema a fresh late
   openWritable(freshPath);
   using chained = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.deepEqual(schemaShape(chained), schemaShape(fresh));
 });
 

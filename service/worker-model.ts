@@ -1,3 +1,4 @@
+import { matchesTaskPin } from './task-machine-pin.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { tooOld, versionOf } from '../adapters/version.ts';
 import { machineAllowed, type Login, type Machine } from '../runner/snapshot.ts';
@@ -15,17 +16,20 @@ import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { inForce } from './settings.ts';
 
+// Called only from the accepting ledger transaction. An omitted choice remains the default.
+export function insertQueuedInputWithModel(db: Db, kind: import('../shared/session-contract.ts').InputKind,
+  id: string, at: string, taskId: string, text: string, actor: string, messageId: string | null): void {
+  db.run(`INSERT INTO input (id,created_at,task_id,text,actor,message_id,state,kind,worker_model_json)
+    VALUES (?,?,?,?,?,?,'queued',?,(SELECT model_selection_json FROM task WHERE id=?))`,
+    id,at,taskId,text,actor,messageId,kind,taskId);
+}
+
 export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
   function workerModel(task: string): RouterModel | null {
-    const row = db.get<{ detail_json: string }>(
-      "SELECT detail_json FROM change WHERE task_id=? AND action='task.model' ORDER BY seq DESC LIMIT 1",
-      task,
-    );
-    return row ? JSON.parse(row.detail_json).selection : null;
+    const row = db.get<{ model_selection_json: string | null }>('SELECT model_selection_json FROM task WHERE id=?',task);
+    return row?.model_selection_json ? JSON.parse(row.model_selection_json) : null;
   }
-  const queued = `(SELECT json_extract(c.detail_json,'$.worker_model') FROM change c
-        WHERE c.task_id=i.task_id AND c.action IN ('task.continue','task.rework','input.add')
-        AND json_extract(c.detail_json,'$.input_id')=i.id ORDER BY c.seq DESC LIMIT 1) model
+  const queued = `i.worker_model_json AS model
       FROM input i WHERE i.task_id=? AND i.state='queued' ORDER BY i.rowid`;
   function workerSelection(task: string) {
     const model = db.get<{ model: string | null }>('SELECT ' + queued + ' LIMIT 1', task)?.model;
@@ -51,8 +55,11 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
         if (!row || (row.project_id && !db.mayWriteProject(row.project_id))) throw new InputError('任务不可用');
         const selection = parseSelection(raw);
         if (selection && (!selection.executor || !selection.model)) throw new InputError('请同时选择执行器和模型');
-        if (JSON.stringify(workerModel(task)) !== JSON.stringify(selection))
+        if (JSON.stringify(workerModel(task)) !== JSON.stringify(selection)) {
+          db.run('UPDATE task SET model_selection_json=?, model_selection_version=model_selection_version+1 WHERE id=?',
+            selection ? JSON.stringify(selection) : null,task);
           writeChange(db, 'task.model', ctx, { taskId: task }, { selection });
+        }
       });
     },
   };
@@ -137,7 +144,7 @@ export function workerMachines(ledger: Ledger, task: TaskRow, source: ReturnType
   const failover = ledger.earlyFailoverPlacement(task);
   return (machine: Machine, login: Login) => {
     if ('conflict' in range || (folder && folder.machine_uid !== machine.uid) ||
-      (task.machine_id && task.machine_id !== machine.id)) return false;
+      !matchesTaskPin(task,machine)) return false;
     if (machine.poolId !== undefined) {
       const pool = ledger.nodePools.getPool(machine.poolId);
       if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;

@@ -22,6 +22,9 @@ import { TIER_IDS } from '../shared/tiers.ts';
 import { defaultTierKey, DISPATCH_ORDER_KEYS, DISPATCH_PRESETS_KEY, SETTINGS } from '../service/settings.ts';
 import { ACTION_CARD_KINDS, LEGACY6_KIND_TO_ACTION_ID } from '../shared/config-parity.ts';
 
+export const HTTP_ROUTE_MODULES = ['service/http-chat-choice.ts', 'service/http-executor-repair.ts',
+  'service/http-desktop-device.ts', 'service/http-machine-replacement.ts'] as const;
+
 const ROOT = resolve(import.meta.dirname, '..');
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', 'docs-site', 'desktop']);
@@ -94,7 +97,7 @@ const CORE_ORCHESTRATION_FILES = new Set([
 // from any reader back to itself or its facade would reintroduce initialization-order coupling.
 const SPLIT_DOMAINS: Record<string, readonly string[]> = {
   'service/ledger.ts': ['service/run-summary.ts', 'service/run-state.ts', 'service/ledger-run-queries.ts', 'service/ledger-config-store.ts'],
-  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts', 'service/http-config-routes.ts', 'service/placement-form.ts'],
+  'service/http.ts': [...HTTP_ROUTE_MODULES, 'service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts', 'service/http-config-routes.ts', 'service/placement-form.ts'],
   'node/client.ts': ['node/client-identity.ts', 'node/client-transport.ts', 'node/run-survey.ts'],
 };
 const splitFiles = new Set([...Object.keys(SPLIT_DOMAINS), ...Object.values(SPLIT_DOMAINS).flat()]);
@@ -284,6 +287,7 @@ function collectStringConsts(file: SourceFile): Record<string, string> {
 
 export interface ConfigRouteGateInput {
   readonly httpFile: SourceFile;
+  readonly routeModules?: readonly SourceFile[];
   readonly manifestFile: SourceFile;
   readonly toolsFile: SourceFile;
   readonly actionFiles: readonly { readonly relPath: string; readonly source: SourceFile }[];
@@ -294,11 +298,12 @@ export interface ConfigRouteGateInput {
 // on all 4 config-parity MCP tools.
 export function checkConfigRouteRegistration(input: ConfigRouteGateInput): Hit[] {
   const hits: Hit[] = [];
-  const httpConsts = collectStringConsts(input.httpFile);
+  let httpConsts = collectStringConsts(input.httpFile);
 
   // 1. Extract all browser write routes (`auth === 'login' && method !== 'GET'`) from `service/http.ts`.
   const browserWriteRoutes = new Map<string, number>();
   let foundRoutesArray = false;
+  let source = input.httpFile;
   function visitHttp(node: AstNode): void {
     if (isVariableDeclaration(node) && isIdentifier(node.name) && node.name.text === 'routes'
       && node.initializer && isArrayLiteralExpression(node.initializer)) {
@@ -321,13 +326,17 @@ export function checkConfigRouteRegistration(input: ConfigRouteGateInput): Hit[]
           else if (k === 'inbound' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'inbound';
         }
         if (auth === 'login' && method && method !== 'GET' && routePath) {
-          browserWriteRoutes.set(`${method} ${routePath}`, lineOf(input.httpFile, el.getStart(input.httpFile)));
+          browserWriteRoutes.set(`${method} ${routePath}`, lineOf(source, el.getStart(source)));
         }
       }
     }
     node.forEachChild(visitHttp);
   }
   visitHttp(input.httpFile);
+  for (source of input.routeModules ?? []) {
+    httpConsts = collectStringConsts(source);
+    visitHttp(source);
+  }
   if (!foundRoutesArray) {
     hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/http.ts', line: 1, snippet: 'cannot locate routes[] declaration in service/http.ts' });
   }
@@ -620,7 +629,8 @@ function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] 
       .map((f) => ({ relPath: rel(f), source: program.getSourceFile(f)! }))
       .filter((entry) => Boolean(entry.source));
     if (httpFile && manifestFile && toolsFile) {
-      hits.push(...checkConfigRouteRegistration({ httpFile, manifestFile, toolsFile, actionFiles }));
+      const routeModules = HTTP_ROUTE_MODULES.map(file => program.getSourceFile(resolve(ROOT,file))!);
+      hits.push(...checkConfigRouteRegistration({ httpFile, routeModules, manifestFile, toolsFile, actionFiles }));
     } else {
       hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line: 1, snippet: 'missing http.ts, config-route-manifest.ts, or tools.ts for AST route gate' });
     }

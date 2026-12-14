@@ -1,3 +1,7 @@
+import { normalizeMachineId, matchesTaskPin } from './task-machine-pin.ts';
+import { desktopStore } from './ledger-desktop-store.ts';
+import { replacementStore } from './machine-replacement-store.ts';
+import { repairStore } from './executor-repair-store.ts';
 import { leadStopStore } from './lead-stops.ts';
 import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
 export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
@@ -102,7 +106,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
-import { parseTaskLabels, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin } from './worker-model.ts';
+import { parseTaskLabels, insertQueuedInputWithModel, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin } from './worker-model.ts';
 import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
@@ -370,6 +374,8 @@ export interface TaskRow {
   source_json: string | null;
   // Optional target machine pinned on the Task (machine.id); null lets the dispatcher pick.
   machine_id: string | null;
+  machine_uid?: string | null;
+  model_selection_version?: number;
   // Optional Node Pool scheduling target, required node labels JSON, and soft warm-machine affinity.
   pool_id?: string | null;
   target_labels_json?: string | null;
@@ -1867,8 +1873,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
     }
     const id = ulid();
-    db.run(
-      `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
+    insertQueuedInputWithModel(db, 'rework',
       id, nowIso(), task.id, note, ctx.actor, ctx.messageId ?? null,
     );
     moveTask(task.id, 'queued');
@@ -2685,6 +2690,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       ...(held.pool ? { poolId: held.pool } : {}),
     };
     const machine = currentMachine(id);
+    if (!matchesTaskPin(task, machine)) throw new InputError('目标机器登记未核实或已更换，请重新指定机器');
     if (task.pool_id) {
       const pool = nodePools.getPool(task.pool_id);
       if (!pool) throw new InputError(`任务指定的算力池不存在：${task.pool_id}`);
@@ -3064,13 +3070,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const chosen = sources.find((source) => source.id === sourceId);
     if (chosen === undefined) throw new InputError(`项目里没有这个代码来源：${sourceId}（用 get_project 看现在的清单）`);
     return { source_id: chosen.id, pinned: chosen };
-  }
-
-  function normalizeMachineId(machineId: string | null | undefined): string | null | undefined {
-    if (machineId === undefined || machineId === null) return machineId;
-    const trimmed = machineId.trim();
-    if (trimmed === '') throw new InputError('目标机器不能为空字符串；取消固定请传 null');
-    return trimmed;
   }
 
   function normalizePoolIdOpt(poolId: string | null | undefined): string | null | undefined {
@@ -5208,8 +5207,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, landing_json, prefer_json, source_json, machine_id, machine_uid, pool_id, target_labels_json, prefer_machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -5228,7 +5227,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields.landing === undefined ? null : landingJson(fields.landing),
           prefer === null ? null : JSON.stringify(prefer),
           source === null ? null : JSON.stringify(source),
-          machineId,
+          machineId, machineId ? currentMachine(machineId)!.uid : null,
           poolId,
           targetLabels.length === 0 ? null : JSON.stringify(targetLabels),
           preferMachineId,
@@ -5355,7 +5354,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // in flight to end (§8.7): the round running would otherwise work somewhere other than
         // the one being recorded for the next one.
         const sourceMoved = sourceJson !== task.source_json;
-        const machineMoved = nextMachineId !== task.machine_id || nextPoolId !== (task.pool_id ?? null);
+        const nextUid = normalizedMachineId === undefined ? task.machine_uid ?? null : nextMachineId ? currentMachine(nextMachineId)!.uid : null;
+        const machineMoved = nextMachineId !== task.machine_id || nextUid !== task.machine_uid || nextPoolId !== (task.pool_id ?? null);
         if (sourceMoved) requireNoActiveRun(task, '改派代码来源');
         if (machineMoved) requireNoActiveRun(task, '改派目标机器或算力池');
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
@@ -5372,7 +5372,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const preferJson = prefer === undefined ? task.prefer_json : prefer === null ? null : JSON.stringify(prefer);
         const preferChanged = prefer !== undefined && JSON.stringify(prefer) !== JSON.stringify(preferBefore);
         db.run(
-          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, tier = ?, tier_reason = ?, priority = ?, revision = ?, prefer_json = ?, source_json = ?, machine_id = ?, pool_id = ?, target_labels_json = ?, prefer_machine_id = ? WHERE id = ?',
+          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, tier = ?, tier_reason = ?, priority = ?, revision = ?, prefer_json = ?, source_json = ?, machine_id = ?, machine_uid = ?, pool_id = ?, target_labels_json = ?, prefer_machine_id = ? WHERE id = ?',
           next.title,
           next.goal,
           next.scope,
@@ -5384,7 +5384,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           revision,
           preferJson,
           sourceJson,
-          nextMachineId,
+          nextMachineId, nextUid,
           nextPoolId,
           nextTargetLabelsJson,
           nextPreferMachineId,
@@ -5415,7 +5415,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields: Object.keys(patch), revision,
           ...(changingPolicy ? { independent_review: !!nextReview, review_focus: nextFocus, owner_accept_required: !!nextOwner } : {}),
           ...(sourceMoved ? { source: { from: task.source_json === null ? null : JSON.parse(task.source_json), to: source } } : {}),
-          ...(machineMoved ? { machine_id: { from: task.machine_id, to: nextMachineId } } : {}),
+          ...(machineMoved ? { machine_id: { from: task.machine_id, to: nextMachineId }, machine_uid: nextUid } : {}),
           ...(patch.tier === undefined ? {} : { tier: { from: task.tier, to: patch.tier } }),
           ...(preferChanged ? { prefer: { from: preferBefore, to: prefer } } : {}),
           ...(timeoutOverride !== undefined && timeoutBefore !== timeoutOverride ? { timeout_ms: { from: timeoutBefore, to: timeoutOverride } } : {}),
@@ -6834,8 +6834,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           return { id: inputId, queued: true, active: false };
         }
         const id = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
+        insertQueuedInputWithModel(db, 'continue',
           id, nowIso(), taskId, note, ctx.actor, ctx.messageId ?? null,
         );
         writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, active: true });
@@ -8222,8 +8221,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           () => Date.parse(at),
         );
         const inputId = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
+        insertQueuedInputWithModel(db, 'approval',
           inputId,
           at,
           task.id,
@@ -8295,8 +8293,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
         if (task !== null && task.state !== 'done' && task.state !== 'abandoned') {
           const inputId = ulid();
-          db.run(
-            `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, NULL, 'queued')`,
+          insertQueuedInputWithModel(db, 'override',
             inputId,
             at,
             task.id,
@@ -8309,7 +8306,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 new_answer: answers[i],
               })),
             }),
-            actor,
+            actor, null,
           );
         }
 
@@ -8422,8 +8419,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             );
             db.run('UPDATE approval SET auto_proceeded_at = ? WHERE id = ?', at, approval.id);
             const inputId = ulid();
-            db.run(
-              `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, 'auto', NULL, 'queued')`,
+            insertQueuedInputWithModel(db, 'approval',
               inputId,
               at,
               task.id,
@@ -8432,7 +8428,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 ...(q.about ? { context: q.about } : {}),
                 answer: answers[i],
                 auto_proceeded: true,
-              }))),
+              }))), 'auto', null,
             );
             moveTask(task.id, 'queued');
             enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
@@ -8519,8 +8515,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError(`任务 ${taskId} 已关闭，不能插话`);
         }
         const id = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
+        insertQueuedInputWithModel(db, 'followup',
           id, nowIso(), taskId, text, ctx.actor, ctx.messageId ?? null,
         );
         writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined });
@@ -9744,6 +9739,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // What using the logins has taught the service, by login. A login nothing is known about
     // has no entry.
     routeCatalog, routeLogins, ...worker, workerFits,
+    workerModelStore: worker, desktopStore: desktopStore(db), replacementStore: replacementStore(db), repairStore: repairStore(db),
     loginStates: (): Map<string, LoginState> =>
       new Map(db.all<LoginStateRow & { executor: string | null }>(LOGIN_STATE_SELECT).map((row) => [row.id, stateOf(row, row.executor ?? parsePoolLoginId(row.id)?.executor ?? undefined)])),
 

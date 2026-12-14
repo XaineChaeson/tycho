@@ -736,7 +736,7 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state, ...(basis && {router_model:topic.choice(fields.projectId!,leadId)}),
+          channel: fields.channel, state, ...(basis && {router_model:topic.freeze(id,fields.projectId!,leadId)}),
           ...(basis === null ? {} : { project_id: fields.projectId, basis }),
           ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
         });
@@ -772,7 +772,7 @@ export function createMessages(
               messageId: row.id,
             });
           }
-          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.choice(projectId,row.lead_id??null) });
+          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.freeze(row.id,projectId,row.lead_id??null) });
         }
         return rows.map(({ id }) => loadMessage(id));
       });
