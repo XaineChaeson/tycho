@@ -1338,7 +1338,7 @@ export async function startService(options: ServiceOptions) {
       dataDir,
       launchWith: routerLaunch,
       remoteLeadTurn: remoteLeadTurns.runner,
-      reportedIsolation: nodes.reportedIsolation,
+      reportedIsolation: nodes.reportedIsolation, isMachineConnected: nodes.connected,
       ...clock,
       quotaTarget: scopeQuota,
       globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),

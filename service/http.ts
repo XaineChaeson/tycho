@@ -11,6 +11,8 @@ export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 import { createProjectOrgHandlers } from './http-project-org.ts';
 import { createConfigHttpHandlers } from './http-config-routes.ts';
+import { createDesktopDevices } from './desktop-devices.ts';
+import { createDesktopDeviceHandlers } from './http-desktop-device.ts';
 import type { ActionCards } from './action-cards.ts';
 import { hider } from '../runner/redact.ts';
 import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
@@ -639,7 +641,7 @@ export function createHttp(options: HttpOptions) {
 
   const { buildAttentionContext, listWorks, ended, byEnding, currentWorks, descendants, batchPresentContext, present, runMetaView, taskPage, listTasks } = createTaskViews({
     ledger, session, releaseView, restingUntil, logins: options.logins, machines: options.machines,
-    settings: options.settings, taskWait: options.taskWait, lostGraceMs: options.lostGraceMs, now: options.now,
+    settings: options.settings, taskWait: options.taskWait, lostGraceMs: options.lostGraceMs, now: options.now, isMachineConnected: (id: string) => options.nodes?.connected(id) ?? false,
   });
 
   const waitingLogins = (): WaitingLogin[] => options.waitingLogins?.() ?? [];
@@ -1009,7 +1011,22 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir);
+  const isMachineConnected = (machineId: string): boolean => options.nodes?.connected(machineId) ?? false;
+  const desktopDevices = createDesktopDevices({ ledger, isMachineConnected, now: options.now });
+  const desktopHttp = createDesktopDeviceHandlers({
+    desktopDevices,
+    readJson,
+    desktopReleasesDir: () => {
+      const base = options.dataDir ?? options.releases?.dataDir;
+      return base ? join(base, 'desktop-releases') : null;
+    },
+    nameIsSafe,
+    hostVersion: () => options.releases.version,
+    hostUpdate: options.hostUpdate,
+    nodeRelease: options.nodeRelease,
+    onDeviceChange: () => stream.publish('changed', {}),
+  });
+  const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir, isMachineConnected);
 
   async function uploadProjectFile(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('上传项目文件');
@@ -1149,7 +1166,7 @@ export function createHttp(options: HttpOptions) {
 
   // Written on a project's page, it goes to that project's current segment; with no project it
   // waits for the owner to give it one, like any message that names none (project-sessions §2).
-  async function postMessage(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function postMessage(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void> {
     const externalId = request.headers[MESSAGE_REQUEST_HEADER];
     if (externalId !== undefined && (typeof externalId !== 'string' || !/^[0-9a-f]{32}$/.test(externalId))) {
       throw new HttpError(400, '发送请求编号格式有误');
@@ -1214,6 +1231,7 @@ export function createHttp(options: HttpOptions) {
         channel: 'console', externalId: externalId ?? ulid(),
         actor: CONSOLE_ACTOR,
         text,
+        senderOrigin: desktopDevices.captureConsoleOrigin(visitor),
         ...(projectId === undefined ? {} : { projectId }),
         ...(leadId === null ? {} : { leadId }),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
@@ -1521,7 +1539,7 @@ export function createHttp(options: HttpOptions) {
     try { return await request; } finally { reviewRequests.delete(taskId); }
   }
 
-  async function taskAction(request: IncomingMessage, response: ServerResponse, taskId: string, action: string): Promise<void> {
+  async function taskAction(request: IncomingMessage, response: ServerResponse, taskId: string, action: string, visitor: Visitor): Promise<void> {
     ledger.getTask(taskId);
     const ctx = { actor: CONSOLE_ACTOR };
     if (action === 'review') {
@@ -1594,20 +1612,20 @@ export function createHttp(options: HttpOptions) {
         if (typeof body.note !== 'string') throw new InputError('退回说明不能为空');
         // Optional optimistic lock: when supplied, refuse notes written against an older revision.
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx, undefined, desktopDevices.captureConsoleOrigin(visitor));
         sendJson(response, 201, { id, task: ledger.getTask(taskId) });
         return;
       }
       case 'continue': {
         if (typeof body.note !== 'string' || body.note.trim() === '') throw new InputError('后续指令不能为空');
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx, { senderOrigin: desktopDevices.captureConsoleOrigin(visitor) });
         sendJson(response, 201, { id: res.id, queued: res.queued, active: res.active, task: ledger.getTask(taskId) });
         return;
       }
       case 'inputs': {
         if (typeof body.text !== 'string') throw new InputError('内容不能为空');
-        const id = ledger.addInput(taskId, body.text, ctx);
+        const id = ledger.addInput(taskId, body.text, ctx, desktopDevices.captureConsoleOrigin(visitor));
         session.kick();
         sendJson(response, 201, { id });
         return;
@@ -5178,150 +5196,6 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, extractTaskFacts({ task, runs, changes, eventsByRun, coverageByRun }));
   }
 
-  function desktopReleasesDir(): string | null {
-    const base = options.dataDir ?? options.releases?.dataDir;
-    return base ? join(base, 'desktop-releases') : null;
-  }
-
-  async function desktopLatest({ response, url }: Asked): Promise<void> {
-    const platform = url.searchParams.get('platform')?.trim() || '';
-    const arch = url.searchParams.get('arch')?.trim() || '';
-    const key = platform && arch ? `${platform}-${arch}` : platform;
-    const dir = desktopReleasesDir();
-    const manifestPath = dir ? join(dir, 'latest.json') : null;
-    if (dir && manifestPath && existsSync(manifestPath)) {
-      try {
-        const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-          version?: unknown;
-          published_at?: unknown;
-          notes?: unknown;
-          platforms?: Record<string, { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown }>;
-        };
-        const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
-        if (version && raw.platforms && typeof raw.platforms === 'object') {
-          const picked = key ? raw.platforms[key] : undefined;
-          const safeArtifact = (entry: { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown } | undefined) => {
-            if (!entry || typeof entry.filename !== 'string' || !nameIsSafe(entry.filename)) return null;
-            const sha256 = typeof entry.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.sha256) ? entry.sha256.toLowerCase() : null;
-            if (!sha256 || !existsSync(join(dir, entry.filename))) return null;
-            const installerFilename = typeof entry.installer_filename === 'string' && nameIsSafe(entry.installer_filename) && existsSync(join(dir, entry.installer_filename))
-              ? entry.installer_filename
-              : null;
-            const installerSha256 = installerFilename && typeof entry.installer_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.installer_sha256)
-              ? entry.installer_sha256.toLowerCase()
-              : null;
-            return {
-              filename: entry.filename,
-              sha256,
-              size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : statSync(join(dir, entry.filename)).size,
-              url: `/api/desktop/download/${encodeURIComponent(entry.filename)}`,
-              ...(installerFilename && installerSha256 ? {
-                installer_filename: installerFilename,
-                installer_sha256: installerSha256,
-                installer_url: `/api/desktop/download/${encodeURIComponent(installerFilename)}`,
-              } : {}),
-            };
-          };
-          const artifact = key ? safeArtifact(picked) : null;
-          const platforms = Object.fromEntries(
-            Object.entries(raw.platforms)
-              .map(([k, v]) => [k, safeArtifact(v)] as const)
-              .filter(([, v]) => v !== null),
-          );
-          sendJson(response, 200, {
-            version,
-            published_at: typeof raw.published_at === 'string' ? raw.published_at : null,
-            notes: typeof raw.notes === 'string' ? raw.notes : null,
-            ...(key ? { artifact } : {}),
-            platforms,
-          });
-          return;
-        }
-      } catch {
-        // Fall through to unified Host release bridge below.
-      }
-    }
-    // Bridge unified GitHub Release desktop binaries through Host so legacy `v0.2.0`–`v0.2.3`
-    // desktop clients and intranet clients receive verified same-origin desktop updates.
-    if (options.hostUpdate?.desktopLatestManifest) {
-      try {
-        const bridged = await options.hostUpdate.desktopLatestManifest(key || undefined);
-        if (bridged) {
-          sendJson(response, 200, bridged);
-          return;
-        }
-      } catch {
-        // Return version: null on transient upstream error.
-      }
-    }
-    sendJson(response, 200, { version: null });
-  }
-
-  async function desktopDownload({ response, params }: Asked): Promise<void> {
-    const dir = desktopReleasesDir();
-    const rawName = params[0] ?? '';
-    let name: string;
-    try { name = decodeURIComponent(rawName); } catch { throw new HttpError(400, '无效的文件名'); }
-    if (!nameIsSafe(name) || !/\.(exe|dmg|AppImage|deb)$/i.test(name)) {
-      throw new HttpError(404, '未找到桌面端安装包');
-    }
-
-    let filePath: string | null = null;
-    // 1. Prefer locally hosted desktop-releases/latest.json artifacts when explicitly registered.
-    if (dir) {
-      const manifestPath = join(dir, 'latest.json');
-      if (existsSync(manifestPath)) {
-        try {
-          const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-            platforms?: Record<string, { filename?: unknown; installer_filename?: unknown }>;
-          };
-          const registered = new Set<string>();
-          for (const entry of Object.values(raw.platforms ?? {})) {
-            if (typeof entry?.filename === 'string' && nameIsSafe(entry.filename)) registered.add(entry.filename);
-            if (typeof entry?.installer_filename === 'string' && nameIsSafe(entry.installer_filename)) registered.add(entry.installer_filename);
-          }
-          if (registered.has(name)) filePath = join(dir, name);
-        } catch {
-          // Fall through to bridged unified release cache.
-        }
-      }
-    }
-    // 2. Otherwise download, SHA-256 verify, and cache from the unified GitHub Release.
-    if (!filePath && options.hostUpdate?.resolveDesktopDownload) {
-      filePath = await options.hostUpdate.resolveDesktopDownload(name);
-    }
-    if (!filePath) throw new HttpError(404, '未找到桌面端安装包');
-
-    let st: ReturnType<typeof lstatSync>;
-    try {
-      st = lstatSync(filePath);
-    } catch {
-      throw new HttpError(404, '未找到桌面端安装包');
-    }
-    if (!st.isFile() || st.isSymbolicLink()) throw new HttpError(404, '未找到桌面端安装包');
-    const stream = createReadStream(filePath);
-    let headersSent = false;
-    stream.on('open', () => {
-      headersSent = true;
-      response.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(st.size),
-        'Content-Disposition': `attachment; filename="${name}"`,
-        'Cache-Control': 'public, max-age=3600',
-      });
-      stream.pipe(response);
-    });
-    stream.on('error', () => {
-      if (!headersSent && !response.headersSent) {
-        sendJson(response, 404, { error: '未找到桌面端安装包' });
-      } else {
-        response.destroy();
-      }
-    });
-    response.on('close', () => {
-      if (!stream.destroyed) stream.destroy();
-    });
-  }
 
   const selfCheck = async ({ response }: Asked): Promise<void> => sendJson(response, 200, { checks: await options.doctor() });
 
@@ -5440,8 +5314,18 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/wiki/vaults/:id/revert', token: () => shutdownToken, ifShown: true, handle: wikiRevert('cli') },
     { method: 'POST', path: '/api/wiki/vaults/:id/push', token: () => shutdownToken, ifShown: true, handle: wikiPush('cli') },
 
-    { method: 'GET', path: '/api/desktop/latest', anonymous: true, outside: true, handle: desktopLatest },
-    { method: 'GET', path: '/api/desktop/download/:name', anonymous: true, outside: true, handle: desktopDownload },
+    { method: 'GET', path: '/api/desktop/latest', anonymous: true, outside: true, handle: desktopHttp.desktopLatest },
+    { method: 'GET', path: '/api/desktop/download/:name', anonymous: true, outside: true, handle: desktopHttp.desktopDownload },
+    { method: 'GET', path: '/api/desktop/device', outside: true, handle: desktopHttp.getDesktopDevice },
+    { method: 'GET', path: '/api/desktop/devices', outside: true, handle: desktopHttp.listDesktopDevices },
+    { method: 'POST', path: '/api/desktop/bind/challenge', outside: true, handle: desktopHttp.bindChallenge },
+    { method: 'POST', path: '/api/desktop/bind/complete', anonymous: true, outside: true, handle: desktopHttp.bindComplete },
+    { method: 'POST', path: '/api/desktop/device/action-ticket', outside: true, handle: desktopHttp.actionTicket },
+    { method: 'POST', path: '/api/desktop/device/link-existing', anonymous: true, outside: true, handle: desktopHttp.linkExisting },
+    { method: 'POST', path: '/api/desktop/device/disable', outside: true, handle: desktopHttp.disableExecution },
+    { method: 'POST', path: '/api/desktop/devices/:id/revoke', outside: true, handle: desktopHttp.revokeDesktopClient },
+    { method: 'POST', path: '/api/desktop/runtime/info', anonymous: true, outside: true, handle: desktopHttp.runtimeInfo },
+    { method: 'POST', path: '/api/desktop/runtime/package', anonymous: true, outside: true, handle: desktopHttp.runtimePackage },
 
     // Signing in.
     { method: 'GET', path: '/login', anonymous: true, outside: true, handle: ({ response }) => sendPage(response, 200, enterPage(imLoginChannels(), { hasPassphrase: auth.hasPassphrase() })) },
@@ -5462,7 +5346,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/console-sessions/:id/revoke', outside: true, handle: revokeConsoleSession },
     { method: 'POST', path: '/api/console-sessions/revoke-others', outside: true, handle: revokeOtherConsoleSessions },
     { method: 'GET', path: '/api/messages', outside: true, handle: listMessages },
-    { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response }) => postMessage(request, response) },
+    { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response, visitor }) => postMessage(request, response, visitor) },
     { method: 'GET', path: '/api/stream', outside: true, handle: attachStream },
     { method: 'GET', path: '/api/state', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
     { method: 'GET', path: '/api/status', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
@@ -6595,7 +6479,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/tasks/:id/thread', outside: true, handle: ({ request, response, params }) => updateTaskThread(request, response, params[0]!) },
     {
       method: 'POST', path: '/api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)', outside: true,
-      handle: ({ request, response, params }) => taskAction(request, response, params[0]!, params[1]!),
+      handle: ({ request, response, params, visitor }) => taskAction(request, response, params[0]!, params[1]!, visitor),
     },
     { method: 'GET', path: '/api/runs/:id/:part(events|snapshot|trace)', outside: true, handle: runPart },
     { method: 'GET', path: '/api/runs/:id/diagnostics', outside: true, handle: runDiagnostics },

@@ -45,6 +45,9 @@ import {
 } from './compute-provider-factory.ts';
 import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
 import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
+import { createDesktopLedgerStore, type StoredConsoleSession } from './ledger-desktop-store.ts';
+import { attachWorkerInputOrigins } from './message-origin.ts';
+import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import {
   isNodeTransport,
   matchesLabels,
@@ -930,20 +933,7 @@ export class NotFoundError extends InputError {
   override name = 'NotFoundError';
 }
 
-export interface ConsoleSession {
-  // A hash of the cookie, never the cookie.
-  id: string;
-  created_at: string;
-  last_seen_at: string;
-  // Made through the outside listener, and good only there. One without the mark is
-  // good only on the inside listener.
-  outside?: true;
-  device?: string;
-  method?: 'link' | 'device' | 'wecom' | 'weixin' | 'passphrase';
-  expires_at?: string;
-  // The summary cursor remains last_seen_at; other page visits do not consume it.
-  last_used_at?: string;
-}
+export type ConsoleSession = StoredConsoleSession;
 
 export interface Question {
   question: string;
@@ -1839,6 +1829,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return state.models_at && catalogVerifiedForRoute(db, login, executors, state.models) ? state.models : [];
   };
   const worker = workerModelStore(db,write);
+  const desktopStore = createDesktopLedgerStore(db, write);
   const routeLogins = (task: TaskRow, candidates: Login[], accepts?: (login: WorkerLogin) => boolean, selection = worker.workerSelection(task.id)) =>
     workerLogins(task, candidates, executors, routeCatalog, selection, accepts);
   const workerFits = (login: WorkerLogin, machine: string): boolean =>
@@ -2685,6 +2676,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       ...(held.pool ? { poolId: held.pool } : {}),
     };
     const machine = currentMachine(id);
+    const machinePin = task.machine_id !== null ? desktopStore.readTaskMachinePin(task.id) : null;
+    if (machinePin?.machine_uid && (!machine || machine.uid !== machinePin.machine_uid)) {
+      throw new InputError(`任务指定的目标机器 ${task.machine_id} 原登记已失效或已被同名新机器替代，请重新确认目标机器`);
+    }
     if (task.pool_id) {
       const pool = nodePools.getPool(task.pool_id);
       if (!pool) throw new InputError(`任务指定的算力池不存在：${task.pool_id}`);
@@ -5112,8 +5107,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // project's default (the first), or null when targeting a machine whose default folder
         // lives elsewhere. Null: explicitly use Tycho's default empty task directory.
         sourceId?: string | null;
-        // Optional target machine (machine.id) to pin this Task to.
+        // Optional target machine (machine.id) to pin this Task to, with optional immutable uid check.
         machineId?: string | null;
+        machineUid?: string | null;
         // Optional Node Pool scheduling target, required capability labels, and soft warm-machine affinity.
         poolId?: string | null;
         targetLabels?: readonly string[] | null;
@@ -5153,6 +5149,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const preferMachineId = normalizeMachineId(fields.preferMachineId) ?? null;
         requireLoginAllowed({ project_id: fields.projectId, pool_id: poolId }, fields.loginId);
         const machineId = normalizeMachineId(fields.machineId) ?? null;
+        const pinnedMachine = machineId === null ? undefined : currentMachine(machineId);
+        if (fields.machineUid !== undefined && fields.machineUid !== null && pinnedMachine?.uid !== fields.machineUid) {
+          throw new InputError(`目标机器 ${machineId ?? ''} 的登记身份已变更或已失效，请重新确认`);
+        }
         const effectiveTargetMachine = machineId ?? currentLogin(fields.loginId ?? null)?.machine ?? null;
         // A review bound to a reviewed task inherits that task's source pin.
         // When targeting a pool with no explicit source, avoid auto-pinning a single machine's local folder.
@@ -5255,6 +5255,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(prefer === null ? {} : { prefer }),
           ...(binding ? { review_of: { task_id: binding.task_id, run_id: binding.run_id, revision: binding.revision, writers: binding.writers } } : {}),
         });
+        if (machineId !== null) desktopStore.recordTaskMachinePin(id, machineId, pinnedMachine?.uid ?? null, ctx);
         bindTaskImports(db, id, fields.files, ctx);
         return loadTask(id);
       });
@@ -5285,6 +5286,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         sourceId?: string | null;
         // Optional target machine (machine.id); null clears the machine pin.
         machineId?: string | null;
+        machineUid?: string | null;
         // Optional target Node Pool, required labels, and soft warm-machine affinity; null clears.
         poolId?: string | null;
         targetLabels?: readonly string[] | null;
@@ -5339,10 +5341,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const nextLoginId = patch.loginId === undefined ? task.login_id : patch.loginId;
         const normalizedMachineId = normalizeMachineId(patch.machineId);
         const nextMachineId = normalizedMachineId === undefined ? task.machine_id : normalizedMachineId;
+        const nextPinnedMachine = nextMachineId === null ? undefined : currentMachine(nextMachineId);
+        if (patch.machineUid !== undefined && patch.machineUid !== null && nextPinnedMachine?.uid !== patch.machineUid) {
+          throw new InputError(`目标机器 ${nextMachineId ?? ''} 的登记身份已变更或已失效，请重新确认`);
+        }
         // Moving the pin checks the project's list as it stands now; a source removed since is
         // refused here, which is how the Router moves a stopped Task to one that is still there.
         const source = patch.sourceId === undefined ? undefined : pinSource(task.project_id, patch.sourceId, nextMachineId);
-        const { prefer: _prefer, sourceId: _source, machineId: _machineId, poolId: _poolId, targetLabels: _targetLabels, preferMachineId: _preferMachineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
+        const { prefer: _prefer, sourceId: _source, machineId: _machineId, machineUid: _machineUid, poolId: _poolId, targetLabels: _targetLabels, preferMachineId: _preferMachineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
         const timeoutOverride = patch.timeoutMs === undefined ? undefined : parseTaskTimeoutOverride(patch.timeoutMs);
         const next = { ...task, ...rest };
         const sourceJson = source === undefined ? task.source_json : source === null ? null : JSON.stringify(source);
@@ -5420,6 +5426,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(preferChanged ? { prefer: { from: preferBefore, to: prefer } } : {}),
           ...(timeoutOverride !== undefined && timeoutBefore !== timeoutOverride ? { timeout_ms: { from: timeoutBefore, to: timeoutOverride } } : {}),
         });
+        if (patch.machineId !== undefined || patch.machineUid !== undefined) {
+          desktopStore.recordTaskMachinePin(taskId, nextMachineId, nextMachineId === null ? null : (nextPinnedMachine?.uid ?? null), ctx);
+        }
         return loadTask(taskId);
       });
     },
@@ -6615,7 +6624,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the caller read has to be what the Task still is — a note written about a definition
     // that has changed since does not apply to it — and the Task must have no Run left, or
     // the queue could hold two of them.
-    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx, cause?: { reviewRunId: string; productRunId: string }): string {
+    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx, cause?: { reviewRunId: string; productRunId: string }, senderOrigin?: VerifiedOriginSnapshot): string {
       return write(() => {
         if (isBlank(note)) throw new InputError('退回说明不能为空');
         const task = loadTask(taskId);
@@ -6624,6 +6633,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError(`任务 ${taskId} 已是修订 ${task.revision}，不是 ${expectedRevision}：看一遍再退回`);
         }
         requireNoActiveRun(task, '退回返工');
+        const originDetail = senderOrigin ? { sender_origin: senderOrigin } : {};
         if (cause) {
           const run = loadRun(cause.reviewRunId);
           const review = loadTask(run.task_id);
@@ -6633,9 +6643,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             || binding?.task_id !== taskId || binding.run_id !== cause.productRunId || productStale(binding, productOf(task)) !== null) {
             throw new InputError('退回依据已失效，请核对当前产物与对应的打回结论');
           }
-          return sendBack(task, note, ctx, { review_run_id: run.id, product_run_id: binding.run_id });
+          return sendBack(task, note, ctx, { review_run_id: run.id, product_run_id: binding.run_id, ...originDetail });
         }
-        return sendBack(task, note, ctx);
+        return sendBack(task, note, ctx, originDetail);
       });
     },
 
@@ -6803,7 +6813,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       note: string,
       expectedRevision: number | undefined,
       ctx: Ctx,
-      options?: { title?: string; scope?: string; files?: ProjectFileRow[] },
+      options?: { title?: string; scope?: string; files?: ProjectFileRow[]; senderOrigin?: VerifiedOriginSnapshot },
     ): { id: string; queued: boolean; active: boolean } {
       return write(() => {
         if (isBlank(note)) throw new InputError('后续指令不能为空');
@@ -6830,7 +6840,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const hasActiveRun = activeRun(task) !== undefined;
         const isActiveState = task.state === 'queued' || task.state === 'running' || task.state === 'waiting_person';
         if (!hasActiveRun && !isActiveState && (task.state === 'ready' || task.state === 'held' || task.state === 'done' || task.state === 'draft' || task.state === 'waiting_timer')) {
-          const inputId = sendBack(task, note, ctx);
+          const inputId = sendBack(task, note, ctx, options?.senderOrigin ? { sender_origin: options.senderOrigin } : {});
           return { id: inputId, queued: true, active: false };
         }
         const id = ulid();
@@ -6838,7 +6848,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
           id, nowIso(), taskId, note, ctx.actor, ctx.messageId ?? null,
         );
-        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, active: true });
+        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, active: true, ...(options?.senderOrigin ? { sender_origin: options.senderOrigin } : {}) });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到后续指令，本轮结束后自动续跑，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -7212,7 +7222,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const publisher=hostInstanceId(dirname(path));
             if (!('id' in publisher)) throw new InputError(publisher.problem);
             return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
-          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: () => true }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
           independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
           owner_accept_required: task.owner_accept_required === 1,
           placement_pool_id: machine.poolId ?? null,
@@ -8511,7 +8521,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    addInput(taskId: string, text: string, ctx: Ctx): string {
+    addInput(taskId: string, text: string, ctx: Ctx, senderOrigin?: VerifiedOriginSnapshot): string {
       return write(() => {
         if (isBlank(text)) throw new InputError('内容不能为空');
         const task = loadTask(taskId);
@@ -8523,7 +8533,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
           id, nowIso(), taskId, text, ctx.actor, ctx.messageId ?? null,
         );
-        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined });
+        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, ...(senderOrigin ? { sender_origin: senderOrigin } : {}) });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到插话，下一次 Run 启动时送达，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -10199,53 +10209,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    listConsoleSessions: (): ConsoleSession[] => readSetting<ConsoleSession[]>('console_sessions', []),
-
-    addConsoleSession(session: ConsoleSession, ctx: Ctx, expiredBefore: string): void {
-      write(() => {
-        const live = readSetting<ConsoleSession[]>('console_sessions', []).filter(
-          each => (each.last_used_at ?? each.created_at) > expiredBefore && (each.expires_at === undefined || each.expires_at > session.created_at),
-        );
-        writeSetting('console_sessions', [...live, session]);
-        writeChange(db, 'console.login', ctx, {}, { session_id: session.id });
-      });
-    },
-
-    // Display data like touchRun: no change row, and a failure is the caller's to ignore.
-    touchConsoleSession(id: string, at: string, usageOnly = false): void {
-      write(() => {
-        const sessions = readSetting<ConsoleSession[]>('console_sessions', []);
-        writeSetting(
-          'console_sessions',
-          sessions.map((session) => (session.id === id ? { ...session, last_used_at: at, ...(usageOnly ? {} : { last_seen_at: at }) } : session)),
-        );
-      });
-    },
-
-    extendConsoleSession(id: string, expiresAt: string): void {
-      write(() => {
-        const sessions = readSetting<ConsoleSession[]>('console_sessions', []);
-        if (!sessions.some((session) => session.id === id)) return;
-        writeSetting(
-          'console_sessions',
-          sessions.map((session) => (session.id === id ? { ...session, expires_at: expiresAt } : session)),
-        );
-      });
-    },
-
-    removeConsoleSessions(ids: readonly string[], ctx: Ctx): void {
-      write(() => {
-        const sessions = readSetting<ConsoleSession[]>('console_sessions', []);
-        const removed = new Set(ids);
-        writeSetting('console_sessions', sessions.filter((session) => !removed.has(session.id)));
-        for (const session of sessions) {
-          if (!removed.has(session.id)) continue;
-          writeChange(db, 'console.logout', ctx, {}, {
-            session_id: session.id, device: session.device ?? '未知设备', entry: session.outside ? 'outside' : 'inside',
-          });
-        }
-      });
-    },
+    ...desktopStore,
 
     // paused is null when a failed rollback retired the connection: it cannot be
     // read until recover(), and "not paused" would be a guess.

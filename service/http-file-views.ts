@@ -6,6 +6,8 @@ import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 import { buildSandboxedPreviewHtml, isPreviewableArtifactMime, parseAttachmentIds, projectFilePath, readProjectFileBytes, toProjectFileSummary, type ProjectFileRow, type ProjectFileSummary } from './project-files.ts';
 import { artifactNameIsUsable } from './releases.ts';
+import type { ResolvedMessageOrigin } from '../shared/client-device.ts';
+import { fallbackOriginForRow, resolveOriginForProject } from './message-origin.ts';
 import { HttpError, sendJson } from './http-response.ts';
 
 const ARTIFACT_PREVIEW_POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
@@ -90,9 +92,15 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
-export function createFileViews(ledger: Pick<Ledger, 'getProject' | 'listProjectFiles' | 'getProjectFile' | 'confirmedTurnMessageIds' | 'routerReceipts' | 'listProjectFilesByIds'>, requireDataDir: () => string) {
-  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
+export function createFileViews(
+  ledger: Pick<Ledger, 'getProject' | 'listProjectFiles' | 'getProjectFile' | 'confirmedTurnMessageIds' | 'routerReceipts' | 'listProjectFilesByIds' | 'readMessageOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'>,
+  requireDataDir: () => string,
+  isMachineConnected?: (machineId: string) => boolean,
+) {
+  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences; sender_origin?: ResolvedMessageOrigin })[] {
     const evidence = routerMessageEvidence(ledger, messages);
+    const inboundIds = messages.filter((msg) => msg.direction === 'in').map((msg) => msg.id);
+    const originsById = ledger.readMessageOrigins(inboundIds);
     const byProject = new Map<string, Set<string>>();
     const parsed = messages.map((msg) => {
       const ids = parseAttachmentIds(msg.attachments_json);
@@ -118,9 +126,14 @@ export function createFileViews(ledger: Pick<Ledger, 'getProject' | 'listProject
       const { payload: extra } = messagePayloadOf(msg.attachments_json, files);
       const isInbound = msg.direction === 'in';
       if (!isInbound && Object.keys(extra).length === 0) return msg;
+      const snapshot = isInbound ? (originsById.get(msg.id) ?? fallbackOriginForRow(msg)) : undefined;
+      const senderOrigin = snapshot
+        ? resolveOriginForProject(snapshot, msg.project_id, { ledger: ledger as Ledger, isMachineConnected })
+        : undefined;
       return {
         ...msg,
         ...(isInbound ? evidence(msg) : {}),
+        ...(senderOrigin ? { sender_origin: senderOrigin } : {}),
         ...extra,
       };
     });

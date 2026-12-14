@@ -21,6 +21,7 @@ import { workSummaries, type WorkSummary } from './work-summary.ts';
 import { runErrorView } from './run-view.ts';
 import { reportFilesOf } from './reports.ts';
 import { sendJson } from './http-response.ts';
+import { hydrateTaskInputsWithOrigin } from './message-origin.ts';
 import type { ExecutionModel } from './ledger-run-queries.ts';
 
 export interface TaskAssignment {
@@ -54,8 +55,10 @@ interface TaskViewOptions {
     'listTaskSummaries' | 'listTasks' | 'loginState' | 'lostLimitReached' | 'placementOf' | 'placementsOf' |
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
-    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
+    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
+    'readTaskInputOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'
   > & Parameters<typeof landableOf>[0];
+  isMachineConnected?: (machineId: string) => boolean;
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
   logins: Pick<Logins, 'get'>;
@@ -679,7 +682,10 @@ export function createTaskViews(options: TaskViewOptions) {
         };
       }),
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
-      inputs: ledger.listInputs(taskId),
+      inputs: hydrateTaskInputsWithOrigin(ledger.listInputs(taskId), taskId, task.project_id, {
+        ledger: ledger as Ledger,
+        isMachineConnected: options.isMachineConnected,
+      }),
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({

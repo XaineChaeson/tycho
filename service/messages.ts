@@ -6,8 +6,8 @@ import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import type { LedgerPolicy } from './ledger-policy.ts';
-import { serializeMessagePayload } from '../shared/composer-references.ts';
-import type { ComposerReference } from '../shared/composer-references.ts';
+import { serializeMessagePayload, type ComposerReference } from '../shared/composer-references.ts';
+import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { OWNER_CHANNELS, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
@@ -610,7 +610,7 @@ export function createMessages(
       attachmentIds?: readonly string[];
       references?: readonly ComposerReference[];
       replyToExternalId?: string | null;
-      taskIntent?: unknown;
+      taskIntent?: unknown; senderOrigin?: VerifiedOriginSnapshot;
       // Trusted internal causal `accepted_event.id` ONLY; never populated from untrusted body text.
       causationId?: string | null;
     }) {
@@ -736,9 +736,8 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state, ...(basis && {router_model:topic.choice(fields.projectId!,leadId)}),
-          ...(basis === null ? {} : { project_id: fields.projectId, basis }),
-          ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
+          channel: fields.channel, state, ...(basis && { router_model: topic.choice(fields.projectId!, leadId), project_id: fields.projectId, basis }),
+          ...(allowed && leadId !== null ? { lead_id: leadId } : {}), ...(fields.senderOrigin ? { sender_origin: fields.senderOrigin } : {}),
         });
         // `fresh`: written now, not a redelivery of one already here.
         return { id, state, fresh: true };

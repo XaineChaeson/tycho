@@ -27,6 +27,7 @@ import { snapshotAttachments } from './task-project-files.ts';
 import { InputError } from './errors.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
 import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
+import { resolvePinnedTaskMachine } from './message-origin.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
 import type { Wait } from './pick.ts';
@@ -579,10 +580,9 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     if (task.machine_id !== null) {
-      const target = machines.list().find((each) => each.id === task.machine_id && each.leftAt === undefined);
-      if (target === undefined) {
-        return { kind: 'gone', why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销：改派到别的机器，或者取消指定机器` };
-      }
+      const resolved = resolvePinnedTaskMachine(task, machines.list(), ledger);
+      if (!resolved.ok) return { kind: 'gone', why: resolved.why };
+      const target = resolved.machine;
       if (folderMachine !== undefined && folderMachine.uid !== target.uid) {
         return { kind: 'gone', why: `任务指定的目标机器 ${target.id} 与代码来源 ${pinText(pin!)} 所在机器 ${folderMachine.id} 冲突：传 source: null 使用默认任务目录，或改派目标机器` };
       }

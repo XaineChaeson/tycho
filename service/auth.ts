@@ -379,6 +379,7 @@ export function createAuth({ ledger, dataDir, linkTtlMs, sessionDays, temporaryS
         id: session.id, device: session.device ?? '未知设备', entry: session.outside ? 'outside' as const : 'inside' as const,
         method: session.method ?? null, created_at: session.created_at, last_seen_at: session.last_used_at ?? session.last_seen_at,
         expires_at: iso(deadline(session)), current: session.id === currentId,
+        ...(session.desktop_install_id ? { desktop_install_id: session.desktop_install_id } : {}),
       }));
     },
 

@@ -7,7 +7,7 @@ const HEADING = '## 当前话题的近期对话（账本历史，仅供理解本
 const OMITTED = '更早或超限的问答见控制台当前话题的聊天记录。未结事项仍按下文的任务、待核实请求或未闭合要求查询。';
 
 export function recentRouterChat(
-  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'>,
+  ledger: Pick<Ledger, 'recoveryChatRows' | 'confirmedTurnMessageIds'> & Partial<Pick<Ledger, 'readMessageOrigins'>>,
   projectId: string,
   segmentId: string,
   leadId: string | null,
@@ -16,6 +16,7 @@ export function recentRouterChat(
 ): { text: string; omitted: boolean; included: Set<string> } | null {
   const limit = Math.min(CHAT_RECOVERY_BYTES, Math.floor(materialBytes / 4));
   const rows = ledger.recoveryChatRows(projectId, segmentId, leadId, CHAT_RECOVERY_MESSAGES + 1, limit);
+  const origins = ledger.readMessageOrigins ? ledger.readMessageOrigins(rows.map((r) => r.id)) : new Map();
   const anchors = ledger.confirmedTurnMessageIds(rows);
   const groups = new Map<string, RecoveryChatRow[]>();
   for (const row of rows) {
@@ -41,8 +42,18 @@ export function recentRouterChat(
       omitted = true;
       break;
     }
+    const formatInput = (row: RecoveryChatRow): string => {
+      const origin = origins.get(row.id);
+      const body = clean(row.text!);
+      if (origin?.kind === 'desktop') {
+        const label = origin.device_label ?? 'Tycho 桌面端';
+        const nodeTag = origin.machine_name ? ` / 节点 ${origin.machine_name}` : ' / 仅控制台';
+        return `[来源: ${label}${nodeTag}] ${body}`;
+      }
+      return body;
+    };
     const line = JSON.stringify({
-      用户: [...inputs].reverse().map(row => clean(row.text!)),
+      用户: [...inputs].reverse().map(formatInput),
       负责人: clean(head.reply_text),
     });
     const bytes = Buffer.byteLength(line) + 1;

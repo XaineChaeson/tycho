@@ -1,4 +1,5 @@
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
+import { renderWorkerInputOriginLine, type WorkerInputOriginContext } from '../shared/client-device.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
@@ -227,6 +228,7 @@ export type CheckSite = 'resumed' | 'lost' | 'quota' | 'auth' | 'recheck';
 interface BoundInput {
   id: string;
   text: string;
+  sender_origin?: WorkerInputOriginContext;
 }
 
 const TASK_PROJECT_FILE_REF = /tycho-file:\/\/([A-Za-z0-9_-]{1,64})/g;
@@ -893,7 +895,14 @@ export function machineInputsHere(
 }
 
 function pendingInputTexts(snapshot: Snapshot): string[] {
-  return (snapshot.inputs ?? []).map((item) => item.text.trim()).filter((text) => text !== '');
+  return (snapshot.inputs ?? [])
+    .map((item) => {
+      const body = item.text.trim();
+      if (body === '') return '';
+      const originLine = renderWorkerInputOriginLine(item.sender_origin);
+      return originLine ? `${originLine}\n${body}` : body;
+    })
+    .filter((text) => text !== '');
 }
 
 function renderFollowup(snapshot: Snapshot, pending: readonly string[]): string {
