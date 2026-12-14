@@ -392,6 +392,14 @@ DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实�
 
 总控与分管各自续接。适配器把生效工具、模型与强度的 ACP 回读转给原处理器，工具调用的提交和收讫分别核对。忙时排队。侧问沿用所属分管的绑定，临时会话核对零工具。账本 v72 仍按受理时选择和尝试序号处理回放、迟到终稿及重启。真实验收只走[托管网关核对](native-login.md#provider-probe)，通过回环测试不授予生产资格。
 
+### 托管线路 v1 公共契约（冻结接口）
+
+为解决同地址托管线路在协议、模型表、图像能力或实际登录变化时的旧投影碰撞，主机、节点与适配器共用 `shared/lead-route.ts`（底层编解码归 `shared/lead-route-codec.ts`）定义的非密线路契约：
+
+- **标识与摘要。** `LeadRouteStamp = Readonly<{ v: 1, executor, login_id, revision }>` 与 `LeadRoute = Readonly<{ stamp, provider }>`；`revision = SHA256(UTF8(compactJSON([1, executor, login_id, P])))`（64 位小写十六进制），键名按 Unicode 码位/ASCII 升序、数组保序、字符串按 `JSON.stringify` 转义、不做额外 Unicode 归一化，且仅接受字符串、布尔、数组和固定非污染键普通对象（缺省字段省略，拒绝数字、`null`、`undefined`、孤立代理项、访问器、循环引用与超 256 KiB 载荷）。摘要只做相等核对，不纳入密钥、凭据引用、额度身份或项目范围，也不授予角色或安装信任。
+- **挂点与协议增量。** `ProviderDeclaration.leadRouteV1?(provider, tier)` 为可选声明挂点；`LeadLaunchContext` 与 `SideAskLaunchContext` 增加可选 `route?: LeadRoute`；节点协议保持 `NODE_PROTOCOL = 7`，在 `NodeCapabilities`、`NodeLeadTurnStart`、`NodeLeadTurnCredentialRequest`、`NodeLeadTurnCredentialAnswer` 上分别增补可选的 `lead_route_v1`、`lead_route`（标识/完整线路）与回显结构。
+- **解析边界与拒绝降级。** 传输边界的重复键只能在原始 JSON 解析前/解析中拒绝（`parseStrictJson` / `parseLeadRouteJson` / `parseLeadRouteStampJson` / `parseLeadRouteCredentialEcho`），已由 `JSON.parse` 折叠的对象无法事后检出重复键。声明了 `leadRouteV1` 的驱动强制走 v1，缺失 `route`/回显、节点未严格上报 `lead_route_v1: true` 或并传旧 `baseUrl`/`provider` 时一律失败关闭（节点缺能力则排队），绝不降级；未声明驱动沿用旧约定，遇到 v1 数据直接拒绝。所有固定错误码与文案均不回显线路地址、模型表、登录编号或凭据。当前仅冻结公共接口与协议类型，dsh 生产 `roles.lead` / `roles.sideAsk` 保持关闭。
+
 同一话题的消息流、已受理选择、旧话题预览和撤销按[对话连续性](chat-continuity.md)处理。
 
 ## 按订阅接续

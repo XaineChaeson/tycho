@@ -20,12 +20,15 @@ import type { TierId } from '../shared/tiers.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
 import type { AccountLoginWay, ExecutorIdentity } from '../shared/logins.ts';
 import type { ConfigKind } from '../shared/machine-inputs.ts';
+import type { LeadRoute, LeadRouteStamp } from '../shared/lead-route.ts';
 
 export type {
   DiagnosticLevel,
   ExecutorIsolationCapability,
   FileChange,
   IsolationBackendMechanism,
+  LeadRoute,
+  LeadRouteStamp,
   ModelInfo,
   NormalizedEvent,
   QuotaWindow,
@@ -334,6 +337,11 @@ export interface ProviderDeclaration {
   // How the line is asked what it serves, with its key: the request and how to read the answer.
   // Undefined for a line that cannot be asked.
   discover(provider: Provider, key: string): { url: string; headers: Record<string, string>; parse(body: string): ModelInfo[] } | undefined;
+  // Optional v1 managed lead-route projection hook. Presence marks this driver's managed
+  // lead/side-ask launch as mandatory v1 (fail closed without downgrading to bare baseUrl).
+  // Must be pure, accept only validated non-secret data, and return a freshly constructed
+  // v1 projection object or throw a fixed safe LeadRouteError. Never grants role eligibility.
+  leadRouteV1?(provider: Provider, tier: Tier): Provider;
 }
 
 export interface Adapter {

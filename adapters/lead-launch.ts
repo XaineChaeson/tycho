@@ -1,6 +1,7 @@
 // Host and Node own files and child lifetimes. Only a driver chooses the transport and its policy.
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import type { LeadRoute } from '../shared/lead-route.ts';
 import type { NormalizedEvent } from './types.ts';
 
 export interface LeadLaunchContext {
@@ -16,6 +17,9 @@ export interface LeadLaunchContext {
   managedHome?: string;
   token?: string;
   baseUrl?: string;
+  // Validated non-secret v1 managed route projection. Mandatory for drivers declaring
+  // `provider.leadRouteV1` (mutually exclusive with `baseUrl`); absent for legacy drivers.
+  route?: LeadRoute;
   settingsPath: string;
   mcpConfigPath: string;
   tools: readonly string[];

@@ -5,15 +5,21 @@ import { join } from 'node:path';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from './codex-auth.ts';
 import { codexRouterEnv } from './codex-env.ts';
 import { codexSettings, type Tier } from './tier.ts';
+import { LeadRouteError, type LeadRoute } from '../shared/lead-route.ts';
+
+export interface SideAskLaunchContext {
+  workDir: string;
+  prompt: string;
+  secret?: string;
+  baseUrl?: string;
+  // Validated non-secret v1 managed route projection. Mandatory for drivers declaring
+  // `provider.leadRouteV1` (mutually exclusive with `baseUrl`); undeclared drivers reject it.
+  route?: LeadRoute;
+  tier?: Tier;
+}
 
 export interface SideAskDriver {
-  buildLaunch(context: {
-    workDir: string;
-    prompt: string;
-    secret?: string;
-    baseUrl?: string;
-    tier?: Tier;
-  }): { command?: string; args: string[]; env: NodeJS.ProcessEnv; stdin?: string };
+  buildLaunch(context: SideAskLaunchContext): { command?: string; args: string[]; env: NodeJS.ProcessEnv; stdin?: string };
   parseOutput(stdout: string, workDir: string): string;
 }
 
@@ -50,7 +56,8 @@ export function codexSideAsk(
   storeArgs: (way: 'api-key' | 'file') => string[],
 ): SideAskDriver {
   return {
-    buildLaunch({ workDir, prompt, tier, secret }) {
+    buildLaunch({ workDir, prompt, tier, secret, route }) {
+      if (route !== undefined) throw new LeadRouteError('route_unexpected');
       const outPath = join(workDir, 'last-message.txt');
       const env = codexRouterEnv({ ...process.env }, secret);
       let credentialArgs: string[] = [];
@@ -102,7 +109,8 @@ export function codexSideAsk(
 }
 
 export const geminiSideAsk: SideAskDriver = {
-  buildLaunch({ workDir, prompt, tier, secret, baseUrl }) {
+  buildLaunch({ workDir, prompt, tier, secret, baseUrl, route }) {
+    if (route !== undefined) throw new LeadRouteError('route_unexpected');
     const env: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(process.env).filter(([k]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(k)),
     );
@@ -137,7 +145,8 @@ export const geminiSideAsk: SideAskDriver = {
 
 export function claudeSideAsk(ambient: (base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv): SideAskDriver {
   return {
-    buildLaunch({ prompt, tier, secret }) {
+    buildLaunch({ prompt, tier, secret, route }) {
+      if (route !== undefined) throw new LeadRouteError('route_unexpected');
       // Claude Code one-shot tool-free read-only answer. The executor's declaration is the baseline:
       // what the machine's interactive setup exported is not this answer's (adapters/claude.ts).
       const env: NodeJS.ProcessEnv = ambient({ ...process.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' });

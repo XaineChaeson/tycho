@@ -19,6 +19,7 @@
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
 - 节点协议兼容旧看守，poll 报版，常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
 - dsh 生产只开执行和复核。隔离候选经原注册表、负责人驱动与侧问驱动接入，预绑定回环线路，核对完整工具清单和 ACP 生效值。真实核对只走[受控六步验收](docs/deploy.md#provider-probe)，不得把托管密钥、节点凭据或真实请求交给候选。
+- **托管线路 v1 契约。** `shared/lead-route.ts` 冻结非密 `LeadRouteStamp`/`LeadRoute`、规范化 SHA-256、深复制冻结与错误分类；`ProviderDeclaration.leadRouteV1`、`LeadLaunchContext.route`、`SideAskLaunchContext.route` 与协议 7 `lead_route_v1`/`lead_route` 为可选增量。声明 v1 的驱动缺项或并传旧地址时拒绝降级，未声明驱动遇 v1 数据拒绝，重复键须在原始 JSON 边界拒绝，诊断不记录线路或凭据。[公共契约](docs/design/project-sessions.md#托管线路-v1-公共契约冻结接口)
 - 修复与升级共用原机互斥、完整意图与持久回执，先记后发。断网不耗查询，未知只查原机，旧编号不得重新执行。仅明确选择且原机重检通过才按原阻塞代次恢复一次。dsh 只跟官方原前缀。[维护约束](docs/design/maintenance-contracts.md#节点与执行器)
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
