@@ -23,6 +23,8 @@ import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.t
 import { routerModelForm } from './router-model-form.ts';
 import { projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
+import { buildMessagesChangesMap, handleLeadProcessRequest } from './lead-process-http.ts';
+import { createLeadProcessStore, type LeadProcessStore } from './lead-process-store.ts';
 import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
@@ -79,7 +81,7 @@ import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
-import { ROUTER_RECEIPT, routerCallReceipt, routerStepEvent, type RouterCallTrace } from '../shared/trajectory.ts';
+import { ROUTER_RECEIPT, routerCallReceipt, type RouterCallTrace } from '../shared/trajectory.ts';
 import { debuglog } from 'node:util';
 import { hostOperationTimer } from './host-timing.ts';
 import { createStreamState } from './stream-state.ts';
@@ -379,7 +381,8 @@ export interface HttpOptions {
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
   leadTurnAuth?: LeadTurnAuth;
-  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle' | 'recordStop'>>;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle' | 'recordStop' | 'readTurnOutput'>>;
+  leadProcess?: LeadProcessStore;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;
@@ -863,17 +866,16 @@ export function createHttp(options: HttpOptions) {
   // A Router's step goes out live, from the row the ledger just wrote: the same `router_call.id`,
   // the redacted request as the input, and never the result body. Best effort: a page that misses
   // one reads the turn's steps with its next snapshot.
+  const leadProcess = options.leadProcess ?? createLeadProcessStore({
+    publish: stream.publish,
+    ...(options.remoteLeadTurns?.readTurnOutput ? { remoteOutputReader: options.remoteLeadTurns.readTurnOutput } : {}),
+  });
   function announceRouterStep(callId: string, phase: 'start' | 'end'): void {
-    if (stream.size === 0) return;
     try {
       const row = ledger.routerStepRow(callId);
       if (!row) return;
-      const payload = routerStepEvent(row, phase);
-      if (phase === 'start') {
-        const count = ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count;
-        if (count !== undefined) payload.turn_count = count;
-      }
-      stream.publish('router_step', payload);
+      const turnCount = phase === 'start' ? ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count : undefined;
+      leadProcess.recordTychoStep(row, phase, ...(turnCount === undefined ? [] : [{ turnCount }]));
     } catch (err) {
       log(`广播负责人步骤 ${callId} 失败：${String(err)}`);
     }
@@ -1269,18 +1271,18 @@ export function createHttp(options: HttpOptions) {
   }
 
   function changesOf(messageId: string, url: URL): unknown {
-    ledger.getMessage(messageId);
+    const msg = ledger.getMessage(messageId);
     const limit = auditLimit(url.searchParams.get('limit'));
     if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
-    // A message with more committed changes than one page keeps the most recent ones: the page
-    // reads chronologically either way, but what a long turn did last is what it is read for.
     const changes = ledger.listChanges({ messageId }, { limit });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
     const steps = ledger.routerCallSummaries([messageId]).get(messageId);
+    const process = msg.project_id ? leadProcess.summary(messageId, { projectId: msg.project_id, leadId: msg.lead_id ?? null }) : undefined;
     return {
       changes,
       tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [],
       ...(steps === undefined ? {} : { steps }),
+      ...(process === undefined ? {} : { process }),
     };
   }
 
@@ -4936,33 +4938,7 @@ export function createHttp(options: HttpOptions) {
     const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
     const total = ledger.countMessages(baseFilter);
     const hydrated = hydrateMessages(messages);
-    // What each request's turn changed, with the page it belongs to: a conversation is drawn
-    // from one read, not one more per turn. Include confirmed `turn_message_id` anchors so
-    // paginated pages still carry task capsules when the head message scrolled off.
-    const changeIds = new Set<string>();
-    for (const msg of hydrated) {
-      if (msg.direction !== 'in') continue;
-      changeIds.add(msg.id);
-      if (msg.turn_message_id) changeIds.add(msg.turn_message_id);
-    }
-    const changes: Record<string, unknown> = {};
-    // One read for the page: every turn's changes and every turn's steps, not one query per turn.
-    const ids = [...changeIds];
-    const byMessage = ledger.listChangesForMessages(ids);
-    const stepSummaries = ledger.routerCallSummaries(ids);
-    const capsuleIds = [...new Set(ids.flatMap((id) => (byMessage.get(id) ?? []).flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []))))];
-    const capsules = capsuleIds.length ? ledger.listTaskSummaries({ ids: capsuleIds }).map((task) => present(task)) : [];
-    for (const id of ids) {
-      const rows = byMessage.get(id) ?? [];
-      const steps = stepSummaries.get(id);
-      if (rows.length === 0 && steps === undefined) continue;
-      const created = new Set(rows.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : [])));
-      changes[id] = {
-        changes: rows,
-        tasks: created.size ? capsules.filter((task) => created.has(task.id)) : [],
-        ...(steps === undefined ? {} : { steps }),
-      };
-    }
+    const changes = buildMessagesChangesMap({ ledger, leadProcess, hydrated, presentTask: (task) => present(task) });
     sendJson(response, 200, { messages: hydrated, changes, total, has_more: hasMore });
     // Only the whole picture counts as having seen it; a page of newer rows does not.
     if (!after && !before) markSeen(visitor.id);
@@ -6615,6 +6591,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await options.replay.run(await readJson(request)));
     } },
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
+    { method: 'GET', path: '/api/messages/:id/process', outside: true, handle: ({ response, params, url }) => handleLeadProcessRequest({ ledger, leadProcess, messageId: params[0]!, url, response }) },
     { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, changesOf(params[0]!, url)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },

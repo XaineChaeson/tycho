@@ -59,7 +59,7 @@
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；英文注释只写隐含原因。
 
-- **负责人调用。** HTTP 入口记项目、回合与脱敏参数和返回。变更带调用编号，重试建单的项目内操作号、参数摘要与结果同事务提交。合批事件共享回合，各自可查。提交与收讫分证。广播无结果，按回合和调用号补读，拒绝后隐藏详情。与 Worker 共用投影，迟到只补缺。两处提示共享状态，收起只记单步终态。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
+- **负责人调用与公开过程。** HTTP 入口记项目、回合与脱敏参数返回；变更随调用号、重试建单幂等摘要同事务提交；合批共享回合，提交与收讫分证。总控、托管分管与 Worker 共用 `NormalizedEvent`（含 `tool.progress` 与 Codex 桥 `codexItemEvents`）和 `projectSite` 顺序；Host 有界 `LeadProcessStore`（零新表、不落盘）连续游标补齐、显式记驱逐空洞并封顶辅助集合，`/api/messages/:id/process` 授权补齐与按需读原生结果（含 `lead_turn_output`），缺史报 `history_missing`，禁广播思维链或结果正文。Tycho 工具按回合与调用号补读，拒绝即隐藏；迟到只补缺，两处状态共享，收起只记单步终态。[终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
 
 - Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目自定房间规范与定时。`wiki-runs.ts` 按运行或同项目回合查提交，缺证留空，不抄提示。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
@@ -67,7 +67,7 @@
 
 工作区和全局 Wiki 顶栏按需换行，安全区只留一次。窄屏或粗指针入口≥40×40，伴随栏≥44×44。栏与面板组词时Esc不关，逐层回焦。
 
-同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。同对话消息预览取末选附件，加载提示不占位，保留读屏、阅读位置和回焦。聊天图片复用附件输入，轨迹与回复左对齐。补全与发送共用项目机器范围和绑定规则。历史 Wiki 按授权提交读取。
+同任务切布局保留补充框、选区、焦点和发送状态。选模关闭不抢焦。同对话消息预览取末选附件，加载提示不占位，保留读屏、阅读位置和回焦。聊天图片复用附件输入，轨迹与回复左对齐，展开有序过程时不重复平铺草稿。补全与发送共用项目机器范围和绑定规则。历史 Wiki 按授权提交读取。
 
 ## 软件与文档同一 PR 交付
 
@@ -109,7 +109,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 | `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
 | `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
 | `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
-| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。保留旧检出，复核独立克隆销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。保留旧检出，复核独立克隆销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
 | `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
 | `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
 | `shared/` | 两端共享纯数据和纯函数 |

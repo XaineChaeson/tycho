@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { claudeAdapter } from '../adapters/claude.ts';
+import { codexAdapter } from '../adapters/codex.ts';
 
 const env = { ...process.env, CODEX_HOME: '' };
 
@@ -174,5 +176,121 @@ test('bridge marks a transient turn/start rejection and keeps quota ahead of it'
   assert.equal(quotaRejection.result.is_error, true);
   assert.equal(quotaRejection.result.error_kind, 'rate_limited');
   assert.equal(quotaRejection.result.result, 'Codex temporarily rate limited');
+});
+
+test('bridge projects native commandExecution, fileChange, webSearch, and non-Tycho mcpToolCall matching Worker parity while hiding reasoning', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'router-codex-native-'));
+  const readCmd = '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command "Get-Content -Raw -LiteralPath \'synthetic/brief.md\'"';
+  const serverScript = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const send = (x) => process.stdout.write(JSON.stringify(x) + '\\n');
+const readCmd = ${JSON.stringify(readCmd)};
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  if (m.method === 'initialize') { send({ id: m.id, result: {} }); return; }
+  if (m.method === 'thread/start' || m.method === 'thread/resume') {
+    send({ id: m.id, result: { thread: { id: 't-native' }, model: 'test', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } });
+    return;
+  }
+  if (m.method === 'turn/start') {
+    send({ id: m.id, result: { turn: { id: 'turn-1' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'r_1', type: 'reasoning', text: 'HIDDEN_REASONING_MUST_NOT_LEAK' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 't-native', turnId: 'turn-1', delta: '公开片段 A' } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: 'SYNTHETIC_CODEX_READ_BODY', exitCode: 0, status: 'completed' } } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_fail', type: 'commandExecution', command: 'git diff --stat', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_fail', type: 'commandExecution', command: 'git diff --stat', aggregatedOutput: 'fatal: err Bearer sk-secret-token-12345678', exitCode: 1, status: 'failed' } } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_declined', type: 'commandExecution', command: 'echo x > out.txt', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_declined', type: 'commandExecution', command: 'echo x > out.txt', aggregatedOutput: '', exitCode: null, status: 'declined' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'fc_1', type: 'fileChange', status: 'completed', changes: [{ path: 'a.ts', kind: 'update' }, { path: 'b.ts', kind: 'add' }] } } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'ws_1', type: 'webSearch', query: 'tycho public process' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'ws_1', type: 'webSearch', query: 'tycho public process' } } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_tycho', type: 'mcpToolCall', server: 'tycho', tool: 'hello', arguments: { ok: true } } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_tycho', type: 'mcpToolCall', server: 'tycho', tool: 'hello', result: { content: [{ type: 'text', text: 'ok' }], _meta: { tycho_receipt: '01M9QWTD8P91DRQMB8EPJBSN5P' } }, error: null, status: 'completed' } } });
+    send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_docs', type: 'mcpToolCall', server: 'docs', tool: 'search', arguments: { q: 'x' } } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_docs', type: 'mcpToolCall', server: 'docs', tool: 'search', arguments: { q: 'x' }, result: { content: [{ type: 'text', text: 'EPERM: denied' }] }, error: null, status: 'failed' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'msg_1', type: 'agentMessage', text: '单一终稿 F' } } });
+    send({ method: 'turn/completed', params: { threadId: 't-native', turn: { id: 'turn-1', status: 'completed' } } });
+    return;
+  }
+  send({ id: m.id, result: {} });
+});`;
+  try {
+    const server = join(dir, 'server.cjs');
+    const config = join(dir, 'config.json');
+    writeFileSync(server, serverScript);
+    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
+    const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const rawLines: string[] = [];
+    const done = new Promise<void>((resolve) => {
+      createInterface({ input: child.stdout }).on('line', (line) => {
+        rawLines.push(line);
+        try {
+          if (JSON.parse(line).type === 'result') resolve();
+        } catch { /* ignore */ }
+      });
+    });
+    child.stdin.write(JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'question' }] } }) + '\n');
+    await done;
+    child.stdin.end();
+    await once(child, 'close');
+
+    // Hidden reasoning must never leave the Codex bridge.
+    assert.ok(!rawLines.join('\n').includes('HIDDEN_REASONING_MUST_NOT_LEAK'));
+
+    const resultLine = rawLines.map((l) => JSON.parse(l)).find((x) => x.type === 'result');
+    assert.equal(resultLine?.is_error, false);
+    assert.equal(resultLine?.tool_activity, true);
+    assert.equal(resultLine?.result, '单一终稿 F');
+
+    // Tycho MCP receipt metadata must remain intact on the raw tool_result block.
+    const tychoResultRaw = rawLines.map((l) => JSON.parse(l)).find((x) => x.type === 'user' && x.message?.content?.[0]?.tool_use_id === 'mcp_tycho');
+    assert.equal(tychoResultRaw?.message?.content?.[0]?.content?._meta?.tycho_receipt, '01M9QWTD8P91DRQMB8EPJBSN5P');
+
+    // Parse via claudeAdapter (what Local & Remote Leads ingest) and compare against Worker codexAdapter.parse.
+    const leadEvents = rawLines.flatMap((line) => claudeAdapter.parse(line));
+    const workerReadStart = codexAdapter.parse(JSON.stringify({
+      type: 'item.started',
+      item: { id: 'cmd_read', type: 'command_execution', command: readCmd, aggregated_output: '', exit_code: null, status: 'in_progress' },
+    }))[0];
+    const workerReadEnd = codexAdapter.parse(JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'cmd_read', type: 'command_execution', command: readCmd, aggregated_output: 'SYNTHETIC_CODEX_READ_BODY', exit_code: 0, status: 'completed' },
+    }))[0];
+    const workerFailEnd = codexAdapter.parse(JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'cmd_fail', type: 'command_execution', command: 'git diff --stat', aggregated_output: 'fatal: err Bearer sk-secret-token-12345678', exit_code: 1, status: 'failed' },
+    }))[0];
+    const workerDeclinedEnd = codexAdapter.parse(JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'cmd_declined', type: 'command_execution', command: 'echo x > out.txt', aggregated_output: '', exit_code: null, status: 'declined' },
+    }))[0];
+    const workerFileChangeEnd = codexAdapter.parse(JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'fc_1', type: 'file_change', status: 'completed', changes: [{ path: 'a.ts', kind: 'update' }, { path: 'b.ts', kind: 'add' }] },
+    }))[0];
+    const workerWebSearchStart = codexAdapter.parse(JSON.stringify({
+      type: 'item.started',
+      item: { id: 'ws_1', type: 'web_search', query: 'tycho public process' },
+    }))[0];
+
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.start' && e.id === 'cmd_read'), workerReadStart);
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.end' && e.id === 'cmd_read'), workerReadEnd);
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.end' && e.id === 'cmd_fail'), workerFailEnd);
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.end' && e.id === 'cmd_declined'), workerDeclinedEnd);
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.end' && e.id === 'fc_1'), workerFileChangeEnd);
+    assert.deepEqual(leadEvents.find((e) => e.kind === 'tool.start' && e.id === 'ws_1'), workerWebSearchStart);
+
+    // Non-Tycho MCP call with status='failed' and error=null must mark isError=true and preserve output text.
+    const docsEnd = leadEvents.find((e) => e.kind === 'tool.end' && e.id === 'mcp_docs');
+    assert.equal(docsEnd?.kind, 'tool.end');
+    if (docsEnd?.kind === 'tool.end') {
+      assert.equal(docsEnd.isError, true);
+      assert.equal(docsEnd.output?.text, 'EPERM: denied');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 

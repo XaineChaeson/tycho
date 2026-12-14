@@ -248,42 +248,53 @@ function diagnostic(message: unknown, level: DiagnosticLevel): NormalizedEvent[]
 }
 const text = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined;
 const OPS: Record<string, FileChange['op']> = { add: 'add', update: 'update', delete: 'delete' };
+const ITEM_TYPES: Record<string, string> = {
+  command_execution: 'command_execution',
+  commandExecution: 'command_execution',
+  file_change: 'file_change',
+  fileChange: 'file_change',
+  web_search: 'web_search',
+  webSearch: 'web_search',
+  mcp_tool_call: 'mcp_tool_call',
+  mcpToolCall: 'mcp_tool_call',
+};
 
-// The changes a `file_change` item lists: a path and add, update or delete. No patch:
-// Codex's JSON does not carry one.
+// The changes a `file_change` / `fileChange` item lists: a path and add, update or delete.
+// No patch: Codex's JSON does not carry one.
 function changesOf(item: Json): FileChange[] {
   if (!Array.isArray(item.changes)) return [];
   return item.changes.flatMap((entry) => {
     const change = object(entry);
     const path = text(change?.path);
     if (!path) return [];
-    const op = typeof change!.kind === 'string' ? OPS[change!.kind] : undefined;
+    const rawKind = typeof change!.kind === 'string' ? change!.kind : text(object(change!.kind)?.type);
+    const op = rawKind ? OPS[rawKind] : undefined;
     return [{ path, ...(op ? { op } : {}) }];
   });
 }
 
-// What one tool item is, from whichever of its lines arrives: an item carries all of it on
-// `item.started` and again on `item.completed`.
-function callOf(item: Json): ToolCall | undefined {
-  switch (item.type) {
+// What one tool item is, from whichever of its lines arrives (`codex exec --json` snake_case or
+// `codex app-server` camelCase): an item carries all of it on start and again on completion.
+function callOf(item: Json, kind: string): ToolCall | undefined {
+  switch (kind) {
     case 'command_execution': {
       const command = text(item.command);
       if (!command) return undefined;
       const { title, category, paths } = readCommand(command);
-      return { category, name: item.type, title, input: command, ...(paths ? { paths } : {}) };
+      return { category, name: kind, title, input: command, ...(paths ? { paths } : {}) };
     }
     // Recorded only from Codex's own protocol source: a change may come only completed.
     case 'file_change': {
       const paths = changesOf(item).map((change) => change.path);
-      const title = paths.length > 1 ? `${paths[0]} 等 ${paths.length} 个文件` : paths[0] ?? item.type;
-      return { category: 'edit', name: item.type, title, ...(paths.length ? { paths } : {}) };
+      const title = paths.length > 1 ? `${paths[0]} 等 ${paths.length} 个文件` : paths[0] ?? kind;
+      return { category: 'edit', name: kind, title, ...(paths.length ? { paths } : {}) };
     }
     case 'web_search': {
       const query = text(item.query);
-      return { category: 'search', name: item.type, title: query ?? item.type, ...(query ? { input: query } : {}) };
+      return { category: 'search', name: kind, title: query ?? kind, ...(query ? { input: query } : {}) };
     }
     case 'mcp_tool_call': {
-      const tool = text(item.tool) ?? item.type;
+      const tool = text(item.tool) ?? kind;
       const server = text(item.server);
       const input = item.arguments === undefined ? undefined : JSON.stringify(item.arguments, null, 2);
       return { category: 'other', name: tool, title: server ? `${server} · ${tool}` : tool, ...(input ? { input } : {}) };
@@ -305,21 +316,36 @@ function mcpText(result: unknown): string | undefined {
   }).join('\n'));
 }
 
-function endOf(id: string, item: Json, call: ToolCall): NormalizedEvent {
-  const isError = item.status === 'failed' || item.status === 'declined';
-  const output = text(item.aggregated_output) ?? mcpText(item.result);
-  const reason = text(object(item.error)?.message) ?? (item.status === 'declined' ? 'Codex 没有批准，命令没有执行' : undefined);
-  const changes = item.type === 'file_change' && !isError ? changesOf(item) : [];
+function endOf(id: string, item: Json, kind: string, call: ToolCall): NormalizedEvent {
+  const isError = item.status === 'failed' || item.status === 'declined' || (kind === 'mcp_tool_call' && Boolean(item.error));
+  const output = text(item.aggregated_output) ?? text(item.aggregatedOutput) ?? mcpText(item.result);
+  const exitCode = typeof item.exit_code === 'number' ? item.exit_code : typeof item.exitCode === 'number' ? item.exitCode : undefined;
+  const reason = text(object(item.error)?.message)
+    ?? (typeof item.error === 'string' ? text(item.error) : undefined)
+    ?? (item.status === 'declined' ? 'Codex 没有批准，命令没有执行' : undefined);
+  const changes = kind === 'file_change' && !isError ? changesOf(item) : [];
   return {
     kind: 'tool.end',
     id,
     isError,
     call,
     ...(output ? { output: { text: output } } : {}),
-    ...(typeof item.exit_code === 'number' ? { exitCode: item.exit_code } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
     ...(reason ? { reason } : {}),
     ...(changes.length ? { changes } : {}),
   };
+}
+
+// Shared public tool projection for both Worker (`codex exec --json`) and Lead (`service/router-codex.ts`).
+// Never projects hidden `reasoning`, `plan`, or `userMessage` items.
+export function codexItemEvents(phase: 'started' | 'completed', rawItem: unknown): NormalizedEvent[] {
+  const item = object(rawItem);
+  if (!item || typeof item.type !== 'string' || typeof item.id !== 'string' || item.id === '') return [];
+  const kind = ITEM_TYPES[item.type];
+  if (!kind) return [];
+  const call = callOf(item, kind);
+  if (!call) return [];
+  return phase === 'started' ? [{ kind: 'tool.start', id: item.id, ...call }] : [endOf(item.id, item, kind, call)];
 }
 
 function events(line: Json): NormalizedEvent[] {
@@ -332,10 +358,7 @@ function events(line: Json): NormalizedEvent[] {
   if (line.type === 'item.completed' && item.type === 'error') return diagnostic(item.message, 'warning');
   if (line.type === 'item.completed' && item.type === 'agent_message' && typeof item.text === 'string') return [{ kind: 'text', text: item.text }];
   if (line.type === 'item.completed' && item.type === 'reasoning' && typeof item.text === 'string') return [{ kind: 'thinking', text: item.text }];
-  if (typeof item.id !== 'string') return [];
-  const call = callOf(item);
-  if (!call) return [];
-  return line.type === 'item.started' ? [{ kind: 'tool.start', id: item.id, ...call }] : [endOf(item.id, item, call)];
+  return codexItemEvents(line.type === 'item.started' ? 'started' : 'completed', item);
 }
 
 // Codex takes its tier on the command line, one argument per line. What an argument

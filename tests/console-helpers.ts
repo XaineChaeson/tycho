@@ -92,6 +92,7 @@ export async function consoleApp(
     runKnowledgeAuth?: HttpOptions['runKnowledgeAuth'];
     leadTurnAuth?: HttpOptions['leadTurnAuth'];
     remoteLeadTurns?: HttpOptions['remoteLeadTurns'];
+    leadProcess?: HttpOptions['leadProcess'];
     hostUpdate?: HttpOptions['hostUpdate'];
     executorUpdates?: HttpOptions['executorUpdates'];
     nodeRelease?: HttpOptions['nodeRelease'];
@@ -279,6 +280,7 @@ export async function consoleApp(
     ...(options.runKnowledgeAuth ? { runKnowledgeAuth: options.runKnowledgeAuth } : {}),
     ...(options.leadTurnAuth ? { leadTurnAuth: options.leadTurnAuth } : {}),
     ...(options.remoteLeadTurns ? { remoteLeadTurns: options.remoteLeadTurns } : {}),
+    ...(options.leadProcess ? { leadProcess: options.leadProcess } : {}),
     ...(options.hostUpdate ? { hostUpdate: options.hostUpdate } : {}),
     ...(options.executorUpdates ? { executorUpdates: options.executorUpdates } : {}),
     ...(options.nodeRelease ? { nodeRelease: options.nodeRelease } : {}),

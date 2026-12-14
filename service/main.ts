@@ -22,6 +22,7 @@ import { createWeixin, type Weixin } from './weixin.ts';
 import { createGitHubService, type GitHubService } from './github.ts';
 import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
 import { createLeadTurnAuth } from './lead-turn-auth.ts';
+import { createLeadProcessStore } from './lead-process-store.ts';
 import { createRemoteLeadTurns } from './remote-lead-turns.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
@@ -1331,15 +1332,10 @@ export async function startService(options: ServiceOptions) {
       ...clock,
       log,
     });
-
+    const leadProcess = createLeadProcessStore({ publish: stream.publish, remoteOutputReader: remoteLeadTurns.readTurnOutput });
     const session = createSessionHost({
-      ledger,
-      dataDir,
-      launchWith: routerLaunch,
-      remoteLeadTurn: remoteLeadTurns.runner,
-      reportedIsolation: nodes.reportedIsolation,
-      ...clock,
-      quotaTarget: scopeQuota,
+      ledger, dataDir, launchWith: routerLaunch, remoteLeadTurn: remoteLeadTurns.runner, leadProcess,
+      reportedIsolation: nodes.reportedIsolation, ...clock, quotaTarget: scopeQuota,
       globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),
       projectBinding: (id, leadId) => {
         const target = scopeQuota(id,leadId ?? null);
@@ -1740,15 +1736,7 @@ export async function startService(options: ServiceOptions) {
       weixin,
       github,
       runKnowledgeAuth,
-      leadTurnAuth,
-      remoteLeadTurns,
-      ledger,
-      claudeLogin,
-      codexLogin,
-      signIns,
-      runner,
-      tools,
-      accept,
+      leadTurnAuth, remoteLeadTurns, leadProcess, ledger, claudeLogin, codexLogin, signIns, runner, tools, accept,
       deliverables: { ingestTask: deliverables.ingestTask },
       auth,
       session,

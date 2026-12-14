@@ -558,7 +558,7 @@ function Detail({
               resetKey={runs.length >= 2 && streamMode === 'all' ? `${taskId}:all` : `${activeRun?.id ?? taskId}:${streamMode}`}
               follow={Boolean(liveRun ?? activeRun) && !(liveRun && (followSuspended || (selectedRunId && activeRun?.id !== liveRun.id)))}
               opens={(runs.length >= 2 && streamMode === 'all' ? liveRun : activeRun)?.state !== 'ended' && Boolean(liveRun ?? activeRun) ? 'latest' : 'head'}
-              output={events.length}
+              output={events}
               className="[scrollbar-gutter:stable]"
               contentClassName="flex flex-col gap-4 p-4"
             >

@@ -64,6 +64,14 @@ Storage allows 15 MiB per file and 10 MiB for raster images. Dispatch defaults t
 
 Use the compact thread header to scan the explicit lifecycle rail, who currently holds the baton, and—while running—the latest action with heartbeat age. Blocked states (waiting for a decision, held, or abandoned) anchor directly beneath the affected stage with a direct unblock action instead of hiding the track. Switch between attempts and independent review verdicts from the round capsule strip, jump straight to PR, commit diff, or report anchors, and review structured approval answers rendered as Markdown under **Brief & round inputs**. When a task runs across multiple rounds, the live execution stream segments each turn with an explicit round header (**Initial dispatch**, **Follow-up**, **Decision reply**, or **Review rework**), an expandable two-line prompt preview, on-demand historical step loading, an **All rounds / Current round** switch, and a **Queued for next round** handoff block at the tail—clicking any round capsule scrolls straight to and expands that round. When you first preview an image or file in chat, a loading message appears without moving the conversation. While it loads, you can select an attachment in another message in the same conversation. Only the last selection opens. Press Esc while the attachment has focus to cancel the pending preview. Once the panel opens, press Esc once to return to that last attachment. Click any deliverable screenshot, chat image, or embedded Markdown image to inspect it in the shared zoom lightbox (`1×–5×` pinch or wheel zoom, double-tap `1× ↔ 2.5×`, bounded pan, and keyboard `+`/`-`/`0`/`Esc`). Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
 
+<span id="public-process"></span>
+
+## Follow lead and Worker public steps in order
+
+Project leads, remote domain leads, and Workers share one chronological process view. Expanding the live activity row or opening a settled reply’s trajectory sheet shows authorized public text chunks, native tool starts and completions, public progress, and API retries in exact execution order without flattening earlier chunks together or repeating the final reply.
+
+Native tool output bodies are never broadcast over SSE; they load on demand only when you expand a specific tool row, and cached outputs clear immediately if authorization is revoked. Lead process traces are currently kept in a bounded in-memory Host store without disk persistence, so older or evicted turns report missing history honestly instead of fabricating steps.
+
 [Understand review evidence](/tycho/en/explain/evidence/) · [Find the next wake-up](/tycho/en/how/schedule/)
 
 ![The highlighted build task and its review edge.](/tycho/screens/v1.3/en/dispatch.webp)

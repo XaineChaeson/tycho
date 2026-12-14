@@ -1,5 +1,5 @@
 import type { Usage } from '../adapters/types.ts';
-import type { LeadTurnSteerOutcome, NodeLeadTurnErrorKind, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
+import type { LeadTurnSteerOutcome, NodeLeadTurnErrorKind, NodeLeadTurnProcessEvent, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { ExecutionDecision, ExecutionRequestSnapshot, IsolatedLaunchSpec } from './execution-isolation.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
 import type { Material } from './router-material.ts';
@@ -34,6 +34,14 @@ export interface RemoteLeadTurnRunner {
     executionDecision?: ExecutionDecision;
     isolatedLaunch?: IsolatedLaunchSpec | null;
     onDraft: (text: string) => void;
+    onProcessEvents?: (batch: {
+      turnId: string;
+      machineId: string;
+      events: readonly NodeLeadTurnProcessEvent[];
+      firstSeq?: number;
+      dropped?: number;
+      flush?: boolean;
+    }) => void;
     onStatusUnknown?: (unknown: boolean) => void;
     onSteerOutcomes?: (outcomes: readonly NodeLeadTurnSteerSettlement[]) => void;
     onSteerReady?: () => void;

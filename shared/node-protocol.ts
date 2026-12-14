@@ -7,7 +7,7 @@
 // A path here is spelled relative to a data directory, with the prefix the protocol has always
 // carried (".tycho/tasks/<task>/runs/<run>"): the client resolves it under its own data directory
 // (nodes.md §7). The host never learns where that is.
-import type { ModelInfo, QuotaWindow, Usage } from './adapter-types.ts';
+import type { ModelInfo, NormalizedEvent, QuotaWindow, ToolOutput, Usage } from './adapter-types.ts';
 import { t } from './i18n.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
@@ -579,6 +579,31 @@ export interface NodeLeadTurnStatus {
   id: string;
   kind: 'lead_turn_status';
   turn_id: string;
+  // Optional cursor within protocol 7: older nodes ignore it and return no `events`.
+  event_after?: number;
+}
+
+export interface NodeLeadTurnOutput {
+  id: string;
+  kind: 'lead_turn_output';
+  turn_id: string;
+  call_id: string;
+}
+
+export interface NodeLeadTurnProcessEvent {
+  seq: number;
+  event: NormalizedEvent;
+  has_output?: true;
+  output_bytes?: number;
+}
+
+export interface NodeLeadTurnOutputResult {
+  turn_id: string;
+  call_id: string;
+  found: boolean;
+  reason?: 'not_found' | 'evicted' | 'no_output';
+  output?: ToolOutput;
+  reason_text?: string;
 }
 
 export interface NodeLeadTurnSteer {
@@ -649,6 +674,11 @@ export interface NodeLeadTurnStatusResult {
   error_kind?: NodeLeadTurnErrorKind;
   // Present only for a confirmed hard quota result on a node that observed native tool activity.
   quota_tool_activity?: boolean;
+  // Incremental public process events (optional within protocol 7; never carries hidden
+  // reasoning or native tool output bodies).
+  events?: NodeLeadTurnProcessEvent[];
+  events_first_seq?: number;
+  events_dropped?: number;
 }
 
 export interface NodeLeadTurnCredentialAnswer {
@@ -772,6 +802,7 @@ export type NodeCommand =
   | NodeLeadTurnStart
   | NodeLeadTurnStop
   | NodeLeadTurnStatus
+  | NodeLeadTurnOutput
   | NodeLeadTurnSteer;
 
 // One sign-in this machine knows of, as it stands now. `url` and `code` are what the owner opens

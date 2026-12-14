@@ -105,6 +105,7 @@ export interface TaskCapsule {
 
 export interface TurnChanges {
   steps?: RouterStepSummary;
+  process?: import('@shared/lead-process.ts').LeadProcessSummary;
   changes: Change[];
   tasks: TaskCapsule[];
 }
