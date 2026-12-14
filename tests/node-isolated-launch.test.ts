@@ -11,6 +11,7 @@
 //   - breaking bidirectional v7 compatibility with older v7 nodes that omit `isolation`,
 //   - allowing trust revocation or boot change between createRun and host.start to launch unisolated.
 import './guard.ts';
+import { withFakeAdapters } from './wp2-fixture.ts';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -288,6 +289,8 @@ test('node/isolated-launch refuses unisolated fallback, enforces mount/home/boot
 
   // Built-in adapter (`supported: false`) is refused even if a sandbox backend exists.
   const backend = testSandboxBackend();
+  assert.throws(() => prepareIsolatedLaunch(spec, { backends: [backend], currentBootId: 'boot-ok' }),
+    (err: unknown) => err instanceof IsolatedLaunchError && err.code === 'ADAPTER_ISOLATION_UNSUPPORTED');
   assert.throws(
     () => prepareIsolatedLaunch(spec, {
       expectedNodeId: 'node-iso-1',
@@ -463,19 +466,30 @@ test('node/watch.ts fails closed without verified sandbox backend and refuses ho
     modelTransportEndpoint: ENDPOINT,
     isolatedTempDir: isoRoot,
   });
-  const resultOk = await runWatch({
+  const missing = await runWatch({
+    dataDir, runDir: runDirC, round: 3, executor: 'unknown-unregistered-exec', argv: [process.execPath],
+    env: {}, credentialVariable: null, isolatedLaunch: cleanSpec, currentBootId: 'boot-w1',
+    isolatedBackends: [testSandboxBackend()],
+  });
+  assert.notEqual(missing, 0);
+  assert.ok(readNotStarted(boxOf(dataDir, runDirC))?.not_started);
+  const runDirD = 'tasks/t-iso/runs/r-iso-4';
+  const fullRunDirD = join(dataDir, ...runDirD.split('/'));
+  mkdirSync(join(fullRunDirD, 'snapshot'), { recursive: true });
+  const resultOk = await withFakeAdapters(() => runWatch({
+    executor: 'fake-full',
     dataDir,
-    runDir: runDirC,
-    round: 3,
+    runDir: runDirD,
+    round: 4,
     argv: [process.execPath, '-e', 'process.stdout.write("SHOULD_NOT_RUN_DIRECT\\n")'],
     env: {},
     credentialVariable: null,
     isolatedLaunch: cleanSpec,
     currentBootId: 'boot-w1',
     isolatedBackends: [testSandboxBackend()],
-  });
+  }));
   assert.equal(resultOk, 0);
-  const outC = readFileSync(join(fullRunDirC, 'stdout.ndjson'), 'utf8');
+  const outC = readFileSync(join(fullRunDirD, 'stdout.ndjson'), 'utf8');
   assert.match(outC, /ISOLATED_OK:clean/);
   assert.equal(existsSync(cleanSpec.home), false, 'watch cleans up isolated empty HOME after run');
 });

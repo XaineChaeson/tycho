@@ -1,4 +1,5 @@
 // Capture actual Console responses from a disposable host and its local Git Wiki.
+import { isRouterExecutor, workerRoleError, ADAPTERS } from '../adapters/all.ts';
 import { createHash } from 'node:crypto';
 import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -303,6 +304,9 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
+    if (!isRouterExecutor(secondaryLogin.executor) || workerRoleError(ADAPTERS, primaryLogin.executor, false)) {
+      throw new Error('演示中的登录不再支持相应角色，请核对负责人和任务执行器');
+    }
     const requested = requestedModel(secondaryLogin.executor, secondaryLogin.tiers.standard);
     ledger.recordRouterModel(reqMsg.id, p1, { executor: secondaryLogin.executor, requested, confirmed: {} });
     const tc1 = 'demo-call-1';

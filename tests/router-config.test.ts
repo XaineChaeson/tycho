@@ -385,8 +385,7 @@ test('a login that expires while the Router runs reads as 负责人停摆 with w
 
 test('a Router stopped for any other reason is cleared the same way: there is one "负责人停摆"', options, async (t) => {
   const { start, say } = stage(t, {});
-  const tools = process.env.FAKE_CLAUDE_TOOLS!;
-  process.env.FAKE_CLAUDE_TOOLS = JSON.stringify(['Bash']);
+  process.env.FAKE_CLAUDE_INIT_TOOLS = JSON.stringify(['Bash']);
   const service = await start();
   const c = await client(service);
   const lost = say(service, '触发工具核对');
@@ -402,7 +401,7 @@ test('a Router stopped for any other reason is cleared the same way: there is on
   assert.equal(mismatchBanner!.href, '#/settings/router.cli');
   assert.equal(mismatchBanner!.label, '去设置');
   await until(() => service.ledger.getMessage(lost).state === 'unverified', '那条消息待核实');
-  process.env.FAKE_CLAUDE_TOOLS = tools;
+  delete process.env.FAKE_CLAUDE_INIT_TOOLS;
   const next = say(service, '恢复之后');
   await c.restart();
   await until(() => service.ledger.getMessage(next).state === 'processed', '重启负责人后恢复');
@@ -412,8 +411,7 @@ test('a Router stopped for any other reason is cleared the same way: there is on
 
 test('empty router tools array reports human-readable missing tools without raw JSON []', options, async (t) => {
   const { start, say } = stage(t, {});
-  const tools = process.env.FAKE_CLAUDE_TOOLS!;
-  process.env.FAKE_CLAUDE_TOOLS = '[]';
+  process.env.FAKE_CLAUDE_INIT_TOOLS = '[]';
   try {
     const service = await start();
     const c = await client(service);
@@ -433,7 +431,7 @@ test('empty router tools array reports human-readable missing tools without raw 
     assert.equal(doctor.level, 'fail');
     assert.match(doctor.text, /\[\]/, '自检诊断详情保留原始工具清单');
   } finally {
-    process.env.FAKE_CLAUDE_TOOLS = tools;
+    delete process.env.FAKE_CLAUDE_INIT_TOOLS;
   }
 });
 

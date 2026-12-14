@@ -1,3 +1,8 @@
+import { codexSideAsk } from './side-ask.ts';
+import { codexWorkerMcp } from './worker-mcp.ts';
+import { bridgeLead } from './lead-launch.ts';
+import { parseLeadStreamJson } from './claude.ts';
+import { codexRouterEnv } from './codex-env.ts';
 import { join } from 'node:path';
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
@@ -465,8 +470,17 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
 ];
 
 export const codexAdapter: Adapter = {
+  lead: bridgeLead({
+    managedHomeTag: 'codex', bridge: 'router-codex.ts',
+    locateCommand: () => [codexAdapter.probe!.command],
+    parseLine: parseLeadStreamJson,
+  }, ({ env, token }) => codexRouterEnv(env, token)),
   upstreamNpmPackage: '@openai/codex',
-  canRoute: true,
+  credentialLease: 'codex_oauth',
+  roles: { worker: true, review: true, lead: true, sideAsk: true },
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: true },
+  get canRoute() { return this.roles.lead && this.lead != null; },
+  workerInject: codexWorkerMcp,
   // The same email can be active in multiple workspaces.
   subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
     !!quotaOwner && (isGatewayOwner(quotaOwner) || !!organizationId || /^(free|go|plus|pro)$/i.test(planLabel ?? '')),
@@ -551,6 +565,19 @@ export const codexAdapter: Adapter = {
   config: CONFIG,
   // A tier is one `键=值` per line; the form edits the model and the reasoning effort and
   // leaves every other line, and the exact way its value was written, as it was.
+  sideAsk: codexSideAsk(codexAmbientArgs, codexCredentialStoreArgs),
+  display: {
+    displayName: 'Codex',
+    loginHint: '在这台电脑上以运行服务的用户重新登录 Codex（运行 codex login），然后到“设置 › 负责人”点“重启负责人”',
+    allowsAmbientRouterFallback: true, fallbackOrder: 1,
+  },
+  usage: { cumulativeOnResume: true },
+  identity: { groupingPolicy: 'account' },
+  checkRouterTier({ text }) {
+    if (codexSettings(text).some(({ key }) => !['model', 'model_reasoning_effort'].includes(key.trim()))) {
+      return 'Codex 负责人目前只支持档位中的 model 和 model_reasoning_effort';
+    }
+  },
   tierForm: { ...KEY_VALUE_LINES, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.

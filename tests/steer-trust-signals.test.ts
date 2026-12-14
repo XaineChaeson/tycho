@@ -41,7 +41,7 @@ rl.on('line', (line) => {
     return;
   }
   if (m.method === 'thread/start') {
-    process.stdout.write(JSON.stringify({ id: m.id, result: { thread: { id: 'thr-1' }, model: 'gpt-6' } }) + '\\n');
+    process.stdout.write(JSON.stringify({ id: m.id, result: { thread: { id: 'thr-1' }, sandbox: { type: 'readOnly', networkAccess: false }, model: 'gpt-6' } }) + '\\n');
     return;
   }
   if (m.method === 'turn/start') {

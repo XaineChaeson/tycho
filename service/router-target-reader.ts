@@ -2,7 +2,8 @@ import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import type { ChatIssue, RouterModel } from '../shared/router-model.ts';
 import { routerModelPlan, freshRouterFacts } from './router-model.ts';
 import { hostExecutorAvailable, quotaTarget, rankedLogins } from './router-quota-target.ts';
-import { EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
+import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
+import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { inForce } from './settings.ts';
 import { t } from '../shared/i18n.ts';
@@ -171,6 +172,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       return { ...resolveRouterTarget({ ...facts, exhausted: false }), account_id: null,
         grantBlocked: true, problem: t('v1.agentSettings.runtimeProjectDenied') };
     }
+    if (login && !isRouterExecutor(login.executor)) return resolveRouterTarget({ ...facts, exhausted: false });
     const report = machine ? reportedExecutors(machine) : undefined;
     const reportedExhausted = (executor: string) =>
       quotaUsedUp(
@@ -187,7 +189,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       if (
         !report &&
         location.mode === 'host' &&
-        candidate.executor !== (login?.executor ?? 'claude') &&
+        candidate.executor !== (login?.executor ?? LEGACY_ROUTER_EXECUTOR) &&
         !hostExecutorAvailable(candidate.executor, ledger)
       )
         return false;
@@ -239,7 +241,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
         !!primary?.machine && reportedExhausted(primary.executor),
       ) ?? original;
     if (location.mode !== 'machine') {
-      const own = !choice.account && machine ? ledger.getMachineLogin(machine, 'claude') : undefined;
+      const own = !choice.account && machine ? ledger.getMachineLogin(machine, LEGACY_ROUTER_EXECUTOR) : undefined;
       return withQuota(resolveRouterTarget({ ...facts, exhausted: false }), login ?? (own && logins.get(own.id)));
     }
     const machineId = location.machineId;
@@ -249,7 +251,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const tierKey = isTierId(choice.tier) ? choice.tier : 'standard';
     const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
     const allowAmbient = ledger.getProject(projectId).login_mode === 'all';
-    const candidates: RemoteFallbackCandidate[] = EXECUTOR_IDS.filter(isRouterExecutor).map((exec) => {
+    const candidates: RemoteFallbackCandidate[] = Object.keys(ADAPTERS).filter(isRouterExecutor).map((exec) => {
       const st = report?.executors.find((each) => each.executor === exec);
       const local = ledger.getMachineLogin(machineId, exec);
       const reportQuotaUsedUp = reportedExhausted(exec);
@@ -306,7 +308,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const login = target.account_id
       ? logins.get(target.account_id)
       : !choice.account && machine && target.mode === 'host'
-        ? ledger.getMachineLogin(machine, 'claude')
+        ? ledger.getMachineLogin(machine, LEGACY_ROUTER_EXECUTOR)
         : undefined;
     const report = machine && (selection || includeModels) ? reportedExecutors(machine) : null;
     const modelPlan = (candidate: Login | undefined, requested: RouterModel | null, list: boolean) =>

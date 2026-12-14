@@ -352,9 +352,10 @@ export function verifyIsolatedLaunchSpec(
       currentBootId: options.currentBootId,
     });
   }
-  if (options.adapterIsolation !== undefined) {
-    if (!options.adapterIsolation.supported) {
-      throw new IsolatedLaunchError('ADAPTER_ISOLATION_UNSUPPORTED', options.adapterIsolation.reason);
+  {
+    if (options.adapterIsolation?.supported !== true || !Array.isArray(options.adapterIsolation.mechanisms)) {
+      throw new IsolatedLaunchError('ADAPTER_ISOLATION_UNSUPPORTED',
+        options.adapterIsolation?.supported === false ? options.adapterIsolation.reason : '执行器未声明隔离能力');
     }
     if (wireSpec.mechanism === 'none' || !options.adapterIsolation.mechanisms.includes(wireSpec.mechanism)) {
       throw new IsolatedLaunchError(

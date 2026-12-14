@@ -47,6 +47,8 @@ The account list shows the route type and gateway balance. Select the account na
 
 ## What the Router runs on
 
+The host checks task execution, review, lead conversations and side questions separately. An unsupported side question stops without switching executors. Read-only leads must restrict local tools. Direct access on a remote machine requires your grant and support from both the executor and the node. External messages stay read-only. Native reads also require host trust, a fresh probe from the current boot and a verified sandbox. Missing isolation evidence blocks the native process.
+
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 
 In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.

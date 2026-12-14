@@ -16,9 +16,9 @@ function approval(machine: Machine, executor: string) {
   return [machine.uid, item?.version, item?.update_plan?.key ?? null];
 }
 
-function JobStatus({ job }: { job: ExecutorUpdateJobView }) {
+function JobStatus({ job, executors }: { job: ExecutorUpdateJobView; executors: readonly string[] }) {
   const { t } = useI18n();
-  const provider = job.blocker && ['claude', 'codex', 'gemini', 'dsh'].includes(job.blocker) ? providerLabelOf(job.blocker) : null;
+  const provider = job.blocker && executors.includes(job.blocker) ? providerLabelOf(job.blocker) : null;
   const reason = job.wait_reason;
   const message = reason === 'occupied' && provider
     ? t('v1b3.compute.updateOccupied', { name: provider })
@@ -51,14 +51,15 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
     unavailable: 'v1b3.compute.fleetAdmissionUnavailable',
   }[hostBlock] : null;
   const unknownCount = (machine: Machine) => admission?.unverified_by_machine[machine.id] ?? 0;
-  const names = new Set([...(accountsPage?.executors ?? []), ...Object.keys(fleet?.upstream ?? {})]);
+  const registered = accountsPage?.executors ?? [];
+  const names = new Set([...registered, ...Object.keys(fleet?.upstream ?? {})]);
   for (const machine of machines) {
     for (const item of machine.node.executors?.executors ?? []) names.add(item.executor);
   }
   const columns = [...names].sort().map(executor => {
     const cells = machines.map(machine => machine.node.executors?.executors.find(e => e.executor === executor));
     const reference = cliReference(fleet?.upstream[executor]?.latest, cells.map(cell => cell?.installed ? cell.version : null));
-    const candidates = machines.filter((machine, i) => machine.node.connected && cells[i]?.installed
+    const candidates = machines.filter((machine, i) => registered.includes(executor) && machine.node.connected && cells[i]?.installed
       && cells[i]?.update_supported === true && isVersionBehind(cells[i]?.version, reference.ref));
     const eligible = candidates.filter(machine => {
       const active = fleet?.active_by_key[jobKey(machine.id, executor)]?.state;
@@ -141,7 +142,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
                 : cell ? t('mach.exec.notInstalled') : '—'}</span>
               {cell?.installed && cell.update_supported !== true && <small className="block text-[var(--fg-secondary)]">
                 {t(cell.update_supported === false ? 'v1b3.compute.updateLocally' : 'v1b3.compute.updateUnknown')}</small>}
-              {active && <JobStatus job={active} />}
+              {active && <JobStatus job={active} executors={registered} />}
               {candidates.includes(machine) && <V1Button size="xs" variant="ghost" disabled={locked || !eligible.includes(machine)}
                 aria-label={t('v1b3.compute.upgradeMachine', { name: machineLabel(machine) + ' · ' + providerLabelOf(executor) })}
                 aria-describedby={notice ? noticeId : unknownCount(machine) ? noticeId + '-' + i : undefined}
@@ -158,7 +159,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
           onChange={e => void setAuto(e.target.checked)} />{t('v1b3.compute.fleetAutoPolicy')}</label>
         {columns.map(({ executor, cells }) => <label key={executor} className="inline-flex items-center gap-2">
           <input type="checkbox" checked={fleet.policy.executors?.[executor] === true}
-            disabled={!cells.some(cell => cell?.update_supported) && !fleet.policy.executors?.[executor]}
+            disabled={(!registered.includes(executor) || !cells.some(cell => cell?.update_supported)) && !fleet.policy.executors?.[executor]}
             aria-label={t('v1b3.compute.autoExecutor', { executor: providerLabelOf(executor) })}
             onChange={e => void setAuto(e.target.checked, executor)} />{providerLabelOf(executor)}</label>)}
       </fieldset>

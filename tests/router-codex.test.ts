@@ -55,7 +55,7 @@ async function codexTransientRun(mode: string): Promise<{ result: Record<string,
   const server = join(dir, 'server.cjs');
   const config = join(dir, 'config.json');
   writeFileSync(server, transient);
-  writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', resume: 't', tools: [], mcp: { command: 'proxy', args: [], env: {} } }));
+  writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: '', resume: 't', tools: [], mcp: { command: 'proxy', args: [], env: {} } }));
   const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env: { ...env, MOCK_CODEX_MODE: mode }, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
@@ -78,7 +78,7 @@ test('bridge verifies and translates a resumed turn and interrupt', async () => 
     const server = join(dir, 'server.cjs'); const config = join(dir, 'config.json');
     writeFileSync(server, fake.replace("model:'test'", "model:'test',reasoningEffort:'high'")
       .replace("if(m.method==='thread/start'", "if(m.method==='thread/resume' && (m.params.model!=='test'||m.params.config.model_reasoning_effort!=='high'))process.exit(8);if(m.method==='turn/start' && (m.params.model!=='test'||m.params.effort!=='high'))process.exit(9);if(m.method==='thread/start'"));
-    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: 'instructions', resume: 't', model:'test', effort:'high', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
+    writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: 'instructions', resume: 't', model:'test', effort:'high', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
     const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     const read = async () => JSON.parse((await lines.next()).value!);
@@ -103,7 +103,7 @@ test('managed login uses ephemeral RPC credentials and strips child secrets', as
   try {
     const server = join(dir, 'server.cjs'); const config = join(dir, 'config.json');
     writeFileSync(server, fake);
-    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} }, managedHome: join(dir, 'home') }));
+    writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: '', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} }, managedHome: join(dir, 'home') }));
     const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env: { ...process.env, CODEX_API_KEY: 'managed-test-key', UNRELATED_SECRET: 'host-secret', CODEX_HOME: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = ''; child.stderr.on('data', chunk => { stderr += chunk; });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -121,7 +121,7 @@ test('RPC errors report method and code without server text', async () => {
   try {
     const server = join(dir, 'server.cjs'); const config = join(dir, 'config.json');
     writeFileSync(server, `require('node:readline').createInterface({input:process.stdin}).on('line', line => { const m=JSON.parse(line); if(m.id) process.stdout.write(JSON.stringify({id:m.id,error:{code:-32602,message:'secret from server'}})+'\\n'); });`);
-    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', tools: [], mcp: { command: 'proxy', args: [], env: {} } }));
+    writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: '', tools: [], mcp: { command: 'proxy', args: [], env: {} } }));
     const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = ''; child.stderr.on('data', chunk => { stderr += chunk; });
     const [code] = await once(child, 'close');
@@ -137,7 +137,7 @@ test('bridge refuses mismatched resumed threadId or missing thread id', async ()
     try {
       const server = join(dir, 'server.cjs'); const config = join(dir, 'config.json');
       writeFileSync(server, fake.replace("result={thread:{id:'t'},approvalPolicy:'never',sandbox:{type:'dangerFullAccess'},model:'test'}", `result={thread:{id:${JSON.stringify(returnedId)}},approvalPolicy:'never',sandbox:{type:'dangerFullAccess'},model:'test'}`));
-      writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', resume: 't', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
+      writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: '', resume: 't', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
       const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
       const [code] = await once(child, 'close');
@@ -220,7 +220,7 @@ rl.on('line', (line) => {
     const server = join(dir, 'server.cjs');
     const config = join(dir, 'config.json');
     writeFileSync(server, serverScript);
-    writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
+    writeFileSync(config, JSON.stringify({ localAccess: 'controller', argv: [process.execPath, server], prompt: '', tools: ['hello'], mcp: { command: 'proxy', args: [], env: {} } }));
     const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     const rawLines: string[] = [];
     const done = new Promise<void>((resolve) => {

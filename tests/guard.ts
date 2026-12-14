@@ -127,6 +127,17 @@ function keepTestIdentityInChildren(): void {
 
 keepTestIdentityInChildren();
 
+// Background model refreshes can run even when the test supplies a fake CLI. Explicit
+// fetch doubles may handle their fixtures, but never send a test identity upstream.
+const localFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (['https:', 'http:'].includes(url.protocol) && !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)) {
+    throw new Error('测试进程禁止外部请求');
+  }
+  return localFetch(input, init);
+};
+
 // The real node fixtures only need standard OS utilities on PATH. Node itself is started
 // by its absolute path, including after a version swap.
 export function nodeTestPath(bin?: string): string {

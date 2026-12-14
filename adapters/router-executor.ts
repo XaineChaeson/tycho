@@ -1,22 +1,25 @@
-import { isRouterExecutor, type ExecutorId } from './all.ts';
+import { ADAPTERS, isRouterExecutor } from './all.ts';
 
-// Host launches predating the executor field always used Claude Code.
-export function routerExecutorOf(executor?: string): Exclude<ExecutorId, 'dsh'> {
-  if (executor === undefined) return 'claude';
-  if (!isRouterExecutor(executor)) throw new Error('不支持的负责人执行器：' + executor);
+// Only records predating the executor field used this implicit binding.
+export const LEGACY_ROUTER_EXECUTOR = 'claude';
+
+export function routerRoleProblem(executor: string): string | undefined {
+  if (isRouterExecutor(executor)) return;
+  const code = Object.hasOwn(ADAPTERS, executor) ? 'ROLE_NOT_ALLOWED' : 'EXECUTOR_UNKNOWN';
+  return code + '：不支持的负责人执行器：' + executor;
+}
+
+export function routerExecutorOf(executor: string = LEGACY_ROUTER_EXECUTOR) {
+  const problem = routerRoleProblem(executor);
+  if (problem) throw new Error(problem);
   return executor;
 }
-export const routerExecutorLabel = (executor?: string): string => {
-  const exec = routerExecutorOf(executor);
-  return exec === 'codex' ? 'Codex' : exec === 'gemini' ? 'Gemini' : 'Claude';
-};
-export const routerLoginFix = (executor?: string): string => {
-  const exec = routerExecutorOf(executor);
-  if (exec === 'codex') {
-    return '在这台电脑上以运行服务的用户重新登录 Codex（运行 codex login），然后到“设置 › 负责人”点“重启负责人”';
-  }
-  if (exec === 'gemini') {
-    return '在这台电脑上以运行服务的用户重新登录 Gemini（运行 agy 或检查 GEMINI_API_KEY），然后到“设置 › 负责人”点“重启负责人”';
-  }
-  return '在这台电脑上以运行服务的用户重新登录 Claude（运行 claude），然后到“设置 › 负责人”点“重启负责人”';
-};
+
+export function routerExecutorLabel(executor?: string): string {
+  const id = routerExecutorOf(executor);
+  return ADAPTERS[id].display?.displayName ?? id;
+}
+
+export function routerLoginFix(executor?: string): string {
+  return ADAPTERS[routerExecutorOf(executor)].display?.loginHint ?? '请重新登录当前执行器，然后重启负责人';
+}

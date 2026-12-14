@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
+import { takesTypedLogin } from '@shared/logins.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import { accountsQuery } from '@/lib/queries';
 import { CardForm, control, label, targetParam, type FormProps } from './action-card-fields';
@@ -24,19 +25,21 @@ export function AccountForm({ card, submit }: FormProps) {
   const fixed = targetParam(card, 'executor');
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState<ProviderDraft>();
-  const choices = Object.entries(accounts.data?.account_logins ?? {}).filter(([, offers]) =>
-    offers.some((offer) => offer.available && (offer.way === 'key' || offer.way === 'provider')));
+  const choices = Object.entries(accounts.data?.account_logins ?? {}).filter(([id, offers]) =>
+    accounts.data?.executors.includes(id) && takesTypedLogin(offers.filter(o => o.available === true).map(o => o.way)));
   const executor = fixed || selected || choices[0]?.[0] || '';
   const offers = choices.find(([id]) => id === executor)?.[1];
-  const providerOnly = offers !== undefined && !offers.some((offer) => offer.available && offer.way === 'key');
-  const lines = executor === 'dsh' ? cardLineForm(accounts.data?.provider_forms?.[executor]) : undefined;
+  const providerOnly = offers !== undefined && !offers.some((offer) => offer.available === true && offer.way === 'key');
+  const lines = providerOnly ? cardLineForm(accounts.data?.provider_forms?.[executor]) : undefined;
   const activeLine = lines ? draft ?? draftOf(lines.lines[0]!) : undefined;
   if (accounts.isPending) return <p role="status">{copy('loading')}</p>;
   if (accounts.isError) return <p role="alert">{copy('loadFailed')}</p>;
-  if (!offers || (executor === 'dsh' && !lines)) return <p role="alert">{copy('targetUnavailable')}</p>;
+  if (!offers || (providerOnly && !lines) || (draft && !lines?.lines.some(line => line.id === draft.line))) {
+    return <p role="alert">{copy('loginUnavailable')}</p>;
+  }
 
   return <CardForm action={copy('createAccount')} send={(data) => {
-    const provider = activeLine ? sendableLine(activeLine, lines) : providerOnly ? { line: 'official' } : undefined;
+    const provider = activeLine ? sendableLine(activeLine, lines) : undefined;
     submit({ executor, name: data.get('name'), credential: data.get('credential'), ...(provider ? { provider } : {}) });
   }}>
     <div className="grid min-w-0 gap-3 @min-[26rem]/action-card:grid-cols-2">
@@ -47,8 +50,8 @@ export function AccountForm({ card, submit }: FormProps) {
       </select></label>
     </div>
     {lines && activeLine && <LineFields form={lines} draft={activeLine} disabled={false} required
-      className="items-start @min-[26rem]/action-card:grid-cols-2" onChange={setDraft} />}
-    {activeLine?.line === 'custom' && <p className="text-xs text-muted-foreground">{copy('dshStarterTiers')}</p>}
+      className="items-start @min-[26rem]/action-card:grid-cols-2" onChange={next => { setSelected(executor); setDraft(next); }} />}
+    {activeLine?.line === 'custom' && <p className="text-xs text-muted-foreground">{copy('starterTiers')}</p>}
     <div className="grid gap-1.5">
       <label key={`${executor}:${activeLine?.line ?? ''}`} className={label}>
         API Key

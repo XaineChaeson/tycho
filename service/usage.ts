@@ -2,6 +2,7 @@
 // use is known — a round's settlement, a Router turn's result, a quota read — and only summed
 // here when the page asks. Nothing in this file estimates: a figure the executor did not give
 // stays absent, and the report says how many rounds came without one.
+import { ADAPTERS } from '../adapters/all.ts';
 import type { Usage } from '../adapters/types.ts';
 import type { Db } from './db.ts';
 import { ulid } from './ids.ts';
@@ -40,7 +41,7 @@ export function normalizeRunUsage(
   } catch {
     return [...usage];
   }
-  if (executor !== 'codex' || resumedSessionRef === undefined) return [...usage];
+  if (!executor || !ADAPTERS[executor]?.usage?.cumulativeOnResume || resumedSessionRef === undefined) return [...usage];
 
   return usage.map((each) => {
     const targetModel = each.model ?? tierModel ?? null;

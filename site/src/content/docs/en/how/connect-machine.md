@@ -17,6 +17,8 @@ Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns
 
 Choose the machine and open its executor row to sign in locally, or select a managed account allowed in this project. Verify the route, tier and available slots. Use `tycho node service install` on a persistent machine to arrange startup.
 
+When you add an account, the console lists the sign-in methods offered by the host. If your choice becomes unavailable while you fill out the form, choose again and check the target machine before submitting.
+
 <span id="step-pool"></span>
 
 Open the quota control in the sidebar or mobile navigation to see each account’s executor, coverage, dispatch slot and active runs. When tiers differ, both slots appear. Select an account name for details or **Adjust slots** to edit global priorities.

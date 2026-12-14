@@ -16,7 +16,7 @@ import { Link } from 'react-router';
 import type { LoginView } from '@shared/claude-login.ts';
 import type { CodexLoginView } from '@shared/codex-login.ts';
 import { credentialText } from '@shared/labels.ts';
-import type { AccountLoginWay } from '@shared/logins.ts';
+import { ACCOUNT_LOGIN_WAYS, type AccountLoginWay } from '@shared/logins.ts';
 import { Mono, Note, Problem } from '@/components/bits';
 import { cancelHeld, ClaudeLoginSteps } from '@/components/claude-login';
 import { cancelCodexHeld, CodexLoginSteps } from '@/components/codex-login';
@@ -113,9 +113,10 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
   const machine = page.machines.find(m => m.uid === owner);
   const machines = page.machines.filter(m => page.executors.some(ex =>
     page.account_logins?.[ex]?.some(o => o.way === 'machine') && signInMachines(page, ex).some(target => target.uid === m.uid)));
-  const waysOf = (executor: string, on = machine) => (page.account_logins?.[executor] ?? []).filter(offer => on
-    ? offer.way === 'machine' && signInMachines(page, executor).some(m => m.uid === on.uid)
-    : offer.way !== 'machine');
+  const waysOf = (executor: string, uid = owner) => (page.account_logins?.[executor] ?? []).filter(offer =>
+    ACCOUNT_LOGIN_WAYS.includes(offer.way) && (uid
+      ? offer.way === 'machine' && signInMachines(page, executor).some(m => m.uid === uid)
+      : offer.way !== 'machine'));
   const accountable = page.executors.filter((each) => waysOf(each).length > 0);
   const executors = [...accountable, ...page.executors.filter((each) => !accountable.includes(each))];
   const onMachines = executors.filter((each) => !accountable.includes(each));
@@ -125,12 +126,19 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [tierProblem, setTierProblem] = useState<TierProblem | null>(null);
   const [saving, setSaving] = useState(false);
-  const ways = waysOf(form.executor);
-  const open = ways.filter(({ available }) => available);
-  // The way the owner picked, while it can still be done; otherwise the first the executor
-  // offers that this host can do.
-  const way = (open.find((each) => each.way === picked) ?? open[0])?.way;
+  const ways = accountable.includes(form.executor) ? waysOf(form.executor) : [];
+  const open = ways.filter(({ available }) => available === true);
+  const way = (picked ? open.find(each => each.way === picked) : open[0])?.way;
   const can = way !== undefined;
+
+  // Once revoked, an in-progress login must not remount with the old secret
+  // if a later poll reports the same executor again.
+  if (step !== 'choose' && !open.some(each => each.way === step)) {
+    setStep('choose');
+    setForm(newAccountForm(form.executor));
+    setPicked(null);
+    setError(t('acct.add.hostUnavailable'));
+  }
 
   function next(): void {
     setError(null);
@@ -165,12 +173,11 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
         <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); next(); }}>
           <label className="grid gap-1 text-sm">{t('w3b.compute.machineOwner')}
             <select value={owner} onChange={e => {
-              const target = page.machines.find(m => m.uid === e.target.value);
-              const ex = page.executors.find(ex => (page.account_logins?.[ex] ?? []).some(o =>
-                target ? o.way === 'machine' && signInMachines(page, ex).some(m => m.uid === target.uid) : o.way !== 'machine'));
+              const ex = page.executors.find(ex => waysOf(ex, e.target.value).length > 0);
               setOwner(e.target.value); setForm(newAccountForm(ex ?? '')); setPicked(null); setTierProblem(null);
             }}>
               <option value="">{t('w3b.compute.host')}</option>
+              {owner && !machines.some(m => m.uid === owner) && <option disabled value={owner}>{t('acct.add.hostUnavailable')}</option>}
               {machines.map(m => <option key={m.uid} value={m.uid}>{m.note || m.host}</option>)}
             </select>
           </label>
@@ -201,7 +208,7 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
           </fieldset>
 
           {ways.length === 1 && !ways[0]!.available && <p role="status">{ways[0]!.why ?? t('acct.add.hostUnavailable')}</p>}
-          {ways.length > 1 ? (
+          {ways.length > 1 || (ways.length === 1 && picked && !can) ? (
             <fieldset className="grid gap-2">
               <legend className="mb-2 text-sm font-medium">{t('acct.add.howToSignIn')}</legend>
               <div className="grid gap-2">

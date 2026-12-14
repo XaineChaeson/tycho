@@ -88,6 +88,10 @@ const CORE_ORCHESTRATION_FILES = new Set([
   'node/lead-turn.ts',
   'service/remote-lead-turns.ts',
   'service/tools.ts',
+  'service/main.ts', 'service/dispatcher.ts', 'runner/runner.ts', 'runner/snapshot.ts',
+  'node/watch.ts', 'node/isolated-launch.ts', 'service/side-ask.ts', 'service/usage.ts',
+  'service/router-placement.ts', 'service/router-commands.ts', 'service/router-quota-target.ts',
+  'service/doctor.ts', 'service/quota-group.ts', 'service/router-target-reader.ts',
 ]);
 
 // The facade and its extracted readers share the same orchestration rules. A runtime path
@@ -635,9 +639,6 @@ function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] 
 }
 
 export function checkOrchestrationExecutorBranches(relPath: string, lines: readonly string[]): Hit[] {
-  if (relPath === 'node/watch.ts' || relPath === 'runner/snapshot.ts') {
-    return scanPattern('no-new-orchestration-executor-branch', relPath, lines, /(?:argv\[0\]|snapshot\.executor)\s*[!=]==\s*['"](?:codex|gemini|claude|dsh)['"]/);
-  }
   if (!CORE_ORCHESTRATION_FILES.has(relPath) && !splitFiles.has(relPath)) return [];
   return scanPattern('no-new-orchestration-executor-branch', relPath, lines, EXECUTOR_BRANCH_RE);
 }
@@ -985,8 +986,8 @@ const RULES: readonly RuleSpec[] = [
   // ---- Monotonic ratchet rules (zero new violations permitted) ----
   {
     id: 'no-new-orchestration-executor-branch',
-    description: 'Forbid introducing new hardcoded executor-name comparisons, switch cases, sets/arrays, or boolean lookup maps in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
-    maxAllowed: 7,
+    description: 'Keep execution, routing and dispatch capability decisions free of executor-name branches.',
+    maxAllowed: 0,
     check(rel, lines) {
       return splitFiles.has(rel) ? [] : checkOrchestrationExecutorBranches(rel, lines);
     },

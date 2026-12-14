@@ -43,6 +43,79 @@ async function capture(page: Page,name:string) {
   if (shots) await page.screenshot({path:join(shots,name+'.png'),animations:'disabled'});
 }
 
+// Only the public responses are synthetic. The built console must render an
+// unfamiliar executor without redirecting the user to a vendor login.
+test('registered executor offers, ordered process and model picker keep the original identity', async ({page, stage}) => {
+  await stage.command({denseChat: true});
+  const executor = 'fake-full';
+  const selection = { executor, model: '演练标准档' };
+  const writes: string[] = [];
+  const chat = stage.url + '/#/agents/' + stage.projectId + '/chat';
+  const draft = '核对本轮的执行记录';
+  await page.route('**/api/accounts', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({response, json: {...data, executors: [...data.executors, executor],
+      credential_executors: [...data.credential_executors, executor],
+      account_logins: {...data.account_logins, [executor]: [{way: 'key', available: true}]} }});
+  });
+  await page.route('**/api/messages?*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const last = data.messages.find((row: {text: string}) => row.text.startsWith('核对第 32 项'));
+    if (last) {
+      last.router_receipt = {executor, requested: selection, confirmed: selection};
+      data.changes = {...data.changes, [last.id]: {changes: [], tasks: [],
+        process: {count: 2, tool_count: 1, available: true}}};
+    }
+    await route.fulfill({response, json: data});
+  });
+  await page.route('**/api/messages/*/process', route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2);
+    return route.fulfill({json: { message_id: id, turn_message_id: id, persisted: false,
+      available: true, first_seq: 1, next_seq: 3, dropped: 0, ended: true, final_reply_present: true,
+      events: [
+        {seq: 1, source: 'native', event: {kind: 'tool.start', id: 'check', category: 'read', name: 'read', title: '核对交接清单'}},
+        {seq: 2, source: 'native', event: {kind: 'tool.end', id: 'check', isError: false}},
+      ] }});
+  });
+  await page.route('**/api/projects/*/chat-model', async route => {
+    const models = [{id: selection.model}, {id: '演练轻量档', requiresEffort: true, efforts: ['low', 'high']}];
+    await route.fulfill({json: {executor, selection, requested: selection, inherited: {}, problem: null, models,
+      groups: [{executor, models}, {executor: 'fake-readonly-lead', models: [{id: '演练只读档'}]}]}});
+  });
+  page.on('request', r => {
+    if (r.method() !== 'GET' && /\/api\/(?:messages|accounts|projects\/[^/]+\/chat-model)$/.test(r.url())) writes.push(r.method());
+  });
+  await page.goto(chat);
+  const input = page.locator('[data-slot="v1-chat-composer"] textarea');
+  await input.fill(draft);
+  const receipt = page.locator('[data-slot="router-receipt"]');
+  await receipt.locator('summary').click();
+  await expect(receipt.getByText(executor, {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: /执行 1 步/}).click();
+  await expect(page.locator('[data-tool]').filter({hasText: '核对交接清单'})).toHaveAttribute('data-status', 'completed');
+  await page.keyboard.press('Escape');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toHaveCount(0);
+  const picker = page.getByRole('button', {name: /选择执行器和模型/});
+  await picker.press('Enter');
+  await expect(dialog.getByRole('button', {name: executor, exact: true})).toHaveAttribute('aria-pressed', 'true');
+  await dialog.getByRole('button', {name: /演练轻量档/}).click();
+  await expect(dialog.getByRole('button', {name: 'low', exact: true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeFocused();
+  await expect(input).toHaveValue(draft);
+  await page.goto(stage.url + '/#/compute');
+  await page.getByRole('button', {name: '添加账号'}).click();
+  await dialog.getByRole('radio', {name: /fake-full/}).check();
+  await dialog.getByRole('button', {name: '下一步'}).click();
+  await expect(dialog.locator('input[type=password]')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test('chat account card saves a custom dsh gateway and reopens the saved configuration', async ({ page, stage }) => {
   const key = `sk-${randomBytes(18).toString('hex')}`;
   await page.setViewportSize({ width: 1440, height: 900 });

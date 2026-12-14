@@ -10,8 +10,8 @@ export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
 import timers from 'node:timers/promises';
-import { ADAPTERS, isRouterExecutor, supportsRouterSteer } from '../adapters/all.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
+import { ADAPTERS, executorIsolationCapability, requireLeadAccess, isRouterExecutor, supportsRouterSteer } from '../adapters/all.ts';
+import { routerRoleProblem } from '../adapters/router-executor.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { authorizeNodeExecution } from '../runner/snapshot.ts';
 import {
@@ -33,6 +33,7 @@ import { addBoundedSet, createContiguousSeqTracker, LEAD_PROCESS_LIMITS } from '
 import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
 import type { LeadPollOutcome } from './db.ts';
 import { ulid } from './ids.ts';
+import { mergeOrigins } from './execution-policy.ts';
 import { scopeKey } from './leads.ts';
 import { localAccessForTurn } from './agent-placement.ts';
 import type { Ledger } from './ledger.ts';
@@ -76,7 +77,6 @@ export interface CreateRemoteLeadTurnsOptions {
   log?: (line: string) => void;
 }
 
-const CLAUDE_CRED_ENV = claudeAdapter.credential!({}).variable;
 const MAX_STATUS_BACKOFF_MS = 8_000;
 const TERMINAL_GAP_CATCHUP_MS = 1_500;
 const DEFAULT_DISCONNECT_GRACE_MS = 10 * 60_000;
@@ -352,24 +352,33 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         return { ok: false, replied: false, notDelivered: true, error: '托管机器的登记已变化' };
       }
       const executor = args.spec.executor;
-      if (!isRouterExecutor(executor)) return { ok: false, replied: false, notDelivered: true, error: '不支持的负责人执行器：' + executor };
+      if (!isRouterExecutor(executor)) {
+        return { ok: false, replied: false, notDelivered: true, error: routerRoleProblem(executor ?? '') };
+      }
       // Wave 2E-6: authorize execution isolation before issuing any turn token, credential, or node command.
-      const resolvedOrigin: RequestOrigin = ledger.policy.resolveMessagePolicy(args.message).origin;
+      const messages = [args.message, ...args.attached];
+      const messageIds = messages.map(m => m.id);
+      const batchOrigin = ledger.policy.resolveBatchPolicy(messageIds, messages).origin;
+      const snapshot = args.executionRequest === undefined ? undefined : parseExecutionRequestSnapshot(args.executionRequest);
+      const resolvedOrigin: RequestOrigin = snapshot ? mergeOrigins([snapshot.origin, batchOrigin]) : batchOrigin;
       // The owner's grant, downgraded here for a turn that came in from the internet: an untrusted
       // sender never talks a controller grant into running a command on this machine.
       const turnLocalAccess = localAccessForTurn(args.localAccess, resolvedOrigin);
-      // Fail closed rather than quietly run it read-only: the owner asked for direct access, and a
-      // node that never declared it can host one is not the machine that grant was given to.
-      if (turnLocalAccess === 'controller' && !(nodes.connected(args.machineId) && nodes.reportedCapabilities(args.machineId).controller_turns)) {
-        return {
-          ok: false,
-          replied: false,
-          notDelivered: true,
-          error: `托管机器 ${args.machineId} 的节点客户端尚未声明支持本机执行权（controller），本轮不启动，也不降级为只读`,
-        };
+      const nodeController = () => turnLocalAccess === 'controller' && nodes.connected(args.machineId) &&
+        nodes.reportedCapabilities?.(args.machineId)?.controller_turns === true;
+      let lead;
+      try {
+        lead = requireLeadAccess(executor, turnLocalAccess, nodeController());
+      } catch (err) {
+        const detail = turnLocalAccess === 'controller' && !nodeController()
+          ? '，节点客户端尚未声明支持本机执行权（controller）' : '';
+        return { ok: false, replied: false, notDelivered: true, error: String(err) + detail };
       }
-      const executionRequest: ExecutionRequestSnapshot = args.executionRequest !== undefined
-        ? parseExecutionRequestSnapshot(args.executionRequest)
+      if (!nodes.supportsLeadTurns?.(args.machineId)) {
+        return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: 'ACCESS_MODE_UNSUPPORTED：节点未声明支持托管负责人' };
+      }
+      const executionRequest: ExecutionRequestSnapshot = snapshot
+        ? parseExecutionRequestSnapshot({ ...snapshot, origin: resolvedOrigin })
         : resolvedOrigin === 'external'
           ? parseExecutionRequestSnapshot({
               origin: 'external',
@@ -388,7 +397,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const targetMachine = ledger.getMachine(args.machineId);
       const adapterIsolation = options.adapterIsolationFor
         ? (options.adapterIsolationFor(executor) ?? null)
-        : (ADAPTERS[executor]?.isolation ?? null);
+        : executorIsolationCapability(executor);
       const executionAuth = authorizeNodeExecution({
         request: executionRequest,
         nodeId: targetMachine?.nodeId ?? args.machineUid,
@@ -434,7 +443,6 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const turnId = ulid();
       const expiresAt = now() + args.turnTimeoutMs;
       const deadline = performance.now() + args.turnTimeoutMs;
-      const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
       const pauseEpoch = ledger.policy.pauseEpochTokenFor(args.projectId, args.leadId);
       const toolsToken = leadTurnAuth.issue({
         turnId,
@@ -455,7 +463,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         // `noHostCredentials`: never deliver host account credentials to an isolated external turn.
         ...(!isIsolated && args.spec.token
           ? {
-            credential_env: executor === 'claude' ? CLAUDE_CRED_ENV : undefined,
+            credential_env: lead.credentialEnvVar?.(),
             credential_value: args.spec.token,
           }
           : {}),
@@ -465,6 +473,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       // turn even when the node uses its own CLI and asks only for a tools token.
       const { projectId, leadId, machineId, machineUid, spec } = args;
       const valid = () => {
+        try {
+          if (!nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
+        } catch { return false; }
         const placement = shouldHandle(projectId, leadId);
         if (placement.mode !== 'machine' || placement.machineUid !== machineUid || placement.machineId !== machineId ||
             localAccessForTurn(placement.localAccess, resolvedOrigin) !== turnLocalAccess) return false;
