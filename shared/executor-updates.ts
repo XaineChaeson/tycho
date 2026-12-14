@@ -303,11 +303,14 @@ export interface ExecutorJobRepairMeta {
   project_id: string | null;
   task_id: string | null;
   task_revision: number | null;
+  explicit_task_revision?: number | null;
   report_at: string;
   access?: 'managed' | 'local' | 'none' | null;
   scope_digest?: string | null;
   auto_recover_on_recheck?: boolean;
   blocked_epoch?: number | null;
+  explicit_blocked_epoch?: number | null;
+  intent_digest?: string | null;
   login_required_after_install?: boolean;
 }
 

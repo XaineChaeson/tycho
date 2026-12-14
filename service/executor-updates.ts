@@ -34,7 +34,7 @@ import {
   type UpstreamVersionInfo,
 } from '../shared/executor-updates.ts';
 import { ulid } from './ids.ts';
-import { AttemptInProgressError, DegradedError } from './errors.ts';
+import { AttemptInProgressError, DegradedError, RepairRequestConflictError } from './errors.ts';
 import { NodeAway, NodeCommandTimeout } from './node-delivery.ts';
 import type { Ledger } from './ledger.ts';
 import type { Machines } from './machines.ts';
@@ -662,16 +662,32 @@ export function createExecutorUpdates({
       const machine = allMachines.find((item) => item.id === machineId)!;
       const slot = slotKey(machine.uid, executor);
       const jobMode = approvedMode ?? (input.repair ? 'repair' : installProject ? 'install' : 'update');
+      const effectiveProject = installProject ?? input.repairMeta?.project_id ?? undefined;
       const expectedPlanKey = Array.isArray(input.approvals) && Array.isArray(input.approvals[input.machineIds?.indexOf(machineId) ?? -1])
         ? input.approvals[input.machineIds?.indexOf(machineId) ?? -1][2]
         : undefined;
-      const sameReq = (j: Job) => reqId !== undefined
+      const sameReq = (j: ExecutorUpdateJobView) => reqId !== undefined
         && j.install_request === reqId
         && j.machine_uid === machine.uid
         && j.executor === executor
-        && j.install_project === installProject
+        && j.install_project === effectiveProject
         && (j.channel ?? 'direct') === (input.channel ?? 'direct')
-        && (expectedPlanKey === undefined || j.plan?.key === expectedPlanKey);
+        && (expectedPlanKey === undefined || j.plan?.key === expectedPlanKey)
+        && (!input.rejectIfActive || (
+          j.mode === jobMode
+          && typeof j.repair?.intent_digest === 'string'
+          && j.repair.intent_digest === input.repairMeta?.intent_digest
+        ));
+      if (input.rejectIfActive && reqId) {
+        const byReq = history.find((j) => j.install_request === reqId);
+        if (byReq) {
+          if (sameReq(byReq)) {
+            queued.push(byReq);
+            continue;
+          }
+          throw new RepairRequestConflictError(`请求编号 ${reqId} 与既有修复请求的规范意图不一致或无法核验，已拒绝复用`);
+        }
+      }
       const existing = activeBySlot.get(slot);
       if (existing && !existing.finished_at) {
         if (sameReq(existing)) {
@@ -684,13 +700,6 @@ export function createExecutorUpdates({
         queued.push(existing);
         continue;
       }
-      if (input.rejectIfActive && reqId) {
-        const prev = history.find(sameReq);
-        if (prev) {
-          queued.push(prev);
-          continue;
-        }
-      }
       const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
       const assistMeta = input.assist
         ? { ...input.assist, authorized_ttl_ms: input.authorizedTtlMs ?? input.assist.authorized_ttl_ms ?? DEFAULT_ASSIST_TTL_MS }
@@ -699,7 +708,7 @@ export function createExecutorUpdates({
         ?? (approvedMode
           ? {
             mode: approvedMode,
-            project_id: installProject ?? null,
+            project_id: effectiveProject ?? null,
             task_id: null,
             task_revision: null,
             report_at: nodes.reportedExecutors(machineId)?.at ?? isoNow(),
@@ -707,8 +716,8 @@ export function createExecutorUpdates({
           : undefined);
       const job: ExecutorUpdateJobView = {
         mode: jobMode,
-        ...(installProject && { install_project: installProject }),
-        ...(installProject && reqId && { install_request: reqId }),
+        ...(effectiveProject && { install_project: effectiveProject }),
+        ...(effectiveProject && reqId && { install_request: reqId }),
         ...(repairMeta && { repair: repairMeta }),
         ...(assistMeta && { assist: assistMeta, authorized_ttl_ms: assistMeta.authorized_ttl_ms }),
         channel: input.channel ?? 'direct',

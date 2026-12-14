@@ -106,8 +106,8 @@ DeepSeek Harness（dsh）目前只接派发任务。在 `0.2.2-rc.5` 的隔离�
 
 ## 执行器修复槽位与单次恢复
 
-同一台机器登记（`machine_uid`）和执行器在直连 HTTP（`POST /api/executors/updates/run`）、L2 提案（`executor.updates.run`）与双端受控 SSH/SFTP 协助之间共用一把互斥槽与 `request_id` 幂等键：同 `request_id` 幂等回读当前任务，任何并发竞争直接返回 `409 ATTEMPT_IN_PROGRESS`；方案、版本变化或零入队时显式返回 `409 PLAN_STALE_OR_NOT_ELIGIBLE`，绝不假报成功。未在适配器注册表登记或缺少任务执行资格的执行器名称（含空值与原型键）一律 fail-closed，既不会报已登录也不会参与派发。
+同一台机器登记（`machine_uid`）和执行器在直连 HTTP（`POST /api/executors/updates/run`）、L2 提案（`executor.updates.run`）与双端受控 SSH/SFTP 协助之间共用统一授权入口、互斥槽与完整规范意图级别的 `request_id` 持久绑定（跨作业完成与服务重启生效）：同参精确重放只读返回原结果且零新增登记、消费或派发，任何参数改动（如换任务、改勾选/修订/代次/模式/方案/协助参数）或不可核验旧记录一律返回 `409 REQUEST_ID_CONFLICT` 且零副作用；任何并发竞争直接返回 `409 ATTEMPT_IN_PROGRESS`；方案、版本变化或零入队时显式返回 `409 PLAN_STALE_OR_NOT_ELIGIBLE`，绝不假报成功。未在适配器注册表登记或缺少任务执行资格的执行器名称（含空值与原型键）一律 fail-closed，既不会报已登录也不会参与派发。
 
 - **同名换登记即刻收敛**：机器同名重新接入产生新的 `machine_uid` 时，旧登记上遗留的待核实记录立即以 `registration_changed` 终结，不会阻塞新登记机器。
 - **发前失败与发后回执不明严格分离**：排队发前撤权或节点明确拒收立即收口为 `failed`（`revoked` / `assist_failed`）；发后回执不明则保持互斥并转入 `reconciling`（绝不重发变更步骤），自动只读对账查询上限为 2 次，目标机离线期间不消耗额度，直到重连或主人手动点击「重新核对」。
-- **默认关闭的显式 opt-in 与 v72 单次恢复**：重检后自动恢复（`auto_recover_on_recheck`）在直连弹窗与 L2 提案上均**默认关闭**。仅当主人显式开启，且登记与消费双端同时核实项目、原任务、修订、阻塞代次、原机 UID/node_id、原执行器、有效授权且任务确因该执行器 `executor_env_error` 暂停时，主机才在七字段探针变化重检通过后原子消费 v72 `task.recovery_json` 并推进 `recovery_consumed_epoch` 恢复至多一次；已取消、修订过期、主人主动暂停、待审批、`source_error` 或未勾选者均零启动。
+- **默认关闭的显式 opt-in 与 v72 单次恢复**：重检后自动恢复（`auto_recover_on_recheck`）在直连弹窗与 L2 提案上均**默认关闭**。仅当主人显式开启，且登记与消费双端同时核实项目、原任务、修订、服务端权威阻塞代次（SQLite `change.seq` 精确相等，拒绝过期、未来、无法证实或同修订再次停住后的旧意图）、原机 UID/node_id、原执行器、有效授权以及本次停住的正向 `executor_env_error` 故障来源证据（拒绝回执解析失败、非零退出码、不明技术停住、无原目标依据或指向他机）时，主机才在七字段探针变化重检通过后原子消费 v72 `task.recovery_json` 并推进 `recovery_consumed_epoch` 恢复至多一次；已取消、修订过期、主人主动暂停、待审批、`source_error`、不相关技术停住或未勾选者均零启动，普通 `queued` 任务仍正常唤醒。

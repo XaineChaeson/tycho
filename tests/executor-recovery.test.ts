@@ -25,6 +25,7 @@ import {
   classifyHeldTask,
   recoverHeldTasksOnRecheck,
   registerTaskRecovery,
+  taskHoldEpoch,
 } from '../service/executor-repair.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import { createTaskViews } from '../service/http-task-views.ts';
@@ -425,6 +426,8 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   // 1. Eligible held task (blocked on executor_env_error by dispatcher) -> stored in v72 task.recovery_json via ledger.repairStore
   const eligible = f.queuedTask();
   f.ledger.holdTask(eligible.id, '机器 win-desk 未检测到 codex', DISPATCHER);
+  const eligibleEpoch = taskHoldEpoch(f.ledger, eligible.id);
+  assert.ok(eligibleEpoch !== null && eligibleEpoch >= taskSpec.blocked_epoch);
   // Default-OFF check: omitting autoRecoverOnRecheck must NOT register anything.
   assert.equal(registerTaskRecovery(f.ledger, {
     taskId: eligible.id,
@@ -434,7 +437,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-eligible-off',
     expectedRevision: eligible.revision,
-    blockedEpoch: taskSpec.blocked_epoch,
+    blockedEpoch: eligibleEpoch,
   }), undefined, 'registerTaskRecovery must require explicit autoRecoverOnRecheck === true');
 
   const registered = registerTaskRecovery(f.ledger, {
@@ -445,7 +448,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-eligible-1',
     expectedRevision: eligible.revision,
-    blockedEpoch: taskSpec.blocked_epoch,
+    blockedEpoch: eligibleEpoch,
     autoRecoverOnRecheck: true,
   });
   assert.ok(registered, 'registerTaskRecovery must persist RecoveryIntent into v72 task.recovery_json');
@@ -454,6 +457,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   // 2. Owner-paused held task (must NEVER auto-recover: rejected at registration AND consumption)
   const ownerPaused = f.queuedTask();
   f.ledger.holdTask(ownerPaused.id, '主人暂停', USER);
+  const ownerPausedEpoch = taskHoldEpoch(f.ledger, ownerPaused.id)!;
   assert.equal(registerTaskRecovery(f.ledger, {
     taskId: ownerPaused.id,
     projectId: f.projectId,
@@ -462,7 +466,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-owner-paused-1',
     expectedRevision: ownerPaused.revision,
-    blockedEpoch: 1,
+    blockedEpoch: ownerPausedEpoch,
     autoRecoverOnRecheck: true,
   }), undefined, 'owner_paused task must be rejected at registration');
   // Even if an intent is manually written to repairStore, consumption must still refuse owner_paused.
@@ -470,7 +474,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     project_id: f.projectId,
     task_id: ownerPaused.id,
     expected_revision: ownerPaused.revision,
-    blocked_epoch: 1,
+    blocked_epoch: ownerPausedEpoch,
     machine_uid: machine.uid,
     node_id: machine.nodeId,
     executor: 'codex',
@@ -488,7 +492,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-cancelled-1',
     expectedRevision: cancelled.revision,
-    blockedEpoch: 1,
+    blockedEpoch: taskHoldEpoch(f.ledger, cancelled.id)!,
     autoRecoverOnRecheck: true,
   }));
   f.ledger.abandonTask(cancelled.id, '不再需要', USER);
@@ -505,7 +509,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-stale-1',
     expectedRevision: staleRev.revision,
-    blockedEpoch: 1,
+    blockedEpoch: taskHoldEpoch(f.ledger, staleRev.id)!,
     autoRecoverOnRecheck: true,
   }));
   f.ledger.updateTask(staleRev.id, { expectedRevision: staleRev.revision, goal: 'updated goal' }, USER);
@@ -525,7 +529,8 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   const resumeEvents = f.ledger.listChanges({ taskId: eligible.id }).filter((c: { action: string }) => c.action === 'task.resume');
   assert.equal(resumeEvents.length, expected.recovery_transitions);
   assert.equal(f.ledger.getTask(eligible.id).state, expected.final_task_state);
-  assert.equal(f.ledger.repairStore.consumedEpoch(eligible.id), expected.recovery_consumed_epoch);
+  assert.equal(f.ledger.repairStore.consumedEpoch(eligible.id), eligibleEpoch);
+  assert.ok(eligibleEpoch >= expected.recovery_consumed_epoch);
   assert.equal(f.ledger.repairStore.pending(eligible.id), undefined);
 
   // Zero starts for owner_paused, cancelled, and stale revision tasks!
@@ -543,7 +548,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-replay-epoch',
     expectedRevision: f.ledger.getTask(eligible.id).revision,
-    blockedEpoch: taskSpec.blocked_epoch,
+    blockedEpoch: eligibleEpoch,
     autoRecoverOnRecheck: true,
   }), undefined, 'replaying an already-consumed blocked_epoch must be rejected');
 
@@ -558,7 +563,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     executor: 'codex',
     attemptId: 'att-paused-proj-1',
     expectedRevision: pausedProjTask.revision,
-    blockedEpoch: 1,
+    blockedEpoch: taskHoldEpoch(f.ledger, pausedProjTask.id)!,
     autoRecoverOnRecheck: true,
   }));
   f.ledger.setProjectPaused(f.projectId, true, USER);
@@ -770,7 +775,7 @@ test('hold and attention separation: only needs_owner_approval enters attention_
     executor: 'codex',
     attemptId: 'att-env-wait-1',
     expectedRevision: tEnv.revision,
-    blockedEpoch: 1,
+    blockedEpoch: taskHoldEpoch(f.ledger, tEnv.id)!,
     autoRecoverOnRecheck: true,
   });
   assert.ok(f.ledger.repairStore.pending(tEnv.id));

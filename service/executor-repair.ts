@@ -27,9 +27,10 @@ import {
   type TaskWaitCategory,
 } from '../shared/task-semantics.ts';
 import type { NodeExecutorReport, NodeExecutorStatus } from '../shared/node-protocol.ts';
-import { InputError, RepairPlanStaleError } from './errors.ts';
-import { createLedgerHelperTrustStore, localBootstrapFallback, validateProjectAssistAuthorization, type HelperTrustStore } from './executor-assist.ts';
+import { InputError } from './errors.ts';
+import { createLedgerHelperTrustStore, localBootstrapFallback, type HelperTrustStore } from './executor-assist.ts';
 import {
+  authoritativeHoldEvent,
   classifyHeldTask,
   evaluateHeldTaskRecoveryEligibility,
   looksLikeSourceError,
@@ -38,6 +39,7 @@ import {
   repairTarget,
   taskHoldEpoch,
 } from './executor-recovery-guard.ts';
+import { executeAuthorizedRepair } from './executor-repair-dispatch.ts';
 import { unusableHere, type Reported } from './executor-status.ts';
 import type { HttpOptions } from './http.ts';
 import type { Ledger, TaskRow } from './ledger.ts';
@@ -48,8 +50,10 @@ import { freshRouterFacts } from './router-model.ts';
 import { isSubscription, reportedSubscription, routerSubscriptions, subscriptionChoice } from './router-subscriptions.ts';
 
 export {
+  authoritativeHoldEvent,
   classifyHeldTask,
   evaluateHeldTaskRecoveryEligibility,
+  executeAuthorizedRepair,
   looksLikeSourceError,
   recoverHeldTasksOnRecheck,
   registerTaskRecovery,
@@ -172,66 +176,34 @@ export function createRepairRequests({
       if (!namedRepair.project_id || !namedRepair.plan_key || (namedRepair.mode !== 'install' && namedRepair.mode !== 'repair')) {
         throw new InputError('请核对修复目标与项目授权');
       }
-      const target = repairTarget(ledger, namedRepair.project_id, namedRepair.machine_uid, namedRepair.executor, { allowAnyAdapter: true });
-      if (!target || target.id !== namedRepair.machine_id) {
-        throw new InputError('请核对项目允许的常驻机器与执行器范围');
-      }
-      let assistMeta: ReturnType<typeof validateProjectAssistAuthorization> | undefined;
-      if (namedRepair.channel === 'assisted_ssh') {
-        if (!machines || !namedRepair.assist?.helper_id) {
-          throw new InputError('受控 SSH 协助必须指定已受信任且在线的协助机器');
-        }
-        assistMeta = validateProjectAssistAuthorization({
-          ledger,
-          machines,
-          nodes,
-          trustStore: resolvedTrustStore,
-          projectId: namedRepair.project_id,
-          targetUid: namedRepair.machine_uid,
-          helperId: namedRepair.assist.helper_id,
+      return executeAuthorizedRepair(
+        { ledger, machines, nodes, updates, trustStore: resolvedTrustStore },
+        {
+          project_id: namedRepair.project_id,
+          machine_id: namedRepair.machine_id,
+          machine_uid: namedRepair.machine_uid,
           executor: namedRepair.executor,
-          planKey: namedRepair.plan_key,
-          action: namedRepair.assist.action,
-          hostKeySha256: namedRepair.assist.host_key_sha256 || undefined,
-          transfer: namedRepair.assist.transfer,
-        });
-      }
-      const queued = updates.triggerUpdate({
-        executor: namedRepair.executor,
-        machineIds: [namedRepair.machine_id],
-        trigger: 'manual',
-        outdatedOnly: false,
-        approvals: [[namedRepair.machine_uid, namedRepair.before_version, namedRepair.plan_key, namedRepair.mode, namedRepair.project_id]],
-        installRequest: namedRepair.request_id ?? body.install_request,
-        repair: namedRepair.mode === 'repair',
-        channel: namedRepair.channel,
-        rejectIfActive: true,
-        ...(assistMeta ? { assist: assistMeta.assist, authorizedTtlMs: assistMeta.ttlMs } : {}),
-      });
-      if (queued.length === 0) {
-        throw new RepairPlanStaleError('目标机器的执行器方案、版本或在线状态已变化，未提交修复；请先重新核对');
-      }
-      if (namedRepair.auto_recover_on_recheck === true && namedRepair.task_id) {
-        const currentStatus = nodes.reportedExecutors(namedRepair.machine_id)?.executors
-          .find((item) => item.executor === namedRepair.executor) ?? null;
-        registerTaskRecovery(ledger, {
-          taskId: namedRepair.task_id,
-          projectId: namedRepair.project_id,
-          machineUid: namedRepair.machine_uid,
-          nodeId: queued[0]!.node_id ?? target.nodeId,
-          executor: namedRepair.executor,
-          attemptId: queued[0]!.attempt_id ?? queued[0]!.id,
-          autoRecoverOnRecheck: true,
-          expectedRevision: namedRepair.task_revision ?? undefined,
-          blockedEpoch: namedRepair.blocked_epoch ?? undefined,
-          currentBrokenStatus: currentStatus,
-        });
-      }
-      return {
-        queued,
-        status: updates.status(),
-        ...(namedRepair.access === 'none' ? { login_required_after_install: true } : {}),
-      };
+          mode: namedRepair.mode,
+          channel: namedRepair.channel ?? 'direct',
+          plan_key: namedRepair.plan_key,
+          before_version: namedRepair.before_version,
+          access: namedRepair.access ?? 'none',
+          request_id: namedRepair.request_id ?? body.install_request,
+          report_at: namedRepair.report_at,
+          task_id: namedRepair.task_id ?? null,
+          task_revision: namedRepair.task_revision ?? null,
+          blocked_epoch: namedRepair.blocked_epoch ?? null,
+          auto_recover_on_recheck: namedRepair.auto_recover_on_recheck === true,
+          assist: namedRepair.assist
+            ? {
+              helper_id: namedRepair.assist.helper_id,
+              host_key_sha256: namedRepair.assist.host_key_sha256 || undefined,
+              action: namedRepair.assist.action,
+              transfer: namedRepair.assist.transfer,
+            }
+            : undefined,
+        },
+      );
     }
 
     const executor = typeof body.executor === 'string' ? body.executor.trim() : '';

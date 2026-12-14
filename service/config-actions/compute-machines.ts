@@ -3,7 +3,7 @@
 // `options.nodes.send`, `service/executor-updates.ts`). Node commands are asynchronous: the
 // action records the approved intent and hands the command over, the same way host-ops does.
 import { executorInstallable, executorRepairable, type ExecutorAutoUpdatePolicy } from '../../shared/executor-updates.ts';
-import { InputError, RepairPlanStaleError } from '../errors.ts';
+import { InputError } from '../errors.ts';
 import {
   createLedgerHelperTrustStore,
   setHelperTrustEntry,
@@ -12,10 +12,10 @@ import {
 } from '../executor-assist.ts';
 import {
   evaluateHeldTaskRecoveryEligibility,
-  registerTaskRecovery,
+  executeAuthorizedRepair,
   repairTarget,
-  taskHoldEpoch,
 } from '../executor-repair.ts';
+import { normalizeRequestId } from '../executor-repair-dispatch.ts';
 import type { ExecutorUpdates } from '../executor-updates.ts';
 import type { Machines } from '../machines.ts';
 import type { Nodes } from '../nodes.ts';
@@ -449,6 +449,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         throw new InputError('普通更新模式不支持 auto_recover_on_recheck，请使用 install 或 repair 模式');
       }
 
+      const requestId = normalizeRequestId(raw.request_id);
       const scope = globalScope(callerProjectId, ctx);
       const where = machineIds
         ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、') || '无'
@@ -464,7 +465,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
             autoRecover,
             '不自动恢复（默认关闭）',
             autoRecover
-              ? `自动恢复原任务「${targetTaskTitle ?? taskId}」（修订 ${resolvedTaskRevision ?? '-'}，代次 ${resolvedBlockedEpoch ?? 1}，机器 ${where} / ${executor}）`
+              ? `自动恢复原任务「${targetTaskTitle ?? taskId}」（修订 ${resolvedTaskRevision ?? '-'}，代次 ${resolvedBlockedEpoch ?? '-'}，机器 ${where} / ${executor}）`
               : '不自动恢复（默认关闭）',
           )]
           : []),
@@ -488,8 +489,8 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
           ...(taskId ? { task_id: taskId } : {}),
           ...(resolvedTaskRevision !== undefined ? { task_revision: resolvedTaskRevision } : {}),
           ...(autoRecover ? { auto_recover_on_recheck: true } : {}),
-          ...(autoRecover && resolvedBlockedEpoch !== undefined ? { blocked_epoch: resolvedBlockedEpoch } : {}),
-          ...(typeof raw.request_id === 'string' && /^[a-f0-9]{32}$/.test(raw.request_id) ? { request_id: raw.request_id } : {}),
+          ...(resolvedBlockedEpoch !== undefined ? { blocked_epoch: resolvedBlockedEpoch } : {}),
+          ...(requestId ? { request_id: requestId } : {}),
           ...(typeof raw.authorized_ttl_ms === 'number' ? { authorized_ttl_ms: raw.authorized_ttl_ms } : {}),
         },
         before: machineUid ? { machine_uid: machineUid } : {},
@@ -502,73 +503,53 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     apply(params, ctx) {
       const mode = params.mode === 'install' || params.mode === 'repair' ? params.mode : 'update';
       const channel = params.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct';
-      let assistMeta: ReturnType<typeof validateProjectAssistAuthorization> | undefined;
-      if (channel === 'assisted_ssh') {
-        if (!ctx.ledger.composerMachines || !ctx.ledger.jobWatermark || !ctx.ledger.noteJobWatermark) {
-          throw new InputError('当前账本不支持执行受控 SSH 协助授权校验');
-        }
-        assistMeta = validateProjectAssistAuthorization({
-          ledger: { composerMachines: ctx.ledger.composerMachines },
-          machines: machinesOf(ctx),
-          nodes: nodesOf(ctx),
-          trustStore: createLedgerHelperTrustStore({ jobWatermark: ctx.ledger.jobWatermark, noteJobWatermark: ctx.ledger.noteJobWatermark }),
-          projectId: String(params.project_id),
-          targetUid: String(params.machine_uid),
-          helperId: String(params.helper_machine_id),
-          executor: String(params.executor),
-          planKey: String(params.plan_key),
-          action: typeof params.assist_action === 'string' ? params.assist_action : undefined,
-          hostKeySha256: typeof params.host_key_sha256 === 'string' ? params.host_key_sha256 : undefined,
-          ttlMs: typeof params.authorized_ttl_ms === 'number' ? params.authorized_ttl_ms : undefined,
-        });
-      }
-      const beforeVersion = typeof params.before_version === 'string' ? params.before_version : null;
-      const approvals = mode !== 'update' && params.machine_uid && params.plan_key && params.project_id
-        ? [[params.machine_uid, beforeVersion, params.plan_key, mode, params.project_id]]
-        : undefined;
       const isRepairOrAssist = mode !== 'update' || channel === 'assisted_ssh';
-      const queued = updatesOf(ctx).triggerUpdate({
+      if (isRepairOrAssist) {
+        executeAuthorizedRepair(
+          {
+            ledger: ctx.ledger as Parameters<typeof executeAuthorizedRepair>[0]['ledger'],
+            machines: machinesOf(ctx),
+            nodes: nodesOf(ctx),
+            updates: updatesOf(ctx),
+          },
+          {
+            project_id: String(params.project_id ?? ''),
+            machine_id: Array.isArray(params.machine_ids) && typeof params.machine_ids[0] === 'string'
+              ? params.machine_ids[0]
+              : undefined,
+            machine_uid: String(params.machine_uid ?? ''),
+            executor: String(params.executor ?? ''),
+            mode,
+            channel,
+            plan_key: String(params.plan_key ?? ''),
+            before_version: typeof params.before_version === 'string' ? params.before_version : null,
+            access: 'none',
+            request_id: params.request_id,
+            task_id: typeof params.task_id === 'string' ? params.task_id : null,
+            task_revision: typeof params.task_revision === 'number' ? params.task_revision : null,
+            blocked_epoch: typeof params.blocked_epoch === 'number' ? params.blocked_epoch : null,
+            auto_recover_on_recheck: params.auto_recover_on_recheck === true,
+            authorized_ttl_ms: typeof params.authorized_ttl_ms === 'number' ? params.authorized_ttl_ms : undefined,
+            ...(channel === 'assisted_ssh' && typeof params.helper_machine_id === 'string'
+              ? {
+                assist: {
+                  helper_id: params.helper_machine_id,
+                  host_key_sha256: typeof params.host_key_sha256 === 'string' ? params.host_key_sha256 : undefined,
+                  action: typeof params.assist_action === 'string' ? params.assist_action : undefined,
+                },
+              }
+              : {}),
+          },
+        );
+        return;
+      }
+      updatesOf(ctx).triggerUpdate({
         executor: params.executor,
         ...(Array.isArray(params.machine_ids) ? { machineIds: params.machine_ids as string[] } : {}),
         ...(params.outdated_only === true ? { outdatedOnly: true } : {}),
-        ...(approvals ? { approvals, outdatedOnly: false } : {}),
         ...(typeof params.request_id === 'string' ? { installRequest: params.request_id } : {}),
-        ...(mode === 'repair' ? { repair: true } : {}),
-        ...(channel === 'assisted_ssh' ? { channel } : {}),
-        ...(assistMeta ? { assist: assistMeta.assist, authorizedTtlMs: assistMeta.ttlMs } : {}),
-        ...(typeof params.authorized_ttl_ms === 'number' && !assistMeta ? { authorizedTtlMs: params.authorized_ttl_ms } : {}),
         trigger: 'manual',
-        ...(isRepairOrAssist ? { rejectIfActive: true } : {}),
       });
-      if (isRepairOrAssist && queued.length === 0) {
-        throw new RepairPlanStaleError('目标机器的执行器方案、版本或在线状态已变化，未能入队，请重新核对后再发起提案');
-      }
-      if (
-        queued.length > 0
-        && params.auto_recover_on_recheck === true
-        && typeof params.task_id === 'string'
-        && params.project_id
-        && params.machine_uid
-        && ctx.ledger.repairStore
-      ) {
-        const machine = machinesOf(ctx).get(queued[0]!.machine_id);
-        const reportedStatus = nodesOf(ctx).reportedExecutors?.(queued[0]!.machine_id)?.executors
-          .find((item) => item.executor === String(params.executor)) ?? null;
-        registerTaskRecovery(ctx.ledger as Parameters<typeof registerTaskRecovery>[0], {
-          taskId: params.task_id,
-          projectId: String(params.project_id),
-          machineUid: String(params.machine_uid),
-          nodeId: queued[0]!.node_id ?? machine?.nodeId ?? '',
-          executor: String(params.executor),
-          attemptId: queued[0]!.attempt_id ?? queued[0]!.id,
-          autoRecoverOnRecheck: true,
-          expectedRevision: typeof params.task_revision === 'number' ? params.task_revision : undefined,
-          blockedEpoch: typeof params.blocked_epoch === 'number'
-            ? params.blocked_epoch
-            : (ctx.ledger.listChanges ? taskHoldEpoch({ listChanges: ctx.ledger.listChanges }, params.task_id) : undefined),
-          currentBrokenStatus: reportedStatus,
-        });
-      }
     },
   };
 }

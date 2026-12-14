@@ -53,6 +53,15 @@ export class RepairPlanStaleError extends ConfigConflict {
   }
 }
 
+export class RepairRequestConflictError extends ConfigConflict {
+  readonly code = 'REQUEST_ID_CONFLICT' as const;
+
+  constructor(message = '同一请求号（request_id）已绑定不同的修复或恢复意图，已拒绝冲突重用，请使用新的请求号') {
+    super();
+    this.message = message;
+  }
+}
+
 export type AssistGateCode =
   | 'HELPER_NOT_TRUSTED'
   | 'HELPER_CONFIG_INSECURE_PERMISSIONS'
