@@ -66,7 +66,7 @@ async function probeAndAssert(page: Page, label: string, options: { mobile?: boo
     if (checkRepairCard) {
       const card = document.querySelector('[data-slot="v1-executor-repair-card"]');
       if (card) {
-        const buttons = [...card.querySelectorAll('button')];
+        const buttons = [...(card.querySelector('dialog[open]') ?? card).querySelectorAll('button')];
         for (const btn of buttons) {
           const rect = btn.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) continue;
@@ -230,7 +230,7 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     // Mobile 390×844 confirmation dialog with default-OFF auto-recover toggle
     await card.getByRole('button', { name: '修复执行器' }).click();
     await expect(page.locator('[data-slot="v1-repair-auto-recover-toggle"]')).not.toBeChecked();
-    await probeAndAssert(page, 'diag-repair-modal-390-light', { mobile: true });
+    await probeAndAssert(page, 'diag-repair-modal-390-light', { mobile: true, checkRepairCard: true });
     await captureShot(page, 'wp4-repair-modal-390-light');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0);

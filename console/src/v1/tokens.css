@@ -354,6 +354,11 @@ dialog.v1-drawer-dialog::backdrop {
 }
 
 @media (width < 840px), (pointer: coarse) {
+  [data-slot="v1-executor-repair-card"] button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
   .v1-fit-header :is(button, select, a) {
     min-inline-size: clamp(40px, 100vw / 9, 44px);
     min-block-size: 44px;
