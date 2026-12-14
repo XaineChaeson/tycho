@@ -50,6 +50,7 @@ export interface LeadProcessPersistenceRecord {
   dropped: number;
   ended: boolean;
   finalReplyPresent: boolean;
+  finalReplyOnly?: boolean;
   events: LeadProcessEvent[];
   results?: Record<string, { output?: ToolOutput; reasonText?: string }>;
 }
@@ -81,6 +82,7 @@ interface TurnEntry {
   ended: boolean;
   endedAt: number | null;
   finalReplyPresent: boolean;
+  finalReplyOnly: boolean;
   terminalMarked: boolean;
   seenSourceSeq: Map<string, number>;
   remoteTrackers: Map<string, ContiguousSeqTracker<NodeLeadTurnProcessEvent>>;
@@ -124,7 +126,7 @@ export interface LeadProcessStore {
     opts?: { firstSeq?: number; dropped?: number; flush?: boolean },
   ): LeadProcessEvent[];
   recordTychoStep(row: RouterStepRow, phase: 'start' | 'end', opts?: { turnCount?: number }): LeadProcessEvent | null;
-  markEnded(messageId: string, opts: { finalReplyPresent: boolean; interrupted?: boolean; abnormalError?: string }): void;
+  markEnded(messageId: string, opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string }): void;
   summary(messageId: string, scope?: { projectId: string; leadId: string | null }): LeadProcessSummary | undefined;
   snapshot(
     scope: { messageId: string; turnMessageId?: string; projectId: string; leadId: string | null },
@@ -143,6 +145,18 @@ const EVICTED_HISTORY_CAP = 256;
 
 function scopeMatches(entry: { projectId: string; leadId: string | null }, scope: { projectId: string; leadId: string | null }): boolean {
   return entry.projectId === scope.projectId && entry.leadId === scope.leadId;
+}
+
+// A settled turn whose only recorded events are text identical to the final reply leaves the
+// trajectory drawer empty once final-reply deduplication runs, so omit the redundant summary pill.
+function isTextOnlyMatchingFinal(items: readonly LeadProcessEvent[], finalReplyText: string): boolean {
+  if (items.length === 0) return false;
+  let combined = '';
+  for (const item of items) {
+    if (item.event.kind !== 'text') return false;
+    combined += item.event.text;
+  }
+  return combined.trim() === finalReplyText.trim();
 }
 
 export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): LeadProcessStore {
@@ -190,6 +204,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         ended: false,
         endedAt: null,
         finalReplyPresent: false,
+        finalReplyOnly: false,
         terminalMarked: false,
         seenSourceSeq: new Map(),
         remoteTrackers: new Map(),
@@ -221,6 +236,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       dropped: entry.ring.dropped(),
       ended: entry.ended,
       finalReplyPresent: entry.finalReplyPresent,
+      ...(entry.finalReplyOnly ? { finalReplyOnly: true } : {}),
       events: [...entry.ring.items()],
       ...(Object.keys(results).length > 0 ? { results } : {}),
     });
@@ -233,6 +249,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   ): LeadProcessEvent {
     const seq = entry.nextSeq;
     entry.nextSeq += 1;
+    entry.finalReplyOnly = false;
     if (event.kind === 'tool.start') entry.toolCount += 1;
     const hasOutput = meta.hasOutput === true && event.kind === 'tool.end';
     const outputBytes = hasOutput && typeof meta.outputBytes === 'number' && Number.isSafeInteger(meta.outputBytes) && meta.outputBytes >= 0
@@ -307,6 +324,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = ensureTurn(scope);
       entry.ended = false;
       entry.endedAt = null;
+      entry.finalReplyOnly = false;
       entry.terminalMarked = false;
       if (opts?.remoteTurnId) entry.remoteTurnId = opts.remoteTurnId;
       if (opts?.machineId) entry.remoteMachineId = opts.machineId;
@@ -429,6 +447,13 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       entry.ended = true;
       entry.endedAt = now();
       entry.finalReplyPresent = opts.finalReplyPresent;
+      entry.finalReplyOnly = opts.finalReplyPresent
+        && opts.finalReplyText !== undefined
+        && !opts.interrupted
+        && !opts.abnormalError
+        && entry.ring.dropped() === 0
+        && entry.toolCount === 0
+        && isTextOnlyMatchingFinal(entry.ring.items(), opts.finalReplyText);
       entry.tracker = undefined;
       // Keep flushed remote trackers' contiguous watermarks until turn eviction so late replays remain deduplicated.
       persistTurn(entry);
@@ -440,11 +465,13 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = turns.get(messageId);
       if (entry) {
         if (scope && !scopeMatches(entry, scope)) return undefined;
+        if (entry.ended && entry.finalReplyOnly) return undefined;
         const total = entry.ring.items().length + entry.ring.dropped();
         return total === 0 ? undefined : { count: total, tool_count: entry.toolCount, available: true };
       }
       const saved = persistence?.load(messageId);
       if (saved && (!scope || scopeMatches(saved, scope))) {
+        if (saved.ended && saved.finalReplyOnly) return undefined;
         const toolCount = saved.events.filter((e) => e.event.kind === 'tool.start').length;
         return { count: saved.events.length + saved.dropped, tool_count: toolCount, available: true };
       }

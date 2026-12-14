@@ -1565,3 +1565,39 @@ test('Long-turn auxiliary collection bounds: seenKeys, seenSourceSeq, nativeTool
   assert.ok(nst.trackedNativeTools <= cap, `node nativeTools ${nst.trackedNativeTools} > ${cap}`);
   assert.ok(nst.trackedTychoTools <= cap, `node tychoTools ${nst.trackedTychoTools} > ${cap}`);
 });
+
+test('Settled text-only reply identical to final reply omits ghost process summary while preserving live and non-trivial summaries', () => {
+  const store = createLeadProcessStore();
+  const plainScope = { messageId: 'm-plain', projectId: 'p-1', leadId: null };
+  store.beginTurn(plainScope, { sourceKey: 'ctx-plain' });
+  store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '纯文本' }, source: 'native' });
+  store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '回复' }, source: 'native' });
+  // While live, summary stays present so RouterActivity knows ordered text exists.
+  assert.deepEqual(store.summary('m-plain', plainScope), { count: 2, tool_count: 0, available: true });
+  store.markEnded('m-plain', { finalReplyPresent: true, finalReplyText: '纯文本回复' });
+  assert.equal(store.summary('m-plain', plainScope), undefined, 'settled text-only turn identical to final reply must not emit empty process pill');
+  // Direct snapshot read still exposes authentic recorded events.
+  assert.equal(store.snapshot(plainScope).events.length, 2);
+
+  // Distinct intermediate text vs final reply keeps its summary.
+  const distinctScope = { messageId: 'm-distinct', projectId: 'p-1', leadId: null };
+  store.beginTurn(distinctScope, { sourceKey: 'ctx-distinct' });
+  store.recordNativeEvent(distinctScope, { event: { kind: 'text', text: '先核对一下。' }, source: 'native' });
+  store.markEnded('m-distinct', { finalReplyPresent: true, finalReplyText: '单独终稿 F' });
+  assert.deepEqual(store.summary('m-distinct', distinctScope), { count: 1, tool_count: 0, available: true });
+
+  // Text-only turn with a diagnostic keeps its summary even when text matches final reply.
+  const diagScope = { messageId: 'm-diag', projectId: 'p-1', leadId: null };
+  store.beginTurn(diagScope, { sourceKey: 'ctx-diag' });
+  store.recordNativeEvent(diagScope, { event: { kind: 'diagnostic', level: 'recovering', message: 'overloaded', attempt: 1, maxRetries: 2 }, source: 'native' });
+  store.recordNativeEvent(diagScope, { event: { kind: 'text', text: '重试后回复' }, source: 'native' });
+  store.markEnded('m-diag', { finalReplyPresent: true, finalReplyText: '重试后回复' });
+  assert.deepEqual(store.summary('m-diag', diagScope), { count: 2, tool_count: 0, available: true });
+
+  // Interrupted/unreplied text-only turn keeps its summary so partial public output remains inspectable.
+  const partialScope = { messageId: 'm-partial', projectId: 'p-1', leadId: null };
+  store.beginTurn(partialScope, { sourceKey: 'ctx-partial' });
+  store.recordNativeEvent(partialScope, { event: { kind: 'text', text: '半截输出' }, source: 'native' });
+  store.markEnded('m-partial', { finalReplyPresent: false, interrupted: true });
+  assert.deepEqual(store.summary('m-partial', partialScope), { count: 2, tool_count: 0, available: true });
+});

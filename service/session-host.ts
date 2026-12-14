@@ -2258,7 +2258,7 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     publishTurn(message, attached);
     leadProcess.markEnded(message.id, {
-      finalReplyPresent: finished && replied,
+      finalReplyPresent: finished && replied, ...(finished && replied ? { finalReplyText: (outcomeSeen?.kind === 'result' ? outcomeSeen.text : '') || current.draft } : {}),
       ...(current.interrupted ? { interrupted: true } : {}),
       ...(!finished && !current.interrupted && outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : {}),
     });
@@ -2615,7 +2615,7 @@ export function createSessionHost(options: SessionHostOptions) {
               replied = outRow !== undefined;
               if (outRow) publish('message', outRow);
               for (const msg of [taken.message, ...remoteTurn.attached]) publish('message', ledger.getMessage(msg.id));
-              leadProcess.markEnded(taken.message.id, { finalReplyPresent: replied });
+              leadProcess.markEnded(taken.message.id, { finalReplyPresent: replied, ...(replied ? { finalReplyText: finalBody } : {}) });
               quietly('记录远程负责人回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
               observe((o) => o.onTurnEnd(taken.message.id, 'processed', replied));
               for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
