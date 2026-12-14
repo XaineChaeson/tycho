@@ -166,7 +166,7 @@ import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverS
 import { isHandoverEligibleSystemdNodeService } from '../shared/service-manager.ts';
 import { projectLeadBrief } from '../shared/project-lead.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
-import type { RemoteLeadTurns } from './remote-lead-turns.ts';
+import { LEAD_ROUTE_MAX_BYTES, pickupLeadTurnCredential, type RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, isExternalSnapshot, roundPrompt, runOnMachine } from '../runner/snapshot.ts';
@@ -566,8 +566,8 @@ async function readBytes(request: IncomingMessage, limit = MAX_BODY_BYTES): Prom
   return Buffer.concat(chunks);
 }
 
-async function readText(request: IncomingMessage): Promise<string> {
-  const bytes = await readBytes(request);
+async function readText(request: IncomingMessage, limit?: number): Promise<string> {
+  const bytes = await readBytes(request, limit);
   try {
     return UTF8.decode(bytes);
   } catch {
@@ -4393,27 +4393,27 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, answer);
   }
 
-  function nodeLeadTurnCredential({ response, params, node }: Asked & { node: MachineRecord }): void {
+  async function nodeLeadTurnCredential({ request, response, params, node }: Asked & { node: MachineRecord }): Promise<void> {
+    const raw = await readText(request, LEAD_ROUTE_MAX_BYTES);
+    const live = options.nodes.authenticate(shownToken(request));
+    if (!live || live.id !== node.id || live.uid !== node.uid || live.leftAt) throw new HttpError(401, '机器令牌无效：这台机器已经被撤销，或者它的令牌不对。在这台机器上重新运行 tycho node join');
     requireNodeSteady();
-    const turnId = params[0]!;
-    const answer = options.remoteLeadTurns?.credentialForTurn(turnId, node.id);
-    if (!answer) throw new HttpError(409, '该分管托管回合没有可领取的凭据（可能已结束或不属于本机）');
-    sendJson(response, 200, answer);
+    const res = pickupLeadTurnCredential(options.remoteLeadTurns, params[0]!, live, raw);
+    if (!res.ok) throw new HttpError(res.status, res.message);
+    sendJson(response, 200, res.answer);
   }
 
   function nodeLeadToolsList({ request, response }: Asked): void {
-    const turnSession = options.leadTurnAuth?.authenticate(shownToken(request));
+    const token = shownToken(request), turnSession = options.leadTurnAuth?.authenticate(token);
     if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
-    const batch = ledger.policy.resolveBatchPolicy(turnSession.messageIds);
+    const turnCred = options.remoteLeadTurns?.credentialForTurn(turnSession.turnId, turnSession.machineId), stillValid = options.leadTurnAuth?.authenticate(token);
+    if (!stillValid || stillValid.turnId !== turnSession.turnId || (options.remoteLeadTurns && !turnCred)) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    const batch = ledger.policy.resolveBatchPolicy(stillValid.messageIds);
     sendJson(response, 200, {
       tools: tools.list({
-        projectId: turnSession.projectId,
-        leadId: turnSession.leadId, mountedTools: turnSession.mountedTools,
-        origin: batch.origin,
-        eventConstraints: batch.eventConstraints,
-        rootEventId: batch.rootEventId,
-        ...(turnSession.pauseEpoch ? { pauseEpoch: turnSession.pauseEpoch } : {}),
-        ...(batch.crossProject === undefined ? {} : { crossProject: batch.crossProject }),
+        projectId: stillValid.projectId, leadId: stillValid.leadId, mountedTools: stillValid.mountedTools, origin: batch.origin,
+        eventConstraints: batch.eventConstraints, rootEventId: batch.rootEventId,
+        ...(stillValid.pauseEpoch ? { pauseEpoch: stillValid.pauseEpoch } : {}), ...(batch.crossProject === undefined ? {} : { crossProject: batch.crossProject }),
       }),
     });
   }

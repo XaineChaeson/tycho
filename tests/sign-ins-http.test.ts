@@ -219,7 +219,7 @@ async function installation(t: TestContext, executor: string, change = '') {
   let online = true;
   const nodes = {...createNodes({...NODES_TUNED, ledger, pollHoldMs:()=>500, commandTimeoutMs:()=>5000,
     joinTtlMs:()=>60_000, gapSlackMs:()=>10_000, log:()=>{}}), connected:()=>online, connection:()=>connection,
-    reportedExecutors:()=>report, reportedRuns:()=>[], reportedCapabilities:()=>({lead_turns:true, controller_turns:false, task_cache_prune:false, github_https_fetch:false, independent_review:false}),
+    reportedExecutors:()=>report, reportedRuns:()=>[], reportedCapabilities:()=>({lead_turns:true, controller_turns:false, task_cache_prune:false, github_https_fetch:false, independent_review:false, lead_route_v1:false}),
     noteExecutors:(_:string, value:unknown) => report = value as NodeExecutorReport,
   };
   const executorUpdates = createExecutorUpdates({ledger, machines:{list:()=>[machine]}, nodes:{...nodes,
