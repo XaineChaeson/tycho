@@ -1,4 +1,6 @@
 import { gatewayIdentityKey } from './gateway-identity.ts';
+import { canonicalizeLeadRouteProvider, LeadRouteError, sameLeadRouteProvider } from '../shared/lead-route.ts';
+import { PATCH_LIST } from '../shared/tier-form.ts';
 // A dsh account is a line to a model service and that line's key (docs/design/native-login.md):
 // what the console asks for it, how what it gathered is checked, and the patch a round on it
 // is started with after its tier. Everything dsh-shaped about a line is here and nowhere else.
@@ -277,8 +279,54 @@ function discover(provider: Provider, key: string): ReturnType<ProviderDeclarati
   return { url: `${base}/models`, headers: { authorization: `Bearer ${key}` }, parse: parseListing };
 }
 
-export const dshProvider: ProviderDeclaration = {
+export const dshWorkerProvider: ProviderDeclaration = {
   identityKey: (provider, key) => provider.line === 'custom' ? gatewayIdentityKey('dsh', provider.baseURL, key) : undefined, form: FORM, check, config, tierProblem, route, models, discover };
+
+// PATCH_LIST.parse is an editor: it deliberately ignores unrelated entries and keeps
+// the last duplicate. Only its lossless, single-selector subset may cross this boundary.
+export function dshLeadSelection(tier: Tier) {
+  const text = tier?.kind === 'content' && typeof tier.text === 'string' ? tier.text.replaceAll('\r\n', '\n') : '';
+  const fields = PATCH_LIST.parse(text);
+  if (!fields || fields.provider !== CUSTOM_ROUTE || !fields.model) throw new LeadRouteError('tier_mismatch');
+  const canonical = PATCH_LIST.render(fields, '');
+  const quotedModel = canonical.replace('    model: ' + fields.model + '\n', () => '    model: ' + quoted(fields.model) + '\n');
+  const terminated = text.endsWith('\n') ? text : text + '\n';
+  if (terminated !== canonical && terminated !== quotedModel) throw new LeadRouteError('tier_mismatch');
+  return fields;
+}
+
+function leadRouteV1(provider: Provider, tier: Tier): Provider {
+  const input = canonicalizeLeadRouteProvider(provider);
+  if (!input.ok) throw new LeadRouteError(input.code);
+  const raw = input.value.provider;
+  if (raw.line !== 'custom' || Object.hasOwn(raw, 'more')) throw new LeadRouteError('provider_mismatch');
+  const checked = check(raw);
+  // check() is intentionally permissive when saving Worker settings. Requiring
+  // equality here also rejects discarded keys, duplicate levels and coercions.
+  if ('problem' in checked || !sameLeadRouteProvider(raw, checked.provider)) throw new LeadRouteError('provider_mismatch');
+  const line = lineOf(checked.provider);
+  if (line.line !== 'custom') throw new LeadRouteError('provider_mismatch');
+  const endpoint = new URL(line.baseURL);
+  if (line.baseURL !== endpoint.origin + '/v1' || endpoint.port === '0' ||
+      (endpoint.protocol !== 'https:' && endpoint.hostname !== '127.0.0.1' && endpoint.hostname !== '[::1]')) {
+    throw new LeadRouteError('provider_mismatch');
+  }
+  for (const row of line.models) {
+    if (!/^[\w.-][\w./:-]{0,127}$/.test(row.id) ||
+        row.efforts?.some(level => !EFFORTS.some(allowed => allowed === level))) {
+      throw new LeadRouteError('provider_mismatch');
+    }
+  }
+  const selected = dshLeadSelection(tier);
+  const row = line.models.find(model => model.id === selected.model);
+  if (!row || (selected.effort ? !row.efforts?.includes(selected.effort) : row.efforts !== undefined)) {
+    throw new LeadRouteError('tier_mismatch');
+  }
+  return checked.provider;
+}
+
+// Bind the mandatory projection together with the managed drivers, never to preview.
+export const dshProvider = { ...dshWorkerProvider, leadRouteV1 } satisfies ProviderDeclaration;
 
 // The variable a round reads its account's key from. dsh takes a key from its environment and
 // nowhere else once the stored-credential services are off; no `credentialCheck` is declared

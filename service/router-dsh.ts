@@ -2,10 +2,11 @@
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { launchOf } from '../node/launch.ts';
-import { DSH_LEAD_COMMAND, dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
+import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
+import { dshCredential } from '../adapters/dsh-provider.ts';
+import { hider } from '../runner/redact.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 
 export interface DshLeadConfig {
@@ -15,11 +16,10 @@ export interface DshLeadConfig {
   resume?: string;
   tools: string[];
   mcp: { command: string; args: string[]; env: Record<string, string> };
-  profile: { provider: string; model: string; effort?: string; patches: string[] };
+  profile: { provider: string; model: string; effort?: string; image: boolean; patches: string[] };
 }
 
 type Result = ReturnType<typeof dshRecord>;
-const emit = (event: Result) => process.stdout.write(JSON.stringify(event) + '\n');
 
 type SideAsk = Pick<DshLeadConfig, 'argv' | 'profile'> & {
   cwd: string;
@@ -39,8 +39,13 @@ export async function dshSideAsk(config: SideAsk): Promise<string> {
 
 async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined> {
   const side = 'question' in config;
+  const env = side ? config.env : process.env;
+  const key = env[dshCredential({ provider: { line: 'custom' } }).variable];
+  const secrets = [key, side ? undefined : config.mcp.env.TYCHO_TOOLS_TOKEN];
+  const hide = hider(secrets);
+  const emit = (event: Result) => process.stdout.write(hide(JSON.stringify(event)) + '\n');
   const [command, ...prefix] = config.argv;
-  if (!command || !config.profile.model || !config.profile.provider || (!side && !config.tools.length)) {
+  if (!command || !isAbsolute(command) || !config.profile.model || !config.profile.provider || (!side && !config.tools.length)) {
     throw new Error('配置缺少执行器、线路或工具');
   }
 
@@ -64,7 +69,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
     ...prefix, '--profile', 'acp',
     ...patches.flatMap(path => ['--patch', path]),
     '--patch', patch,
-  ], { cwd: config.cwd ?? process.cwd(), env: side ? config.env : process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  ], { cwd: config.cwd ?? process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
   const stdout = createInterface({ input: child.stdout });
   child.stderr.resume();
 
@@ -95,8 +100,25 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
     resolve();
   }));
   let sessionId = '';
-  type ActiveTurn = { text: string; interrupted?: string };
+  type ActiveTurn = { text: string; pending?: string; interrupted?: string };
   let turn: ActiveTurn | undefined;
+  // A credential may straddle two ACP chunks. Keep an unfinished prefix out of the stream.
+  function append(active: ActiveTurn, chunk: string, flush = false) {
+    const text = hide((active.pending ?? '') + chunk);
+    let end = text.length;
+    if (!flush) for (const secret of secrets) {
+      if (!secret) continue;
+      const from = Math.max(0, text.length - secret.length + 1);
+      for (let i = text.indexOf(secret[0]!, from); i >= 0 && i < end; i = text.indexOf(secret[0]!, i + 1)) {
+        if (secret.startsWith(text.slice(i))) { end = i; break; }
+      }
+    }
+    active.pending = text.slice(end);
+    if (end === 0) return;
+    const safe = text.slice(0, end);
+    active.text += safe;
+    emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: safe } } });
+  }
   stdout.on('line', line => {
     let frame: Result;
     try { frame = dshRecord(JSON.parse(line)); } catch { return; }
@@ -116,8 +138,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
           turn.text += content.text.slice(0, config.limit - turn.text.length);
           return;
         }
-        turn.text += content.text;
-        emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: content.text } } });
+        append(turn, content.text);
       } else if (side) {
         return;
       } else if (update.sessionUpdate === 'tool_call') {
@@ -151,7 +172,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
   try {
     const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
     if (!dshLeadHandshake(init)) throw new Error('dsh 缺少已核验的负责人协议');
-    const imageInput = dshRecord(dshRecord(init.agentCapabilities).promptCapabilities).image === true;
+    const imageInput = config.profile.image === true && dshRecord(dshRecord(init.agentCapabilities).promptCapabilities).image === true;
     const workspace = side ? {
       cwd: config.cwd, mcpServers: [], _meta: { tychoLead: { version: 1, sideAsk: true, tools: [] } },
     } : {
@@ -183,7 +204,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       turn = { text: '' };
       const end = await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: config.question }] });
       if (end.stopReason !== 'end_turn') throw new Error('临时追问未确认完成');
-      return turn.text;
+      return hide(turn.text);
     }
     if (!inputs) throw new Error('缺少负责人输入');
     emit({
@@ -218,6 +239,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       turn = current;
       try {
         const end = await rpc('session/prompt', { sessionId, prompt: blocks });
+        append(current, '', true);
         const cancelled = end.stopReason === 'cancelled';
         if (current.interrupted !== undefined) control(current.interrupted, cancelled);
         if (end.stopReason === 'end_turn' && current.interrupted === undefined) {
@@ -267,10 +289,8 @@ if (import.meta.main) {
   const file = process.argv[process.argv.indexOf('--config') + 1];
   try {
     if (process.argv.includes('--side-ask')) {
-      const found = launchOf([DSH_LEAD_COMMAND], process.env);
-      if (found.verbatim) throw new Error('缺少可直接启动的侧问命令');
-      const { question, profile } = JSON.parse(readFileSync(0, 'utf8'));
-      const answer = await dshSideAsk({ question, profile, argv: [found.command, ...found.args],
+      const { question, profile, argv } = JSON.parse(readFileSync(0, 'utf8'));
+      const answer = await dshSideAsk({ question, profile, argv,
         cwd: process.cwd(), env: process.env, limit: 32_000, timeoutMs: 80_000 });
       process.stdout.write(JSON.stringify(answer));
     } else {

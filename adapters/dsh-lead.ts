@@ -1,9 +1,13 @@
-import { join } from 'node:path';
+import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Launch } from '../node/launch.ts';
+import { checkLeadRouteLaunchPolicy, LeadRouteError, verifyLeadRouteProjection, type LeadRoute } from '../shared/lead-route.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { parseLeadStreamJson } from './claude.ts';
-import { dshCredential, dshProvider } from './dsh-provider.ts';
-import { bridgeLead } from './lead-launch.ts';
+import { dshCredential, dshLeadSelection, dshProvider, dshWorkerProvider } from './dsh-provider.ts';
+import { bridgeLead, type LeadLaunchContext } from './lead-launch.ts';
 import type { Provider, Tier } from './types.ts';
 import type { SideAskDriver } from './side-ask.ts';
 
@@ -11,12 +15,17 @@ export const DSH_LEAD_COMMAND = 'dsh-lead-preview';
 const bridge = 'router-dsh.ts';
 const variable = dshCredential({ provider: { line: 'custom' } }).variable;
 
+function credential(token: string | undefined, preview: boolean) {
+  if (!token || typeof token !== 'string' || !token.trim()) throw new LeadRouteError('invalid_structure');
+  // The relay ignores this public placeholder. Never give the candidate a provider credential.
+  return preview ? 'tycho-loopback' : token;
+}
+
 function environment(source: NodeJS.ProcessEnv, home?: string) {
   if (!home) throw new Error('缺少负责人隔离目录');
   const env = Object.fromEntries(Object.entries(source).filter(([name]) =>
     /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|TMP|TEMP|TMPDIR|LANG|LC_ALL|TYCHO_ROUTER_MARKER)$/i.test(name)));
-  // The relay ignores this public placeholder. Never give the candidate a provider credential.
-  return { ...env, [variable]: 'tycho-loopback', HOME: home, USERPROFILE: home,
+  return { ...env, HOME: home, USERPROFILE: home,
     DSH_HOME: join(home, 'dsh'), DSH_AGENTS_HOME: join(home, 'agents') };
 }
 
@@ -34,8 +43,17 @@ function selection(tier?: Tier) {
   if (fields?.provider === 'tycho' && fields.model) return fields;
 }
 
-// A URL alone cannot identify a protocol and catalog. Bind both peers to the same
-// immutable declarations before launch. No account discovery or mutable URL cache.
+// Only the isolated preview needs to resolve a shim. The locator itself reads
+// ADAPTERS, so defer its load until registration is complete.
+function previewCommand() {
+  const { launchOf } = createRequire(import.meta.url)('../node/launch.ts') as typeof import('../node/launch.ts');
+  const found = launchOf([DSH_LEAD_COMMAND], process.env);
+  if (found.verbatim || !isAbsolute(found.command)) throw new LeadRouteError('invalid_structure');
+  return [found.command, ...found.args];
+}
+
+// A URL alone cannot identify a protocol and catalog. Preview only accepts
+// distinct, prebound loopback fixtures and never consumes a managed route.
 export function dshLeadDrivers(lines: readonly Provider[]) {
   const routes = new Map<string, Provider>();
   for (const line of lines) {
@@ -43,47 +61,9 @@ export function dshLeadDrivers(lines: readonly Provider[]) {
     if (routes.has(url)) throw new Error('回环验收地址重复');
     routes.set(url, provider);
   }
-  function profile(url?: string, model?: string, effort?: string) {
-    const provider = url && routes.get(url);
-    const selected = provider && dshProvider.models(provider)?.find(row => row.id === model);
-    if (!provider || !model || !selected || (effort && !selected.efforts?.includes(effort))) {
-      throw new Error('负责人线路、模型或强度未通过核对');
-    }
-    // A new attempt must be authorized and recorded by the Host. The SDK otherwise retries five times.
-    const patch = dshProvider.config({ ...provider, more: 'retryPolicy: { mode: normal, maxRetries: 0 }' });
-    return { provider: dshProvider.route(provider), model, effort, patches: [patch.text] };
-  }
-  const lead = bridgeLead({
-    bridge, managedHomeTag: 'router', locateCommand: () => [DSH_LEAD_COMMAND],
-    credentialEnvVar: () => variable,
-    parseLine(line) {
-      const events = parseLeadStreamJson(line);
-      if (!events.some(event => event.kind === 'diagnostic' && event.level === 'fatal')) return events;
-      const result = dshRecord(JSON.parse(line));
-      if (result.error_kind !== 'transient_network' || result.tool_activity !== false) return events;
-      return events.map(event => event.kind === 'diagnostic' ? { ...event, cause: 'network' as const } : event);
-    },
-  }, input => {
-    if (input.access !== 'readonly' || !input.token) throw new Error('负责人候选仅允许托管的只读验收');
-    return environment(input.env, input.managedHome);
-  }, input => ({ cwd: input.cwd, profile: profile(input.baseUrl, input.model, input.effort) }));
-  const sideAsk: SideAskDriver = {
-    buildLaunch({ workDir, prompt, baseUrl, tier, secret }) {
-      const selected = selection(tier);
-      if (!secret || !selected) throw new Error('侧问缺少已核实的托管线路');
-      return { command: process.execPath, args: [fileURLToPath(new URL('../service/' + bridge, import.meta.url)), '--side-ask'],
-        env: environment(process.env, workDir),
-        stdin: JSON.stringify({ question: prompt, profile: profile(baseUrl, selected.model, selected.effort || undefined) }) };
-    },
-    parseOutput(stdout) {
-      try {
-        const answer: unknown = JSON.parse(stdout);
-        return typeof answer === 'string' ? answer.trim() : '';
-      } catch { return ''; }
-    },
-  };
+  let pinned: string[] | undefined;
   return {
-    lead, sideAsk,
+    ...drivers(() => [...(pinned ??= previewCommand())], routes),
     providerBaseUrl(input: Provider | undefined) {
       const { url, provider } = checked(input);
       if (JSON.stringify(routes.get(url)) !== JSON.stringify(provider)) throw new Error('负责人验收线路不匹配');
@@ -93,6 +73,120 @@ export function dshLeadDrivers(lines: readonly Provider[]) {
       return selection(tier) ? undefined : '请在托管线路上明确选择负责人模型';
     },
   };
+}
+
+// Input is the trusted installer's resolved launch, never user settings or a
+// command supplied by the node protocol. Path checks do not attest an install.
+export function dshManagedLeadDrivers(verified?: Launch) {
+  const bound = verified && [verified.command, ...verified.args];
+  const files = [...(bound ?? []), ...(verified?.found === undefined ? [] : [verified.found])];
+  if (verified && (verified.verbatim !== false || verified.args.length > 1 ||
+      files.some(path => typeof path !== 'string' || !isAbsolute(path) || /^(?:dsh|dsh-lead-preview)(?:\..*)?$/i.test(basename(path))))) {
+    throw new LeadRouteError('invalid_structure');
+  }
+  return {
+    ...drivers(() => {
+      if (!bound) throw new LeadRouteError('route_required');
+      try {
+        if (!files.every(path => statSync(path).isFile())) throw new LeadRouteError('invalid_structure');
+      } catch { throw new LeadRouteError('invalid_structure'); }
+      return [...bound];
+    }),
+    provider: bound ? dshProvider : dshWorkerProvider,
+    checkRouterTier(tier: Tier) {
+      try { dshLeadSelection(tier); return undefined; }
+      catch { return new LeadRouteError('tier_mismatch').message; }
+    },
+  };
+}
+
+function managedProvider(route: LeadRoute | undefined, baseUrl: string | undefined, tier: Tier) {
+  if (baseUrl === null) throw new LeadRouteError('ambiguous_route_source');
+  const policy = checkLeadRouteLaunchPolicy({ requiresRouteV1: true, expectedExecutor: 'dsh', route, legacyBaseUrl: baseUrl });
+  if (!policy.ok) throw new LeadRouteError(policy.code);
+  if (policy.value.mode !== 'v1') throw new LeadRouteError('route_required');
+  const received = policy.value.route;
+  const exact = verifyLeadRouteProjection(received, dshProvider.leadRouteV1(received.provider, tier),
+    { expectedExecutor: 'dsh' });
+  if (!exact.ok) throw new LeadRouteError(exact.code);
+  return exact.value.provider;
+}
+
+function drivers(locateCommand: () => string[], preview?: ReadonlyMap<string, Provider>) {
+  function profile(input: Pick<LeadLaunchContext, 'route' | 'baseUrl'>, model?: string, effort?: string, tier?: Tier) {
+    let provider: Provider;
+    if (preview) {
+      if (input.route !== undefined) throw new LeadRouteError('route_unexpected');
+      const found = input.baseUrl && preview.get(input.baseUrl);
+      if (!found) throw new LeadRouteError('route_required');
+      provider = found;
+    } else {
+      if (typeof model !== 'string' || !model || (effort !== undefined && (typeof effort !== 'string' || !effort))) {
+        throw new LeadRouteError('tier_mismatch');
+      }
+      // LeadLaunchContext already contains the parsed selection. Round-trip it
+      // through the same form as side ask instead of admitting arbitrary YAML.
+      const fields = { provider: dshProvider.route({ line: 'custom' }), model, effort: effort ?? '' };
+      const selected = tier ?? { kind: 'content', text: PATCH_LIST.render(fields, '') };
+      const parsed = dshLeadSelection(selected);
+      if (parsed.model !== model || parsed.effort !== fields.effort) throw new LeadRouteError('tier_mismatch');
+      provider = managedProvider(input.route, input.baseUrl, selected);
+    }
+    const selected = dshProvider.models(provider)?.find(row => row.id === model);
+    if (!model || !selected || (effort && !selected.efforts?.includes(effort))) {
+      throw new LeadRouteError('tier_mismatch');
+    }
+    // A new attempt must be authorized and recorded by the Host. The SDK otherwise retries five times.
+    const patch = dshProvider.config({ ...provider, more: 'retryPolicy: { mode: normal, maxRetries: 0 }' });
+    return { provider: dshProvider.route(provider), model, effort, image: selected.multimodal === true, patches: [patch.text] };
+  }
+  const transport = bridgeLead({
+    bridge, managedHomeTag: 'router', locateCommand,
+    credentialEnvVar: () => variable,
+    parseLine(line) {
+      const events = parseLeadStreamJson(line);
+      if (!events.some(event => event.kind === 'diagnostic' && event.level === 'fatal')) return events;
+      const result = dshRecord(JSON.parse(line));
+      if (result.error_kind !== 'transient_network' || result.tool_activity !== false) return events;
+      return events.map(event => event.kind === 'diagnostic' ? { ...event, cause: 'network' as const } : event);
+    },
+  }, input => {
+    if (input.access !== 'readonly') throw new LeadRouteError('invalid_structure');
+    if (preview && input.route !== undefined) throw new LeadRouteError('route_unexpected');
+    if (!preview) {
+      const argv = locateCommand();
+      if (input.argv.length !== argv.length || argv.some((part, i) => part !== input.argv[i])) {
+        throw new LeadRouteError('invalid_structure');
+      }
+    }
+    return environment(input.env, input.managedHome);
+  }, input => ({ cwd: input.cwd, profile: profile(input, input.model, input.effort) }));
+  const lead = {
+    ...transport,
+    buildLaunch(input: LeadLaunchContext) {
+      const plan = transport.buildLaunch(input);
+      plan.env[variable] = credential(input.token, !!preview);
+      return plan;
+    },
+  };
+  const sideAsk: SideAskDriver = {
+    buildLaunch(input) {
+      const selected = preview ? selection(input.tier) : input.tier && dshLeadSelection(input.tier);
+      if (!selected) throw new LeadRouteError('tier_mismatch');
+      const active = profile(input, selected.model, selected.effort || undefined, input.tier);
+      const argv = locateCommand();
+      return { command: process.execPath, args: [fileURLToPath(new URL('../service/' + bridge, import.meta.url)), '--side-ask'],
+        env: { ...environment(process.env, input.workDir), [variable]: credential(input.secret, !!preview) },
+        stdin: JSON.stringify({ question: input.prompt, profile: active, argv }) };
+    },
+    parseOutput(stdout) {
+      try {
+        const answer: unknown = JSON.parse(stdout);
+        return typeof answer === 'string' ? answer.trim() : '';
+      } catch { return ''; }
+    },
+  };
+  return { lead, sideAsk };
 }
 
 export function dshRecord(value: unknown): Record<string, unknown> {
