@@ -7832,7 +7832,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const hasQueuedInput = outcome.exitKind === 'interrupted' && isOrdinary
               && db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
             if (hasQueuedInput) {
-              worker.onInputEntryQueued(task.id, 'held');
+              worker.onInputEntryQueued(task.id, 'ready');
               moveTask(task.id, 'queued');
               writeChange(db, 'task.auto_continue', RUNNER, refs, { reason: 'interrupted_with_queued_input' });
             } else {
