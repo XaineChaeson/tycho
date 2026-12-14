@@ -17,7 +17,7 @@ import type { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
@@ -323,7 +323,11 @@ test('Windows 启动：经 cmd 的命令行原样交出去，不让 C runtime �
 });
 
 test('Windows 真实启动：找到已安装程序并执行', { skip: process.platform !== 'win32' }, async () => {
-  const result = await shellRun(['where.exe', 'where.exe'], 6000);
+  // Scope PATH to System32 so where.exe does not walk dozens of unrelated CI toolchain directories.
+  const system32 = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+  const result = await shellRun(['where.exe', 'where.exe'], 6000, 'win32', {
+    env: { ...process.env, PATH: system32 },
+  });
   assert.equal(result.code, 0, result.failure ?? result.stderr);
   assert.match(result.stdout, /where\.exe/i);
 });

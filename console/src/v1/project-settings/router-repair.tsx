@@ -245,7 +245,9 @@ export function RouterRepair(target: Target) {
     return isError || !data?.admission || data.admission.host_block || data.admission.unverified_by_machine[machine.id];
   };
   const key = jobKey(machine.id, executor);
-  const current = fleet.data?.active_by_slot?.[slotKey(machine.uid, executor)] ?? fleet.data?.active_by_key?.[key];
+  const slot = slotKey(machine.uid, executor);
+  const activeOf = (status: ExecutorFleetStatus | undefined) => status?.active_by_slot?.[slot] ?? status?.active_by_key?.[key];
+  const current = activeOf(fleet.data);
   const job = current?.machine_uid === machine.uid ? current : undefined;
   // The ref invalidates an in-flight read synchronously, even before React renders the cancellation.
   const intent = useRef<string | null>(null);
@@ -274,7 +276,7 @@ export function RouterRepair(target: Target) {
       if (!onlineManager.isOnline()) return;
       // The POST includes a snapshot. A concurrent read or invalidation takes precedence.
       const status = answer?.status;
-      const running = status?.active_by_key?.[key];
+      const running = activeOf(status);
       if (before?.fetchStatus === 'idle' && !before.isInvalidated && before === client.getQueryState(executorUpdatesQuery.queryKey)
         && status?.admission && running?.state === 'updating' && bound(running) && running.id === answer?.queued?.[0]?.id)
         client.setQueryData(executorUpdatesQuery.queryKey, status);
@@ -329,7 +331,7 @@ export function RouterRepair(target: Target) {
       if (!active) return;
       const at = intent.current;
       intent.current = null;
-      if (!ok || !at || blocked() || updates.getCurrentResult().data?.active_by_key[key] !== job ||
+      if (!ok || !at || blocked() || activeOf(updates.getCurrentResult().data) !== job ||
         !queued || receipt.queued.length !== 1 || !receipt.authorize_once ||
         receipt.authorize_job !== job.id || !bound(queued) || !job.updated || job.method !== plan.method ||
         !job.install_report_at || !(Date.parse(job.install_report_at) > Date.parse(at)) || !onlineManager.isOnline()) return setOpen();
