@@ -17,7 +17,8 @@ export function awaitingRelease(host: string | undefined, poll: { facts: NodeFac
 }
 
 export function startsWork(kind: NodeCommand['kind']): boolean {
-  return kind === 'prepare_capture' || kind === 'prepare' || kind === 'start' || kind === 'lead_turn_start';
+  return kind === 'prepare_capture' || kind === 'prepare' || kind === 'start' || kind === 'lead_turn_start'
+    || kind === 'apply_executor_update' || kind === 'executor_assist';
 }
 
 // What a client reports about the version it runs (docs/design/nodes.md §1.4). Frozen shape

@@ -23,14 +23,14 @@ runs:
       run: npm run docs:check
     - name: Build the publication and isolated Console
       shell: bash
-      run: /usr/bin/time -f '[publication] build %e s' npm run docs:site
+      run: /usr/bin/time -f '[publication] build %e s' bash scripts/ci-loopback.sh npm run docs:site
     - name: Install browser for publication checks
       shell: bash
       working-directory: site
       run: /usr/bin/time -f '[publication] browser install %e s' npx --no-install playwright install --with-deps chromium
     - name: Verify this static output under /tycho/
       shell: bash
-      run: /usr/bin/time -f '[publication] browser gates %e s' npm --prefix site run check
+      run: /usr/bin/time -f '[publication] browser gates %e s' bash scripts/ci-loopback.sh npm --prefix site run check
     - name: Measure the verified output
       shell: bash
       run: du -sb site/dist site/dist/demo site/dist/pagefind | tee -a "$GITHUB_STEP_SUMMARY"

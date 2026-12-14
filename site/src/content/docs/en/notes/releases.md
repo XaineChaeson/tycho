@@ -13,6 +13,8 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+[The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
+
 ## v1.6.5
 
 **Reuse a ZIP from an earlier task.** Even if the task was later abandoned and the original machine retired, an authorized lead can [save a registered file and attach it by ID](/tycho/en/how/trace-run/#reuse-file) while the Host still has it. Pick the successful run and full path to distinguish files with the same name. The copy survives cleanup of the original. A missing or changed copy puts the new task on hold before launch.
@@ -112,3 +114,9 @@ In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota pr
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
+
+## Why accounts and machines have separate controls
+
+In an isolated Edge session with a 390 × 844 mobile viewport and a 20 px minimum font, we gave one project 39 machine logins representing nine synthetic identities, a worker-only login and an inheritance option. The v1.6.0 selector listed 50 options, including both subscriptions and their members. The revised selector listed 11, covering nine subscriptions, inheritance and one saved pin requiring attention.
+
+With individual members behind **Pin a login**, switching locations leaves one question to check. Can that machine use the selected identity? This experiment counts choices. Authorization latency and execution speed require separate measurements.

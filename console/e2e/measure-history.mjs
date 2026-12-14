@@ -1,4 +1,5 @@
 // Compare built revisions without borrowing a running Host, user data or vendor sessions.
+import './browser-policy.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, loadavg, cpus, release } from 'node:os';

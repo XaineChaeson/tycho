@@ -41,7 +41,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type { Adapter } from '../adapters/types.ts';
 import { createClient, factsOf, identityOf, writeToken } from '../node/client.ts';
@@ -1612,15 +1612,20 @@ test('§11 故障 7：旧包副本 ledger.before-v67.db 回退与 restoreBackup 
   const backupCopy = join(root, 'backup-v66.db');
   copyFileSync(beforeV67Path, backupCopy);
 
-  // 7A. `restoreBackup` crashes BEFORE replace -> live v67 ledger untouched, zero restore marker.
+  // A v66 restore is allowed only in a separate location. The newly written project survives both faults.
+  assert.throws(() => restoreBackup(dataDir,backupCopy), /旧版备份/);
+  const recovery = join(root,'recovery');
+  const restoredPath = join(recovery,'ledger.db');
+  // 7A. A crash before replace leaves the recovery destination empty.
   assert.throws(
-    () => restoreBackup(dataDir, backupCopy, {
+    () => restoreBackup(recovery, backupCopy, {
       beforeReplace() {
         throw new Error('injected crash before replace');
       },
     }),
     /injected crash before replace/,
   );
+  assert.equal(existsSync(restoredPath), false);
   {
     const live = openLedger(liveLedgerPath);
     try {
@@ -1633,7 +1638,7 @@ test('§11 故障 7：旧包副本 ledger.before-v67.db 回退与 restoreBackup 
 
   // 7B. `restoreBackup` crashes AFTER replace -> restored v66 copy is upgraded to v67 and sealed paused.
   assert.throws(
-    () => restoreBackup(dataDir, backupCopy, {
+    () => restoreBackup(recovery, backupCopy, {
       afterReplace() {
         throw new Error('injected crash after replace');
       },
@@ -1641,9 +1646,9 @@ test('§11 故障 7：旧包副本 ledger.before-v67.db 回退与 restoreBackup 
     /injected crash after replace/,
   );
   {
-    const restored = openLedger(liveLedgerPath);
+    const restored = openLedger(restoredPath);
     try {
-      assert.equal(verifySnapshot(liveLedgerPath).get('schema_version'), String(SCHEMA_VERSION));
+      assert.equal(verifySnapshot(restoredPath).get('schema_version'), String(SCHEMA_VERSION));
       assert.equal(restored.dispatchConditions().paused, true, '恢复后必须处于暂停状态');
       assert.ok(restored.getRestore() !== null, '恢复后必须带 setting.restore 清点标记');
       assert.equal(restored.getTask('t-v66-q').state, 'held');

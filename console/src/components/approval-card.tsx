@@ -271,7 +271,10 @@ export function ApprovalCard({
     if (!beginSubmit(card.id)) return;
     setFailure(null);
     try {
-      const response = await post(`/api/approvals/${card.id}/answer`, { answers });
+      const response = await post(`/api/approvals/${card.id}/answer`, {
+        answers,
+        ...(card.task_model_version != null ? { expected_model_version: card.task_model_version } : {}),
+      });
       for (let i = 0; i < card.questions.length; i += 1) {
         drafts.delete(`${card.id}:${i}`);
       }
@@ -339,7 +342,10 @@ export function ApprovalCard({
     if (!beginSubmit(card.id)) return;
     setFailure(null);
     try {
-      const response = await post(`/api/approvals/${card.id}/override`, { answers });
+      const response = await post(`/api/approvals/${card.id}/override`, {
+        answers,
+        ...(card.task_model_version != null ? { expected_model_version: card.task_model_version } : {}),
+      });
       for (let i = 0; i < card.questions.length; i += 1) {
         drafts.delete(`override:${card.id}:${i}`);
       }
@@ -360,6 +366,7 @@ export function ApprovalCard({
     } catch (error) {
       if (isAbortError(error)) return;
       setFailure(messageOf(error));
+      if (error instanceof ApiError && error.status === 409) calibrate();
     } finally {
       endSubmit(card.id);
     }

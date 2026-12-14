@@ -2,7 +2,7 @@
 import {existsSync,lstatSync,readFileSync,rmSync} from 'node:fs';
 import { lstat, mkdir, rename, writeFile } from 'node:fs/promises';
 import {join} from 'node:path';
-import {ADAPTERS} from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import {normalizeCaptureSpec,normalizeOutputPolicy} from '../shared/node-output.ts';
 import type { CaptureSpec, OutputCapacity, OutputExternalUsage, OutputPolicy, OutputReference } from '../shared/node-output.ts';
 import {inventoryIssue} from './output-inventory.ts';
@@ -28,7 +28,7 @@ export function outputMetadata(dataDir:string,runDir:string):{executor:string;ca
  const file=join(boxOf(dataDir,runDir).runDir,'snapshot','output.json');
  if(!existsSync(file))return undefined;
  const value=JSON.parse(readFileSync(file,'utf8')) as {executor?:unknown;capture?:unknown};
- if(typeof value.executor!=='string'||!ADAPTERS[value.executor]?.resultReader)throw new Error('输出采集执行器未知或需升级');
+ if(typeof value.executor!=='string'||!registeredAdapter(value.executor)?.resultReader)throw new Error('输出采集执行器未知或需升级');
  return {executor:value.executor,capture:normalizeCaptureSpec(value.capture)};
 }
 export function captureController(dataDir: string, nodeId: string, procs: HostProcesses, log = (line: string) => console.error(line)) {
@@ -289,7 +289,7 @@ export async function openCapture(dataDir:string,nodeId:string,runDir:string,sou
  const lease=await pool.lease(source,boxOf(dataDir,runDir).relative);
  if(!lease)throw new Error('输出预留不存在或已释放，未启动');
  const writer=await openOutputWriter(lease),limit=meta.capture.result_bytes;
- let reader=ADAPTERS[meta.executor]!.resultReader!({recordBytes:limit,stateBytes:limit,stderrBytes:limit});
+ let reader=registeredAdapter(meta.executor)!.resultReader!({recordBytes:limit,stateBytes:limit,stderrBytes:limit});
  let failure:string|undefined;
  return {
   feed(stream:'stdout'|'stderr',bytes:Uint8Array){

@@ -346,8 +346,6 @@ test('project retention and dispatch have independent inclusive byte and count c
 });
 
 test('MCP imports remain mandatory between queue admission and freezing, without blocking other tasks', async t => {
-  const f = fixture(t);
-  f.ledger.close();
   const adapter = workerAdapter({});
   const produce = `
     import { mkdirSync, writeFileSync } from 'node:fs';
@@ -358,8 +356,10 @@ test('MCP imports remain mandatory between queue admission and freezing, without
     }
     await import(process.argv[2]);`;
   adapter.launch = () => ({ argv: [process.execPath, '--input-type=module', '-e', produce, ARTIFACTS_PLACEHOLDER, pathToFileURL(FAKE).href], env: {} });
-  const b = await bench(t, {}, { dataDir: f.dir, adapters: { claude: adapter } }, { hold: true });
-  writeTokenFile(f.dir, 't1', 'token-t1');
+  // Let the bench close SQLite before its own directory is removed on Windows.
+  const b = await bench(t, {}, { adapters: { claude: adapter } }, { hold: true });
+  const f = { ...fixture(t), dir: b.hostDataDir };
+  f.ledger.close();
   const { ledger, runner, settings } = b.host;
   const { projectId, taskId } = b;
   ledger.queueTask(taskId, USER);

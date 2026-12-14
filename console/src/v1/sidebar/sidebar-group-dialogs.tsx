@@ -7,10 +7,11 @@ import { Field } from '@/components/bits';
 import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { SidebarProject } from '@/lib/queries';
+import { focusInvoker } from '../use-navigation-drawer';
 import { V1Button, V1ConfirmDialog } from '../primitives.tsx';
 
 export type SidebarGroupDialogState =
-  | { kind: 'create' }
+  | { kind: 'create'; trigger: HTMLElement }
   | { kind: 'create-and-assign'; agent: SidebarProject }
   | { kind: 'rename'; from: string };
 
@@ -100,6 +101,12 @@ export function SidebarGroupNameDialog({
       {state ? (
         <DialogContent
           container={container}
+          onCloseAutoFocus={event => {
+            if (state.kind === 'create') {
+              event.preventDefault();
+              focusInvoker(state.trigger, t('v1.shell.openNav'));
+            }
+          }}
           title={title}
           description={description}
           className="max-w-[380px]"

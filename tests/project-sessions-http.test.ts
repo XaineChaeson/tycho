@@ -7,6 +7,7 @@
 // messages or letting an earlier segment be written to; "新话题" not taking effect for what is
 // queued; giving waiting messages a project being half done or moving one already taken; and the
 // tools listed for a process with choices of another project, or for a token of no process.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
@@ -114,6 +115,27 @@ test('a project\'s conversation shows one segment, only the current one is writa
   assert.equal((await get(`/api/projects/${f.projectId}/conversation?segment=nope`)).status, 404);
   const rows = f.peek<{ action: string }>(`SELECT action FROM change WHERE action = 'router.segment' ORDER BY seq`);
   assert.equal(rows.length, 2);
+});
+
+test('only the current conversation reports its own selection, including before its first segment', async t => {
+  const { f, get, post } = await consoleApp(t);
+  const base = '/api/projects/' + f.projectId;
+  const lead = f.ledger.createLead(f.projectId, { name: '分管', charter: '核对' }, USER);
+  const choice = { executor: 'claude', model: 'fixture-B' };
+  const meta = async (scope = '') => json(await get(base + '/conversation?meta_only=1' + scope));
+  const before = await meta('&lead=' + lead.id);
+  assert.deepEqual([before.segment, before.model_selection, before.model_selection_version], [null, null, 0]);
+  f.ledger.setRouterModel(f.projectId, lead.id, choice, USER);
+  assert.equal((await meta()).model_selection, null);
+  const first = await meta('&lead=' + lead.id);
+  const segment = f.ledger.ensureSegment(f.projectId, lead.id);
+  assert.deepEqual([first.segment, first.model_selection, first.model_selection_version], [segment.id, choice, 1]);
+  const read = async () => json(await get(base + '/chat-model?lead=' + lead.id));
+  assert.equal((await read()).topic, segment.id);
+  const next = await json(await post(base + '/new-topic', { lead_id: lead.id }));
+  assert.deepEqual([next.model_selection, next.model_selection_version, (await read()).topic], [null, 0, next.segment.id]);
+  assert.equal((await meta('&lead=' + lead.id)).model_selection, null);
+  assert.equal('model_selection' in await meta('&segment=' + segment.id + '&lead=' + lead.id), false);
 });
 
 test('the tools listed are the asking process\'s project\'s, and a token of no process lists nothing', async (t) => {

@@ -92,6 +92,7 @@ export function formatApprovalCard(card: ApprovalCard) {
     task_id: card.task_id,
     task_title: card.task_title,
     task_state: card.task_state,
+    task_model_version: card.task_model_version ?? null,
     // A project's conversation & Decision Board read project_id and project_name directly.
     project_id: card.project_id,
     project_name: card.project_name ?? null,

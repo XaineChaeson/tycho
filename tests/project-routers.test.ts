@@ -14,6 +14,7 @@
 // out of the Workers' sight; and a turn that failed for want of the pipe being put back as if
 // the resume had been refused.
 // The CLI is tests/fake-claude.mjs; the process search and the kill are this platform's own.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
@@ -226,17 +227,21 @@ test('a project login override survives an unusable service default and can chan
 });
 
 test('a project keeps using the chosen login but drops its old context after that login changes owner', options, async (t) => {
-  let generation = 'old-owner';
   const { host, f, say, settled } = setup(t, {
-    projectBinding: () => generation,
-    launchWith: async () => ({ claude: [process.execPath, FAKE], account: 'chosen', loginGeneration: generation }),
+    projectBinding: () => f.ledger.quotaGeneration(account),
+    launchWith: async () => ({ claude: [process.execPath, FAKE], account, loginGeneration: f.ledger.quotaGeneration(account) }),
   });
+  const account = f.login.login.id;
+  f.ledger.noteMachineIdentity(account, { quotaOwner: 'old-owner' });
+  const original = f.ledger.quotaGeneration(account);
+  assert.ok(original);
   await host.start(1);
   const first = say(f.projectId, '切换前');
   host.kick();
   assert.equal(await settled(first), 'processed');
   const context = f.ledger.currentContext(f.projectId)!;
-  generation = 'new-owner';
+  f.ledger.noteMachineIdentity(account, { quotaOwner: 'new-owner' });
+  assert.notEqual(f.ledger.quotaGeneration(account), original);
   const second = say(f.projectId, '本机换号后');
   host.kick();
   assert.equal(await settled(second), 'processed');

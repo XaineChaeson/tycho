@@ -293,7 +293,11 @@ test('Wave 2G shared zoom lightbox (390px touch + 1920px desktop) and multi-roun
     await expect.poll(() => scroller.evaluate((el) =>
       el.scrollTop > 0 && el.scrollTop === el.scrollHeight - el.clientHeight,
     )).toBe(true);
+    // Bring the thumbnail fully clear of the sticky header before measuring scrollBefore so
+    // Playwright's pre-click scrollIntoViewIfNeeded does not masquerade as lightbox scroll bleed.
+    await firstThumb.scrollIntoViewIfNeeded();
     const scrollBefore = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBefore).toBeGreaterThan(0);
 
     await firstThumb.click();
     const dialog = mobile.locator('dialog[data-slot="image-lightbox"][open]');

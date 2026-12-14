@@ -62,6 +62,7 @@ export function TaskBrief({
   inputs = [],
   round,
   hideQueued = false,
+  showQueuedModel = false,
 }: {
   task: Task;
   run: Run | null;
@@ -69,6 +70,7 @@ export function TaskBrief({
   inputs?: readonly TaskInput[];
   round: number;
   hideQueued?: boolean;
+  showQueuedModel?: boolean;
 }) {
   const { t } = useI18n();
   const copy = useWorkCopy();
@@ -158,7 +160,7 @@ export function TaskBrief({
         <div data-slot="task-brief-inputs" className="grid min-w-0 gap-2">
           {primaryInputs.map((input) => (
             input.state === 'queued'
-              ? <QueuedInputCard key={input.id} input={input} taskId={task.id} projectId={projectId} />
+              ? <QueuedInputCard key={input.id} input={input} taskId={task.id} projectId={projectId} showModel={showQueuedModel} />
               : <TaskInputEntry key={input.id} input={input} runs={runs} projectId={projectId} />
           ))}
           {earlierInputs.length > 0 ? (

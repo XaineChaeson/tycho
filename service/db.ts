@@ -23,7 +23,9 @@ import { RUN_VIEW_INDEXES, runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 71;
+import { V72_NEW_TABLES, V72_DDL, applyV72Migration } from './migrate-v72.ts';
+
+export const SCHEMA_VERSION = 72;
 // 70 adds the four Wave B4 placement columns to `project` (one placement model for the Project
 // Router and a lead) and no table.
 // 71 adds Wave B5's stable remote-instance identity: two `machine` columns recording what the
@@ -3292,6 +3294,7 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   // To 71: v1.4.0 Wave B5 stable remote-instance identity for elastic pools, in
   // `service/migrate-v71.ts`.
   70: (conn) => { applyV71Migration(conn, nowIso()); },
+  71: applyV72Migration,
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3487,6 +3490,7 @@ LEDGER_TABLES[70] = LEDGER_TABLES[69]!;
 
 // v71 adds two `machine` columns and no table: again the same list.
 LEDGER_TABLES[71] = [...LEDGER_TABLES[70]!, ...V71_NEW_TABLES];
+LEDGER_TABLES[72] = [...LEDGER_TABLES[71]!, ...V72_NEW_TABLES];
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.
@@ -3797,7 +3801,7 @@ function connect(path: string, readOnly: boolean, hooks: MigrationHooks = {}, op
     // been written to when its copy is taken, nor when taking it fails.
     if (version !== undefined && version < SCHEMA_VERSION && options.copyBeforeUpgrade !== false) {
       const copy = copyBeforeUpgrade(conn, path, version);
-      (options.log ?? console.error)(`升级账本前留了一份副本：${copy}（版本 ${version}，要退回旧版本程序时用它）`);
+      (options.log ?? console.error)(`升级账本前留了一份副本：${copy}（版本 ${version}，仅供隔离核对，勿覆盖升级后的写入）`);
     }
     // The writer's durability: a reader of a stopped ledger writes nothing, and an immutable
     // connection (no -wal beside the file) answers journal_mode as delete.
@@ -3971,7 +3975,7 @@ function ensureHotPathIndexes(conn: DatabaseSync): void {
 function applySchema(conn: DatabaseSync): void {
   conn.exec('BEGIN IMMEDIATE');
   try {
-    conn.exec(SCHEMA);
+    conn.exec(SCHEMA + V72_DDL);
     conn.exec(PERF_SCHEMA);
     conn.exec(HOT_PATH_INDEXES);
     beginPerfStateCoverage(conn, nowIso());
@@ -3991,10 +3995,7 @@ function hasTables(conn: DatabaseSync): boolean {
 
 function readSchemaVersion(conn: DatabaseSync): string | undefined {
   if (!conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'`).get()) return undefined;
-  const row = conn.prepare(`SELECT value_json FROM setting WHERE key = 'schema_version'`).get() as
-    | { value_json: string }
-    | undefined;
-  return row?.value_json;
+  return conn.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()?.value_json as string | undefined;
 }
 
 export interface Ctx {

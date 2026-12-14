@@ -1,5 +1,6 @@
 // Prevents AI and stale decisions inflating the badge, bulk approval of live questions,
-// and local triage actions losing their undo, keyboard, or mobile behavior.
+// local triage actions losing their undo, keyboard, or mobile behavior, and inbox search
+// placeholder contrast falling below WCAG AA in light or dark mode.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -8,6 +9,158 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 
 test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+
+interface SearchPlaceholderContrast {
+  placeholderRatio: number;
+  valueRatio: number;
+  valueVsPlaceholderDist: number;
+  placeholderColor: string;
+  placeholderOpacity: number;
+  effectiveBgHex: string;
+  effectivePlaceholderHex: string;
+  effectiveValueHex: string;
+  ariaLabel: string | null;
+  placeholder: string | null;
+}
+
+async function measureSearchPlaceholderContrast(page: Page): Promise<SearchPlaceholderContrast> {
+  return page.evaluate(() => {
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+    const parsePct = (tok: string, scale = 1) => {
+      const s = tok.trim();
+      return s.endsWith('%') ? (parseFloat(s) / 100) * scale : parseFloat(s);
+    };
+    const parseAngleDeg = (tok: string) => {
+      const s = tok.trim().toLowerCase();
+      if (s === 'none') return 0;
+      if (s.endsWith('deg')) return parseFloat(s);
+      if (s.endsWith('rad')) return (parseFloat(s) * 180) / Math.PI;
+      if (s.endsWith('grad')) return parseFloat(s) * 0.9;
+      if (s.endsWith('turn')) return parseFloat(s) * 360;
+      return parseFloat(s);
+    };
+    const linToSrgb = (c: number) => {
+      const v = clamp01(c);
+      return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    };
+    const oklabToSrgb255 = (L: number, a: number, b: number): [number, number, number] => {
+      const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+      const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+      const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+      const l = l_ * l_ * l_;
+      const m = m_ * m_ * m_;
+      const s = s_ * s_ * s_;
+      return [
+        linToSrgb(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) * 255,
+        linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) * 255,
+        linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s) * 255,
+      ];
+    };
+    const parseColor = (raw: string): [number, number, number, number] => {
+      const s = raw.trim().toLowerCase();
+      if (!s || s === 'transparent') return [0, 0, 0, 0];
+      let m = /^rgba?\((.+)\)$/.exec(s);
+      if (m) {
+        const [rgbPart, alphaPart] = m[1]!.split('/');
+        const parts = rgbPart!.trim().split(/[\s,]+/).filter(Boolean);
+        const a = alphaPart !== undefined ? parsePct(alphaPart) : parts[3] !== undefined ? parsePct(parts[3]!) : 1;
+        return [parsePct(parts[0]!, 255), parsePct(parts[1]!, 255), parsePct(parts[2]!, 255), clamp01(a)];
+      }
+      m = /^color\(srgb\s+(.+)\)$/.exec(s);
+      if (m) {
+        const [rgbPart, alphaPart] = m[1]!.split('/');
+        const parts = rgbPart!.trim().split(/\s+/).filter(Boolean);
+        const a = alphaPart !== undefined ? parsePct(alphaPart) : 1;
+        return [clamp01(parseFloat(parts[0]!)) * 255, clamp01(parseFloat(parts[1]!)) * 255, clamp01(parseFloat(parts[2]!)) * 255, clamp01(a)];
+      }
+      m = /^oklab\((.+)\)$/.exec(s);
+      if (m) {
+        const [labPart, alphaPart] = m[1]!.split('/');
+        const parts = labPart!.trim().split(/\s+/).filter(Boolean);
+        const L = parsePct(parts[0]!);
+        const a = parts[1]!.endsWith('%') ? (parseFloat(parts[1]!) / 100) * 0.4 : parseFloat(parts[1]!);
+        const b = parts[2]!.endsWith('%') ? (parseFloat(parts[2]!) / 100) * 0.4 : parseFloat(parts[2]!);
+        const alpha = alphaPart !== undefined ? parsePct(alphaPart) : 1;
+        return [...oklabToSrgb255(L, a, b), clamp01(alpha)];
+      }
+      m = /^oklch\((.+)\)$/.exec(s);
+      if (m) {
+        const [lchPart, alphaPart] = m[1]!.split('/');
+        const parts = lchPart!.trim().split(/\s+/).filter(Boolean);
+        const L = parsePct(parts[0]!);
+        const C = parts[1]!.endsWith('%') ? (parseFloat(parts[1]!) / 100) * 0.4 : parseFloat(parts[1]!);
+        const rad = (parseAngleDeg(parts[2]!) * Math.PI) / 180;
+        const alpha = alphaPart !== undefined ? parsePct(alphaPart) : 1;
+        return [...oklabToSrgb255(L, C * Math.cos(rad), C * Math.sin(rad)), clamp01(alpha)];
+      }
+      throw new Error(`Unsupported CSS color: ${raw}`);
+    };
+    const blend = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => [
+      fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+      fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+      fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+    ];
+    const luminance = ([r, g, b]: [number, number, number]) => {
+      const lin = (c: number) => {
+        const v = clamp01(c / 255);
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const ratio = (a: [number, number, number], b: [number, number, number]) => {
+      const l1 = luminance(a);
+      const l2 = luminance(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const toHex = ([r, g, b]: [number, number, number]) =>
+      '#' + [r, g, b].map(v => Math.round(clamp01(v / 255) * 255).toString(16).padStart(2, '0')).join('');
+
+    const input = document.querySelector<HTMLInputElement>('.triage-search input');
+    if (!input) throw new Error('Missing .triage-search input');
+    const chain: Element[] = [];
+    for (let cur: Element | null = input; cur; cur = cur.parentElement) chain.unshift(cur);
+    const isDark = document.documentElement.dataset.theme === 'dark'
+      || (document.documentElement.dataset.theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    let bg: [number, number, number] = isDark ? [0, 0, 0] : [255, 255, 255];
+    let ancestorOpacity = 1;
+    for (const node of chain) {
+      const cs = getComputedStyle(node);
+      const op = parseFloat(cs.opacity);
+      ancestorOpacity *= Number.isFinite(op) ? op : 1;
+      const c = parseColor(cs.backgroundColor);
+      if (c[3] > 0) bg = blend([c[0], c[1], c[2], clamp01(c[3] * ancestorOpacity)], bg);
+    }
+
+    const inputStyle = getComputedStyle(input);
+    const phStyle = getComputedStyle(input, '::placeholder');
+    const phRaw = parseColor(phStyle.color);
+    const phOpacity = Number.isFinite(parseFloat(phStyle.opacity)) ? parseFloat(phStyle.opacity) : 1;
+    const phEff = blend([phRaw[0], phRaw[1], phRaw[2], clamp01(phRaw[3] * phOpacity * ancestorOpacity)], bg);
+    const valRaw = parseColor(inputStyle.color);
+    const valEff = blend([valRaw[0], valRaw[1], valRaw[2], clamp01(valRaw[3] * ancestorOpacity)], bg);
+    return {
+      placeholderRatio: ratio(phEff, bg),
+      valueRatio: ratio(valEff, bg),
+      valueVsPlaceholderDist: Math.hypot(valEff[0] - phEff[0], valEff[1] - phEff[1], valEff[2] - phEff[2]),
+      placeholderColor: phStyle.color,
+      placeholderOpacity: phOpacity,
+      effectiveBgHex: toHex(bg),
+      effectivePlaceholderHex: toHex(phEff),
+      effectiveValueHex: toHex(valEff),
+      ariaLabel: input.getAttribute('aria-label'),
+      placeholder: input.getAttribute('placeholder'),
+    };
+  });
+}
+
+async function assertSearchPlaceholderReadable(page: Page, label: string) {
+  const m = await measureSearchPlaceholderContrast(page);
+  expect(m.ariaLabel?.trim(), `${label}: search input keeps accessible name`).toBeTruthy();
+  expect(m.placeholder?.trim(), `${label}: search input keeps placeholder`).toBeTruthy();
+  expect(m.placeholderRatio, `${label}: ::placeholder ${m.effectivePlaceholderHex} on ${m.effectiveBgHex} (${m.placeholderColor}, opacity=${m.placeholderOpacity})`).toBeGreaterThanOrEqual(4.5);
+  expect(m.valueRatio, `${label}: typed value ${m.effectiveValueHex} on ${m.effectiveBgHex}`).toBeGreaterThanOrEqual(4.5);
+  expect(m.valueVsPlaceholderDist, `${label}: typed value ${m.effectiveValueHex} stays distinguishable from placeholder ${m.effectivePlaceholderHex}`).toBeGreaterThanOrEqual(40);
+}
 
 async function capture(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
@@ -57,9 +210,11 @@ test('inbox triages real blockers, samples AI decisions and restores batch actio
     await expect(box(/已结束的灰度演练|安排回退演练/)).toHaveCount(0);
     const surface = page.locator('[data-slot="v1-inbox-page"]');
     const lightBackground = await surface.evaluate(el => getComputedStyle(el).backgroundColor);
+    await assertSearchPlaceholderReadable(page, 'inbox-1920-light');
     await capture(page, '01-grouped-1920-light');
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(surface).not.toHaveCSS('background-color', lightBackground);
+    await assertSearchPlaceholderReadable(page, 'inbox-1920-dark');
     await capture(page, '08-grouped-1920-dark');
 
     await box(/确认发布窗口/).check();
@@ -354,6 +509,7 @@ test('keyboard bulk selection keeps checkbox, focus ring and row visible without
       for (const theme of ['light', 'dark'] as const) {
         await page.setViewportSize(vp);
         await page.emulateMedia({ colorScheme: theme });
+        if (vp.width === 390) await assertSearchPlaceholderReadable(page, `inbox-dense-390-20px-${theme}`);
         await page.evaluate(() => {
           const scroller = document.querySelector<HTMLElement>('.triage-scroll')!;
           scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - 36;

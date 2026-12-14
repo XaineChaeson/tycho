@@ -20,9 +20,24 @@ test('every route retains its position, method, path, audience and authenticatio
   const { http } = await consoleApp(t);
   const additions = [
     { method: 'POST', path: '/api/provider-probe', outside: false, auth: 'token' },
+    // Desktop device identity, session binding, in-app execution opt-in, and private runtime download.
+    { method: 'GET', path: '/api/desktop/device', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/desktop/devices', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/bind/challenge', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/bind/complete', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/device/action-ticket', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/device/link-existing', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/device/disable', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/devices/:id/revoke', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/desktop/runtime/info', outside: true, auth: 'anonymous' },
+    { method: 'POST', path: '/api/desktop/runtime/package', outside: true, auth: 'anonymous' },
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/executors/assist/trust', outside: true, auth: 'login' },
+    { method: 'PUT', path: '/api/executors/assist/trust', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/machines/replacement/preview', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/machines/replacement/apply', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/node/provider-probe', outside: true, auth: 'node' },
     { method: 'GET', path: '/api/wiki/vaults/:id/runs', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, auth: 'login' },
@@ -32,6 +47,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, auth: 'login' },
     // One project in the shape a save answers with, so a page reading a single project gets the
@@ -42,6 +58,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/messages/:id/process', outside: true, auth: 'login' },
   ];
   // Keyed by method and path: a new method on a path that already exists (a project read beside
   // its save and its delete) is its own addition, and must not drag the older rows into this list.

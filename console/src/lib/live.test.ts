@@ -863,6 +863,9 @@ test('router activity keeps the latest 64 events of the focused processing turn 
   await f.connected();
   f.stream().emit('message', { ...inbound('m', 'work', 'processing'), project_id: 'p1', segment_id: 's1' });
   const frame = { message_id: 'm', project_id: 'p1', lead_id: null, event: { kind: 'tool.start', id: 'x', name: 'read', title: 'Read', category: 'read' } };
+  f.stream().emit('router_step', frame);
+  f.stream().emit('router_step', frame);
+  expect(f.live.getState().routerSteps.get('m')?.count).toBe(1);
   for (let i = 0; i < 70; i++) f.stream().emit('router_step', { ...frame, event: { ...frame.event, id: String(i) }, turn_count: i + 1 });
   f.stream().emit('router_step', { ...frame, lead_id: 'other', turn_count: 99 });
   expect(f.live.getState().routerSteps.get('m')?.count).toBe(70);
@@ -1027,4 +1030,64 @@ test('a failed earlier read retries its cursor and a late page cannot enter a re
   expect(attempts).toBe(2);
   expect(f.live.getState().messages.has('01')).toBe(false);
   expect(f.live.getState().loadingEarlier).toBe(false);
+});
+
+test('a sign-in notification only revalidates sign-in views, leaving project reads alone', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  const keys = [['page','sign-in','current'],['page','projects'],['page','accounts-and-machines']];
+  keys.forEach(key => f.client.setQueryData(key, {}));
+  f.stream().emit('changed', {domains:['sign-in']});
+  f.gather();
+  expect(keys.map(key => f.client.getQueryState(key)?.isInvalidated)).toEqual([true,false,false]);
+});
+
+test('live.send sends expected_model_version from seen snapshot and preserves draft/attachments/references without auto-resend on 409 MODEL_SELECTION_STALE', async () => {
+  let rejectStale = true;
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const f = fixture((call) => {
+    if (call.method === 'POST' && call.path === '/api/messages') {
+      sentBodies.push(call.body as Record<string, unknown>);
+      if (rejectStale) throw refusal('话题模型选择已变更，请刷新后再提交', 409, { code: 'MODEL_SELECTION_STALE' });
+      return { id: 'm-ok-1' };
+    }
+    return undefined;
+  });
+  await f.started();
+  await f.connected();
+
+  f.live.type('保留这条草稿');
+  f.live.addAttachment({
+    id: 'att-1', project_id: 'p1', name: 'spec.md', mime: 'text/markdown', size: 64,
+    kind: 'upload', origin: 'owner', summary: null, message_id: null,
+    created_at: '2026-12-14T00:00:00Z', updated_at: '2026-12-14T00:00:00Z',
+    previewable: true, is_image: false, is_ephemeral: true,
+  });
+  f.live.addReference({
+    kind: 'wiki', vault_id: 'v1', vault: '主库', page_id: 'pg1', path: 'guide.md',
+    title: '指南', detail: '指南摘要', loading: 'on_demand', commit: null, indexed_commit: null,
+  });
+
+  // Send using snapshot version 0 while another tab changed model -> 409 MODEL_SELECTION_STALE.
+  const firstOk = await f.live.send(undefined, { expectedModelVersion: 0 });
+  expect(firstOk).toBe(false);
+  expect(sentBodies).toHaveLength(1);
+  expect(sentBodies[0]?.expected_model_version).toBe(0);
+  // Draft, attachment, and reference MUST remain intact with ZERO auto-retry.
+  expect(f.live.getState().draft).toBe('保留这条草稿');
+  expect(f.live.getState().attachments.map((a) => a.id)).toEqual(['att-1']);
+  expect(f.live.getState().references).toHaveLength(1);
+  expect(f.live.getState().refusedCode).toBe('MODEL_SELECTION_STALE');
+  expect(f.live.getState().refused).toContain('模型已在别处更新');
+
+  // After user refreshes & confirms version 1 -> sends once cleanly.
+  rejectStale = false;
+  f.live.clearRefused();
+  expect(f.live.getState().refused).toBeNull();
+  const secondOk = await f.live.send(undefined, { expectedModelVersion: 1 });
+  expect(secondOk).toBe(true);
+  expect(sentBodies).toHaveLength(2);
+  expect(sentBodies[1]?.expected_model_version).toBe(1);
 });

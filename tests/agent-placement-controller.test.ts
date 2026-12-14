@@ -85,10 +85,10 @@ const openWritable = (path: string): void => {
 };
 
 test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, and reruns converge', (t) => {
-  assert.equal(SCHEMA_VERSION, 71);
+  assert.equal(SCHEMA_VERSION, 72);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.tycho.ledger, 71);
+  assert.equal(pkg.tycho.ledger, 72);
   assert.ok(pkg.tycho.basis.includes('70 → 71'), 'the ledger basis names the step it upgrades from');
 
   const { dir, path } = seedFrom(SCHEMA_V69_URL, 'b4-v70');
@@ -99,7 +99,7 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, 
 
   using upgraded = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 0);
   assert.deepEqual(schemaShape(upgraded), schemaShape(fresh), 'an upgraded ledger is the ledger a fresh program makes');
 
@@ -119,7 +119,7 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, 
   assert.equal(hashOf(path), before, 'a rerun of the same version writes nothing');
   {
     using conn = new DatabaseSync(path);
-    assert.deepEqual(applyV71Migration(conn), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
+    assert.throws(() => applyV71Migration(conn), /schema_version 为 72/);
   }
 });
 
@@ -131,7 +131,7 @@ test('v68 -> v69 -> v70 -> v71 chains losslessly to the same schema a fresh late
   openWritable(freshPath);
   using chained = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.deepEqual(schemaShape(chained), schemaShape(fresh));
 });
 
@@ -217,19 +217,51 @@ test('the registry escalates a controller grant to L2 and never auto-applies it,
     placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
   }, 'the rollback takes back everything the proposal changed');
 
-  // The same action stays ordinary for what the owner did not have to approve, and it reaches a
-  // Domain Lead's own scope through the very same fields.
+  // Readonly project router placement MUST also be L2 approve_diff and NEVER auto-apply!
+  const routerReadonly = h.registry.propose({
+    actionId: 'agent.placement.set', actor: 'router', origin: 'internal', projectId: h.projectId,
+    params: { project_id: h.projectId, placement_mode: 'machine', placement_machines: [h.machine.uid], local_access: 'readonly' },
+    reason: '总控改为指定机器只读运行',
+  });
+  assert.equal(routerReadonly.proposal.risk_level, 'L2');
+  assert.equal(routerReadonly.proposal.delivery, 'approve_diff');
+  assert.equal(routerReadonly.auto_applied, false, 'readonly project router placement must never auto-apply');
+  assert.equal(routerReadonly.proposal.status, 'pending');
+  assert.equal(h.ledger.agentPlacement(h.projectId, null).placement_mode, 'host');
+  h.registry.approve(routerReadonly.proposal.id, USER, '同意总控只读放置');
+  assert.deepEqual(h.ledger.agentPlacement(h.projectId, null), {
+    placement_mode: 'machine', placement_machines: [h.machine.uid], offline_policy: 'queue', local_access: 'readonly',
+  });
+
+  // Domain Lead readonly AND controller placements MUST both be L2 approve_diff and NEVER auto-apply!
   const lead = h.ledger.createLead(h.projectId, { name: '本机编排分管' }, USER);
   const plain = h.registry.propose({
     actionId: 'agent.placement.set', actor: 'router', origin: 'internal', projectId: h.projectId,
     params: { project_id: h.projectId, lead_id: lead.id, placement_mode: 'machine', placement_machines: [h.machine.uid] },
     reason: '这个分管要在内网机器上直接排查',
   });
-  assert.equal(plain.proposal.risk_level, 'L1');
-  assert.equal(plain.auto_applied, true);
+  assert.equal(plain.proposal.risk_level, 'L2');
+  assert.equal(plain.proposal.delivery, 'approve_diff');
+  assert.equal(plain.auto_applied, false, 'readonly domain lead placement must never auto-apply');
+  assert.equal(plain.proposal.status, 'pending');
+  assert.equal(h.ledger.agentPlacement(h.projectId, lead.id).placement_mode, 'host');
+  h.registry.approve(plain.proposal.id, USER, '同意分管只读放置');
   assert.deepEqual(h.ledger.agentPlacement(h.projectId, lead.id), {
     placement_mode: 'machine', placement_machines: [h.machine.uid], offline_policy: 'queue', local_access: 'readonly',
   });
+
+  const leadController = h.registry.propose({
+    actionId: 'agent.placement.set', actor: 'router', origin: 'internal', projectId: h.projectId,
+    params: { project_id: h.projectId, lead_id: lead.id, placement_mode: 'machine', placement_machines: [h.machine.uid], local_access: 'controller' },
+    reason: '主人要求分管开启本机执行权',
+  });
+  assert.equal(leadController.proposal.risk_level, 'L2');
+  assert.equal(leadController.proposal.delivery, 'approve_diff');
+  assert.equal(leadController.auto_applied, false);
+  assert.equal(leadController.proposal.status, 'pending');
+  assert.equal(h.ledger.agentPlacement(h.projectId, lead.id).local_access, 'readonly');
+  h.registry.approve(leadController.proposal.id, USER, '同意分管 controller');
+  assert.equal(h.ledger.agentPlacement(h.projectId, lead.id).local_access, 'controller');
 
   // An untrusted inbound turn can never propose any of it.
   assert.throws(() => h.registry.propose({

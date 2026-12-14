@@ -28,14 +28,14 @@ export function chatTopic(db: Db, write: <T>(fn: () => T) => T) {
     return ((row && JSON.parse(row.value_json)[lead ?? 'root']) || null) as RouterModel | null;
   };
   function frozen(id: string, project: string) {
-    const row = db.get<{ detail_json: string }>(
-      `SELECT detail_json FROM change WHERE action IN ('message.receive','message.assign')
-      AND at >= (SELECT created_at FROM message WHERE id=?) AND json_extract(detail_json,'$.message_id')=? ORDER BY seq DESC LIMIT 1`,
-      id,
-      id,
-    );
-    const data = row && JSON.parse(row.detail_json);
-    return (data?.project_id === project ? (data.router_model ?? null) : null) as RouterModel | null;
+    const row = db.get<{ router_model_json: string | null }>(
+      'SELECT router_model_json FROM message WHERE id=? AND project_id=?',id,project);
+    return row?.router_model_json ? JSON.parse(row.router_model_json) as RouterModel : null;
+  }
+  function freeze(id: string, project: string, lead: string | null) {
+    const selection = choice(project,lead);
+    db.run('UPDATE message SET router_model_json=? WHERE id=? AND project_id=?',selection ? JSON.stringify(selection) : null,id,project);
+    return selection;
   }
   function turnModel(project: string, lead: string | null) {
     const row = db.get<{ id: string }>(
@@ -46,10 +46,24 @@ export function chatTopic(db: Db, write: <T>(fn: () => T) => T) {
     );
     return row ? frozen(row.id, project) : choice(project, lead);
   }
+  function attemptSeq(id: string): number {
+    return db.get<{ attempt_seq: number }>('SELECT attempt_seq FROM message WHERE id=?', id)?.attempt_seq ?? 0;
+  }
+  function beginAttempt(id: string): number {
+    return write(() => {
+      const row = db.get<{ project_id: string | null; attempt_seq: number }>('SELECT project_id, attempt_seq FROM message WHERE id=?', id);
+      if (!row || (row.project_id && !db.mayWriteProject(row.project_id))) throw new InputError('消息不可用');
+      const next = (row.attempt_seq ?? 0) + 1;
+      db.run('UPDATE message SET attempt_seq=? WHERE id=?', next, id);
+      return next;
+    });
+  }
   return {
     choice,
-    frozen,
+    frozen, freeze,
     turnModel,
+    attemptSeq,
+    beginAttempt,
     findTopicMessages(project: string, lead: string | null, query: string) {
       if (!query.trim() || query.length > 240) throw new InputError('请输入 1 到 240 个字符');
       return db.all<{ id: string; segment_id: string; excerpt: string }>(

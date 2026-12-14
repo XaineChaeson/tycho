@@ -18,22 +18,22 @@ const description = zh
 const sections = zh ? [
   ['跑通你的第一轮', '从一份对话笔记开始，再委派一次机器检查。', 'tutorial/first-run/'],
   ['建立个人助手', '用两次回答建立个人助手，让它记住你的偏好。', 'tutorial/personal-assistant/'],
-  ['追踪一次派发', '沿泳道查轮次和回执，切到全屏接着写任务补充。', 'how/trace-run/'],
+  ['追踪一次派发', '从对话展开工具结果，沿泳道查任务轮次和回执。', 'how/trace-run/'],
   ['聊天时查看任务和文件', '点铃铛静默任务。从文件搜索打开命令面板，按 Esc 回到原搜索框。', 'how/clients/#step-companion'],
-  ['在原聊天切换模型', '从下一条消息起切换，也能搜索和接续旧话题。', 'how/clients/#step-chat-history'],
+  ['在原聊天切换模型', '其他窗口改了选择时，核对后再发，草稿和附件会保留。', 'how/clients/#step-chat-history'],
   ['抽查 AI 已代办', '按 E 标为已阅。五秒内可撤销。列表恢复后继续抽查。刷新中断可重试，其他读取照常进行。', 'how/inbox/#step-batch'],
   ['查收办理回执', '在对话中办理提案和安全卡，在话题时间线或收件箱历史查看回执。', 'how/inbox/#step-history'],
-  ['管理账号与机器', '核对账号额度和两档优先级，查看各机执行器版本与升级条件。', 'how/connect-machine/'],
+  ['管理账号与机器', '桌面端可免终端启用本机执行。核对登录方式和执行器能力，用键盘或触屏选机器、排优先级。同名新机要重新核对登记。继承独立托管账号时可直接安装工具，失败时可返回查看提示，操作区消失后按编号看结果。', 'how/connect-machine/'],
   ['查 Wiki 工具与权限', '核对工具名、读写权限和实际登记的输入。', 'reference/wiki/'],
 ] : [
   ['Run your first thread', 'Start with a note in chat, then delegate a machine check.', 'tutorial/first-run/'],
   ['Create a personal assistant', 'Create a personal assistant in two answers and give it a standing preference.', 'tutorial/personal-assistant/'],
-  ['Trace a dispatch', 'Follow the lanes to a run and its receipt. Switch to full screen and keep writing your follow-up.', 'how/trace-run/'],
+  ['Trace a dispatch', 'Open tool results in chat and follow the lanes to a run and its receipt.', 'how/trace-run/'],
   ['Check work and files in chat', 'Tap the bell to snooze a task. From the command palette, press Esc to resume your file search.', 'how/clients/#step-companion'],
-  ['Switch models in chat', 'Apply a choice to new messages, search history and link earlier topics.', 'how/clients/#step-chat-history'],
+  ['Switch models in chat', 'Review a choice changed in another window before sending. Your draft and attachments stay in place.', 'how/clients/#step-chat-history'],
   ['Spot-check AI decisions', 'Press E to mark as read. Undo within five seconds. Continue when the list returns. Retry an interrupted refresh without restarting other reads.', 'how/inbox/#step-batch'],
   ['Read an action receipt', 'Handle a proposal or security card in chat. Find its receipt in the topic or Inbox history.', 'how/inbox/#step-history'],
-  ['Manage accounts and machines', 'Check quota and slot priorities, then see which machines can upgrade their Harnesses.', 'how/connect-machine/'],
+  ['Manage accounts and machines', 'Enable local execution in Desktop without a terminal. Check sign-in methods and executor capabilities. Order machines by keyboard or touch. Verify registrations when names are reused. Install the harness with an inherited managed account and return to an off-screen failure message. Check results by priority number if the controls disappear.', 'how/connect-machine/'],
   ['Look up Wiki tools', 'Find the registered tool names, inputs and access grants.', 'reference/wiki/'],
 ];
 ---
@@ -98,7 +98,7 @@ const sections = zh ? [
           </picture>
           <figcaption>
             <span class="desktop-caption">{zh ? '派发图把同一项工作的执行线程、子任务和独立复核连在一起。' : 'The dispatch graph connects each thread with its subtasks and independent review.'}</span>
-            <span class="mobile-caption">{zh ? '手机上调大字号，六个页签会换行。点对话右上角打开伴随栏。' : 'The six tabs wrap with larger text. Open the companion at the top right of Chat.'}</span>
+            <span class="mobile-caption">{zh ? '点左上角切换智能体。短屏导航可滚动，关闭键留在顶部。调大字号后，六个页签会换行。点对话右上角打开伴随栏。' : 'Switch agents at the top left. On short screens, Close stays at the top as you scroll. The six tabs wrap with larger text. Open the companion at the top right of Chat.'}</span>
             <span>Tycho v1.3.0</span>
           </figcaption>
         </figure>

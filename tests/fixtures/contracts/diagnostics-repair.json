@@ -1,0 +1,173 @@
+{
+  "$schema_version": "tycho-architecture-contract-examples/v1",
+  "domain": "wp4-diagnostics-repair-and-recovery",
+  "baseline_commit": "c3ef0204",
+  "cases": [
+    {
+      "id": "M-01-unconfirmed-receipt-never-resends-and-offline-never-burns-query-budget",
+      "covers": ["unconfirmed no-resend", "#228 offline query budget bug"],
+      "kind": "negative_regression",
+      "attempt": {
+        "attempt_id": "att_01",
+        "machine_uid": "mach_win_1",
+        "executor": "codex",
+        "state": "reconciling",
+        "sent_status_queries": 0,
+        "max_status_queries": 2
+      },
+      "events": [
+        { "kind": "poll_tick", "node_connected": false },
+        { "kind": "poll_tick", "node_connected": false },
+        { "kind": "poll_tick", "node_connected": false },
+        { "kind": "user_retry_click", "request_id": "req_dup" },
+        { "kind": "poll_tick", "node_connected": true, "status_reply": { "pending": true, "manual_check": true } }
+      ],
+      "expected": {
+        "resend_apply_command_count": 0,
+        "sent_status_queries_after_offline_ticks": 0,
+        "sent_status_queries_after_reconnect": 1,
+        "can_still_reconcile_on_reconnect": true,
+        "final_state": "reconciling"
+      }
+    },
+    {
+      "id": "M-02-direct-and-assisted-share-slot-and-proposal-never-swallows-as-applied",
+      "covers": ["#228 P0 approveRecovery swallowing active direct job as applied"],
+      "kind": "negative",
+      "active_attempt": {
+        "attempt_id": "att_direct_1",
+        "slot_key": "mach_win_1::codex",
+        "channel": "direct",
+        "state": "updating"
+      },
+      "proposal_approve": {
+        "proposal_id": "prop_assist_1",
+        "slot_key": "mach_win_1::codex",
+        "channel": "assisted_ssh"
+      },
+      "expected": {
+        "status": 409,
+        "error_code": "ATTEMPT_IN_PROGRESS",
+        "proposal_marked_applied": false
+      }
+    },
+    {
+      "id": "M-03-reregistered-machine-uid-never-deadlocks-slot",
+      "covers": ["#227/#228 P0 same-name reregistration deadlock"],
+      "kind": "negative_regression",
+      "old_attempt": {
+        "attempt_id": "att_old_uid",
+        "machine_id": "win-desk",
+        "machine_uid": "uid_1",
+        "executor": "codex",
+        "state": "reconciling"
+      },
+      "new_registration": {
+        "machine_id": "win-desk",
+        "machine_uid": "uid_2",
+        "boot_epoch": 1
+      },
+      "request": {
+        "action": "executor.repair.start",
+        "machine_uid": "uid_2",
+        "executor": "codex"
+      },
+      "expected": {
+        "old_attempt_terminated_reason": "registration_changed",
+        "new_attempt_allowed": true,
+        "slot_key": "uid_2::codex"
+      }
+    },
+    {
+      "id": "M-04-recheck-pass-recovers-original-task-at-most-once",
+      "covers": ["recheck pass recovers original task once", "duplicate poll/recheck idempotency"],
+      "kind": "positive",
+      "task": {
+        "task_id": "task_win_1",
+        "state": "held",
+        "revision": 2,
+        "blocked_layer": "executor_env_error",
+        "blocked_epoch": 1,
+        "auto_recover_on_recheck": true,
+        "recovery_consumed_epoch": null
+      },
+      "recheck_events": [
+        { "event_id": "ev_1", "machine_uid": "mach_win_1", "executor": "codex", "installed": true, "logged_in": true, "unusable": false, "probe_failure": null, "worker_issue": null },
+        { "event_id": "ev_2", "machine_uid": "mach_win_1", "executor": "codex", "installed": true, "logged_in": true, "unusable": false, "probe_failure": null, "worker_issue": null }
+      ],
+      "expected": {
+        "recovery_transitions": 1,
+        "final_task_state": "queued",
+        "recovery_consumed_epoch": 1
+      }
+    },
+    {
+      "id": "M-05-layered-error-separation-path-vs-auth-vs-source-vs-policy",
+      "covers": ["layered failure classification", "#228 task-diagnostics & dispatch-reasons conflation fix"],
+      "kind": "positive",
+      "cases": [
+        {
+          "name": "source_git_clone_failed_with_healthy_executor",
+          "signals": { "source_error": "git_clone_auth_failed", "executor_installed": true, "logged_in": true, "probe_failure": null, "worker_issue": null, "project_paused": false },
+          "expect_layer": "source_error",
+          "expect_show_executor_repair": false
+        },
+        {
+          "name": "binary_present_runtime_missing",
+          "signals": { "source_error": null, "executor_installed": false, "logged_in": null, "probe_failure": "launch", "worker_issue": "runtime", "project_paused": false },
+          "expect_layer": "executor_env_error",
+          "expect_show_executor_repair": true,
+          "expect_not_reported_as_not_found": true
+        },
+        {
+          "name": "path_usable_but_login_failed",
+          "signals": { "source_error": null, "executor_installed": true, "logged_in": false, "probe_failure": null, "worker_issue": null, "project_paused": false },
+          "expect_layer": "auth_error",
+          "expect_show_executor_repair": false,
+          "expect_show_sign_in": true
+        },
+        {
+          "name": "project_paused_with_missing_executor",
+          "signals": { "source_error": null, "executor_installed": false, "logged_in": null, "probe_failure": "missing", "worker_issue": null, "project_paused": true },
+          "expect_layer": "policy_or_dispatch_error",
+          "expect_show_executor_repair": false
+        }
+      ]
+    },
+    {
+      "id": "M-06-ssh-assist-gate-rejects-untrusted-or-freeform-or-service-start",
+      "covers": ["trusted & authorized SSH/SFTP gate", "no remote shell / no service start", "local bootstrap fallback"],
+      "kind": "negative",
+      "cases": [
+        {
+          "name": "untrusted_helper_rejected",
+          "helper": { "trusted": false, "authorized_for_target": true, "config_mode": 384, "config_is_symlink": false, "host_key_pinned": true },
+          "action": { "kind": "controlled_install_trigger" },
+          "expect_allowed": false,
+          "expect_code": "HELPER_NOT_TRUSTED"
+        },
+        {
+          "name": "group_writable_assist_config_rejected",
+          "helper": { "trusted": true, "authorized_for_target": true, "config_mode": 420, "config_is_symlink": false, "host_key_pinned": true },
+          "action": { "kind": "controlled_install_trigger" },
+          "expect_allowed": false,
+          "expect_code": "HELPER_CONFIG_INSECURE_PERMISSIONS"
+        },
+        {
+          "name": "arbitrary_remote_command_or_service_start_rejected",
+          "helper": { "trusted": true, "authorized_for_target": true, "config_mode": 384, "config_is_symlink": false, "host_key_pinned": true },
+          "action": { "kind": "start_system_service" },
+          "expect_allowed": false,
+          "expect_code": "ACTION_NOT_IN_ALLOWLIST"
+        },
+        {
+          "name": "no_ssh_falls_back_to_local_minimal_bootstrap",
+          "helper": null,
+          "target_connected": false,
+          "expect_mode": "local_minimal_bootstrap",
+          "expect_remote_exec": false
+        }
+      ]
+    }
+  ]
+}

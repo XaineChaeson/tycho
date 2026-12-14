@@ -9,7 +9,11 @@ Your browser and desktop app connect to the same host. Use the agent and thread 
 
 ## Install a desktop shell
 
-Open the v1.3.0 release assets, select the Windows, macOS or Linux installer for your architecture, then point the shell at your existing host. Check the installed host and shell versions separately. The shell uses the same device approval as the web console.
+Open the release assets, select the Windows, macOS or Linux installer for your architecture, then point the shell at your existing host. Check the installed host and shell versions separately. The shell uses the same device approval as the web console.
+
+After sign-in, Tycho Desktop automatically creates a per-OS-user, per-Host installation identity and binds it to your active console session (protecting the local secret with Windows DPAPI at rest and authenticating reconnects and privileged requests with HMAC proofs) in **console-only** mode by default. Chat and management work normally without executing anything locally or expanding project, directory, or login permissions. Reconnects, shell upgrades, and computer renames deduplicate automatically, while a fresh reinstall with the same computer name starts with zero inherited trust.
+
+To enable local execution on this computer, select **Enable local execution** in the sidebar or beside the chat composer. On Windows, no global Node, CLI, or terminal window is needed: Desktop prepares a SHA-256-verified private Node 24 and Tycho runtime inside an isolated per-Host directory (never overwriting or stopping standalone CLI or other-Host nodes) and reuses standard 6-digit node admission right in the dialog (or reuses an existing manually joined local node in place while refusing compute-pool nodes). Rejecting admission leaves console chat working normally. Turning off desktop local execution immediately revokes “this machine” eligibility for earlier messages from that installation without affecting standalone CLI nodes. Revoking a bound desktop in **System → Security** or through the `manage_console_sessions` owner security card is strictly one-way—it immediately invalidates all bound sessions and its linked node token and never auto-recovers until you choose **Reset local identity & re-pair** in the desktop dialog.
 
 <span id="step-mobile"></span>
 
@@ -39,6 +43,14 @@ Press `Ctrl+Alt+B` (`⌘+Option+B` on Mac) to toggle the companion. With a tab f
 
 Open the model button by the composer. Browse executors and pick a model. Reopen the menu to choose a supported reasoning effort. The selection applies from your next new message onward. Choose **Follow default** to clear it.
 
+The button shows the topic choice. Check the turn receipt for the current reply. Open the list for choices available to your next message.
+
+- **Refresh machine report** requests a new report from the target. **Refresh account models** reloads the account catalog. The picker updates when the result arrives.
+- **Check again** reads existing records. Wait for an offline machine to reconnect. For sign-in or version issues, open **Accounts & Nodes**. For missing access, check the login and placement in the agent or lead settings, then return and check again.
+- Press Esc to close the picker. Checking preserves the selection, draft, history and queued inputs. Choose **Follow default** only to clear a manual choice.
+
+Try a simulated refresh in the Frontend lead’s chat in the offline demo.
+
 Scroll up in the same chat after a change of executor, login or native context. Jumping to the latest message only scrolls. Your draft and delivery target stay in place.
 
 During a handoff, the lead checks task progress and tool acknowledgments separately. A queued task with an unconfirmed acknowledgment is already on record. The previous lead may have missed the tool response. Open the original task to check its progress before submitting again.
@@ -46,6 +58,12 @@ During a handoff, the lead checks task progress and tool acknowledgments separat
 Open **Topic history** by mouse or with Tab and Enter. Browse by date or search for a message and jump to it. Independent topics open read-only. Use **Back to current chat** to resume your draft. Refresh, Back and Forward preserve history navigation. **Earlier records** contains messages without a known topic.
 
 If you started another topic just to switch executors, preview the old topic and its message count. Choose **Link to current topic** to include it in chronological order and make recent exchanges available during recovery. **Unlink topic** in the same preview removes the association. The original records remain intact. To start independently, choose **New chat** and confirm.
+
+## Switch agents on a phone
+
+Open navigation at the top left and tap an agent’s name. On short screens, scroll down past the last agent to reach the management links. Use the close button at the top, tap outside the drawer or press Esc to dismiss it.
+
+Rotate your phone while creating a group or agent to continue editing the same draft. Esc closes the form first. If the sidebar is now visible, focus returns to the corresponding create button. If you started in the sidebar and switched to the phone layout, focus returns to the navigation button.
 
 ## Organize sidebar groups and agent icons
 
@@ -72,3 +90,11 @@ In the same agent open Files, select the image or PDF and inspect the original. 
 [Approve the device](/tycho/en/how/remote-access/) · [Download v1.3.0](/tycho/en/notes/releases/)
 
 ![A conversation in the phone layout.](/tycho/screens/v1.3/en/mobile-chat.webp)
+
+## Switch locations on a phone
+
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in.
+
+On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead. After you pin a login, check the original machine name below the account field when available. If the label starts with **Unavailable**, check the machine and location before choosing another login or restoring inheritance.
+
+You can install and authorize while keeping account inheritance. The controller follows global settings. A lead uses the project controller’s account first. Check the source, subscription name and target machine before you proceed. Saving keeps inheritance in effect.

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { API } from 'typescript/unstable/sync';
-import { checkConfigRouteRegistration } from '../scripts/check-architecture.ts';
+import { HTTP_ROUTE_MODULES, checkConfigRouteRegistration } from '../scripts/check-architecture.ts';
 import { CONFIG_ROUTE_MANIFEST } from '../service/config-route-manifest.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -95,7 +95,7 @@ test('live repository passes require-config-route-registration with 0 violations
     .filter((name) => name.endsWith('.ts'))
     .map((name) => [name, readFileSync(join(ROOT, 'service/config-actions', name), 'utf8')]));
   const hits = runGateWithSources(t, {
-    http: readFileSync(join(ROOT, 'service/http.ts'), 'utf8'),
+    http: ['service/http.ts', ...HTTP_ROUTE_MODULES].map(file => readFileSync(join(ROOT,file),'utf8')).join('\n'),
     manifest: readFileSync(join(ROOT, 'service/config-route-manifest.ts'), 'utf8'),
     tools: readFileSync(join(ROOT, 'service/tools.ts'), 'utf8'),
     actions,
@@ -179,7 +179,7 @@ test('the whole browser write surface is registered: zero pending_wave_b remains
   const pending = Object.entries(CONFIG_ROUTE_MANIFEST).filter(([, entry]) => entry.kind === 'pending_wave_b');
   assert.deepEqual(pending, [], 'service/config-route-manifest.ts must hold zero pending_wave_b entries');
   const hits = runGateWithSources(t, {
-    http: readFileSync(join(ROOT, 'service/http.ts'), 'utf8'),
+    http: ['service/http.ts', ...HTTP_ROUTE_MODULES].map(file => readFileSync(join(ROOT,file),'utf8')).join('\n'),
     manifest: readFileSync(join(ROOT, 'service/config-route-manifest.ts'), 'utf8'),
     tools: readFileSync(join(ROOT, 'service/tools.ts'), 'utf8'),
     actions: Object.fromEntries(readdirSync(join(ROOT, 'service/config-actions'))

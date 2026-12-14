@@ -78,6 +78,86 @@ export function canContinueTaskState(state: TaskState | string): boolean {
   return state === 'done' || state === 'ready' || state === 'held' || state === 'waiting_timer' || state === 'draft';
 }
 
+export type TaskWaitCategory =
+  | 'owner_paused'
+  | 'technical_blocked'
+  | 'env_waiting'
+  | 'needs_owner_approval'
+  | 'none';
+
+export type TaskHoldKind = Exclude<TaskWaitCategory, 'none'>;
+
+const OWNER_PAUSE_ACTORS = new Set(['console', 'owner', 'user']);
+
+export interface TaskHoldClassificationInput {
+  readonly state: string;
+  readonly reason?: string | null;
+  readonly holdActor?: string | null;
+  readonly hasOpenApproval?: boolean;
+  readonly isOwnerConfirmReason?: boolean;
+  readonly isOwnerPauseReason?: boolean;
+  readonly hasPendingAutoRecovery?: boolean;
+  readonly ownerAcceptRequired?: boolean;
+  readonly reviewHeld?: boolean;
+  readonly scopePaused?: boolean;
+  readonly blockedBy?: string | null;
+  readonly blockingLayer?: import('./dispatch-diagnostics.ts').BlockingLayer | 'none' | 'unknown';
+}
+
+// Distinguishes the four mutually exclusive wait/hold categories:
+//   - owner_paused: owner explicitly paused the task or its scope (never auto-started, not in owner inbox)
+//   - env_waiting: waiting for offline node, timer, quota rest, capacity, or an active repair/recheck
+//   - technical_blocked: blocked by source, executor env, auth, breaker, or run failure
+//   - needs_owner_approval: truly requires an explicit owner decision/approval/acceptance
+export function classifyTaskWaitCategory(input: TaskHoldClassificationInput): TaskWaitCategory {
+  if (input.state === 'waiting_person') {
+    return 'needs_owner_approval';
+  }
+  if (input.state === 'ready') {
+    if (input.reviewHeld || input.ownerAcceptRequired) return 'needs_owner_approval';
+    return 'none';
+  }
+  if (input.state === 'waiting_timer') {
+    return input.scopePaused ? 'owner_paused' : 'env_waiting';
+  }
+  if (input.state === 'queued') {
+    if (input.scopePaused || input.blockedBy === 'paused' || input.blockedBy === 'project_paused') {
+      return 'owner_paused';
+    }
+    if (
+      input.blockingLayer === 'source_error'
+      || input.blockingLayer === 'executor_env_error'
+      || input.blockingLayer === 'auth_error'
+      || input.blockedBy === 'breaker_open'
+      || input.blockedBy === 'breaker_half_open_busy'
+    ) {
+      return 'technical_blocked';
+    }
+    if (input.blockedBy) {
+      return 'env_waiting';
+    }
+    return 'none';
+  }
+  if (input.state === 'held') {
+    if (input.hasOpenApproval || input.isOwnerConfirmReason) {
+      return 'needs_owner_approval';
+    }
+    const actor = (input.holdActor ?? '').trim().toLowerCase();
+    if ((actor && OWNER_PAUSE_ACTORS.has(actor)) || input.isOwnerPauseReason) {
+      return 'owner_paused';
+    }
+    if (input.hasPendingAutoRecovery) {
+      return 'env_waiting';
+    }
+    return 'technical_blocked';
+  }
+  return 'none';
+}
+
+export function isOwnerActionableCategory(category: TaskWaitCategory): boolean {
+  return category === 'needs_owner_approval';
+}
+
 export interface TaskSemanticsInput {
   state: TaskState | string;
   summary?: {
@@ -88,6 +168,7 @@ export interface TaskSemanticsInput {
   review_gate?: { kind?: string | null } | null;
   active_review?: string | null;
   attention_owner?: AttentionOwner | null;
+  hold_kind?: TaskHoldKind | null;
   acceptance_handoff?: 'router_processing' | 'router_queued' | 'owner' | null;
   resumable?: boolean | null;
   thread_lifecycle?: 'active' | 'live' | 'pinned' | 'warm' | 'archived' | 'none' | null;
@@ -161,7 +242,16 @@ export function taskBucketOf(task: TaskSemanticsInput): TaskBucket {
   const effective: TaskState = isTaskState(raw) ? raw : 'running';
   switch (effective) {
     case 'waiting_person':
+      return 'attention_owner';
     case 'held':
+      if (
+        task.attention_owner === 'none'
+        || task.hold_kind === 'owner_paused'
+        || task.hold_kind === 'env_waiting'
+        || task.hold_kind === 'technical_blocked'
+      ) {
+        return 'scheduled';
+      }
       return 'attention_owner';
     case 'ready':
       // Composite parent work whose summary.dot rolled up to 'ready' (only happens when an

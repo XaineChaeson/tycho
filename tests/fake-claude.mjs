@@ -10,6 +10,7 @@
 //                      names, which the real CLI reports too (docs/spike/router-readonly.md;
 //                      it sorts them, and the host compares sets). Permissions are not played:
 //                      only the switches the host starts it with are checked
+// FAKE_CLAUDE_INIT_TOOLS  exact init.tools for malformed or empty CLI reports, including built-ins
 // FAKE_CLAUDE_RESUME   with --resume: exit | error | silent
 // FAKE_CLAUDE_HOLD_OVERVIEW  the overview (recovery material) turn waits for the interrupt
 // FAKE_CLAUDE_CONTROL  how an interrupt is answered: success (default), replay (the
@@ -109,10 +110,14 @@ const mode = resume ? process.env.FAKE_CLAUDE_RESUME : undefined;
 const control = process.env.FAKE_CLAUDE_CONTROL ?? 'success';
 const sessionId = resume ?? flag('--session-id');
 const builtins = (flag('--tools') ?? '').split(',').filter((name) => name !== '');
-const tools = [...builtins, ...JSON.parse(process.env.FAKE_CLAUDE_TOOLS ?? '[]')];
+const tools = process.env.FAKE_CLAUDE_INIT_TOOLS === undefined
+  ? [...builtins, ...JSON.parse(process.env.FAKE_CLAUDE_TOOLS ?? '[]')]
+  : JSON.parse(process.env.FAKE_CLAUDE_INIT_TOOLS);
 const RECORDED = new URL('./fixtures/claude/2.1.309-win/control-interrupt.ndjson', import.meta.url);
 
-const record = (entry) => appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify(entry)}\n`);
+const choiceProbe = process.env.FAKE_CLAUDE_CHOICE;
+const selected = choiceProbe && flag('--settings') ? JSON.parse(readFileSync(flag('--settings'), 'utf8')).model : undefined;
+const record = (entry) => !choiceProbe && appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify(entry)}\n`);
 const emit = (event) => process.stdout.write(`${JSON.stringify({ ...event, session_id: sessionId })}\n`);
 const delta = (text) =>
   emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
@@ -217,7 +222,7 @@ function turn(text) {
   // that line, and it is not a turn.
   if (mode === 'exit') return;
   if (first && mode === 'silent') return;
-  emit({ type: 'system', subtype: 'init', tools });
+  emit({ type: 'system', subtype: 'init', tools, model: selected });
   if (first && mode === 'error') return result('No conversation found', true);
   if (loginLost()) {
     return emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 401, result: 'Invalid API key · Please run /login' });
@@ -321,6 +326,9 @@ function turn(text) {
   // words reached the CLI, so it starts from the last section rather than from the framing.
   const cut = text.lastIndexOf(FRAMING);
   const spoken = cut < 0 ? text : text.slice(cut + FRAMING.length);
+  if (choiceProbe && ['第一份样本', '继续核对'].includes(spoken)) {
+    appendFileSync(choiceProbe, JSON.stringify({ selected, resumed: !!resume }) + '\n');
+  }
   return result(`回复：${spoken.slice(0, 20)}`);
 }
 

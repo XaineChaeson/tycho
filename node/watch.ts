@@ -38,7 +38,7 @@ import { noteNotStarted, prepareRunSource, type PreparedRunSource } from './sour
 import { beginRound, endRound } from './source-head.ts';
 import { releaseWorkspace, type AcquiredWorkspace } from './thread-worktree.ts';
 import { envHome } from '../shared/env-home.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability, workerRoleError, registeredAdapter } from '../adapters/access.ts';
 import { applyAmbientEnv } from '../adapters/ambient.ts';
 import type { AmbientPolicy } from '../adapters/types.ts';
 import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
@@ -69,6 +69,7 @@ const RESIDUE_WAIT_MS = 5_000;
 const RESIDUE_POLL_MS = 100;
 
 interface WatchOptions {
+  executor?: string;
   source?:string;nodeId?:string;
   dataDir: string;
   runDir: string;
@@ -204,7 +205,15 @@ export function prepareGitHubEnv(
   };
 }
 
+// Only legacy rounds lack a frozen executor. A shared binary cannot identify an adapter.
+function legacyExecutor(command: string | undefined): string | undefined {
+  if (!command) return;
+  const ids = Object.keys(ADAPTERS).filter(id => registeredAdapter(id)?.probe?.command === command);
+  return ids.length === 1 ? ids[0] : undefined;
+}
+
 export function prepareKnowledgeMcpInjection(input: {
+  executor?: string;
   argv: string[];
   scratchDir: string;
   dataDir: string;
@@ -212,10 +221,11 @@ export function prepareKnowledgeMcpInjection(input: {
   hostOrigin?: string;
   nodeExecPath?: string;
   mcpScriptPath?: string;
-}): { injected: boolean; executor?: 'claude' | 'codex'; cleanup: () => void } {
+}): { injected: boolean; executor?: string; cleanup: () => void } {
   const { argv, scratchDir, dataDir, knowledgeToken, hostOrigin } = input;
-  const bin = argv[0];
-  if (bin !== 'claude' && bin !== 'codex') {
+  const executor = input.executor ?? legacyExecutor(argv[0]);
+  const inject = executor && registeredAdapter(executor)?.workerInject;
+  if (!inject || !executor) {
     return { injected: false, cleanup: () => {} };
   }
   mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
@@ -232,52 +242,14 @@ export function prepareKnowledgeMcpInjection(input: {
     TYCHO_DATA: dataDir,
   };
 
-  if (bin === 'claude') {
-    const configPath = join(scratchDir, 'wiki-mcp.json');
-    const payload = {
-      mcpServers: {
-        [WIKI_MCP]: {
-          command,
-          args: mcpArgs,
-          env: mcpEnv,
-        },
-      },
-    };
-    writeFileSync(configPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-    if (process.platform !== 'win32') {
-      try { chmodSync(configPath, 0o600); } catch { /* ignore */ }
-    }
-    argv.push('--mcp-config', configPath);
-    return {
-      injected: true,
-      executor: 'claude',
-      cleanup: () => {
-        rmSync(configPath, { force: true });
-        rmSync(tokenFile, { force: true });
-      },
-    };
+  const discard = () => rmSync(tokenFile, { force: true });
+  try {
+    const cleanup = inject({ argv, scratchDir, command, args: mcpArgs, env: mcpEnv });
+    return { injected: true, executor, cleanup: () => { try { cleanup(); } finally { discard(); } } };
+  } catch (error) {
+    discard();
+    throw error;
   }
-
-  // Codex: inject `-c mcp_servers.tycho_wiki...` overrides right after `exec` (or index 1)
-  // using a 0o600 token file path so the ephemeral token never appears on the command line or in
-  // `~/.codex/config.toml`.
-  const codexServerKey = WIKI_MCP.replace(/-/g, '_');
-  const codexOverrides = [
-    '-c', `mcp_servers.${codexServerKey}.command=${tomlString(command)}`,
-    '-c', `mcp_servers.${codexServerKey}.args=[${mcpArgs.map(tomlString).join(',')}]`,
-    '-c', `mcp_servers.${codexServerKey}.env={TYCHO_KNOWLEDGE_TOKEN_FILE=${tomlString(tokenFile)},TYCHO_DATA=${tomlString(dataDir)}}`,
-    '-c', `mcp_servers.${codexServerKey}.startup_timeout_sec=10`,
-  ];
-  const execIdx = argv.indexOf('exec');
-  const insertAt = execIdx >= 0 ? execIdx + 1 : 1;
-  argv.splice(insertAt, 0, ...codexOverrides);
-  return {
-    injected: true,
-    executor: 'codex',
-    cleanup: () => {
-      rmSync(tokenFile, { force: true });
-    },
-  };
 }
 
 // The Worker's environment: the one the host sent plus this process's own, with the
@@ -433,9 +405,25 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       return await abortNotStarted('launch', '外部隔离轮次禁止携带宿主凭据，已拒绝启动');
     }
   }
+  let executorName: string | undefined;
+  try {
+    const frozen = outputMetadata(options.dataDir, options.runDir)?.executor;
+    if (frozen && options.executor !== undefined && frozen !== options.executor) throw new Error('执行器和快照不一致');
+    executorName = frozen ?? options.executor ?? (options.isolatedLaunch ? undefined : legacyExecutor(options.argv[0]));
+  } catch (error) {
+    return await abortNotStarted('executor', (error as Error).message);
+  }
+  const adapter = executorName ? registeredAdapter(executorName) : undefined;
+  if (options.isolatedLaunch && !executorIsolationCapability(executorName).supported) {
+    return await abortNotStarted('launch', '隔离启动被拒绝：执行器未声明隔离能力');
+  }
   let review: boolean;
   try {
     review = reviewRound(box);
+    if (executorName !== undefined) {
+      const denied = workerRoleError(ADAPTERS, executorName, review);
+      if (denied) return await abortNotStarted('executor', denied);
+    }
     if (options.githubToken) githubEnv = prepareGitHubEnv(scratchOf(box), options.githubToken);
   } catch (error) {
     return await abortUnstarted('workspace', (error as Error).message);
@@ -474,9 +462,6 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // directory is not known, and the Worker's working directory is not under it.
   const argv = fillPlaces(options.argv, { materials: join(box.runDir, 'snapshot'), artifacts: join(box.runDir, 'artifacts') });
   const { [HANDOVER_FILE_ENV]: _handoverPath, ...inherited } = process.env;
-  // Which executor this round is, read from the command the host built: it is what declares how a
-  // credential is handed over and what this machine's own environment must not hand in.
-  const adapter = Object.values(ADAPTERS).find((each) => each.probe?.command === options.argv[0]);
   if (options.credential !== undefined && options.credentialVariable !== null) {
     if (adapter?.prepareCredential) {
       let baseExecutorDir: string | undefined;
@@ -509,6 +494,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   if (options.knowledgeToken !== undefined && options.knowledgeToken !== '') {
     try {
       knowledgeMcp = prepareKnowledgeMcpInjection({
+        executor: executorName,
         argv,
         scratchDir: scratchOf(box),
         dataDir: options.dataDir,
@@ -526,8 +512,6 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     ...roundDirs(box.dataDir, box.taskDir),
     ...(heldWorkspace === undefined ? [] : [heldWorkspace.repoRoot, heldWorkspace.worktreesRoot]),
   ];
-  const executorName = outputMetadata(options.dataDir, options.runDir)?.executor
-    ?? Object.entries(ADAPTERS).find(([, item]) => item === adapter)?.[0];
   let launch: Launch;
   try {
     launch = launchOf(argv, lookup, process.platform, { cwd: prepared.cwd, exclude });
@@ -555,7 +539,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       const startedIsolated = launchIsolatedProcess(options.isolatedLaunch, {
         ...(options.nodeId === undefined ? {} : { expectedNodeId: options.nodeId }),
         currentBootId: options.currentBootId ?? readNodeBootId(),
-        ...(adapter === undefined ? {} : { adapterIsolation: adapter.isolation }),
+        adapterIsolation: executorIsolationCapability(executorName),
         ...(options.isolatedBackends === undefined ? {} : { backends: options.isolatedBackends }),
         stdio,
         detached: workerOwnGroup(),

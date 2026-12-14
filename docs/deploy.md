@@ -27,13 +27,17 @@
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
 - **常驻节点技能**：授权的全局技能默认投影到原生目录。共享 HOME 可关闭投影，项目限定技能始终随授权轮次交付。
 - **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Wiki MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66`、`v66 → v67`、`v67 → v68` 与 `v68 → v71` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；升级至账本 v68 会留存 `ledger.before-v68.db`——从 v66 跨级升级时留存 `ledger.before-v67.db`——并在同一升级事务内安装 `compute_instance`、`compute_operation` 及 `node_pool.provider_binding_json`；`v68 → v71` 升级前留存 `ledger.before-v69.db`；生产放行前对独立脱机副本运行 `node scripts/rehearse-ledger-v71.ts --source <副本> --workdir <空隔离目录>` 核验 v68–v71 的 GO 判据，v66/v67 副本用 `node scripts/rehearse-ledger-v67.ts`；`tycho wiki migrate-v66` 在 v66 及之后的账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本（`v72+`），收尾被中断可重跑补齐）
+- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66`、`v66 → v67`、`v67 → v68`、`v68 → v71` 与 `v71 → v72` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；升级至账本 v68 会留存 `ledger.before-v68.db`——从 v66 跨级升级时留存 `ledger.before-v67.db`——并在同一升级事务内安装 `compute_instance`、`compute_operation` 及 `node_pool.provider_binding_json`；`v68 → v71` 升级前留存 `ledger.before-v69.db`；生产放行前对独立脱机副本运行 `node scripts/rehearse-ledger-v71.ts --source <副本> --workdir <空隔离目录>` 核验 v68–v71 的 GO 判据，v66/v67 副本用 `node scripts/rehearse-ledger-v67.ts`；`tycho wiki migrate-v66` 在 v66 及之后的账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本（`v72+`），收尾被中断可重跑补齐）
 - 绑定远端的 Wiki 在主机启动后，会在后台补推升级导出或上次停机前积压的提交（提交后自动非强制推送并核验远端 ref）；远端分叉或连接失败时，可在控制台 Wiki 页查看推送错误。
 - **v60 知识离线迁移与 v61 升级的两条硬约束**：运行离线迁移脚本前先 `tycho stop`，或改用 SQLite 一致性快照当输入；系统 `/usr/bin/node` 低于 24 时，显式使用 Tycho 托管的 `~/.tycho/app/node/bin/node`（Node >= 24.3.0）。
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)
 - **按症状排错与 `tycho doctor`** → [故障排查手册](reference/troubleshooting.md)
 
 完整目录请访问 **[Tycho 文档中心](README.md)**。
+
+先停止受理，核对仍在运行的任务、待传输出、排队输入与待停回合，再停服备份。升级后先核对旧任务和一次新输入。回退时若有新写入或无法证实没有差异，保留新库并用兼容程序对账，不能直接切旧程序或覆盖新库。仅在独立目录用匹配版本演练恢复。此前试验构建的 v72 库结构可能不同，不要用作升级起点。
+
+从账本 v71 升级前，按[生产运维手册](guide/operations.md)演练离线副本。保留完整备份及 `ledger.before-v72.db`。旧程序拒读新库。停服核清在途工作和新增写入后，只在独立空目录验证旧备份。
 
 ## 反向代理的上传上限
 
@@ -108,6 +112,10 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 
 回退到不能识别话题关联和模型选择的版本前，先停收新消息、排空已受理输入，撤销话题关联并清除对话和任务选择，备份账本。旧程序不会解释这些选择。见[话题与交接](design/chat-continuity.md)。
 
+### 桌面端设备绑定与应用内执行的升级与回退
+
+桌面端设备绑定、逐消息来源与任务固定机均持久化在[账本 v72](design/ledger-v72.md) 原生结构中（`desktop_client` 表及 `desktop_no_rebind` 触发器、`message.origin_json`、`input.origin_json`、`task.machine_uid`），不再新建第二套机器表，也不再使用任何 v71 临时 `setting` 旁路。从 v71 升级前请先按[生产运维手册](guide/operations.md)在独立空目录演练离线副本并留存完整备份与自动生成的 `ledger.before-v72.db`。回退到 v71 旧程序前须停服、核清在途工作并另存已升级的 v72 账本，再在独立目录使用匹配旧程序验证 `ledger.before-v72.db`，切勿用旧程序直接打开 v72 库或覆盖升级后的新增写入；新桌面端连接尚未升级的旧 Host 遇 `404` 时会自动保持兼容的仅控制台模式，已在运行的本地节点与普通浏览器不受影响。
+
 <a id="provider-probe"></a>
 
 ## 临时核对托管网关
@@ -124,3 +132,27 @@ node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"
 ```
 
 最后一行供主机提前撤销。验收器仅可接收 relay 输出的回环地址和两个公开短词。只允许一个只读工具 `mcp__tycho__get_project`。按 `fixture-standard`、`fixture-light` 的顺序各发初始化、短词、复述，使用流式聊天协议。没有经过审阅的验收器时停止。回退时撤销未完成授权、停止 relay、清理隔离环境，按正常流程退回相容发行版。无需修改登录、数据库结构或生产负责人设置。预留后未确认的步骤按结果未知处理。
+
+## 换版前核对负责人和安装记录
+
+升级期间，在线旧节点可能缺少负责人回合或本机执行能力。查看等待原因并升级节点，核对新报告后再恢复使用。退回旧版前先暂停受影响的项目，核对原机登录，把不允许转到主机的负责人设为离线排队，避免旧版误判。
+
+备份账本、配置和密钥，保留节点数据。先核对项目允许的登录和机器，尤其是原先单独指定的登录。升级后查看「执行与模型」的实际运行位置。旧节点没有报告安装方式时，先更新节点，或由节点用户在原机安装官方工具。登录仍要本人授权。
+
+回退前暂停自动更新，等在途安装和授权结束。送达未知时只核对原节点的尝试记录和版本，切勿补发。账本仍为 71，节点协议仍为 7。切回兼容的主机和节点程序后，逐项核对绑定和未完成的工作再开放派发。切换程序不会卸载已装的工具，也不会恢复原机先前的登录。不要用旧备份覆盖新任务。
+
+升级后在手机打开智能体设置，检查「执行与模型」和「分管与协作」是否都能直接点到。在「执行与模型」核对继承来源或固定登录的原机。若仍看到旧的横向分区栏，先保存草稿再刷新控制台。核对界面无需重复安装或授权。
+
+「安装并授权」只在原设置页接续。重启主机、断开节点或丢失提交回执后，先核对原安装记录和新探测报告。已安装且仍需登录时，由主人另点「在此机授权」。不要从历史安装记录重建授权请求。若页面已收到同次安装的版本与时间一致的新报告，仍要重读项目授权，主机仍会复验原连接和一次性证明。
+
+主机与控制台一起更新。旧主机未说明报告是否过期时，先换版再核对。「安装并授权」提交后若没收到答复，留在原页点「重新核对」，同时查看原安装进度。仍在安装就继续等。若找不到对应记录，先到原机核实，切勿重复提交。查到成功记录也不会自动补发授权。 安装记录中的 install_request 只用于关联这次请求，不授予权限。账本与节点协议版本不变。
+
+安装期间若上游改了订阅或档位，或项目撤回权限，后续授权会停止。先重新核对项目设置和原机报告。安装可能已经完成，确认仍需登录后再由主人发起。旧页面看不到继承来源时，先刷新控制台。取消登录后不要复用旧确认码。若原机已经完成登录，先重读机器报告再决定是否需要新授权。
+
+升级后核对手机授权窗口的关闭键和键盘上方的输入框。登录进度通知只提示页面重读，断流时仍有原轮询。取消答复未到就关窗时，先核对原机结果，避免重复发起授权。
+
+## 原机受控修复与可选 SSH 协助
+
+在线节点无 SSH、无 AI 也可经既有出站通道完成只读探测、首次引导安装或受损修复。直连 HTTP 与 L2 配置提案（`executor.updates.run`）经统一服务端入口在同一 `(machine_uid, executor)` 槽位上共享互斥与完整规范意图级别的 `request_id` 幂等（跨作业完成与服务重启持久生效）：同参数精确重放只读返回原结果且零额外登记或派发，同 `request_id` 改动任务、恢复勾选、修订、代次、方案或协助参数（或命中不可核验旧记录）一律返回 `409 REQUEST_ID_CONFLICT` 且零副作用；并发冲突返回 `409 ATTEMPT_IN_PROGRESS`，计划或版本变化导致未入队时返回 `409 PLAN_STALE_OR_NOT_ELIGIBLE`（绝不返回 200 假成功）。离线且未配置可信协助机时，控制台只给出本机最小引导命令（`local_minimal_bootstrap`），不提供远程 Shell 也不启动系统服务。
+
+如需启用可选的受控 SSH/SFTP 协助，须同时满足五道边界：① 通过主机显式信任入口（`GET/PUT /api/executors/assist/trust` 或 L2 配置提案 `executor.assist.trust`）授予协助节点对该目标机登记（`machine_uid`）的信任并钉死 Ed25519 指纹，且两机均在线并获项目常驻授权；② 在协助节点身份目录预置普通文件 `executor-assist.json`（禁止符号链接，POSIX 权限须为 `0600` 仅属主可读写，有效期不超过 7 天）；③ 固定目标机 Ed25519 公钥指纹（`StrictHostKeyChecking=yes`、`BatchMode=yes`、`ForwardAgent=no`、`ClearAllForwardings=yes`）；④ 仅允许封闭白名单动作 `readonly_probe`、`staged_verified_transfer`（双端校验 SHA-256）与 `controlled_install_trigger`；⑤ 握手由目标机 `prepare` → 协助机 `trigger`（经标准 SSH/SFTP 执行 `tycho node assist-confirm --machine-uid ... --data-dir ... --token ...`）→ 目标机 `consume` 三步完成，每步前实时复核双端身份、项目授权、主机信任与 TTL，发前撤权或拒收立即 `failed`，发后回执不明保持互斥并转入 `reconciling` 只读对账（绝不重发变更步骤）。回退或停用协助时撤销主机信任并删除 `executor-assist.json`；若已有在途尝试，先在原机核对尝试文件与版本，切勿换机补发。

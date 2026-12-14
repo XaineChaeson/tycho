@@ -51,6 +51,7 @@ import { ChatAttachment } from './attachment.tsx';
 import { isArtifactPreview } from '@/lib/file-preview';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { humanizeDisplayPath, isBareUlid, V1Badge, V1Button, V1StatusGlyph } from '../primitives.tsx';
+import { MessageOriginBadge } from '../desktop-device/origin-hint.tsx';
 
 const MARKDOWN_FILE_LINK = /!?\[[^\]]*\]\(\s*([^\s)]+)\s*\)|<([^\s>]+)>/g;
 const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
@@ -345,11 +346,12 @@ export function V1MessageItem({
 
           {item.queued && <span role="status" className="text-xs text-[var(--fg-secondary)]">{t('router.choice.queued')}</span>}
           {item.receipt && <RouterReceipt receipt={item.receipt} />}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {onQuote && item.text.trim() ? (
               <QuoteMessage onClick={() => onQuote({ source: t('v1.chat.speakerOwner'), sourceKey: 'owner', excerpt: item.text })} />
             ) : null}
             <MessageStamp at={item.at} />
+            <MessageOriginBadge origin={item.senderOrigin} />
           </div>
         </div>
       );
@@ -388,7 +390,14 @@ export function V1MessageItem({
             ) : null}
 
           </AttachmentPreviewGroup>
-          {item.turnMessageId && item.turnMessageId !== processingTurn && <RouterTrajectory messageId={item.turnMessageId} steps={item.steps} />}
+          {item.turnMessageId && item.turnMessageId !== processingTurn && (
+            <RouterTrajectory
+              messageId={item.turnMessageId}
+              steps={item.steps}
+              process={item.process}
+              finalReplyText={item.text}
+            />
+          )}
           {item.incomplete ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
           ) : null}
@@ -601,7 +610,7 @@ export function V1MessageItem({
               </V1Button>
             ) : null}
           </div>
-          <RouterTrajectory messageId={item.turnMessageId ?? item.messageId} steps={item.steps} />
+          <RouterTrajectory messageId={item.turnMessageId ?? item.messageId} steps={item.steps} process={item.process} />
           {item.changes === null ? (
             <p className="mt-1.5 text-[var(--fg-secondary)]">{t('proj.conv.unverifiedUnread')}</p>
           ) : item.changes.length > 0 ? (

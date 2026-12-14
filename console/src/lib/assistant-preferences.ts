@@ -62,9 +62,7 @@ export async function writePreferences(target: PreferencePage, body: string, ope
   });
 }
 
-export function preferenceOperationKey() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-}
+export { operationKey as preferenceOperationKey } from './api';
 
 export function rememberPreferenceDraft(projectId: string, value: string | null) {
   try {

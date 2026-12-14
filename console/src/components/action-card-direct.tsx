@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { platformDisplayName } from '@shared/client-device.ts';
+import { desktopDevicesListQuery } from '@/lib/desktop-device';
 import { accountsQuery, inboundQuery } from '@/lib/queries';
 import { deviceSessionsQuery } from '@/v1/system/device-sessions';
 import { useActionCardCopy } from './action-card-copy';
@@ -33,16 +35,44 @@ export function AdmitForm({submit}: FormProps) {
   </CardForm>;
 }
 
+const DESKTOP_OPTION_PREFIX = 'desktop:';
+
 export function SessionForm({card,submit}: FormProps) {
   const copy = useActionCardCopy();
   const sessions = useQuery(deviceSessionsQuery);
-  const fixed = targetParam(card,'session_id','id');
-  const [id,setId] = useState(fixed);
-  const choices = (sessions.data?.sessions ?? []).map(s=>({id:s.id,name:s.device + ' · ' + new Date(s.last_seen_at).toLocaleString()}));
-  if (!fixed) choices.push({id:'revoke_others',name:copy('otherSessions')});
-  return <CardForm action={copy('revokeSession')} disabled={!choices.some(s=>s.id===id)} send={()=>submit(id==='revoke_others'?{op:'revoke_others'}:{session_id:id})}>
-    <TargetSelect title={copy('session')} choices={choices} value={id} fixed={!!fixed} change={setId}/>
-    <p>{copy('revokeHint')}</p>{sessions.isError && <p role="alert">{copy('loadFailed')}</p>}
+  const desktops = useQuery(desktopDevicesListQuery);
+  const fixedDesktop = targetParam(card,'desktop_install_id','install_id');
+  const fixedSession = fixedDesktop ? '' : targetParam(card,'session_id','id');
+  const fixedValue = fixedDesktop ? `${DESKTOP_OPTION_PREFIX}${fixedDesktop}` : fixedSession;
+  const [id,setId] = useState(fixedValue);
+  const sessionChoices = (sessions.data?.sessions ?? []).map(s=>({id:s.id,name:s.device + ' · ' + new Date(s.last_seen_at).toLocaleString()}));
+  const activeDesktops = (desktops.data?.devices ?? []).filter(d => !d.revoked_at);
+  const desktopChoices = activeDesktops.map(d => ({
+    id: `${DESKTOP_OPTION_PREFIX}${d.install_id}`,
+    name: `${copy('desktopPrefix')} · ${d.device_label} · ${platformDisplayName(d.platform)}`,
+  }));
+  const choices = [...sessionChoices, ...desktopChoices];
+  if (!fixedValue) choices.push({id:'revoke_others',name:copy('otherSessions')});
+  const isDesktop = id.startsWith(DESKTOP_OPTION_PREFIX);
+  const selectedDesktop = isDesktop ? activeDesktops.find(d => d.install_id === id.slice(DESKTOP_OPTION_PREFIX.length)) : undefined;
+  return <CardForm
+    action={copy(isDesktop ? 'revokeDesktop' : 'revokeSession')}
+    disabled={!choices.some(s=>s.id===id)}
+    danger={isDesktop}
+    send={()=>{
+      if (isDesktop) submit({op:'revoke_desktop', desktop_install_id: id.slice(DESKTOP_OPTION_PREFIX.length)});
+      else submit(id==='revoke_others'?{op:'revoke_others'}:{session_id:id});
+    }}
+  >
+    <TargetSelect title={copy('session')} choices={choices} value={id} fixed={!!fixedValue} change={setId}/>
+    {selectedDesktop && <p className="text-xs text-[var(--fg-secondary)]">
+      {selectedDesktop.execution_opt_in ? copy('desktopExecutionEnabled') : copy('desktopConsoleOnly')}
+      {selectedDesktop.machine_id ? ` · ${selectedDesktop.machine_id}` : ''}
+    </p>}
+    {isDesktop
+      ? <p role="note" className="rounded-[var(--radius-v1-md)] border border-[color-mix(in_srgb,var(--state-failed)_28%,transparent)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--state-failed)]">{copy('revokeDesktopHint')}</p>
+      : <p>{copy('revokeHint')}</p>}
+    {(sessions.isError || desktops.isError) && <p role="alert">{copy('loadFailed')}</p>}
   </CardForm>;
 }
 

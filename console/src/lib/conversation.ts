@@ -1,3 +1,4 @@
+import type { LeadProcessSummary } from '@shared/lead-process.ts';
 import type { RouterStepSummary } from '@shared/trajectory.ts';
 // The conversation as the rows to draw, from what the ledger holds: the owner's
 // messages, the Router's replies under the message they answer, internal events and triggers'
@@ -26,7 +27,7 @@ import type { ConversationCard } from './conversation-card-rows';
 export type Item =
   | ConversationCard
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; queued?: boolean; receipt?: Message['router_receipt']; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; queued?: boolean; receipt?: Message['router_receipt']; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; senderOrigin?: Message['sender_origin']; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
   // A cross-project message another project's Router sent here (project-sessions §4): a card,
   // not the owner's words; `body` is the wrapper and message with the metadata line taken off,
@@ -35,10 +36,10 @@ export type Item =
   // The receipt of a cross-project message this project sent, back in this project's own inbox:
   // a compact card.
   | { key: string; kind: 'project_message_reply'; meta: ProjectMessageReplyMeta; body: string; at?: string }
-  | { key: string; kind: 'reply'; id: string; steps?: RouterStepSummary; turnMessageId?: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
+  | { key: string; kind: 'reply'; id: string; steps?: RouterStepSummary; process?: LeadProcessSummary; turnMessageId?: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; liveDraft?: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   // `messageId` is the row this card speaks for, so a retry can be asked for by name.
-  | { key: string; kind: 'unverified'; messageId: string; steps?: RouterStepSummary; turnMessageId?: string; changes: Change[] | null; at?: string }
+  | { key: string; kind: 'unverified'; messageId: string; steps?: RouterStepSummary; process?: LeadProcessSummary; turnMessageId?: string; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
   | { key: string; kind: 'card'; card: Approval; at?: string }
   | { key: string; kind: 'empty' };
@@ -108,10 +109,21 @@ export function buildTurnChangesMap(
 
 export const processing = (messages: Iterable<Message>): Message | undefined => [...messages].find((row) => row.state === 'processing');
 
-function replyItem(row: Message, turnActive = false, steps?: RouterStepSummary): Item {
+function replyItem(row: Message, turnActive = false, steps?: RouterStepSummary, process?: LeadProcessSummary): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
-  return { key: `out:${row.id}`, kind: 'reply', id: row.id, ...(steps?.count ? { steps, turnMessageId: row.external_id.slice(REPLY.length) } : {}), text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
+  const hasTrace = Boolean(steps?.count || process?.count);
+  return {
+    key: `out:${row.id}`,
+    kind: 'reply',
+    id: row.id,
+    ...(hasTrace ? { ...(steps?.count ? { steps } : {}), ...(process?.count ? { process } : {}), turnMessageId: row.external_id.slice(REPLY.length) } : {}),
+    text: row.text,
+    ...attachmentsOf(row.attachments, row.expired_attachment_ids),
+    incomplete: row.final === 0 && !turnActive,
+    ...(row.final === 0 && turnActive ? { liveDraft: true } : {}),
+    ...at(row.created_at),
+  };
 }
 
 // The metadata line the retired read-only ask wrote (shared/triggers.ts
@@ -203,6 +215,7 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
       text: row.text,
       ...attachmentsOf(row.attachments, row.expired_attachment_ids),
       ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined),
+      ...(row.sender_origin ? { senderOrigin: row.sender_origin } : {}),
       ...trajectory,
       ...at(row.created_at),
     };
@@ -244,6 +257,7 @@ function dedupeMessages(messages: Iterable<Message>): Message[] {
         expired_attachment_ids: prev.expired_attachment_ids,
       } : {}),
       ...(row.references === undefined && prev.references !== undefined ? { references: prev.references } : {}),
+      ...(row.sender_origin === undefined && prev.sender_origin !== undefined ? { sender_origin: prev.sender_origin } : {}),
     });
   }
   return [...byId.values()].sort((a, b) => compareId(a.id, b.id));
@@ -339,7 +353,8 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     if (row.direction === 'out') {
       // Drawn under the last confirmed visible message of the turn it answers; orphan replies stay put.
       if (anchoredReplyIds.has(row.id)) return [];
-      return [replyItem(row, false, row.external_id.startsWith(REPLY) ? changes.get(row.external_id.slice(REPLY.length))?.steps : undefined)];
+      const turnInfo = row.external_id.startsWith(REPLY) ? changes.get(row.external_id.slice(REPLY.length)) : undefined;
+      return [replyItem(row, false, turnInfo?.steps, turnInfo?.process)];
     }
     if (!isVisibleInbound(row)) return [];
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
@@ -349,13 +364,22 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
       const turnActive = head?.state === 'processing' || row.state === 'processing';
       for (const reply of repliesByTurn.get(turnId) ?? []) {
         if (!anchoredReplyIds.has(reply.id)) continue;
-        const rendered = replyItem(reply, turnActive, changes.get(turnId)?.steps);
+        const turnInfo = changes.get(turnId);
+        const rendered = replyItem(reply, turnActive, turnInfo?.steps, turnInfo?.process);
         paired.add(rendered.key);
         drawn.push(rendered);
       }
       const turn = changes.get(turnId);
       if (turnId === row.id && row.state === 'unverified') {
-        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', messageId: row.id, ...(turn?.steps?.count ? { steps: turn.steps, turnMessageId: turnId } : {}), changes: turn ? turn.changes : null, ...at(row.created_at) });
+        const hasTrace = Boolean(turn?.steps?.count || turn?.process?.count);
+        drawn.push({
+          key: `unverified:${row.id}`,
+          kind: 'unverified',
+          messageId: row.id,
+          ...(hasTrace ? { ...(turn?.steps?.count ? { steps: turn.steps } : {}), ...(turn?.process?.count ? { process: turn.process } : {}), turnMessageId: turnId } : {}),
+          changes: turn ? turn.changes : null,
+          ...at(row.created_at),
+        });
       }
       if (turn?.tasks.length) drawn.push({ key: `tasks:${turnId}`, kind: 'capsules', tasks: turn.tasks });
     }

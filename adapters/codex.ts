@@ -1,4 +1,9 @@
-import { join } from 'node:path';
+import { codexSideAsk } from './side-ask.ts';
+import { codexWorkerMcp } from './worker-mcp.ts';
+import { bridgeLead } from './lead-launch.ts';
+import { parseLeadStreamJson } from './claude.ts';
+import { codexRouterEnv } from './codex-env.ts';
+import { join, win32 } from 'node:path';
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { checkTierText, codexLines, codexSettings } from './tier.ts';
@@ -8,6 +13,7 @@ import type { Adapter, AmbientPolicy, DiagnosticLevel, FileChange, InstallPlace,
 import { addUsage } from './usage.ts';
 import { KEY_VALUE_LINES } from '../shared/tier-form.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
+import { isGatewayOwner } from '../shared/logins.ts';
 
 // guess: the reasoning levels the CLI's own model catalog lists (read from `codex debug
 // models` on 0.162.0: low, medium, high, xhigh, max); a level outside this list is the
@@ -247,42 +253,53 @@ function diagnostic(message: unknown, level: DiagnosticLevel): NormalizedEvent[]
 }
 const text = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined;
 const OPS: Record<string, FileChange['op']> = { add: 'add', update: 'update', delete: 'delete' };
+const ITEM_TYPES: Record<string, string> = {
+  command_execution: 'command_execution',
+  commandExecution: 'command_execution',
+  file_change: 'file_change',
+  fileChange: 'file_change',
+  web_search: 'web_search',
+  webSearch: 'web_search',
+  mcp_tool_call: 'mcp_tool_call',
+  mcpToolCall: 'mcp_tool_call',
+};
 
-// The changes a `file_change` item lists: a path and add, update or delete. No patch:
-// Codex's JSON does not carry one.
+// The changes a `file_change` / `fileChange` item lists: a path and add, update or delete.
+// No patch: Codex's JSON does not carry one.
 function changesOf(item: Json): FileChange[] {
   if (!Array.isArray(item.changes)) return [];
   return item.changes.flatMap((entry) => {
     const change = object(entry);
     const path = text(change?.path);
     if (!path) return [];
-    const op = typeof change!.kind === 'string' ? OPS[change!.kind] : undefined;
+    const rawKind = typeof change!.kind === 'string' ? change!.kind : text(object(change!.kind)?.type);
+    const op = rawKind ? OPS[rawKind] : undefined;
     return [{ path, ...(op ? { op } : {}) }];
   });
 }
 
-// What one tool item is, from whichever of its lines arrives: an item carries all of it on
-// `item.started` and again on `item.completed`.
-function callOf(item: Json): ToolCall | undefined {
-  switch (item.type) {
+// What one tool item is, from whichever of its lines arrives (`codex exec --json` snake_case or
+// `codex app-server` camelCase): an item carries all of it on start and again on completion.
+function callOf(item: Json, kind: string): ToolCall | undefined {
+  switch (kind) {
     case 'command_execution': {
       const command = text(item.command);
       if (!command) return undefined;
       const { title, category, paths } = readCommand(command);
-      return { category, name: item.type, title, input: command, ...(paths ? { paths } : {}) };
+      return { category, name: kind, title, input: command, ...(paths ? { paths } : {}) };
     }
     // Recorded only from Codex's own protocol source: a change may come only completed.
     case 'file_change': {
       const paths = changesOf(item).map((change) => change.path);
-      const title = paths.length > 1 ? `${paths[0]} 等 ${paths.length} 个文件` : paths[0] ?? item.type;
-      return { category: 'edit', name: item.type, title, ...(paths.length ? { paths } : {}) };
+      const title = paths.length > 1 ? `${paths[0]} 等 ${paths.length} 个文件` : paths[0] ?? kind;
+      return { category: 'edit', name: kind, title, ...(paths.length ? { paths } : {}) };
     }
     case 'web_search': {
       const query = text(item.query);
-      return { category: 'search', name: item.type, title: query ?? item.type, ...(query ? { input: query } : {}) };
+      return { category: 'search', name: kind, title: query ?? kind, ...(query ? { input: query } : {}) };
     }
     case 'mcp_tool_call': {
-      const tool = text(item.tool) ?? item.type;
+      const tool = text(item.tool) ?? kind;
       const server = text(item.server);
       const input = item.arguments === undefined ? undefined : JSON.stringify(item.arguments, null, 2);
       return { category: 'other', name: tool, title: server ? `${server} · ${tool}` : tool, ...(input ? { input } : {}) };
@@ -304,21 +321,36 @@ function mcpText(result: unknown): string | undefined {
   }).join('\n'));
 }
 
-function endOf(id: string, item: Json, call: ToolCall): NormalizedEvent {
-  const isError = item.status === 'failed' || item.status === 'declined';
-  const output = text(item.aggregated_output) ?? mcpText(item.result);
-  const reason = text(object(item.error)?.message) ?? (item.status === 'declined' ? 'Codex 没有批准，命令没有执行' : undefined);
-  const changes = item.type === 'file_change' && !isError ? changesOf(item) : [];
+function endOf(id: string, item: Json, kind: string, call: ToolCall): NormalizedEvent {
+  const isError = item.status === 'failed' || item.status === 'declined' || (kind === 'mcp_tool_call' && Boolean(item.error));
+  const output = text(item.aggregated_output) ?? text(item.aggregatedOutput) ?? mcpText(item.result);
+  const exitCode = typeof item.exit_code === 'number' ? item.exit_code : typeof item.exitCode === 'number' ? item.exitCode : undefined;
+  const reason = text(object(item.error)?.message)
+    ?? (typeof item.error === 'string' ? text(item.error) : undefined)
+    ?? (item.status === 'declined' ? 'Codex 没有批准，命令没有执行' : undefined);
+  const changes = kind === 'file_change' && !isError ? changesOf(item) : [];
   return {
     kind: 'tool.end',
     id,
     isError,
     call,
     ...(output ? { output: { text: output } } : {}),
-    ...(typeof item.exit_code === 'number' ? { exitCode: item.exit_code } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
     ...(reason ? { reason } : {}),
     ...(changes.length ? { changes } : {}),
   };
+}
+
+// Shared public tool projection for both Worker (`codex exec --json`) and Lead (`service/router-codex.ts`).
+// Never projects hidden `reasoning`, `plan`, or `userMessage` items.
+export function codexItemEvents(phase: 'started' | 'completed', rawItem: unknown): NormalizedEvent[] {
+  const item = object(rawItem);
+  if (!item || typeof item.type !== 'string' || typeof item.id !== 'string' || item.id === '') return [];
+  const kind = ITEM_TYPES[item.type];
+  if (!kind) return [];
+  const call = callOf(item, kind);
+  if (!call) return [];
+  return phase === 'started' ? [{ kind: 'tool.start', id: item.id, ...call }] : [endOf(item.id, item, kind, call)];
 }
 
 function events(line: Json): NormalizedEvent[] {
@@ -331,10 +363,7 @@ function events(line: Json): NormalizedEvent[] {
   if (line.type === 'item.completed' && item.type === 'error') return diagnostic(item.message, 'warning');
   if (line.type === 'item.completed' && item.type === 'agent_message' && typeof item.text === 'string') return [{ kind: 'text', text: item.text }];
   if (line.type === 'item.completed' && item.type === 'reasoning' && typeof item.text === 'string') return [{ kind: 'thinking', text: item.text }];
-  if (typeof item.id !== 'string') return [];
-  const call = callOf(item);
-  if (!call) return [];
-  return line.type === 'item.started' ? [{ kind: 'tool.start', id: item.id, ...call }] : [endOf(item.id, item, call)];
+  return codexItemEvents(line.type === 'item.started' ? 'started' : 'completed', item);
 }
 
 // Codex takes its tier on the command line, one argument per line. What an argument
@@ -426,6 +455,7 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
 }
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['pnpm', 'codex.cmd'] },
@@ -441,8 +471,20 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
 ];
 
 export const codexAdapter: Adapter = {
+  lead: bridgeLead({
+    managedHomeTag: 'codex', bridge: 'router-codex.ts',
+    locateCommand: () => [codexAdapter.probe!.command],
+    parseLine: parseLeadStreamJson,
+  }, ({ env, token }) => codexRouterEnv(env, token)),
   upstreamNpmPackage: '@openai/codex',
-  canRoute: true,
+  credentialLease: 'codex_oauth',
+  roles: { worker: true, review: true, lead: true, sideAsk: true },
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: true },
+  get canRoute() { return this.roles.lead && this.lead != null; },
+  workerInject: codexWorkerMcp,
+  // The same email can be active in multiple workspaces.
+  subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
+    !!quotaOwner && (isGatewayOwner(quotaOwner) || !!organizationId || /^(free|go|plus|pro)$/i.test(planLabel ?? '')),
   // Measured on codex app-server: `turn/steer` accepts mid-turn text pinned to `expectedTurnId`
   // and replies with an explicit JSON-RPC ack/error without issuing a second `turn/completed`.
   routerSteer: {
@@ -493,6 +535,50 @@ export const codexAdapter: Adapter = {
   // Recorded (tests/fixtures/login-status): `codex --version` prints its version on stdout.
   probe: { command: 'codex', version: ['--version'] },
   installs: INSTALL_PLACES,
+  installDiagnostics: {
+    unsafePaths: [
+      { platforms: ['win32'], pattern: /\\(?:WindowsApps|resources\\app|Codex\\resources)(?:\\|$)/i },
+      { platforms: ['win32'], pattern: /\\Programs\\Codex\\codex\.exe$/i },
+    ],
+    verifyStandaloneTarget({ resolvedPath, env, realpath }) {
+      const home = env.USERPROFILE || env.userprofile;
+      if (!home) return false;
+      // The official Codex Windows installer publishes its bin through a junction into a versioned release.
+      const release = win32.relative(win32.join(realpath(home), '.codex', 'packages', 'standalone', 'releases'), resolvedPath);
+      return Boolean(release && /^[^\\.][^\\]*\\(?:bin\\)?codex\.exe$/i.test(release));
+    },
+    firstInstallBlockReason({ repair, env, existsSync, inside }) {
+      const home = env.USERPROFILE || env.userprofile;
+      if (!home) return 'unsupported';
+      if (Object.keys(env).some((key) => /^CODEX_(HOME|RELEASE|INSTALL.*)$/i.test(key) && env[key])) return 'unsupported';
+      const standalone = win32.join(home, '.codex', 'packages', 'standalone');
+      if (!inside(home, standalone)) return 'unsupported';
+      if (!repair && existsSync(win32.join(standalone, 'current'))) return 'unsupported';
+      return null;
+    },
+    firstInstall: {
+      platforms: ['win32'],
+      method: 'codex-install',
+      repairMethod: 'codex-repair',
+      vendorLabel: 'OpenAI',
+      installUrlPs1: 'https://chatgpt.com/codex/install.ps1',
+      extraEnv: { CODEX_NON_INTERACTIVE: '1' },
+      localBootstrapHint: {
+        win32: 'irm https://chatgpt.com/codex/install.ps1 | iex; codex --version',
+        darwin: 'npm install -g @openai/codex@latest && codex --version',
+        linux: 'npm install -g @openai/codex@latest && codex --version',
+      },
+    },
+    desktopEvidence: {
+      platforms: ['win32'],
+      desktopLabel: 'Codex Desktop',
+      files: [{ variable: 'LOCALAPPDATA', path: ['Programs', 'Codex', 'Codex.exe'] }],
+      appxPackages: [
+        { name: 'OpenAI.Codex', countsAsDesktop: true },
+        { name: 'OpenAI.ChatGPT-Desktop', hintKey: 'chatgpt_desktop_present', countsAsDesktop: false },
+      ],
+    },
+  },
   // Recorded (tests/fixtures/login-status): `codex login status` answers on its exit code —
   // 0 signed in — and prints its wording on stderr, where nothing reads it. The expired-token
   // case is not recorded. A failed probe gives no login verdict; model/list can work offline.
@@ -524,6 +610,19 @@ export const codexAdapter: Adapter = {
   config: CONFIG,
   // A tier is one `键=值` per line; the form edits the model and the reasoning effort and
   // leaves every other line, and the exact way its value was written, as it was.
+  sideAsk: codexSideAsk(codexAmbientArgs, codexCredentialStoreArgs),
+  display: {
+    displayName: 'Codex',
+    loginHint: '在这台电脑上以运行服务的用户重新登录 Codex（运行 codex login），然后到“设置 › 负责人”点“重启负责人”',
+    allowsAmbientRouterFallback: true, fallbackOrder: 1,
+  },
+  usage: { cumulativeOnResume: true },
+  identity: { groupingPolicy: 'account' },
+  checkRouterTier({ text }) {
+    if (codexSettings(text).some(({ key }) => !['model', 'model_reasoning_effort'].includes(key.trim()))) {
+      return 'Codex 负责人目前只支持档位中的 model 和 model_reasoning_effort';
+    }
+  },
   tierForm: { ...KEY_VALUE_LINES, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.

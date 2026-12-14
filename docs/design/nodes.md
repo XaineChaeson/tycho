@@ -81,7 +81,7 @@ mac-mini-01   已连回来   macOS   已登录 Claude Code   ·   未登录 Code
 
 机器上找命令只用一份**查找用的环境**（`node/lookup-env.ts`），由客户端持有：Windows 上是客户端进程自己的环境；Linux/macOS 上是这个用户登录 shell 的环境（客户端可能由自启服务起，没有登录时的 PATH），每次看一遍执行器时重读一次。探针用它找命令并运行；每一轮起 Worker 时客户端把它交给看管进程，看管进程用它找到命令的绝对路径，再用合并了主机下发 `env` 的 Worker 环境启动这个路径——主机每轮下发的 `PATH`、`HOME`、`USERPROFILE`、`LOCALAPPDATA` 不参与定位。所以探针报告的路径就是 Worker 起的那个。机器端的每个候选都守 PATH 的规则（只认完全限定路径、不进这一轮的目录和工作目录）；主机找总控的 Claude 不做工作目录排除，信任主机自己完全限定的 PATH。报告里带上找到的路径，机器页写“在哪里找到的”；找不到时报告写明查过哪些地方（“找不到 X：查过 PATH、…”，只有 `missingText` 一处生成），连接检查原样转述这句。报告里的 `path` 是可选字段：旧客户端不带它、主机照收，旧主机不认它也照收，所以不升协议版本（仍是第 4 版，§5.3）；查找用的环境经客户端给看管进程的交接（`TYCHO_NODE_HANDOVER` 里的 `lookup`，只在 POSIX 上带）传过去，是同一台机器上同一个程序内部的事，不进节点协议。
 
-执行器探针先在查找用的环境里确认命令能找到，再问版本和登录；找不到就是没装，不起任何 shell。每条问题到时限后，客户端先等待结束命令返回，再清点进程树；Windows 包装进程先退出时，仍按保留的父链接找到并结束子进程。清点被拒或仍有进程时，报告“无法确认探针进程树已经结束”，不把超时当成清理完成。清理所需的时间可能让整次探测超过问题本身的时限。
+执行器探针先在查找用的环境里确认命令能找到，再问版本和登录；找不到就是没装，不起任何 shell。每条问题到时限后，客户端先等待结束命令返回，再清点进程树；Windows 包装进程先退出时，仍按保留的父链接找到并结束子进程。清点被拒或仍有进程时，报告“无法确认探针进程树已经结束”，不把超时当成清理完成。清理所需的时间可能让整次探测超过问题本身的时限。探针同时上报结构化证据（`probe_failure`、`worker_issue`、`command_missing`、`desktop_present`、`worker_path`），Windows 独立 `.exe` 校验 PE32+ 控制台子系统（`Subsystem === 3`）并识别 `0xc0000135` 缺运行库，不再把运行库缺失或版本损坏误报为“未检测到”。仓库取源失败由 `node/source-failure.ts` 按 `launch` / `timeout` / `exit` / `unknown` 脱敏分类，空输出绝不推断为缺少权限。受控 SSH/SFTP 协助（`node/executor-assist.ts` 与 `service/executor-assist.ts`）由目标机执行 `prepare`/`consume`、协助机执行 `trigger`（使用一致请求载荷核对令牌，支持受控 `readonly_probe`、`staged_verified_transfer` 与 `controlled_install_trigger`），要求主机显式信任（`GET/PUT /api/executors/assist/trust` / L2 `executor.assist.trust`）、属主只读非符号链接配置（`0600`，TTL ≤ 7 天）、钉死 Ed25519 主机公钥与显式 `--machine-uid`/`--data-dir`，不开放任意远端 shell 或启停系统服务。
 
 **独立复核能力**。节点通过 poll 声明 `capabilities.independent_review`，表明它可识别复核快照、准备独立仓库副本并在运行 Worker 前清除托管 GitHub 凭据。旧版节点升级后即可接收复核。普通轮次按机器的执行器安装情况、账号及项目范围派发。
 
@@ -559,3 +559,15 @@ GitHub 文档没说；Buildkite 标记 lost、不续跑；VS Code 隧道认领�
 Linux 节点停止额度探针后先等待进程组消失。两秒后组号仍存在时，节点只在同一 PID 命名空间的完整 procfs 中核实剩余成员全部为僵尸或已终止。遇到活成员、受限挂载或读取失败时继续保留待核实状态。
 
 安装版 Host 用最近一次成功 poll 判断托管节点准入。新旧版本不同时，保留已交付命令、回执和运行清点，暂停未交付的新启动。v7 且有界输出 1 的客户端可在 poll 里附 `facts.release_retry`，只对当前目标的缺包或下载失败生效，按主机收到该 poll 的时间加剩余毫秒数到期，最长不超过检查间隔上限。下一次 poll 不带即撤销。协议拒绝、授权包损坏、下载摘要不符、安装出错和旧客户端没有例外。独立发布接口的迟到说明不能授予准入。手动跟版沿用协议兼容判定。
+
+## 负责人首次安装执行器
+
+仅探测确认命令不存在且节点能确定安装目标时，才给出首次安装计划。超时、探测出错、自定义更新脚本和旧节点无计划时都不推断。主人在项目内点击后，更新队列核对机器登记、项目机器范围、计划摘要和空版本，按原有空闲与恢复规则发出。首次安装按整机互斥。节点复验本地计划，按尝试号留证，核对安装位置与版本。送达不明只回原节点核实。自动更新和配置提案不隐式启动首次安装。
+
+首次安装可在同次成功回执中记下新执行器报告时间，供主机核对[后续授权](native-login.md#在负责人设置中授权)。恢复核实得到的成功只用于更新安装状态，旧节点和未知结果均不自动接续授权。
+
+## 桌面端应用内托管节点（Windows 优先）
+
+- **不新建第二套机器表，落账 v72 `desktop_client`**：桌面端安装登记直接持久化在[账本 v72](ledger-v72.md) `desktop_client` 表（经 `service/ledger-desktop-store.ts` 的 `ledger.desktopStore` 读写，`CHECK((machine_uid IS NULL) = (node_id IS NULL))`、`UNIQUE(host_id, public_key)` 与 `desktop_no_rebind` 触发器提供库级约束，不再使用任何临时 `setting` 旁路）；显式开启本机执行时通过 HMAC `proof` + 活 `node_token` 证明（`POST /api/desktop/device/link-existing`，拒绝算力池节点 `400 POOL_NODE_NOT_PERSONAL_DEVICE`）关联到既有 `machine.uid` 与 `node_id`，不新建独立节点表，也不改变项目机器范围、目录授权或登录权限。撤销桌面端在路由清单（`service/config-route-manifest.ts`）中明确归入 `manage_console_sessions` 安全卡治理（与「系统 → 设备与安全」共用同一单向原子撤销服务）：写入 `revoked_at`、同步吊销全部绑定控制台会话并作废其关联节点的 `token_hash`（`left_reason='revoked'`），旧 `install_id` 由触发器与应用层双重永拒复活（`403 DEVICE_REVOKED`）；同时经 `ledger.desktopStore.listByMachineUid` 与 `desktopDevices.{listForMachineUid,revokeForMachineUid}` 暴露按 `machine_uid` 读取与清理绑定桌面端的复用钩子，供机器退役与替换流程（如 `#226`）按需联动。
+- **Windows 私有运行时**：`desktop/src-tauri/src/node_runtime.rs` 在无全局 Node、无全局 CLI、无命令行窗口（`CREATE_NO_WINDOW`）的 Windows 环境下，凭 HMAC `proof` 从主机 `/api/desktop/runtime/{info,package}` 读取 `engines.node` 最低版本并下载 SHA-256 校验后的发布包，缺失合格 Node 时对照官方 `SHASUMS256.txt` 校验并经 `System32\tar.exe` 仅解包私有 `node.exe` 至 `%USERPROFILE%\.tycho\app\node\`，再用 `TYCHO_NO_MODIFY_PATH=1` 调用 `cli/main.ts install-self` 完成隔离安装。
+- **跨 Host 与独立 CLI 节点严格隔离**：桌面端托管节点统一存放在 `<baseDataDir>/desktop-nodes/<sha256(origin)>/` 并持久记录 `managed-node.json`（含 `node_id` 与 `reuse_external`），新接入复用标准 `POST /api/node/join`（协议 7）与 `admissions` 六位码放行；检测已有同源独立 CLI 节点（`<baseDataDir>/nodes/<machineScope>/<nodeId>/`）时支持只读发现与原地复用（标记 `reuse_external: true`，不覆写其目录也不另起冲突进程）。停用本机执行、切 Host、撤销或退出桌面端时仅向**当前主机自有托管节点**写 `stop` 标记，绝不误停其他主机或独立 CLI 节点，也绝不强杀运行中的 Watch/Worker 轮次（§4.2）；重试失败时仅在明确 HTTP `401`/`403` 时清理自有托管 `token`，网络/5xx 瞬时故障与外部 CLI 节点绝不删令牌。

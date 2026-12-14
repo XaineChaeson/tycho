@@ -282,6 +282,55 @@ dialog.v1-drawer-dialog {
   inset: 0;
 }
 
+/* Native minimum font sizes can exceed the compact badge and line boxes. */
+:is([data-slot="v1-sidebar"], .v1-drawer-dialog) .project-mark {
+  min-inline-size: max-content;
+  min-block-size: max-content;
+  white-space: nowrap;
+}
+
+.v1-drawer-dialog [data-slot="dialog"] p {
+  line-height: 1.4;
+}
+
+/* Size the controls themselves so adjacent rows never share a hit area. */
+.v1-drawer-dialog :is(button:not([role="switch"]), a, summary, input:not([type="checkbox"]), select, textarea,
+    label:has([type="checkbox"], [role="switch"]), [role="menuitem"], [role="option"]) {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  touch-action: manipulation;
+}
+
+.v1-drawer-dialog :is(p, details, section) > a:not([data-v1-nav-row]) {
+  display: flex;
+  align-items: center;
+}
+
+/* On short screens the sidebar below the sticky header shares one scrollport. */
+@container sidebar (height < 720px) {
+  .v1-sidebar-body {
+    flex: none;
+  }
+}
+
+.v1-drawer-dialog > :first-child {
+  container: sidebar / size;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  max-width: calc(100% - env(safe-area-inset-right));
+  background: var(--surface-chrome);
+}
+
+/* The menu portal sits outside the padded sheet and can reach both screen edges. */
+.v1-drawer-dialog [role="menu"] {
+  padding-block: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-bottom));
+  scroll-padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  max-width: calc(100dvw - env(safe-area-inset-left) - env(safe-area-inset-right));
+}
+
+:is([data-slot="v1-sidebar"], .v1-drawer-dialog) :is(button, a, summary):focus-visible {
+  outline-offset: -2px;
+}
+
 dialog.v1-drawer-dialog[open] {
   display: flex;
 }
@@ -305,6 +354,11 @@ dialog.v1-drawer-dialog::backdrop {
 }
 
 @media (width < 840px), (pointer: coarse) {
+  [data-slot="v1-executor-repair-card"] button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
   .v1-fit-header :is(button, select, a) {
     min-inline-size: clamp(40px, 100vw / 9, 44px);
     min-block-size: 44px;

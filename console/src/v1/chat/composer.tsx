@@ -13,6 +13,7 @@ import {
   MessageCircleQuestion,
   MessageSquarePlus,
   Paperclip,
+  RefreshCw,
   Square,
   X,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ import { useFileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
+import { ComposerBrowserLocalBanner, ComposerOriginHint } from '../desktop-device/origin-hint.tsx';
 
 function normalizeUploadFile(file: File): File {
   if (file.name && file.name.trim() !== '') return file;
@@ -65,6 +67,8 @@ export interface V1ChatComposerProps {
   focusSignal: number;
   choice: ReactNode;
   currentSegmentId: string | null;
+  expectedModelVersion?: number;
+  onRefreshConflict?: () => Promise<void> | void;
   canStartNewTopic: boolean;
   sideAskOpen: boolean;
   onRequestNewTopic: () => void;
@@ -79,7 +83,7 @@ export function V1ChatComposer({
   enabled,
   activity,
   focusSignal,
-  choice, currentSegmentId,
+  choice, currentSegmentId, expectedModelVersion, onRefreshConflict,
   canStartNewTopic,
   sideAskOpen,
   onRequestNewTopic,
@@ -91,9 +95,9 @@ export function V1ChatComposer({
   const live = useLive();
   const client = useQueryClient();
   const liveState = useLiveState();
-  const { sending, draft, attachments, references, quotes, refused } = enabled
+  const { sending, draft, attachments, references, quotes, refused, refusedCode } = enabled
     ? liveState
-    : { sending: null, draft: '', attachments: [], references: [], quotes: [], refused: null };
+    : { sending: null, draft: '', attachments: [], references: [], quotes: [], refused: null, refusedCode: null };
   const fileReferences = useFileReferenceTarget();
   const locked = !enabled || sending !== null || Boolean(fileReferences?.busy);
 
@@ -113,6 +117,7 @@ export function V1ChatComposer({
   const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [refreshingConflict, setRefreshingConflict] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -136,7 +141,17 @@ export function V1ChatComposer({
 
   async function handleSend(): Promise<void> {
     if (locked || uploading) return;
-    await live.send();
+    await live.send(undefined, { expectedModelVersion, topic: currentSegmentId });
+  }
+
+  async function handleRefreshConflict(): Promise<void> {
+    if (!onRefreshConflict || refreshingConflict) return;
+    setRefreshingConflict(true);
+    try {
+      await onRefreshConflict();
+    } finally {
+      setRefreshingConflict(false);
+    }
   }
 
   async function handleUploadFiles(files: File[], convertedPasteText?: string): Promise<void> {
@@ -284,9 +299,26 @@ export function V1ChatComposer({
     >
       <div className="relative mx-auto w-full min-w-0 max-w-[920px]">
         {refused ? (
-          <p role="alert" className="mb-2 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-1.5 text-xs text-[var(--state-failed)]">
-            {refused}
-          </p>
+          <div
+            role="alert"
+            data-slot="v1-chat-send-refusal"
+            data-conflict-code={refusedCode ?? undefined}
+            className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--state-failed)]/25 bg-[var(--state-failed-soft)] px-3 py-2 text-xs leading-5 text-[var(--state-failed)]"
+          >
+            <span className="min-w-0 flex-1 wrap-anywhere">{refused}</span>
+            {(refusedCode === 'MODEL_SELECTION_STALE' || refusedCode === 'CONFLICT') && onRefreshConflict ? (
+              <V1Button
+                size="xs"
+                variant="secondary"
+                disabled={refreshingConflict}
+                className="shrink-0 max-sm:min-h-10 max-sm:px-3 pointer-coarse:min-h-10 pointer-coarse:px-3"
+                onClick={() => void handleRefreshConflict()}
+              >
+                <RefreshCw className={cn('size-3', refreshingConflict && 'animate-spin')} aria-hidden="true" />
+                <span>{t('chat.refreshAndReview')}</span>
+              </V1Button>
+            ) : null}
+          </div>
         ) : null}
         {uploadError ? (
           <p role="alert" className="mb-2 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-1.5 text-xs text-[var(--state-failed)]">
@@ -462,6 +494,9 @@ export function V1ChatComposer({
             </button>
           </div>
 
+          {/* Calm browser-only local-device hint when user mentions "本机" without @target */}
+          <ComposerBrowserLocalBanner agentId={agentId} draft={draft} references={references} />
+
           {/* Bottom Utility Bar: Attachments, Side-Ask, model, New Chat */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--fg-tertiary)]">
             <div className="flex flex-wrap items-center gap-1">
@@ -510,7 +545,8 @@ export function V1ChatComposer({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <ComposerOriginHint agentId={agentId} />
               <span className="hidden text-[11px] text-[var(--fg-faint)] sm:inline">
                 {leadName
                   ? t('v1.chat.composerRecipientLead', { name: leadName })

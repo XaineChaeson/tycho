@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
-import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
+import { codexAmbientArgs, codexCredentialStoreArgs, codexItemEvents } from '../adapters/codex.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
-type Config = { argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
+type Config = { localAccess?: 'readonly' | 'controller'; argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
 type Json = Record<string, any>;
 
 function imageExtension(mediaType: string): string {
@@ -180,8 +180,39 @@ async function main(): Promise<void> {
     if (msg.method === 'item/completed' && item?.type === 'agentMessage') finalText = item.text ?? '';
     if (item && ['item/started', 'item/completed'].includes(msg.method)
       && !['userMessage', 'agentMessage', 'reasoning', 'plan'].includes(item.type)) toolActivity = true;
-    if (item?.type === 'mcpToolCall' && msg.method === 'item/started') emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments }] } });
-    if (item?.type === 'mcpToolCall' && msg.method === 'item/completed') emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: item.id, content: item.result, is_error: !!item.error }] } });
+    if (item && (msg.method === 'item/started' || msg.method === 'item/completed')) {
+      const phase = msg.method === 'item/started' ? 'started' : 'completed';
+      if (item.type === 'mcpToolCall') {
+        const name = `mcp__${item.server}__${item.tool}`;
+        const projected = codexItemEvents(phase, item)[0];
+        if (phase === 'started') {
+          const tychoCall = projected?.kind === 'tool.start' && item.server !== 'tycho'
+            ? { category: projected.category, name, title: projected.title, ...(projected.input ? { input: projected.input } : {}) }
+            : undefined;
+          emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: item.id, name, input: item.arguments, ...(tychoCall ? { tycho_call: tychoCall } : {}) }] } });
+        } else {
+          const isError = Boolean(item.error) || item.status === 'failed' || item.status === 'declined';
+          const tychoEnd = projected?.kind === 'tool.end' && item.server !== 'tycho'
+            ? {
+                ...(projected.call ? { call: { ...projected.call, name } } : {}),
+                ...(projected.output ? { output: projected.output } : {}),
+                ...(projected.reason ? { reason: projected.reason } : {}),
+              }
+            : undefined;
+          emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: item.id, content: item.result, is_error: isError, ...(tychoEnd ? { tycho_end: tychoEnd } : {}) }] } });
+        }
+      } else {
+        for (const ev of codexItemEvents(phase, item)) {
+          if (ev.kind === 'tool.start') {
+            const { kind: _k, id, ...call } = ev;
+            emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: call.name, input: call.input ? { command: call.input } : {}, tycho_call: call }] } });
+          } else if (ev.kind === 'tool.end') {
+            const { kind: _k, id, isError, ...rest } = ev;
+            emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: rest.output?.text ?? rest.reason ?? '', is_error: isError, tycho_end: rest }] } });
+          }
+        }
+      }
+    }
     if (msg.method === 'turn/completed') {
       cleanupTurnTempFiles();
       if (last) {
@@ -250,9 +281,12 @@ async function main(): Promise<void> {
       developerInstructions: config.prompt,
       ...(config.model ? { model: config.model } : {}),
       approvalPolicy: 'never',
-      sandbox: 'danger-full-access',
+      sandbox: config.localAccess === 'controller' ? 'danger-full-access' : 'read-only',
       config: threadConfig,
     });
+    if (config.localAccess !== 'controller' && (thread?.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false)) {
+      throw new Error('thread policy verification failed');
+    }
     threadId = thread?.thread?.id;
     if (!threadId || (config.resume && threadId !== config.resume)) throw new Error('thread policy verification failed');
     if ((config.model && thread.model && thread.model !== config.model)

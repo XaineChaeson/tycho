@@ -55,7 +55,9 @@ function setUp(t: TestContext, logins: Login[] = [M1_CODEX]) {
     command.kind === 'sign_in' ? { id: command.sign_in_id, executor: command.executor, state: 'starting' } : { sign_in_id: command.sign_in_id, known: true };
   let clock = Date.parse('2026-11-11T10:00:00.000Z');
   const lines: string[] = [];
+  const changes: unknown[][] = [];
   const signIns = createSignIns({
+    onChange: (...args: unknown[]) => changes.push(args),
     ledger: f.ledger,
     nodes: {
       connected: (id) => online.has(id),
@@ -95,7 +97,7 @@ function setUp(t: TestContext, logins: Login[] = [M1_CODEX]) {
   };
   const poll = (machine: string, entries: NodeSignIn[]): void => signIns.reported(machine, entries);
   return {
-    f, signIns, online, reports, sent, lines, launched, dispatcher, queued, poll,
+    f, signIns, changes, online, reports, sent, lines, launched, dispatcher, queued, poll,
     answer: (fn: typeof answer) => { answer = fn; },
     advance: (ms: number) => { clock += ms; },
     flush: () => new Promise((resolve) => setImmediate(resolve)),
@@ -331,4 +333,18 @@ test('gemini acp --login：minVersion 仅作参考不阻断；提交授权码转
   assert.equal(s.signIns.get(started.id)?.state, 'done');
   assert.equal(s.f.ledger.loginState(m1Gemini.id)?.auth_failed_at ?? null, null, '重登成功后认证失败态立即清除');
   assert.equal(s.lines.join('\n').includes(secretCode), false, '服务日志绝不记录粘贴的授权码');
+});
+
+test('登录仅在原机首次报告有效待确认和已完成时通知，不传会话或授权材料', t => {
+  const s = setUp(t);
+  const {id} = s.signIns.start('m1','codex');
+  const request = {id, executor:'codex', state:'waiting', url:URL, code:CODE} as const;
+  s.poll('m2',[request]);
+  s.poll('m1',[{...request,id:'other'}]);
+  assert.deepEqual(s.changes,[]);
+  s.poll('m1',[request,request]);
+  assert.deepEqual(s.changes,[[]]);
+  const done = {id,executor:'codex',state:'done'} as const;
+  s.poll('m1',[done,done,request]);
+  assert.deepEqual(s.changes,[[],[]]);
 });

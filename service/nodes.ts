@@ -2,7 +2,7 @@ import {
   commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
 } from './node-delivery.ts';
 export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
-import { readInstallPlan } from '../shared/executor-updates.ts';
+import { probeEvidence, readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
@@ -145,7 +145,8 @@ interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
   // Optional v7 execution isolation self-report validated through `parseIsolationCapabilities`.
   // Absent on older v7 nodes; cleared on disconnect/malformed input; never constitutes Host trust.
   isolation?: NodeIsolationCapabilities;
-  // The connection that said so, as above.
+  // The first poll since the last disconnect. Never persisted or sent to the node.
+  connection: symbol;
   poll: symbol;
 }
 
@@ -275,7 +276,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
       ...(held.update_plan === undefined ? {} : { update_plan: readInstallPlan(held.update_plan) }),
-      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
+      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}), ...probeEvidence(held),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
       ...(held.credential == null ? {} : { credential: asCredential(held.credential, executor) }),
@@ -1053,7 +1054,7 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
-  function reportedCapabilities(machineId: string): Required<NodeCapabilities> {
+  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq'>> & NodeCapabilities {
     const client = online.get(machineId);
     const version = releases.get(machineId)?.report.version;
     return {
@@ -1165,9 +1166,9 @@ export function createNodes(options: NodeOptions) {
   // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update'].includes(delivery.command.kind)) {
+    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update', 'executor_assist'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
-      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor'
+      const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor' || delivery.command.kind === 'executor_assist'
           ? '节点未确认收到执行器升级指令，不自动重发'
           : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
@@ -1417,12 +1418,13 @@ export function createNodes(options: NodeOptions) {
       // kept (asConfig). A poll that carries none is a machine with no news, not one that
       // has none: the last report stands until it is replaced by a newer one.
       const fresh = asked.executors === undefined ? undefined : asExecutorReport(asked.executors, (line) => log(`机器 ${machineId} ${line}`));
-      const executors = online.get(machineId)?.executors;
+      const previous = online.get(machineId);
+      const executors = previous?.executors;
       const skills = asked.skills === undefined ? undefined : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
       const output=outputReport(asked.output);
+      const registration = ledger.getMachine(machineId);
       const serviceManager = serviceManagerReport(asked.service_manager);
       if (serviceManager !== undefined) {
-        const registration = ledger.getMachine(machineId);
         if (registration) serviceManagers.set(machineId, { uid: registration.uid, report: serviceManager });
         else serviceManagers.delete(machineId);
       }
@@ -1440,13 +1442,12 @@ export function createNodes(options: NodeOptions) {
         const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
         releases.set(machineId, { report: keepUpgrade ? previous : { ...report, at: iso(at) }, legacy: null });
       } else if (previousRelease?.legacy === 'pending' ||
-          (previousRelease?.legacy === 'connected' && !wasAway && online.get(machineId)?.facts?.node_id === asked.facts?.node_id)) {
+          (previousRelease?.legacy === 'connected' && !wasAway && previous?.facts?.node_id === asked.facts?.node_id)) {
         previousRelease.legacy = 'connected';
       } else {
         releases.delete(machineId);
       }
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
-      const registration = ledger.getMachine(machineId);
       const expectedNodeId = registration?.nodeId ?? asked.facts?.node_id ?? '';
       let isolation: NodeIsolationCapabilities | undefined;
       if (asked.isolation !== undefined) {
@@ -1464,13 +1465,14 @@ export function createNodes(options: NodeOptions) {
       } else if (!wasAway) {
         // Same uninterrupted connection without a new isolation block: keep the validated report
         // for this connection; any disconnect/reconnect clears it so legacy downgrades fail closed.
-        isolation = online.get(machineId)?.isolation;
+        isolation = previous?.isolation;
       } else if (registration) {
         // Reconnected without reporting isolation (e.g. legacy v7 client): drop any stale proof.
         joinIsolation.delete(registration.uid);
         lastIsolationBoot.delete(registration.uid);
       }
-      online.set(machineId, { githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+      online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
+        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1601,6 +1603,7 @@ export function createNodes(options: NodeOptions) {
     // --- the host's side ---------------------------------------------------------
 
     connected,
+    connection: (machineId: string) => online.get(machineId)?.connection,
 
     lastSeen(machineId: string): string | null {
       const held = online.get(machineId);
@@ -1637,10 +1640,7 @@ export function createNodes(options: NodeOptions) {
       const held = online.get(machineId);
       if (held?.isolation !== undefined) return held.isolation;
       const registration = ledger.getMachine(machineId);
-      if (registration && connected(machineId)) {
-        return joinIsolation.get(registration.uid) ?? null;
-      }
-      return null;
+      return registration && connected(machineId) ? joinIsolation.get(registration.uid) ?? null : null;
     },
 
     // What the machine last said about the version it runs (§1.4): kept in memory, per

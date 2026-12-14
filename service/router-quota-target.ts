@@ -1,40 +1,45 @@
-import { codexSettings } from '../adapters/tier.ts';
 import type { Tier } from '../adapters/types.ts';
 import { launchOf } from '../node/launch.ts';
 import { claudePath } from './claude-cli.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
+import { routerRoleProblem } from '../adapters/router-executor.ts';
 import { quotaUsedUp } from '../shared/labels.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import { isTransientRestReason, restingUntil, usageNow, type Ledger } from './ledger.ts';
-import { candidateLogins, loginStandings, pickLogin } from './pick.ts';
+import { blockedBy, candidateLogins, loginStandings, pickLogin } from './pick.ts';
 import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
 import { inForce } from './settings.ts';
 import { quotaClosed, quotaUnavailable } from './router-quota.ts';
 import type { RouterBindingChoice } from './router-binding.ts';
 import type { RouterTarget } from './router-placement.ts';
 
+export function rankedLogins(ledger: Ledger, store: LoginStore, project: string | null, tier: string, members: Login[], now = Date.now()) {
+  if (!members.length) return [];
+  const key = isTierId(tier) ? tier : 'standard';
+  const { slots } = ledger.taskDispatchPolicy(key, project);
+  return loginStandings(ledger, store, members, project, now, key, slots)
+    .filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))
+    .sort((a, b) => (a.slot ?? 2) - (b.slot ?? 2));
+}
+
 export function routerTierProblem(executor: string, tier: string, value: Tier): string | undefined {
-  if (executor === 'codex' && codexSettings(value.text).some(({ key }) => !['model', 'model_reasoning_effort'].includes(key.trim()))) {
-    return 'Codex 负责人目前只支持档位中的 model 和 model_reasoning_effort';
-  }
-  if (executor === 'gemini' && value.text.trim()) {
-    try {
-      const parsed: unknown = JSON.parse(value.text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        && Object.keys(parsed).some(key => !['model', 'effort'].includes(key))) return 'Gemini 负责人目前只支持档位中的 model 和 effort';
-    } catch { /* The adapter reports malformed JSON. */ }
-  }
-  const why = ADAPTERS[executor]?.checkTier?.(value);
+  const roleProblem = routerRoleProblem(executor);
+  if (roleProblem) return roleProblem;
+  const adapter = registeredAdapter(executor)!;
+  const routerProblem = adapter.checkRouterTier?.(value);
+  if (routerProblem) return routerProblem;
+  const why = adapter.checkTier?.(value);
   return why ? `负责人的档位 ${tier} 用不了：${why}` : undefined;
 }
 
 export function hostExecutorAvailable(executor: string, ledger: Ledger): boolean {
-  const adapter = ADAPTERS[executor];
-  if (!adapter?.probe) return false;
+  const adapter = registeredAdapter(executor);
+  if (!isRouterExecutor(executor) || !adapter?.probe) return false;
   try {
-    if (executor === 'claude') return !!claudePath(inForce(ledger.getTunables(), 'router.cli'));
-    return !launchOf([adapter.probe.command], process.env, process.platform, { places: adapter.installs }).verbatim;
+    if (adapter.display?.usesRouterCliSetting) return !!claudePath(inForce(ledger.getTunables(), 'router.cli'));
+    if (!adapter.lead) return false;
+    return !launchOf(adapter.lead.locateCommand(), process.env, process.platform, { places: adapter.installs }).verbatim;
   } catch { return false; }
 }
 

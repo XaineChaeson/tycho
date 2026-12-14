@@ -1,5 +1,6 @@
-import { writeChange, type Db } from './db.ts';
-import { InputError } from './errors.ts';
+import { nowIso, writeChange, type Db } from './db.ts';
+import { InputError, ModelConflict } from './errors.ts';
+import { ulid } from './ids.ts';
 import type { MessageRow } from './messages.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import { modelFields, type RouterModel, type RouterModelReceipt } from '../shared/router-model.ts';
@@ -24,13 +25,36 @@ export function routerModelStore(
   save: (key: string, value: unknown) => void,
 ) {
   const selections = (project: string) => read<Record<string, RouterModel>>(routerModelKey(project), {});
+  const currentSegmentRow = (project: string, lead: string | null) =>
+    db.get<{ id: string; model_selection_version: number }>(
+      `SELECT id, model_selection_version FROM router_segment WHERE project_id = ? AND COALESCE(lead_id, '') = ? AND state = 'current'`,
+      project,
+      lead ?? '',
+    );
+  const routerModelVersion = (project: string, lead: string | null): number =>
+    currentSegmentRow(project, lead)?.model_selection_version ?? 0;
+  const assertRouterModelVersion = (project: string, lead: string | null, expectedVersion: number | undefined): void => {
+    if (expectedVersion === undefined) return;
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 0) {
+      throw new InputError('expected_model_version 必须是非负整数');
+    }
+    const current = routerModelVersion(project, lead);
+    if (expectedVersion !== current) {
+      throw new ModelConflict('MODEL_SELECTION_STALE', '话题模型选择已变更，请刷新后再提交', {
+        expected_version: expectedVersion,
+        current_version: current,
+      });
+    }
+  };
   return {
     routerModel(project: string, lead: string | null): RouterModel | null {
       return selections(project)[lead ?? 'root'] ?? null;
     },
-    setRouterModel(project: string, lead: string | null, raw: unknown, ctx: Ctx) {
+    routerModelVersion,
+    assertRouterModelVersion,
+    setRouterModel(project: string, lead: string | null, raw: unknown, ctx: Ctx, opts?: { expectedModelVersion?: number }): number {
       const selection = parseSelection(raw);
-      write(() => {
+      return write(() => {
         if (
           !db.mayWriteProject(project) ||
           !db.get('SELECT 1 FROM project WHERE id = ?', project) ||
@@ -38,14 +62,34 @@ export function routerModelStore(
         ) {
           throw new InputError('项目或负责人不可用');
         }
+        assertRouterModelVersion(project, lead, opts?.expectedModelVersion);
         const held = selections(project);
         const key = lead ?? 'root';
-        if (JSON.stringify(held[key] ?? null) === JSON.stringify(selection)) return;
+        const seg = currentSegmentRow(project, lead);
+        const currentVersion = seg?.model_selection_version ?? 0;
+        if (JSON.stringify(held[key] ?? null) === JSON.stringify(selection)) return currentVersion;
         if (selection) held[key] = selection;
         else delete held[key];
         if (Object.keys(held).length) save(routerModelKey(project), held);
         else db.run('DELETE FROM setting WHERE key = ?', routerModelKey(project));
-        writeChange(db, 'project.update', ctx, {}, { project_id: project, lead_id: lead, router_model: selection });
+        const nextVersion = currentVersion + 1;
+        if (seg) {
+          db.run('UPDATE router_segment SET model_selection_version = ? WHERE id = ?', nextVersion, seg.id);
+        } else {
+          // Atomically materialize the scope's first current segment on the first effective selection
+          // so version 1 lives strictly in `router_segment.model_selection_version` (zero parallel storage).
+          const segId = ulid();
+          const at = nowIso();
+          const lastSeq = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM router_segment WHERE project_id = ?', project)?.seq ?? 0;
+          db.run(
+            `INSERT INTO router_segment (id, created_at, project_id, seq, state, lead_id, model_selection_version)
+             VALUES (?, ?, ?, ?, 'current', ?, ?)`,
+            segId, at, project, lastSeq + 1, lead, nextVersion,
+          );
+          writeChange(db, 'router.segment', ctx, {}, { project_id: project, segment_id: segId, seq: lastSeq + 1, ...(lead ? { lead_id: lead } : {}) });
+        }
+        writeChange(db, 'project.update', ctx, {}, { project_id: project, lead_id: lead, router_model: selection, model_selection_version: nextVersion });
+        return nextVersion;
       });
     },
     // Lifecycle evidence must never look like an operation committed by the caller.

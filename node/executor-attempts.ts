@@ -14,6 +14,7 @@ interface RecordOnDisk extends Claim {
   binding: string;
   attempt: string;
   destination?: string;
+  destinations?: string[];
   outcome?: RunExecutorUpdateOutcome;
   result?: Result;
 }
@@ -25,7 +26,8 @@ export function executorAttempts(options: {
   probe: () => Promise<NodeExecutorReport>;
   env: () => Promise<NodeJS.ProcessEnv>;
   occupants: () => Promise<(Claim | string | undefined)[]>;
-  runtime: Pick<RunExecutorUpdateOptions, 'exclude' | 'signal' | 'run'>;
+  runtime: Pick<RunExecutorUpdateOptions, 'exclude' | 'signal' | 'run' | 'platform'>;
+  now?: () => number;
 }) {
   const root = join(machineScope(options.dataDir), 'executor-updates');
   const path = (id: string) => join(root, id + '.json');
@@ -71,7 +73,11 @@ export function executorAttempts(options: {
     const target = scoped ? command.target_version : undefined;
     if (!executor || !/^[a-zA-Z0-9-]{16,64}$/.test(attempt) || (target !== undefined && versionOf(target) !== target)
         || (scoped && command.node_id !== options.nodeId)) throw new Error('执行器更新的目标或节点身份不符');
-    const binding = digest([options.nodeId, executor, scoped && command.plan_key, scoped && command.before_version, target]);
+    const now = options.now ?? Date.now;
+    const targetPlatform = options.runtime.platform ?? process.platform;
+    const install = scoped && (command.install === true || command.repair === true);
+    const binding = digest([options.nodeId, executor, scoped && command.plan_key, scoped && command.before_version, target,
+      ...(install ? ['install'] : [])]);
     const before = scoped ? command.before_version : status(executor)?.version ?? null;
     const base: Result = { executor, before_version: before, after_version: null, ok: false, updated: false,
       method: 'unknown', ...(scoped && { attempt_id: attempt, plan_key: command.plan_key }) };
@@ -80,13 +86,16 @@ export function executorAttempts(options: {
     let durable = existsSync(path(id));
     let record: RecordOnDisk = durable ? read(id) : { executor, binding, attempt };
     processing.add(id);
-    const matches = (item: NodeExecutorStatus) => !scoped || (record.destination
+    const normDestination = (p: string) => (targetPlatform === 'win32' ? p.toLowerCase() : p);
+    const matches = (item: NodeExecutorStatus) => !scoped || (record.destinations
+      ? Boolean(item.path) && record.destinations.includes(digest(normDestination(item.path!)))
+      : record.destination
       ? record.destination === prefixIdentity(item.path) && item.update_plan?.method === 'npm-tycho-local'
       : item.update_plan?.key === command.plan_key);
     const finish = (result: Result) => {
       const answer = { ...base, ...result };
       const { report: _report, ...receipt } = answer;
-      save(id, { executor, binding, attempt, destination: record.destination, result: receipt });
+      save(id, { executor, binding, attempt, destination: record.destination, destinations: record.destinations, result: receipt });
       locks.delete(id);
       return answer;
     };
@@ -113,13 +122,13 @@ export function executorAttempts(options: {
       if (!durable && command.kind === 'executor_update_status') {
         return finish({ ...base, busy: true, method: 'not-started' });
       }
-      let beforeStatus: NodeExecutorStatus = { executor, version: before, installed: true, logged_in: null };
+      let beforeStatus: NodeExecutorStatus = { executor, version: before, installed: !install, logged_in: null };
       if (!record.outcome) {
         const fresh = await options.probe();
         const current = fresh.executors.find(item => item.executor === executor);
         const env = await options.env();
-        const local = current && installation(current, env);
-        if (!current?.installed || !local || (scoped && local.descriptor.key !== command.plan_key)) {
+        const local = current && installation(current, env, options.runtime.platform);
+        if (!current || current.installed === install || !local || (install && (before !== null || target)) || (scoped && local.descriptor.key !== command.plan_key)) {
           return finish({ ...base, method: 'unsupported', error: '安装位置或本机更新方式已变化，请重新检查版本' });
         }
         beforeStatus = current;
@@ -128,6 +137,7 @@ export function executorAttempts(options: {
         }
         if (scoped && before !== current.version) return finish({ ...base, error: '原版本已变化，请重新检查版本' });
         record.plan = scoped ? local.descriptor : undefined;
+        record.destinations = local.destinations;
         if (local.descriptor.method === 'npm-tycho-local') record.destination = digest(local.prefix);
         const busy = (blocker?: string) => finish({ ...base, method: 'busy', busy: true, blocker });
         // Reservation precedes the asynchronous survey. Starts already past their
@@ -140,6 +150,16 @@ export function executorAttempts(options: {
           const held = typeof occupant === 'string' ? claim(occupant) : occupant;
           if (conflict(held, record)) return busy(held.executor);
         }
+        // Prefer relative TTL (immune to cross-machine clock skew); fall back to legacy authorized_until.
+        if (install && scoped) {
+          if (command.authorized_ttl_ms !== undefined) {
+            if (!Number.isSafeInteger(command.authorized_ttl_ms) || command.authorized_ttl_ms <= 0) {
+              return finish({ ...base, error: '恢复授权已到期，请重新核对' });
+            }
+          } else if (command.authorized_until !== undefined && (!Number.isSafeInteger(command.authorized_until) || now() >= command.authorized_until)) {
+            return finish({ ...base, error: '恢复授权已到期，请重新核对' });
+          }
+        }
         save(id, record);
         durable = true;
         const outcome = await runExecutorUpdate({
@@ -148,7 +168,10 @@ export function executorAttempts(options: {
         });
         if (outcome.unconfirmed) return { ...pending, manual_check: true };
         if (local.plan.verifiedNpmPrefix) outcome.verifiedNpmPrefix = local.plan.verifiedNpmPrefix;
-        if (local.plan.method === 'custom') {
+        if (install) {
+          delete outcome.output;
+          if (outcome.error) outcome.error = '安装未完成，请核对网络和当前用户的安装权限';
+        } else if (local.plan.method === 'custom') {
           delete outcome.output;
           if (outcome.error) outcome.error = '本机自定义更新命令失败';
         }
@@ -162,6 +185,18 @@ export function executorAttempts(options: {
       const after = report.executors.find(item => item.executor === executor);
       const result = await verifyExecutorUpdate(executor, beforeStatus, { ...outcome, ok: true }, async () => report);
       const version = after?.version && versionOf(after.version);
+      if (install && (!outcome.ok || !after?.installed || !version || after.command_missing || after.unusable)) {
+        return finish({ ...result, ok: false, updated: false, error: outcome.error ?? after?.unusable ?? result.error });
+      }
+      // A completed update that leaves the binary broken must release its claim so separately approved repair can proceed.
+      if (!install && !after?.installed && after?.probe_failure) {
+        return finish({
+          ...base,
+          method: outcome.method,
+          report,
+          error: '更新进程已结束，原机命令不可用。请核对依赖和安装位置后单独确认修复。',
+        });
+      }
       if (!after?.installed || !version) return pending;
       const same = matches(after);
       const reached = target ? !isVersionBehind(version, target) : outcome.ok || result.updated;

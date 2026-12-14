@@ -110,11 +110,48 @@ export type InstallPlace =
   // A path under the directory an environment variable names, on the systems listed. A `*`
   // segment is any one directory there; a `<version>` segment is any directory named as a
   // version, and of all the files the path matches the one in the newest version is taken.
-  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[] }
+  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[]; firstInstall?: true }
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
   | { kind: 'absolute'; platforms: readonly NodeJS.Platform[]; path: string }
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
+
+export interface AdapterInstallDiagnostics {
+  // Platform-scoped patterns of desktop GUI wrappers / AppExecutionAliases excluded from CLI lookup.
+  unsafePaths?: readonly { platforms: readonly NodeJS.Platform[]; pattern: RegExp }[];
+  // Validates a Windows standalone first-install target when it resolves through a versioned junction.
+  verifyStandaloneTarget?: (ctx: {
+    path: string;
+    resolvedPath: string;
+    env: NodeJS.ProcessEnv;
+    realpath: (p: string) => string;
+  }) => boolean;
+  // Additional platform-local blocker checks before authorizing first-install or standalone repair.
+  firstInstallBlockReason?: (ctx: {
+    repair: boolean;
+    env: NodeJS.ProcessEnv;
+    existsSync: (p: string) => boolean;
+    inside: (base: string, target: string) => boolean;
+  }) => 'disabled' | 'unsupported' | null;
+  // Data-driven standalone first-install / repair specification (replaces hardcoded executor branches).
+  firstInstall?: {
+    platforms: readonly NodeJS.Platform[];
+    method: string;
+    repairMethod?: string;
+    vendorLabel: string;
+    installUrlPs1?: string;
+    installUrlSh?: string;
+    extraEnv?: Readonly<Record<string, string>>;
+    localBootstrapHint?: Partial<Record<NodeJS.Platform, string>>;
+  };
+  // Informational desktop presence probes (never treated as an executable CLI target).
+  desktopEvidence?: {
+    platforms: readonly NodeJS.Platform[];
+    files?: readonly { variable: string; path: readonly string[] }[];
+    appxPackages?: readonly { name: string; hintKey?: string; countsAsDesktop?: boolean }[];
+    desktopLabel?: string;
+  };
+}
 
 // The executor's own notes that outlast a session (§1.3). `scope` is how far they are shared:
 // 'none' it keeps none; 'task' only within the directory a task runs in; 'shared' across
@@ -300,6 +337,7 @@ export interface ProviderDeclaration {
 }
 
 export interface Adapter {
+  lead?: import('./lead-launch.ts').LeadDriver;
   // Public version authority for the CLI installed by this adapter, when available.
   upstreamNpmPackage?: string;
   // Roughly how many days a token this executor's account holds lasts, where the vendor says
@@ -336,6 +374,18 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  roles: { worker: boolean; review: boolean; lead: boolean; sideAsk: boolean };
+  leadAccess: { readonlyEnforcement: 'tool_sandbox' | 'none'; controllerSupported: boolean };
+  tierFileName?: string;
+  credentialLease?: 'codex_oauth';
+  providerBaseUrl?: (provider: Provider | undefined) => string | undefined;
+  loginHealth?: (managed: boolean) => { level: 'ok' | 'warn'; text: string };
+  workerInject?: (input: {
+    argv: string[]; scratchDir: string; command: string; args: string[]; env: Record<string, string>;
+  }) => () => void;
+  // A billing key may span several users or workspaces. Without a refinement
+  // only a probe's opaque quota owner can identify a router subscription.
+  subscriptionIdentity?(identity: ExecutorIdentity): boolean;
   tierFileText?(text: string, managedAccount: boolean): string;
   prepareLocalArgs?(argv: string[], env: NodeJS.ProcessEnv, snapshotDir: string): void;
   // Required explicit declaration of whether this executor's headless Router/Lead transport
@@ -364,6 +414,9 @@ export interface Adapter {
   // place or changes one. node/locate.ts is the one reader, for a machine's probe, its watch
   // process, the Router and the self-check alike. Absent: PATH only.
   installs?: readonly InstallPlace[];
+  // Adapter-private rules for desktop alias exclusion, standalone verification, first-install/repair,
+  // and informational desktop presence evidence (keeps vendor specifics out of node/ and shared/).
+  installDiagnostics?: AdapterInstallDiagnostics;
   // The arguments that make the executor's own command say whether it is signed in, by
   // its exit code: 0 when it is. Absent when the executor has no such command.
   loginStatus?: string[];
@@ -440,6 +493,19 @@ export interface Adapter {
   // list stays empty and the console's form takes a model typed by hand.
   listModels?: (context: { token?: string }) => ModelQuery;
 
+  sideAsk?: import('./side-ask.ts').SideAskDriver;
+  checkRouterTier?: (tier: Tier) => string | undefined;
+  usage?: { cumulativeOnResume: boolean };
+  identity?: { groupingPolicy: 'account' | 'route_strict' };
+  display?: {
+    displayName: string;
+    loginHint: string;
+    allowsAmbientRouterFallback: boolean;
+    fallbackOrder: number;
+    cliLabel?: string;
+    usesRouterCliSetting?: boolean;
+  };
+
   launch(turn: Turn): Launch;
   resume(turn: Turn): Launch;
   // For display only: a line it cannot read yields nothing and never changes a Run.
@@ -453,5 +519,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'isolation' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'roles' | 'accountLogin' | 'canRoute' | 'routerSteer' | 'isolation' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

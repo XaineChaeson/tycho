@@ -1,6 +1,6 @@
 import type { Login, Machine } from '../runner/snapshot.ts';
 import { otherOutText } from '../shared/review.ts';
-import type { Reported } from './executor-status.ts';
+import { unusableHere, type Reported } from './executor-status.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { blockedBy, outReason, type Candidate } from './pick.ts';
 
@@ -40,7 +40,13 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
     const { outputWaiting } = admissionWait(pool, fitting(row.login), options);
     return pool.map(m => {
       if (options.connected?.(m.id) === false) return '机器 ' + m.id + ' 已离线';
-      if (options.reported?.(m.id, executor)?.installed === false) return '机器 ' + m.id + ' 未检测到 ' + executor;
+      const reported = options.reported?.(m.id, executor) ?? null;
+      const problem = unusableHere(reported);
+      if (problem !== undefined) {
+        if (problem === '没装') return '机器 ' + m.id + ' 未检测到 ' + executor;
+        return '机器 ' + m.id + ' 上的 ' + executor + ' 不可用（' + problem + '）';
+      }
+      if (row.login.machine === m.id && reported?.logged_in === false) return '机器 ' + m.id + ' 上的 ' + executor + ' 尚未登录';
       if (outputWaiting.includes(m.id)) return '等待机器 ' + m.id + ' 提供可用的待传输出容量';
       return '等待机器 ' + m.id + ' 提供可用的 ' + executor + ' 执行环境';
     }).join('、');

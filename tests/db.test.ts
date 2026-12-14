@@ -6,6 +6,7 @@
 // open it: an empty file, another program's database, another version's ledger, a file
 // that carries a ledger's version without its tables; and a new schema version whose
 // tables nobody listed, so that such a file would verify again.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { copyFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ import { fixture, USER } from './helpers.ts';
 // A new schema version whose tables nobody listed here would verify again — that is what the exact
 // list guards.
 const TABLES = [
-  'accepted_event', 'account', 'action_card', 'approval', 'breaker_scope', 'change', 'compute_instance', 'compute_operation', 'config_proposal', 'consolidation_attempt', 'consolidation_cursor', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'notification_batch', 'outbox', 'perf_lead_poll', 'perf_task_state',
+  'accepted_event', 'account', 'action_card', 'approval', 'breaker_scope', 'change', 'compute_instance', 'compute_operation', 'config_proposal', 'consolidation_attempt', 'consolidation_cursor', 'desktop_client', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'machine_replacement_plan', 'message', 'node_pool', 'notification_batch', 'outbox', 'perf_lead_poll', 'perf_task_state',
   'project', 'project_file', 'project_file_cleanup', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'trigger_cursor', 'trigger_fire',
   'trigger_rule', 'usage', 'wiki_commit', 'wiki_grant', 'wiki_page', 'wiki_vault', 'work_cleanup',
 ];

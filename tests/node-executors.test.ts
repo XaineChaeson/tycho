@@ -17,7 +17,7 @@ import type { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
@@ -145,6 +145,7 @@ test('没装的执行器：命令跑不起来就是没装，别的执行器照�
   const report = await probeExecutors({ questions: TWO, run });
   assert.deepEqual(report.executors[0], {
     executor: 'claude', installed: false, version: null, logged_in: null,
+    probe_failure: 'launch',
     error: '这台机器上没有 claude（PATH 里没有这个命令）',
   });
   assert.equal(report.executors[1]!.installed, true, '一个没装不影响另一个');
@@ -161,6 +162,7 @@ test('版本命令跑起来却没读出版本：原话留在说明里，也不�
   const [claude] = (await probeExecutors({ questions: TWO, run })).executors;
   assert.deepEqual(claude, {
     executor: 'claude', installed: true, version: null, logged_in: null,
+    probe_failure: 'version',
     error: 'claude --version 没有读出版本：unknown option --version',
   });
   assert.equal(asked.includes('claude auth status @6000'), false, '读不出执行器就不问它登录');
@@ -321,7 +323,11 @@ test('Windows 启动：经 cmd 的命令行原样交出去，不让 C runtime �
 });
 
 test('Windows 真实启动：找到已安装程序并执行', { skip: process.platform !== 'win32' }, async () => {
-  const result = await shellRun(['where.exe', 'where.exe'], 6000);
+  // Scope PATH to System32 so where.exe does not walk dozens of unrelated CI toolchain directories.
+  const system32 = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+  const result = await shellRun(['where.exe', 'where.exe'], 6000, 'win32', {
+    env: { ...process.env, PATH: system32 },
+  });
   assert.equal(result.code, 0, result.failure ?? result.stderr);
   assert.match(result.stdout, /where\.exe/i);
 });
