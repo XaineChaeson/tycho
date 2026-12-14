@@ -801,9 +801,12 @@ function heldPolls(t: TestContext, holdMs: number) {
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const polls: { signal: AbortSignal; answer: (text: string) => void }[] = [];
   const logs: string[] = [];
-  let readyPolls=0;
-  const arrived:Array<{count:number;resolve:()=>void}>=[];
-  const waitForPoll=(count:number):Promise<void>=>readyPolls>=count?Promise.resolve():new Promise(resolve=>arrived.push({count,resolve}));
+  const arrivals = new Map<number, PromiseWithResolvers<void>>();
+  const arrival = (count: number) => {
+    if (!arrivals.has(count)) arrivals.set(count, Promise.withResolvers<void>());
+    return arrivals.get(count)!;
+  };
+  const waitForPoll = (count: number) => arrival(count).promise;
   const client = createClient({
     dataDir, origin: 'http://127.0.0.1:1', token: 'f'.repeat(64), facts: FACTS, procs: processes({ tree: [], tagged: [] }),
     log: (line) => logs.push(line),
@@ -812,6 +815,7 @@ function heldPolls(t: TestContext, holdMs: number) {
       if (!String(url).endsWith('/api/node/poll')) return new Response('{}', { status: 200 });
       const signal = init!.signal!;
       let answer!: (text: string) => void;
+      const reading = arrival(polls.length + 1);
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           answer = (text) => {
@@ -820,9 +824,11 @@ function heldPolls(t: TestContext, holdMs: number) {
           };
           signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
         },
-      });
+        // No prefetch. The first read proves the client has adopted the hold header.
+        pull() { reading.resolve(); },
+      }, { highWaterMark: 0 });
       polls.push({ signal, answer });
-      const response=new Response(body, { status: 200, headers: { [NODE_HOLD_HEADER]: String(holdMs) } });const text=response.text.bind(response);Object.defineProperty(response,'text',{value:()=>{readyPolls++;for(const waiter of arrived.splice(0)){if(readyPolls>=waiter.count)waiter.resolve();else arrived.push(waiter);}return text();}});return response;
+      return new Response(body, { status: 200, headers: { [NODE_HOLD_HEADER]: String(holdMs) } });
     }) as typeof globalThis.fetch,
   });
   return { client, polls, logs,waitForPoll };
