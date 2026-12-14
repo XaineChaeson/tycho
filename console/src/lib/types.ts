@@ -209,6 +209,7 @@ export interface ApprovalAction {
 
 export interface Approval {
   task_state?: string | null;
+  task_model_version?: number | null;
   id: string;
   task_id: string | null;
   task_title: string;
@@ -1237,6 +1238,7 @@ export interface Segment {
 
 export interface Conversation {
   model_selection?: import('@shared/router-model.ts').RouterModel | null;
+  model_selection_version?: number;
   home?: ProjectHome | null;
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
   lead_id?: string | null;
@@ -1326,6 +1328,7 @@ export interface ScheduledTaskWake {
   wake_at: string;
   reason: string | null;
   paused: boolean;
+  worker_model_version?: number;
 }
 
 export interface TriggersPage {

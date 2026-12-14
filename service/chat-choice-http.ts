@@ -150,22 +150,28 @@ export function chatChoiceHttp(
     steady('调整话题');
     const result = ledger.transaction(() => {
       const current = ledger.currentSegment(id, lead)?.id ?? null;
-      if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
       let modelCas: ModelCAS | undefined;
       if (body.history !== undefined) {
+        if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
         if (!current || typeof body.history !== 'string' || typeof body.link !== 'boolean')
           throw new InputError('请选择历史话题');
         ledger.linkTopic(id, lead, current, body.history, body.link, ctx);
       } else {
         const cas = parseExpectedModelVersion(body.expected_model_version, response);
         modelCas = cas.modelCas;
+        // If a concurrent first selection already materialized the initial segment (`null -> seg`),
+        // reject the stale v0 writer with 409 MODEL_SELECTION_STALE instead of a generic 400.
+        if (body.topic === null && current !== null && cas.expectedModelVersion !== undefined) {
+          ledger.assertRouterModelVersion(id, lead, cas.expectedModelVersion);
+        }
+        if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
         ledger.setRouterModel(id, lead, body.selection, ctx, ...(cas.expectedModelVersion === undefined ? [] : [{ expectedModelVersion: cas.expectedModelVersion }]));
       }
       const next = view();
       if (body.selection && next.problem) throw new InputError(next.problem);
       return {
         ...next,
-        topic: current,
+        topic: ledger.currentSegment(id, lead)?.id ?? null,
         model_selection_version: ledger.routerModelVersion(id, lead),
         ...(modelCas === undefined ? {} : { model_cas: modelCas }),
       };

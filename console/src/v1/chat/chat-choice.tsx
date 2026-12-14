@@ -356,14 +356,18 @@ function TopicChatChoice({
   url,
   topic,
   selection,
+  modelVersion,
+  onCommitted,
   initial,
 }: {
   url: string;
   topic: string | null;
   selection?: RouterModel | null;
+  modelVersion?: number;
+  onCommitted?: (next: RouterModelView) => void;
   initial?: RouterModelView;
 }) {
-  const state = useChatModelChoice({ url, topic, savedProp: selection, initial });
+  const state = useChatModelChoice({ url, topic, savedProp: selection, modelVersion, onCommitted, initial });
   return (
     <ModelChoiceShell
       mode="chat"
@@ -435,19 +439,23 @@ export function ChatChoice({
   url,
   topic,
   selection,
+  modelVersion,
+  onCommitted,
   initial,
   workerContext,
 }: {
   url: string;
   topic?: string | null;
   selection?: RouterModel | null;
+  modelVersion?: number;
+  onCommitted?: (next: RouterModelView) => void;
   initial?: RouterModelView;
   workerContext?: WorkerChoiceContext;
 }) {
   if (topic === undefined) {
     return <TaskChatChoice url={url} initial={initial} workerContext={workerContext} />;
   }
-  return <TopicChatChoice url={url} topic={topic} selection={selection} initial={initial} />;
+  return <TopicChatChoice url={url} topic={topic} selection={selection} modelVersion={modelVersion} onCommitted={onCommitted} initial={initial} />;
 }
 
 export function TopicHistory({ meta, select }: { meta: Conversation; select: (id: string, message?: string) => void }) {

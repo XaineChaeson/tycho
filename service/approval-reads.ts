@@ -2,7 +2,7 @@ import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { ApprovalCard, ApprovalRow } from './messages.ts';
 
-const APPROVAL_CARD_COLUMNS = `SELECT a.*, t.state AS task_state, COALESCE(t.title, a.title, '') AS task_title,
+const APPROVAL_CARD_COLUMNS = `SELECT a.*, t.state AS task_state, COALESCE(t.title, a.title, '') AS task_title, t.model_selection_version AS task_model_version,
                 COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
                 COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name`;
 

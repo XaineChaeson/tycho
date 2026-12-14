@@ -765,3 +765,306 @@ test('Loopback network isolation guard rejects non-loopback fetch before DNS or 
     /\[loopback-net-guard\] Blocked non-loopback outbound request/,
   );
 });
+
+test('Run3-Gap1: conversation/new-topic/approval metadata expose model_selection_version and POST /api/messages checks idempotent dedupe before CAS while guarding auth & content conflicts', async (t) => {
+  const reportAt = new Date().toISOString();
+  const report = {
+    at: reportAt,
+    executors: [
+      { executor: 'claude', installed: true, logged_in: true, asked_at: reportAt, version: '2.1.309', credential: { adopted: true }, models: { list: [{ id: 'default-claude', efforts: ['medium', 'high'] }, { id: 'sonnet-next', efforts: ['medium', 'high'] }] } },
+    ],
+  };
+  let hostId = 'local-host';
+  const f = fixture(t, { localRouteModels: () => report.executors[0]!.models.list });
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  hostId = f.ledger.hostMachine() ?? 'local-host';
+  if (!f.ledger.hostMachine()) {
+    f.ledger.joinMachine({ id: hostId, nodeId: hostId, host: '127.0.0.1', platform: 'linux', tokenHash: 'fake', ephemeral: false, source: null, local: true }, USER);
+  }
+  f.ledger.putMachineLogin({ machine: hostId, executor: 'claude', tiers: { standard: claudeTier('default-claude') } }, USER);
+  const mlClaude = f.ledger.getMachineLogin(hostId, 'claude')!.id;
+  const allowedMachineUids = [...new Set(f.ledger.listMachines().map((m) => m.uid))];
+  f.ledger.setProjectMachines(f.projectId, allowedMachineUids, USER);
+  f.ledger.setProjectLogins(f.projectId, [...new Set([mlClaude, f.login.login.id])], USER);
+  f.ledger.setProjectRouter(f.projectId, mlClaude, 'standard', USER);
+  const stubNodes = {
+    connected: (id: string) => id === hostId,
+    reportedExecutors: (id: string) => (id === hostId ? report : null),
+    supportsLeadTurns: () => true,
+    supportsIndependentReview: () => true,
+    reportedCapabilities: () => ({}),
+    lastSeen: () => reportAt,
+    online: () => [hostId],
+  } as unknown as NonNullable<Parameters<typeof consoleApp>[1]>['nodes'];
+  const app = await consoleApp(t, { f, nodes: stubNodes });
+
+  // 1. Conversation metadata must expose model_selection_version in the same snapshot as segment & model_selection.
+  const conv0 = (await (await app.get(`/api/projects/${f.projectId}/conversation?meta_only=1`)).json()) as {
+    segment: string | null;
+    model_selection?: unknown;
+    model_selection_version?: number;
+  };
+  assert.equal(conv0.model_selection_version, 0, 'conversation metadata must include model_selection_version');
+
+  // 2. Same externalId + identical content succeeds, response drops, model switches 0 -> 1, then retry returns 200 duplicate: true.
+  const extId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const sendHeaders = { ...app.browser, 'x-tycho-message-request': extId };
+  const firstSend = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'idempotent payload under v0',
+    topic: conv0.segment,
+    expected_model_version: 0,
+  }, sendHeaders);
+  assert.equal(firstSend.status, 201);
+  assert.equal(firstSend.headers.get('x-tycho-model-cas'), 'verified');
+  const firstBody = (await firstSend.json()) as { id: string };
+
+  // Switch model via PUT /chat-model (version advances to 1).
+  const switched = await app.send('PUT', `/api/projects/${f.projectId}/chat-model`, {
+    topic: f.ledger.currentSegment(f.projectId, null)?.id ?? null,
+    selection: CLAUDE_M1,
+    expected_model_version: 0,
+  });
+  assert.equal(switched.status, 200);
+  const switchedBody = (await switched.json()) as { topic: string | null; model_selection_version?: number };
+  assert.equal(switchedBody.model_selection_version, 1);
+
+  // Retry exact same externalId + identical content with old expected_model_version: 0 -> MUST return 200 duplicate: true!
+  const retrySame = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'idempotent payload under v0',
+    topic: conv0.segment,
+    expected_model_version: 0,
+  }, sendHeaders);
+  const retryText = await retrySame.text();
+  assert.equal(retrySame.status, 200, `idempotent retry after model switch must return 200 duplicate, got ${retrySame.status}: ${retryText}`);
+  const retryBody = JSON.parse(retryText) as { id: string; duplicate?: boolean };
+  assert.equal(retryBody.id, firstBody.id);
+  assert.equal(retryBody.duplicate, true);
+
+  // Same externalId + DIFFERENT content -> MUST fail with 409 EVENT_ID_CONFLICT (never silently dedupe).
+  const retryDiff = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'TAMPERED content under same externalId',
+    topic: conv0.segment,
+    expected_model_version: 0,
+  }, sendHeaders);
+  assert.equal(retryDiff.status, 409);
+
+  // Removing sender from whitelist MUST NOT bypass auth via dedupe on the same externalId.
+  f.ledger.setWhitelist({ console: [] }, USER);
+  const retryUnauth = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'idempotent payload under v0',
+    topic: conv0.segment,
+    expected_model_version: 0,
+  }, sendHeaders);
+  assert.equal(retryUnauth.status, 409);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+
+  // Brand-new externalId with stale expected_model_version: 0 -> MUST fail with 409 MODEL_SELECTION_STALE and commit 0 messages.
+  const countBeforeStale = f.ledger.listMessages({ projectId: f.projectId, limit: 50 }).length;
+  const staleFresh = await app.post('/api/messages', {
+    project_id: f.projectId,
+    text: 'fresh message with stale version',
+    topic: switchedBody.topic,
+    expected_model_version: 0,
+  });
+  assert.equal(staleFresh.status, 409);
+  assert.equal(((await staleFresh.json()) as { code?: string }).code, 'MODEL_SELECTION_STALE');
+  assert.equal(f.ledger.listMessages({ projectId: f.projectId, limit: 50 }).length, countBeforeStale);
+
+  // new-topic response must also carry model_selection_version: 0.
+  const newTopicRes = await app.post(`/api/projects/${f.projectId}/new-topic`, {});
+  assert.equal(newTopicRes.status, 201);
+  const newTopicBody = (await newTopicRes.json()) as { model_selection_version?: number };
+  assert.equal(newTopicBody.model_selection_version, 0, 'new-topic response must include model_selection_version');
+
+  // Task approval card must expose task_model_version for inbox/card CAS writes.
+  const task = f.queuedTask();
+  f.ledger.setWorkerModel(task.id, CLAUDE_M1, USER);
+  const run = startRun(f, task.id);
+  f.ledger.settleRun(run.id, 0, { status: 'waiting', summary: 'need decision', ask: [{ question: 'Go?', options: ['Yes', 'No'] }] });
+  const approvalsRes = await app.get('/api/approvals?state=open');
+  assert.equal(approvalsRes.status, 200);
+  const approvalsBody = (await approvalsRes.json()) as { approvals: Array<{ task_id: string | null; task_model_version?: number | null }> };
+  const card = approvalsBody.approvals.find((a) => a.task_id === task.id);
+  assert.ok(card);
+  assert.equal(card.task_model_version, 1, 'approval card must carry task_model_version');
+});
+
+test('Run3-Gap2: first model selection on brand-new project and domain lead atomically establishes router_segment.model_selection_version without parallel storage', async (t) => {
+  const reportAt = new Date().toISOString();
+  const report = {
+    at: reportAt,
+    executors: [
+      { executor: 'claude', installed: true, logged_in: true, asked_at: reportAt, version: '2.1.309', credential: { adopted: true }, models: { list: [{ id: 'default-claude', efforts: ['medium', 'high'] }, { id: 'sonnet-next', efforts: ['medium', 'high'] }] } },
+    ],
+  };
+  let hostId = 'local-host';
+  const f = fixture(t, { localRouteModels: () => report.executors[0]!.models.list });
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  hostId = f.ledger.hostMachine() ?? 'local-host';
+  if (!f.ledger.hostMachine()) {
+    f.ledger.joinMachine({ id: hostId, nodeId: hostId, host: '127.0.0.1', platform: 'linux', tokenHash: 'fake', ephemeral: false, source: null, local: true }, USER);
+  }
+  f.ledger.putMachineLogin({ machine: hostId, executor: 'claude', tiers: { standard: claudeTier('default-claude') } }, USER);
+  const mlClaude = f.ledger.getMachineLogin(hostId, 'claude')!.id;
+  const allowedMachineUids = [f.ledger.getMachine(hostId)!.uid];
+  f.ledger.setProjectMachines(f.projectId, allowedMachineUids, USER);
+  f.ledger.setProjectLogins(f.projectId, [mlClaude], USER);
+  f.ledger.setProjectRouter(f.projectId, mlClaude, 'standard', USER);
+  const lead = f.ledger.createLead(f.projectId, { name: '全新分管', charter: '首次选模原子版本验证' }, USER);
+  const stubNodes = {
+    connected: (id: string) => id === hostId,
+    reportedExecutors: (id: string) => (id === hostId ? report : null),
+    supportsLeadTurns: () => true,
+    supportsIndependentReview: () => true,
+    reportedCapabilities: () => ({}),
+    lastSeen: () => reportAt,
+    online: () => [hostId],
+  } as unknown as NonNullable<Parameters<typeof consoleApp>[1]>['nodes'];
+  const app = await consoleApp(t, { f, nodes: stubNodes });
+
+  const CLAUDE_ALT = { executor: 'claude', model: 'default-claude', effort: 'high' } as const;
+  for (const scope of [
+    { label: 'root', query: '', leadId: null as string | null },
+    { label: 'lead', query: `?lead=${lead.id}`, leadId: lead.id },
+  ]) {
+    assert.equal(f.ledger.currentSegment(f.projectId, scope.leadId), undefined, `${scope.label} starts with no pre-created segment`);
+
+    const initView = (await (await app.get(`/api/projects/${f.projectId}/chat-model${scope.query}`)).json()) as {
+      topic: string | null;
+      model_selection_version?: number;
+    };
+    assert.equal(initView.topic, null);
+    assert.equal(initView.model_selection_version, 0);
+
+    // Tab A writes first effective selection on topic=null with expected_model_version=0.
+    const putA = await app.send('PUT', `/api/projects/${f.projectId}/chat-model${scope.query}`, {
+      topic: null,
+      selection: CLAUDE_M1,
+      expected_model_version: 0,
+    });
+    assert.equal(putA.status, 200);
+    assert.equal(putA.headers.get('x-tycho-model-cas'), 'verified');
+    const bodyA = (await putA.json()) as { topic: string | null; model_selection_version?: number; model_cas?: string };
+    assert.ok(bodyA.topic, `${scope.label}: first effective PUT must materialize router_segment`);
+    assert.equal(bodyA.model_selection_version, 1, `${scope.label}: first effective PUT must advance version to 1`);
+    assert.equal(bodyA.model_cas, 'verified');
+
+    // Tab B submits concurrent stale PUT { topic: null, selection: CLAUDE_ALT, expected_model_version: 0 } -> MUST fail 409 MODEL_SELECTION_STALE!
+    const putB = await app.send('PUT', `/api/projects/${f.projectId}/chat-model${scope.query}`, {
+      topic: null,
+      selection: CLAUDE_ALT,
+      expected_model_version: 0,
+    });
+    assert.equal(putB.status, 409, `${scope.label}: second stale PUT must be rejected with 409`);
+    assert.equal(((await putB.json()) as { code?: string }).code, 'MODEL_SELECTION_STALE');
+    assert.deepEqual(f.ledger.routerModel(f.projectId, scope.leadId), CLAUDE_M1, `${scope.label}: Tab A selection must NOT be overwritten`);
+
+    // First message works cleanly with materialized topic & version 1, freezing CLAUDE_M1.
+    const msgRes = await app.post('/api/messages', {
+      project_id: f.projectId,
+      ...(scope.leadId ? { lead_id: scope.leadId } : {}),
+      text: `first message in ${scope.label}`,
+      topic: bodyA.topic,
+      expected_model_version: 1,
+    });
+    assert.equal(msgRes.status, 201);
+    assert.equal(msgRes.headers.get('x-tycho-model-cas'), 'verified');
+
+    // Switching topic resets version to 0 cleanly.
+    const nextTopic = await app.post(`/api/projects/${f.projectId}/new-topic`, scope.leadId ? { lead_id: scope.leadId } : {});
+    assert.equal(nextTopic.status, 201);
+    const nextBody = (await nextTopic.json()) as { segment: { id: string }; model_selection_version?: number };
+    assert.notEqual(nextBody.segment.id, bodyA.topic);
+    assert.equal(nextBody.model_selection_version, 0);
+  }
+
+  // Zero parallel version keys in setting table; version lives strictly in router_segment.model_selection_version.
+  const rawDb = new DatabaseSync(join(f.dir, 'ledger.db'), { readOnly: true });
+  try {
+    const parallelKeys = rawDb.prepare("SELECT key FROM setting WHERE key LIKE '%model_version%' OR key LIKE '%model.version%'").all();
+    assert.equal(parallelKeys.length, 0, 'no parallel version storage allowed in setting');
+  } finally {
+    rawDb.close();
+  }
+});
+
+test('Run3-Gap3: LeadProcessStore.settleTurnAndPublish blocks late old attempt & duplicate settlement, prevents stale pollution, and never swallows cache-missing legitimate terminals', () => {
+  const store = createLeadProcessStore({ limits: { maxTurns: 4 } });
+  const scope = { messageId: 'm-settle-fence', projectId: 'p-1', leadId: null };
+  const published: Array<{ attempt: number; label: string }> = [];
+
+  // Attempt 1 starts and records native tool t1.
+  store.beginTurn(scope, { attemptSeq: 1 });
+  store.recordNativeEvent(scope, {
+    event: { kind: 'tool.start', id: 't1', category: 'read', name: 'Read', title: 'attempt-1-tool' },
+    source: 'native',
+  }, { attemptSeq: 1 });
+
+  // Attempt 2 supersedes attempt 1 and records native tool t2.
+  store.beginTurn(scope, { attemptSeq: 2 });
+  store.recordNativeEvent(scope, {
+    event: { kind: 'tool.start', id: 't2', category: 'read', name: 'Read', title: 'attempt-2-tool' },
+    source: 'native',
+  }, { attemptSeq: 2 });
+
+  // Late attempt 1 settles -> MUST NOT invoke publishTerminal and MUST NOT pollute attempt 2!
+  const late1 = store.settleTurnAndPublish(scope.messageId, { attemptSeq: 1, finalReplyPresent: true, finalReplyText: 'stale-1' }, () => {
+    published.push({ attempt: 1, label: 'late-1' });
+    return 'late-1';
+  }) as unknown as { published?: boolean; reason?: string };
+  assert.equal(published.length, 0, 'late stale attempt 1 must NEVER invoke publishTerminal');
+  assert.equal(late1?.published, false);
+  assert.equal(late1?.reason, 'stale_attempt');
+
+  // Late attempt 1 stream events must also be dropped.
+  store.recordNativeEvent(scope, {
+    event: { kind: 'tool.start', id: 't1-late', category: 'read', name: 'Read', title: 'late-polluter' },
+    source: 'native',
+  }, { attemptSeq: 1 });
+  const snapBefore2 = store.snapshot(scope);
+  assert.equal(snapBefore2.ended, false, 'late attempt 1 must not mark attempt 2 ended');
+  assert.deepEqual(snapBefore2.events.map((e) => (e.event as { id?: string }).id), ['t2']);
+
+  // Valid attempt 2 settles -> MUST invoke publishTerminal EXACTLY ONCE after markEnded.
+  const ok2 = store.settleTurnAndPublish(scope.messageId, { attemptSeq: 2, finalReplyPresent: true, finalReplyText: 'final-2' }, () => {
+    assert.equal(store.snapshot(scope).ended, true);
+    published.push({ attempt: 2, label: 'valid-2' });
+    return 'valid-2';
+  }) as unknown as { published?: boolean; cache_missing?: boolean; value?: string };
+  assert.equal(published.length, 1);
+  assert.equal(ok2?.published, true);
+  assert.equal(ok2?.cache_missing, false);
+  assert.equal(ok2?.value, 'valid-2');
+
+  // Duplicate attempt 2 settles again -> MUST NOT invoke publishTerminal a second time!
+  const dup2 = store.settleTurnAndPublish(scope.messageId, { attemptSeq: 2, finalReplyPresent: true, finalReplyText: 'dup-2' }, () => {
+    published.push({ attempt: 2, label: 'dup-2' });
+    return 'dup-2';
+  }) as unknown as { published?: boolean; reason?: string };
+  assert.equal(published.length, 1, 'duplicate settlement of attempt 2 must NEVER invoke publishTerminal again');
+  assert.equal(dup2?.published, false);
+  assert.equal(dup2?.reason, 'duplicate_settlement');
+
+  // Process cache missing (legitimate fast turn with 0 cached process events) -> MUST NOT swallow terminal!
+  const fastPublished: string[] = [];
+  const fast1 = store.settleTurnAndPublish('m-fast-no-cache', { attemptSeq: 1, finalReplyPresent: true, finalReplyText: 'fast-reply' }, () => {
+    fastPublished.push('fast-1');
+    return 'fast-1';
+  }) as unknown as { published?: boolean; cache_missing?: boolean; value?: string };
+  assert.deepEqual(fastPublished, ['fast-1'], 'cache-missing legitimate turn must STILL publish terminal once');
+  assert.equal(fast1?.published, true);
+  assert.equal(fast1?.cache_missing, true);
+
+  // Duplicate settlement of that cache-missing turn MUST now be blocked by bounded fence!
+  const fastDup = store.settleTurnAndPublish('m-fast-no-cache', { attemptSeq: 1, finalReplyPresent: true }, () => {
+    fastPublished.push('fast-dup');
+    return 'fast-dup';
+  }) as unknown as { published?: boolean; reason?: string };
+  assert.deepEqual(fastPublished, ['fast-1']);
+  assert.equal(fastDup?.published, false);
+  assert.equal(fastDup?.reason, 'duplicate_settlement');
+});

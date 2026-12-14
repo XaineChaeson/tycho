@@ -18,10 +18,12 @@ export interface ChatModelChoiceParams {
   url: string;
   topic: string | null;
   savedProp?: RouterModel | null;
+  modelVersion?: number;
+  onCommitted?: (next: RouterModelView) => void;
   initial?: RouterModelView;
 }
 
-export function useChatModelChoice({ url, topic, savedProp, initial }: ChatModelChoiceParams) {
+export function useChatModelChoice({ url, topic, savedProp, modelVersion, onCommitted, initial }: ChatModelChoiceParams) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -98,11 +100,13 @@ export function useChatModelChoice({ url, topic, savedProp, initial }: ChatModel
     setPending(true);
     setError('');
     try {
+      const expectedVersion = view.model_selection_version ?? modelVersion;
       const next = await put<RouterModelView>(url, {
         topic,
         selection: value,
-        ...(view.model_selection_version === undefined ? {} : { expected_model_version: view.model_selection_version }),
+        ...(expectedVersion === undefined ? {} : { expected_model_version: expectedVersion }),
       });
+      onCommitted?.(next);
       if (savedProp === undefined) {
         await client.cancelQueries({ queryKey });
         client.setQueryData(queryKey, next);
@@ -111,7 +115,9 @@ export function useChatModelChoice({ url, topic, savedProp, initial }: ChatModel
       setOpen(false);
     } catch (err) {
       setBrowse((active) => active && { executor: active.executor });
-      setError(messageOf(err));
+      const stale = err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE';
+      setError(stale ? t('chat.modelStalePicker') : messageOf(err));
+      if (stale) void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
       void query.refetch();
     } finally {
       setPending(false);

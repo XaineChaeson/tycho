@@ -423,7 +423,7 @@ function Detail({
     try {
       const payload: Record<string, unknown> = {};
       if (pendingAction === 'resume') {
-        if (effectiveModelVersion !== undefined && resumeMode === undefined) payload.expected_model_version = effectiveModelVersion;
+        if (effectiveModelVersion !== undefined) payload.expected_model_version = effectiveModelVersion;
         if (resumeMode === 'override_queued') {
           payload.model_selection = savedPickerModel !== undefined ? savedPickerModel : (taskDetail.data?.worker_model ?? null);
           payload.override_queued_inputs = true;
@@ -597,6 +597,7 @@ function Detail({
             taskId={taskId}
             taskState={task?.state ?? 'done'}
             taskRevision={task?.revision ?? null}
+            expectedModelVersion={effectiveModelVersion}
             selectedRunId={activeRun?.id ?? null}
             fallbackChanges={site.changes}
             checkpointCommits={checkpointCommits}

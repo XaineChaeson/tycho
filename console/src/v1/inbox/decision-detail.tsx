@@ -205,7 +205,10 @@ export function InboxDecisionDetail({
       const url = mode === 'override'
         ? `/api/approvals/${encodeURIComponent(card.id)}/override`
         : `/api/approvals/${encodeURIComponent(card.id)}/answer`;
-      await post(url, { answers });
+      await post(url, {
+        answers,
+        ...(card.task_model_version != null ? { expected_model_version: card.task_model_version } : {}),
+      });
       if (mode === 'override') setOverriding(false);
     });
   }

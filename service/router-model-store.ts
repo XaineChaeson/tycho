@@ -1,5 +1,6 @@
-import { writeChange, type Db } from './db.ts';
+import { nowIso, writeChange, type Db } from './db.ts';
 import { InputError, ModelConflict } from './errors.ts';
+import { ulid } from './ids.ts';
 import type { MessageRow } from './messages.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import { modelFields, type RouterModel, type RouterModelReceipt } from '../shared/router-model.ts';
@@ -71,10 +72,21 @@ export function routerModelStore(
         else delete held[key];
         if (Object.keys(held).length) save(routerModelKey(project), held);
         else db.run('DELETE FROM setting WHERE key = ?', routerModelKey(project));
-        let nextVersion = currentVersion;
+        const nextVersion = currentVersion + 1;
         if (seg) {
-          nextVersion = currentVersion + 1;
           db.run('UPDATE router_segment SET model_selection_version = ? WHERE id = ?', nextVersion, seg.id);
+        } else {
+          // Atomically materialize the scope's first current segment on the first effective selection
+          // so version 1 lives strictly in `router_segment.model_selection_version` (zero parallel storage).
+          const segId = ulid();
+          const at = nowIso();
+          const lastSeq = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM router_segment WHERE project_id = ?', project)?.seq ?? 0;
+          db.run(
+            `INSERT INTO router_segment (id, created_at, project_id, seq, state, lead_id, model_selection_version)
+             VALUES (?, ?, ?, ?, 'current', ?, ?)`,
+            segId, at, project, lastSeq + 1, lead, nextVersion,
+          );
+          writeChange(db, 'router.segment', ctx, {}, { project_id: project, segment_id: segId, seq: lastSeq + 1, ...(lead ? { lead_id: lead } : {}) });
         }
         writeChange(db, 'project.update', ctx, {}, { project_id: project, lead_id: lead, router_model: selection, model_selection_version: nextVersion });
         return nextVersion;

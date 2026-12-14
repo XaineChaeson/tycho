@@ -777,3 +777,71 @@ test('the two activity labels share a confirmed end across collapse, late starts
   await screen.findByText('authorized body');
   expect(direct).toBe(2);
 });
+
+test('composer carries seen model_selection_version, preserves draft on 409 MODEL_SELECTION_STALE without auto-resend, and recovers after Refresh & Review', async () => {
+  let version = 0;
+  let selection: { executor: string; model: string; effort?: string } | null = null;
+  const postedBodies: Record<string, unknown>[] = [];
+  const { user } = open('#/agents/p-cas/chat', baseMocks({ id: 'p-cas', name: 'CAS Agent' }, [], [], (call) => {
+    if (call.path === '/api/projects/p-cas/conversation?meta_only=1') {
+      return {
+        project: { id: 'p-cas', name: 'CAS Agent', paused_at: null, archived_at: null },
+        lead_id: null,
+        segment: 'seg-1',
+        writable: true,
+        model_selection: selection,
+        model_selection_version: version,
+        segments: [{ id: 'seg-1', created_at: NOW_ISO, project_id: 'p-cas', seq: 1, state: 'current', closed_at: null }],
+        contexts: [],
+        legacy: 0,
+        busy: null,
+      };
+    }
+    if (call.method === 'POST' && call.path === '/api/messages') {
+      const body = call.body as Record<string, unknown>;
+      postedBodies.push(body);
+      if (body.expected_model_version !== version) {
+        throw refusal('话题模型已在别处更新，请刷新核对', 409, { code: 'MODEL_SELECTION_STALE', current_version: version });
+      }
+      return { id: 'msg-cas-ok', state: 'received' };
+    }
+    return undefined;
+  }));
+
+  const box = await screen.findByRole('textbox', { name: /发消息给「CAS Agent」/ });
+  await waitFor(() => expect(box).toBeEnabled());
+  await user.type(box, '必须保留的草稿内容');
+
+  // Another tab changes model to v1 while this tab still holds v0 snapshot.
+  version = 1;
+  selection = { executor: 'claude', model: 'sonnet-next', effort: 'medium' };
+
+  await user.click(screen.getByRole('button', { name: '发送' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('当前话题模型已在别处更新');
+  expect(postedBodies).toHaveLength(1);
+  expect(postedBodies[0]).toMatchObject({
+    project_id: 'p-cas',
+    topic: 'seg-1',
+    text: '必须保留的草稿内容',
+    expected_model_version: 0,
+  });
+  expect(box).toHaveValue('必须保留的草稿内容');
+
+  // Explicit Refresh & Review updates the visible model badge without auto-sending.
+  await user.click(screen.getByRole('button', { name: '刷新核对' }));
+  await screen.findByRole('button', { name: /claude · sonnet-next · medium/ });
+  expect(postedBodies).toHaveLength(1);
+  expect(box).toHaveValue('必须保留的草稿内容');
+
+  // User reviews updated model and manually clicks Send -> succeeds once with expected_model_version: 1.
+  await user.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(postedBodies).toHaveLength(2));
+  expect(postedBodies[1]).toMatchObject({
+    project_id: 'p-cas',
+    topic: 'seg-1',
+    text: '必须保留的草稿内容',
+    expected_model_version: 1,
+  });
+});

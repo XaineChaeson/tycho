@@ -1202,23 +1202,17 @@ export function createHttp(options: HttpOptions) {
     }
     const modelCas = projectId === undefined ? undefined : parseExpectedModelVersion(body.expected_model_version, response);
     const received = ledger.transaction(() => {
-      if (projectId !== undefined && leadId !== null) {
-        const lead = requireProjectLead(projectId, leadId);
-        if (lead.state === 'dormant') ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
-      }
-      if (projectId !== undefined) ledger.assertRouterModelVersion(projectId, leadId, modelCas?.expectedModelVersion);
+      const lead = projectId !== undefined && leadId !== null ? requireProjectLead(projectId, leadId) : null;
       const result = ledger.receiveMessage({
-        channel: 'console', externalId: externalId ?? ulid(),
-        actor: CONSOLE_ACTOR,
-        text,
-        ...(projectId === undefined ? {} : { projectId }),
-        ...(leadId === null ? {} : { leadId }),
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
+        channel: 'console', externalId: externalId ?? ulid(), actor: CONSOLE_ACTOR, text,
+        ...(projectId === undefined ? {} : { projectId }), ...(leadId === null ? {} : { leadId }),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
         ...(Object.keys(taskIntent).length > 0 ? { taskIntent } : {}),
       });
       if (!result.fresh) return result;
-      if (body.topic !== undefined && (!projectId || body.topic !== ledger.currentSegment(projectId, leadId)?.id)) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
+      if (projectId !== undefined) ledger.assertRouterModelVersion(projectId, leadId, modelCas?.expectedModelVersion);
+      if (body.topic !== undefined && (!projectId || body.topic !== (ledger.currentSegment(projectId, leadId)?.id ?? null))) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
+      if (lead?.state === 'dormant') ledger.activateLead(lead.id, { actor: CONSOLE_ACTOR });
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
       return result;
@@ -2636,7 +2630,7 @@ export function createHttp(options: HttpOptions) {
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
       linked: current ? ledger.topicSources(current.id).slice(1) : [], segment: shown?.id ?? null,
       writable, home,
-      ...(writable ? { model_selection: ledger.routerModel(projectId, leadId) } : {}),
+      ...(writable ? { model_selection: ledger.routerModel(projectId, leadId), model_selection_version: ledger.routerModelVersion(projectId, leadId) } : {}),
       messages: hydrateMessages(messages),
       messages_total: messagesTotal, messages_truncated: metaOnly ? false : messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
@@ -2936,7 +2930,7 @@ export function createHttp(options: HttpOptions) {
     if (leadId !== null) requireProjectLead(projectId, leadId);
     const segment = ledger.newTopic(projectId, { actor: CONSOLE_ACTOR }, leadId);
     session.kick();
-    sendJson(response, 201, { model_selection: ledger.routerModel(projectId, leadId), segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
+    sendJson(response, 201, { model_selection: ledger.routerModel(projectId, leadId), model_selection_version: ledger.routerModelVersion(projectId, leadId), segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
   }
 
   async function sideAskProject(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
@@ -3008,6 +3002,7 @@ export function createHttp(options: HttpOptions) {
         wake_at: task.wake_at,
         reason: task.reason,
         paused: project.paused_at !== null || project.archived_at !== null,
+        worker_model_version: ledger.workerModelVersion(task.id),
       }));
     sendJson(response, 200, {
       triggers: ledger.listTriggers(projectId),
@@ -6482,7 +6477,7 @@ export function createHttp(options: HttpOptions) {
         throw new InputError('commit 必须是 7 到 40 位十六进制提交号');
       }
       const note = `将当前工作分支代码回退到提交 ${commit} 并汇报状态，不强推远端`;
-      const res = ledger.continueTask(taskId, note, undefined, { actor: CONSOLE_ACTOR });
+      const res = ledger.continueTask(taskId, note, undefined, { actor: CONSOLE_ACTOR }, workerModelWriteFromBody(body, response));
       session.kick();
       sendJson(response, 201, { id: res.id, queued: res.queued, active: res.active, commit, task: ledger.getTask(taskId) });
     } },

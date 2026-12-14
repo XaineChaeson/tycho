@@ -700,6 +700,7 @@ export function createTaskViews(options: TaskViewOptions) {
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({
         ...approval,
+        task_model_version: ledger.workerModelVersion(taskId),
         default_answers: approval.default_answers_json === null ? null : JSON.parse(approval.default_answers_json),
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),

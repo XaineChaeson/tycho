@@ -119,6 +119,12 @@ export interface LeadProcessStoreStats {
   totalTrackedTools: number;
 }
 
+export type LeadTurnSettlementReason = 'stale_attempt' | 'duplicate_settlement';
+
+export type LeadTurnPublishResult<T> =
+  | { readonly published: true; readonly attempt_seq: number; readonly cache_missing: boolean; readonly value: T }
+  | { readonly published: false; readonly reason: LeadTurnSettlementReason; readonly active_attempt_seq: number };
+
 export interface LeadProcessStore {
   beginTurn(
     scope: LeadTurnScope,
@@ -155,13 +161,20 @@ export interface LeadProcessStore {
   markEnded(
     messageId: string,
     opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
-  ): void;
-  // WP2 settlement ordering seam: guarantees `markEnded` completes BEFORE publishing the terminal message event.
+  ): boolean;
+  // WP1 -> WP2 settlement handoff seam:
+  // - Callers (session-host / remote-lead-turns) pass the turn's `attemptSeq` (`>= 1`).
+  // - Guarantees `markEnded` finishes BEFORE `publishTerminal()` runs.
+  // - Rejects late stale attempts (`attemptSeq < activeAttempt`) and duplicate settlements
+  //   (`attemptSeq <= settledAttempt` or already `terminalMarked`) WITHOUT invoking `publishTerminal()`.
+  // - When the in-memory process cache is missing/evicted for an unsettled valid attempt, still invokes
+  //   `publishTerminal()` once (`cache_missing: true`) and records a bounded settlement fence so legitimate
+  //   final replies are never swallowed while subsequent duplicates remain blocked.
   settleTurnAndPublish<T>(
     messageId: string,
     opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
     publishTerminal: () => T,
-  ): T;
+  ): LeadTurnPublishResult<T>;
   summary(messageId: string, scope?: { projectId: string; leadId: string | null }): LeadProcessSummary | undefined;
   snapshot(
     scope: { messageId: string; turnMessageId?: string; projectId: string; leadId: string | null },
@@ -189,8 +202,37 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   const persistence = options.persistence;
   const turns = new Map<string, TurnEntry>();
   const evicted = new Set<string>();
+  // Bounded numeric-only fence (zero titles/text) blocking late stale attempts and duplicate
+  // terminal publications even after a turn's process entry is evicted or never cached.
+  const attemptFence = new Map<string, { activeAttempt: number; settledAttempt: number }>();
   const maxPendingPerRemote = Math.min(limits.maxEventsPerTurn, limits.maxAuxEntries);
   const maxRemoteTrackersPerTurn = Math.min(limits.maxAuxEntries, 64);
+
+  function noteAttemptFence(messageId: string, activeAttempt: number, settledAttempt: number): void {
+    const prev = attemptFence.get(messageId);
+    setBoundedMap(
+      attemptFence,
+      messageId,
+      {
+        activeAttempt: Math.max(prev?.activeAttempt ?? 0, activeAttempt),
+        settledAttempt: Math.max(prev?.settledAttempt ?? 0, settledAttempt),
+      },
+      limits.maxAuxEntries,
+    );
+  }
+
+  function isStaleEventAttempt(messageId: string, attemptSeq: number | undefined): boolean {
+    const entry = turns.get(messageId);
+    const fence = attemptFence.get(messageId);
+    if (attemptSeq !== undefined) {
+      if (!Number.isSafeInteger(attemptSeq) || attemptSeq < 1) return true;
+      if (fence && (attemptSeq < fence.activeAttempt || attemptSeq <= fence.settledAttempt)) return true;
+      if (entry && (attemptSeq !== entry.attemptSeq || entry.terminalMarked)) return true;
+    } else if (entry?.terminalMarked) {
+      return true;
+    }
+    return false;
+  }
 
   function evictIfNeeded(at = now()): void {
     const cutoff = at - limits.endedTtlMs;
@@ -399,55 +441,86 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     };
   }
 
+  type SettleOutcome =
+    | { accepted: true; attempt_seq: number; cache_missing: boolean }
+    | { accepted: false; reason: LeadTurnSettlementReason; active_attempt_seq: number };
+
   function settleEnded(
     messageId: string,
     opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
-  ): void {
+  ): SettleOutcome {
     const entry = turns.get(messageId);
-    if (!entry) return;
-    if (opts.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return;
+    const fence = attemptFence.get(messageId);
+    const currentActive = Math.max(entry?.attemptSeq ?? 0, fence?.activeAttempt ?? 0);
+    if (opts.attemptSeq !== undefined && (!Number.isSafeInteger(opts.attemptSeq) || opts.attemptSeq < 1)) {
+      return { accepted: false, reason: 'stale_attempt', active_attempt_seq: currentActive };
+    }
+    const targetAttempt = opts.attemptSeq ?? (entry ? entry.attemptSeq : (currentActive > 0 ? currentActive : 1));
+    if (currentActive > 0 && targetAttempt < currentActive) {
+      return { accepted: false, reason: 'stale_attempt', active_attempt_seq: currentActive };
+    }
+    if ((entry && entry.terminalMarked && targetAttempt === entry.attemptSeq) || (fence && targetAttempt <= fence.settledAttempt)) {
+      return { accepted: false, reason: 'duplicate_settlement', active_attempt_seq: Math.max(currentActive, targetAttempt) };
+    }
+    if (!entry) {
+      // Cache missing or evicted for an unsettled valid attempt: record bounded settlement fence
+      // and allow caller to publish the legitimate terminal reply once.
+      noteAttemptFence(messageId, targetAttempt, targetAttempt);
+      return { accepted: true, attempt_seq: targetAttempt, cache_missing: true };
+    }
+    if (targetAttempt > entry.attemptSeq) {
+      resetEntryForAttempt(entry, targetAttempt);
+    }
     for (const tracker of entry.remoteTrackers.values()) {
       if (!tracker.hasGap()) continue;
       const flushed = tracker.push([], { flush: true });
       if (flushed.droppedGaps > 0) entry.ring.addDropped(flushed.droppedGaps);
       appendValidatedRemote(entry, flushed.ready);
     }
-    if (!entry.terminalMarked) {
-      entry.terminalMarked = true;
-      if (opts.interrupted) {
-        appendEvent(entry, { kind: 'interrupted' }, { source: 'native' });
-      } else if (opts.abnormalError) {
-        appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: clipUtf8Text(redactPublicText(opts.abnormalError), limits.maxReasonBytes).text }, { source: 'native' });
-      }
+    entry.terminalMarked = true;
+    if (opts.interrupted) {
+      appendEvent(entry, { kind: 'interrupted' }, { source: 'native' });
+    } else if (opts.abnormalError) {
+      appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: clipUtf8Text(redactPublicText(opts.abnormalError), limits.maxReasonBytes).text }, { source: 'native' });
     }
     entry.ended = true;
     entry.endedAt = now();
     entry.finalReplyPresent = opts.finalReplyPresent;
     entry.lastTailWasStreamDelta = false;
     entry.tracker = undefined;
+    noteAttemptFence(messageId, targetAttempt, targetAttempt);
     // Keep flushed remote trackers' contiguous watermarks until turn eviction so late replays remain deduplicated.
     persistTurn(entry);
     evictIfNeeded();
+    return { accepted: true, attempt_seq: targetAttempt, cache_missing: false };
   }
 
   return {
     beginTurn(scope, opts) {
+      const fence = attemptFence.get(scope.messageId);
       const existed = turns.has(scope.messageId);
-      const entry = ensureTurn(scope);
       const reqAttempt = opts?.attemptSeq;
       if (reqAttempt !== undefined && Number.isSafeInteger(reqAttempt) && reqAttempt >= 1) {
-        if (existed && reqAttempt < entry.attemptSeq) return;
+        if (fence && (reqAttempt < fence.activeAttempt || reqAttempt <= fence.settledAttempt)) return;
+        const existing = turns.get(scope.messageId);
+        if (existing && reqAttempt < existing.attemptSeq) return;
+      }
+      const entry = ensureTurn(scope);
+      if (reqAttempt !== undefined && Number.isSafeInteger(reqAttempt) && reqAttempt >= 1) {
         if (!existed) {
           entry.attemptSeq = reqAttempt;
         } else if (reqAttempt > entry.attemptSeq || opts?.resetAttempt) {
           resetEntryForAttempt(entry, reqAttempt);
         }
       } else if (existed && opts?.resetAttempt) {
-        resetEntryForAttempt(entry, entry.attemptSeq + 1);
+        resetEntryForAttempt(entry, Math.max(entry.attemptSeq, fence?.activeAttempt ?? 0) + 1);
+      } else if (!existed && fence && fence.activeAttempt >= 1) {
+        entry.attemptSeq = fence.settledAttempt >= fence.activeAttempt ? fence.settledAttempt + 1 : fence.activeAttempt;
       }
       entry.ended = false;
       entry.endedAt = null;
       entry.terminalMarked = false;
+      noteAttemptFence(scope.messageId, entry.attemptSeq, fence?.settledAttempt ?? 0);
       if (opts?.remoteTurnId !== undefined) entry.remoteTurnId = opts.remoteTurnId;
       if (opts?.machineId !== undefined) entry.remoteMachineId = opts.machineId;
       if (opts?.parseLine) entry.parseLine = opts.parseLine;
@@ -458,6 +531,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     ingestLocalLine(scope, sourceKey, line, hide, opts) {
+      if (isStaleEventAttempt(scope.messageId, opts?.attemptSeq)) return;
       let raw: Record<string, unknown> | undefined;
       try {
         const parsedRaw = JSON.parse(line) as unknown;
@@ -467,6 +541,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       }
       const entry = ensureTurn(scope);
       if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return;
+      noteAttemptFence(scope.messageId, entry.attemptSeq, 0);
       const parseLine = opts?.parseLine ?? entry.parseLine ?? options.parseLine ?? claudeAdapter.parse;
       const parsed = parseLine(line);
       if (parsed.length === 0) return;
@@ -490,8 +565,10 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     recordNativeEvent(scope, item, opts) {
+      if (isStaleEventAttempt(scope.messageId, opts?.attemptSeq)) return null;
       const entry = ensureTurn(scope);
       if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return null;
+      noteAttemptFence(scope.messageId, entry.attemptSeq, 0);
       // Physical channel isolation: final_draft tokens never enter the bounded process ring.
       if (item.channel === 'final_draft') return null;
       if (opts?.sourceKey !== undefined && opts.sourceSeq !== undefined) {
@@ -518,8 +595,10 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     recordRemoteBatch(scope, remoteTurnId, machineId, batch, opts) {
+      if (isStaleEventAttempt(scope.messageId, opts?.attemptSeq)) return [];
       const entry = ensureTurn(scope);
       if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return [];
+      noteAttemptFence(scope.messageId, entry.attemptSeq, 0);
       entry.remoteTurnId = remoteTurnId;
       entry.remoteMachineId = machineId;
       let tracker = entry.remoteTrackers.get(remoteTurnId);
@@ -548,9 +627,11 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     recordTychoStep(row, phase, opts) {
+      if (isStaleEventAttempt(row.message_id, opts?.attemptSeq)) return null;
       const key = `tycho:${row.id}:${phase}`;
       const entry = ensureTurn({ messageId: row.message_id, projectId: row.project_id, leadId: row.lead_id });
       if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return null;
+      noteAttemptFence(row.message_id, entry.attemptSeq, 0);
       if (entry.seenKeys.has(key)) return null;
       addBoundedSet(entry.seenKeys, key, limits.maxAuxEntries);
       const wire = routerStepEvent(row, phase);
@@ -561,12 +642,24 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     markEnded(messageId, opts) {
-      settleEnded(messageId, opts);
+      return settleEnded(messageId, opts).accepted;
     },
 
     settleTurnAndPublish(messageId, opts, publishTerminal) {
-      settleEnded(messageId, opts);
-      return publishTerminal();
+      const settled = settleEnded(messageId, opts);
+      if (!settled.accepted) {
+        return {
+          published: false,
+          reason: settled.reason,
+          active_attempt_seq: settled.active_attempt_seq,
+        };
+      }
+      return {
+        published: true,
+        attempt_seq: settled.attempt_seq,
+        cache_missing: settled.cache_missing,
+        value: publishTerminal(),
+      };
     },
 
     summary(messageId, scope) {

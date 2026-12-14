@@ -217,12 +217,8 @@ export interface TaskSummary {
 
 // `project_id`: the decision's or Task's project, for project banners and Decision Board.
 export type ApprovalCard = ApprovalRow & {
-  task_state: string | null;
-  task_title: string;
-  project_id: string | null;
-  project_name: string | null;
-  lead_id: string | null;
-  lead_name: string | null;
+  task_state: string | null; task_title: string; task_model_version?: number | null;
+  project_id: string | null; project_name: string | null; lead_id: string | null; lead_name: string | null;
 };
 
 const HOST: Ctx = { actor: 'session-host' };
@@ -593,72 +589,50 @@ export function createMessages(
           replyToExternalId: fields.replyToExternalId ?? null,
           taskIntent: fields.taskIntent ?? null,
         };
-        const known = db.get<{
-          id: string;
-          state: MessageState;
-          actor: string | null;
-          text: string;
-          thread: string | null;
-          project_id: string | null;
-          lead_id: string | null;
-          reply_to_external_id: string | null;
-        }>(
-          'SELECT id, state, actor, text, thread, project_id, lead_id, reply_to_external_id FROM message WHERE channel = ? AND external_id = ?',
-          fields.channel,
-          fields.externalId,
-        );
-        if (known) {
-          if (known.state !== 'ignored' && fields.projectId !== undefined && fields.projectId !== known.project_id) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他项目使用`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          if (known.state !== 'ignored' && fields.leadId !== undefined && (fields.leadId ?? null) !== (known.lead_id ?? null)) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他分管使用`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          const acceptedRows = options.policy ? options.policy.listAcceptedByMessageId(known.id) : [];
-          const matchedAccepted = acceptedRows.find((rec) => rec.event.externalId === fields.externalId);
-          if (options.policy && known.project_id !== null && matchedAccepted !== undefined) {
-            // Re-run `acceptEvent` idempotency check: identical payload returns duplicate with 0 writes;
-            // different payload throws PolicyError('EVENT_ID_CONFLICT').
-            options.policy.acceptEvent({
-              projectId: known.project_id,
-              leadId: known.lead_id ?? null,
-              kind: matchedAccepted.event.kind,
-              origin: matchedAccepted.event.origin,
-              sourceBinding: matchedAccepted.event.sourceBinding,
-              externalId: fields.externalId,
-              payload: canonicalPayload,
-              messageId: known.id,
-            });
-            return { id: known.id, state: known.state };
-          }
-          const sameFields = known.actor === fields.actor
-            && known.text === fields.text
-            && (known.thread ?? null) === (fields.thread ?? null)
-            && (known.reply_to_external_id ?? null) === (fields.replyToExternalId ?? null);
-          if (!sameFields) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已用于不同内容`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          return { id: known.id, state: known.state };
-        }
-        if (fields.projectId !== undefined) requireProject(fields.projectId);
         const leadId = fields.leadId ?? null;
+        if (fields.projectId !== undefined) requireProject(fields.projectId);
         if (leadId !== null) {
           if (fields.projectId === undefined) throw new InputError('指定分管负责人时必须同时指定所属项目');
           requireLeadForMessage(fields.projectId, leadId);
         }
         const allowed = fields.channel === 'internal' || (whitelist()[fields.channel] ?? []).includes(fields.actor);
+        const attachmentsJson = allowed ? serializeMessagePayload(fields.attachmentIds ?? [], fields.references ?? []) : null;
+        const known = db.get<{
+          id: string; state: MessageState; actor: string | null; text: string; thread: string | null;
+          project_id: string | null; lead_id: string | null; reply_to_external_id: string | null; attachments_json: string | null;
+        }>('SELECT id, state, actor, text, thread, project_id, lead_id, reply_to_external_id, attachments_json FROM message WHERE channel = ? AND external_id = ?', fields.channel, fields.externalId);
+        if (known) {
+          if (!allowed && known.state !== 'ignored') {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 无权复放`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          if (known.state !== 'ignored' && fields.projectId !== undefined && fields.projectId !== known.project_id) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他项目使用`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          if (known.state !== 'ignored' && fields.leadId !== undefined && leadId !== (known.lead_id ?? null)) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他分管使用`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          const acceptedRows = options.policy ? options.policy.listAcceptedByMessageId(known.id) : [];
+          const matchedAccepted = acceptedRows.find((rec) => rec.event.externalId === fields.externalId);
+          if (options.policy && known.project_id !== null && matchedAccepted !== undefined) {
+            options.policy.acceptEvent({
+              projectId: known.project_id, leadId: known.lead_id ?? null,
+              kind: matchedAccepted.event.kind, origin: matchedAccepted.event.origin,
+              sourceBinding: matchedAccepted.event.sourceBinding, externalId: fields.externalId,
+              payload: canonicalPayload, messageId: known.id,
+            });
+            return { id: known.id, state: known.state };
+          }
+          const sameFields = known.actor === fields.actor && known.text === fields.text
+            && (known.thread ?? null) === (fields.thread ?? null)
+            && (known.reply_to_external_id ?? null) === (fields.replyToExternalId ?? null)
+            && (known.attachments_json ?? null) === attachmentsJson;
+          if (!sameFields) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已用于不同内容`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          return { id: known.id, state: known.state };
+        }
         const state: MessageState = !allowed ? 'ignored' : fields.projectId === undefined ? 'unassigned' : 'received';
         const basis: MessageBasis | null = !allowed || fields.projectId === undefined ? null : fields.channel === 'console' ? 'console' : 'object';
-        const attachmentsJson = allowed ? serializeMessagePayload(fields.attachmentIds ?? [], fields.references ?? []) : null;
         const id = ulid();
         const at = nowIso();
         db.run(

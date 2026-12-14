@@ -600,3 +600,82 @@ test('triage toolbar stays inside the queue column without offering disabled bul
     expect(screen.getByRole('combobox', { name: '批量指派目标' })).toHaveValue('');
   });
 });
+
+test('inbox approval answer and delivery rework pass expected_model_version from rendered snapshots', async () => {
+  const answerBodies: Record<string, unknown>[] = [];
+  const reworkBodies: Record<string, unknown>[] = [];
+  const { user } = open('#/v1/inbox', (call) => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a-1', '甲组')] };
+    if (call.path === '/api/approvals') {
+      return {
+        approvals: [{
+          id: 'ap-cas-1',
+          project_id: 'a-1',
+          project_name: '甲组',
+          task_id: 't-ap-1',
+          task_title: '带模型版本的审批',
+          task_state: 'waiting_person',
+          task_model_version: 3,
+          state: 'open',
+          mode: 'blocking',
+          questions: [{ question: '批准发布吗？', options: ['批准', '暂缓'] }],
+          created_at: '2026-12-08T01:00:00Z',
+        }],
+      };
+    }
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [{
+          id: 't-del-1',
+          project_id: 'a-1',
+          title: '待验收交付',
+          state: 'ready',
+          revision: 2,
+          attention_owner: 'owner',
+          owner_accept_required: 1,
+          created_at: '2026-12-08T00:00:00Z',
+          updated_at: '2026-12-08T01:00:00Z',
+        }],
+        children: [],
+        ended_totals: {},
+      };
+    }
+    if (call.path === '/api/tasks/t-del-1') {
+      return {
+        task: { id: 't-del-1', project_id: 'a-1', title: '待验收交付', state: 'ready', goal: '生成交付', revision: 2, created_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T01:00:00Z' },
+        work: { id: 't-del-1', title: '待验收交付', state: 'ready' },
+        children: [],
+        runs: [{ id: 'r-1', task_id: 't-del-1', task_revision: 2, state: 'ended', exit_kind: 'done', host: 'h1', login_id: null, session_ref: null, executor: 'claude', receipt: { status: 'done', summary: '完成' }, error: null, created_at: '2026-12-08T00:00:00Z', started_at: '2026-12-08T00:01:00Z', ended_at: '2026-12-08T00:02:00Z' }],
+        inputs: [],
+        approvals: [],
+        deliverables: [],
+        releases: { version: '0.2', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+        worker_model: { executor: 'claude', model: 'sonnet-next', effort: 'medium' },
+        worker_model_version: 5,
+      };
+    }
+    if (call.method === 'POST' && call.path === '/api/approvals/ap-cas-1/answer') {
+      answerBodies.push(call.body as Record<string, unknown>);
+      return { status: 'answered' };
+    }
+    if (call.method === 'POST' && call.path === '/api/tasks/t-del-1/rework') {
+      reworkBodies.push(call.body as Record<string, unknown>);
+      return { id: 'inp-rework-1' };
+    }
+    return undefined;
+  });
+
+  // 1. Answer approval -> sends expected_model_version: 3 from card.task_model_version.
+  await user.click(await screen.findByText('批准'));
+  await user.click(screen.getByRole('button', { name: '提交决定' }));
+  await waitFor(() => expect(answerBodies).toHaveLength(1));
+  expect(answerBodies[0]).toMatchObject({ answers: ['批准'], expected_model_version: 3 });
+
+  // 2. Switch to delivery item -> rework sends expected_model_version: 5 from detail.worker_model_version.
+  await user.click(screen.getByRole('button', { name: /待验收交付/ }));
+  const reworkBox = await screen.findByLabelText('返工说明');
+  await user.type(reworkBox, '请补充边界测试');
+  await user.click(screen.getByRole('button', { name: '打回返工' }));
+  await waitFor(() => expect(reworkBodies).toHaveLength(1));
+  expect(reworkBodies[0]).toMatchObject({ note: '请补充边界测试', revision: 2, expected_model_version: 5 });
+});

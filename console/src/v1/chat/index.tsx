@@ -296,11 +296,17 @@ function AgentConversation() {
     setNewTopicBusy(true);
     setProblem(null);
     try {
-      const { segment, model_selection } = await post<{ segment: Segment; model_selection?: Conversation['model_selection'] }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const { segment, model_selection, model_selection_version } = await post<{
+        segment: Segment;
+        model_selection?: Conversation['model_selection'];
+        model_selection_version?: number;
+      }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
       const current = conversationMetaQuery(agentId, activeLeadId);
       await client.cancelQueries({ queryKey: current.queryKey, exact: true });
       client.setQueryData<Conversation>(current.queryKey, previous => previous?.segment !== shownSegment ? previous : ({
-        ...previous, segment: segment.id, model_selection, writable: true, linked: [],
+        ...previous, segment: segment.id, model_selection,
+        ...(model_selection_version === undefined ? {} : { model_selection_version }),
+        writable: true, linked: [],
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
@@ -721,9 +727,39 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <div ref={setCompactNode} className={inlineVisible ? 'min-w-0 max-[839px]:hidden' : 'min-w-0'} /> : null}
               focusSignal={focusSignal}
-              choice={<ChatChoice key={JSON.stringify([choiceUrl, shownSegment])} url={choiceUrl} topic={shownSegment}
-                selection={meta.isSuccess && writable ? meta.data.model_selection : undefined} />}
+              choice={(
+                <ChatChoice
+                  key={JSON.stringify([choiceUrl, shownSegment])}
+                  url={choiceUrl}
+                  topic={shownSegment}
+                  selection={meta.isSuccess && writable ? meta.data.model_selection : undefined}
+                  modelVersion={meta.isSuccess && writable ? meta.data.model_selection_version : undefined}
+                  onCommitted={(next) => {
+                    const current = conversationMetaQuery(agentId, activeLeadId);
+                    client.setQueryData<Conversation>(current.queryKey, (previous) => {
+                      if (!previous || previous.segment !== shownSegment) return previous;
+                      const nextSeg = next.topic ?? previous.segment;
+                      const nextSegments = nextSeg && !previous.segments.some((item) => item.id === nextSeg)
+                        ? [...previous.segments, { id: nextSeg, created_at: new Date().toISOString(), project_id: agentId, seq: previous.segments.length + 1, state: 'current' as const, closed_at: null }]
+                        : previous.segments;
+                      return {
+                        ...previous,
+                        segment: nextSeg,
+                        model_selection: next.selection,
+                        ...(next.model_selection_version === undefined ? {} : { model_selection_version: next.model_selection_version }),
+                        segments: nextSegments,
+                      };
+                    });
+                  }}
+                />
+              )}
               currentSegmentId={shownSegment}
+              expectedModelVersion={writable ? meta.data?.model_selection_version : undefined}
+              onRefreshConflict={async () => {
+                await client.invalidateQueries({ queryKey: ['chat-choice', choiceUrl] });
+                await meta.refetch();
+                live.clearRefused();
+              }}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
               onRequestNewTopic={() => setConfirmNewTopic(true)}

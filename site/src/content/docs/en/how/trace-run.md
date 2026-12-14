@@ -23,7 +23,7 @@ Expand individual calls in a task’s live stream too. Errors, file changes and 
 
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
 
-Changing the model keeps your draft in the current topic. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
+Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
 
 <span id="step-graph"></span>
 
