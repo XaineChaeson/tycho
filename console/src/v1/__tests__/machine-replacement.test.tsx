@@ -119,7 +119,11 @@ function machinesFixture() {
 
 function makePreview(overrides: Partial<MachineReplacementPreview> = {}): MachineReplacementPreview {
   return {
+    plan_id: 'mrp-test-1',
     plan_fingerprint: 'fp-123456',
+    decision_hash: 'dh-123456',
+    state_fingerprint: 'sf-123456',
+    expires_at: '2026-12-14T18:00:00.000Z',
     mode: 'replace',
     retire_old: true,
     repin_unfinished_tasks: true,
@@ -171,6 +175,10 @@ function makePreview(overrides: Partial<MachineReplacementPreview> = {}): Machin
           { source_id: 's2', index: 1, is_default: false, path: '/home/demo/docs', action: 'remap', mapped_path: '/home/demo/docs', path_status: 'verified' },
         ],
         placement_affected: true,
+        placement_mode: 'machine',
+        local_access: 'controller',
+        old_login_refs: [{ id: 'ml-1', name: 'dev-old/claude' }],
+        router_account_on_old_login: false,
         lead_impacts: [],
         unfinished_tasks: [
           {
@@ -188,6 +196,7 @@ function makePreview(overrides: Partial<MachineReplacementPreview> = {}): Machin
         ],
       },
     ],
+    placement_handoffs: [],
     blockers: [],
     warnings: [
       { code: 'offline_output_unknown', severity: 'warning', message: '旧设备当前离线，无法核实未传出输出' },
@@ -423,5 +432,74 @@ describe('Machine replacement and stale registration UI', () => {
     expect(onClearGone).toHaveBeenCalledTimes(1);
     expect(onWiden).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: /前往机器管理页接替或清理/ })).toHaveAttribute('href', '/compute?tab=machines');
+  });
+
+  test('invalidates preview and resets confirmations on input change or failed second preview, and never auto-fills confirmations', async () => {
+    let previewCalls = 0;
+    const { user, calls } = mountMachines((call) => {
+      if (call.path === '/api/accounts') return accountsBase();
+      if (call.path === '/api/machines') return machinesFixture();
+      if (call.path === '/api/state') return { degraded: null, recovering: false, paused: false };
+      if (call.path === '/api/node/joins') return { joins: [] };
+      if (call.path === '/api/executors/updates') {
+        return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+      }
+      if (call.path === '/api/machines/replacement/preview') {
+        previewCalls += 1;
+        if (previewCalls === 1) {
+          return { preview: makePreview({ plan_fingerprint: 'fp-first', requires_l2_confirm: true, requires_offline_output_ack: true }) };
+        }
+        if (previewCalls === 2) {
+          return { status: 500, body: { error: '二次预览失败：模拟网络中断' } };
+        }
+        return { preview: makePreview({ plan_fingerprint: 'fp-third', retire_old: false, requires_l2_confirm: false, requires_offline_output_ack: false }) };
+      }
+      if (call.path === '/api/machines/replacement/apply') {
+        return {
+          ok: true,
+          idempotent_replay: false,
+          mode: 'replace',
+          old_uid: OLD_UID,
+          target_uid: NEW_UID,
+          retired_old: false,
+          updated_projects: [],
+          audit_seq: 99,
+          summary: 'ok',
+        };
+      }
+      return {};
+    });
+
+    await screen.findByText('待清理的失效设备登记');
+    const oldRow = document.querySelector<HTMLElement>('[data-machine-id="dev-old"]')!;
+    await user.click(within(oldRow).getByRole('button', { name: /运维|管理/ }));
+    await user.click(within(oldRow).getByRole('button', { name: '接替旧设备' }));
+
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('核心应用');
+    await user.click(within(dialog).getByLabelText(/L2 主人确认/));
+    await user.click(within(dialog).getByLabelText(/旧设备离线且无法核实/));
+    const submitBtn = within(dialog).getByRole('button', { name: '确认接替' });
+    expect(submitBtn).toBeEnabled();
+
+    // Toggle retire_old -> triggers 2nd preview which FAILS (500).
+    // Stale preview MUST be cleared and submit button MUST be disabled!
+    await user.click(within(dialog).getByLabelText(/接替完成后同时退役/));
+    expect(await within(dialog).findByText(/二次预览失败/)).toBeInTheDocument();
+    expect(submitBtn).toBeDisabled();
+    expect(within(dialog).queryByText('核心应用')).toBeNull();
+
+    // Click Re-verify -> 3rd preview succeeds with requires_l2_confirm: false & requires_offline_output_ack: false.
+    await user.click(within(dialog).getByRole('button', { name: '重新核对' }));
+    await within(dialog).findByText('核心应用');
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+
+    const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
+    expect(applyCall?.body).toMatchObject({
+      plan_fingerprint: 'fp-third',
+      confirm_l2_changes: false,
+      acknowledge_offline_output_risk: false,
+    });
   });
 });

@@ -208,4 +208,4 @@
 
 项目和任务的 `GET/PUT /api/{projects,tasks}/:id/chat-model` 由登录后的主人读写。项目按分管和当前话题核对写入目标，也接收历史关联。按项目与负责人用 `POST /api/projects/:id/chat-search` 查找最近 30 个匹配项，跳转后按页读到锚点。见[话题与交接](chat-continuity.md)。
 
-常驻机器页（`/compute?tab=machines`）从 `GET /api/machines` 读取每台常驻机器的 `references` 摘要与已注销旧登记 `stale_registrations`，通过「接替旧设备」与「待清理的失效设备登记」打开原地预览弹窗，调用 `POST /api/machines/replacement/preview`（只读核对项目范围、默认/次要目录来源、放置与未完成任务并并行探测新机目录）与 `POST /api/machines/replacement/apply`（L2 确认、CAS 指纹与幂等键）。智能体设置「代码与机器」在存在已注销记录且仍有其他有效机器时提供「清理已注销设备记录」及机器页直达入口；唯一授权项目不静默放宽，移动端弹窗控件触区 ≥44px，默认文案不暴露裸 ULID。
+常驻机器页（`/compute?tab=machines`）从 `GET /api/machines` 读取每台常驻机器的 `references` 摘要与已注销旧登记 `stale_registrations`，通过「接替旧设备」与「待清理的失效设备登记」打开原地预览弹窗，调用 `POST /api/machines/replacement/preview`（只读核对项目范围、默认/次要目录来源、仅引用旧机登录的项目、独立放置交接与未完成任务并并行探测新机目录）与 `POST /api/machines/replacement/apply`（L2 确认、`plan_id` / `decision_hash` / `plan_fingerprint` CAS 与严格幂等键）。表单任一改动或二次预览失败立即作废旧预览并重置全部确认勾选，迟到响应丢弃且提交绝不自动补 `true`；存在运行放置/controller 引用时展示独立 `agent.placement.set` 交接入口并阻断退役。智能体设置「代码与机器」在存在已注销记录且仍有其他有效机器时提供「清理已注销设备记录」及机器页直达入口；唯一授权项目不静默放宽，移动端弹窗控件触区 ≥44px，默认文案不暴露裸 ULID。

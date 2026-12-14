@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FolderOpen, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   folderDisplayTail,
   type FolderSourceImpact,
@@ -92,9 +93,9 @@ function MachineReplaceDialogBody({
   });
   const [retireOld, setRetireOld] = useState<boolean>(target.oldKind === 'active');
   const [sourceDecisions, setSourceDecisions] = useState<Record<string, { action: SourceReplacementAction; path?: string }>>({});
+  const [draftPaths, setDraftPaths] = useState<Record<string, string>>({});
   const [soleDecisions, setSoleDecisions] = useState<Record<string, SoleMachineAction>>({});
-  const [excludedProjects] = useState<Record<string, boolean>>({});
-  const [preview, setPreview] = useState<MachineReplacementPreview | null>(null);
+  const [previewState, setPreviewState] = useState<{ requestKey: string; preview: MachineReplacementPreview } | null>(null);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,86 +110,67 @@ function MachineReplaceDialogBody({
   const reqSeq = useRef(0);
   const idemKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
-  const buildRequestPayload = useCallback(() => {
-    if (!target) return null;
-    const source_decisions: SourceReplacementDecision[] = Object.entries(sourceDecisions).map(([key, val]) => {
-      const splitAt = key.indexOf(':');
-      return {
-        project_id: key.slice(0, splitAt),
-        source_id: key.slice(splitAt + 1),
-        action: val.action,
-        ...(val.path !== undefined ? { path: val.path } : {}),
-      };
-    });
-    const sole_machine_decisions = Object.entries(soleDecisions).map(([project_id, action]) => ({
-      project_id,
-      action,
-    }));
-    const excludedIds = Object.keys(excludedProjects).filter((id) => excludedProjects[id]);
-    const project_ids = excludedIds.length > 0 && preview
-      ? preview.projects.filter((p) => !excludedProjects[p.project_id]).map((p) => p.project_id)
-      : undefined;
+  const currentRequestPayload = useMemo(() => {
+    const source_decisions: SourceReplacementDecision[] = Object.entries(sourceDecisions)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, val]) => {
+        const splitAt = key.indexOf(':');
+        return {
+          project_id: key.slice(0, splitAt),
+          source_id: key.slice(splitAt + 1),
+          action: val.action,
+          ...(val.path !== undefined ? { path: val.path } : {}),
+        };
+      });
+    const sole_machine_decisions = Object.entries(soleDecisions)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([project_id, action]) => ({ project_id, action }));
     return {
       old_uid: target.oldUid,
       mode,
       target_uid: mode === 'replace' && targetUid ? targetUid : null,
-      ...(target.oldKind === 'active' ? { retire_old: retireOld } : { retire_old: false }),
+      retire_old: target.oldKind === 'active' ? retireOld : false,
       ...(source_decisions.length > 0 ? { source_decisions } : {}),
       ...(sole_machine_decisions.length > 0 ? { sole_machine_decisions } : {}),
-      ...(project_ids !== undefined ? { project_ids } : {}),
     };
-  }, [target, mode, targetUid, retireOld, sourceDecisions, soleDecisions, excludedProjects, preview]);
+  }, [target.oldUid, target.oldKind, mode, targetUid, retireOld, sourceDecisions, soleDecisions]);
 
-  // Fetch live preview whenever inputs change or operator clicks Re-verify.
-  const excludedKey = useMemo(() => JSON.stringify(excludedProjects), [excludedProjects]);
-  const sourceKey = useMemo(() => JSON.stringify(sourceDecisions), [sourceDecisions]);
-  const soleKey = useMemo(() => JSON.stringify(soleDecisions), [soleDecisions]);
+  const currentRequestKey = useMemo(() => JSON.stringify(currentRequestPayload), [currentRequestPayload]);
+  const preview = previewState && previewState.requestKey === currentRequestKey ? previewState.preview : null;
+  const hasUnsyncedDraft = useMemo(() => Object.keys(draftPaths).length > 0, [draftPaths]);
 
+  // Fetch live preview whenever normalized inputs change or operator clicks Re-verify.
+  // Immediately invalidates stale preview & resets all confirmation checkboxes so no
+  // failed, late, or out-of-sync preview can ever be submitted.
   useEffect(() => {
-    if (!target) return;
     const seq = ++reqSeq.current;
+    const reqKey = currentRequestKey;
     setLoading(true);
     setError(null);
     setStaleConflict(false);
-    const payload = {
-      old_uid: target.oldUid,
-      mode,
-      target_uid: mode === 'replace' && targetUid ? targetUid : null,
-      retire_old: target.oldKind === 'active' ? retireOld : false,
-      ...(Object.keys(sourceDecisions).length > 0
-        ? {
-          source_decisions: Object.entries(sourceDecisions).map(([key, val]) => {
-            const splitAt = key.indexOf(':');
-            return {
-              project_id: key.slice(0, splitAt),
-              source_id: key.slice(splitAt + 1),
-              action: val.action,
-              ...(val.path !== undefined ? { path: val.path } : {}),
-            };
-          }),
-        }
-        : {}),
-      ...(Object.keys(soleDecisions).length > 0
-        ? { sole_machine_decisions: Object.entries(soleDecisions).map(([project_id, action]) => ({ project_id, action })) }
-        : {}),
-    };
-    void post<{ preview: MachineReplacementPreview }>('/api/machines/replacement/preview', payload)
+    setPreviewState(null);
+    setConfirmL2(false);
+    setConfirmOfflineRisk(false);
+    setConfirmWiden(false);
+    setConfirmDefaultChange(false);
+
+    void post<{ preview: MachineReplacementPreview }>('/api/machines/replacement/preview', currentRequestPayload)
       .then((res) => {
         if (seq !== reqSeq.current) return;
-        setPreview(res.preview);
+        setPreviewState({ requestKey: reqKey, preview: res.preview });
         if (idemKeyRef.current?.fingerprint !== res.preview.plan_fingerprint) {
           idemKeyRef.current = { fingerprint: res.preview.plan_fingerprint, key: makeIdempotencyKey() };
         }
       })
       .catch((err) => {
         if (seq !== reqSeq.current) return;
+        setPreviewState(null);
         setError(messageOf(err));
       })
       .finally(() => {
         if (seq === reqSeq.current) setLoading(false);
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, mode, targetUid, retireOld, sourceKey, soleKey, excludedKey, recheckNonce]);
+  }, [currentRequestKey, currentRequestPayload, recheckNonce]);
 
   const selectedTargetMachine = useMemo(
     () => eligibleTargets.find((m) => m.uid === targetUid) ?? null,
@@ -197,6 +179,12 @@ function MachineReplaceDialogBody({
 
   function updateSourceDecision(projectId: string, sourceId: string, patch: Partial<{ action: SourceReplacementAction; path: string }>, current: FolderSourceImpact) {
     const key = `${projectId}:${sourceId}`;
+    setDraftPaths((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setSourceDecisions((prev) => {
       const existing = prev[key];
       return {
@@ -219,12 +207,14 @@ function MachineReplaceDialogBody({
   );
 
   const canSubmit = Boolean(
-    target
-    && preview
+    preview
+    && previewState?.requestKey === currentRequestKey
+    && !hasUnsyncedDraft
     && preview.can_apply
     && !loading
     && !applying
     && !readOnly
+    && !error
     && !staleConflict
     && !missingConfirmations,
   );
@@ -232,8 +222,6 @@ function MachineReplaceDialogBody({
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (!canSubmit || !preview) return;
-    const base = buildRequestPayload();
-    if (!base) return;
 
     const idem = idemKeyRef.current?.fingerprint === preview.plan_fingerprint
       ? idemKeyRef.current.key
@@ -245,11 +233,13 @@ function MachineReplaceDialogBody({
     setStaleConflict(false);
     try {
       const result = await post<MachineReplacementApplyResult>('/api/machines/replacement/apply', {
-        ...base,
+        ...currentRequestPayload,
+        ...(preview.plan_id ? { plan_id: preview.plan_id } : {}),
         plan_fingerprint: preview.plan_fingerprint,
+        ...(preview.decision_hash ? { decision_hash: preview.decision_hash } : {}),
         idempotency_key: idem,
-        confirm_l2_changes: confirmL2 || !preview.requires_l2_confirm,
-        acknowledge_offline_output_risk: confirmOfflineRisk || !preview.requires_offline_output_ack,
+        confirm_l2_changes: confirmL2,
+        acknowledge_offline_output_risk: confirmOfflineRisk,
         confirm_widen_projects: confirmWiden ? preview.widen_projects.map((p) => p.project_id) : [],
         confirm_default_changes: confirmDefaultChange ? preview.default_source_changes.map((d) => d.project_id) : [],
       });
@@ -281,7 +271,7 @@ function MachineReplaceDialogBody({
     switch (action) {
       case 'blocked_active': return t('mach.replace.taskActive');
       case 'repin': return t('mach.replace.taskRepin');
-      case 'clear_old_login_only': return t('mach.replace.taskClearLogin');
+      case 'keep_login_wait_reselect': return t('mach.replace.taskKeepLoginWait');
       case 'frozen_review': return t('mach.replace.taskFrozenReview');
       case 'blocked_unremapped': return t('mach.replace.taskBlocked');
       default: return t('mach.replace.taskHistory');
@@ -416,6 +406,22 @@ function MachineReplaceDialogBody({
                 </div>
               )}
 
+              {target.oldKind === 'active' && mode === 'replace' ? (
+                <label className="flex min-h-[44px] sm:min-h-[28px] cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={retireOld}
+                    disabled={applying}
+                    onChange={(e) => {
+                      setDraftPaths({});
+                      setRetireOld(e.target.checked);
+                    }}
+                    className="size-4 flex-none accent-[var(--cta-bg)]"
+                  />
+                  <span className="text-[var(--fg-primary)]">{t('mach.replace.retireOldCheck')}</span>
+                </label>
+              ) : null}
+
               {/* Loading / conflict / error feedback */}
               {loading ? (
                 <p role="status" aria-live="polite" className="text-[var(--fg-secondary)]">
@@ -466,6 +472,47 @@ function MachineReplaceDialogBody({
                         {preview.warnings.map((item, idx) => (
                           <li key={`${item.code}-${idx}`}>{humanizeDisplayPath(item.message)}</li>
                         ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {/* Independent placement handoff notice (R-02: never mutated by replacement) */}
+                  {(preview.placement_handoffs?.length ?? 0) > 0 ? (
+                    <div className="grid gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--state-waiting)] bg-[var(--state-waiting-soft)] p-3">
+                      <div className="flex items-center gap-1.5 font-semibold text-[var(--fg-primary)]">
+                        <ShieldAlert className="size-3.5 flex-none text-[var(--state-waiting)]" aria-hidden="true" />
+                        <span>{t('mach.replace.placementHandoffTitle', { count: preview.placement_handoffs.length })}</span>
+                      </div>
+                      <p className="text-[11.5px] text-[var(--fg-secondary)]">{t('mach.replace.placementNote')}</p>
+                      <ul className="grid gap-1.5">
+                        {preview.placement_handoffs.map((handoff) => {
+                          const label = handoff.scope_kind === 'lead'
+                            ? `${handoff.project_name} / ${handoff.lead_name}`
+                            : handoff.project_name;
+                          return (
+                            <li
+                              key={`${handoff.scope_kind}:${handoff.project_id}:${handoff.lead_id ?? 'router'}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-primary)] px-2.5 py-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-[var(--fg-primary)]">{label}</span>
+                                <V1Badge tone={handoff.local_access === 'controller' ? 'failed' : 'waiting'}>
+                                  {handoff.local_access === 'controller'
+                                    ? t('mach.replace.placementControllerBadge')
+                                    : t('mach.replace.placementReadonlyBadge')}
+                                </V1Badge>
+                              </div>
+                              <Link
+                                to={`/agents/${encodeURIComponent(handoff.project_id)}/settings?section=execution`}
+                                onClick={onClose}
+                                className="inline-flex min-h-[44px] sm:min-h-[28px] items-center gap-1 font-medium text-[var(--accent-fg)] underline-offset-2 hover:underline"
+                              >
+                                <span>{t('mach.replace.placementHandoffLink')}</span>
+                                <ExternalLink className="size-3" aria-hidden="true" />
+                              </Link>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   ) : null}
@@ -567,11 +614,31 @@ function MachineReplaceDialogBody({
                                               type="text"
                                               spellCheck={false}
                                               autoComplete="off"
-                                              defaultValue={src.mapped_path}
-                                              key={`${key}-${src.mapped_path}`}
+                                              value={draftPaths[key] ?? src.mapped_path}
                                               disabled={applying}
+                                              onChange={(e) => {
+                                                const nextVal = e.target.value;
+                                                setConfirmL2(false);
+                                                setConfirmOfflineRisk(false);
+                                                setConfirmWiden(false);
+                                                setConfirmDefaultChange(false);
+                                                setDraftPaths((prev) => {
+                                                  if (nextVal.trim() === src.mapped_path) {
+                                                    const copy = { ...prev };
+                                                    delete copy[key];
+                                                    return copy;
+                                                  }
+                                                  return { ...prev, [key]: nextVal };
+                                                });
+                                              }}
                                               onBlur={(e) => {
                                                 const nextPath = e.target.value.trim();
+                                                setDraftPaths((prev) => {
+                                                  if (!(key in prev)) return prev;
+                                                  const copy = { ...prev };
+                                                  delete copy[key];
+                                                  return copy;
+                                                });
                                                 if (nextPath && nextPath !== src.mapped_path) {
                                                   updateSourceDecision(proj.project_id, src.source_id, { action: 'remap', path: nextPath }, src);
                                                 }
@@ -590,6 +657,9 @@ function MachineReplaceDialogBody({
                                               <span>{t('mach.replace.folderBrowseBtn')}</span>
                                             </V1Button>
                                           </div>
+                                          {key in draftPaths ? (
+                                            <p className="text-[11px] text-[var(--state-waiting)]">{t('mach.replace.pathDraftUnsynced')}</p>
+                                          ) : null}
                                           {src.path_error ? (
                                             <p className="text-[11px] text-[var(--state-failed)] wrap-anywhere">{humanizeDisplayPath(src.path_error)}</p>
                                           ) : null}
@@ -601,8 +671,14 @@ function MachineReplaceDialogBody({
                               </ul>
                             ) : null}
 
+                            {(proj.old_login_refs?.length ?? 0) > 0 ? (
+                              <p className="text-[11px] text-[var(--fg-secondary)]">
+                                {t('mach.replace.loginRefsBadge', { names: proj.old_login_refs.map((l) => l.name).join('、') })}
+                              </p>
+                            ) : null}
+
                             {proj.placement_affected || proj.lead_impacts.length > 0 ? (
-                              <p className="text-[11px] text-[var(--fg-secondary)]">{t('mach.replace.placementNote')}</p>
+                              <p className="text-[11px] text-[var(--state-waiting)]">{t('mach.replace.placementNote')}</p>
                             ) : null}
 
                             {proj.unfinished_tasks.length > 0 ? (
@@ -647,19 +723,6 @@ function MachineReplaceDialogBody({
 
                   {/* Explicit owner confirmations */}
                   <div className="grid gap-2 border-t border-[var(--border-subtle)] pt-3">
-                    {target.oldKind === 'active' && mode === 'replace' ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={retireOld}
-                          disabled={applying}
-                          onChange={(e) => setRetireOld(e.target.checked)}
-                          className="mt-0.5 size-4 flex-none accent-[var(--cta-bg)]"
-                        />
-                        <span className="text-[var(--fg-primary)]">{t('mach.replace.retireOldCheck')}</span>
-                      </label>
-                    ) : null}
-
                     {preview.requires_l2_confirm ? (
                       <label className="flex cursor-pointer items-start gap-2">
                         <input

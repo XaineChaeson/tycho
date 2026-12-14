@@ -8,7 +8,7 @@
 
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 过闸门后登记意图，注销时确认保留；已注销可用 `confirm_machine_retained` 补记，按本项目池/临时归属授权，写既有 `machine.external_retained` 审计。
-- **常驻机器接替与失效清理。** `service/machine-replacement-{scan,plan,store}.ts` 仅处理普通常驻机与已注销旧登记，按 `machine.uid` 预览（`POST /api/machines/replacement/preview`）并经 L2、CAS 指纹与幂等键单事务提交（`/apply`）；唯一授权与默认目录变更均须显式确认，绝不复制本机登录、凭据、隔离信任或 `controller` 权限，保留历史归属。
+- **常驻机器接替与失效清理。** `service/machine-replacement-{scan,plan,store}.ts` 仅处理普通常驻机与已注销旧登记，按 `machine.uid` 预览（`POST /api/machines/replacement/preview`）并经操作人、完整决策哈希、状态指纹与幂等键单事务提交（`/apply`，写 `machine.replace` / `machine.retire_cleanup`）；绝不改写运行放置或转移 `controller`（强制独立走 `agent.placement.set` L2）、不清空显式旧机登录任务、不复制本机登录/凭据/隔离信任；唯一授权与默认目录变更（含末项移除）须显式确认，保留历史归属。
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭区 ≥44×44，列表单独滚动。工作区与全局 Wiki 顶栏按需换行，窄屏与粗指针入口含伴随栏至少 40×40，安全区只留一次。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 

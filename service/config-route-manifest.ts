@@ -157,7 +157,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'DELETE /api/accounts/:id': { kind: 'action_card', cardKind: 'destructive_delete' },
   'DELETE /api/logins/:id': { kind: 'action_card', cardKind: 'destructive_delete' },
   'DELETE /api/machines/:id': { kind: 'action_card', cardKind: 'destructive_delete' },
-  'POST /api/machines/replacement/apply': { kind: 'action_card', cardKind: 'destructive_delete', note: 'Owner-confirmed machine succession and stale-registration cleanup; preserves L2 confirmation for project machine scope and sources' },
   'DELETE /api/pools/:id': { kind: 'action_card', cardKind: 'destructive_delete' },
 
   // ---- Dedicated first-class MCP tools (verified against `TOOL_DECLARATIONS`) ----
@@ -188,6 +187,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/projects/:id/messages/:messageId/retry': { kind: 'exempt', reason: 'Owner manual unverified message retry' },
   'POST /api/projects/:id/chat-search': { kind: 'exempt', reason: 'Read-only chat search' },
   'POST /api/machines/replacement/preview': { kind: 'exempt', reason: 'Read-only machine replacement and stale-registration impact preview' },
+  'POST /api/machines/replacement/apply': { kind: 'exempt', reason: 'Owner-only machine replacement and stale-registration cleanup with L2 plan_id/decision_hash/CAS gate; placement changes stay exclusively on agent.placement.set L2' },
   'PUT /api/projects/:id/chat-model': { kind: 'exempt', reason: 'Owner chat model choice or history association' },
   'PUT /api/tasks/:id/chat-model': { kind: 'exempt', reason: 'Owner task thread model choice' },
   'POST /api/projects/:id/new-topic': { kind: 'exempt', reason: 'Owner console chat segment reset' },

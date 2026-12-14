@@ -12,7 +12,11 @@ export interface ProjectScanRow {
   archived_at: string | null;
   machines_json: string;
   sources_json: string;
+  placement_mode: string;
   placement_machines_json: string;
+  offline_policy: string;
+  local_access: string;
+  router_account: string | null;
   logins_json: string;
 }
 
@@ -21,7 +25,11 @@ export interface LeadScanRow {
   project_id: string;
   name: string;
   state: string;
+  placement_mode: string;
   placement_machines_json: string;
+  offline_policy: string;
+  local_access: string;
+  router_account: string | null;
   default_machine_id: string | null;
 }
 
@@ -105,16 +113,58 @@ export function hasAnyMatch(list: readonly string[], matchSet: ReadonlySet<strin
 
 export function loadProjects(db: Db): ProjectScanRow[] {
   return db.all<ProjectScanRow>(
-    `SELECT id, name, archived_at, machines_json, sources_json, placement_machines_json, logins_json
+    `SELECT id, name, archived_at, machines_json, sources_json,
+            placement_mode, placement_machines_json, offline_policy, local_access,
+            router_account, logins_json
      FROM project ORDER BY rowid`,
   );
 }
 
 export function loadLeads(db: Db): LeadScanRow[] {
   return db.all<LeadScanRow>(
-    `SELECT id, project_id, name, state, placement_machines_json, default_machine_id
+    `SELECT id, project_id, name, state,
+            placement_mode, placement_machines_json, offline_policy, local_access,
+            router_account, default_machine_id
      FROM project_lead WHERE state != 'retired' ORDER BY rowid`,
   );
+}
+
+export function countUndisposedOutputs(db: Db, oldUid: string, oldMachine: MachineRecord | undefined): number {
+  const oldId = oldMachine?.id ?? '';
+  return db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM run
+     WHERE state = 'ended'
+       AND capture_result_json IS NOT NULL
+       AND (
+         NOT json_valid(capture_result_json)
+         OR COALESCE(json_extract(capture_result_json, '$.disposition'), '') NOT IN ('adopted', 'not_adopted')
+       )
+       AND (
+         (json_valid(snapshot_json) AND json_extract(snapshot_json, '$.machine_uid') = ?)
+         OR (? != '' AND machine_id = ?)
+       )`,
+    oldUid, oldId, oldId,
+  )?.n ?? 0;
+}
+
+export function countPendingLeadStops(db: Db, oldUid: string, oldMachine: MachineRecord | undefined): number {
+  const rows = db.all<{ value_json: string }>(
+    `SELECT value_json FROM setting WHERE key GLOB 'lead_stop.*'`,
+  );
+  const now = Date.now();
+  let count = 0;
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value_json) as { machineUid?: string; machineId?: string; expiresAt?: number };
+      if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= now) continue;
+      if (parsed.machineUid === oldUid || (oldMachine && parsed.machineId === oldMachine.id)) {
+        count += 1;
+      }
+    } catch {
+      // Ignore malformed legacy stop rows.
+    }
+  }
+  return count;
 }
 
 export function loadUnfinishedTasks(db: Db, oldUid: string, oldActive: MachineRecord | undefined): UnfinishedTaskScanRow[] {

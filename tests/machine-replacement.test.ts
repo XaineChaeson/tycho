@@ -169,21 +169,12 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   const p1SourcesBefore = f.ledger.projectSources(f.projectId);
   assert.equal(p1SourcesBefore.length, 2);
 
-  // Project 2: also references dev-old in machines, folder source, placement_machines, and a domain lead.
+  // Project 2: also references dev-old in machines and folder source.
   const p2Id = f.ledger.createProject({ name: 'Second Project' }, USER);
   assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(p2Id)}`, {
     machines: [old.uid, otherUid],
     sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/p2' }],
-    placement_mode: 'machine',
-    placement_machines: [old.uid],
   })).status, 200);
-  const lead = f.ledger.createLead(p2Id, {
-    name: 'Infra Lead',
-    charter: 'Own infra',
-    placement_mode: 'machine',
-    placement_machines: [old.uid],
-    default_machine_id: 'dev-old',
-  }, USER);
 
   // Historical completed task + ended run on dev-old (must stay intact & attributed to dev-old).
   const histTask = f.ledger.createTask({ projectId: f.projectId, title: 'Historical task on old machine', goal: 'hist', acceptance: 'ok' }, USER);
@@ -192,8 +183,8 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   f.ledger.settleRun(histRun.id, 0, { status: 'done', summary: 'done on old' });
   f.ledger.acceptTask(histTask.id, 'done on old', USER);
 
-  // Queued task pinned to P1's default folder source + old machine-local login.
-  const queuedTask = f.ledger.createTask({ projectId: f.projectId, title: 'Queued task after reinstall', goal: 'queue', acceptance: 'ok', loginId: old.claudeLoginId }, USER);
+  // Queued task pinned to P1's default folder source (using project's managed account).
+  const queuedTask = f.ledger.createTask({ projectId: f.projectId, title: 'Queued task after reinstall', goal: 'queue', acceptance: 'ok' }, USER);
   f.ledger.queueTask(queuedTask.id, USER);
 
   // 1. Preview replacement (read-only).
@@ -277,7 +268,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(replayed.audit_seq, applied.audit_seq);
   state.connected.add('dev-new');
 
-  // Reusing same idempotency_key for a different target -> refused.
+  // Reusing same idempotency_key for a different target -> 409 IDEMPOTENCY_CONFLICT.
   const badReplay = await app.send('POST', '/api/machines/replacement/apply', {
     old_uid: old.uid,
     mode: 'replace',
@@ -288,7 +279,8 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
   });
-  assert.equal(badReplay.status, 400);
+  assert.equal(badReplay.status, 409);
+  assert.equal((await json(badReplay)).code, 'IDEMPOTENCY_CONFLICT');
 
   // 6. Read-back verification: P1 strictly allows ONLY dev-new, sources kept IDs & default index 0.
   assert.equal(f.ledger.getMachine('dev-old'), undefined, '旧机器登记已退役');
@@ -303,12 +295,6 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.deepEqual(p1SourcesAfter[0], { id: p1SourcesBefore[0]!.id, kind: 'folder', machine_uid: newUid, path: '/work/app' });
   assert.deepEqual(p1SourcesAfter[1], { id: p1SourcesBefore[1]!.id, kind: 'folder', machine_uid: newUid, path: '/work/docs' });
 
-  // P2 placement and lead default machine updated, local_access unchanged.
-  const p2LeadAfter = f.ledger.listLeads(p2Id).find((l) => l.id === lead.id)!;
-  assert.deepEqual(p2LeadAfter.placement_machines, [newUid]);
-  assert.equal(p2LeadAfter.default_machine_id, 'dev-new');
-  assert.equal(p2LeadAfter.local_access, 'readonly');
-
   // Security: local logins and isolation trust were NOT copied to dev-new!
   assert.equal(f.ledger.getMachineLogin('dev-new', 'claude'), undefined, '不复制旧机本机登录');
   assert.equal(f.ledger.getMachineLogin('dev-new', 'codex'), undefined, '不复制旧机本机登录');
@@ -322,7 +308,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
 
   // 7. Actual dispatch verification: queued task dispatches ONLY to dev-new; dev-other is DENIED!
   const qAfter = f.ledger.getTask(queuedTask.id);
-  assert.equal(qAfter.login_id, null, '旧机本机登录绑定已清理，由项目已授权账号接管');
+  assert.equal(qAfter.login_id, null);
   assert.equal(f.ledger.machineAllowedFor(f.projectId, f.ledger.getMachine('dev-other')!), false, '未授权第三台机器被拒绝');
   assert.equal(f.ledger.machineAllowedFor(f.projectId, f.ledger.getMachine('dev-new')!), true);
 
@@ -693,7 +679,7 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
     acknowledge_offline_output_risk: true,
   });
   assert.equal(staleReconnect.status, 409);
-  assert.equal((await json(staleReconnect)).code, 'plan_stale');
+  assert.equal((await json(staleReconnect)).code, 'PLAN_STALE');
   state.connected.delete('dev-old');
 
   // 5. Concurrent project mutation between preview & apply -> 409 plan_stale!
@@ -826,4 +812,355 @@ test('refuses pool/ephemeral machines and same-registration self-replacement', a
   });
   assert.equal(ephTarget.status, 400);
   assert.match((await json(ephTarget)).error, /普通常驻机器/);
+});
+
+test('R-02: never mutates placement or transfers controller access, blocks retire until agent.placement.set L2, and never silently clears explicit old-machine task login', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-ctrl-new']),
+    dirsByMachine: new Map([['dev-ctrl-new', new Set(['/work/ctrl'])]]),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { accounts, machines } = app;
+  accounts.setCredential('t1', 'test-fixture-token', USER);
+  const old = seedMachineWithLogins(f, 'dev-ctrl-old', 'node-ctrl-old');
+  holdMachine(f.ledger, testMachine('dev-ctrl-new', 'dev-ctrl-new.local', 'node-ctrl-new'));
+  const newM = f.ledger.getMachine('dev-ctrl-new')!;
+
+  // Configure project with controller placement on dev-ctrl-old and a controller lead.
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+    logins: ['t1', old.claudeLoginId],
+    login_mode: 'selected',
+    sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/ctrl' }],
+  })).status, 200);
+  f.ledger.setProjectPlacement(f.projectId, {
+    placement_mode: 'machine',
+    placement_machines: [old.uid],
+    offline_policy: 'queue',
+    local_access: 'controller',
+  }, USER);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: 'Ops Controller Lead',
+    charter: 'Operate machine',
+    placement_mode: 'machine',
+    placement_machines: [old.uid],
+    local_access: 'controller',
+    default_machine_id: 'dev-ctrl-old',
+  }, USER);
+
+  // Two queued tasks:
+  // 1) Task explicitly pinned to old machine-local login -> must NEVER silently switch to t9!
+  const explicitLoginTask = f.ledger.createTask({
+    projectId: f.projectId,
+    title: 'Explicit old local login task',
+    goal: 'keep login pin',
+    acceptance: 'ok',
+    loginId: old.claudeLoginId,
+  }, USER);
+  f.ledger.queueTask(explicitLoginTask.id, USER);
+
+  // 2) Task using managed login pinned to dev-ctrl-old -> after replace must dispatch to dev-ctrl-new!
+  const managedPinnedTask = f.ledger.createTask({
+    projectId: f.projectId,
+    title: 'Managed login pinned machine task',
+    goal: 'repin and dispatch',
+    acceptance: 'ok',
+    machineId: 'dev-ctrl-old',
+  }, USER);
+  f.ledger.queueTask(managedPinnedTask.id, USER);
+
+  // 1. Preview with retire_old: true MUST block due to placement_requires_l2 and surface controller handoffs.
+  const prevRetire = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: true,
+  }));
+  assert.equal(prevRetire.preview.can_apply, false, '有 placement/controller 引用时不得允许直接退役旧机');
+  assert.ok(
+    prevRetire.preview.blockers.some((b: any) => b.code === 'placement_requires_l2'),
+    `expected placement_requires_l2 blocker, got ${JSON.stringify(prevRetire.preview.blockers)}`,
+  );
+  assert.equal(prevRetire.preview.placement_handoffs.length, 2, '应列出项目总控与分管两处独立放置交接');
+  assert.ok(prevRetire.preview.placement_handoffs.every((h: any) => h.local_access === 'controller' && h.required_action === 'agent.placement.set' && h.required_risk_level === 'L2'));
+
+  // 2. Replace with retire_old: false migrates machines/sources/tasks WITHOUT touching placement or controller!
+  const prevKeepOld = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+  }));
+  assert.equal(prevKeepOld.preview.can_apply, true);
+  const applyKeepOld = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: false,
+    plan_id: prevKeepOld.preview.plan_id,
+    plan_fingerprint: prevKeepOld.preview.plan_fingerprint,
+    idempotency_key: 'idem-r02-keep-old',
+    confirm_l2_changes: true,
+  });
+  assert.equal(applyKeepOld.status, 200);
+
+  // Placement & controller MUST be completely untouched (never transferred to newM!).
+  const projPlacementAfter = f.ledger.agentPlacement(f.projectId, null);
+  assert.deepEqual(projPlacementAfter.placement_machines, [old.uid], '接替绝不得改写 project.placement_machines_json');
+  assert.equal(projPlacementAfter.local_access, 'controller');
+  const leadPlacementAfter = f.ledger.agentPlacement(f.projectId, lead.id);
+  assert.deepEqual(leadPlacementAfter.placement_machines, [old.uid], '接替绝不得改写 lead.placement_machines_json');
+  assert.equal(f.ledger.findLead(lead.id)!.default_machine_id, 'dev-ctrl-old', '接替绝不得改写 lead.default_machine_id');
+
+  // Verify actual router machine resolution does NOT pick dev-ctrl-new with controller access!
+  const { chooseRouterMachine } = await import('../service/router-placement.ts');
+  const resolved = chooseRouterMachine(projPlacementAfter, []);
+  assert.equal(resolved.mode, 'queue', '未走 agent.placement.set 前，总控不得在新机以 controller 运行');
+
+  // Explicit old-machine login task MUST keep its login_id (NOT cleared to null)!
+  const explicitAfter = f.ledger.getTask(explicitLoginTask.id)!;
+  assert.equal(explicitAfter.login_id, old.claudeLoginId, '显式选旧机本地登录的任务绝不可清空 login_id 静默切换身份');
+
+  // Managed pinned task repinned to dev-ctrl-new cleanly.
+  const managedAfter = f.ledger.getTask(managedPinnedTask.id)!;
+  assert.equal(managedAfter.machine_id, 'dev-ctrl-new');
+
+  // 3. After owner independently updates placement via setProjectPlacement/updateLead to readonly on newM, retire succeeds!
+  f.ledger.setProjectPlacement(f.projectId, {
+    placement_mode: 'machine',
+    placement_machines: [newM.uid],
+    local_access: 'readonly',
+  }, USER);
+  f.ledger.updateLead(lead.id, {
+    placement_mode: 'machine',
+    placement_machines: [newM.uid],
+    local_access: 'readonly',
+    default_machine_id: null,
+  }, USER);
+
+  const prevFinalRetire = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+  }));
+  assert.equal(prevFinalRetire.preview.can_apply, true);
+  const applyFinalRetire = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+    plan_id: prevFinalRetire.preview.plan_id,
+    plan_fingerprint: prevFinalRetire.preview.plan_fingerprint,
+    idempotency_key: 'idem-r02-retire',
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+  });
+  assert.equal(applyFinalRetire.status, 200);
+  assert.equal(f.ledger.getMachine('dev-ctrl-old'), undefined);
+
+  // Verify real dispatcher:
+  // - explicitLoginTask stays blocked (refuses to silently switch to t9!)
+  // - managedPinnedTask dispatches cleanly to dev-ctrl-new!
+  const launchedTasks: { taskId: string; machine: string; login: string }[] = [];
+  const dispatcher = createDispatcher({
+    ...DISPATCH_TUNED,
+    ledger: f.ledger,
+    machines,
+    executors: ADAPTERS,
+    logins: createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS }),
+    runTimeoutMs: tuned('run.timeoutMs'),
+    outputReady: () => true,
+    runner: {
+      findMachine: async (_login, offered) => offered.find((m) => m.id === 'dev-ctrl-new'),
+      launch: async (run) => {
+        launchedTasks.push({ taskId: run.task_id, machine: run.machine_id!, login: run.login_id! });
+      },
+      watch: async () => {},
+      sweep: async () => {},
+      lostCandidates: () => [],
+      presume: async () => 'unknown',
+    },
+    log: () => {},
+  });
+  await dispatcher.tick();
+  assert.ok(
+    launchedTasks.some((l) => l.taskId === managedPinnedTask.id && l.machine === 'dev-ctrl-new'),
+    `合法接替后的固定机任务应可派发到 dev-ctrl-new，实际: ${JSON.stringify(launchedTasks)}`,
+  );
+  assert.ok(
+    !launchedTasks.some((l) => l.taskId === explicitLoginTask.id),
+    `显式绑定旧机登录的排队任务绝不可静默切换到其他账号派发，实际: ${JSON.stringify(launchedTasks)}`,
+  );
+});
+
+test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, last default source requires confirmation, idempotency conflict 409, and login-only projects surfaced', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-dec-new']),
+    dirsByMachine: new Map([['dev-dec-new', new Set(['/work/dir-a', '/work/dir-b'])]]),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const old = seedMachineWithLogins(f, 'dev-dec-old', 'node-dec-old');
+  holdMachine(f.ledger, testMachine('dev-dec-new', 'dev-dec-new.local', 'node-dec-new'));
+  const newUid = f.ledger.getMachine('dev-dec-new')!.uid;
+
+  // P1: single (last/only) default folder source on dev-dec-old
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+    sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/dir-a' }],
+  })).status, 200);
+  const srcId = f.ledger.projectSources(f.projectId)[0]!.id;
+
+  // P2: ONLY references old machine's local login in logins_json (not in machines_json or sources_json!)
+  const pLoginOnly = f.ledger.createProject({ name: 'Login Only Project', logins: [old.claudeLoginId], loginMode: 'selected' }, USER);
+
+  // 1. Preview MUST include login-only project P2!
+  const prevA = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+  }));
+  assert.equal(prevA.preview.can_apply, true);
+  assert.ok(
+    prevA.preview.projects.some((p: any) => p.project_id === pLoginOnly),
+    '仅引用旧机本地登录的项目必须出现在预览影响列表中',
+  );
+
+  // 2. R-01: Mutating target path to ANOTHER valid dir (/work/dir-b) with prevA fingerprint -> 409 PLAN_DECISION_MISMATCH, zero writes!
+  const dumpBeforeMut = f.dump();
+  const mutPathRes = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-b' }],
+    plan_id: prevA.preview.plan_id,
+    plan_fingerprint: prevA.preview.plan_fingerprint,
+    idempotency_key: 'idem-mut-path',
+    confirm_l2_changes: true,
+  });
+  assert.equal(mutPathRes.status, 409);
+  assert.equal((await json(mutPathRes)).code, 'PLAN_DECISION_MISMATCH');
+  assert.deepEqual(f.dump(), dumpBeforeMut);
+
+  // 3. R-01: Mutating retire_old from false -> true with prevA fingerprint -> 409 PLAN_DECISION_MISMATCH, zero writes!
+  const mutRetireRes = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: true,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+    plan_id: prevA.preview.plan_id,
+    plan_fingerprint: prevA.preview.plan_fingerprint,
+    idempotency_key: 'idem-mut-retire',
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+  });
+  assert.equal(mutRetireRes.status, 409);
+  assert.equal((await json(mutRetireRes)).code, 'PLAN_DECISION_MISMATCH');
+  assert.deepEqual(f.dump(), dumpBeforeMut);
+
+  // 4. Removing the LAST / ONLY default source MUST require confirm_default_changes!
+  const prevRemoveLast = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remove' }],
+  }));
+  assert.equal(prevRemoveLast.preview.default_source_changes.length, 1, '删除唯一/最后一个默认来源也必须纳入 default_source_changes');
+  const noDefConfirm = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remove' }],
+    plan_id: prevRemoveLast.preview.plan_id,
+    plan_fingerprint: prevRemoveLast.preview.plan_fingerprint,
+    confirm_l2_changes: true,
+  });
+  assert.equal(noDefConfirm.status, 400);
+  assert.deepEqual(f.dump(), dumpBeforeMut);
+
+  // 5. R-03: Commit prevA with idempotency_key='idem-r03-1', verify exact replay succeeds AND mutated replay fails with 409 IDEMPOTENCY_CONFLICT!
+  const commitRes = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+    plan_id: prevA.preview.plan_id,
+    plan_fingerprint: prevA.preview.plan_fingerprint,
+    idempotency_key: 'idem-r03-1',
+    confirm_l2_changes: true,
+  });
+  assert.equal(commitRes.status, 200);
+  const commitBody = await json(commitRes);
+  assert.equal(commitBody.idempotent_replay, false);
+
+  // Verify audit action is strictly `machine.replace`
+  const auditRow = f.peek<{ action: string }>("SELECT action FROM change WHERE action IN ('machine.replace', 'machine.retire_cleanup') ORDER BY seq DESC LIMIT 1")[0];
+  assert.equal(auditRow?.action, 'machine.replace');
+
+  // Exact replay after commit (even though DB state has changed!) MUST return 200 idempotent_replay: true!
+  const replaySame = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: false,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+    plan_id: prevA.preview.plan_id,
+    plan_fingerprint: prevA.preview.plan_fingerprint,
+    idempotency_key: 'idem-r03-1',
+    confirm_l2_changes: true,
+  });
+  assert.equal(replaySame.status, 200);
+  assert.equal((await json(replaySame)).idempotent_replay, true);
+
+  // Reusing SAME idempotency_key with a DIFFERENT plan/decision (even copying the old plan_id/fingerprint!) MUST return 409 IDEMPOTENCY_CONFLICT!
+  const replayConflict = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newUid,
+    retire_old: true,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+    plan_id: prevA.preview.plan_id,
+    plan_fingerprint: prevA.preview.plan_fingerprint,
+    idempotency_key: 'idem-r03-1',
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+  });
+  assert.equal(replayConflict.status, 409);
+  assert.equal((await json(replayConflict)).code, 'IDEMPOTENCY_CONFLICT');
+
+  // Concurrent placement change (enabling controller on old machine between preview and apply) -> 409 PLAN_STALE!
+  const prevBeforePlacement = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+  }));
+  assert.equal(prevBeforePlacement.preview.can_apply, true);
+  f.ledger.setProjectPlacement(f.projectId, {
+    placement_mode: 'machine',
+    placement_machines: [old.uid],
+    local_access: 'controller',
+  }, USER);
+  const stalePlacementRes = await app.send('POST', '/api/machines/replacement/apply', {
+    old_uid: old.uid,
+    mode: 'retire',
+    retire_old: true,
+    plan_id: prevBeforePlacement.preview.plan_id,
+    plan_fingerprint: prevBeforePlacement.preview.plan_fingerprint,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+  });
+  assert.equal(stalePlacementRes.status, 409);
+  assert.equal((await json(stalePlacementRes)).code, 'PLAN_STALE');
+  assert.ok(f.ledger.getMachine('dev-dec-old'), '并发开启 controller 放置后拒绝退役，零写入');
 });

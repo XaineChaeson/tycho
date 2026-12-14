@@ -12,7 +12,7 @@ import type { Ctx } from './db.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import { HttpError, sendJson } from './http-response.ts';
 import type { Ledger, MachineRecord } from './ledger.ts';
-import type { LiveMachineObservation, VerifiedPathEntry } from './machine-replacement-store.ts';
+import { MachineReplacementConflictError, type LiveMachineObservation, type VerifiedPathEntry } from './machine-replacement-store.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 
 const DIR_PROBE_TIMEOUT_MS = 10_000;
@@ -32,7 +32,9 @@ const PREVIEW_KEYS = new Set([
 
 const APPLY_KEYS = new Set([
   ...PREVIEW_KEYS,
+  'plan_id',
   'plan_fingerprint',
+  'decision_hash',
   'idempotency_key',
   'confirm_l2_changes',
   'confirm_widen_projects',
@@ -127,6 +129,12 @@ function parseApplyBody(body: Record<string, unknown>): MachineReplacementApplyR
   const base = parsePreviewBody(body, APPLY_KEYS);
   const planFingerprint = typeof body.plan_fingerprint === 'string' ? body.plan_fingerprint.trim() : '';
   if (!planFingerprint) throw new InputError('缺少预览指纹，请先预览影响后再确认执行');
+  if (body.plan_id !== undefined && typeof body.plan_id !== 'string') {
+    throw new InputError('plan_id 应为字符串');
+  }
+  if (body.decision_hash !== undefined && typeof body.decision_hash !== 'string') {
+    throw new InputError('decision_hash 应为字符串');
+  }
   if (body.idempotency_key !== undefined && typeof body.idempotency_key !== 'string') {
     throw new InputError('idempotency_key 应为字符串');
   }
@@ -138,7 +146,9 @@ function parseApplyBody(body: Record<string, unknown>): MachineReplacementApplyR
   }
   return {
     ...base,
+    ...(typeof body.plan_id === 'string' && body.plan_id.trim() ? { plan_id: body.plan_id.trim() } : {}),
     plan_fingerprint: planFingerprint,
+    ...(typeof body.decision_hash === 'string' && body.decision_hash.trim() ? { decision_hash: body.decision_hash.trim() } : {}),
     ...(typeof body.idempotency_key === 'string' ? { idempotency_key: body.idempotency_key } : {}),
     ...(body.confirm_l2_changes !== undefined ? { confirm_l2_changes: body.confirm_l2_changes } : {}),
     confirm_widen_projects: parseStringArrayOpt(body.confirm_widen_projects, 'confirm_widen_projects'),
@@ -206,7 +216,8 @@ export function createMachineReplacementHttp(deps: MachineReplacementHttpDeps) {
     if (request.mode !== 'replace' || !request.target_uid) return verified;
 
     // First dry-run preview without probes discovers the exact set of remapped folder paths.
-    const initial = deps.ledger.machineReplacement.preview(request, observe, verified);
+    // Runs outside any SQLite write lock so remote node I/O never blocks ledger writes.
+    const initial = deps.ledger.machineReplacement.preview(request, observe, verified, deps.actor, false);
     const target = initial.target_machine;
     if (!target || !target.connected) return verified;
 
@@ -309,7 +320,7 @@ export function createMachineReplacementHttp(deps: MachineReplacementHttpDeps) {
       const body = await deps.readJson(request);
       const parsed = parsePreviewBody(body, PREVIEW_KEYS);
       const verified = await verifyTargetPaths(parsed);
-      const preview = deps.ledger.machineReplacement.preview(parsed, observe, verified);
+      const preview = deps.ledger.machineReplacement.preview(parsed, observe, verified, deps.actor, true);
       sendJson(response, 200, { preview });
     },
 
@@ -319,25 +330,30 @@ export function createMachineReplacementHttp(deps: MachineReplacementHttpDeps) {
       const parsed = parseApplyBody(body);
       const ctx: Ctx = { actor: deps.actor };
 
-      // Check idempotent replay before probing target paths so retries succeed even if the
-      // target machine later went offline after the first commit succeeded.
-      const replay = parsed.idempotency_key
-        ? deps.ledger.machineReplacement.findReplay(parsed.idempotency_key, parsed)
-        : null;
-      if (replay) {
-        sendJson(response, 200, replay);
-        return;
-      }
-
-      const verified = await verifyTargetPaths(parsed);
       try {
+        // Check idempotent replay AFTER owner auth and BEFORE probing target paths or state-stale
+        // validation so safe retries after a lost response succeed even if the first commit retired
+        // the old machine or target went offline later.
+        const replay = parsed.idempotency_key
+          ? deps.ledger.machineReplacement.findReplay(parsed.idempotency_key, parsed, ctx.actor)
+          : null;
+        if (replay) {
+          sendJson(response, 200, replay);
+          return;
+        }
+
+        const verified = await verifyTargetPaths(parsed);
         const { result, routerChanged } = deps.ledger.machineReplacement.apply(parsed, observe, verified, ctx);
         if (routerChanged) deps.kickSession();
         deps.publishChanged();
         sendJson(response, 200, result);
       } catch (error) {
+        if (error instanceof MachineReplacementConflictError) {
+          sendJson(response, 409, { error: error.message, code: error.code });
+          return;
+        }
         if (error instanceof ConfigConflict) {
-          sendJson(response, 409, { error: '机器、项目或任务状态在预览后发生了变化，请重新核对预览后再确认', code: 'plan_stale' });
+          sendJson(response, 409, { error: '机器、项目、放置或任务状态在预览后发生了变化，请重新核对预览后再确认', code: 'PLAN_STALE' });
           return;
         }
         if (error instanceof HttpError) throw error;

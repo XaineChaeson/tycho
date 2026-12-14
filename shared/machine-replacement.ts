@@ -1,6 +1,8 @@
 // Shared contract for replacing a reinstalled permanent machine and safely cleaning up stale
-// registrations (projects, folder sources, placements, unfinished tasks, and retirement).
+// registrations (projects, folder sources, unfinished tasks, placement handoffs, and retirement).
 // Both `service/` and `console/` read these types so preview, confirmation, and apply stay aligned.
+// Note: WP0 owns future v72 schema/table (`machine_replacement_plan`, `task.machine_uid`); this module
+// keeps v71 compatibility while matching the §4.2 / R-01..R-03 contract fields.
 
 export type MachineReplacementMode = 'replace' | 'retire';
 
@@ -71,7 +73,9 @@ export interface MachineReplacementPreviewRequest {
 }
 
 export interface MachineReplacementApplyRequest extends MachineReplacementPreviewRequest {
+  plan_id?: string;
   plan_fingerprint: string;
+  decision_hash?: string;
   idempotency_key?: string;
   confirm_l2_changes?: boolean;
   confirm_widen_projects?: string[];
@@ -85,7 +89,11 @@ export interface MachineReplacementIssue {
     | 'reported_runs'
     | 'reported_unknown'
     | 'pending_output'
+    | 'undisposed_outputs'
     | 'unknown_output_sources'
+    | 'pending_lead_stops'
+    | 'placement_requires_l2'
+    | 'placement_not_migrated'
     | 'target_required'
     | 'target_offline'
     | 'path_missing'
@@ -93,6 +101,8 @@ export interface MachineReplacementIssue {
     | 'sole_machine_widen_unconfirmed'
     | 'default_source_change_unconfirmed'
     | 'unfinished_task_unremapped'
+    | 'task_explicit_login_waits_reselect'
+    | 'router_account_on_old_login'
     | 'offline_output_unknown'
     | 'unread_rounds'
     | 'host_machine_binding'
@@ -106,6 +116,20 @@ export interface MachineReplacementIssue {
   project_id?: string;
   source_id?: string;
   task_id?: string;
+}
+
+export interface PlacementHandoffItem {
+  scope_kind: 'project' | 'lead';
+  project_id: string;
+  project_name: string;
+  lead_id: string | null;
+  lead_name: string | null;
+  placement_mode: 'host' | 'machine';
+  local_access: 'readonly' | 'controller';
+  is_sole_candidate: boolean;
+  is_default_machine: boolean;
+  required_action: 'agent.placement.set';
+  required_risk_level: 'L1' | 'L2';
 }
 
 export interface FolderSourceImpact {
@@ -124,6 +148,9 @@ export interface LeadReplacementImpact {
   lead_name: string;
   in_placement: boolean;
   is_default_machine: boolean;
+  placement_mode: 'host' | 'machine';
+  local_access: 'readonly' | 'controller';
+  router_account_on_old_login: boolean;
 }
 
 export interface TaskReplacementImpact {
@@ -139,7 +166,7 @@ export interface TaskReplacementImpact {
   action:
     | 'blocked_active'
     | 'repin'
-    | 'clear_old_login_only'
+    | 'keep_login_wait_reselect'
     | 'frozen_review'
     | 'keep_history'
     | 'blocked_unremapped';
@@ -156,12 +183,20 @@ export interface ProjectReplacementImpact {
   machines_action: 'replace' | 'remove' | 'keep_restricted' | 'widen_all' | 'unchanged';
   folder_sources: FolderSourceImpact[];
   placement_affected: boolean;
+  placement_mode: 'host' | 'machine';
+  local_access: 'readonly' | 'controller';
+  old_login_refs: { id: string; name: string }[];
+  router_account_on_old_login: boolean;
   lead_impacts: LeadReplacementImpact[];
   unfinished_tasks: TaskReplacementImpact[];
 }
 
 export interface MachineReplacementPreview {
+  plan_id: string;
   plan_fingerprint: string;
+  decision_hash: string;
+  state_fingerprint: string;
+  expires_at: string;
   mode: MachineReplacementMode;
   retire_old: boolean;
   repin_unfinished_tasks: boolean;
@@ -196,6 +231,7 @@ export interface MachineReplacementPreview {
     executors: { executor: string; installed: boolean; logged_in: boolean | null }[];
   } | null;
   projects: ProjectReplacementImpact[];
+  placement_handoffs: PlacementHandoffItem[];
   blockers: MachineReplacementIssue[];
   warnings: MachineReplacementIssue[];
   requires_l2_confirm: boolean;
