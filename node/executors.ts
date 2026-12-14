@@ -663,9 +663,12 @@ async function askOne(
     };
   }
   const said = versionLine(version.stdout, version.stderr);
-  const hasDiagnostics = Boolean(ADAPTERS[question.executor]?.installDiagnostics);
+  const strictSemver = Boolean(ADAPTERS[question.executor]?.installDiagnostics?.firstInstall?.repairMethod);
   // Nothing is started on a machine whose command cannot answer its own version cleanly.
-  if (version.code !== 0 || said === null || (hasDiagnostics && !versionOf(said))) {
+  // Executors with standalone repair diagnostics (codex/gemini) require a recognizable 3-part semver
+  // so corrupted wrappers exiting 0 with garbage text cannot pass as installed; other adapters and
+  // stand-in fixtures (e.g. `stub-cli 1.0`) preserve legacy exit-0 acceptance.
+  if (version.code !== 0 || (strictSemver && (!said || !versionOf(said)))) {
     const runtimeMissing = (version.code >>> 0) === 0xc0000135;
     const verifiedExit = !runtimeMissing && version.code > 0 && version.code < 126 && Boolean(version.path);
     const worker_issue: NodeExecutorStatus['worker_issue'] = runtimeMissing

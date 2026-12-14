@@ -23,7 +23,7 @@ import { versionOf } from '../shared/version.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { shellRun } from './executors.ts';
 import { npmCmdScript } from './launch.ts';
-import { managedCliPrefix } from './locate.ts';
+import { envOf, managedCliPrefix } from './locate.ts';
 
 export const EXECUTOR_UPDATERS_FILENAME = 'executor-updaters.json';
 export const DEFAULT_EXECUTOR_UPDATE_TIMEOUT_MS = 300_000;
@@ -163,10 +163,21 @@ export function resolveExecutorUpdaterPlan(
   const configHint = `可在本机 ~/.tycho/${EXECUTOR_UPDATERS_FILENAME} 为 "${executor}" 配置自定义更新命令`;
 
   // Data-driven standalone first-install/repair from adapter declarations when no existing path is used.
+  // On Windows, only select a standalone `under` installer when its destination base env var (e.g.
+  // LOCALAPPDATA) is present; otherwise fall through so executors with an npm-tycho-local fallback
+  // (codex under USERPROFILE/.tycho/cli) still work in minimal environments while safety blocks
+  // inside installation() remain enforced whenever the base var is set.
   const firstInstall = !p ? ADAPTERS[executor]?.installDiagnostics?.firstInstall : undefined;
   if (firstInstall && firstInstall.platforms.includes(platform)) {
     const url = platform === 'win32' ? firstInstall.installUrlPs1 : firstInstall.installUrlSh;
-    if (url) {
+    const place = ADAPTERS[executor]?.installs?.find(
+      (entry) => entry.kind === 'under' && entry.firstInstall && entry.platforms.includes(platform),
+    );
+    const hasWinBase = platform !== 'win32'
+      || !place
+      || place.kind !== 'under'
+      || Boolean(envOf(env, place.variable, 'win32'));
+    if (url && hasWinBase) {
       return {
         kind: 'run',
         method: firstInstall.method,

@@ -236,3 +236,70 @@ test('node/executor-assist enforces 7-day config TTL ceiling and rejects non-all
     (err: unknown) => err instanceof NodeAssistError && err.code === 'ACTION_NOT_IN_ALLOWLIST',
   );
 });
+
+test('Windows codex first-install prefers standalone when LOCALAPPDATA is set, falls back to npm-tycho-local when absent, and blocks CODEX_HOME overrides', (t) => {
+  const isWin = process.platform === 'win32';
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-win-first-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = isWin ? dir : 'C:\\Users\\tycho-test';
+  const localAppData = isWin ? join(dir, 'AppData', 'Local') : 'C:\\Users\\tycho-test\\AppData\\Local';
+  if (isWin) mkdirSync(localAppData, { recursive: true });
+  const sysRoot = isWin ? (process.env.SystemRoot ?? 'C:\\Windows') : 'C:\\Windows';
+
+  const missingCodex = () => ({
+    executor: 'codex',
+    installed: false,
+    version: null,
+    logged_in: null,
+    probe_failure: 'missing' as const,
+    command_missing: true as const,
+  });
+
+  // 1. With LOCALAPPDATA present: standalone codex-install is selected.
+  const standaloneItem = missingCodex();
+  const standalonePlan = installation(standaloneItem, { USERPROFILE: home, LOCALAPPDATA: localAppData, SystemRoot: sysRoot }, 'win32');
+  assert.equal(standalonePlan?.descriptor.method, 'codex-install');
+
+  // 2. With LOCALAPPDATA present + CODEX_HOME override: safety block holds (never falls back to npm).
+  const blockedItem = missingCodex();
+  const blockedPlan = installation(blockedItem, { USERPROFILE: home, LOCALAPPDATA: localAppData, SystemRoot: sysRoot, CODEX_HOME: join(home, 'custom') }, 'win32');
+  assert.equal(blockedPlan, undefined);
+  assert.equal((blockedItem as { install_block?: string }).install_block, 'unsupported');
+
+  // 3. Without LOCALAPPDATA (minimal USERPROFILE env, e.g. #195 executor-resume): codex falls back to npm-tycho-local.
+  const fallbackItem = missingCodex();
+  const fallbackPlan = installation(fallbackItem, { HOME: home, USERPROFILE: home }, 'win32');
+  assert.equal(fallbackPlan?.descriptor.method, 'npm-tycho-local');
+
+  // 4. Without LOCALAPPDATA: gemini has no npm fallback and stays unsupported.
+  const missingGemini = {
+    executor: 'gemini',
+    installed: false,
+    version: null,
+    logged_in: null,
+    probe_failure: 'missing' as const,
+    command_missing: true as const,
+  };
+  assert.equal(installation(missingGemini, { HOME: home, USERPROFILE: home }, 'win32'), undefined);
+  assert.equal((missingGemini as { install_block?: string }).install_block, 'unsupported');
+});
+
+test('probeExecutors keeps 2-part stand-in versions for claude while rejecting non-semver garbage for repairable codex/gemini', async () => {
+  const probe = await probeExecutors({
+    questions: [
+      { executor: 'claude', command: 'stub-cli', version: ['--version'] },
+      { executor: 'codex', command: 'codex', version: ['--version'] },
+    ],
+    run: async (argv) => (
+      argv[0] === 'stub-cli'
+        ? { stdout: 'stub-cli 1.0\n', stderr: '', code: 0 }
+        : { stdout: 'corrupted desktop wrapper\n', stderr: '', code: 0 }
+    ),
+  });
+  const claude = probe.executors.find((e) => e.executor === 'claude')!;
+  const codex = probe.executors.find((e) => e.executor === 'codex')!;
+  assert.equal(claude.installed, true);
+  assert.equal(claude.version, 'stub-cli 1.0');
+  assert.equal(codex.installed, false);
+  assert.equal(codex.probe_failure, 'version');
+});
