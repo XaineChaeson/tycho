@@ -486,33 +486,49 @@ export function sameDispatchSlotsConfig(a: DispatchSlotsConfig | null | undefine
   return TIER_IDS.every((tier) => sameTierSlots(a[tier], b[tier]));
 }
 
-// Human-readable execution permission descriptions across all four executors.
-export function executionPermissionSummary(executor: string, permissionMode: string | null | undefined): {
+// Omitting the catalogue preserves the built-in descriptions. Passing an unloaded
+// catalogue must never have the same effect as choosing that legacy overload.
+export function executionPermissionSummary(
+  executor: string | null | undefined,
+  permissionMode: string | null | undefined,
+  ...catalogue: [] | [permissionModes: Readonly<Record<string, readonly string[]>> | null | undefined]
+): {
   mode: string;
   label: string;
   autoFullAccess: boolean;
 } {
-  const raw = permissionMode?.trim() || null;
+  const unknown = () => ({ mode: 'unknown', label: t('sh.dispatchSlots.perm.unknown'), autoFullAccess: false });
+  if (typeof executor !== 'string' || !executor) return unknown();
+  const summary = describePermission(executor, permissionMode);
+  if (!summary) return unknown();
+  if (!catalogue.length) return summary;
+  const [modes] = catalogue;
+  const allowed = modes && Object.hasOwn(modes, executor) ? modes[executor] : undefined;
+  if (!Array.isArray(allowed)) return unknown();
+  return Array.prototype.some.call(allowed, (mode, i) => Object.hasOwn(allowed, i) && mode === summary.mode)
+    ? summary : unknown();
+}
+
+function describePermission(executor: string, raw: string | null | undefined) {
   if (executor === 'claude') {
     const mode = raw ?? 'bypassPermissions';
     if (mode === 'bypassPermissions') return { mode, label: t('sh.dispatchSlots.perm.fullAuto'), autoFullAccess: true };
     if (mode === 'acceptEdits') return { mode, label: t('sh.dispatchSlots.perm.claudeAcceptEdits'), autoFullAccess: false };
     if (mode === 'plan') return { mode, label: t('sh.dispatchSlots.perm.planReadOnly'), autoFullAccess: false };
-    return { mode, label: t('sh.dispatchSlots.perm.custom', { mode }), autoFullAccess: false };
+    if (mode === 'default') return { mode, label: t('sh.dispatchSlots.perm.custom', { mode }), autoFullAccess: false };
   }
   if (executor === 'gemini') {
     const mode = raw ?? 'dangerously-skip-permissions';
     if (mode === 'dangerously-skip-permissions') return { mode, label: t('sh.dispatchSlots.perm.geminiFullAuto'), autoFullAccess: true };
     if (mode === 'accept-edits') return { mode, label: t('sh.dispatchSlots.perm.geminiAcceptEdits'), autoFullAccess: false };
     if (mode === 'plan') return { mode, label: t('sh.dispatchSlots.perm.planReadOnly'), autoFullAccess: false };
-    return { mode, label: t('sh.dispatchSlots.perm.geminiNative', { mode }), autoFullAccess: false };
+    if (mode === 'auto') return { mode, label: t('sh.dispatchSlots.perm.geminiNative', { mode }), autoFullAccess: false };
   }
   if (executor === 'dsh') {
     const mode = raw ?? 'danger-full-access';
     if (mode === 'danger-full-access') return { mode, label: t('sh.dispatchSlots.perm.fullAuto'), autoFullAccess: true };
     if (mode === 'workspace-write') return { mode, label: t('sh.dispatchSlots.perm.workspaceWrite'), autoFullAccess: false };
     if (mode === 'read-only') return { mode, label: t('sh.dispatchSlots.perm.readOnly'), autoFullAccess: false };
-    return { mode, label: t('sh.dispatchSlots.perm.custom', { mode }), autoFullAccess: false };
   }
   if (executor === 'codex') {
     const mode = raw ?? 'danger-full-access';
@@ -520,7 +536,5 @@ export function executionPermissionSummary(executor: string, permissionMode: str
     if (mode === 'inherit-machine') return { mode, label: t('sh.dispatchSlots.perm.codexInherit'), autoFullAccess: false };
     if (mode === 'workspace-write') return { mode, label: t('sh.dispatchSlots.perm.workspaceWrite'), autoFullAccess: false };
     if (mode === 'read-only') return { mode, label: t('sh.dispatchSlots.perm.readOnly'), autoFullAccess: false };
-    return { mode, label: t('sh.dispatchSlots.perm.custom', { mode }), autoFullAccess: false };
   }
-  return { mode: raw ?? 'default', label: raw ?? t('sh.dispatchSlots.perm.executorDefault'), autoFullAccess: true };
 }

@@ -46,7 +46,7 @@ Host 升级中断后，先按同一次尝试核对安装进度。兼容的 macOS
 
 在 Tycho 托管的 `tycho/thread/…` 分支上直接提交，用 `git push origin HEAD:refs/heads/<远端分支>` 交付 PR。回执写远端分支和完整提交号，后续轮次沿用原工作树。[了解线程续跑](https://xainechaeson.github.io/tycho/zh/explain/threads/)
 
-任务固定到具体的机器登记。同名新机需要重新核实。已经排队的输入保留受理时的选择。升级前先按[运维手册](docs/guide/operations.md)演练离线副本，保留升级后的新增记录。
+任务固定到具体的机器登记。同名新机需要重新核实。执行器权限未确认时，请核对账号设置和目标机器的实际权限。已经排队的输入保留受理时的选择。升级前先按[运维手册](docs/guide/operations.md)演练离线副本，保留升级后的新增记录。
 
 ## 快速上手
 

@@ -489,6 +489,7 @@
   "sh.dispatchSlots.perm.readOnly": "Read-only",
   "sh.dispatchSlots.perm.codexFullAuto": "Full access (no approval · uniform across machines)",
   "sh.dispatchSlots.perm.codexInherit": "Follow machine ~/.codex/config.toml",
+  "sh.dispatchSlots.perm.unknown": "Permissions unconfirmed",
   "sh.dispatchSlots.perm.executorDefault": "Executor default permissions",
   "sh.codexLogin.state.starting": "Starting sign-in",
   "sh.codexLogin.state.waiting": "Waiting for device code authorization",

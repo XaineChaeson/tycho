@@ -9,6 +9,8 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 A machine name can be reused. Dispatch also checks the registration recorded on the task. Each queued input keeps the choice made at acceptance. Changing the default affects future inputs. Missing probe data from an older node cannot establish that a tool is absent or authorize repair.
 
+The permission summary describes configuration. If the executor or mode is unconfirmed, do not assume that the task can run without approval. Check the account settings, project grants and permissions on the target machine.
+
 ## Scope comes first
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
