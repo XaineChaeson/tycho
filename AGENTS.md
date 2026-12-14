@@ -40,7 +40,7 @@
 - **主线只合 PR。** 受管工作树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- `shared/tiers.ts` 定义 `light`/`standard`（默认），登录逐档继承。负责人与任务在[原聊天](docs/design/chat-continuity.md)选模，入队、输入、拍板与重试均冻结原选且任务页标明生效轮次。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
+- `shared/tiers.ts` 定义 `light`/`standard`（默认），登录逐档继承。在[原聊天](docs/design/chat-continuity.md)选模：显式入队/恢复、输入、拍板与重试锁定原选，空默认入队/恢复启动前由首条补充定模，任务页标锁态。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。

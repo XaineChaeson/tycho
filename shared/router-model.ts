@@ -6,6 +6,7 @@ export interface WorkerPendingRound {
   selection: RouterModel | null;
   input_count: number;
   source: 'input' | 'retry' | 'queue' | 'resume';
+  locked: boolean;
 }
 export interface WorkerRoundEffect {
   scope: 'next_input';

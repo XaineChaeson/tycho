@@ -32,7 +32,7 @@ test('W0 queued task explicitly separates already-queued default round from next
       problem: null,
       worker_effect: {
         scope: 'next_input',
-        queued_round: { selection: null, input_count: 0, source: 'queue' },
+        queued_round: { selection: null, input_count: 0, source: 'queue', locked: false },
       },
     };
   });
@@ -43,7 +43,7 @@ test('W0 queued task explicitly separates already-queued default round from next
       <ChatChoice
         url={TASK_A_URL}
         workerContext={{
-          queuedRound: { selection: null, input_count: 0, source: 'queue' },
+          queuedRound: { selection: null, input_count: 0, source: 'queue', locked: false },
           queuedInputCount: 0,
         }}
       />
@@ -55,13 +55,55 @@ test('W0 queued task explicitly separates already-queued default round from next
   expect(screen.getByText(/已排队轮次：沿用默认/)).toBeVisible();
 
   await user.click(picker());
-  expect(await screen.findByText(/仅对下一条新补充生效；进行中、已排队轮次及已排队输入保持各自原选择/)).toBeVisible();
+  expect(await screen.findByText(/仅改选不会改动已排队轮次；当前轮次尚无补充输入，若在启动前发送首条补充，将按新选择执行/)).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'model-B' }));
 
   await waitFor(() => expect(picker()).toHaveTextContent('claude · model-B'));
   const notice = screen.getByRole('status');
-  expect(notice).toHaveTextContent('已排队轮次：沿用默认');
-  expect(notice).toHaveTextContent('不受此项影响');
+  expect(notice).toHaveTextContent('待派发按默认；启动前发补充将按此新选执行');
+});
+
+test('explicitly locked queue/resume round and pre-existing head input state they stay unchanged', async () => {
+  const query = new QueryClient();
+  serve((call) => {
+    if (call.path !== TASK_A_URL) return;
+    return {
+      selection: { executor: 'claude', model: 'model-B', effort: 'medium' },
+      requested: { executor: 'claude', model: 'model-B', effort: 'medium' },
+      inherited: {},
+      groups: [{ executor: 'claude', models: [{ id: 'model-B', efforts: ['medium'] }] }],
+      models: [],
+      problem: null,
+    };
+  });
+
+  const { rerender } = render(
+    <QueryClientProvider client={query}>
+      <ChatChoice
+        url={TASK_A_URL}
+        workerContext={{
+          queuedRound: { selection: { executor: 'claude', model: 'model-A', effort: 'high' }, input_count: 0, source: 'resume', locked: true },
+          queuedInputCount: 0,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => expect(picker()).toHaveTextContent('claude · model-B · medium'));
+  expect(screen.getByRole('status')).toHaveTextContent('已排队轮次：claude · model-A · high（不受此项影响）');
+
+  rerender(
+    <QueryClientProvider client={query}>
+      <ChatChoice
+        url={TASK_A_URL}
+        workerContext={{
+          queuedRound: { selection: { executor: 'claude', model: 'model-A', effort: 'high' }, input_count: 1, source: 'input', locked: true },
+          queuedInputCount: 1,
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('队头输入：claude · model-A · high（不受此项影响）');
 });
 
 test('running round and retry round display their locked model alongside next-input choice', async () => {
@@ -105,7 +147,7 @@ test('running round and retry round display their locked model alongside next-in
         url={TASK_A_URL}
         workerContext={{
           liveRun: null,
-          queuedRound: { selection: { executor: 'claude', model: 'model-A', effort: 'high' }, input_count: 0, source: 'retry' },
+          queuedRound: { selection: { executor: 'claude', model: 'model-A', effort: 'high' }, input_count: 0, source: 'retry', locked: true },
           queuedInputCount: 0,
         }}
       />

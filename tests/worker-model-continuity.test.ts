@@ -275,12 +275,12 @@ test('W0 queued-then-select and S1 select-then-queue report exact effective roun
   assert.deepEqual(putW0.body.selection, B_MED);
   assert.deepEqual(putW0.body.worker_effect, {
     scope: 'next_input',
-    queued_round: { selection: null, input_count: 0, source: 'queue' },
+    queued_round: { selection: null, input_count: 0, source: 'queue', locked: false },
   });
   const pageW0 = await w.httpJson('GET', `/api/tasks/${w0.id}`);
   assert.equal(pageW0.status, 200);
   assert.deepEqual(pageW0.body.worker_model, B_MED);
-  assert.deepEqual(pageW0.body.queued_round, { selection: null, input_count: 0, source: 'queue' });
+  assert.deepEqual(pageW0.body.queued_round, { selection: null, input_count: 0, source: 'queue', locked: false });
 
   // S1: select B/medium while draft, then queueTask, then clear picker -> queued round freezes B/medium.
   const s1 = w.ledger.createTask({ projectId: w.projectId, title: 'S1 选后排队', goal: '验证 S1' }, USER);
@@ -291,7 +291,7 @@ test('W0 queued-then-select and S1 select-then-queue report exact effective roun
   assert.equal(clearS1.status, 200);
   assert.deepEqual(clearS1.body.worker_effect, {
     scope: 'next_input',
-    queued_round: { selection: B_MED, input_count: 0, source: 'queue' },
+    queued_round: { selection: B_MED, input_count: 0, source: 'queue', locked: true },
   });
 
   w.ledger.setPause(false, USER);
@@ -336,7 +336,7 @@ test('unattached retries (quota, lost, not_started) preserve frozen explicit and
   assert.deepEqual(qView.body.selection, B_MED);
   assert.deepEqual(qView.body.worker_effect, {
     scope: 'next_input',
-    queued_round: { selection: A_HIGH, input_count: 0, source: 'retry' },
+    queued_round: { selection: A_HIGH, input_count: 0, source: 'retry', locked: true },
   });
 
   // Revoke model-A -> task MUST WAIT instead of degrading to default or codex!
@@ -596,4 +596,160 @@ test('continuity matrix C0-C5 distinguishes native resume vs authorized rebuild 
   const ev = await w.httpJson('GET', `/api/runs/${r1.id}/events`);
   assert.equal(ev.status, 200);
   assert.ok(Array.isArray(ev.body.events) && (ev.body.events as unknown[]).length >= 2);
+});
+
+test('pre-launch different-model follow-ups respect locked vs unlocked queue/resume rounds and pre-existing frozen inputs', async (t) => {
+  const w = await setupWorld(t);
+  w.ledger.setPause(true, USER);
+
+  // 1. Default queue (no pre-existing input, locked=false) -> change to B -> append B before launch -> R1 adopts B (no extra empty round).
+  const tDefQ = w.ledger.createTask({ projectId: w.projectId, title: '默认入队+启动前追加B', goal: '验证默认入队首条输入规则' }, USER);
+  w.ledger.queueTask(tDefQ.id, USER);
+  const putDefQ = await w.httpJson('PUT', `/api/tasks/${tDefQ.id}/chat-model`, { selection: B_MED });
+  assert.deepEqual(putDefQ.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: null, input_count: 0, source: 'queue', locked: false },
+  });
+  await w.httpJson('POST', `/api/tasks/${tDefQ.id}/inputs`, { text: '默认入队后首条B' });
+  const afterDefQ = await w.httpJson('GET', `/api/tasks/${tDefQ.id}/chat-model`);
+  assert.deepEqual(afterDefQ.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: B_MED, input_count: 1, source: 'input', locked: true },
+  });
+  await w.httpJson('PUT', `/api/tasks/${tDefQ.id}/chat-model`, { selection: A_HIGH });
+  await w.httpJson('POST', `/api/tasks/${tDefQ.id}/inputs`, { text: '第二条A' });
+  const stillDefQ = await w.httpJson('GET', `/api/tasks/${tDefQ.id}`);
+  assert.deepEqual(stillDefQ.body.queued_round, { selection: B_MED, input_count: 1, source: 'input', locked: true });
+
+  // 2. Explicit queue (A/high, no pre-existing input, locked=true) -> change to B -> append B before launch -> R1 stays locked A/high, R2 runs B.
+  const tExpQ = w.ledger.createTask({ projectId: w.projectId, title: '显式入队A+启动前追加B', goal: '验证显式入队锁定不被覆盖' }, USER);
+  await w.httpJson('PUT', `/api/tasks/${tExpQ.id}/chat-model`, { selection: A_HIGH });
+  w.ledger.queueTask(tExpQ.id, USER);
+  await w.httpJson('PUT', `/api/tasks/${tExpQ.id}/chat-model`, { selection: B_MED });
+  const beforeExpQ = await w.httpJson('GET', `/api/tasks/${tExpQ.id}/chat-model`);
+  assert.deepEqual(beforeExpQ.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 0, source: 'queue', locked: true },
+  });
+  await w.httpJson('POST', `/api/tasks/${tExpQ.id}/inputs`, { text: '显式入队后追加B' });
+  const afterExpQ = await w.httpJson('GET', `/api/tasks/${tExpQ.id}/chat-model`);
+  assert.deepEqual(afterExpQ.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 0, source: 'queue', locked: true },
+  });
+
+  // 3. Draft task with pre-existing frozen input i0(A/high) -> change to B -> queueTask -> append B -> pre-existing i0 governs without extra empty B round.
+  const tPreQ = w.ledger.createTask({ projectId: w.projectId, title: '草稿预存A+改B入队', goal: '验证原有冻结输入优先' }, USER);
+  await w.httpJson('PUT', `/api/tasks/${tPreQ.id}/chat-model`, { selection: A_HIGH });
+  w.ledger.addInput(tPreQ.id, '草稿期预存A', USER);
+  await w.httpJson('PUT', `/api/tasks/${tPreQ.id}/chat-model`, { selection: B_MED });
+  w.ledger.queueTask(tPreQ.id, USER);
+  const afterPreQ = await w.httpJson('GET', `/api/tasks/${tPreQ.id}/chat-model`);
+  assert.deepEqual(afterPreQ.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 1, source: 'input', locked: true },
+  });
+  await w.httpJson('POST', `/api/tasks/${tPreQ.id}/inputs`, { text: '入队后追加B' });
+
+  // Run all 3 queue tasks to completion and verify exact rounds and single input delivery.
+  w.ledger.setPause(false, USER);
+  for (const [task, expected] of [
+    [tDefQ, [[B_MED, ['默认入队后首条B']], [A_HIGH, ['第二条A']]]],
+    [tExpQ, [[A_HIGH, []], [B_MED, ['显式入队后追加B']]]],
+    [tPreQ, [[A_HIGH, ['草稿期预存A']], [B_MED, ['入队后追加B']]]],
+  ] as const) {
+    for (let i = 0; i < expected.length; i++) {
+      const run = await until(() => w.ledger.listRuns(task.id)[i], `${task.title} R${i + 1}`);
+      await until(() => w.ledger.getRun(run.id).state === 'running', `${task.title} R${i + 1} running`);
+      const node = w.inspectNodeReceipt(run.id);
+      assert.deepEqual(node.worker_model, expected[i]![0]);
+      assert.deepEqual(node.pending_inputs, expected[i]![1]);
+      await w.finishRun(run.id);
+    }
+    await until(() => w.ledger.getTask(task.id).state === 'ready', `${task.title} ready`);
+    const inputs = w.ledger.listInputs(task.id);
+    assert.ok(inputs.every((inp) => inp.state === 'attached' && inp.run_id !== null));
+    assert.equal(new Set(inputs.map((inp) => inp.run_id)).size, inputs.length, `${task.title} each input consumed once`);
+  }
+
+  // Helper to create a held task after 1 failed run.
+  async function createHeldTask(title: string) {
+    w.ledger.setPause(true, USER);
+    const task = w.ledger.createTask({ projectId: w.projectId, title, goal: '验证人工恢复' }, USER);
+    w.ledger.queueTask(task.id, USER);
+    w.ledger.setPause(false, USER);
+    const r1 = await until(() => w.ledger.listRuns(task.id)[0], `${title} R1`);
+    await until(() => w.ledger.getRun(r1.id).state === 'running', `${title} R1 running`);
+    await w.finishRun(r1.id, { fail: true });
+    await until(() => w.ledger.getTask(task.id).state === 'held', `${title} held`);
+    w.ledger.setPause(true, USER);
+    return task;
+  }
+
+  // 4a. Explicit manual resume (A/high, no pre-existing input) -> change to B -> append B before launch -> R2 stays locked A/high, R3 runs B.
+  const tExpRes = await createHeldTask('显式恢复A+启动前追加B');
+  await w.httpJson('PUT', `/api/tasks/${tExpRes.id}/chat-model`, { selection: A_HIGH });
+  w.ledger.resumeTask(tExpRes.id, USER);
+  await w.httpJson('PUT', `/api/tasks/${tExpRes.id}/chat-model`, { selection: B_MED });
+  const beforeExpRes = await w.httpJson('GET', `/api/tasks/${tExpRes.id}/chat-model`);
+  assert.deepEqual(beforeExpRes.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 0, source: 'resume', locked: true },
+  });
+  await w.httpJson('POST', `/api/tasks/${tExpRes.id}/inputs`, { text: '显式恢复后追加B' });
+  const afterExpRes = await w.httpJson('GET', `/api/tasks/${tExpRes.id}/chat-model`);
+  assert.deepEqual(afterExpRes.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 0, source: 'resume', locked: true },
+  });
+
+  // 4b. Pre-existing frozen input i0(A/high) while held -> change to B -> resumeTask -> append B -> pre-existing i0 governs without extra empty B round.
+  const tPreRes = await createHeldTask('挂起预存A+改B恢复');
+  await w.httpJson('PUT', `/api/tasks/${tPreRes.id}/chat-model`, { selection: A_HIGH });
+  w.ledger.addInput(tPreRes.id, '挂起前预存A', USER);
+  await w.httpJson('PUT', `/api/tasks/${tPreRes.id}/chat-model`, { selection: B_MED });
+  w.ledger.resumeTask(tPreRes.id, USER);
+  const afterPreRes = await w.httpJson('GET', `/api/tasks/${tPreRes.id}/chat-model`);
+  assert.deepEqual(afterPreRes.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: A_HIGH, input_count: 1, source: 'input', locked: true },
+  });
+  await w.httpJson('POST', `/api/tasks/${tPreRes.id}/inputs`, { text: '恢复后追加B' });
+
+  // 4c. Default manual resume (null, no pre-existing input, locked=false) -> change to B -> append B before launch -> R2 adopts B in 1 run.
+  const tDefRes = await createHeldTask('默认恢复+启动前追加B');
+  w.ledger.resumeTask(tDefRes.id, USER);
+  await w.httpJson('PUT', `/api/tasks/${tDefRes.id}/chat-model`, { selection: B_MED });
+  const beforeDefRes = await w.httpJson('GET', `/api/tasks/${tDefRes.id}/chat-model`);
+  assert.deepEqual(beforeDefRes.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: null, input_count: 0, source: 'resume', locked: false },
+  });
+  await w.httpJson('POST', `/api/tasks/${tDefRes.id}/inputs`, { text: '默认恢复后首条B' });
+  const afterDefRes = await w.httpJson('GET', `/api/tasks/${tDefRes.id}/chat-model`);
+  assert.deepEqual(afterDefRes.body.worker_effect, {
+    scope: 'next_input',
+    queued_round: { selection: B_MED, input_count: 1, source: 'input', locked: true },
+  });
+
+  w.ledger.setPause(false, USER);
+  for (const [task, expected] of [
+    [tExpRes, [[A_HIGH, []], [B_MED, ['显式恢复后追加B']]]],
+    [tPreRes, [[A_HIGH, ['挂起前预存A']], [B_MED, ['恢复后追加B']]]],
+    [tDefRes, [[B_MED, ['默认恢复后首条B']]]],
+  ] as const) {
+    for (let i = 0; i < expected.length; i++) {
+      // Index i + 1 because R1 was the initial failed run that put the task in held.
+      const run = await until(() => w.ledger.listRuns(task.id)[i + 1], `${task.title} R${i + 2}`);
+      await until(() => w.ledger.getRun(run.id).state === 'running', `${task.title} R${i + 2} running`);
+      const node = w.inspectNodeReceipt(run.id);
+      assert.deepEqual(node.worker_model, expected[i]![0]);
+      assert.deepEqual(node.pending_inputs, expected[i]![1]);
+      await w.finishRun(run.id);
+    }
+    await until(() => w.ledger.getTask(task.id).state === 'ready', `${task.title} ready`);
+    const inputs = w.ledger.listInputs(task.id);
+    assert.ok(inputs.every((inp) => inp.state === 'attached' && inp.run_id !== null));
+    assert.equal(new Set(inputs.map((inp) => inp.run_id)).size, inputs.length, `${task.title} each input consumed once`);
+  }
 });

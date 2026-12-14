@@ -174,12 +174,14 @@ export function ChatChoice({
       const roundLabel = formatWorkerModel(model, defaultLabel);
       return {
         model,
+        locked: true,
         label: roundLabel,
         fact: t('chat.taskRunningRound', { round: workerContext.liveRun.round, model: roundLabel }),
         summaryLabel: t('chat.taskSummaryRunning', { round: workerContext.liveRun.round }),
       };
     }
     if (!queuedRound) return null;
+    const locked = queuedRound.locked ?? (queuedRound.source === 'retry' || queuedRound.source === 'input' || queuedRound.selection !== null);
     const roundLabel = formatWorkerModel(queuedRound.selection, defaultLabel);
     const factKey = queuedRound.source === 'retry'
       ? 'chat.taskRetryRound'
@@ -193,12 +195,18 @@ export function ChatChoice({
         : 'chat.taskSummaryQueued';
     return {
       model: queuedRound.selection,
-      label: roundLabel,
+      locked,
+      label: locked ? roundLabel : t('chat.taskDefaultUntilInput'),
       fact: t(factKey, { model: roundLabel }),
       summaryLabel: t(summaryKey),
     };
   })();
   const roundDiffers = Boolean(activeRound && !sameChoice(selection ?? null, activeRound.model));
+  const roundNoticeText = activeRound
+    ? (roundDiffers
+      ? (activeRound.locked ? activeRound.fact + t('chat.taskRoundUnchanged') : t('chat.taskQueuedDefaultAdoptable'))
+      : activeRound.fact)
+    : null;
 
   async function select(value: RouterModel | null) {
     if (pending) return;
@@ -273,7 +281,7 @@ export function ChatChoice({
     >
       {open && <fieldset disabled={pending} className="min-w-0">
         <p className="px-2.5 py-2 text-xs leading-5 text-[var(--fg-secondary)]">
-          {workerContext ? t('chat.taskApply') : t('chat.apply')}
+          {workerContext ? t(activeRound && !activeRound.locked ? 'chat.taskApplyUnlocked' : 'chat.taskApply') : t('chat.apply')}
         </p>
         {workerContext && (activeRound || (workerContext.queuedInputCount ?? 0) > 0) ? (
           <dl
@@ -366,10 +374,11 @@ export function ChatChoice({
   return (
     <div data-slot="worker-choice-bar" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       {panelNode}
-      {activeRound ? (
+      {activeRound && roundNoticeText ? (
         <span
           data-slot="worker-round-effect"
           data-differs={roundDiffers ? 'true' : 'false'}
+          data-locked={activeRound.locked ? 'true' : 'false'}
           role={roundDiffers ? 'status' : undefined}
           className={
             roundDiffers
@@ -377,10 +386,7 @@ export function ChatChoice({
               : 'min-w-0 px-1 text-xs leading-5 text-[var(--fg-secondary)]'
           }
         >
-          <span className="truncate">
-            {activeRound.fact}
-            {roundDiffers ? t('chat.taskRoundUnchanged') : ''}
-          </span>
+          <span className="truncate">{roundNoticeText}</span>
         </span>
       ) : null}
     </div>

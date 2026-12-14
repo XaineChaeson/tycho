@@ -16,6 +16,7 @@ interface Stage {
   w0TaskId: string;
   runningTaskId: string;
   queuedMixedTaskId: string;
+  explicitQueuedTaskId: string;
   switchTaskId: string;
 }
 
@@ -72,13 +73,13 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await expect(composer).toHaveValue(w0Draft);
 
     await picker.click();
-    await expect(page.getByText(/仅对下一条新补充生效；进行中、已排队轮次及已排队输入保持各自原选择/)).toBeVisible();
-    await expect(page.locator('[data-slot="worker-effect-summary"]')).toContainText('已排队轮次');
+    await expect(page.getByText(/仅改选不会改动已排队轮次；当前轮次尚无补充输入，若在启动前发送首条补充，将按新选择执行/)).toBeVisible();
+    await expect(page.locator('[data-slot="worker-effect-summary"]')).toContainText('沿用默认（未发补充前）');
     await page.getByRole('button', { name: 'model-B', exact: true }).click();
 
     await expect(picker).toContainText('claude · model-B');
     const w0Effect = inspector.locator('[data-slot="worker-round-effect"]');
-    await expect(w0Effect).toContainText('已排队轮次：沿用默认（不受此项影响）');
+    await expect(w0Effect).toContainText('待派发按默认；启动前发补充将按此新选执行');
     await expect(composer).toHaveValue(w0Draft);
 
     // Keyboard Esc returns focus to trigger without clearing draft.
@@ -86,6 +87,27 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await page.keyboard.press('Escape');
     await expect(picker).toBeFocused();
     await expect(composer).toHaveValue(w0Draft);
+
+    // Sending a follow-up before launch on an unlocked default queue adopts model-B and locks the head input!
+    await inspector.getByRole('button', { name: '发送补充' }).click();
+    await expect(composer).toHaveValue('');
+    await expect(inspector.locator('[data-slot="queued-input-model"]').first()).toHaveText('claude · model-B');
+    await picker.click();
+    await page.getByRole('button', { name: 'model-A', exact: true }).click();
+    await expect(w0Effect).toContainText('队头输入：claude · model-B（不受此项影响）');
+
+    // Re-type draft on W0 for rapid-switch verification below.
+    await composer.fill(w0Draft);
+
+    // 1b. Explicitly locked queued task (A/high): appending a B/medium input before launch must keep queued round locked at A/high!
+    await page.goto(taskUrl(stage.explicitQueuedTaskId));
+    const expEffect = inspector.locator('[data-slot="worker-round-effect"]');
+    await expect(picker).toContainText('claude · model-B · medium');
+    await expect(expEffect).toContainText('已排队轮次：claude · model-A · high（不受此项影响）');
+    await composer.fill('显式锁定任务启动前追加异选 B/medium');
+    await inspector.getByRole('button', { name: '发送补充' }).click();
+    await expect(inspector.locator('[data-slot="queued-input-model"]').first()).toHaveText('claude · model-B · medium');
+    await expect(expEffect).toContainText('已排队轮次：claude · model-A · high（不受此项影响）');
 
     // Zero bare internal ULIDs visible in inspector.
     expect((await inspector.innerText()).match(BARE_ULID_RE)).toBeNull();
@@ -107,7 +129,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await composer.fill(switchDraft);
 
     await page.goto(taskUrl(stage.w0TaskId));
-    await expect(picker).toContainText('claude · model-B');
+    await expect(picker).toContainText('claude · model-A');
     await expect(composer).toHaveValue(w0Draft);
 
     await page.goto(taskUrl(stage.switchTaskId));

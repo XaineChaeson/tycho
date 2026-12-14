@@ -152,7 +152,17 @@ try {
   ledger.setWorkerModel(queuedMixedTask.id, { executor: 'claude', model: 'model-B', effort: 'medium' }, USER);
   ledger.addInput(queuedMixedTask.id, '第二批输入：改为 claude · model-B · medium 执行补充复核。', USER);
 
-  // Task 4 (idle ready task for rapid switching & draft isolation tests).
+  // Task 4 (explicitly locked queue: select A/high while draft -> queueTask -> switch picker to B/medium).
+  const explicitQueuedTask = ledger.createTask({
+    projectId,
+    title: '显式锁定入队任务（A/high 已锁定，不受后到异选影响）',
+    goal: '入队前已明确选定 model-A / high，验证启动前改选并追加异选输入时首轮仍锁定 A/high。',
+  }, USER);
+  ledger.setWorkerModel(explicitQueuedTask.id, { executor: 'claude', model: 'model-A', effort: 'high' }, USER);
+  ledger.queueTask(explicitQueuedTask.id, USER);
+  ledger.setWorkerModel(explicitQueuedTask.id, { executor: 'claude', model: 'model-B', effort: 'medium' }, USER);
+
+  // Task 5 (idle draft task for rapid switching & draft isolation tests).
   const switchTask = ledger.createTask({
     projectId,
     title: '快速切换对照任务（独立草稿与选模归属）',
@@ -167,6 +177,7 @@ try {
     w0TaskId: w0Task.id,
     runningTaskId: runningTask.id,
     queuedMixedTaskId: queuedMixedTask.id,
+    explicitQueuedTaskId: explicitQueuedTask.id,
     switchTaskId: switchTask.id,
   }));
   for await (const _ of process.stdin) { /* Wait for browser runner to close stdin. */ }
