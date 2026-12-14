@@ -251,6 +251,7 @@ function AgentConversation() {
   const busy = processing !== undefined;
   const turnId = processing?.turn_message_id || processing?.id;
   const [inlineActivityNode, setInlineActivityNode] = useState<HTMLDivElement | null>(null);
+  const [compactNode, setCompactNode] = useState<HTMLDivElement | null>(null);
   const [inlineVisible, setInlineVisible] = useState(false);
   useEffect(() => {
     setInlineVisible(false);
@@ -263,6 +264,7 @@ function AgentConversation() {
   }, [inlineActivityNode]);
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
+    replying: rows.some(row => row.direction === 'out' && row.external_id === 'reply:' + turnId && row.final === 0 && row.text),
     count: changes.get(turnId)?.steps?.count ?? 0,
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
@@ -293,11 +295,11 @@ function AgentConversation() {
     setNewTopicBusy(true);
     setProblem(null);
     try {
-      const { segment } = await post<{ segment: Segment }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const { segment, model_selection } = await post<{ segment: Segment; model_selection?: Conversation['model_selection'] }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
       const current = conversationMetaQuery(agentId, activeLeadId);
       await client.cancelQueries({ queryKey: current.queryKey, exact: true });
-      client.setQueryData<Conversation>(current.queryKey, previous => previous && ({
-        ...previous, segment: segment.id, writable: true, linked:[],
+      client.setQueryData<Conversation>(current.queryKey, previous => previous?.segment !== shownSegment ? previous : ({
+        ...previous, segment: segment.id, model_selection, writable: true, linked: [],
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
@@ -407,7 +409,6 @@ function AgentConversation() {
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
   const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
     : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
-  const modelView = activeLeadId ? activeLead?.model_view : agent?.effective_runtime?.model_view;
   const choiceUrl=chatChoiceUrl(agentId,activeLeadId);
   const [linking,setLinking]=useState(false);
   const linked=!!askedSegment&&meta.data?.linked?.includes(askedSegment);
@@ -647,7 +648,7 @@ function AgentConversation() {
                       )}
                     />
                     {activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                      ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : null}
+                      ? <div ref={setInlineActivityNode} /> : null}
                   </Fragment>
                 );
               }}</ConversationTranscript> : meta.error ? null : (
@@ -661,6 +662,7 @@ function AgentConversation() {
         </PageScroll>
         </div>
 
+        {activity && <RouterActivity key={activity.messageId} {...activity} inline={inlineActivityNode} compact={compactNode} />}
         {/* Bottom Status Callouts (Fatal Router / Remote Lead Offline / Archived) + Composer */}
         {archived ? (
           <div className="flex-none border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3 text-center text-xs text-[var(--fg-secondary)]">
@@ -767,9 +769,10 @@ function AgentConversation() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
+              activity={writable && activity ? <div ref={setCompactNode} className={inlineVisible ? 'min-w-0 max-[839px]:hidden' : 'min-w-0'} /> : null}
               focusSignal={focusSignal}
-              choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
+              choice={<ChatChoice key={JSON.stringify([choiceUrl, shownSegment])} url={choiceUrl} topic={shownSegment}
+                selection={meta.isSuccess && writable ? meta.data.model_selection : undefined} />}
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}

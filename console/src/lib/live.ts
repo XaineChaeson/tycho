@@ -1,3 +1,4 @@
+import { appendRouterStep } from './router-steps.ts';
 import { messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
 import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // What the console keeps in step with the service while it is open: the conversation,
@@ -621,10 +622,8 @@ export function createLive({
         && (row.turn_message_id ?? row.id) === message_id && (row.project_id ?? project_id) === project_id
         && (row.lead_id ?? null) === lead_id && (row.segment_id ?? null) === state.focus?.segment);
       if (!belongs) return;
-      const prev = state.routerSteps.get(message_id);
-      const count = Math.max(turn_count ?? 0, (prev?.count ?? state.changes.get(message_id)?.steps?.count ?? 0) + (event.kind === 'tool.start' && turn_count === undefined ? 1 : 0));
-      const events = [...prev?.events ?? [], event].slice(-64);
-      set({ routerSteps: new Map(state.routerSteps).set(message_id, { events, count }) });
+      const steps = appendRouterStep(state.routerSteps.get(message_id), state.changes.get(message_id)?.steps?.count, event, turn_count);
+      set({ routerSteps: new Map(state.routerSteps).set(message_id, steps) });
     });
     mine.source.onopen = () => {
       if (!heard()) return;

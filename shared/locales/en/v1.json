@@ -547,6 +547,7 @@
   "v1.chat.railOpen": "Open companion",
   "v1.chat.railClose": "Close companion",
   "v1.chat.railWidth": "Companion width",
+  "v1.chat.activeReply": "Reply in progress",
   "v1.chat.activeWait": "Waiting for model output",
   "v1.chat.activeTitle": "Running {title}",
   "v1.chat.activeCount": "{n} steps",
