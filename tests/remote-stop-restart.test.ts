@@ -19,6 +19,7 @@ function setup(t: TestContext) {
   const f = fixture(t);
   const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, log() {} });
   const machine = nodes.approve(nodes.register(facts).code, USER)!;
+  f.ledger.setProjectPlacement(f.projectId, { placement_mode: 'machine', placement_machines: [machine.uid] }, USER);
   const lead = f.ledger.createLead(f.projectId, {
     name: '远程分管', charter: '项目', placement_mode: 'machine', placement_machines: [machine.uid],
   }, USER);

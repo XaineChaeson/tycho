@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { t } from '../shared/i18n.ts';
 import type { ChatIssue, RouterModelView } from '../shared/router-model.ts';
 import { usesMachineCatalog } from './router-model.ts';
-import { isSubscription } from './router-subscriptions.ts';
+import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import type { HttpOptions } from './http.ts';
 import { InputError } from './errors.ts';
 import { routerScopeChoice, routerTargetReader } from './router-target-reader.ts';
@@ -72,13 +72,19 @@ export function chatChoiceHttp(
       'chat.issue.login', 'chat.issue.local'].includes(view.issue)) return { view };
     const node = ledger.getMachine(machine);
     const login = target.account_id ? logins.get(target.account_id) : undefined;
+    const sub = !login && !catalog && isSubscription(choice.account)
+      ? routerSubscriptions(ledger, id, choice.tier).get(choice.account)
+      : undefined;
+    const subMembers = sub?.members.filter(m => !m.machine || m.machine === machine);
     const home = ledger.projectHome(id);
-    if (!node || !login || (home && home.phase !== 'owned') || (catalog ? !models : !runner)) return { view };
-    const localCatalog = catalog && usesMachineCatalog(login);
+    if (!node || (!login && !subMembers?.length) || (home && home.phase !== 'owned') || (catalog ? !models : !runner)) return { view };
+    const localCatalog = catalog && !!login && usesMachineCatalog(login);
     if (localCatalog && !runner) return { view };
     const kind = catalog ? 'catalog' : 'machine';
-    const key = createHash('sha256').update(JSON.stringify([id, lead, topic, choice, selection, node.uid,
-      login.id, login.executor, ledger.accountCredentialRef(login.id), ledger.quotaGeneration(login.id), kind])).digest('hex');
+    const authStamp = login
+      ? [login.id, login.executor, ledger.accountCredentialRef(login.id), ledger.quotaGeneration(login.id)]
+      : [sub!.id, sub!.executor, subMembers!.map(m => [m.id, ledger.accountCredentialRef(m.id), ledger.quotaGeneration(m.id)])];
+    const key = createHash('sha256').update(JSON.stringify([id, lead, topic, choice, selection, node.uid, authStamp, kind])).digest('hex');
     return {
       view: { ...view, check: { kind, key } },
       run: async () => {
@@ -89,7 +95,7 @@ export function chatChoiceHttp(
           steady('核对账号目录');
           if (inspect(id, url).view.check?.key !== key) return true;
         }
-        return (await models!.refresh(login)).ok;
+        return (await models!.refresh(login!)).ok;
       },
     };
   }

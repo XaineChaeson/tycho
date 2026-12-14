@@ -835,6 +835,7 @@ export interface SettingsPage {
 // line it printed, and whether it is signed in. `logged_in` is null when the executor has no
 // such command, or that command could not be run — `error` says which, in the owner's words.
 export interface MachineExecutor {
+  subscription_id?: string;
   update_supported?: boolean;
   update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
   executor: string;
@@ -858,6 +859,7 @@ export interface MachineExecutor {
 // What a machine last reported of its own executors, and when it asked them. Null on a
 // machine means it has not said yet — never that nothing is installed there.
 export interface MachineExecutors {
+  fresh?: boolean;
   at: string;
   executors: MachineExecutor[];
 }
@@ -1115,9 +1117,12 @@ export interface EffectiveRuntime extends Partial<Placement> {
   tool_count: number;
 }
 
+import type { InheritedRouter } from '@shared/router-candidates.ts';
 export type { RouterCandidate } from '@shared/router-candidates.ts';
+export type RepairInheritance = InheritedRouter & {lead_id: string | true | null; own: string | null};
 
 export interface Project extends Partial<Placement> {
+  router_inheritance?: Record<'router' | 'lead', InheritedRouter | null>;
   router_candidates?: import('@shared/router-candidates.ts').RouterCandidate[];
   home?: ProjectHome | null;
   id: string;
@@ -1236,7 +1241,7 @@ export interface AccountsAndMachines {
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];
-  router_subscriptions?: {id:string; name:string; executor:string}[];
+  router_subscriptions?: {id:string; name:string; executor:string; member_ids?:string[]}[];
   login_aliases?: Record<string, string>;
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];

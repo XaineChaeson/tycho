@@ -30,8 +30,8 @@ import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
 import { globalTierChanged, driverModelKey, routerModelTier, type Binding } from './router-model.ts';
 import { routerTierProblem } from './router-quota-target.ts';
-import { routerSubscriptions, isSubscription } from './router-subscriptions.ts';
-import { usableMember, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
+import { isSubscription } from './router-subscriptions.ts';
+import { subscriptionPicker, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
@@ -598,7 +598,10 @@ export async function startService(options: ServiceOptions) {
     });
     // Sign-ins of an executor run on a machine itself (docs/design/native-login.md): memory
     // only, like the Claude login sessions, and given up with the service.
+    const rawStream = createStream();
+    const publishChanged = (payload: SseChangedPayload = {}) => rawStream.publish('changed', payload);
     const signIns = createSignIns({
+      onChange: () => publishChanged({domains:['sign-in']}),
       ledger,
       nodes,
       executors: adapters,
@@ -663,7 +666,6 @@ export async function startService(options: ServiceOptions) {
         )
         : [];
     };
-    let publishChanged: (payload?: SseChangedPayload) => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
     github = createGitHubService({ dataDir, ledger });
@@ -914,7 +916,6 @@ export async function startService(options: ServiceOptions) {
         materialTtlMs: materialTtlMs(),
       }),
     });
-    const rawStream = createStream();
     const stream: typeof rawStream = {
       get size() {
         return rawStream.size;
@@ -930,7 +931,6 @@ export async function startService(options: ServiceOptions) {
       detach: rawStream.detach,
       close: rawStream.close,
     };
-    publishChanged = (payload) => stream.publish('changed', payload ?? {});
     const loginToken = randomBytes(32).toString('hex');
     const shutdownToken = randomBytes(32).toString('hex');
     const identity: Instance = { pid: process.pid, version: programVersion(), program_dir: PROGRAM_DIR, started_at: new Date().toISOString() };
@@ -1071,7 +1071,7 @@ export async function startService(options: ServiceOptions) {
     const scopeChoice = (projectId?: string, leadId?: string | null) => routerScopeChoice(ledger, projectId, leadId);
     const scopeQuota = (id: string, leadId: string | null, choice = scopeChoice(id, leadId)) => {
       const target = readTarget(id, leadId, choice);
-      return 'quotaBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
+      return 'quotaBlocked' in target || 'grantBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
@@ -1079,9 +1079,8 @@ export async function startService(options: ServiceOptions) {
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
       const quota = projectId && scopeQuota(projectId, leadId ?? null, choice);
-      if (quota && (quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
-      const defaultGroup = !projectId && isSubscription(choice.account) ? routerSubscriptions(ledger, undefined, choice.tier).get(choice.account) : undefined;
-      const globalMember = defaultGroup && usableMember(ledger, logins, nodes, null, defaultGroup, choice.tier, ledger.hostMachine(), false);
+      if (quota && ('grantBlocked' in quota || quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
+      const globalMember = !projectId ? subscriptionPicker(ledger, logins, routerNodes, null, choice)?.at(ledger.hostMachine(), false).member : undefined;
       const account = quota && !quota.problem && (quota.mode === 'host' || isSubscription(choice.account)) ? quota.account_id ?? choice.account : globalMember?.id ?? choice.account;
       const tier = choice.tier;
       if (account === '') return none;

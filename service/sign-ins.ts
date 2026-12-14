@@ -50,6 +50,8 @@ export interface SignInsOptions {
   graceMs: () => number;
   // In degraded mode no command reaches a machine: the sessions under way are given up.
   barriers?: () => { degraded: boolean; recovering: boolean };
+  // The stream only invalidates views. Credentials and session ids stay on the private route.
+  onChange?: () => void;
   now?: () => number;
   log: (line: string) => void;
   // A test sweeps by hand.
@@ -247,6 +249,7 @@ export function createSignIns(options: SignInsOptions) {
       // Only this machine's, and only one this host started.
       if (each === undefined || each.machine !== machine) continue;
       if (each.state === 'done') continue;
+      const previous = each.state;
       each.awaySince = null;
       // A login finished here is the owner's own doing, not the removal it may have made
       // before: the machine's login is adopted again from its next report. Written before the
@@ -273,6 +276,7 @@ export function createSignIns(options: SignInsOptions) {
         if (each.state === 'cancelled' && entry.state === 'done') {
           each.state = 'done';
           each.reason = null;
+          options.onChange?.();
           options.log(`机器 ${machine} 上 ${each.executor} 的登录 ${each.id}：取消时已经登录成功`);
         }
         continue;
@@ -291,6 +295,7 @@ export function createSignIns(options: SignInsOptions) {
         each.acceptsCode = false;
       }
       if (ended) end(each, entry.state, entry.state === 'failed' ? (entry.reason ?? 'exit') : null, false);
+      if (entry.state === 'done' || (previous === 'starting' && each.state === 'waiting')) options.onChange?.();
     }
   }
 }

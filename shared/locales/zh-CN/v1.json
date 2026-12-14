@@ -765,6 +765,7 @@
   "v1.sidebar.announceMoved": "已将「{name}」移至新位置",
   "v1.sidebar.announceGroupMoved": "已调整分组「{name}」顺序",
   "v1.sidebar.errGroupEmpty": "请输入分组名称。",
+  "v1.placement.required": "请至少勾选一台候选机器。",
   "v1.placement.moveUp": "提高优先级",
   "v1.placement.access": "本机操作权",
   "v1.placement.readonly": "只读编排（默认）",

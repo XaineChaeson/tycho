@@ -10,7 +10,7 @@ import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
-import { api, messageOf, postMessage } from './api.ts';
+import { api, messageOf, operationKey, postMessage } from './api.ts';
 import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
 import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
@@ -37,6 +37,7 @@ const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
   projects: ['projects'],
   agents: ['projects'],
   approvals: ['approvals'],
+  'sign-in': ['sign-in'],
   accounts: ['accounts'],
   machines: ['machines'],
   nodes: ['machines'],
@@ -75,9 +76,7 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
 }
 
 function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
-  const extra: QueryKey[] = [];
-  if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
-  return extra;
+  return domains.includes('quota') || domains.includes('accounts') ? [[PAGE, 'v1-quota']] : [];
 }
 
 function loadTaskDrafts(): Map<string, string> {
@@ -921,7 +920,7 @@ export function createLive({
       const scopeKeyStr = focusDraftKey({ project, lead, segment });
       if ((text.trim() === '' && attachments.length === 0 && references.length === 0) || pendingSends.has(scopeKeyStr)) return false;
       const attachmentIds = attachments.map((file) => file.id);
-      const externalId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const externalId = operationKey();
       const original = { draft: rawDraft, quotes, attachments, references };
       const pending: PendingSend = { original, project, lead, segment, text, attachments, references, externalId, confirmed: false, awaiting: null };
       pendingSends.set(scopeKeyStr, pending);

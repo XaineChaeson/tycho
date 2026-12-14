@@ -38,7 +38,7 @@ test('a full project list reads the fleet once, a sidebar reads none', async t =
 });
 
 test('subscription names, candidates and dispatch order follow each project on every read', async t => {
-  const { f: { ledger, projectId: a }, get, tools } = await consoleApp(t);
+  const { f: { ledger, projectId: a }, get, tools, settings } = await consoleApp(t);
   holdMachine(ledger, testMachine('h2'));
   const login = ledger.getMachineLogin('h1', 'claude')!;
   const b = ledger.createProject({ name: '乙', logins: ['t1'] }, USER);
@@ -55,6 +55,14 @@ test('subscription names, candidates and dispatch order follow each project on e
   const [ref] = groups(first);
   assert.ok(ref);
   assert.deepEqual(groups(other), []);
+  settings.set('router.account', ref, USER);
+  settings.set('router.tier', 'light', USER);
+  const scans = t.mock.method(ledger, 'loginStates');
+  const [allowed, blocked] = await read();
+  const inherited = {account:ref, source:'global', tier:'light'};
+  assert.deepEqual(allowed.router_inheritance, {router:inherited, lead:inherited});
+  assert.deepEqual(blocked.router_inheritance, {router:null, lead:null});
+  assert.equal(scans.mock.callCount(), 1);
   ledger.setProjectRouter(a, ref, 'standard', USER);
   assert.equal((await read())[0].router.account_name, first.router_candidates.find(c => c.id === ref)!.name);
   ledger.setProjectMachines(a, [ledger.getMachine('h2')!.uid], USER);

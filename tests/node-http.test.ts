@@ -388,7 +388,7 @@ test('机器页：执行器状态是这台机器报的那一份，没报过的�
   const facts = { node_id: 'ffffffffffffffff', name: 'quiet-machine', platform: 'test', hostname: 'quiet.local' };
   const quiet = b.host.nodes.approve(b.host.nodes.register(facts).code, USER)!;
   const report = {
-    at: '2026-11-06T10:00:00.000Z',
+    at: '1970-01-01T00:00:00.000Z',
     executors: [
       { executor: 'claude', installed: true, version: '2.1.303 (Claude Code)', logged_in: true },
       { executor: 'codex', installed: false, version: null, logged_in: null, error: '这台机器上没有 codex（PATH 里没有这个命令）' },
@@ -404,6 +404,7 @@ test('机器页：执行器状态是这台机器报的那一份，没报过的�
   void b.host.nodes.poll(quiet.id, { runs: [], facts, executors: report });
   const read = {
     ...report,
+    fresh: false,
     executors: report.executors.map((each) => ({
       ...each,
       auth_state: each.installed ? 'signed_in' : 'not_installed',
@@ -413,6 +414,9 @@ test('机器页：执行器状态是这台机器报的那一份，没报过的�
   // A poll with no report is a machine with no news: what it said last stands.
   void b.host.nodes.poll(quiet.id, { runs: [], facts });
   assert.deepEqual(await shown(), read);
+  const at = new Date().toISOString();
+  void b.host.nodes.poll(quiet.id, { runs: [], facts, executors: { ...report, at } });
+  assert.deepEqual(await shown(), { ...read, at, fresh: true });
 });
 
 test('机器页的测试连接：节点机器是让它的客户端现在问一次，页面读到的就是这一次的', options, async (t) => {

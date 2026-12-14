@@ -2,6 +2,7 @@
 import './chat-model-check-cases';
 import './chat-history-sidebar-cases';
 import './router-subscription-cases';
+import './router-repair-cases';
 import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

@@ -183,12 +183,6 @@ function centralRoute(account: Account): string | null {
   return effectiveRouteOfLogin(account) ?? account.provider?.line ?? null;
 }
 
-function routesCompatible(a: string | null, b: string | null): boolean {
-  const na = normalizeRouteKey(a) ?? '';
-  const nb = normalizeRouteKey(b) ?? '';
-  return na === nb;
-}
-
 // Map machine-local (and pool-local) login IDs that represent the exact same subscription account
 // as a centralized account -> that centralized account's id.
 export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<string, string> {
@@ -200,48 +194,6 @@ export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<st
     for (const id of group) {
       if (id !== central && !accountById.has(id)) map.set(id, central);
     }
-  }
-  const matchCentral = (
-    executor: string,
-    accountLabel: string | null | undefined,
-    route: string | null,
-    identityMixed = false,
-  ): string | undefined => {
-    if (identityMixed || executor === 'dsh') return undefined;
-    const label = normalizeLabel(accountLabel);
-    if (label) {
-      const matched = (page.accounts ?? []).find((a) =>
-        a.executor === executor
-        && normalizeLabel(a.account_label) === label
-        && routesCompatible(centralRoute(a), route),
-      );
-      if (matched) return matched.id;
-    }
-    const routeNorm = normalizeRouteKey(route);
-    if (!label && routeNorm) {
-      const matched = (page.accounts ?? []).find((a) =>
-        a.executor === executor
-        && !normalizeLabel(a.account_label)
-        && normalizeRouteKey(centralRoute(a)) === routeNorm,
-      );
-      if (matched) return matched.id;
-    }
-    return undefined;
-  };
-  for (const machine of page.machines ?? []) {
-    if (!isActiveMachine(machine) || machine.pool_id) continue;
-    for (const login of machine.logins ?? []) {
-      if (!login.configured || !login.id || map.has(login.id)) continue;
-      const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
-      const centralId = matchCentral(login.executor, login.account_label, route);
-      if (centralId) map.set(login.id, centralId);
-    }
-  }
-  for (const poolLogin of page.pool_logins ?? []) {
-    if (!poolLoginHasAccountEvidence(poolLogin) || map.has(poolLogin.id)) continue;
-    const route = effectiveRouteOfLogin({ routeLabel: poolLogin.route_label, tiers: poolLogin.tiers });
-    const centralId = matchCentral(poolLogin.executor, poolLogin.account_label, route, poolLogin.identity_mixed);
-    if (centralId) map.set(poolLogin.id, centralId);
   }
   return map;
 }
@@ -362,7 +314,7 @@ export function resolveLogicalAccounts(
     if (input.identityMixed) return `mixed:${input.id}`;
     const gIdx = serverGroupOf.get(input.id);
     if (gIdx !== undefined) return `grp:${input.executor}:${gIdx}`;
-    if (input.executor === 'dsh') return `single:${input.id}`;
+    if (page.login_groups || input.executor === 'dsh') return `single:${input.id}`;
     const labelNorm = normalizeLabel(input.accountLabel);
     const routeNorm = normalizeRouteKey(input.route) ?? '';
     if (labelNorm) return `lbl:${input.executor}:${labelNorm}:${routeNorm}`;

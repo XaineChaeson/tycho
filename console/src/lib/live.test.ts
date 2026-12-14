@@ -1031,3 +1031,15 @@ test('a failed earlier read retries its cursor and a late page cannot enter a re
   expect(f.live.getState().messages.has('01')).toBe(false);
   expect(f.live.getState().loadingEarlier).toBe(false);
 });
+
+test('a sign-in notification only revalidates sign-in views, leaving project reads alone', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  const keys = [['page','sign-in','current'],['page','projects'],['page','accounts-and-machines']];
+  keys.forEach(key => f.client.setQueryData(key, {}));
+  f.stream().emit('changed', {domains:['sign-in']});
+  f.gather();
+  expect(keys.map(key => f.client.getQueryState(key)?.isInvalidated)).toEqual([true,false,false]);
+});

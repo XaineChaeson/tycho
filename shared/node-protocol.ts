@@ -507,6 +507,7 @@ export interface ExecutorInstallPlan {
 }
 
 export interface NodeExecutorAttempt {
+  install?: true;
   id: string;
   kind: 'apply_executor_update' | 'executor_update_status';
   executor: string;
@@ -922,6 +923,8 @@ export interface NodeStopResult {
 // usage, no other words of its own — is read. The login belongs to that machine and that user:
 // nothing here creates, merges or moves an account.
 export interface NodeExecutorStatus {
+  // Only a local lookup miss can authorize a first-install plan. Never infer it from a timeout.
+  command_missing?: true;
   // The name the host knows this executor by, which is what the adapter declares.
   executor: string;
   // Whether the executor's own command runs here at all. False is "not installed": nothing

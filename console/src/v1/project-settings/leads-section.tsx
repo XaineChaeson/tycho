@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, PowerOff, Users } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { LeadEditor } from './lead-editor';
+import { LeadEditor, type LeadTargets } from './lead-editor';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -16,7 +16,7 @@ import {
   V1ConfirmDialog,
 } from '../primitives.tsx';
 
-export function AgentLeadsSection({ agent }: { agent: Project }) {
+export function AgentLeadsSection({ agent, ...targets }: LeadTargets & { agent: Project }) {
   const agentId=agent.id;
   const { t } = useI18n();
   const client = useQueryClient();
@@ -62,13 +62,13 @@ export function AgentLeadsSection({ agent }: { agent: Project }) {
           <h3 className="text-xs font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsTitle')}</h3>
           <p className="text-[11.5px] text-[var(--fg-secondary)]">{t('v1b3.agentSettings.leadsDesc')}</p>
         </div>
-        <V1Button size="xs" variant="secondary" onClick={() => setEditing('new')}>
+        <V1Button size="xs" className="min-h-10" variant="secondary" onClick={() => setEditing('new')}>
           <Plus className="size-3" aria-hidden="true" />
           <span>{t('v1b3.agentSettings.leadsAddBtn')}</span>
         </V1Button>
       </div>
 
-      {created && <Link className="w-fit text-xs underline" to={'/agents/'+encodeURIComponent(agentId)+'/chat?lead='+encodeURIComponent(created.id)}>
+      {created && <Link className="inline-flex min-h-10 w-fit items-center text-xs underline" to={'/agents/'+encodeURIComponent(agentId)+'/chat?lead='+encodeURIComponent(created.id)}>
         {t('w3b.agent.leadChat',{name:created.name})}
       </Link>}
       {error ? (
@@ -93,8 +93,8 @@ export function AgentLeadsSection({ agent }: { agent: Project }) {
                   <p className="text-[11.5px] text-[var(--fg-secondary)] wrap-anywhere">{humanizeDisplayPath(lead.charter)}</p>
                 ) : null}
               </div>
-              <V1Button size="xs" variant="secondary" aria-label={t('w3b.agent.leadEdit',{name:lead.name})} onClick={()=>setEditing(lead)}>{t('proj.leads.editBtn')}</V1Button>
-              <V1Button size="xs" variant="ghost" onClick={() => {setMigrate('');setReason('');setRetireTarget(lead);}}>
+              <V1Button size="xs" className="min-h-10" variant="secondary" aria-label={t('w3b.agent.leadEdit',{name:lead.name})} onClick={()=>setEditing(lead)}>{t('proj.leads.editBtn')}</V1Button>
+              <V1Button size="xs" className="min-h-10" variant="ghost" onClick={() => {setMigrate('');setReason('');setRetireTarget(lead);}}>
                 <PowerOff className="size-3" aria-hidden="true" />
                 <span>{t('v1b3.agentSettings.leadsRetireBtn')}</span>
               </V1Button>
@@ -103,7 +103,7 @@ export function AgentLeadsSection({ agent }: { agent: Project }) {
         </div>
       )}
 
-      {editing && <LeadEditor agent={agent} lead={editing === 'new' ? null : editing}
+      {editing && <LeadEditor {...targets} agent={agent} lead={editing === 'new' ? null : editing}
         onClose={()=>setEditing(null)} onSaved={async lead=>{if(editing==='new') setCreated(lead); await refresh();}}/>}
 
       <V1ConfirmDialog

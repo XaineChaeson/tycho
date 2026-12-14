@@ -6704,7 +6704,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     executorUpdateJobs: () => readSetting<ExecutorUpdateJobView[]>('executor_update_jobs_v1', []),
     saveExecutorUpdateJobs: (jobs: ExecutorUpdateJobView[]) => write(() => {
       writeSetting('executor_update_jobs_v1', jobs);
-      db.noteNews();
+      db.noteAction('machine.executor_update');
     }),
 
     executorAutoUpdatePolicy(): ExecutorAutoUpdatePolicy {

@@ -10,7 +10,21 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
-In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Tap a machine name to select or clear it. Numbers show priority. Use Tab or Shift+Tab to review machine names. If a name is taller than the list, the checkbox stays in view. Scroll to read the rest. Check the number of unsaved changes at the bottom before applying them. The machine you just unchecked stays below the selected machines. Press Space to select it again. Use Tab or Shift+Tab to return to **Execution placement** and check the field name and value together. Tab to the installation button to highlight the selected machines. Check the name beside the button before pressing Enter. If the failure message is off screen, choose **View failed installation** to return to it. Changing machines updates the availability of a pinned login. Discard the old code if you cancel sign-in.
+
+On a phone, scroll a long sign-in title to check the machine. Tap **Cancel sign-in** once. If you close the dialog before the outcome is clear, check the original machine before starting again.
+
+On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead.
+
+The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
+
+If the original controls disappear, look below the list for the result by priority number. If you cannot see the whole result, tap **View this result** or Tab to the button and press Enter. You can scroll up without being pulled back. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
+
+Watch progress beside the target machine. Wait for a confirmed failure before retrying manually. If you choose **Cancel Follow-up Authorization**, the submitted installation continues. When the outcome is unclear, **Check Again** reads the current status without sending another installation request or opening sign-in.
+
+A verified subscription can still need a check on the target machine. If its report is old, incomplete or shows a probe error, wait for a new report and select **Check Again**. **Replace Local Sign-in** appears only for a confirmed different subscription.
+
+The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
 
 On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
 

@@ -38,6 +38,11 @@ export function usesMachineCatalog(login: Login) {
   return !login.machine && !login.provider && ADAPTERS[login.executor]?.listModels?.({ token: 'present' }).kind === 'command';
 }
 
+export function freshRouterFacts(ledger: Ledger, now = Date.now()) {
+  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
+  return (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
+}
+
 export function routerModelPlan(
   ledger: Ledger,
   project: string,
@@ -70,8 +75,7 @@ export function routerModelPlan(
   const state = ledger.loginState(login.id);
   if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('chat.issue.auth');
   const status = report?.executors.find(row => row.executor === login.executor);
-  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
-  const fresh = (at?: string | null) => !!at && Math.abs(Date.now() - Date.parse(at)) < maxAge;
+  const fresh = freshRouterFacts(ledger);
   if (
     !ledger.composerMachines(project).some(row => row.id === machine && !row.poolId && !row.drainAt) ||
     ledger.getMachine(machine)?.scope?.executors?.includes(login.executor) === false

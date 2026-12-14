@@ -765,6 +765,7 @@
   "v1.sidebar.announceMoved": "Moved “{name}” to new position",
   "v1.sidebar.announceGroupMoved": "Reordered group “{name}”",
   "v1.sidebar.errGroupEmpty": "Enter a group name.",
+  "v1.placement.required": "Select at least one machine.",
   "v1.placement.moveUp": "Move up",
   "v1.placement.access": "Local access",
   "v1.placement.readonly": "Read-only orchestration (default)",

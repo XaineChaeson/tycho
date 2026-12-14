@@ -698,15 +698,16 @@ test('pool scheduling preserves Prompt Cache affinity, fails over on disconnect,
   assert.equal(failoverPick.mode, 'machine');
   assert.equal(failoverPick.machineId, 'pool-a');
 
+  // A held long poll still counts as connected until it settles.
+  pollAbort.abort();
+  await Promise.allSettled([pollA, pollB]);
   // pool-a also leaves -> queueLead queues, fallbackLead falls back to Host!
   nodes.leave(machA.id);
+  assert.equal(nodes.connected(machA.id) || nodes.connected(machB.id), false);
   const queued = remoteLeadTurns.shouldHandle(f.projectId, queueLead.id);
   assert.equal(queued.mode, 'queue');
 
   const fellBack = remoteLeadTurns.shouldHandle(f.projectId, fallbackLead.id);
   assert.equal(fellBack.mode, 'host');
   assert.ok(fellBack.fallbackReason);
-
-  pollAbort.abort();
-  await Promise.allSettled([pollA, pollB]);
 });

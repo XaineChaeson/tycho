@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
+import { routerSubscriptions } from '../service/router-subscriptions.ts';
 import { requestedModel } from '../service/router-model.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
@@ -71,7 +73,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     FAKE_CLAUDE_TOOLS: JSON.stringify(tools.names.map((n: string) => `mcp__tycho__${n}`)),
   });
 
-  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点', "Build and GPU node") };
+  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点 · 上海研发中心一号工作站', "Build and GPU node · Shanghai engineering workstation 1") };
   const macMachine = { ...testMachine('macbook-pro'), host: 'macbook-pro', note: s('随身开发与跨模型审阅节点', "Development and independent review") };
   const winMachine = { ...testMachine('win-workstation'), host: 'win-workstation', note: s('桌面端与本地验证工作站', "Desktop verification workstation") };
 
@@ -102,12 +104,15 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     logins: { 'work-claude': primaryLogin, 'mac-codex': secondaryLogin },
   });
 
+  // Bootstrap the scripted tasks, then expose the per-machine reports to the actual Console readers.
+  const bootstrap = signedInEverywhere();
+  const reports = new Map<string, NodeExecutorReport>();
   const service = await startService({
     dataDir,
     claude: [process.execPath, FAKE_CLAUDE],
     port: 0,
     connect: remote.connect,
-    reportedExecutors: signedInEverywhere(),
+    reportedExecutors: id => reports.get(id) ?? bootstrap(),
     reportedOutput: () => OUTPUT_AVAILABLE,
     dispatchIntervalMs: 20,
     watchIntervalMs: 20,
@@ -683,7 +688,7 @@ status: draft
     const tzOffset = nowDate.getTimezoneOffset();
 
     // Feed the same account and executor projections as a live Console. The demo key is synthetic.
-    service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
+    const {account} = service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
       tiers: { standard: codexTier('demo') } }, USER);
     for (const machine of [gpuMachine, macMachine, winMachine]) {
       const id = machine.id;
@@ -707,10 +712,22 @@ status: draft
                   { window: 'gateway_budget:demo-gateway:$75.00/$100', used: 0.25, resets_at: null },
                 ] } },
             ];
+      const report: NodeExecutorReport = { at: new Date().toISOString(), executors: execs.map(status => {
+        if (!status.logged_in) return status;
+        if (status.executor === 'codex') return { ...status, identity: {
+          quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test', planLabel: 'Plus',
+        } };
+        if (status.executor === 'claude' && id === gpuMachine.id) return { ...status, identity: {
+          quotaOwner: 'v1:' + 'c'.repeat(64),
+          accountLabel: 'design.review.and.release.coordination.for.remote.workstations@e***.test',
+        } };
+        return status;
+      }) };
+      reports.set(id, report);
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
-        executors: { at: new Date().toISOString(), executors: execs.map(status => status.executor === 'codex' && status.logged_in
-          ? { ...status, identity: { quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test' } } : status) },
+        capabilities: { lead_turns: id !== winMachine.id, controller_turns: id === macMachine.id },
+        executors: report,
         skills: {
           digest: 'demo-skills', synced: [demoSkills[0]!.slug],
           native: {
@@ -763,6 +780,15 @@ status: draft
         seedMap[`/api/usage/performance/${days}/${project}`] = await apiGet(`/api/usage/performance?${params}`, true);
       }
     }
+    const inherited = [...routerSubscriptions(ledger, p2).values()].find(group => group.executor === primaryLogin.executor);
+    if (!inherited) throw Error('Missing demo subscription');
+    service.settings.set('router.account', inherited.id, USER);
+    ledger.setProjectLogins(p1, [primaryLogin.id, secondaryLogin.id, account.id], USER);
+    ledger.setProjectRouter(p1, account.id, 'standard', USER);
+    ledger.updateLead(tyFrontendLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
+    ledger.setProjectRouter(p2, inherited.id, null, USER);
+    ledger.updateLead(clusterScheduleLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
+    ledger.setProjectPlacement(p2, { placement_mode: 'machine', placement_machines: [gpuMachine.id, macMachine.id] }, USER);
     await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, tzOffset);
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;
