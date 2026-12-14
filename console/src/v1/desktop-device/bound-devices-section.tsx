@@ -56,7 +56,7 @@ export function BoundDesktopDevicesSection() {
         </div>
         <Button variant="ghost" size="sm" disabled={isFetching || busy} onClick={() => { void refetch(); }}>
           <RefreshCw className="size-3.5" aria-hidden="true" />
-          {t('core.devices.refresh')}
+          {t('v1.desktop.securityRefresh')}
         </Button>
       </div>
 

@@ -834,6 +834,7 @@
   "v1.desktop.originSuffixRevoked": "已失效",
   "v1.desktop.securitySectionTitle": "已绑定的桌面端安装",
   "v1.desktop.securitySectionDesc": "每个桌面端安装按主机和系统用户独立标识，默认仅控制台，撤销后需重新绑定。",
+  "v1.desktop.securityRefresh": "刷新桌面端",
   "v1.desktop.securityEmpty": "当前没有已绑定的桌面端安装。",
   "v1.desktop.securityCurrent": "当前桌面端",
   "v1.desktop.securityLinked": "本机已启用 · {machine}",

@@ -834,6 +834,7 @@
   "v1.desktop.originSuffixRevoked": "invalid",
   "v1.desktop.securitySectionTitle": "Bound Desktop Installations",
   "v1.desktop.securitySectionDesc": "Each desktop installation is identified per Host and OS user, defaults to console-only, and requires re-binding if revoked.",
+  "v1.desktop.securityRefresh": "Refresh desktop apps",
   "v1.desktop.securityEmpty": "No desktop installations are bound yet.",
   "v1.desktop.securityCurrent": "This desktop",
   "v1.desktop.securityLinked": "Local enabled · {machine}",
