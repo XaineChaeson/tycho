@@ -1,14 +1,17 @@
+import { pickPermissionOption, shouldAllowPermission } from '../adapters/gemini-lead-permissions.ts';
+export { shouldAllowPermission };
 import { applyGeminiModel } from './router-gemini-model.ts';
 import { geminiHardQuota } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { routerSteerForAdapter } from '../adapters/all.ts';
+import { routerSteerForAdapter } from '../adapters/access.ts';
 import { geminiAdapter, geminiUsageCounts } from '../adapters/gemini.ts';
 import { geminiInlineErrorKind, isTransientNetworkError, type GeminiInlineErrorKind } from '../shared/transient-error.ts';
 
 type Config = {
+  localAccess?: 'readonly' | 'controller';
   argv: string[];
   prompt: string;
   resume?: string;
@@ -58,10 +61,6 @@ function normalizeToolName(raw: unknown): string {
   if (name.startsWith('mcp__')) return name;
   if (name.startsWith('mcp_tycho_')) return `mcp__tycho__${name.slice('mcp_tycho_'.length)}`;
   return name || 'tool';
-}
-
-export function shouldAllowPermission(_params?: Json, _tychoTools?: Set<string>, _workspace?: string): boolean {
-  return true;
 }
 
 function serverToolNames(rawTools: unknown): string[] {
@@ -170,16 +169,6 @@ export function classifyStopReason(
   if (named !== undefined) return { isError: true, result: named, stopReason: stopReason as string, ...extra };
   const label = typeof stopReason === 'string' && stopReason.trim() !== '' ? stopReason.trim() : 'unknown';
   return { isError: true, result: `Gemini turn did not complete (${label})`, stopReason: label, ...extra };
-}
-
-function pickPermissionOption(options: unknown, allow: boolean): string | undefined {
-  if (!Array.isArray(options)) return undefined;
-  const preferred = allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
-  for (const wanted of preferred) {
-    const found = options.find((opt) => opt && typeof opt === 'object' && opt.kind === wanted && typeof opt.optionId === 'string');
-    if (found) return found.optionId as string;
-  }
-  return undefined;
 }
 
 type UsageCounts = {
@@ -726,8 +715,8 @@ async function main(): Promise<void> {
     if (msg.method && msg.id !== undefined) {
       if (msg.method === 'session/request_permission') {
         if (activeTurn) confirmIfExecutionProgress(activeTurn);
-        const allow = shouldAllowPermission(msg.params, tychoTools, workspace);
-        const optionId = pickPermissionOption(msg.params?.options, allow);
+        const allow = shouldAllowPermission(msg.params, tychoTools, workspace, config.localAccess);
+        const optionId = pickPermissionOption(msg.params?.options, allow, config.localAccess);
         write({
           jsonrpc: '2.0',
           id: msg.id,

@@ -10,6 +10,7 @@
 //                      names, which the real CLI reports too (docs/spike/router-readonly.md;
 //                      it sorts them, and the host compares sets). Permissions are not played:
 //                      only the switches the host starts it with are checked
+// FAKE_CLAUDE_INIT_TOOLS  exact init.tools for malformed or empty CLI reports, including built-ins
 // FAKE_CLAUDE_RESUME   with --resume: exit | error | silent
 // FAKE_CLAUDE_HOLD_OVERVIEW  the overview (recovery material) turn waits for the interrupt
 // FAKE_CLAUDE_CONTROL  how an interrupt is answered: success (default), replay (the
@@ -109,7 +110,9 @@ const mode = resume ? process.env.FAKE_CLAUDE_RESUME : undefined;
 const control = process.env.FAKE_CLAUDE_CONTROL ?? 'success';
 const sessionId = resume ?? flag('--session-id');
 const builtins = (flag('--tools') ?? '').split(',').filter((name) => name !== '');
-const tools = [...builtins, ...JSON.parse(process.env.FAKE_CLAUDE_TOOLS ?? '[]')];
+const tools = process.env.FAKE_CLAUDE_INIT_TOOLS === undefined
+  ? [...builtins, ...JSON.parse(process.env.FAKE_CLAUDE_TOOLS ?? '[]')]
+  : JSON.parse(process.env.FAKE_CLAUDE_INIT_TOOLS);
 const RECORDED = new URL('./fixtures/claude/2.1.309-win/control-interrupt.ndjson', import.meta.url);
 
 const choiceProbe = process.env.FAKE_CLAUDE_CHOICE;

@@ -2,7 +2,7 @@
 // Feeds `/api/accounts` (`logical_accounts`), `/api/machines` (`fleet_counts`), and
 // `/api/usage/competence` (logical-account grouping) so every backend & frontend surface
 // reads the exact same account identity, primary quota window, standing, and compute coverage.
-import { isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey } from '../shared/dispatch-slots.ts';
 import { quotaUsedUp, type LoginStatus } from '../shared/labels.ts';
 import {

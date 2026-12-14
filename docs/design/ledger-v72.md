@@ -22,6 +22,7 @@
 
 - WP1 使用 shared/session-contract.ts、router-model.ts。ledger.workerModelStore 提供 workerModel(task)、workerSelection(task)、workerBatch(task)、setWorkerModel，原顶层入口仍可用。
 - WP2 通过 adapters/registry.ts 的 registry.get(id)、capabilitiesOf(id)、supports(id, role)、isolationOf(id) 查询。声明见 shared/adapter-capabilities.ts。既有 ADAPTERS 保持原路径，未声明新能力就不授予。registerTestAdapter 仅供受保护测试。
+- 共享权限摘要 `executionPermissionSummary(executor, mode, permission_modes)` 使用账号接口从 ADAPTERS 投影的目录，只认自身条目。目录未到、执行器或模式未核实均显示「权限未确认」，不回显原文。兼容的两参数调用仅描述内置模式，模式为 null 或 undefined 时沿用已知默认值。空白字符串不代表默认值。摘要不写登录和轮次，也不能用于授权。
 - WP3 使用 shared/client-device.ts、machine-replacement.ts。service/ledger-desktop-store.ts 的 ledger.desktopStore.get(hostId, installId) 不返回公钥。service/machine-replacement-store.ts 的 ledger.replacementStore.get(actorId, scopeHash, planId) 只按原身份和范围读取。写入前仍须独立授权，重放先核身份与提交记录。
 - WP4 使用 shared/dispatch-diagnostics.ts 的 classifyBlockingLayer(signals)、shared/executor-updates.ts 的 RecoveryIntent 和 service/executor-repair-store.ts 的 ledger.repairStore.pending(taskId)。节点协议 7 的扩展见 shared/node-protocol.ts。缺失或未知探测结果不能推断命令缺失，旧节点不自动获得修复权。
 - HTTP 组合入口依次由 service/http-chat-choice.ts、http-desktop-device.ts、http-machine-replacement.ts、http-executor-repair.ts 各自返回 Route[]，在原位置展开。路由门禁按静态清单检查。保留既有权限和路径，无新增对外动作。控制台类型在 console/src/lib/types/ 的 session、desktop、machines、executors 子文件，由 types.ts 导出。

@@ -4,9 +4,10 @@ import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
 import { resolveRouterCwd, type RouterBindingChoice } from './router-binding.ts';
-import { isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
+import { routerRoleProblem } from '../adapters/router-executor.ts';
 
-export type RemoteRouterExecutor = 'claude' | 'codex' | 'gemini';
+export type RemoteRouterExecutor = string;
 
 export interface RemoteFallbackCandidate {
   executor: RemoteRouterExecutor;
@@ -19,11 +20,13 @@ export interface RemoteFallbackCandidate {
   slotRank: 0 | 1 | 2;
 }
 
-const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
-  claude: 0,
-  codex: 1,
-  gemini: 2,
-};
+function fallbackOrder(executor: string): number {
+  return registeredAdapter(executor)?.display?.fallbackOrder ?? Number.MAX_SAFE_INTEGER;
+}
+
+function canFallback(executor: string, configured: boolean): boolean {
+  return isRouterExecutor(executor) && (configured || registeredAdapter(executor)?.display?.allowsAmbientRouterFallback === true);
+}
 
 // Choose the best router-capable local executor on a target node when a Domain Lead does not
 // have an explicit same-machine or usable centralized account binding.
@@ -32,7 +35,8 @@ export function pickRemoteFallbackExecutor(
   candidates: readonly RemoteFallbackCandidate[],
   inheritedExecutor: RemoteRouterExecutor | null,
 ): RemoteRouterExecutor | null {
-  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
+  const eligible = candidates.filter((c) => canFallback(c.executor, c.configured)
+    && c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
     const inheritDiff = (a.executor === inheritedExecutor ? 0 : 1) - (b.executor === inheritedExecutor ? 0 : 1);
@@ -40,7 +44,7 @@ export function pickRemoteFallbackExecutor(
     const cfgDiff = (a.configured ? 0 : 1) - (b.configured ? 0 : 1);
     if (cfgDiff !== 0) return cfgDiff;
     if (a.slotRank !== b.slotRank) return a.slotRank - b.slotRank;
-    return DEFAULT_REMOTE_EXECUTOR_ORDER[a.executor] - DEFAULT_REMOTE_EXECUTOR_ORDER[b.executor];
+    return fallbackOrder(a.executor) - fallbackOrder(b.executor);
   });
   return sorted[0]!.executor;
 }
@@ -119,17 +123,19 @@ export function resolveRouterTarget(facts: RouterTargetFacts) {
   let used: { id: string | null; name: string; executor: string } | undefined = login;
   let substituted: { configured: string; used: string; why: string } | null = null;
   let problem: string | null = null;
+  // Losing a role is not an offline or exhausted login. A substitute must not hide this denial.
+  const roleProblem = login && routerRoleProblem(login.executor);
   if (location.mode === 'queue') problem = location.reason;
+  else if (roleProblem) problem = roleProblem;
   else if (choice.account) {
     if (!login) problem = '负责人绑定的账号已不存在';
-    else if (!isRouterExecutor(login.executor)) problem = login.executor + ' 仅支持 Worker';
     else if (login.poolId || (login.machine && login.machine !== machine)) problem = '该登录只在原机器可用：' + (login.machine ?? login.name);
     else if (remote && facts.installationProblem) problem = facts.installationProblem;
     else if (login.credential === 'missing') problem = '登录凭据缺失';
     else if (remote && !explicit && !login.machine && facts.exhausted) problem = '继承的账号正在歇息或额度已用完';
   }
-  if (remote && (!choice.account || (problem && !explicit))) {
-    if (fallback) {
+  if (remote && !roleProblem && (!choice.account || (problem && !explicit))) {
+    if (fallback && canFallback(fallback.executor, fallback.id !== null)) {
       if (choice.account && problem) substituted = { configured: login?.name ?? facts.deletedAccountName ?? '已删除的账号', used: fallback.name, why: problem };
       used = fallback;
       problem = null;

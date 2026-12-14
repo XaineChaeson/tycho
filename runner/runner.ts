@@ -1,3 +1,4 @@
+import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
 import {captureOf} from '../service/capture-result.ts';
 import {readCaptureResult} from './capture-result.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -685,7 +686,7 @@ export function createRunner(options: RunnerOptions) {
   function adapterOf(run: RunRow): Adapter {
     const executor = snapshotOf(run).executor ?? loginOf(run).executor;
     const adapter = adapters[executor];
-    if (!adapter) throw new InputError(`没有执行器 ${executor} 的适配器`);
+    if (!Object.hasOwn(adapters, executor) || !adapter) throw new InputError(`没有执行器 ${executor} 的适配器`);
     return adapter;
   }
 
@@ -714,13 +715,13 @@ export function createRunner(options: RunnerOptions) {
     });
   }
 
-  function authorizeForRun(snapshot: Snapshot, machine: Machine, adapter: Adapter): ExecutionAuthorization {
+  function authorizeForRun(snapshot: Snapshot, machine: Machine): ExecutionAuthorization {
     return authorizeNodeExecution({
       request: executionRequestOf(snapshot),
       nodeId: machine.nodeId,
       capabilities: options.reportedIsolation?.(machine.id) ?? null,
       trust: machine.externalIsolationTrust ?? null,
-      adapterIsolation: adapter.isolation,
+      adapterIsolation: executorIsolationCapability(snapshot.executor, adapters),
       now,
     });
   }
@@ -1455,7 +1456,7 @@ export function createRunner(options: RunnerOptions) {
   async function checkHost(target: Login, machine: Machine): Promise<MachineCheck> {
     const name = machine.host;
     const unanswered = { machine_id: machine.id, host: name, reachable: false, version: null, logged_in: null };
-    if (!adapters[target.executor]) return { ...unanswered, error: `没有执行器 ${target.executor} 的适配器` };
+    if (!Object.hasOwn(adapters, target.executor) || !adapters[target.executor]) return { ...unanswered, error: `没有执行器 ${target.executor} 的适配器` };
     const usesOwnLogin = !(adapters[target.executor]!.credential && options.credential?.(target.id) !== undefined);
     const timedOut = Symbol('timed out');
     const timer = Promise.withResolvers<typeof timedOut>();
@@ -1647,10 +1648,17 @@ export function createRunner(options: RunnerOptions) {
         }
         throw err;
       }
+      const frozen = snapshotOf(run);
+      const executor = frozen.executor ?? loginOf(run).executor;
+      const eligible = () => !workerRoleError(adapters, executor, frozen.review_of != null);
+      if (!eligible()) return await serial(run.id, async () => {
+        const current = ledger.getRun(run.id);
+        if (current.state === 'launching') settleRemoved(current);
+      });
       const adapter = adapterOf(run);
       const initialMachine = machineOf(run);
       if (initialMachine) {
-        const preAuth = authorizeForRun(snapshotOf(run), initialMachine, adapter);
+        const preAuth = authorizeForRun(snapshotOf(run), initialMachine);
         if (preAuth.decision !== 'standard_trusted' && preAuth.decision !== 'isolated_native_readonly') {
           await withdrawUnisolated(preAuth);
           return;
@@ -1671,6 +1679,7 @@ export function createRunner(options: RunnerOptions) {
         const tried = new Set<string>();
         for (;;) {
           try {
+            if (!eligible() || adapters[executor] !== adapter) return await withdraw();
             writeSnapshot(ledger.readRunSnapshot(placed), local, evidence);
             // What the machine reports it wrote is checked against the bytes sent
             // (nodes.md §6, the last line of the table).
@@ -1719,7 +1728,7 @@ export function createRunner(options: RunnerOptions) {
                 && (skillMachines === undefined ? skillRevisions(each.id) === preparedKnowledge
                   : skillMachines === null || skillMachines.includes(each.id))
                 && (() => {
-                  const rehostAuth = authorizeForRun(snapshot, each, adapter);
+                  const rehostAuth = authorizeForRun(snapshot, each);
                   return rehostAuth.decision === 'standard_trusted' || rehostAuth.decision === 'isolated_native_readonly';
                 })());
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
@@ -1769,7 +1778,8 @@ export function createRunner(options: RunnerOptions) {
         // change, or probe expiry during snapshot upload withdraws cleanly as `not_started`.
         const placedMachine = machineOf(placed);
         if (!placedMachine) return await withdraw();
-        const launchAuth = authorizeForRun(snapshot, placedMachine, adapter);
+        if (!eligible() || adapters[executor] !== adapter) return await withdraw();
+        const launchAuth = authorizeForRun(snapshot, placedMachine);
         if (launchAuth.decision !== 'standard_trusted' && launchAuth.decision !== 'isolated_native_readonly') {
           await withdrawUnisolated(launchAuth);
           return;

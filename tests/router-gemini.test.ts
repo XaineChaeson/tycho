@@ -311,7 +311,7 @@ test('an unsupported requested effort must stop the bridge before the first prom
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and secret scrubbing', async () => {
+for (const localAccess of ['controller', 'readonly']) test(`router-gemini bridges ACP lifecycle, permissions, tool names, usage, and secret scrubbing (${localAccess})`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-'));
   try {
     const mock = writeMockAcpServer(dir);
@@ -319,7 +319,7 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
     const cfg = join(dir, 'config.json');
     writeFileSync(cfg, JSON.stringify({
       argv: [process.execPath, mock],
-      prompt: 'SYSTEM PROMPT',
+      localAccess, prompt: 'SYSTEM PROMPT',
       tools: ['list_tasks', 'reply'],
       mcp: { command: process.execPath, args: ['proxy.ts'], env: { TYCHO_TOOLS_PORT: '9999', TYCHO_TOOLS_TOKEN: 'tok' } },
       model: 'gemini-3.8-flash',
@@ -369,7 +369,7 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
       { sessionId: 'gem-sess-1', configId: 'thought_level', value: 'high' },
     ]);
     assert.equal(seen.permissions[0].tycho.outcome.optionId, 'allow-1');
-    assert.equal(seen.permissions[0].exec.outcome.optionId, 'allow-1');
+    assert.equal(seen.permissions[0].exec.outcome.optionId, localAccess === 'controller' ? 'allow-1' : 'reject-1');
 
     const result = events.find((e) => e.type === 'result')!;
     assert.equal(result.is_error, false);
@@ -487,14 +487,14 @@ test('doctor and deploymentFacts render gemini router status cleanly', () => {
   assert.ok(facts.some((f) => f.title === '负责人的 Gemini 登录' && f.value === '登录与工具权限在处理消息时核验'));
 });
 
-test('shouldAllowPermission allows native router tool permissions without caging', () => {
+test('shouldAllowPermission keeps the granted controller native router tool permissions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-gem-sandbox-'));
   try {
     const tychoTools = new Set(['list_tasks', 'reply']);
-    assert.equal(shouldAllowPermission({ toolCall: { title: 'mcp_tycho_list_tasks', kind: 'other' } }, tychoTools, undefined), true);
-    assert.equal(shouldAllowPermission({ toolCall: { name: 'mcp__tycho__reply', kind: 'other' } }, tychoTools, undefined), true);
-    assert.equal(shouldAllowPermission({ toolCall: { name: 'read_file', kind: 'read', rawInput: { path: 'src/index.ts' } } }, tychoTools, dir), true);
-    assert.equal(shouldAllowPermission({ toolCall: { name: 'edit_file', kind: 'edit', rawInput: { path: 'src/index.ts' } } }, tychoTools, dir), true);
+    assert.equal(shouldAllowPermission({ toolCall: { title: 'mcp_tycho_list_tasks', kind: 'other' } }, tychoTools, undefined, 'controller'), true);
+    assert.equal(shouldAllowPermission({ toolCall: { name: 'mcp__tycho__reply', kind: 'other' } }, tychoTools, undefined, 'controller'), true);
+    assert.equal(shouldAllowPermission({ toolCall: { name: 'read_file', kind: 'read', rawInput: { path: 'src/index.ts' } } }, tychoTools, dir, 'controller'), true);
+    assert.equal(shouldAllowPermission({ toolCall: { name: 'edit_file', kind: 'edit', rawInput: { path: 'src/index.ts' } } }, tychoTools, dir, 'controller'), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

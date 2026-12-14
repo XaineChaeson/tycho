@@ -75,7 +75,7 @@ import { capabilityUnavailable, projectToolCapabilities, type ToolCapability } f
 import { createFleetViews } from './tool-fleet.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
-import { ADAPTERS, EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS, EXECUTOR_IDS, isRouterExecutor } from '../adapters/access.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';

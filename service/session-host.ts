@@ -1,7 +1,7 @@
 import { routerInterruptLine } from '../shared/node-protocol.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
-import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
+import { LEGACY_ROUTER_EXECUTOR, routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
 import { hider } from '../runner/redact.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -18,8 +18,8 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
-import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
+import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
+import { leadHomePrefix, type LeadDriver } from '../adapters/lead-launch.ts';
 import {
   leadCauseOf as causeOf,
   leadContextSize as contextSize,
@@ -30,15 +30,15 @@ import {
   leadUserLine as userLine,
   type LeadUserContentBlock as UserContentBlock,
 } from '../adapters/lead-stream.ts';
-import { codexRouterEnv } from './codex-router-safety.ts';
-import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
+import { createLeadPublicTracker } from '../shared/lead-process.ts';
+import type { ExecutorIsolationCapability, NormalizedEvent, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
 import type { Ledger, RouterScope } from './ledger.ts';
-import type { ActionKind, PauseEpochToken } from './execution-policy.ts';
+import { mergeOrigins, type ActionKind, type PauseEpochToken } from './execution-policy.ts';
 import {
   parseExecutionRequestSnapshot,
   type ExecutionAuthorization,
@@ -117,7 +117,7 @@ const TOOL_DRAIN_MS = 10_000;
 const OWN_ENV = new Set(['CLAUDE_CONFIG_DIR', MARKER_ENV]);
 // The variable the Router's account token goes in, from the Claude adapter's one declaration:
 // a name written here too would be a second place it has to be changed.
-const ROUTER_TOKEN_ENV = claudeAdapter.credential!({}).variable;
+const ROUTER_TOKEN_ENV = registeredAdapter(LEGACY_ROUTER_EXECUTOR)!.lead!.credentialEnvVar!();
 // A Router bound to an account is refused for that account's login, and the way out is
 // signing that account in again rather than this computer's own login.
 const accountLoginFix = (account: string): string =>
@@ -125,11 +125,6 @@ const accountLoginFix = (account: string): string =>
 const REASON_CHARS = 200;
 const REMOTE_START_RETRY_MS = [5000, 10000, 20000, 30000, 60000] as const;
 
-// An account's token is in the Router's environment (the CLI on Windows takes none on a
-// descriptor). CLAUDE_CODE_SUBPROCESS_ENV_SCRUB scrubs auth/API-key variables from every
-// subprocess; GIT_OPTIONAL_LOCKS keeps git reads from touching the owner's index; IS_SANDBOX
-// allows bypassPermissions when running as root on cluster instances.
-const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1' };
 const WORKDIR_CHANGED = '负责人的工作目录变了';
 
 // Watches a turn from outside: display only, and its failures stay its own.
@@ -148,7 +143,7 @@ export interface RouterLaunch {
   target?: import('./router-placement.ts').RouterTarget;
   // The CLI, plus any leading arguments.
   claude: string[];
-  executor?: 'claude' | 'codex' | 'gemini';
+  executor?: string;
   // Probed CLI/ACP version on the executing machine, when already known before launch.
   executorVersion?: string | null;
   // The file the owner knows that CLI by, where it is not what gets started: npm's shim
@@ -183,7 +178,7 @@ const routerSettingsText = (tier: Tier | undefined): string => tier?.text ?? '{}
 
 function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs {
   const exec = routerExecutorOf(executor);
-  const adapter = ADAPTERS[exec]!;
+  const adapter = registeredAdapter(exec)!;
   return {
     instructions: instructionsOf(exec, routerSettingsText(tier), null),
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
@@ -381,6 +376,7 @@ interface LocalSteerEntry {
 }
 
 interface Proc {
+  lead: LeadDriver;
   prompt: string;
   driver: Driver;
   mountedTools?: ToolDefinition[];
@@ -448,7 +444,7 @@ interface Exchange {
   resolve(outcome: Outcome): void;
   onDelta?: (text: string) => void;
   onBlock?: (block: Record<string, any>) => void;
-  onRawLine?: (line: string) => void;
+  onRawLine?: (events: NormalizedEvent[], raw: Record<string, unknown>) => void;
   assistantUsageSeen?: boolean;
   initTimer?: NodeJS.Timeout;
   killTimer?: NodeJS.Timeout;
@@ -507,12 +503,6 @@ export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
     ...(token ? { [ROUTER_TOKEN_ENV]: token } : {}),
   };
 }
-
-// The same environment for this executor's own Router process: what the machine's interactive
-// Claude setup exported (model, effort, thinking budget, rate-limit tier) is not this round's
-// (Adapter.ambient via claudeAmbientEnv). The account's token was put in above and is kept.
-const claudeRouterEnv = (marker?: string, token?: string): NodeJS.ProcessEnv =>
-  claudeAmbientEnv(routerEnv(marker, token));
 
 const TOO_LONG = '上下文超过设定的长度';
 const heldLaunch = ({ token: _token, ...rest }: RouterLaunch): RouterLaunch => rest;
@@ -751,14 +741,13 @@ export function createSessionHost(options: SessionHostOptions) {
   const mcpFile = (marker: string): string => join(routerDir, `mcp-${marker}.json`);
   // A content tier's settings file, one per process: two projects' Routers start side by side.
   const tierFile = (marker: string): string => join(routerDir, `tier-${marker}.json`);
-  const managedHome = (marker: string): string => resolve(routerDir, `codex-home-${marker}`);
-  const geminiManagedHome = (marker: string): string => resolve(routerDir, `gemini-home-${marker}`);
-
   function removeClosedHome(context: Pick<ContextRow, 'id' | 'marker'>): void {
     const row = ledger.getContext(context.id);
     if (row?.state === 'closed' && row.live_at === null && !procs().some(p => p.context.id === context.id)) {
-      rmSync(managedHome(context.marker), { recursive: true, force: true });
-      rmSync(geminiManagedHome(context.marker), { recursive: true, force: true });
+      for (const adapter of Object.values(ADAPTERS)) {
+        const prefix = leadHomePrefix(adapter.lead);
+        if (prefix) rmSync(resolve(routerDir, prefix + context.marker), { recursive: true, force: true });
+      }
     }
   }
 
@@ -813,10 +802,9 @@ export function createSessionHost(options: SessionHostOptions) {
     return held.code_dir !== undefined && held.code_dir !== routerSourceDir(projectId);
   };
 
-  // The grant a running context was opened under. Nothing else is compared here: the owner's own
-  // writer closes the scope's context whenever the grant changes, and an untrusted inbound turn
-  // already lands in its own privilege domain, so a controller context is never the one that takes
-  // it. A same-line rebuild rule here would fight those two and reopen the context forever.
+  // A frozen request can constrain a turn beyond the message's own privilege domain.
+  const executionDomainChanged = (context: ContextRow, origin: RequestOrigin) =>
+    (heldDir(context).execution_origin === 'external') !== (origin === 'external');
   const heldLocalAccess = (context: ContextRow): AgentLocalAccess =>
     heldDir(context).local_access === 'controller' ? 'controller' : 'readonly';
 
@@ -856,13 +844,16 @@ export function createSessionHost(options: SessionHostOptions) {
             nativeReadonlyTools: false,
             hasTypedQueryFallback: false,
           };
-    const request = parseExecutionRequestSnapshot(raw);
+    const snapshot = parseExecutionRequestSnapshot(raw);
+    const request = snapshot.origin === origin ? snapshot : parseExecutionRequestSnapshot({
+      ...snapshot, origin: mergeOrigins([snapshot.origin, origin]),
+    });
     const resolvedMachineId = target.machineId ?? ledger.hostMachine() ?? null;
     const machine = resolvedMachineId ? ledger.getMachine(resolvedMachineId) : undefined;
     const nodeId = machine?.nodeId ?? target.machineUid ?? resolvedMachineId ?? 'host';
     const adapterIso = options.adapterIsolationFor
       ? (options.adapterIsolationFor(target.executor) ?? null)
-      : (ADAPTERS[target.executor]?.isolation ?? null);
+      : executorIsolationCapability(target.executor);
     const auth = authorizeNodeExecution({
       request,
       nodeId,
@@ -1216,8 +1207,10 @@ export function createSessionHost(options: SessionHostOptions) {
       return;
     }
     const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
-    mine?.onRawLine?.(line);
-    const figures = quotaFigures(line);
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    const parsed = current.lead.parseLine(line);
+    mine?.onRawLine?.(parsed, event);
+    const figures = quotaFigures(parsed);
     if (figures.length > 0) {
       const resets = figures.flatMap(({ resetsAt }) => (resetsAt ? [resetsAt] : [])).at(-1);
       if (resets !== undefined) current.quotaResets = resets;
@@ -1249,12 +1242,12 @@ export function createSessionHost(options: SessionHostOptions) {
         if (size !== undefined) current.contextTokens = size;
       }
       // Whatever became of the turn, what it used was used: counted for the context it ran in.
-      const used = turnUsage(line);
+      const used = turnUsage(parsed);
       if (used.length > 0) quietly('记录负责人回合的用量', () => ledger.recordUsage({ context_id: current.context.id }, used));
       // A bad --resume reports this on its own, with no turn to attach it to.
       if (mine) {
         const said = String(event.result ?? '');
-        const auth = causeOf(line, 'auth');
+        const auth = causeOf(parsed, 'auth');
         const quota = !auth && hardQuotaResult(event);
         // The executor's bridge says in its own field whether the provider refused the request
         // itself; that reading is tycho's own vocabulary and is taken as it stands, without
@@ -1264,11 +1257,11 @@ export function createSessionHost(options: SessionHostOptions) {
         endExchange(d, {
           kind: 'result', text: said, isError: event.is_error === true,
           auth, quota, requestRejected,
-          // The result line is read with the Claude adapter above, which classifies the wording
+          // The result line is read with the registered lead driver, which classifies the wording
           // the same way every executor's output is classified; the executor's own sentence is
           // read too, for a bridge that reports the outage in words the category no longer names.
           transientNetwork: event.is_error === true && !auth && !quota && !requestRejected
-            && (causeOf(line, 'network') || isTransientNetworkError(said)),
+            && (causeOf(parsed, 'network') || isTransientNetworkError(said)),
         });
       }
     }
@@ -1300,6 +1293,17 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
+  function checkedExecutor(d: Driver, spec: RouterLaunch, access: AgentLocalAccess) {
+    try {
+      const executor = routerExecutorOf(spec.executor);
+      requireLeadAccess(executor, access);
+      return executor;
+    } catch (err) {
+      bindingUnavailable(String(err), d);
+      return undefined;
+    }
+  }
+
   function launchPrompt(d: Driver, access: AgentLocalAccess) {
     try { return routerPromptForLocale(d.leadId, access, log); }
     catch (err) { bindingUnavailable(String(err), d); return undefined; }
@@ -1316,7 +1320,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const mcpConfig = mcpFile(context.marker);
     // A token per process: whatever an old tree still has running gets a 401.
     const token = randomBytes(32).toString('hex');
-    const [command, ...prefix] = claude as [string, ...string[]];
+    const lead = requireLeadAccess(routerExecutorOf(spec.executor), heldLocalAccess(context));
     try {
       mkdirSync(routerDir, { recursive: true });
       mkdirSync(emptyDir, { recursive: true });
@@ -1325,63 +1329,29 @@ export function createSessionHost(options: SessionHostOptions) {
       // tier's own text goes in — nothing of the Wiki: the Router is handed that with its
       // material and each turn's catalog (§4.1, §4.2).
       const settings = tierFile(context.marker);
-      const codex = spec.executor === 'codex';
-      const gemini = spec.executor === 'gemini';
-      const home = codex && loginToken ? managedHome(context.marker) : undefined;
-      const geminiHome = gemini && loginToken ? geminiManagedHome(context.marker) : undefined;
-      if (home) {
-        mkdirSync(home, { recursive: true, mode: 0o700 });
-        chmodSync(home, 0o700);
+      const prefix = leadHomePrefix(lead);
+      const managedHome = prefix && loginToken ? resolve(routerDir, prefix + context.marker) : undefined;
+      if (managedHome) {
+        mkdirSync(managedHome, { recursive: true, mode: 0o700 });
+        chmodSync(managedHome, 0o700);
       }
-      if (geminiHome) {
-        mkdirSync(geminiHome, { recursive: true, mode: 0o700 });
-        chmodSync(geminiHome, 0o700);
-      }
-      if (!codex && !gemini) writeFileSync(settings, routerSettingsText(tier));
-      // The Router's own command line, built where the executor declares it, so this and a
-      // machine's lead turn cannot drift apart (adapters/claude.ts).
-      const args = claudeRouterArgs({
-        prefix,
-        settingsPath: settings,
-        mcpConfigPath: mcpConfig,
-        systemPrompt: routerPrompt,
-        sessionId: context.marker,
-        ...(resume ? { resume: context.session_ref! } : {}),
-      });
-      const proxy = { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } };
       const mount = toolMount(d);
-      const scopeTools = mount.mountedNames;
-      const config = codex ? {
-        argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
-        tools: scopeTools,
-        mcp: proxy,
-        ...(home ? { managedHome: home } : {}),
-        ...requestedModel('codex', tier),
-      } : gemini ? {
-        argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
-        tools: scopeTools,
-        mcp: proxy,
-        cwd: cwd !== emptyDir ? cwd : null,
-        ...(geminiHome ? { managedHome: geminiHome } : {}),
-        ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
-        ...requestedModel('gemini', tier),
-      } : { mcpServers: { [MCP_SERVER]: proxy } };
+      const plan = lead.buildLaunch({
+        argv: claude, env: routerEnv(context.marker), marker: context.marker, access: heldLocalAccess(context),
+        settingsPath: settings, mcpConfigPath: mcpConfig, prompt: routerPrompt, tools: mount.mountedNames,
+        cwd: cwd !== emptyDir ? cwd : null, resume: resume ? context.session_ref! : undefined,
+        managedHome, token: loginToken, baseUrl: spec.baseUrl, ...requestedModel(routerExecutorOf(spec.executor), tier),
+        proxy: { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } },
+      });
+      if (plan.writeSettings) writeFileSync(settings, routerSettingsText(tier));
       const configFd = openSync(mcpConfig, 'w', 0o600);
-      try { fchmodSync(configFd, 0o600); writeFileSync(configFd, JSON.stringify(config)); } finally { closeSync(configFd); }
-      const codexEnv = codexRouterEnv(routerEnv(context.marker), loginToken);
-      const geminiEnv: NodeJS.ProcessEnv = Object.fromEntries(
-        Object.entries(routerEnv(context.marker)).filter(([key]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key)),
-      );
-      if (loginToken) geminiEnv.GEMINI_API_KEY = loginToken;
-      if (spec.baseUrl) geminiEnv.GOOGLE_GEMINI_BASE_URL = spec.baseUrl;
-      const bridge = codex ? 'router-codex.ts' : gemini ? 'router-gemini.ts' : undefined;
-      const child = spawn(bridge ? process.execPath : command, bridge ? [join(import.meta.dirname, bridge), '--marker', context.marker, '--config', mcpConfig] : args, {
-        cwd,
-        env: codex ? codexEnv : gemini ? geminiEnv : { ...claudeRouterEnv(context.marker, loginToken), ...ROUTER_ENV },
+      try { fchmodSync(configFd, 0o600); writeFileSync(configFd, JSON.stringify(plan.config)); } finally { closeSync(configFd); }
+      const child = spawn(plan.command, plan.args, {
+        cwd, env: plan.env,
         ...rootSpawnOptions(process.platform),
       });
       const current: Proc = {
-        ...mount, driver: d, child, context, prompt: routerPrompt,
+        ...mount, lead, driver: d, child, context, prompt: routerPrompt,
         launch: heldLaunch(spec),
         executorVersion: typeof spec.executorVersion === 'string' ? spec.executorVersion.trim() || null : null,
         loginId, quotaGeneration,
@@ -1582,13 +1552,16 @@ export function createSessionHost(options: SessionHostOptions) {
     segment = ledger.ensureSegment(d.projectId, d.leadId);
     let knowledge = knowledgeOf(d.projectId, d.leadId);
     let resident = 'failed' in knowledge ? [] : knowledge.resident;
-    const executor = routerExecutorOf(spec.executor);
+    const access = localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access,
+      nextMessageDomain(d.projectId, d.leadId) === 'external' ? 'external' : 'owner');
+    const executor = checkedExecutor(d, spec, access);
+    if (!executor) return;
     if (context) {
       const now = ledger.getContext(context.id);
       let rebuildReason: string | undefined;
       if (now?.state !== 'open' || now.segment_id !== segment.id) {
         rebuildReason = '这一段已经结束';
-      } else if ((heldDir(context).executor ?? 'claude') !== (spec.executor ?? 'claude')) {
+      } else if ((heldDir(context).executor ?? LEGACY_ROUTER_EXECUTOR) !== executor) {
         rebuildReason = '换了执行器';
       } else if (loginChanged(context, spec)) {
         rebuildReason = '换了登录';
@@ -1656,9 +1629,11 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       d.suspendedIsolationKey = undefined;
     }
-    if (context && changedDir(ledger.getContext(context.id) ?? context, effectiveWorkDir.dir)) {
-      await runPreCompactBeforeRebuild(d, context, WORKDIR_CHANGED);
-      closeContext(context, WORKDIR_CHANGED);
+    const domainChange = context && nextMsg && executionDomainChanged(context, executionOrigin);
+    if (context && (domainChange || changedDir(ledger.getContext(context.id) ?? context, effectiveWorkDir.dir))) {
+      const reason = domainChange ? '权限域切换，另建隔离上下文' : WORKDIR_CHANGED;
+      await runPreCompactBeforeRebuild(d, context, reason);
+      closeContext(context, reason);
       context = undefined;
       if (!launchCurrent(d, spec)) return;
       segment = ledger.ensureSegment(d.projectId, d.leadId);
@@ -1667,6 +1642,7 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     // A node may have reconnected during credential lookup or context preparation.
     if (!hostSelected(d)) return;
+    if (!checkedExecutor(d, spec, localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin))) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
       return;
@@ -2030,11 +2006,14 @@ export function createSessionHost(options: SessionHostOptions) {
     const reqProc = d.proc;
     const reqHide = reqProc ? hider([reqProc.secret, reqProc.token], REDACTED) : undefined;
     const reqScope = { messageId: current.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: current.message.segment_id };
-    if (reqProc) leadProcess.beginTurn(reqScope, { sourceKey: reqProc.context.id, ...(reqHide ? { hide: reqHide } : {}) });
+    const tracker = createLeadPublicTracker({ hide: reqHide });
+    if (reqProc) leadProcess.beginTurn(reqScope);
     const outcome = await recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
-      onRawLine: (raw) => { if (reqProc) leadProcess.ingestLocalLine(reqScope, reqProc.context.id, raw, reqHide); },
+      onRawLine: (events, raw) => {
+        for (const item of tracker.ingest(events, raw)) leadProcess.recordNativeEvent(reqScope, item);
+      },
     });
     if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
     return outcome;
@@ -2366,7 +2345,9 @@ export function createSessionHost(options: SessionHostOptions) {
           let context = ledger.currentContext(d.projectId, d.leadId);
           let knowledge = knowledgeOf(d.projectId, d.leadId);
           let resident = 'failed' in knowledge ? [] : knowledge.resident;
-          const executor = routerExecutorOf(spec.executor);
+          const executor = checkedExecutor(d, spec, localAccessForTurn(placement.localAccess,
+            nextMessageDomain(d.projectId, d.leadId) === 'external' ? 'external' : 'owner'));
+          if (!executor) return;
           if (context) {
             const held = heldDir(context);
             const remoteLoginChanged = (
@@ -2382,7 +2363,7 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (spec.target && (JSON.stringify(held.substituted ?? null) !== JSON.stringify(spec.target.substituted)
               || JSON.stringify(held.router_cwd) !== JSON.stringify(spec.target.cwd))) closeReason = '负责人账号或工作目录变更';
             else if (!context.session_ref) closeReason = '上一次没有起来';
-            else if ((held.executor ?? 'claude') !== executor) closeReason = '换了执行器';
+            else if ((held.executor ?? LEGACY_ROUTER_EXECUTOR) !== executor) closeReason = '换了执行器';
             else if (remoteLoginChanged) closeReason = '换了登录';
             else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) closeReason = '清除原生会话沿用的模型或推理强度';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
@@ -2833,8 +2814,10 @@ export function createSessionHost(options: SessionHostOptions) {
       // Wave 2E-6: guard an already-running local process before handing it the next message.
       const nextLocalMsg = ledger.peekNextMessage(d.projectId, d.leadId);
       if (nextLocalMsg) {
+        const executor = checkedExecutor(d, d.proc.launch, heldLocalAccess(d.proc.context));
+        if (!executor) { await reap(d.proc); return; }
         const { request: localReq, auth: localAuth } = authorizeNextMessage(d, nextLocalMsg, {
-          executor: routerExecutorOf(d.proc.launch.executor),
+          executor,
           reusingContext: d.proc.context,
         });
         if (localAuth.decision === 'denied') {
@@ -2846,11 +2829,12 @@ export function createSessionHost(options: SessionHostOptions) {
           suspendUnisolatedScope(d, nextLocalMsg, localAuth);
           return;
         }
-        if ((localAuth.decision === 'host_typed_query_only' || localAuth.decision === 'isolated_native_readonly')
-          && heldDir(d.proc.context).cwd !== emptyDir) {
+        if (executionDomainChanged(d.proc.context, localAuth.origin) ||
+          ((localAuth.decision === 'host_typed_query_only' || localAuth.decision === 'isolated_native_readonly')
+          && heldDir(d.proc.context).cwd !== emptyDir)) {
           const live = d.proc;
           d.acceptingTools = false;
-          closeContext(live.context, '外部只读请求切回空目录隔离上下文');
+          closeContext(live.context, '权限域或执行目录切换，另建隔离上下文');
           await reap(live);
           continue;
         }
@@ -2878,7 +2862,7 @@ export function createSessionHost(options: SessionHostOptions) {
     messageIds: readonly string[],
   ): { promise: Promise<LocalSteerResult>; entry?: LocalSteerEntry } {
     const executor = proc.launch.executor;
-    const adapter = executor ? ADAPTERS[executor] : undefined;
+    const adapter = executor ? registeredAdapter(executor) : undefined;
     if (!proc.initSeen && proc.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
       return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'not_ready' }) };
     }
@@ -2943,7 +2927,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const isRemote = Boolean(d.remoteActive && d.remoteTurn && !d.remoteTurn.ending && d.leadId && options.remoteLeadTurn?.steerTurn);
     const localTurn = d.turn;
     const localExecutor = d.proc?.launch.executor;
-    const localAdapter = localExecutor ? ADAPTERS[localExecutor] : undefined;
+    const localAdapter = localExecutor ? registeredAdapter(localExecutor) : undefined;
     const localWaitingVersion = Boolean(
       d.proc
       && !d.proc.initSeen

@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
+import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/access.ts';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { checkOrchestrationExecutorBranches, checkSteerExecutorHardcoding } from '../scripts/check-architecture.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
@@ -124,7 +124,7 @@ rl.on('line', (line) => {
     return;
   }
   if (m.method === 'thread/start') {
-    write({ id: m.id, result: { thread: { id: 'thr-1' }, model: 'codex-test' } });
+    write({ id: m.id, result: { thread: { id: 'thr-1' }, sandbox: { type: 'readOnly', networkAccess: false }, model: 'codex-test' } });
     return;
   }
   if (m.method === 'turn/start') {
@@ -1765,7 +1765,7 @@ rl.on('line', (line) => {
   const m = JSON.parse(line);
   if (!m.id) return;
   if (m.method === 'initialize') { write({ id: m.id, result: {} }); return; }
-  if (m.method === 'thread/start') { write({ id: m.id, result: { thread: { id: 'thr-t' }, model: 'codex-test' } }); return; }
+  if (m.method === 'thread/start') { write({ id: m.id, result: { thread: { id: 'thr-t' }, sandbox: { type: 'readOnly', networkAccess: false }, model: 'codex-test' } }); return; }
   if (m.method === 'turn/start') {
     const text = m.params?.input?.[0]?.text || '';
     if (!text.includes('FIRST_T') && !text.includes('SECOND_T')) {

@@ -1,4 +1,6 @@
 // Capture actual Console responses from a disposable host and its local Git Wiki.
+import { ownLoginHere } from '../service/executor-status.ts';
+import { ADAPTERS, requireLeadAccess, workerRoleError } from '../adapters/access.ts';
 import { createHash } from 'node:crypto';
 import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,7 +20,7 @@ import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
 import { fakeRemote } from '../tests/fake-remote.ts';
 import { claudeTier, codexTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from '../tests/helpers.ts';
-import { signIn, until } from '../tests/stage.ts';
+import { signIn, stageModelFetch, until } from '../tests/stage.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_CLAUDE = join(ROOT, 'tests', 'fake-claude.mjs');
@@ -110,6 +112,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
   const service = await startService({
     dataDir,
     claude: [process.execPath, FAKE_CLAUDE],
+    modelFetch: stageModelFetch,
     port: 0,
     connect: remote.connect,
     reportedExecutors: id => reports.get(id) ?? bootstrap(),
@@ -303,6 +306,11 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
+    requireLeadAccess(secondaryLogin.executor, 'readonly');
+    if (!ownLoginHere(bootstrap().executors.find(row => row.executor === primaryLogin.executor) ?? null) ||
+        workerRoleError(ADAPTERS, primaryLogin.executor, false)) {
+      throw new Error('演示中的登录不再支持相应角色，请核对负责人和任务执行器');
+    }
     const requested = requestedModel(secondaryLogin.executor, secondaryLogin.tiers.standard);
     ledger.recordRouterModel(reqMsg.id, p1, { executor: secondaryLogin.executor, requested, confirmed: {} });
     const tc1 = 'demo-call-1';

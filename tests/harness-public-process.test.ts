@@ -8,7 +8,8 @@ import './loopback-net-guard.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { leadTestEnv, writeShim } from './wp2-lead-shim.ts';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claudeAdapter } from '../adapters/claude.ts';
@@ -153,14 +154,12 @@ test('Remote Lead node/lead-turn.ts captures incremental public events with sour
   const binDir = join(f.dir, 'bin');
   mkdirSync(binDir, { recursive: true });
   const script = writeSyntheticClaudeScript(binDir, canonicalLines('sess-remote-1'));
-  const claudeBin = join(binDir, 'claude');
-  writeFileSync(claudeBin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 'utf8');
-  chmodSync(claudeBin, 0o755);
+  writeShim(binDir, 'claude', script);
 
   const manager = createLeadTurnManager({
     dataDir: f.dir,
     origin: 'http://127.0.0.1:1',
-    lookupEnv: async () => ({ ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }),
+    lookupEnv: async () => leadTestEnv(binDir),
     log: () => {},
   });
   t.after(() => manager.stopAll());
@@ -356,9 +355,7 @@ test('Remote Lead end-to-end over real Node reverse channel: node-first settleme
   const binDir = join(f.dir, 'bin-e2e');
   mkdirSync(binDir, { recursive: true });
   const script = writeSyntheticClaudeScript(binDir, canonicalLines('sess-remote-e2e'));
-  const claudeBin = join(binDir, 'claude');
-  writeFileSync(claudeBin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 'utf8');
-  chmodSync(claudeBin, 0o755);
+  writeShim(binDir, 'claude', script);
 
   const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, pollHoldMs: () => 5_000, commandTimeoutMs: () => 10_000, joinTtlMs: () => 60_000, gapSlackMs: () => 5_000, log: () => {} });
   const leadTurnAuth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: (id) => nodes.connected(id) });
@@ -395,7 +392,7 @@ test('Remote Lead end-to-end over real Node reverse channel: node-first settleme
     token: nodeToken,
     facts: { node_id: 'node-id-e2e', name: 'node-e2e', platform: process.platform, hostname: 'node-e2e.local' },
     procs: IDLE_PROCS,
-    lookupEnv: async () => ({ env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }, exclude: [] }),
+    lookupEnv: async () => ({ env: leadTestEnv(binDir), exclude: [] }),
     log: () => {},
   });
   const abort = new AbortController();
@@ -489,14 +486,14 @@ rl.on('line', (line) => {
   if (msg.method === 'initialize') { send({ id: msg.id, result: {} }); return; }
   if (msg.method === 'thread/start') {
     logRpc({ method: 'thread/start', threadId });
-    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } });
+    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: msg.params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' } } });
     return;
   }
   if (msg.method === 'thread/resume') {
     threadId = msg.params.threadId || threadId;
     resumedFrom = threadId;
     logRpc({ method: 'thread/resume', threadId });
-    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } });
+    send({ id: msg.id, result: { thread: { id: threadId }, model: 'codex-test', approvalPolicy: 'never', sandbox: msg.params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' } } });
     return;
   }
   if (msg.method === 'turn/interrupt') {
@@ -572,9 +569,7 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
   const codexServer = writeSyntheticCodexAppServer(f.dir, rpcLogPath);
   const binDir = join(f.dir, 'codex-bin');
   mkdirSync(binDir, { recursive: true });
-  const codexBin = join(binDir, 'codex');
-  writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "${codexServer}" "$@"\n`, 'utf8');
-  chmodSync(codexBin, 0o755);
+  writeShim(binDir, 'codex', codexServer);
 
   // 1) Worker baseline via codexAdapter.parse on matching codex exec --json lines
   const workerEvents = [
@@ -757,7 +752,7 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
     token: nodeToken,
     facts: { node_id: 'node-id-codex', name: 'node-codex', platform: process.platform, hostname: 'node-codex.local' },
     procs: IDLE_PROCS,
-    lookupEnv: async () => ({ env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }, exclude: [] }),
+    lookupEnv: async () => ({ env: leadTestEnv(binDir), exclude: [] }),
     log: () => {},
   });
   const abort = new AbortController();
@@ -914,6 +909,7 @@ test('Remote Lead contiguous cursor: fills [1,3]+[2,3] in order, marks mid-strea
     let pollIdx = 0;
     const fakeNodes = {
       connected: () => true,
+      supportsLeadTurns: () => true,
       reportedCapabilities: () => ({ controller_turns: true }),
       reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
       reportedIsolation: () => null,
@@ -1050,6 +1046,7 @@ test('Remote Lead terminal lock: first verified completed/failed/interrupted sur
     let remoteRef!: ReturnType<typeof createRemoteLeadTurns>;
     const fakeNodes = {
       connected: () => opts.connected?.() ?? true,
+      supportsLeadTurns: () => true,
       reportedCapabilities: () => ({ controller_turns: true }),
       reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
       reportedIsolation: () => null,
@@ -1426,6 +1423,7 @@ test('Remote Lead terminal lock: first verified completed/failed/interrupted sur
   const e2eCmds: string[] = [];
   const e2eNodes = {
     connected: () => true,
+    supportsLeadTurns: () => true,
     reportedCapabilities: () => ({ controller_turns: true }),
     reportedExecutors: () => ({ executors: [{ executor: 'claude', version: '2.1.332' }] }),
     reportedIsolation: () => null,

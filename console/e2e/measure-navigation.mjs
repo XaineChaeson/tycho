@@ -1,4 +1,5 @@
 // Measures the production bundle against a disposable ledger. Run after build:console.
+import './browser-policy.ts';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright';

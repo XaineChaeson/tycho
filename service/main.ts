@@ -1,4 +1,4 @@
-import { codexRouterCommand, geminiRouterCommand } from './router-commands.ts';
+import { routerCommand } from './router-commands.ts';
 import type {OutputCapacity} from '../shared/node-output.ts';
 import type { SseChangedPayload } from '../shared/contracts/sse.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -6,13 +6,10 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor } from '../adapters/access.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
-import { geminiBaseUrl } from '../adapters/gemini-provider.ts';
-import { launchOf } from '../node/launch.ts';
+import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
 import type { Adapter } from '../adapters/types.ts';
 import type { Wecom } from '../channels/wecom.ts';
 import { createWecom } from '../channels/wecom.ts';
@@ -147,6 +144,7 @@ const log = (line: string): void => console.error(`${new Date().toISOString()} $
 export interface ServiceOptions {
   dataDir: string;
   adapters?: Record<string, Adapter>;
+  modelFetch?: typeof fetch;
   dispatchIntervalMs?: number;
   watchIntervalMs?: number;
   // In place of the CLI the settings name: one with leading arguments, which a setting cannot hold.
@@ -494,7 +492,7 @@ export async function startService(options: ServiceOptions) {
       ledger,
       accounts,
       limitMs: () => settings.get('accounts.loginTimeoutMs'),
-      models: { executors: adapters, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
+      models: { executors: adapters, fetch: options.modelFetch, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
       cleanupMs: () => settings.get('accounts.loginCleanupMs'),
       settleMs: () => settings.get('accounts.loginSettleMs'),
       ...options.claudeLogin,
@@ -518,7 +516,7 @@ export async function startService(options: ServiceOptions) {
     // Backfill real masked email & subscription plan from stored Codex OAuth JWTs so existing
     // centralized accounts immediately display their true login identity without re-signing in.
     for (const acc of accounts.list()) {
-      if (acc.executor !== 'codex') continue;
+      if (!adapters[acc.executor]?.credentialLease) continue;
       try {
         const cred = accounts.credentialOf(acc.id);
         const lease = cred ? decodeCodexOAuthLease(cred.value) : undefined;
@@ -997,9 +995,8 @@ export async function startService(options: ServiceOptions) {
     const machineModels = (executor: string, loginId?: string) => accountMachineCatalog(executor, loginId ? ledger.loginState(loginId).identity : undefined,
       machines.list(), options.reportedExecutors ?? nodes.reportedExecutors, nodes.connected);
     const models = createModels({
-      ledger,
-      logins: () => logins.accounts(),
-      executors: adapters,
+      ledger, logins: () => logins.accounts(),
+      executors: adapters, fetch: options.modelFetch,
       token: (id) => accounts.credentialOf(id)?.value,
       notify,
       refreshMs: () => settings.get('models.refreshMs'),
@@ -1075,7 +1072,7 @@ export async function startService(options: ServiceOptions) {
       return 'quotaBlocked' in target || 'grantBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
-      const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
+      const none: Binding = { account: '', executor: LEGACY_ROUTER_EXECUTOR, tier: null, token: '', credentialRef: null, problem: null };
       // The one place the lead/project/global chain is written: service/router-binding.ts. The
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
@@ -1135,7 +1132,7 @@ export async function startService(options: ServiceOptions) {
 
     async function inspectNow(inUse?: RouterLaunch): Promise<ClaudeInspection> {
       const exec = inUse?.executor ?? binding().executor;
-      if (exec === 'codex' || exec === 'gemini') return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
+      if (!adapters[exec]?.display?.usesRouterCliSetting) return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
       if (inUse) {
         // The token the process was started with, if the ledger still names it: the
         // number is what says whether the two are the same one. A number whose file is
@@ -1184,14 +1181,14 @@ export async function startService(options: ServiceOptions) {
     const routerSaved = (): RouterSetup => {
       const { account, executor, tier, credentialRef } = binding();
       let cliPath: string | null = null;
-      if (executor === 'codex') {
-        try { cliPath = launchOf(['codex'], process.env).found ?? null; } catch { /* The Router reports its launch error. */ }
-      } else if (executor === 'gemini') {
-        try { cliPath = launchOf(['agy'], process.env, process.platform, { places: geminiAdapter.installs }).found ?? null; } catch { /* The Router reports its launch error. */ }
+      if (adapters[executor]?.display?.usesRouterCliSetting) {
+        cliPath = options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null;
+      } else {
+        try { cliPath = routerCommand(executor).found ?? null; } catch { /* Launch surfaces command errors. */ }
       }
       return {
         executor,
-        cli: executor === 'codex' || executor === 'gemini' ? cliPath : options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null,
+        cli: cliPath,
         account: account === '' ? '' : shownAccount(account), token: credentialRef !== null, tier,
       };
     };
@@ -1208,11 +1205,14 @@ export async function startService(options: ServiceOptions) {
       if (problem) throw new RouterUnavailable(problem + '。' + fix);
       const hostId = ledger.hostMachine();
       const hostExecVersion = hostId ? reported(hostId, executor)?.version ?? null : null;
-      if (executor === 'codex') {
-        const found = codexRouterCommand();
+      const adapter = adapters[executor];
+      if (!adapter?.lead || !isRouterExecutor(executor)) throw new RouterUnavailable('执行器不能担任负责人');
+      if (!adapter.display?.usesRouterCliSetting) {
+        const found = routerCommand(executor);
+        const baseUrl = account ? adapter.providerBaseUrl?.(accounts.get(account)?.provider) : undefined;
         let leasedToken = token;
         let leaseExpiresAt: number | undefined;
-        if (account !== '' && credentialRef !== null) {
+        if (adapter.credentialLease && account !== '' && credentialRef !== null) {
           const leased = await codexAuth.lease(account);
           if (!leased || leased.ref !== credentialRef) {
             throw new RouterUnavailable(`账号 ${shownAccount(account)} 的 Codex 登录已失效或暂时无法刷新。${fix}`);
@@ -1221,28 +1221,11 @@ export async function startService(options: ServiceOptions) {
           const parsedLease = decodeCodexOAuthLease(leasedToken);
           if (parsedLease) leaseExpiresAt = codexAccessExpiryMs(parsedLease.access_token);
         }
-        return { claude: [found.command, ...found.args], path: found.found, executor: 'codex',
+        return { claude: [found.command, ...found.args], path: found.found, executor, ...(baseUrl ? { baseUrl } : {}),
           ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
           account, accountName: logins.get(account)?.name,
           ...identity, ...(leasedToken ? { token: leasedToken } : {}), ...(credentialRef === null ? {} : { credentialRef }),
           ...(leaseExpiresAt === undefined ? {} : { leaseExpiresAt }), ...(tier === null ? {} : { tier }) };
-      }
-      if (executor === 'gemini') {
-        const found = geminiRouterCommand();
-        const baseUrl = account !== '' ? geminiBaseUrl(accounts.get(account)?.provider) : undefined;
-        return {
-          claude: [found.command, ...found.args],
-          path: found.found,
-          executor: 'gemini',
-          ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
-          account,
-          accountName: logins.get(account)?.name,
-          ...identity,
-          ...(token ? { token } : {}),
-          ...(baseUrl ? { baseUrl } : {}),
-          ...(credentialRef === null ? {} : { credentialRef }),
-          ...(tier === null ? {} : { tier }),
-        };
       }
       const found = await inspectBinding(selected);
       if (!found.command) throw new RouterUnavailable(`${found.problem}。装好 Claude Code 或填上它的路径：${ROUTER_FIX}`);
@@ -1253,7 +1236,7 @@ export async function startService(options: ServiceOptions) {
       }
       return {
         claude: found.command,
-        executor: 'claude',
+        executor,
         ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
         ...identity,
         ...(found.path ? { path: found.path } : {}),
@@ -1309,11 +1292,11 @@ export async function startService(options: ServiceOptions) {
       const executor = target.executor;
       const held = target.account_id ? logins.get(target.account_id) : undefined;
       const managed = held && !held.machine;
-      const credential = managed ? (executor === 'codex' ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
+      const credential = managed ? (adapters[executor]?.credentialLease ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
       if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
       const tier = held && routerModelTier(held, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []);
       if (target.model_view?.selection && !tier) throw new RouterUnavailable('所选模型或强度不可用');
-      const baseUrl = managed && executor === 'gemini' ? geminiBaseUrl(accounts.get(held.id)?.provider) : undefined;
+      const baseUrl = managed ? adapters[executor]?.providerBaseUrl?.(accounts.get(held.id)?.provider) : undefined;
       return {
         claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
         accountName: target.account_name ?? undefined, target, modelSelection: target.model_view?.selection ?? undefined,
@@ -1386,7 +1369,7 @@ export async function startService(options: ServiceOptions) {
       },
       // Only the recorded local registration identifies this host's own login. With no
       // binding, the context records its display name without inventing a login reference.
-      hostLogin: () => { const machine = ledger.hostMachine(); return machine == null ? null : ledger.getMachineLogin(machine, 'claude')?.id ?? null; },
+      hostLogin: () => { const machine = ledger.hostMachine(); return machine == null ? null : ledger.getMachineLogin(machine, LEGACY_ROUTER_EXECUTOR)?.id ?? null; },
       verifyAccountAuth: (account, ref) => codexAuth.verifyCredential(account, ref),
       publish: stream.publish,
       observer,
@@ -1644,11 +1627,13 @@ export async function startService(options: ServiceOptions) {
     });
 
     // The Router is read once per check: the login asked about is that reading's process.
-    async function checkCodexRouter(login: Binding): Promise<Pick<DoctorCheck, 'level' | 'text'> | undefined> {
-      if (login.executor !== 'codex' || login.problem) return undefined;
-      try { codexRouterCommand(); }
+    async function checkRouter(login: Binding): Promise<Pick<DoctorCheck, 'level' | 'text'> | undefined> {
+      const adapter = adapters[login.executor];
+      if (login.problem || adapter?.display?.usesRouterCliSetting) return undefined;
+      try { routerCommand(login.executor); }
       catch (error) { return { level: 'fail', text: (error as Error).message }; }
 
+      if (!adapter?.credentialLease) return adapter?.loginHealth?.(login.credentialRef !== null);
       const account = accounts.get(login.account);
       if (!account || !codexAuth.quotaReader.canRead(account)) {
         return { level: 'warn', text: '已找到 Codex 命令，尚无可查询的托管 OAuth 授权' };
@@ -1668,21 +1653,10 @@ export async function startService(options: ServiceOptions) {
       return { level: 'ok', text: 'Codex 命令可用，托管授权已通过额度查询验证' };
     }
 
-    function checkGeminiRouter(login: Binding): Pick<DoctorCheck, 'level' | 'text'> | undefined {
-      if (login.executor !== 'gemini' || login.problem) return undefined;
-      try { geminiRouterCommand(); }
-      catch (error) { return { level: 'fail', text: (error as Error).message }; }
-      if (login.credentialRef !== null) {
-        return { level: 'ok', text: 'agy 命令可用，使用托管 Gemini API 密钥' };
-      }
-      return { level: 'warn', text: '已找到 agy 命令，本机 Gemini 登录状态将在处理消息时核验（未登录可在本机运行 agy acp --login）' };
-    }
-
     const selfCheck = async (): Promise<DoctorCheck[]> => {
       const router = session.status();
       const login = binding();
-      const codexHealth = await checkCodexRouter(login);
-      const geminiHealth = checkGeminiRouter(login);
+      const health = await checkRouter(login);
       return doctor({
         dataDir,
         settings,
@@ -1695,8 +1669,7 @@ export async function startService(options: ServiceOptions) {
           // Why the binding cannot be started, said as itself: with one, the check is that
           // reason and nothing else (docs/design/native-login.md §2).
           problem: login.problem,
-          ...(codexHealth ? { codexHealth } : {}),
-          ...(geminiHealth ? { geminiHealth } : {}),
+          ...(health ? { health } : {}),
         },
         // Logins expected to run out, as the ledger reads them from the executors' own
         // declarations: the same derivation the expiry notices are made from.
@@ -1838,7 +1811,7 @@ export async function startService(options: ServiceOptions) {
         if (isExternalSnapshot(snapshot)) return null;
         const adapter = adapters[snapshot.executor ?? ''];
         if (!adapter?.credential || run.login_id === null) return null;
-        const held = snapshot.executor === 'codex'
+        const held = adapter.credentialLease
           ? await codexAuth.lease(run.login_id)
           : accounts.credentialOf(run.login_id);
         // The same guard the Runner applies before a start: a token the owner replaced

@@ -489,6 +489,7 @@
   "sh.dispatchSlots.perm.readOnly": "只读模式",
   "sh.dispatchSlots.perm.codexFullAuto": "完全授权（免审批 · 跨机一致）",
   "sh.dispatchSlots.perm.codexInherit": "跟随各机 ~/.codex/config.toml",
+  "sh.dispatchSlots.perm.unknown": "权限未确认",
   "sh.dispatchSlots.perm.executorDefault": "执行器默认权限",
   "sh.codexLogin.state.starting": "正在启动登录",
   "sh.codexLogin.state.waiting": "等你输入设备码授权",

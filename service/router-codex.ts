@@ -8,7 +8,7 @@ import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexO
 import { codexAmbientArgs, codexCredentialStoreArgs, codexItemEvents } from '../adapters/codex.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
-type Config = { argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
+type Config = { localAccess?: 'readonly' | 'controller'; argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
 type Json = Record<string, any>;
 
 function imageExtension(mediaType: string): string {
@@ -281,9 +281,12 @@ async function main(): Promise<void> {
       developerInstructions: config.prompt,
       ...(config.model ? { model: config.model } : {}),
       approvalPolicy: 'never',
-      sandbox: 'danger-full-access',
+      sandbox: config.localAccess === 'controller' ? 'danger-full-access' : 'read-only',
       config: threadConfig,
     });
+    if (config.localAccess !== 'controller' && (thread?.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false)) {
+      throw new Error('thread policy verification failed');
+    }
     threadId = thread?.thread?.id;
     if (!threadId || (config.resume && threadId !== config.resume)) throw new Error('thread policy verification failed');
     if ((config.model && thread.model && thread.model !== config.model)

@@ -9,6 +9,8 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 A machine name can be reused. Dispatch also checks the registration recorded on the task. Each queued input keeps the choice made at acceptance. Changing the default affects future inputs. Missing probe data from an older node cannot establish that a tool is absent or authorize repair.
 
+The permission summary describes configuration. If the executor or mode is unconfirmed, do not assume that the task can run without approval. Check the account settings, project grants and permissions on the target machine.
+
 ## Scope comes first
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
@@ -48,6 +50,8 @@ The account list shows the route type and gateway balance. Select the account na
 <span id="step-router"></span>
 
 ## What the Router runs on
+
+The host checks the registered executor’s permissions for tasks, reviews, lead conversations and side questions separately. It rechecks task permissions after machine selection and before launch. An unsupported side question stops without switching executors. Read-only leads must restrict local tools. Direct access on a remote machine requires your grant and support from both the executor and the node. External messages stay read-only. Native reads also require host trust, a fresh probe from the current boot and a verified sandbox. Missing isolation evidence blocks the native process.
 
 DeepSeek Harness (dsh) is available for Worker tasks only. In isolated tests of `0.2.2-rc.5`, ACP returned the same error for simulated login, quota and rate-limit failures. Headless could report completion after a required tool server failed to start. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines. [Protocol recordings and reproduction](https://github.com/XaineChaeson/tycho/blob/main/docs/spike/dsh-lead-protocol.md)
 

@@ -300,6 +300,7 @@ export interface ProviderDeclaration {
 }
 
 export interface Adapter {
+  lead?: import('./lead-launch.ts').LeadDriver;
   // Public version authority for the CLI installed by this adapter, when available.
   upstreamNpmPackage?: string;
   // Roughly how many days a token this executor's account holds lasts, where the vendor says
@@ -336,6 +337,15 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  roles: { worker: boolean; review: boolean; lead: boolean; sideAsk: boolean };
+  leadAccess: { readonlyEnforcement: 'tool_sandbox' | 'none'; controllerSupported: boolean };
+  tierFileName?: string;
+  credentialLease?: 'codex_oauth';
+  providerBaseUrl?: (provider: Provider | undefined) => string | undefined;
+  loginHealth?: (managed: boolean) => { level: 'ok' | 'warn'; text: string };
+  workerInject?: (input: {
+    argv: string[]; scratchDir: string; command: string; args: string[]; env: Record<string, string>;
+  }) => () => void;
   // A billing key may span several users or workspaces. Without a refinement
   // only a probe's opaque quota owner can identify a router subscription.
   subscriptionIdentity?(identity: ExecutorIdentity): boolean;
@@ -443,6 +453,19 @@ export interface Adapter {
   // list stays empty and the console's form takes a model typed by hand.
   listModels?: (context: { token?: string }) => ModelQuery;
 
+  sideAsk?: import('./side-ask.ts').SideAskDriver;
+  checkRouterTier?: (tier: Tier) => string | undefined;
+  usage?: { cumulativeOnResume: boolean };
+  identity?: { groupingPolicy: 'account' | 'route_strict' };
+  display?: {
+    displayName: string;
+    loginHint: string;
+    allowsAmbientRouterFallback: boolean;
+    fallbackOrder: number;
+    cliLabel?: string;
+    usesRouterCliSetting?: boolean;
+  };
+
   launch(turn: Turn): Launch;
   resume(turn: Turn): Launch;
   // For display only: a line it cannot read yields nothing and never changes a Run.
@@ -456,5 +479,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'isolation' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'roles' | 'accountLogin' | 'canRoute' | 'routerSteer' | 'isolation' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

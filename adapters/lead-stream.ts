@@ -1,8 +1,7 @@
 // Shared stream-json parsing and framing helpers for both Local Leads (`service/session-host.ts`)
 // and Remote Leads (`node/lead-turn.ts`). Single source of truth for context token sizing,
 // adapter-based usage/quota/cause extraction, and stdin user/steer lines.
-import { claudeAdapter } from './claude.ts';
-import type { Usage } from './types.ts';
+import type { Usage, NormalizedEvent } from './types.ts';
 
 export type LeadUserContentBlock =
   | { type: 'text'; text: string }
@@ -15,15 +14,15 @@ export function leadContextSize(usage: unknown): number | undefined {
   return typeof fresh === 'number' && Number.isFinite(fresh) ? parts.reduce((sum, each) => sum + each, 0) : undefined;
 }
 
-export const leadCauseOf = (line: string, cause: string): boolean =>
-  claudeAdapter.parse(line).some((event) => event.kind === 'diagnostic' && event.cause === cause);
+export const leadCauseOf = (events: readonly NormalizedEvent[], cause: string): boolean =>
+  events.some((event) => event.kind === 'diagnostic' && event.cause === cause);
 
-export function leadQuotaFigures(line: string): { window: string; used: number; resetsAt: string | null }[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'quota' ? [{ window: each.window, used: each.used, resetsAt: each.resetsAt }] : []));
+export function leadQuotaFigures(events: readonly NormalizedEvent[]): { window: string; used: number; resetsAt: string | null }[] {
+  return events.flatMap((each) => (each.kind === 'quota' ? [{ window: each.window, used: each.used, resetsAt: each.resetsAt }] : []));
 }
 
-export function leadTurnUsage(line: string): Usage[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'usage' ? each.usage : []));
+export function leadTurnUsage(events: readonly NormalizedEvent[]): Usage[] {
+  return events.flatMap((each) => (each.kind === 'usage' ? each.usage : []));
 }
 
 export const leadUserLine = (content: string | readonly LeadUserContentBlock[]): string =>

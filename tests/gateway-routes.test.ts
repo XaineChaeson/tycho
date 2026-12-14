@@ -10,9 +10,8 @@
 // listener; a login credential leaking through Referer; pages missing outside; or a
 // file catalog read extending a session or writing any other state on the host.
 import './guard.ts';
-import './guard.ts';
 import assert from 'node:assert/strict';
-import { networkInterfaces } from 'node:os';
+import { Server } from 'node:net';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { consoleApp, LOGIN_TOKEN, SHUTDOWN_TOKEN, TOOL_TOKEN } from './console-helpers.ts';
@@ -664,11 +663,13 @@ test('the outside listener answers on this machine alone, and says so when its p
   await assert.rejects(app.http.outside.listen(app.port), /对外入口的端口 \d+ 被别的程序占着/);
   // The failed attempt took the old listener down with it; a new one comes up as asked.
   await assert.rejects(fetch(`${out.url}/login`));
+  const listen = t.mock.method(Server.prototype, 'listen');
   const port = await app.http.outside.listen(0);
   assert.equal((await fetch(`http://127.0.0.1:${port}/login`)).status, 200);
-  // Only the loopback answers: nothing reaches it from another machine but through the gateway.
-  const address = Object.values(networkInterfaces()).flat().find((each) => each?.family === 'IPv4' && !each.internal)?.address;
-  if (address) await assert.rejects(fetch(`http://${address}:${port}/login`), '对外入口只绑 127.0.0.1');
+  // Check the actual bound address even when the test environment has no external interface.
+  const listener = listen.mock.calls.at(-1)?.this as Server;
+  assert.deepEqual(listener.address(), { address: '127.0.0.1', family: 'IPv4', port });
+  listen.mock.restore();
   await app.http.outside.close();
   await assert.rejects(fetch(`http://127.0.0.1:${port}/login`));
   assert.equal((await app.get('/api/state')).status, 200, '对内的不受影响');

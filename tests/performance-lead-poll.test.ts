@@ -31,6 +31,7 @@ test('status telemetry classifies valid replies, protocol damage and preflight s
   let sent = 0;
   const nodes: typeof real = {
     ...real,
+    supportsLeadTurns: () => true,
     connected() {
       if (outcomes[next] !== 'preflight_disconnected') return true;
       next += 1;

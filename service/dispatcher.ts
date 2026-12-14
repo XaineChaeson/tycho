@@ -1,3 +1,4 @@
+import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
 import { matchesTaskPin } from './task-machine-pin.ts';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
@@ -379,21 +380,13 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function defaultExecutionRequest(origin: RequestOrigin, sessionOrigin: RequestOrigin | null): ExecutionRequestSnapshot {
-    if (origin === 'external') {
-      return parseExecutionRequestSnapshot({
-        origin: 'external',
-        sessionOrigin,
-        requestedCapabilities: ['read_query'],
-        nativeReadonlyTools: false,
-        hasTypedQueryFallback: true,
-      });
-    }
+    const external = origin === 'external';
     return parseExecutionRequestSnapshot({
       origin,
       sessionOrigin,
-      requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
+      requestedCapabilities: external ? ['read_query'] : ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
       nativeReadonlyTools: false,
-      hasTypedQueryFallback: false,
+      hasTypedQueryFallback: external,
     });
   }
 
@@ -421,7 +414,7 @@ export function createDispatcher(options: DispatcherOptions) {
       nodeId: machine.nodeId,
       capabilities: options.reportedIsolation?.(machine.id) ?? null,
       trust: machine.externalIsolationTrust ?? null,
-      adapterIsolation: executors[login.executor]?.isolation ?? null,
+      adapterIsolation: executorIsolationCapability(login.executor, executors),
       now,
     });
     return { request, auth };
@@ -669,6 +662,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // where it is and later rounds ask again. A machine's own login goes only where that
   // machine still reports itself signed in; an account's token goes with the round.
   function fittingMachines(login: Login, task: TaskRow, requireOutput = true, managedFetch = needsManagedFetch(task)): Machine[] {
+    if (workerRoleError(executors, login.executor, task.review_of_json != null)) return [];
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
     const source = snapshotSourceFor(task, pinOf(task));
@@ -1234,6 +1228,7 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!sending() || options.connected?.(machine.id) === false || !options.outputReady?.(machine.id)
       || options.releaseDraining?.(machine.id) || options.protocolRefusal?.(machine.id)) return 'raced';
     const latest = authorizeMachineForTask(task, machine, login, source).auth;
+    if (workerRoleError(executors, login.executor, task.review_of_json != null)) return 'raced';
     if (latest.decision !== finalAuth.decision || latest.profile?.bootId !== finalAuth.profile?.bootId) return 'raced';
     return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth, batchFp);
   }

@@ -32,7 +32,7 @@ import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
-import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
+import { createLeadTurnManager, leadForCommand, type CustomLeadTurnRunner } from './lead-turn.ts';
 import {
   createNodeIsolationProbe,
   type IsolatedSandboxBackend,
@@ -956,22 +956,13 @@ export function createClient(options: ClientOptions) {
         return updates.execute(command);
       }
       case 'lead_turn_start': {
-        if (handingOver) {
-          return {
-            started: false,
-            turn_id: command.turn_id,
-            pid: null,
-            not_started_phase: 'launch',
-            error: '本机正在交回 systemd 托管，暂不启动分管回合',
-          };
-        }
+        const refuse = (not_started_phase: 'launch' | 'executor', error: string) =>
+          ({ started: false, turn_id: command.turn_id, pid: null, not_started_phase, error });
+        if (handingOver) return refuse('launch', '本机正在交回 systemd 托管，暂不启动分管回合');
+        try { leadForCommand(command, options.backend === undefined); }
+        catch (err) { return refuse('executor', String(err)); }
         if (updates.blocking(command.executor)) {
-          return {
-            started: false,
-            turn_id: command.turn_id,
-            pid: null,
-            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`,
-          };
+          return refuse('executor', `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`);
         }
         return updates.duringStart(command.executor, async () => {
           const starting = new AbortController();

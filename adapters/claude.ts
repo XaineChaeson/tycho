@@ -1,3 +1,5 @@
+import { claudeSideAsk } from './side-ask.ts';
+import { claudeWorkerMcp } from './worker-mcp.ts';
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
@@ -721,7 +723,86 @@ function createClaudeResultReader(limits?: ResultLimits): ResultReader {
   }, limits);
 }
 
+export function parseLeadStreamJson(text: string): NormalizedEvent[] {
+  const line = parseLine(text);
+  const limits = rateLimitInfo(line);
+  if (limits) return quotaEvents(limits);
+  switch (line?.type) {
+    case 'stream_event':
+      return streamEvents(line);
+    // Text comes from the deltas above; here it would show twice.
+    case 'assistant':
+      return contentOf(line)
+        .filter((block) => block.type === 'tool_use')
+        .map((block) => ({ kind: 'tool.start', id: block.id, ...callOf(block) }));
+    case 'user':
+      return endsOf(line);
+    // Synthetic/SDK boundary (`tool_progress`): not yet recorded in real CLI fixtures under
+    // `tests/fixtures/claude/`; accepts only public progress fields without inventing tool starts.
+    case 'tool_progress': {
+      const id = typeof line.tool_use_id === 'string' && line.tool_use_id.trim() !== '' ? line.tool_use_id.trim() : undefined;
+      const name = typeof line.tool_name === 'string' && line.tool_name.trim() !== '' ? line.tool_name.trim() : undefined;
+      const elapsedSeconds = typeof line.elapsed_time_seconds === 'number' && Number.isFinite(line.elapsed_time_seconds) && line.elapsed_time_seconds >= 0
+        ? line.elapsed_time_seconds
+        : undefined;
+      const rawText = typeof line.status === 'string' ? line.status
+        : typeof line.message === 'string' ? line.message
+          : typeof line.progress === 'string' ? line.progress
+            : undefined;
+      const text = rawText !== undefined && rawText.trim() !== '' ? rawText.trim() : undefined;
+      if (id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) return [];
+      return [{
+        kind: 'tool.progress',
+        ...(id === undefined ? {} : { id }),
+        ...(name === undefined ? {} : { name }),
+        ...(text === undefined ? {} : { text }),
+        ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
+      }];
+    }
+    case 'system':
+      if (line.subtype !== 'api_retry') return [];
+      // The turn is alive and trying again; `error` is the CLI's code for why.
+      return [
+        {
+          kind: 'diagnostic',
+          level: 'recovering',
+          message: String(line.error ?? ''),
+          ...(typeof line.attempt === 'number' ? { attempt: line.attempt } : {}),
+          ...(typeof line.max_retries === 'number' ? { maxRetries: line.max_retries } : {}),
+        },
+      ];
+    case 'result':
+      return resultEvents(line);
+    default:
+      return [];
+  }
+}
+
 export const claudeAdapter: Adapter = {
+  lead: {
+    locateCommand: () => [claudeAdapter.probe!.command],
+    credentialEnvVar: () => claudeAdapter.credential!({}).variable,
+    parseLine: parseLeadStreamJson,
+    buildLaunch(input) {
+      const [command, ...prefix] = input.argv;
+      const base = Object.fromEntries(Object.entries(input.env)
+        .filter(([key]) => !/^(?:CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_.*|CLAUDE_CONFIG_DIR)$/i.test(key)));
+      const env: NodeJS.ProcessEnv = {
+        ...claudeAmbientEnv(base), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1',
+      };
+      if (input.token) env[claudeAdapter.credential!({}).variable] = input.token;
+      const readonly = input.access === 'readonly';
+      return {
+        command, env, config: { mcpServers: { tycho: input.proxy } }, writeSettings: true,
+        args: claudeRouterArgs({
+          prefix: readonly ? [...prefix, '--tools', 'Read,Grep,Glob', '--strict-mcp-config'] : prefix,
+          settingsPath: input.settingsPath, mcpConfigPath: input.mcpConfigPath, systemPrompt: input.prompt,
+          sessionId: input.marker, resume: input.resume,
+          ...(readonly ? { disallowedTools: 'Bash,Edit,Write,NotebookEdit,PowerShell,MultiEdit' } : {}),
+        }),
+      };
+    },
+  },
   upstreamNpmPackage: '@anthropic-ai/claude-code',
   // A long-lived token from `claude setup-token` is about a year (docs/design/native-login.md
   // §2, ruling L). The vendor gives no exact date, so this is what an estimate rests on.
@@ -734,7 +815,11 @@ export const claudeAdapter: Adapter = {
   // `claude setup-token` signs in on Claude's own page and prints a token that lasts
   // (docs/design/native-login.md). That is the one way in: a token is never typed into a page.
   accountLogin: ['page'],
-  canRoute: true,
+  roles: { worker: true, review: true, lead: true, sideAsk: true },
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: true },
+  get canRoute() { return this.roles.lead && this.lead != null; },
+  tierFileName: 'tier.json',
+  workerInject: claudeWorkerMcp,
   // A managed token may report an organization header shared by many users.
   subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
     !!quotaOwner || (!!organizationId && /^(pro|max)$/i.test(planLabel ?? '')),
@@ -836,6 +921,14 @@ export const claudeAdapter: Adapter = {
   },
   // A settings file is what the CLI reads; the form edits its model and effort level and
   // leaves every other setting of the text as it was written.
+  sideAsk: claudeSideAsk(claudeAmbientEnv),
+  display: {
+    displayName: 'Claude', cliLabel: 'Claude Code', usesRouterCliSetting: true,
+    loginHint: '在这台电脑上以运行服务的用户重新登录 Claude（运行 claude），然后到“设置 › 负责人”点“重启负责人”',
+    allowsAmbientRouterFallback: true, fallbackOrder: 0,
+  },
+  usage: { cumulativeOnResume: false },
+  identity: { groupingPolicy: 'account' },
   tierForm: { ...SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.
@@ -858,60 +951,7 @@ export const claudeAdapter: Adapter = {
     return command(turn, ['--resume', turn.sessionRef]);
   },
 
-  parse(text) {
-    const line = parseLine(text);
-    const limits = rateLimitInfo(line);
-    if (limits) return quotaEvents(limits);
-    switch (line?.type) {
-      case 'stream_event':
-        return streamEvents(line);
-      // Text comes from the deltas above; here it would show twice.
-      case 'assistant':
-        return contentOf(line)
-          .filter((block) => block.type === 'tool_use')
-          .map((block) => ({ kind: 'tool.start', id: block.id, ...callOf(block) }));
-      case 'user':
-        return endsOf(line);
-      // Synthetic/SDK boundary (`tool_progress`): not yet recorded in real CLI fixtures under
-      // `tests/fixtures/claude/`; accepts only public progress fields without inventing tool starts.
-      case 'tool_progress': {
-        const id = typeof line.tool_use_id === 'string' && line.tool_use_id.trim() !== '' ? line.tool_use_id.trim() : undefined;
-        const name = typeof line.tool_name === 'string' && line.tool_name.trim() !== '' ? line.tool_name.trim() : undefined;
-        const elapsedSeconds = typeof line.elapsed_time_seconds === 'number' && Number.isFinite(line.elapsed_time_seconds) && line.elapsed_time_seconds >= 0
-          ? line.elapsed_time_seconds
-          : undefined;
-        const rawText = typeof line.status === 'string' ? line.status
-          : typeof line.message === 'string' ? line.message
-            : typeof line.progress === 'string' ? line.progress
-              : undefined;
-        const text = rawText !== undefined && rawText.trim() !== '' ? rawText.trim() : undefined;
-        if (id === undefined && name === undefined && text === undefined && elapsedSeconds === undefined) return [];
-        return [{
-          kind: 'tool.progress',
-          ...(id === undefined ? {} : { id }),
-          ...(name === undefined ? {} : { name }),
-          ...(text === undefined ? {} : { text }),
-          ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
-        }];
-      }
-      case 'system':
-        if (line.subtype !== 'api_retry') return [];
-        // The turn is alive and trying again; `error` is the CLI's code for why.
-        return [
-          {
-            kind: 'diagnostic',
-            level: 'recovering',
-            message: String(line.error ?? ''),
-            ...(typeof line.attempt === 'number' ? { attempt: line.attempt } : {}),
-            ...(typeof line.max_retries === 'number' ? { maxRetries: line.max_retries } : {}),
-          },
-        ];
-      case 'result':
-        return resultEvents(line);
-      default:
-        return [];
-    }
-  },
+  parse: parseLeadStreamJson,
 
   resultReader: createClaudeResultReader,
   result(stdout, exitCode, stderr) {

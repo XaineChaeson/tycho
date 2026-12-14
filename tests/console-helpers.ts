@@ -2,7 +2,7 @@ import './guard.ts';
 import type { TestContext } from 'node:test';
 import { join } from 'node:path';
 import { ADAPTERS } from '../adapters/all.ts';
-import type { NormalizedEvent } from '../adapters/types.ts';
+import type { Executors, NormalizedEvent } from '../adapters/types.ts';
 import type { Account } from '../runner/snapshot.ts';
 import type { RunRow } from '../service/ledger.ts';
 import type { Acceptor } from '../service/accept.ts';
@@ -49,6 +49,7 @@ export async function consoleApp(
     now?: () => number;
     dataDir?: string;
     f?: Fixture;
+    executors?: Executors;
     host?: string;
     toolToken?: string | undefined;
     keepaliveMs?: number;
@@ -109,14 +110,16 @@ export async function consoleApp(
   const machines = createMachines({ ledger: f.ledger });
   // The adapters the service really has: what an account may set, and which executors can
   // hold a login token, comes from them.
+  const executors = options.executors ?? ADAPTERS;
   const accounts = createAccounts({
     ledger: f.ledger,
-    executors: ADAPTERS,
-    credentialExecutors: Object.entries(ADAPTERS).filter(([, each]) => each.credential).map(([id]) => id),
-    routingExecutors: ['claude'],
+    executors,
+    credentialExecutors: Object.entries(executors).filter(([, each]) => each.credential).map(([id]) => id),
+    routingExecutors: options.executors
+      ? Object.entries(executors).filter(([, each]) => each.canRoute).map(([id]) => id) : ['claude'],
     dataDir: f.dir,
   });
-  const logins = createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS });
+  const logins = createLogins({ ledger: f.ledger, accounts, executors });
   const stream = createStream({ keepaliveMs: options.keepaliveMs });
   const runEvents = new Map<string, NormalizedEvent[]>();
   const runListeners = new Map<string, Set<(event: NormalizedEvent, index: number) => void>>();
