@@ -15,6 +15,14 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
 
+## v1.7.0
+
+**Changes apply to future inputs.** Chat and task inputs keep the selection accepted with each request. If another window changes it, review the new choice before sending again. Your draft and attachments stay in place. Late replies from an earlier attempt cannot replace the final answer.
+
+**Run work on the sending computer.** Desktop 0.2.6 separates sign-in from local execution permission. Revoking a device or replacing its registration prevents dispatch to a machine with the same name. Check uncertain repair receipts on the original node to avoid a second installation.
+
+**Upgrading from v1.6.5.** [Rehearse ledger 71 → 72](/tycho/en/how/operate-host/#step-system) and keep the full backup with its snapshot objects. Older hosts cannot open the new ledger.
+
 ## v1.6.5
 
 **Reuse a ZIP from an earlier task.** Even if the task was later abandoned and the original machine retired, an authorized lead can [save a registered file and attach it by ID](/tycho/en/how/trace-run/#reuse-file) while the Host still has it. Pick the successful run and full path to distinguish files with the same name. The copy survives cleanup of the original. A missing or changed copy puts the new task on hold before launch.

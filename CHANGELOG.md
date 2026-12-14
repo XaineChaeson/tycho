@@ -7,6 +7,12 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.0]
+
+- **Sessions and dispatch.** Chat and task inputs retain the selection accepted with each request. A conflicting change keeps the draft and attachments for review. A late reply from a previous attempt cannot replace the final answer. [#233](https://github.com/XaineChaeson/tycho/pull/233)
+- **Devices and recovery.** Desktop 0.2.6 separates sign-in from permission to run locally. Origin-bound work requires the original registration. Check an uncertain repair on the original node before attempting further changes.
+- **Upgrade from v1.6.5.** [Rehearse ledger 71 → 72](docs/guide/operations.md#v71-升到-v72) with an offline copy. Keep the full backup and snapshot objects. Protocol 7 still requires individual capabilities. Older hosts refuse v72. Preserve later writes and reconcile uncertain receipts before considering rollback.
+
 ## [1.6.5] - 2026-12-14
 
 - **Project files.** An authorized lead can save a successful run’s registered ZIP before cleanup, even after the task was abandoned or the machine retired. Attach the copy by ID. A missing or changed required copy puts the task on hold. [#212](https://github.com/XaineChaeson/tycho/pull/212)
