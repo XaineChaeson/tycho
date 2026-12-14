@@ -47,6 +47,41 @@ export function fallbackOriginForRow(row: Pick<MessageRow, 'channel' | 'created_
   return { kind: 'unknown', channel: row.channel, captured_at: row.created_at };
 }
 
+// Request-scoped lookup wrapper sharing only live DB lookup facts (`desktop_client`, `listMachines`,
+// `machineRange`) within a single read view render. Never caches `ResolvedMessageOrigin` (so every
+// input keeps its own `captured_at`, `channel`, `device_label`, `platform`, `via` and strict UID
+// verification), never persists across requests, and must not replace dispatch/recovery checks.
+export function createOriginLookupScope(deps: OriginLookupDeps): OriginLookupDeps {
+  const clients = new Map<string, ReturnType<Ledger['getDesktopClient']>>();
+  const ranges = new Map<string, ReturnType<Ledger['machineRange']>>();
+  let machines: MachineRecord[] | null = null;
+  return {
+    ledger: {
+      getDesktopClient(installId: string) {
+        if (clients.has(installId)) return clients.get(installId);
+        const record = deps.ledger.getDesktopClient(installId);
+        clients.set(installId, record);
+        return record;
+      },
+      listMachines() {
+        if (machines === null) machines = deps.ledger.listMachines();
+        return machines;
+      },
+      machineRange(scope) {
+        const key = scope.project_id === null ? '\0null' : scope.project_id;
+        if (ranges.has(key)) return ranges.get(key)!;
+        const range = deps.ledger.machineRange(scope);
+        ranges.set(key, range);
+        return range;
+      },
+      machineAllowedInRange(range, machine) {
+        return deps.ledger.machineAllowedInRange(range, machine);
+      },
+    },
+    isMachineConnected: deps.isMachineConnected,
+  };
+}
+
 export function resolveOriginForProject(
   origin: VerifiedOriginSnapshot,
   projectId: string | null | undefined,
@@ -451,13 +486,17 @@ export function hydrateTaskInputsWithOrigin(
   deps: OriginResolverDeps,
 ): (Omit<InputRow, 'origin_json' | 'worker_model_json'> & { sender_origin?: ResolvedMessageOrigin })[] {
   if (inputs.length === 0) return [];
-  const origins = deps.ledger.readTaskInputOrigins(taskId);
+  const hasOriginColumn = inputs.every((row) => Object.hasOwn(row, 'origin_json') && row.origin_json !== undefined);
+  const origins = hasOriginColumn
+    ? deps.ledger.readTaskInputOrigins(taskId, inputs)
+    : deps.ledger.readTaskInputOrigins(taskId);
+  const scopedDeps = createOriginLookupScope(deps);
   return inputs.map(({ origin_json: _origin, worker_model_json: _choice, ...input }) => {
     const snap = origins.get(input.id);
     if (!snap) return input;
     return {
       ...input,
-      sender_origin: resolveOriginForProject(snap, projectId, deps),
+      sender_origin: resolveOriginForProject(snap, projectId, scopedDeps),
     };
   });
 }

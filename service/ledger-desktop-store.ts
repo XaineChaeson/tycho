@@ -512,9 +512,14 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
     },
 
     // Reads v72 `input.origin_json` first; falls back read-only to pre-v72 `change` entries when NULL.
-    readTaskInputOrigins(taskId: string): Map<string, VerifiedOriginSnapshot> {
+    // Callers that already fetched full `InputRow` rows via `listInputs` may pass `existingRows` to
+    // avoid a redundant full scan of `input` while keeping identical null/malformed/legacy semantics.
+    readTaskInputOrigins(
+      taskId: string,
+      existingRows?: readonly { id: string; origin_json?: string | null }[],
+    ): Map<string, VerifiedOriginSnapshot> {
       const out = new Map<string, VerifiedOriginSnapshot>();
-      const rows = db.all<{ id: string; origin_json: string | null }>(
+      const rows = existingRows ?? db.all<{ id: string; origin_json: string | null }>(
         `SELECT id, origin_json FROM input WHERE task_id = ? ORDER BY rowid ASC`,
         taskId,
       );
