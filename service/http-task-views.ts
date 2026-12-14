@@ -54,7 +54,7 @@ interface TaskViewOptions {
     'listTaskSummaries' | 'listTasks' | 'loginState' | 'lostLimitReached' | 'placementOf' | 'placementsOf' |
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
-    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
+    'runExecutorsOf' | 'runModelsOf' | 'taskSourceView' | 'taskSourceViews'
   > & Parameters<typeof landableOf>[0];
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
@@ -251,18 +251,22 @@ export function createTaskViews(options: TaskViewOptions) {
     activeRuns?: ReadonlyMap<string, RunMetaRow>;
     runExecutors?: ReadonlyMap<string, string | null>;
     models?: ReadonlyMap<string, ExecutionModel>;
-    loginsById?: ReadonlyMap<string, Login | undefined>;
+    loginsById?: Map<string, Login | undefined>;
     machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
+  }
+
+  function loginOf(id: string, logins?: Map<string, Login | undefined>): Login | undefined {
+    if (logins?.has(id)) return logins.get(id);
+    const login = options.logins.get(id);
+    logins?.set(id, login);
+    return login;
   }
 
   // The logins of a page's rounds, each asked for once: reading one is three queries of its own,
   // so a listing never asks twice for the same one. Null for a round whose login is gone.
   function loginsOf(runs: readonly { login_id: string | null }[]): Map<string, Login | undefined> {
     const logins = new Map<string, Login | undefined>();
-    for (const run of runs) {
-      if (run.login_id === null || logins.has(run.login_id)) continue;
-      logins.set(run.login_id, options.logins.get(run.login_id));
-    }
+    for (const run of runs) if (run.login_id !== null) loginOf(run.login_id, logins);
     return logins;
   }
 
@@ -276,34 +280,32 @@ export function createTaskViews(options: TaskViewOptions) {
     return machines;
   }
 
-  // The executor of each of a page's rounds as the ledger's own fallback reads it, for the rounds
-  // whose login is gone: one read for the page. A round whose login is still there answers from
-  // the login, and one that recorded no executor says `null` without being read again.
-  function runExecutorsFor(
-    runs: readonly { id: string; login_id: string | null }[],
-    logins: ReadonlyMap<string, Login | undefined>,
-  ): Map<string, string | null> {
-    const orphaned = runs.filter((run) => run.login_id === null || logins.get(run.login_id) === undefined).map((run) => run.id);
-    return ledger.runExecutorsOf(orphaned);
-  }
-
   function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>, otherRounds: readonly string[] = []): PresentBatch {
     if (tasks.length === 0) {
       return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
     }
     const taskIds = tasks.map((task) => task.id);
     const latestAssignments = latest ?? ledger.latestRunAssignments(taskIds);
-    const runIds = [...latestAssignments.values()].map((run) => run.id);
-    const placements = ledger.placementsOf(runIds);
-    const resumableIds = ledger.resumableTaskIds(taskIds);
-    // The page's Tasks' pins and rounds, read once for the page rather than once per Task.
-    const sourceViews = ledger.taskSourceViews(tasks);
-    const activeRuns = ledger.activeRunsByTask(taskIds);
-    const loginsById = loginsOf([...latestAssignments.values()]);
-    const machinesById = machinesOf([...latestAssignments.values()]);
-    const runExecutors = runExecutorsFor([...latestAssignments.values()], loginsById);
-    const models = ledger.runModelsOf([...runIds, ...otherRounds]);
-    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById, models };
+    const latestRuns = [...latestAssignments.values()];
+    const runIds = [...latestRuns.map((run) => run.id), ...otherRounds];
+    const loginsById = loginsOf(latestRuns);
+    return {
+      latestAssignments,
+      placements: ledger.placementsOf(runIds),
+      resumableIds: ledger.resumableTaskIds(taskIds),
+      // The page's Tasks' pins and rounds, read once for the page rather than once per Task.
+      sourceViews: ledger.taskSourceViews(tasks),
+      activeRuns: ledger.activeRunsByTask(taskIds),
+      // The executor of each of a page's rounds as the ledger's own fallback reads it, for the rounds
+      // whose login is gone: one read for the page. A round whose login is still there answers from
+      // the login, and one that recorded no executor says `null` without being read again.
+      runExecutors: ledger.runExecutorsOf(
+        latestRuns.filter((run) => run.login_id === null || loginsById.get(run.login_id) === undefined).map((run) => run.id),
+      ),
+      loginsById,
+      machinesById: machinesOf(latestRuns),
+      models: ledger.runModelsOf(runIds),
+    };
   }
 
   function assignmentOf(
@@ -328,9 +330,7 @@ export function createTaskViews(options: TaskViewOptions) {
     let placedBy: string | null = null;
 
     if (latestRun) {
-      const runLogin = latestRun.login_id
-        ? (batch?.loginsById !== undefined ? batch.loginsById.get(latestRun.login_id) : options.logins.get(latestRun.login_id))
-        : undefined;
+      const runLogin = latestRun.login_id ? loginOf(latestRun.login_id, batch?.loginsById) : undefined;
       loginName = runLogin?.name ?? latestRun.login_name ?? latestRun.login_id ?? null;
       // Login executor is immutable; only fall back to PK json_extract when the login was deleted.
       // A page read that fallback for all of its rounds at once, so the per-round read is only
@@ -348,9 +348,7 @@ export function createTaskViews(options: TaskViewOptions) {
         : (ledger.placementOf(latestRun.id) ?? null);
     } else {
       if (pinnedLoginId !== null) {
-        const pinnedLogin = batch?.loginsById !== undefined && batch.loginsById.has(pinnedLoginId)
-          ? batch.loginsById.get(pinnedLoginId)
-          : options.logins.get(pinnedLoginId);
+        const pinnedLogin = loginOf(pinnedLoginId, batch?.loginsById);
         loginName = pinnedLogin?.name ?? null;
         executor = pinnedLogin?.executor ?? null;
         machineName = pinnedLogin?.machine ?? null;
@@ -402,7 +400,7 @@ export function createTaskViews(options: TaskViewOptions) {
     const parsed = parseTaskPrefer((task as { prefer_json?: string | null }).prefer_json);
     const prefer = parsed === null
       ? null
-      : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
+      : { login_ids: parsed.login_ids.map((id) => loginOf(id, batch?.loginsById)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
     const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
       ...row } = task;
@@ -481,7 +479,7 @@ export function createTaskViews(options: TaskViewOptions) {
         active_review: activeReviewId,
         acceptance_handoff: acceptanceHandoff,
       } : {}),
-      ...(loginId === undefined ? {} : { login_name: loginId === null ? null : options.logins.get(loginId)?.name ?? '（已删除的登录）' }),
+      ...(loginId === undefined ? {} : { login_name: loginId === null ? null : loginOf(loginId, batch?.loginsById)?.name ?? '（已删除的登录）' }),
       ...(withPrefer ? { prefer } : {}),
     };
     if (task.state !== 'queued' && task.state !== 'needs_verification') return shown;
@@ -503,39 +501,38 @@ export function createTaskViews(options: TaskViewOptions) {
     };
   }
 
-  // The four narrow columns are the storage behind the usage report and a task card's executor,
-  // not a second report of the round: they are left out of this answer so that the ledger learning
-  // to file a run without reading its snapshot (schema v65) changes no response body.
-  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>, model: ExecutionModel | null) {
-    const snapshot = JSON.parse(snapshot_json);
-    const executorId = executorOf(snapshot) ?? null;
-    const request = snapshot.worker_model;
+  function runMetaView(
+    run: RunMetaRow,
+    batch: PresentBatch,
+    reports: ReturnType<Ledger['reportsOfRuns']>,
+    executor: string | null = (run.login_id ? batch.loginsById?.get(run.login_id)?.executor : undefined) ?? batch.runExecutors?.get(run.id) ?? null,
+  ) {
     return {
       ...run,
-      executor: executorId,
-      ...(request && executorId && { worker_receipt: {
-        executor: executorId, requested: modelFields(request.model, request.effort),
-        confirmed: model?.source === 'reported' ? modelFields(model.name, undefined) : {},
-      } }),
-      model,
-      resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
-      placed_by: ledger.placementOf(run.id) ?? null,
-      receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
-      report_files: reportFilesOf(run, ledger.runReport(run.id)),
-      error: runErrorView(run, (id) => options.logins.get(id)?.name),
-    };
-  }
-
-  function runMetaView(run: RunMetaRow, batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>) {
-    const runLogin = run.login_id ? batch.loginsById?.get(run.login_id) : undefined;
-    return {
-      ...run,
-      executor: runLogin?.executor ?? batch.runExecutors?.get(run.id) ?? null,
+      executor,
       model: batch.models?.get(run.id) ?? null,
       placed_by: batch.placements?.get(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
       report_files: reportFilesOf(run, reports.get(run.id)),
-      error: runErrorView(run, id => batch.loginsById?.has(id) ? batch.loginsById.get(id)?.name : options.logins.get(id)?.name),
+      error: runErrorView(run, id => loginOf(id, batch.loginsById)?.name),
+    };
+  }
+
+  // The four narrow columns are the storage behind the usage report and a task card's executor,
+  // not a second report of the round: they are left out of this answer so that the ledger learning
+  // to file a run without reading its snapshot (schema v65) changes no response body.
+  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: RunRow, batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>) {
+    const snapshot = JSON.parse(snapshot_json);
+    const executorId = executorOf(snapshot) ?? null;
+    const base = runMetaView(run, batch, reports, executorId);
+    const request = snapshot.worker_model;
+    return {
+      ...base,
+      ...(request && executorId && { worker_receipt: {
+        executor: executorId, requested: modelFields(request.model, request.effort),
+        confirmed: base.model?.source === 'reported' ? modelFields(base.model.name, undefined) : {},
+      } }),
+      resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
     };
   }
 
@@ -567,7 +564,7 @@ export function createTaskViews(options: TaskViewOptions) {
       .map(toProjectFileSummary);
   }
 
-  function dispatchInfoOf(task: TaskRow, runs: readonly RunRow[]): {
+  function dispatchInfoOf(task: TaskRow, runs: readonly RunRow[], loginsById?: Map<string, Login | undefined>): {
     latest_login: string | null;
     latest_machine: string | null;
     failover_note: string | null;
@@ -576,7 +573,7 @@ export function createTaskViews(options: TaskViewOptions) {
     const loginDisplay = (run: RunRow | undefined): string | null => {
       if (!run) return null;
       if (run.login_name) return run.login_name;
-      if (run.login_id) return options.logins.get(run.login_id)?.name ?? run.login_id;
+      if (run.login_id) return loginOf(run.login_id, loginsById)?.name ?? run.login_id;
       return null;
     };
     const isQuotaRun = (run: RunRow): boolean => {
@@ -655,12 +652,12 @@ export function createTaskViews(options: TaskViewOptions) {
     const family = [task, work, ...childrenRows];
     const childLatestMeta = ledger.latestRunsMeta(family.map(row => row.id));
     const childBatch = batchPresentContext(family, childLatestMeta, runs.map(run => run.id));
-    const reports = ledger.reportsOfRuns(childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []));
+    const reports = ledger.reportsOfRuns([...childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []), ...runs]);
     return {
       task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
       review: reviewView(task),
       landable: landableOf(ledger, task),
-      dispatch_info: dispatchInfoOf(task, runs),
+      dispatch_info: dispatchInfoOf(task, runs, childBatch.loginsById),
       automation: {
         router_busy: Boolean(projectRouter?.turn ?? (task.project_id === null ? routerStatus.turn : null)),
         resting_until,
@@ -678,7 +675,7 @@ export function createTaskViews(options: TaskViewOptions) {
           latest_run: latestMeta ? runMetaView(latestMeta, childBatch, reports) : null,
         };
       }),
-      runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
+      runs: runs.map(run => runView(run, childBatch, reports)),
       inputs: ledger.listInputs(taskId),
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
