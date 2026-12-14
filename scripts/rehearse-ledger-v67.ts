@@ -32,7 +32,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import { prepareSnapshot, type Account } from '../runner/snapshot.ts';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { isEntry } from '../service/entry.ts';

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { withFakeAdapters } from './wp2-fixture.ts';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import {
   authorizeNodeExecution,
   unsupportedNodeCapabilities,

@@ -4,7 +4,7 @@ import type { HttpOptions } from './http.ts';
 import { routerPreferences } from './router-accounts.ts';
 import { isSubscription, reportedSubscription, routerSubscriptions, subscriptionChoice } from './router-subscriptions.ts';
 import { freshRouterFacts } from './router-model.ts';
-import { isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
 

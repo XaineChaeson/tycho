@@ -1,4 +1,4 @@
-import { isolationForAdapter, workerRoleError } from '../adapters/all.ts';
+import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
 import {captureOf} from '../service/capture-result.ts';
 import {readCaptureResult} from './capture-result.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -715,13 +715,13 @@ export function createRunner(options: RunnerOptions) {
     });
   }
 
-  function authorizeForRun(snapshot: Snapshot, machine: Machine, adapter: Adapter): ExecutionAuthorization {
+  function authorizeForRun(snapshot: Snapshot, machine: Machine): ExecutionAuthorization {
     return authorizeNodeExecution({
       request: executionRequestOf(snapshot),
       nodeId: machine.nodeId,
       capabilities: options.reportedIsolation?.(machine.id) ?? null,
       trust: machine.externalIsolationTrust ?? null,
-      adapterIsolation: isolationForAdapter(adapter),
+      adapterIsolation: executorIsolationCapability(snapshot.executor, adapters),
       now,
     });
   }
@@ -1658,7 +1658,7 @@ export function createRunner(options: RunnerOptions) {
       const adapter = adapterOf(run);
       const initialMachine = machineOf(run);
       if (initialMachine) {
-        const preAuth = authorizeForRun(snapshotOf(run), initialMachine, adapter);
+        const preAuth = authorizeForRun(snapshotOf(run), initialMachine);
         if (preAuth.decision !== 'standard_trusted' && preAuth.decision !== 'isolated_native_readonly') {
           await withdrawUnisolated(preAuth);
           return;
@@ -1728,7 +1728,7 @@ export function createRunner(options: RunnerOptions) {
                 && (skillMachines === undefined ? skillRevisions(each.id) === preparedKnowledge
                   : skillMachines === null || skillMachines.includes(each.id))
                 && (() => {
-                  const rehostAuth = authorizeForRun(snapshot, each, adapter);
+                  const rehostAuth = authorizeForRun(snapshot, each);
                   return rehostAuth.decision === 'standard_trusted' || rehostAuth.decision === 'isolated_native_readonly';
                 })());
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
@@ -1779,7 +1779,7 @@ export function createRunner(options: RunnerOptions) {
         const placedMachine = machineOf(placed);
         if (!placedMachine) return await withdraw();
         if (!eligible() || adapters[executor] !== adapter) return await withdraw();
-        const launchAuth = authorizeForRun(snapshot, placedMachine, adapter);
+        const launchAuth = authorizeForRun(snapshot, placedMachine);
         if (launchAuth.decision !== 'standard_trusted' && launchAuth.decision !== 'isolated_native_readonly') {
           await withdrawUnisolated(launchAuth);
           return;

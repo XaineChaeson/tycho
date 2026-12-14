@@ -3,7 +3,7 @@ import type { ChatIssue, RouterModel } from '../shared/router-model.ts';
 import { routerModelPlan, freshRouterFacts } from './router-model.ts';
 import { hostExecutorAvailable, quotaTarget, rankedLogins } from './router-quota-target.ts';
 import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { inForce } from './settings.ts';
 import { t } from '../shared/i18n.ts';
@@ -251,7 +251,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const tierKey = isTierId(choice.tier) ? choice.tier : 'standard';
     const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
     const allowAmbient = ledger.getProject(projectId).login_mode === 'all';
-    const candidates: RemoteFallbackCandidate[] = Object.keys(ADAPTERS).filter(isRouterExecutor).map((exec) => {
+    const candidates: RemoteFallbackCandidate[] = [...new Set(report?.executors.map(row => row.executor))].filter(isRouterExecutor).map((exec) => {
       const st = report?.executors.find((each) => each.executor === exec);
       const local = ledger.getMachineLogin(machineId, exec);
       const reportQuotaUsedUp = reportedExhausted(exec);

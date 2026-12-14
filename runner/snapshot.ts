@@ -3,7 +3,7 @@ import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
-import { ADAPTERS, workerRoleError } from '../adapters/all.ts';
+import { workerRoleError, registeredAdapter } from '../adapters/access.ts';
 export { withoutSettingsKeys } from '../adapters/gemini-tier-file.ts';
 import { threadWorkspaceKey } from '../node/workspace-continuation.ts';
 export { threadWorkspaceKey } from '../node/workspace-continuation.ts';
@@ -622,7 +622,7 @@ export type Snapshot = {
 // The executors whose CLI can only be given its tier (or its non-flag settings) as a file,
 // and the name it takes in the snapshot. Codex takes it on the command line and has none.
 const tierFileName = (executor: string | undefined): string | undefined =>
-  executor === undefined ? undefined : ADAPTERS[executor]?.tierFileName;
+  executor === undefined ? undefined : registeredAdapter(executor)?.tierFileName;
 
 // The tier as an adapter is handed it, and where the snapshot keeps its text. The path is the
 // machine's to complete: it puts the absolute snapshot directory in MATERIALS_PLACEHOLDER's
@@ -1148,7 +1148,7 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   const tierFile = tierFileName(snapshot.executor);
   if (tierFile !== undefined) {
     const managed = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
-    const text = ADAPTERS[snapshot.executor!]?.tierFileText?.(tier.text, managed) ?? tier.text;
+    const text = registeredAdapter(snapshot.executor!)?.tierFileText?.(tier.text, managed) ?? tier.text;
     files.push({ path: tierFile, text });
   }
   if (snapshot.line) files.push({ path: snapshot.line.file, text: snapshot.line.text });

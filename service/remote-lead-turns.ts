@@ -10,7 +10,7 @@ export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
 import timers from 'node:timers/promises';
-import { ADAPTERS, executorIsolationCapability, requireLeadAccess, isRouterExecutor, supportsRouterSteer } from '../adapters/all.ts';
+import { executorIsolationCapability, requireLeadAccess, isRouterExecutor, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { authorizeNodeExecution } from '../runner/snapshot.ts';
@@ -150,7 +150,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     if (!active || active.terminalLocked || active.cancel.signal.aborted || !nodes.connected(active.machineId) || !sameMachine(active)) {
       return { steered: false, outcome: 'rejected', reason: 'not_running' };
     }
-    const adapter = ADAPTERS[active.executor];
+    const adapter = registeredAdapter(active.executor);
     if (!active.initSeen && active.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
       return { steered: false, outcome: 'rejected', reason: 'not_ready' };
     }

@@ -11,7 +11,7 @@
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
-- 通用能力一律收口到 ADAPTERS。按注册项核角色、只读、controller、steer、ambient、isolation，缺项拒绝。侧问和负责人各用声明的驱动。替身只进测试。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
+- 内置项归 ADAPTERS，能力经 adapters/registry.ts 读取。按注册项核角色、只读、controller、steer、ambient、isolation，缺项拒绝。侧问和负责人各用声明的驱动。替身只进测试。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
 - **Git Wiki 是唯一知识源。** `service/library.ts` 四工具由 `shared/wiki.ts` 判范围。授权前缀管默认上下文及写入。常规回合可显式读整库，外部按真实来源收窄含反链且只读。`submitUpdate` 核归属、凭据、锁区和外部限制，提交并记 wiki_commit，控制台可 revert。项目上下文复用派发拟合，按需返回诊断。[写入、审计和推送](docs/design/knowledge-and-skills.md)
 - 崩溃后核实账本、进程和外部现场，未知明示。机器销毁或失联按规则判旧执行不在后自动接续，仅记时间线。额度耗尽让账号歇息，换账号或等候。仅鉴权失效等无法自动恢复时停下找主人。不承诺恰好一次，接续先核现场。
@@ -92,7 +92,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 - 额度按核实身份与线路合并，优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
 - 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
-- 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。文件隔离挡不住本机端口请求。[复测方法](CONTRIBUTING.md#test-home-isolation)
+- 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。目录刷新用替身，Node TCP 和浏览器只连回环，本机端口仍须隔离。[复测方法](CONTRIBUTING.md#test-home-isolation)
 - 必过 `npm test`、`npm run typecheck`。全量含仅带 Node 选项（有值用 `--name=value`），由 `scripts/test.ts` 本机排队，端口被占时说明后直跑，强杀包装进程可能留下测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互加跑 `npm --prefix console run e2e`，用本机 Edge，不下载浏览器。
 - 修随机失败的测试、缩短慢的测试文件、审阅这两类改动，照 [docs/test-stability.md](docs/test-stability.md) 做：在拥有者处找根因、等真实事件，不用重试、调大时限或加等待盖住；复现时序失败的加压脚本是 `scripts/load.ts`。
 - 前端测试等结果；验证无变化用 `holdClock()` 加 `pass()`，不用固定轮数的等待。

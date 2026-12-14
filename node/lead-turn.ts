@@ -13,7 +13,7 @@ import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, registeredAdapter } from '../adapters/access.ts';
 import { leadHomePrefix } from '../adapters/lead-launch.ts';
 import { leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
@@ -441,7 +441,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         await removingHomes.get(marker);
         abort.signal.throwIfAborted();
         if (requireLeadAccess(executor, access) !== lead) throw new Error('负责人执行器已变化');
-        const adapter = ADAPTERS[executor];
+        const adapter = registeredAdapter(executor)!;
         const commandLine = lead.locateCommand();
         const found = launchOf(commandLine, env, process.platform, {
           places: adapter.installs,
@@ -720,7 +720,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         };
       }
     }
-    const adapter = ADAPTERS[turn.executor];
+    const adapter = registeredAdapter(turn.executor);
     if (!turn.initSeen && turn.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
       return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_ready' };
     }

@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
 import { leadHomePrefix, type LeadDriver } from '../adapters/lead-launch.ts';
 import {
   leadCauseOf as causeOf,
@@ -117,7 +117,7 @@ const TOOL_DRAIN_MS = 10_000;
 const OWN_ENV = new Set(['CLAUDE_CONFIG_DIR', MARKER_ENV]);
 // The variable the Router's account token goes in, from the Claude adapter's one declaration:
 // a name written here too would be a second place it has to be changed.
-const ROUTER_TOKEN_ENV = ADAPTERS[LEGACY_ROUTER_EXECUTOR].lead!.credentialEnvVar!();
+const ROUTER_TOKEN_ENV = registeredAdapter(LEGACY_ROUTER_EXECUTOR)!.lead!.credentialEnvVar!();
 // A Router bound to an account is refused for that account's login, and the way out is
 // signing that account in again rather than this computer's own login.
 const accountLoginFix = (account: string): string =>
@@ -178,7 +178,7 @@ const routerSettingsText = (tier: Tier | undefined): string => tier?.text ?? '{}
 
 function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs {
   const exec = routerExecutorOf(executor);
-  const adapter = ADAPTERS[exec]!;
+  const adapter = registeredAdapter(exec)!;
   return {
     instructions: instructionsOf(exec, routerSettingsText(tier), null),
     memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
@@ -2862,7 +2862,7 @@ export function createSessionHost(options: SessionHostOptions) {
     messageIds: readonly string[],
   ): { promise: Promise<LocalSteerResult>; entry?: LocalSteerEntry } {
     const executor = proc.launch.executor;
-    const adapter = executor ? ADAPTERS[executor] : undefined;
+    const adapter = executor ? registeredAdapter(executor) : undefined;
     if (!proc.initSeen && proc.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
       return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'not_ready' }) };
     }
@@ -2927,7 +2927,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const isRemote = Boolean(d.remoteActive && d.remoteTurn && !d.remoteTurn.ending && d.leadId && options.remoteLeadTurn?.steerTurn);
     const localTurn = d.turn;
     const localExecutor = d.proc?.launch.executor;
-    const localAdapter = localExecutor ? ADAPTERS[localExecutor] : undefined;
+    const localAdapter = localExecutor ? registeredAdapter(localExecutor) : undefined;
     const localWaitingVersion = Boolean(
       d.proc
       && !d.proc.initSeen

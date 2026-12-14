@@ -4,7 +4,7 @@ import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
 import { resolveRouterCwd, type RouterBindingChoice } from './router-binding.ts';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
 
 export type RemoteRouterExecutor = string;
@@ -21,11 +21,11 @@ export interface RemoteFallbackCandidate {
 }
 
 function fallbackOrder(executor: string): number {
-  return ADAPTERS[executor]?.display?.fallbackOrder ?? Number.MAX_SAFE_INTEGER;
+  return registeredAdapter(executor)?.display?.fallbackOrder ?? Number.MAX_SAFE_INTEGER;
 }
 
 function canFallback(executor: string, configured: boolean): boolean {
-  return isRouterExecutor(executor) && (configured || ADAPTERS[executor]?.display?.allowsAmbientRouterFallback === true);
+  return isRouterExecutor(executor) && (configured || registeredAdapter(executor)?.display?.allowsAmbientRouterFallback === true);
 }
 
 // Choose the best router-capable local executor on a target node when a Domain Lead does not

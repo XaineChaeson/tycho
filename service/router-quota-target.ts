@@ -2,7 +2,7 @@ import type { Tier } from '../adapters/types.ts';
 import { launchOf } from '../node/launch.ts';
 import { claudePath } from './claude-cli.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
 import { quotaUsedUp } from '../shared/labels.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
@@ -26,7 +26,7 @@ export function rankedLogins(ledger: Ledger, store: LoginStore, project: string 
 export function routerTierProblem(executor: string, tier: string, value: Tier): string | undefined {
   const roleProblem = routerRoleProblem(executor);
   if (roleProblem) return roleProblem;
-  const adapter = ADAPTERS[executor]!;
+  const adapter = registeredAdapter(executor)!;
   const routerProblem = adapter.checkRouterTier?.(value);
   if (routerProblem) return routerProblem;
   const why = adapter.checkTier?.(value);
@@ -34,7 +34,7 @@ export function routerTierProblem(executor: string, tier: string, value: Tier): 
 }
 
 export function hostExecutorAvailable(executor: string, ledger: Ledger): boolean {
-  const adapter = ADAPTERS[executor];
+  const adapter = registeredAdapter(executor);
   if (!isRouterExecutor(executor) || !adapter?.probe) return false;
   try {
     if (adapter.display?.usesRouterCliSetting) return !!claudePath(inForce(ledger.getTunables(), 'router.cli'));

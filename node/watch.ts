@@ -38,7 +38,7 @@ import { noteNotStarted, prepareRunSource, type PreparedRunSource } from './sour
 import { beginRound, endRound } from './source-head.ts';
 import { releaseWorkspace, type AcquiredWorkspace } from './thread-worktree.ts';
 import { envHome } from '../shared/env-home.ts';
-import { ADAPTERS, executorIsolationCapability, workerRoleError } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability, workerRoleError, registeredAdapter } from '../adapters/access.ts';
 import { applyAmbientEnv } from '../adapters/ambient.ts';
 import type { AmbientPolicy } from '../adapters/types.ts';
 import { dropOwn, reviewRound, scratchOf } from './run-workspace.ts';
@@ -208,7 +208,7 @@ export function prepareGitHubEnv(
 // Only legacy rounds lack a frozen executor. A shared binary cannot identify an adapter.
 function legacyExecutor(command: string | undefined): string | undefined {
   if (!command) return;
-  const ids = Object.keys(ADAPTERS).filter(id => ADAPTERS[id]?.probe?.command === command);
+  const ids = Object.keys(ADAPTERS).filter(id => registeredAdapter(id)?.probe?.command === command);
   return ids.length === 1 ? ids[0] : undefined;
 }
 
@@ -224,7 +224,7 @@ export function prepareKnowledgeMcpInjection(input: {
 }): { injected: boolean; executor?: string; cleanup: () => void } {
   const { argv, scratchDir, dataDir, knowledgeToken, hostOrigin } = input;
   const executor = input.executor ?? legacyExecutor(argv[0]);
-  const inject = executor && Object.hasOwn(ADAPTERS, executor) && ADAPTERS[executor]?.workerInject;
+  const inject = executor && registeredAdapter(executor)?.workerInject;
   if (!inject || !executor) {
     return { injected: false, cleanup: () => {} };
   }
@@ -413,7 +413,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   } catch (error) {
     return await abortNotStarted('executor', (error as Error).message);
   }
-  const adapter = executorName && Object.hasOwn(ADAPTERS, executorName) ? ADAPTERS[executorName] : undefined;
+  const adapter = executorName ? registeredAdapter(executorName) : undefined;
   if (options.isolatedLaunch && !executorIsolationCapability(executorName).supported) {
     return await abortNotStarted('launch', '隔离启动被拒绝：执行器未声明隔离能力');
   }

@@ -1,6 +1,7 @@
 // Test-only, short-lived registrations. No built-in adapter is copied, aliased or replaced.
 import './guard.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { registerTestAdapter } from '../adapters/registry.ts';
+import { declareCapabilities } from '../adapters/capabilities.ts';
 import type { Adapter } from '../adapters/types.ts';
 import { REQUIRED_ISOLATION_SWITCHES } from '../service/execution-isolation.ts';
 import { fakeLead } from './wp2-lead-driver.ts';
@@ -9,7 +10,7 @@ import { fakeSideAsk } from './wp2-side-driver.ts';
 function fixture(id: string, roles: Adapter['roles'], controllerSupported: boolean): Adapter {
   const launch = () => ({ argv: [process.execPath, '-e', 'process.stdout.write("worker")'], env: {} });
   return {
-    roles,
+    roles, ...(controllerSupported && { credential: () => ({ variable: 'WP2_FAKE_KEY' }), accountLogin: ['key'] as const }),
     get canRoute() { return this.roles.lead && !!this.lead; },
     leadAccess: { controllerSupported, readonlyEnforcement: roles.lead ? 'tool_sandbox' : 'none' },
     ...(roles.lead && { lead: fakeLead }),
@@ -30,7 +31,7 @@ function fixture(id: string, roles: Adapter['roles'], controllerSupported: boole
   };
 }
 
-export async function withFakeAdapters<T>(run: () => Promise<T>): Promise<T> {
+export async function withFakeAdapters<T>(run: (ids: readonly string[]) => Promise<T>): Promise<T> {
   if (process.env.TYCHO_TEST_GUARD !== '1') throw new Error('Test process required');
   const entries = [
     fixture('fake-full', { worker: true, review: true, lead: true, sideAsk: true }, true),
@@ -38,11 +39,11 @@ export async function withFakeAdapters<T>(run: () => Promise<T>): Promise<T> {
     fixture('fake-readonly-lead', { worker: true, review: false, lead: true, sideAsk: true }, false),
   ];
   const keys = entries.map(a => a.probe!.command);
-  if (keys.some(id => Object.hasOwn(ADAPTERS, id))) throw new Error('Duplicate registration');
+  const remove: (() => void)[] = [];
   try {
-    entries.forEach((adapter, i) => { ADAPTERS[keys[i]!] = adapter; });
-    return await run();
+    entries.forEach((adapter, i) => remove.push(registerTestAdapter(keys[i], declareCapabilities(keys[i], adapter))));
+    return await run(keys);
   } finally {
-    for (const key of keys) delete ADAPTERS[key];
+    for (const unregister of remove) unregister();
   }
 }

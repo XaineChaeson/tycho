@@ -1,5 +1,5 @@
 import { modelFields } from '../shared/router-model.ts';
-import { manualResumeCommand } from '../adapters/all.ts';
+import { manualResumeCommand } from '../adapters/access.ts';
 import { RECENT_ENDED } from '../shared/labels.ts';
 import type { ServerResponse } from 'node:http';
 import type { Logins } from './logins.ts';

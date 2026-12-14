@@ -13,7 +13,7 @@ export interface SideAskDriver {
     secret?: string;
     baseUrl?: string;
     tier?: Tier;
-  }): { args: string[]; env: NodeJS.ProcessEnv; stdin?: string };
+  }): { command?: string; args: string[]; env: NodeJS.ProcessEnv; stdin?: string };
   parseOutput(stdout: string, workDir: string): string;
 }
 

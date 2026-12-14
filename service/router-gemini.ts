@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { routerSteerForAdapter } from '../adapters/all.ts';
+import { routerSteerForAdapter } from '../adapters/access.ts';
 import { geminiAdapter, geminiUsageCounts } from '../adapters/gemini.ts';
 import { geminiInlineErrorKind, isTransientNetworkError, type GeminiInlineErrorKind } from '../shared/transient-error.ts';
 

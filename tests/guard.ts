@@ -1,6 +1,7 @@
 // Ordinary test env reconstruction must not remove the identity passed to a helper.
 // Only test processes install this guard; the runtime does not replace process APIs.
 // Preloading it in Node helpers protects grandchildren even if the helper imports no app code.
+import './loopback.ts';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { homedir, tmpdir, userInfo } from 'node:os';
@@ -9,6 +10,14 @@ import { promisify } from 'node:util';
 
 type ProcessFunctions = Record<string, (...args: unknown[]) => unknown>;
 const MARK = 'TYCHO_TEST_GUARD';
+// Host refreshes also consult ambient credentials, before a fixture has signed in.
+if (!process.env[MARK]) {
+  const ambient = new Set(['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'DSH_API_KEY',
+    'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'DEEPSEEK_API_KEY', 'TYCHO_DSH_API_KEY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']);
+  for (const key of Object.keys(process.env)) if (ambient.has(key.toUpperCase())) delete process.env[key];
+}
 const PRELOAD = '--import=' + import.meta.url;
 // The owner's home as the first test process saw it. A child whose HOME a test points at a
 // temporary directory would otherwise take that directory for the owner's and refuse it.
@@ -126,17 +135,6 @@ function keepTestIdentityInChildren(): void {
 }
 
 keepTestIdentityInChildren();
-
-// Background model refreshes can run even when the test supplies a fake CLI. Explicit
-// fetch doubles may handle their fixtures, but never send a test identity upstream.
-const localFetch = globalThis.fetch;
-globalThis.fetch = async (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : input);
-  if (['https:', 'http:'].includes(url.protocol) && !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)) {
-    throw new Error('测试进程禁止外部请求');
-  }
-  return localFetch(input, init);
-};
 
 // The real node fixtures only need standard OS utilities on PATH. Node itself is started
 // by its absolute path, including after a version swap.

@@ -1,4 +1,4 @@
-import { executorIsolationCapability, workerRoleError } from '../adapters/all.ts';
+import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
 import { matchesTaskPin } from './task-machine-pin.ts';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';

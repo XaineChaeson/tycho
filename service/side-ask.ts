@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ADAPTERS, requireSideAsk } from '../adapters/all.ts';
+import { requireSideAsk, registeredAdapter } from '../adapters/access.ts';
 import { hider } from '../runner/redact.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack, type Locale } from '../shared/i18n.ts';
 import { rootSpawnOptions } from './processes.ts';
@@ -162,12 +162,12 @@ export async function runSideAsk(
     const [bin, ...lead] = launch.claude;
     if (!bin) throw new Error('未找到可用的负责人执行器命令');
 
-    const { args, env, stdin } = driver.buildLaunch({ workDir, prompt, secret, tier: launch.tier, baseUrl: launch.baseUrl });
-    const res = await runSubprocess(bin, [...lead, ...args], { cwd: workDir, env, stdin, timeoutMs });
+    const { command, args, env, stdin } = driver.buildLaunch({ workDir, prompt, secret, tier: launch.tier, baseUrl: launch.baseUrl });
+    const res = await runSubprocess(command ?? bin, command === undefined ? [...lead, ...args] : args, { cwd: workDir, env, stdin, timeoutMs });
     if (res.timedOut) throw new Error('临时追问超时，请稍后重试或简化问题');
     const answer = driver.parseOutput(res.stdout, workDir);
     if (res.code !== 0 && !answer) {
-      const name = ADAPTERS[executor]?.display?.displayName ?? executor;
+      const name = registeredAdapter(executor)?.display?.displayName ?? executor;
       throw new Error(`临时追问失败（${name} 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
     }
     if (!answer) throw new Error('执行器未返回回答内容');

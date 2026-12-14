@@ -41,7 +41,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type { Adapter } from '../adapters/types.ts';
 import { createClient, factsOf, identityOf, writeToken } from '../node/client.ts';

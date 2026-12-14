@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/all.ts';
+import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapters/access.ts';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
 import { checkOrchestrationExecutorBranches, checkSteerExecutorHardcoding } from '../scripts/check-architecture.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';

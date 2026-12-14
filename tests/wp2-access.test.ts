@@ -2,7 +2,7 @@
 import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ADAPTERS, executorIsolationCapability, isRouterExecutor, requireLeadAccess, requireSideAsk, workerRoleError } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability, isRouterExecutor, requireLeadAccess, requireSideAsk, workerRoleError, registeredAdapter, registeredExecutors } from '../adapters/access.ts';
 import { prepareSnapshot } from '../runner/snapshot.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { createDispatcher } from '../service/dispatcher.ts';
 import { fixture, LOGIN, DISPATCH_TUNED, memoryLogins, memoryMachines, testMachine, tuned, USER } from './helpers.ts';
 
 test('the test host cannot send simulated provider requests to an external URL', async () => {
-  await assert.rejects(fetch('https://fixture.invalid/models'), /测试进程禁止外部请求/);
+  await assert.rejects(fetch('http://127.0.0.2:8080/models'), /测试进程禁止外部请求/);
 });
 
 test('C-04 unknown and inherited object keys are never capabilities', () => {
@@ -44,10 +44,10 @@ test('C-01/02 worker dispatch freezes the selected registration and rechecks it 
     const launches: string[] = [];
     let revoke = false;
     const dispatcher = createDispatcher({
-      ...DISPATCH_TUNED, ledger, machines, logins, executors: ADAPTERS, runTimeoutMs: tuned('run.timeoutMs'),
+      ...DISPATCH_TUNED, ledger, machines, logins, executors: registeredExecutors(ids), runTimeoutMs: tuned('run.timeoutMs'),
       runner: {
         findMachine: async (_login, candidates) => {
-          if (revoke) ADAPTERS['fake-full'].roles.worker = false;
+          if (revoke) registeredAdapter('fake-full')!.roles.worker = false;
           return candidates[0];
         },
         lostCandidates: () => [], presume: async () => 'unknown', sweep: async () => {},
@@ -81,7 +81,7 @@ test('C-01..04 missing registration, role, enforcement, driver or node support c
     }
     assert.throws(() => requireLeadAccess('fake-readonly-lead', 'controller', true), /ACCESS_MODE_UNSUPPORTED/);
     assert.throws(() => requireLeadAccess('fake-full', 'controller', false), /ACCESS_MODE_UNSUPPORTED/);
-    const full = ADAPTERS['fake-full'];
+    const full = registeredAdapter('fake-full')!;
     assert.match(workerRoleError(ADAPTERS, 'fake-readonly-lead', true)!, /ROLE_NOT_ALLOWED/);
     assert.equal(workerRoleError(ADAPTERS, 'fake-worker-only', true), undefined);
     assert.equal(requireLeadAccess('fake-full', 'controller', true), full.lead);

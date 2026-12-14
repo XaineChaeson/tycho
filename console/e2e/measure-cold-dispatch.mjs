@@ -1,5 +1,6 @@
 // Measure a real cold dispatch navigation with Brotli and report resource body sizes from Edge.
 // Run from repository root after build:console. Pass a different built worktree to compare revisions.
+import './browser-policy.ts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';

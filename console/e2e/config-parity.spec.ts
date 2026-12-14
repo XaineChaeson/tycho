@@ -37,28 +37,36 @@ const test = base.extend<{stage:Stage}>({
     }
   },
 });
-test.use({launchOptions:{args:['--blink-settings=minimumFontSize=20']}});
+// Pass the font stress flag at launch so the loopback policy can append its
+// mandatory Chromium arguments without replacing this suite's setting.
+test.use({browser: async ({playwright}, use) => {
+  const browser = await playwright.chromium.launch({
+    channel: !process.env.CI && ['win32', 'darwin'].includes(process.platform) ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  try { await use(browser); } finally { await browser.close(); }
+}});
 
 async function capture(page: Page,name:string) {
   if (shots) await page.screenshot({path:join(shots,name+'.png'),animations:'disabled'});
 }
 
-// Only the public responses are synthetic. The built console must render an
-// unfamiliar executor without redirecting the user to a vendor login.
-test('registered executor offers, ordered process and model picker keep the original identity', async ({page, stage}) => {
+// The registry accepts fixtures only in an actual node:test worker.
+test('registered executor offers reach the add-account window through the real API', async () => {
+  const child = spawn(process.execPath, ['--test', 'console/e2e/registry-browser.mjs'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
+  });
+  expect((await once(child, 'close'))[0]).toBe(0);
+});
+
+// Synthetic historical records must retain an unfamiliar executor's identity.
+test('ordered process and model picker keep the original identity', async ({page, stage}) => {
   await stage.command({denseChat: true});
   const executor = 'fake-full';
   const selection = { executor, model: '演练标准档' };
   const writes: string[] = [];
   const chat = stage.url + '/#/agents/' + stage.projectId + '/chat';
   const draft = '核对本轮的执行记录';
-  await page.route('**/api/accounts', async route => {
-    const response = await route.fetch();
-    const data = await response.json();
-    await route.fulfill({response, json: {...data, executors: [...data.executors, executor],
-      credential_executors: [...data.credential_executors, executor],
-      account_logins: {...data.account_logins, [executor]: [{way: 'key', available: true}]} }});
-  });
   await page.route('**/api/messages?*', async route => {
     const response = await route.fetch();
     const data = await response.json();
@@ -106,13 +114,6 @@ test('registered executor offers, ordered process and model picker keep the orig
   await page.keyboard.press('Escape');
   await expect(picker).toBeFocused();
   await expect(input).toHaveValue(draft);
-  await page.goto(stage.url + '/#/compute');
-  await page.getByRole('button', {name: '添加账号'}).click();
-  await dialog.getByRole('radio', {name: /fake-full/}).check();
-  await dialog.getByRole('button', {name: '下一步'}).click();
-  await expect(dialog.locator('input[type=password]')).toHaveValue('');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 

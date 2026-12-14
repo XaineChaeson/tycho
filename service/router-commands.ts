@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchOf } from '../node/launch.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
 import { RouterUnavailable } from './session-host.ts';
 
 export function routerCommand(executor: string) {
   const problem = routerRoleProblem(executor);
   if (problem) throw new RouterUnavailable(problem);
-  const adapter = ADAPTERS[executor];
+  const adapter = registeredAdapter(executor)!;
   const name = adapter.display?.displayName ?? executor;
   const driver = adapter.lead!;
   const { bridge } = driver;

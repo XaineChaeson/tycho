@@ -70,7 +70,7 @@ The host records incoming work, its instructions and results in SQLite. A projec
 
 In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Open a recent live step directly to read its result without paging through earlier calls. Once a call ends, both chat indicators reflect its confirmed status even after you collapse the steps. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.
 
-DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. Side questions need their own driver. For direct access on a remote machine, both the executor and the node must support it. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
+DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. Side questions need their own driver. If a sign-in method is withdrawn while you add an account, the console clears the unsent key. For direct access on a remote machine, both the executor and the node must support it. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
 
 Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/en/how/operate-host/#provider-probe) from a trusted host. The isolated program receives synthetic words only. Approval expires after three minutes or six requests.
 

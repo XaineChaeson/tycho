@@ -4,7 +4,7 @@
 // usage page all read the figures from here, so a stale report on one machine's login cannot
 // hide a fresh one on another login of the same subscription.
 import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute, routeQuotaOwner } from '../shared/dispatch-slots.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
@@ -36,7 +36,7 @@ export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undef
 
 // Never infer a dsh billing identity from a route, masked label or reset timestamp.
 export function dshGroupKey(executor: string, id: string, identity: ExecutorIdentity, route: string) {
-  if (ADAPTERS[executor]?.identity?.groupingPolicy !== 'route_strict') return undefined;
+  if (registeredAdapter(executor)?.identity?.groupingPolicy !== 'route_strict') return undefined;
   const owner = routeQuotaOwner(executor, identity, route);
   return owner ? quotaOwnerKey(executor, 'owner', owner, route) : id;
 }

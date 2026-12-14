@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ADAPTERS } from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import { createLeadTurnManager, leadForCommand } from '../node/lead-turn.ts';
 import { parseExecutionRequestSnapshot } from '../service/execution-isolation.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
@@ -65,7 +65,7 @@ test('C-01 Host starts a registered lead, parses its private event and rechecks 
       assert.equal(await settled(id), 'processed');
       assert.equal(outbound().at(-1)?.text, 'fixture-controller');
       assert.ok(events.some(e => e.event === 'router_step' && e.data.message_id === id && e.data.event.name === 'observe'));
-      ADAPTERS[executor].leadAccess.controllerSupported = false;
+      registeredAdapter(executor)!.leadAccess.controllerSupported = false;
       const next = send('授权变化');
       await until(() => host.status().error?.includes('ACCESS_MODE_UNSUPPORTED'), '执行权已撤销');
       assert.equal(state(next), 'received');
@@ -171,10 +171,10 @@ test('C-01/03 real node channel intersects grants, rechecks before credential pi
       cursor = cmd.id;
       assert.equal(cmd.local_access, mixed ? 'readonly' : 'controller');
       assert.equal(String(cmd.executor), executor);
-      if (!mixed) ADAPTERS[executor].leadAccess.controllerSupported = false;
+      if (!mixed) registeredAdapter(executor)!.leadAccess.controllerSupported = false;
       assert.equal(!!remote.credentialForTurn(cmd.turn_id, machine.id), mixed);
       if (!mixed) {
-        ADAPTERS[executor].leadAccess.controllerSupported = true;
+        registeredAdapter(executor)!.leadAccess.controllerSupported = true;
         assert.equal(remote.credentialForTurn(cmd.turn_id, machine.id), null);
       }
       nodes.report(machine.id, cmd.id, true, { turn_id: cmd.turn_id, started: false, error: 'fixture ended' });

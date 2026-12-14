@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import { ADAPTERS, executorIsolationCapability } from '../adapters/all.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import type { Adapter, ExecutorIsolationCapability } from '../adapters/types.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import {

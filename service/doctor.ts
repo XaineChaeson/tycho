@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { nodeIsEnough, requiredNode } from '../cli/paths.ts';
 import type { MachineFact } from '../runner/runner.ts';
 import type { Tier } from '../adapters/types.ts';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
 import { routerExecutorOf } from '../adapters/router-executor.ts';
 import type { ClaudeInspection } from './claude-cli.ts';
 import type { GatewayStatus } from './gateway.ts';
@@ -174,7 +174,7 @@ function routerLoginChecks({ claude: { path, problem, settingGone, login, loginO
     return [{ id: 'router-executor', level: 'fail', title: '负责人执行器',
       text: routerLogin?.problem || '这个执行器不能担任负责人', fix: setting('router.account') }];
   }
-  if (!ADAPTERS[executor]?.display?.usesRouterCliSetting) {
+  if (!registeredAdapter(executor)?.display?.usesRouterCliSetting) {
     const name = loginLabelOf(executor);
     const reason = routerLogin?.problem;
     const report = routerLogin?.health ?? routerLogin?.[`${executor}Health`];
@@ -448,7 +448,7 @@ export interface RouterSetup {
 
 const NO_ACCOUNT = '没有绑定账号，用这台电脑已有的登录和默认档位';
 
-const routerAdapter = (executor: string) => isRouterExecutor(executor) ? ADAPTERS[executor] : undefined;
+const routerAdapter = (executor: string) => isRouterExecutor(executor) ? registeredAdapter(executor) : undefined;
 const loginLabelOf = (executor: string): string => routerAdapter(executor)?.display?.displayName ?? executor;
 const cliNameOf = (executor: string): string => routerAdapter(executor)?.display?.cliLabel ?? loginLabelOf(executor);
 function cliMissingOf(executor: string): string {

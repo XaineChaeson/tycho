@@ -1,4 +1,4 @@
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { registeredExecutors, isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
 import { tooOld, versionOf } from '../adapters/version.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { ModelInfo, Tier } from '../shared/adapter-types.ts';
@@ -13,7 +13,7 @@ import { inForce } from './settings.ts';
 import { routedLogin } from './task-route.ts';
 
 export function requestedModel(executor: string, tier?: Tier | null) {
-  const fields = ADAPTERS[executor]?.tierForm?.parse(tier?.text ?? '');
+  const fields = registeredAdapter(executor)?.tierForm?.parse(tier?.text ?? '');
   return modelFields(fields?.model, fields?.effort);
 }
 
@@ -22,7 +22,7 @@ export function routerModelTier(login: Login, tier: string, selection: RouterMod
   if (!selection) return resolveTier(tier, login)?.value;
   const base: Login = tier ? login : { ...login, tiers: { standard: { kind: 'content', text: '' } } };
   const key = tier || 'standard';
-  const routed = routedLogin(base, { account: login.id, ...selection }, key, ADAPTERS, () => models);
+  const routed = routedLogin(base, { account: login.id, ...selection }, key, registeredExecutors([login.executor]), () => models);
   const value = routed && resolveTier(key, routed)?.value;
   if (!value || routerTierProblem(login.executor, key, value)) return;
   const rendered = requestedModel(login.executor, value);
@@ -35,7 +35,7 @@ export function routerModelTier(login: Login, tier: string, selection: RouterMod
 }
 
 export function usesMachineCatalog(login: Login) {
-  return !login.machine && !login.provider && ADAPTERS[login.executor]?.listModels?.({ token: 'present' }).kind === 'command';
+  return !login.machine && !login.provider && registeredAdapter(login.executor)?.listModels?.({ token: 'present' }).kind === 'command';
 }
 
 export function freshRouterFacts(ledger: Ledger, now = Date.now()) {
@@ -71,7 +71,7 @@ export function routerModelPlan(
     (login.machine && login.machine !== machine)
   )
     return blocked('chat.issue.grant');
-  const executor = ADAPTERS[login.executor]!;
+  const executor = registeredAdapter(login.executor)!;
   const state = ledger.loginState(login.id);
   if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('chat.issue.auth');
   const status = report?.executors.find(row => row.executor === login.executor);

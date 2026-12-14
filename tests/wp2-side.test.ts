@@ -11,7 +11,7 @@ import { routerTierProblem } from '../service/router-quota-target.ts';
 import { deploymentFacts } from '../service/doctor.ts';
 import { routerCommand } from '../service/router-commands.ts';
 import { withFakeAdapters } from './wp2-fixture.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import { fixture, USER } from './helpers.ts';
 import { routerTargetReader } from '../service/router-target-reader.ts';
 
@@ -29,7 +29,7 @@ test('C-01/02: registered driver and child serve Side Ask. On revocation the sam
     const worker = { executor: 'fake-worker-only', claude: spec.claude };
     await assert.rejects(runSideAsk(worker, context, input), /CAPABILITY_UNSUPPORTED/);
     assert.throws(() => routerCommand(worker.executor), /ROLE_NOT_ALLOWED/);
-    const adapter = ADAPTERS[executor]!;
+    const adapter = registeredAdapter(executor)!;
     adapter.roles.sideAsk = false;
     await assert.rejects(runSideAsk(spec, context, input), /CAPABILITY_UNSUPPORTED/);
     adapter.roles.sideAsk = true;

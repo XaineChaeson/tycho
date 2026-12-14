@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor } from '../adapters/access.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
@@ -144,6 +144,7 @@ const log = (line: string): void => console.error(`${new Date().toISOString()} $
 export interface ServiceOptions {
   dataDir: string;
   adapters?: Record<string, Adapter>;
+  modelFetch?: typeof fetch;
   dispatchIntervalMs?: number;
   watchIntervalMs?: number;
   // In place of the CLI the settings name: one with leading arguments, which a setting cannot hold.
@@ -491,7 +492,7 @@ export async function startService(options: ServiceOptions) {
       ledger,
       accounts,
       limitMs: () => settings.get('accounts.loginTimeoutMs'),
-      models: { executors: adapters, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
+      models: { executors: adapters, fetch: options.modelFetch, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
       cleanupMs: () => settings.get('accounts.loginCleanupMs'),
       settleMs: () => settings.get('accounts.loginSettleMs'),
       ...options.claudeLogin,
@@ -994,9 +995,8 @@ export async function startService(options: ServiceOptions) {
     const machineModels = (executor: string, loginId?: string) => accountMachineCatalog(executor, loginId ? ledger.loginState(loginId).identity : undefined,
       machines.list(), options.reportedExecutors ?? nodes.reportedExecutors, nodes.connected);
     const models = createModels({
-      ledger,
-      logins: () => logins.accounts(),
-      executors: adapters,
+      ledger, logins: () => logins.accounts(),
+      executors: adapters, fetch: options.modelFetch,
       token: (id) => accounts.credentialOf(id)?.value,
       notify,
       refreshMs: () => settings.get('models.refreshMs'),
