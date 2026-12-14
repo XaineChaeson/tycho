@@ -46,11 +46,12 @@ test('a note change has one audit row; an unchanged save or refused value writes
   store.setNote('m1', '备机', { actor: 'console' });
   assert.throws(() => store.setNote('m1', 7, USER), InputError);
   assert.deepEqual(f.dump(), before);
+  const m1Uid = f.ledger.getMachine('m1')!.uid;
   store.remove('m1', { actor: 'console' });
   const changes = f.peek<{ action: string; actor: string; detail_json: string }>("SELECT action, actor, detail_json FROM change WHERE action IN ('machine.update', 'machine.delete') ORDER BY seq");
   assert.deepEqual(changes.map(({ action, actor, detail_json }) => ({ action, actor, detail: JSON.parse(detail_json) })), [
     { action: 'machine.update', actor: 'console', detail: { machine_id: 'm1', changed: { note: { from: null, to: '备机' } } } },
-    { action: 'machine.delete', actor: 'console', detail: { machine_id: 'm1', machine: { host: 'worker-1', node_id: 'node-m1' }, active_runs: 0 } },
+    { action: 'machine.delete', actor: 'console', detail: { machine_id: 'm1', machine_uid: m1Uid, machine: { host: 'worker-1', node_id: 'node-m1' }, active_runs: 0 } },
   ]);
 });
 

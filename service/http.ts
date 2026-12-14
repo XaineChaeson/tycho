@@ -1,4 +1,4 @@
-import { machineReplacementRoutes } from './http-machine-replacement.ts';
+import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
 import { executorRepairRoutes } from './http-executor-repair.ts';
 import { chatChoiceRoutes } from './http-chat-choice.ts';
@@ -100,6 +100,7 @@ import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts
 import type { Login, Snapshot } from '../runner/snapshot.ts';
 import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunRow, TaskRow } from './ledger.ts';
 import { createReportReader, performanceQuery } from './performance.ts';
+import type { MachineReferenceSummary } from '../shared/machine-replacement.ts';
 import type { LoginMode, ProjectRow } from './messages.ts';
 import {
   isPreviewableArtifactMime,
@@ -422,6 +423,8 @@ export interface HttpOptions {
   configProposals?: ConfigProposals;
   // Zero-secret 3-state action card engine for credential/OAuth/destructive owner actions.
   actionCards?: ActionCards; desktopDevices?: DesktopDevices;
+  // Optional #225 desktop domain revocation port for machine retirement.
+  revokeDesktopBindings?: (machineUid: string, ctx: Ctx, db?: import('./db.ts').Db) => { readonly revoked_install_ids: readonly string[] };
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -3368,14 +3371,12 @@ export function createHttp(options: HttpOptions) {
 
   const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, projectList, ledger });
   const configHttp = createConfigHttpHandlers({
-    actor: CONSOLE_ACTOR,
-    readJson,
-    readJsonOrNone,
-    requireSteady,
+    actor: CONSOLE_ACTOR, readJson, readJsonOrNone, requireSteady,
     agentAutoApply: () => options.settings.get('config.agentAutoApply'),
     publishChanged: () => stream.publish('changed', {}),
     configProposals: options.configProposals,
     actionCards: options.actionCards, clearSessionCookie: (outside) => auth.clearCookie(outside),
+    loadReplacementPlan: (planId) => ledger.replacementStore.getPlanMeta?.(planId),
   });
 
   function accountId(encoded: string): string {
@@ -3754,6 +3755,7 @@ export function createHttp(options: HttpOptions) {
     queued?: ReadonlyMap<string, number>;
     allMachineLogins?: readonly Login[];
     loginAliases?: Readonly<Record<string, string>>;
+    referencesByUid?: ReadonlyMap<string, MachineReferenceSummary>;
   }
 
   function batchMachineFleet(): MachineFleetBatch {
@@ -3769,6 +3771,7 @@ export function createHttp(options: HttpOptions) {
       queued: queuedByLogin(),
       allMachineLogins: options.logins.machineLogins(),
       loginAliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
+      referencesByUid: typeof ledger.replacementStore?.machineReferencesBatch === 'function' ? ledger.replacementStore.machineReferencesBatch() : undefined,
     };
   }
 
@@ -3981,6 +3984,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
+      references: batch?.referencesByUid?.get(machine.uid) ?? null,
       managed_routes: managedRoutes,
       logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, batch)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
@@ -4612,8 +4616,8 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, await options.runner.checkMachine(machine));
   }
 
-  const DIR_COMMAND_TIMEOUT_MS = 15_000;
   const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
+  const machineDirsHttp = createMachineDirsHttp({ ledger, nodes: options.nodes, readJson });
 
   async function handoverMachineService(response: ServerResponse, id: string): Promise<void> {
     requireSteady('移交节点 systemd 托管');
@@ -4701,49 +4705,6 @@ export function createHttp(options: HttpOptions) {
       machine_id: machine.id,
       unit: typeof result.unit === 'string' ? result.unit : null,
     });
-  }
-
-  async function runMachineDirCommand(uid: string, command: { kind: 'browse_dirs'; path?: string; show_hidden?: boolean } | { kind: 'create_dir'; parent: string; name: string } | { kind: 'rename_dir'; path: string; name: string }): Promise<unknown> {
-    const machine = ledger.listMachines().find((each) => each.uid === uid);
-    if (!machine) throw new InputError(`机器登记不存在：${uid}`);
-    if (!options.nodes.send) throw new HttpError(503, '这个服务不支持远程目录浏览');
-    if (!options.nodes.connected(machine.id)) throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法访问目录`);
-    try {
-      return await options.nodes.send(machine.id, command, DIR_COMMAND_TIMEOUT_MS);
-    } catch (error) {
-      if (error instanceof NodeAway) throw new HttpError(409, `机器 ${machine.id} 已断开连接，无法访问目录`);
-      if (error instanceof NodeCommandTimeout) throw new HttpError(504, `机器 ${machine.id} 响应超时，请稍后重试`);
-      if (error instanceof NodeRefused) {
-        if (error.message.includes('不认识的命令')) {
-          throw new HttpError(501, `机器 ${machine.id} 的客户端版本较旧，尚未支持远程目录操作，请等待节点自动升级或手动输入路径`);
-        }
-        throw new InputError(error.message);
-      }
-      throw error;
-    }
-  }
-
-  async function browseMachineDirs(response: ServerResponse, uid: string, url: URL): Promise<void> {
-    const path = url.searchParams.get('path') ?? undefined;
-    const showHidden = url.searchParams.get('show_hidden') === '1';
-    const result = await runMachineDirCommand(uid, { kind: 'browse_dirs', ...(path ? { path } : {}), ...(showHidden ? { show_hidden: true } : {}) });
-    sendJson(response, 200, result);
-  }
-
-  async function createMachineDir(request: IncomingMessage, response: ServerResponse, uid: string): Promise<void> {
-    const { parent, name } = await readJson(request);
-    if (typeof parent !== 'string' || parent.trim() === '') throw new InputError('缺少父目录路径');
-    if (typeof name !== 'string' || name.trim() === '') throw new InputError('请输入文件夹名称');
-    const result = await runMachineDirCommand(uid, { kind: 'create_dir', parent: parent.trim(), name: name.trim() });
-    sendJson(response, 201, result);
-  }
-
-  async function renameMachineDir(request: IncomingMessage, response: ServerResponse, uid: string): Promise<void> {
-    const { path, name } = await readJson(request);
-    if (typeof path !== 'string' || path.trim() === '') throw new InputError('缺少要重命名的目录路径');
-    if (typeof name !== 'string' || name.trim() === '') throw new InputError('请输入新的文件夹名称');
-    const result = await runMachineDirCommand(uid, { kind: 'rename_dir', path: path.trim(), name: name.trim() });
-    sendJson(response, 200, result);
   }
 
   async function setWecomSecret(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -5404,6 +5365,7 @@ export function createHttp(options: HttpOptions) {
           buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null, computeBatch));
         sendJson(response, 200, {
           machines: mappedMachines,
+          stale_registrations: typeof ledger.replacementStore?.listStaleRegistrations === 'function' ? ledger.replacementStore.listStaleRegistrations() : [],
           fleet_counts: computeFleetMachineCounts(mappedMachines),
           pools,
           invites: ledger.listInvites().map(inviteView),
@@ -5723,7 +5685,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
-    ...machineReplacementRoutes(deleteMachine, accountId),
+    ...machineReplacementRoutes({ deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings }),
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
     // route without a token: the six digits point at a request, and the secret the machine
     // kept is what exchanges for the token. Everything else takes a node token only.
@@ -6243,9 +6205,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/sign-ins/:id/code', outside: true, handle: ({ request, response, params }) => submitSignInCode(request, response, params[0]!) },
     { method: 'POST', path: '/api/sign-ins/:id/cancel', outside: true, handle: ({ response, params }) => sendJson(response, 200, { sign_in: signInOr404(signIns().cancel(params[0]!)) }) },
     { method: 'PUT', path: '/api/accounts/:id/credential', outside: true, handle: ({ request, response, params }) => setAccountCredential(request, response, accountId(params[0]!)) },
-    { method: 'GET', path: '/api/machines/:uid/dirs', outside: true, handle: ({ response, url, params }) => browseMachineDirs(response, accountId(params[0]!), url) },
-    { method: 'POST', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => createMachineDir(request, response, accountId(params[0]!)) },
-    { method: 'PUT', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => renameMachineDir(request, response, accountId(params[0]!)) },
+    { method: 'GET', path: '/api/machines/:uid/dirs', outside: true, handle: ({ response, url, params }) => machineDirsHttp.browseDirs(response, accountId(params[0]!), url) },
+    { method: 'POST', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => machineDirsHttp.createDir(request, response, accountId(params[0]!)) },
+    { method: 'PUT', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => machineDirsHttp.renameDir(request, response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:uid/logins/:executor', outside: true, handle: ({ request, response, params }) => putMachineLogin(request, response, { uid: accountId(params[0]!), executor: accountId(params[1]!) }) },
     { method: 'PUT', path: '/api/logins/batch', outside: true, handle: ({ request, response }) => putMachineLoginsBatch(request, response) },
     {
@@ -6276,7 +6238,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'PUT', path: '/api/dispatch/slots', outside: true, handle: ({ request, response }) => putDispatchSlots(request, response) },
     { method: 'GET', path: '/api/config-proposals', outside: true, handle: ({ response, url }) => configHttp.listConfigProposals(response, url) },
-    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params }) => configHttp.approveProposal(request, response, params[0]!) },
+    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params, visitor }) => configHttp.approveProposal(request, response, params[0]!, visitor) },
     { method: 'POST', path: '/api/config-proposals/:id/reject', outside: true, handle: ({ request, response, params }) => configHttp.rejectProposal(request, response, params[0]!) },
     { method: 'POST', path: '/api/config-proposals/:id/revert', outside: true, handle: ({ response, params }) => configHttp.revertProposal(response, params[0]!) },
     { method: 'GET', path: '/api/action-cards', outside: true, handle: ({ response, url }) => configHttp.listActionCards(response, url) },

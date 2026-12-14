@@ -230,7 +230,7 @@ sequenceDiagram
 
 **外部入站永远强降级。** `localAccessForTurn` 是唯一的判定处：来源为 `external` 的回合一律 `readonly`，无论项目或分管配置了什么。它不靠各调用点自觉 —— 与既有的权限域（`privilege_domain`）规则叠加，外部来件的上下文本来就另建，于是外部回合既不会继承带 `controller` 的上下文，也不会拿到带 `controller` 的启动参数。
 
-**提案与回滚。** 配置注册表的 `agent.placement.set` 同时覆盖项目总控（不带 `lead_id`）与分管（带 `lead_id`）；凡落到 `controller` 一律升级为 L2 `approve_diff`（`normalize` 返回 `riskLevel: 'L2'`，运行时 `canAutoApply` 因此恒假），Diff 用人类可读名写明「允许直接在本机修改文件与执行命令」，未批准前账本里仍是 `readonly`，生效后可一键回滚到提案前的整份放置。外部来件在注册表层就被拒绝（`EXTERNAL_READ_ONLY`），分管也不能替自己提权（`allowLead: false`）。
+**提案与回滚。** 配置注册表的 `agent.placement.set` 同时覆盖项目总控（不带 `lead_id`）与分管（带 `lead_id`）；无论 `readonly` 还是 `controller` 一律为 L2 `approve_diff`（`riskLevel: 'L2'`、`allowAgentAutoApply: false`，运行时 `canAutoApply` 恒假，永不自动生效），涉及 `controller` 时 Diff 用人类可读名写明「允许直接在本机修改文件与执行命令」，未批准前账本保持原放置，生效后可一键回滚到提案前的整份放置。外部来件在注册表层就被拒绝（`EXTERNAL_READ_ONLY`），分管也不能替自己提权（`allowLead: false`）。
 
 ---
 

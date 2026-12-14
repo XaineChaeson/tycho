@@ -70,6 +70,7 @@ export async function consoleApp(
     configProposals?: HttpOptions['configProposals'];
     actionCards?: HttpOptions['actionCards'];
     desktopDevices?: HttpOptions['desktopDevices'];
+    revokeDesktopBindings?: HttpOptions['revokeDesktopBindings'];
     nodes?: HttpOptions['nodes'];
     session?: Partial<HttpOptions['session']>;
     roundSnapshot?: HttpOptions['roundSnapshot'];
@@ -228,6 +229,7 @@ export async function consoleApp(
     configProposals: options.configProposals,
     actionCards: options.actionCards,
     desktopDevices: options.desktopDevices,
+    ...(options.revokeDesktopBindings ? { revokeDesktopBindings: options.revokeDesktopBindings } : {}),
     tools,
     accept,
     cleanupAfterProjectDelete: options.cleanupAfterProjectDelete ?? (() => accept.sweep()),

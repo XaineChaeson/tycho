@@ -11,6 +11,9 @@ import type { ConfigProposals } from './config-proposals.ts';
 import { InputError } from './errors.ts';
 import { historyLimit } from '../shared/history-page.ts';
 import { HttpError, sendJson } from './http-response.ts';
+import { extractReplacementPlanId, verifyReplacementStagedProposal } from './machine-replacement-l2.ts';
+import { replacementScopeHash } from './machine-replacement-store.ts';
+import type { Visitor } from './http.ts';
 
 export interface ConfigHttpDeps {
   readonly actor: string;
@@ -22,6 +25,15 @@ export interface ConfigHttpDeps {
   readonly configProposals?: ConfigProposals;
   readonly actionCards?: ActionCards;
   readonly clearSessionCookie?: (outside: boolean) => string;
+  readonly loadReplacementPlan?: (planId: string) => {
+    plan_id: string;
+    actor_id: string;
+    scope_hash: string;
+    decision_hash: string;
+    state_fingerprint: string;
+    expires_at: string;
+    committed_at: string | null;
+  } | undefined;
 }
 
 const TICKET_HEADER_LOWER = ACTION_CARD_TICKET_HEADER.toLowerCase();
@@ -38,7 +50,7 @@ function readTicketHeader(request: IncomingMessage): string | undefined {
 }
 
 export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
-  const { actor, readJson, readJsonOrNone, requireSteady, agentAutoApply, publishChanged, configProposals, actionCards, clearSessionCookie } = deps;
+  const { actor, readJson, readJsonOrNone, requireSteady, agentAutoApply, publishChanged, configProposals, actionCards, clearSessionCookie, loadReplacementPlan } = deps;
 
   return {
     listConfigProposals(response: ServerResponse, url: URL): void {
@@ -64,12 +76,31 @@ export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
       });
     },
 
-    async approveProposal(request: IncomingMessage, response: ServerResponse, id: string): Promise<void> {
+    async approveProposal(request: IncomingMessage, response: ServerResponse, id: string, visitor?: Visitor): Promise<void> {
       if (!configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
       requireSteady('批准配置调优提案');
       const body = await readJson(request);
       const note = typeof body.note === 'string' ? body.note : undefined;
-      const proposal = configProposals.approve(id, { actor }, note);
+      let approveActor = actor;
+      if (loadReplacementPlan && visitor) {
+        const candidate = configProposals.list({ status: 'pending' }).find((p) => p.id === id);
+        if (candidate && extractReplacementPlanId(candidate.idempotency_key)) {
+          const actorId = `console:${visitor.id}`;
+          const scopeHash = replacementScopeHash({ surface: visitor.outside ? 'outside' : 'inside', role: 'owner' });
+          const check = verifyReplacementStagedProposal({
+            proposal: candidate,
+            actorId,
+            scopeHash,
+            loadPlan: loadReplacementPlan,
+          });
+          if (!check.ok) {
+            sendJson(response, check.status, { error: check.message, code: check.code });
+            return;
+          }
+          approveActor = actorId;
+        }
+      }
+      const proposal = configProposals.approve(id, { actor: approveActor }, note);
       publishChanged();
       sendJson(response, 200, { proposal });
     },

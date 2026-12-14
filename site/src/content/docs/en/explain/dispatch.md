@@ -13,7 +13,7 @@ The permission summary describes configuration. If the executor or mode is uncon
 
 ## Scope comes first
 
-The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
+The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created. A reinstalled permanent machine gets a new registration UID and never inherits old project scopes by name; retiring a project's sole allowed machine stays fail-closed until the owner explicitly replaces or cleans it up in **Machine Nodes**.
 
 ### How “this machine” resolves per message
 
@@ -74,7 +74,7 @@ The project lead and every domain lead carry the same two settings, so there is 
 - **Placement.** `host` runs the turn on this host, as a process beside the Host. `machine` runs it on the named machines instead — the executor CLI itself runs there and reaches its own intranet, while the ledger, the tokens and the settlement stay here. While every named machine is away, `queue` leaves the message waiting in the ledger and says so, and `fallback_host` carries on on the host instead. A machine whose client has not declared it can host such a turn is not chosen: the turn waits rather than running somewhere the owner did not name.
 - **Local access.** `readonly` is orchestration only: the turn plans, answers and dispatches, and changes no file and runs no command on the machine hosting it. `controller` is the owner's explicit grant to do both, directly in that turn's working directory, while every Tycho tool — creating a task, continuing a thread, answering an approval — stays available. The grant decides the machine-local half only; acceptance, merging and release still follow the project's grants.
 
-Either setting may be proposed by an agent (`agent.placement.set`), but a `controller` grant is always L2: it waits for the owner's approval, the diff says in words that it allows changing files and running commands on that machine, and it reverts in one click. Two things the grant cannot do: a turn that arrived from the internet runs read-only whatever the placement says, and a machine whose client never declared the capability makes the turn wait instead of quietly downgrading it.
+Either setting may be proposed by an agent (`agent.placement.set`), and every placement change—both `readonly` and `controller`, for the project Router or any domain lead—is always L2: it never auto-applies, waits for the owner's approval, spells out in plain words when `controller` allows changing files and running commands on that machine, and reverts in one click. Two things the grant cannot do: a turn that arrived from the internet runs read-only whatever the placement says, and a machine whose client never declared the capability makes the turn wait instead of quietly downgrading it.
 
 [Connect a node](/tycho/en/how/connect-machine/) · [Diagnose waiting work](/tycho/en/how/diagnose/)
 

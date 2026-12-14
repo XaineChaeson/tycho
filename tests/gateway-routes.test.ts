@@ -323,6 +323,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/machines/:uid/dirs',
     'POST /api/machines/:uid/dirs',
     'PUT /api/machines/:uid/dirs',
+    // Permanent-machine replacement preview & L2-confirmed apply: owner manages from any device.
+    'POST /api/machines/replacement/preview',
+    'POST /api/machines/replacement/apply',
     // A machine's own login: what tycho adds to it, and its rest ended by hand.
     'PUT /api/machines/:uid/logins/:executor',
     'PUT /api/logins/:id',

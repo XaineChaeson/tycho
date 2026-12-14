@@ -495,6 +495,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       sources={shown.sources}
                       machines={shown.machines}
                       goneMachines={shown.clearGoneMachines ? 0 : agent.machines_gone ?? 0}
+                      onClearGone={() => edit({ clearGoneMachines: true })}
                       onWiden={() => edit({ machines: [], clearGoneMachines: true })}
                       allMachines={targets.map(m => ({uid:m.uid, name:machineDisplayLabel(m), online:Boolean(m.node?.connected)}))}
                       spawnMachines={shown.spawnMachines}

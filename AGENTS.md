@@ -8,6 +8,7 @@
 
 - 一次交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接收短回执。原生 Harness 压缩长上下文，完成可取消置顶用 `conclude_thread` 归档。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
+- **常驻机器接替与失效清理。** 经 `machineReplacementRoutes` 与 `ledger.replacementStore` 落 v72 `machine_replacement_plan`，按 `machine.uid`/`task.machine_uid` 预览（确认/提案必验 `expected_plan_id`、决策哈希与状态指纹）并以 `isReplacementApply` 严格 `{ plan_id, idempotency_key }` 提交（已登记无 `exempt`，写 `machine.replace`/`machine.retire_cleanup`）；项目 `machines_json` 禁直写，须先经 L2 `project.machines.update` 审批；无 UID 禁按名授权或改派，禁改放置（`agent.placement.set` 恒 L2），不清空旧机登录任务，不复制登录/凭据/隔离信任/`desktop_client`；保留旧机不撤桌面绑定，已删旧 UID 仍有未撤 `desktop_client` 时（含零项目引用）须可见并由 `retire` 确认经 #225 契约撤销（缺口或未清则阻断/回滚），`replace` 明确阻断引导先清理，并清悬空旧机 `router_account`。
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
@@ -44,7 +45,7 @@
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - `shared/tiers.ts` 定义轻量 `light`、标准 `standard`（任务默认）。逐档继承覆盖、Host、适配器，缺轻量取标准，可恢复继承。[原聊天选模](docs/design/chat-continuity.md)按话题或任务，受理冻结、运行复验；新话题只认本话题选择，缺证显示未确认；按授权核对，不改选择、不发送。话题与任务选模在 v72 原生列（`router_segment` / `task` `model_selection_version`、`task.pending_round_json`、`input.kind/worker_model_json`）上做 CAS（`409 MODEL_SELECTION_STALE` / `MODEL_BATCH_CONFLICT`、`X-Tycho-Model-Cas`）与派发前批次指纹复验；全新作用域首写原子建段升版至 1，`POST /api/messages` 先鉴权与幂等判重再核 CAS，控制台带已见版本冲突留草稿并「刷新核对」；决策回答优先领跑，定时唤醒不插空轮，删光返工输入回退原态。负责人公开过程按 `message.attempt_seq`（初始 0 不代表已尝试）与有界结算围栏隔离旧尝试与重复终态发布（缺缓存不吞合法终态）、`final_draft` 物理出环与 `text_delta` 合并，增量 `?after&attempt` 拉取，撤权清实时步骤与折叠标题。[档位回执](docs/design/roles-and-tiers.md)分请求和确认。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
-- **统一放置。** 总控与分管共用 `service/agent-placement.ts`（v70 四列）。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控），Host 独占账本。仅候选全确认离线才按 `offline_policy` 排队或切回主机。能力不足或撤权不回落，启动和领凭据前复核。`local_access = 'controller'` 限主人经控制台或配置注册表写入（`agent.placement.set` 必经 L2 `approve_diff`）。外部入站强制只读。缺 `capabilities.controller_turns` 只排队，不降级或换机。提示词与节点 `--disallowedTools` 同步，`readonly` 从严，`controller` 去除「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
+- **统一放置。** 总控与分管共用 `service/agent-placement.ts`（v70 四列）。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控），Host 独占账本。仅候选全确认离线才按 `offline_policy` 排队或切回主机。能力不足或撤权不回落，启动和领凭据前复核。所有放置变更（含 `readonly` 与 `controller`、项目总控与分管）经 `agent.placement.set` 恒为 L2 `approve_diff` 且永不自动生效。外部入站强制只读。缺 `capabilities.controller_turns` 只排队，不降级或换机。提示词与节点 `--disallowedTools` 同步，`readonly` 从严，`controller` 去除「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 
