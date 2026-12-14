@@ -929,11 +929,8 @@ export function createLive({
       set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
       try {
         const body = {
-          text, project_id: project, ...(segment ? { topic: segment } : {}),
-          ...(intent ? { task_intent: intent } : {}),
-          ...(lead ? { lead_id: lead } : {}),
-          ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
-          ...(references.length > 0 ? { references } : {}),
+          text, project_id: project, ...(segment ? { topic: segment } : {}), ...(intent ? { task_intent: intent } : {}),
+          ...(lead ? { lead_id: lead } : {}), ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}), ...(references.length > 0 ? { references } : {}),
         };
         const { id } = await postMessage(body, externalId);
         if (pending.confirmed) return true;
@@ -961,11 +958,14 @@ export function createLive({
         const recovered = combineDrafts(original, readDraft(scopeKeyStr));
         storeDraft(scopeKeyStr, recovered);
         refusals.set(scopeKeyStr, messageOf(err));
-        if (state.focus && focusDraftKey(state.focus) === scopeKeyStr) {
-          set({ ...sendingState(), ...recovered, refused: messageOf(err) });
-        }
+        if (state.focus && focusDraftKey(state.focus) === scopeKeyStr) set({ ...sendingState(), ...recovered, refused: messageOf(err) });
         return false;
       }
+    },
+
+    clearRouterSteps(messageId: string): void {
+      if (!state.routerSteps.has(messageId)) return;
+      const next = new Map(state.routerSteps); next.delete(messageId); set({ routerSteps: next });
     },
   };
 }

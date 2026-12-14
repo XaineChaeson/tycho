@@ -79,5 +79,9 @@ export function workerView(
   }
   for (const [executor, models] of modelsByExecutor) groups.push({ executor, models: [...models.values()] });
   const problem = valid ? null : '所选组合不可用，请重新选择或跟随默认';
-  return { selection, requested: selection ?? {}, inherited: {}, models: [], groups, problem };
+  const model_selection_version = ledger.workerModelVersion(task.id);
+  const worker_effect = task.state === 'queued'
+    ? { scope: 'next_input' as const, queued_round: ledger.workerPendingRound(task.id) }
+    : { scope: 'next_input' as const };
+  return { selection, model_selection_version, requested: selection ?? {}, inherited: {}, models: [], groups, problem, worker_effect };
 }

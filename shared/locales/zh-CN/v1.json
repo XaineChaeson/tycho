@@ -549,6 +549,7 @@
   "v1.chat.railWidth": "伴随栏宽度",
   "v1.chat.activeReply": "正在回复",
   "v1.chat.activeWait": "等待模型输出",
+  "v1.chat.activeRevoked": "当前无权查看执行过程",
   "v1.chat.activeTitle": "正在{title}",
   "v1.chat.activeCount": "已 {n} 步",
   "v1.chat.trajectoryCount": "执行 {n} 步",

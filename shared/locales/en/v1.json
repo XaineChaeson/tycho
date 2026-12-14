@@ -549,6 +549,7 @@
   "v1.chat.railWidth": "Companion width",
   "v1.chat.activeReply": "Reply in progress",
   "v1.chat.activeWait": "Waiting for model output",
+  "v1.chat.activeRevoked": "Process access unavailable",
   "v1.chat.activeTitle": "Running {title}",
   "v1.chat.activeCount": "{n} steps",
   "v1.chat.trajectoryCount": "{n} steps",

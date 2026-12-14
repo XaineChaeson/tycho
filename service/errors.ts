@@ -30,7 +30,21 @@ export class ConfirmationRequired extends Error {
 }
 
 export class ConfigConflict extends InputError {
-  constructor() {
-    super("配置已变更，请重新读取后再保存");
+  constructor(message = "配置已变更，请重新读取后再保存") {
+    super(message);
+  }
+}
+
+export type ModelConflictCode = 'MODEL_SELECTION_STALE' | 'MODEL_BATCH_CONFLICT';
+
+export class ModelConflict extends ConfigConflict {
+  readonly code: ModelConflictCode;
+  readonly detail?: Record<string, unknown>;
+
+  constructor(code: ModelConflictCode, message: string, detail?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ModelConflict';
+    this.code = code;
+    if (detail !== undefined) this.detail = detail;
   }
 }

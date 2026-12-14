@@ -29,6 +29,7 @@ import {
   type LeadProcessSummary,
   type LeadPublicTracker,
   type SanitizedLeadEvent,
+  type TurnEventChannel,
 } from '../shared/lead-process.ts';
 import type { NodeLeadTurnOutputResult, NodeLeadTurnProcessEvent } from '../shared/node-protocol.ts';
 import { routerStepEvent, type RouterStepRow } from '../shared/trajectory.ts';
@@ -45,12 +46,12 @@ export interface LeadProcessPersistenceRecord {
   projectId: string;
   leadId: string | null;
   segmentId: string | null;
+  attemptSeq?: number;
   firstSeq: number;
   nextSeq: number;
   dropped: number;
   ended: boolean;
   finalReplyPresent: boolean;
-  finalReplyOnly?: boolean;
   events: LeadProcessEvent[];
   results?: Record<string, { output?: ToolOutput; reasonText?: string }>;
 }
@@ -75,6 +76,7 @@ interface TurnEntry {
   projectId: string;
   leadId: string | null;
   segmentId: string | null;
+  attemptSeq: number;
   ring: BoundedEventRing<LeadProcessEvent>;
   results: BoundedResultCache;
   nextSeq: number;
@@ -82,13 +84,14 @@ interface TurnEntry {
   ended: boolean;
   endedAt: number | null;
   finalReplyPresent: boolean;
-  finalReplyOnly: boolean;
   terminalMarked: boolean;
+  lastTailWasStreamDelta: boolean;
   seenSourceSeq: Map<string, number>;
   remoteTrackers: Map<string, ContiguousSeqTracker<NodeLeadTurnProcessEvent>>;
   seenKeys: Set<string>;
   remoteTurnId: string | null;
   remoteMachineId: string | null;
+  parseLine?: (line: string) => NormalizedEvent[];
   tracker?: LeadPublicTracker;
   trackerKey?: string;
 }
@@ -99,6 +102,8 @@ export interface LeadProcessStoreOptions {
   now?: () => number;
   remoteOutputReader?: RemoteOutputReader;
   persistence?: LeadProcessPersistenceHook;
+  // Optional adapter line parser seam for WP2 multi-harness Lead turns (defaults to claudeAdapter.parse).
+  parseLine?: (line: string) => NormalizedEvent[];
 }
 
 export interface LeadProcessStoreStats {
@@ -115,22 +120,52 @@ export interface LeadProcessStoreStats {
 }
 
 export interface LeadProcessStore {
-  beginTurn(scope: LeadTurnScope, opts?: { sourceKey?: string; hide?: (s: string) => string; remoteTurnId?: string; machineId?: string }): void;
-  ingestLocalLine(scope: LeadTurnScope, sourceKey: string, line: string, hide?: (s: string) => string): void;
-  recordNativeEvent(scope: LeadTurnScope, item: SanitizedLeadEvent, opts?: { sourceKey?: string; sourceSeq?: number; dedupeKey?: string }): LeadProcessEvent | null;
+  beginTurn(
+    scope: LeadTurnScope,
+    opts?: {
+      sourceKey?: string;
+      hide?: (s: string) => string;
+      remoteTurnId?: string | null;
+      machineId?: string | null;
+      attemptSeq?: number;
+      resetAttempt?: boolean;
+      parseLine?: (line: string) => NormalizedEvent[];
+    },
+  ): void;
+  ingestLocalLine(
+    scope: LeadTurnScope,
+    sourceKey: string,
+    line: string,
+    hide?: (s: string) => string,
+    opts?: { attemptSeq?: number; parseLine?: (line: string) => NormalizedEvent[] },
+  ): void;
+  recordNativeEvent(
+    scope: LeadTurnScope,
+    item: SanitizedLeadEvent,
+    opts?: { sourceKey?: string; sourceSeq?: number; dedupeKey?: string; attemptSeq?: number },
+  ): LeadProcessEvent | null;
   recordRemoteBatch(
     scope: LeadTurnScope,
     remoteTurnId: string,
     machineId: string,
     batch: readonly NodeLeadTurnProcessEvent[],
-    opts?: { firstSeq?: number; dropped?: number; flush?: boolean },
+    opts?: { firstSeq?: number; dropped?: number; flush?: boolean; attemptSeq?: number },
   ): LeadProcessEvent[];
-  recordTychoStep(row: RouterStepRow, phase: 'start' | 'end', opts?: { turnCount?: number }): LeadProcessEvent | null;
-  markEnded(messageId: string, opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string }): void;
+  recordTychoStep(row: RouterStepRow, phase: 'start' | 'end', opts?: { turnCount?: number; attemptSeq?: number }): LeadProcessEvent | null;
+  markEnded(
+    messageId: string,
+    opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
+  ): void;
+  // WP2 settlement ordering seam: guarantees `markEnded` completes BEFORE publishing the terminal message event.
+  settleTurnAndPublish<T>(
+    messageId: string,
+    opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
+    publishTerminal: () => T,
+  ): T;
   summary(messageId: string, scope?: { projectId: string; leadId: string | null }): LeadProcessSummary | undefined;
   snapshot(
     scope: { messageId: string; turnMessageId?: string; projectId: string; leadId: string | null },
-    opts?: { afterSeq?: number; ended?: boolean; finalReplyPresent?: boolean },
+    opts?: { afterSeq?: number; attemptSeq?: number; ended?: boolean; finalReplyPresent?: boolean },
   ): LeadProcessSnapshot;
   readResult(
     scope: { messageId: string; projectId: string; leadId: string | null },
@@ -145,18 +180,6 @@ const EVICTED_HISTORY_CAP = 256;
 
 function scopeMatches(entry: { projectId: string; leadId: string | null }, scope: { projectId: string; leadId: string | null }): boolean {
   return entry.projectId === scope.projectId && entry.leadId === scope.leadId;
-}
-
-// A settled turn whose only recorded events are text identical to the final reply leaves the
-// trajectory drawer empty once final-reply deduplication runs, so omit the redundant summary pill.
-function isTextOnlyMatchingFinal(items: readonly LeadProcessEvent[], finalReplyText: string): boolean {
-  if (items.length === 0) return false;
-  let combined = '';
-  for (const item of items) {
-    if (item.event.kind !== 'text') return false;
-    combined += item.event.text;
-  }
-  return combined.trim() === finalReplyText.trim();
 }
 
 export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): LeadProcessStore {
@@ -197,6 +220,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         projectId: scope.projectId,
         leadId: scope.leadId,
         segmentId: scope.segmentId ?? null,
+        attemptSeq: 1,
         ring: createBoundedEventRing<LeadProcessEvent>(limits),
         results: createBoundedResultCache(limits),
         nextSeq: 0,
@@ -204,8 +228,8 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         ended: false,
         endedAt: null,
         finalReplyPresent: false,
-        finalReplyOnly: false,
         terminalMarked: false,
+        lastTailWasStreamDelta: false,
         seenSourceSeq: new Map(),
         remoteTrackers: new Map(),
         seenKeys: new Set(),
@@ -220,6 +244,26 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     return entry;
   }
 
+  function resetEntryForAttempt(entry: TurnEntry, nextAttemptSeq: number): void {
+    entry.attemptSeq = nextAttemptSeq;
+    entry.ring = createBoundedEventRing<LeadProcessEvent>(limits);
+    entry.results = createBoundedResultCache(limits);
+    entry.nextSeq = 0;
+    entry.toolCount = 0;
+    entry.ended = false;
+    entry.endedAt = null;
+    entry.finalReplyPresent = false;
+    entry.terminalMarked = false;
+    entry.lastTailWasStreamDelta = false;
+    entry.seenSourceSeq.clear();
+    entry.remoteTrackers.clear();
+    entry.seenKeys.clear();
+    entry.remoteTurnId = null;
+    entry.remoteMachineId = null;
+    entry.tracker = undefined;
+    entry.trackerKey = undefined;
+  }
+
   function persistTurn(entry: TurnEntry): void {
     if (!persistence) return;
     const results: Record<string, { output?: ToolOutput; reasonText?: string }> = {};
@@ -231,12 +275,12 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       projectId: entry.projectId,
       leadId: entry.leadId,
       segmentId: entry.segmentId,
+      attemptSeq: entry.attemptSeq,
       firstSeq: entry.ring.firstSeq(),
       nextSeq: entry.nextSeq,
       dropped: entry.ring.dropped(),
       ended: entry.ended,
       finalReplyPresent: entry.finalReplyPresent,
-      ...(entry.finalReplyOnly ? { finalReplyOnly: true } : {}),
       events: [...entry.ring.items()],
       ...(Object.keys(results).length > 0 ? { results } : {}),
     });
@@ -245,11 +289,34 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   function appendEvent(
     entry: TurnEntry,
     event: NormalizedEvent,
-    meta: { source: LeadProcessSource; hasOutput?: boolean; outputBytes?: number; turnCountOverride?: number },
+    meta: { source: LeadProcessSource; hasOutput?: boolean; outputBytes?: number; turnCountOverride?: number; streamDelta?: boolean },
   ): LeadProcessEvent {
+    // Coalesce consecutive local `stream_event` text_delta chunks in place so long answers
+    // occupy one ring slot and never evict prior tool events from the bounded process buffer.
+    if (meta.streamDelta && event.kind === 'text' && entry.lastTailWasStreamDelta) {
+      const tail = entry.ring.items().at(-1);
+      if (tail && tail.event.kind === 'text' && tail.source === meta.source) {
+        const combined = clipUtf8Text(tail.event.text + event.text, limits.maxTextBytes).text;
+        const updated: LeadProcessEvent = { ...tail, event: { kind: 'text', text: combined } };
+        entry.ring.replaceTail(updated);
+        publish?.('router_step', {
+          message_id: entry.messageId,
+          project_id: entry.projectId,
+          lead_id: entry.leadId,
+          event: updated.event,
+          seq: updated.seq,
+          attempt_seq: entry.attemptSeq,
+          coalesced: true,
+          source: meta.source,
+          ...(entry.toolCount > 0 ? { turn_count: entry.toolCount } : {}),
+        });
+        persistTurn(entry);
+        return updated;
+      }
+    }
+
     const seq = entry.nextSeq;
     entry.nextSeq += 1;
-    entry.finalReplyOnly = false;
     if (event.kind === 'tool.start') entry.toolCount += 1;
     const hasOutput = meta.hasOutput === true && event.kind === 'tool.end';
     const outputBytes = hasOutput && typeof meta.outputBytes === 'number' && Number.isSafeInteger(meta.outputBytes) && meta.outputBytes >= 0
@@ -259,10 +326,13 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       seq,
       event,
       source: meta.source,
+      attempt_seq: entry.attemptSeq,
+      channel: 'process',
       ...(hasOutput ? { has_output: true as const } : {}),
       ...(outputBytes !== undefined ? { output_bytes: outputBytes } : {}),
     };
     entry.ring.push(item);
+    entry.lastTailWasStreamDelta = Boolean(meta.streamDelta && event.kind === 'text');
 
     const turnCount = meta.turnCountOverride !== undefined
       ? Math.max(meta.turnCountOverride, entry.toolCount)
@@ -273,6 +343,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       lead_id: entry.leadId,
       event: item.event,
       seq: item.seq,
+      attempt_seq: entry.attemptSeq,
       source: meta.source,
       ...(turnCount > 0 ? { turn_count: turnCount } : {}),
       ...(item.has_output ? { has_output: true } : {}),
@@ -285,6 +356,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
   function appendValidatedRemote(entry: TurnEntry, ready: readonly { seq: number; value: NodeLeadTurnProcessEvent }[]): LeadProcessEvent[] {
     const added: LeadProcessEvent[] = [];
     for (const { value } of ready) {
+      if ((value as { channel?: TurnEventChannel }).channel === 'final_draft') continue;
       const safe = sanitizePublicProcessEvent(value.event, { limits });
       if (!safe) continue;
       added.push(appendEvent(entry, safe, {
@@ -298,43 +370,94 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
 
   function makeSnapshot(
     scope: { messageId: string; turnMessageId?: string },
-    rec: { firstSeq: number; nextSeq: number; dropped: number; ended: boolean; finalReplyPresent: boolean; events: readonly LeadProcessEvent[] },
-    opts?: { afterSeq?: number; ended?: boolean; finalReplyPresent?: boolean },
+    rec: { attemptSeq?: number; firstSeq: number; nextSeq: number; dropped: number; ended: boolean; finalReplyPresent: boolean; events: readonly LeadProcessEvent[] },
+    opts?: { afterSeq?: number; attemptSeq?: number; ended?: boolean; finalReplyPresent?: boolean },
   ): LeadProcessSnapshot {
     const turnId = scope.turnMessageId ?? scope.messageId;
-    const events = opts?.afterSeq === undefined
+    const attemptSeq = rec.attemptSeq ?? 1;
+    // If the caller's cursor belongs to an earlier attempt, return the complete current attempt.
+    const effectiveAfter = opts?.attemptSeq !== undefined && opts.attemptSeq !== attemptSeq ? undefined : opts?.afterSeq;
+    const events = effectiveAfter === undefined
       ? [...rec.events]
-      : rec.events.filter((e) => e.seq > opts.afterSeq!);
+      : rec.events.filter((e) => e.seq > effectiveAfter);
+    const finalReplyPresent = Boolean(opts?.finalReplyPresent || rec.finalReplyPresent);
+    const lastSeq = rec.events.length > 0 ? rec.events[rec.events.length - 1]!.seq : undefined;
     return {
       message_id: scope.messageId,
       turn_message_id: turnId,
       available: true,
       persisted: persistence !== undefined,
+      attempt_seq: attemptSeq,
       first_seq: rec.firstSeq,
       next_seq: rec.nextSeq,
+      ...(lastSeq === undefined ? {} : { last_seq: lastSeq }),
       dropped: rec.dropped,
       ended: Boolean(opts?.ended || rec.ended),
-      final_reply_present: Boolean(opts?.finalReplyPresent || rec.finalReplyPresent),
+      final_reply_present: finalReplyPresent,
+      final_reply_ref: { authoritative: 'message', present: finalReplyPresent },
       events,
     };
   }
 
+  function settleEnded(
+    messageId: string,
+    opts: { finalReplyPresent: boolean; finalReplyText?: string; interrupted?: boolean; abnormalError?: string; attemptSeq?: number },
+  ): void {
+    const entry = turns.get(messageId);
+    if (!entry) return;
+    if (opts.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return;
+    for (const tracker of entry.remoteTrackers.values()) {
+      if (!tracker.hasGap()) continue;
+      const flushed = tracker.push([], { flush: true });
+      if (flushed.droppedGaps > 0) entry.ring.addDropped(flushed.droppedGaps);
+      appendValidatedRemote(entry, flushed.ready);
+    }
+    if (!entry.terminalMarked) {
+      entry.terminalMarked = true;
+      if (opts.interrupted) {
+        appendEvent(entry, { kind: 'interrupted' }, { source: 'native' });
+      } else if (opts.abnormalError) {
+        appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: clipUtf8Text(redactPublicText(opts.abnormalError), limits.maxReasonBytes).text }, { source: 'native' });
+      }
+    }
+    entry.ended = true;
+    entry.endedAt = now();
+    entry.finalReplyPresent = opts.finalReplyPresent;
+    entry.lastTailWasStreamDelta = false;
+    entry.tracker = undefined;
+    // Keep flushed remote trackers' contiguous watermarks until turn eviction so late replays remain deduplicated.
+    persistTurn(entry);
+    evictIfNeeded();
+  }
+
   return {
     beginTurn(scope, opts) {
+      const existed = turns.has(scope.messageId);
       const entry = ensureTurn(scope);
+      const reqAttempt = opts?.attemptSeq;
+      if (reqAttempt !== undefined && Number.isSafeInteger(reqAttempt) && reqAttempt >= 1) {
+        if (existed && reqAttempt < entry.attemptSeq) return;
+        if (!existed) {
+          entry.attemptSeq = reqAttempt;
+        } else if (reqAttempt > entry.attemptSeq || opts?.resetAttempt) {
+          resetEntryForAttempt(entry, reqAttempt);
+        }
+      } else if (existed && opts?.resetAttempt) {
+        resetEntryForAttempt(entry, entry.attemptSeq + 1);
+      }
       entry.ended = false;
       entry.endedAt = null;
-      entry.finalReplyOnly = false;
       entry.terminalMarked = false;
-      if (opts?.remoteTurnId) entry.remoteTurnId = opts.remoteTurnId;
-      if (opts?.machineId) entry.remoteMachineId = opts.machineId;
+      if (opts?.remoteTurnId !== undefined) entry.remoteTurnId = opts.remoteTurnId;
+      if (opts?.machineId !== undefined) entry.remoteMachineId = opts.machineId;
+      if (opts?.parseLine) entry.parseLine = opts.parseLine;
       if (opts?.sourceKey && entry.trackerKey !== opts.sourceKey) {
         entry.trackerKey = opts.sourceKey;
         entry.tracker = createLeadPublicTracker({ ...(opts.hide ? { hide: opts.hide } : {}), limits });
       }
     },
 
-    ingestLocalLine(scope, sourceKey, line, hide) {
+    ingestLocalLine(scope, sourceKey, line, hide, opts) {
       let raw: Record<string, unknown> | undefined;
       try {
         const parsedRaw = JSON.parse(line) as unknown;
@@ -342,14 +465,18 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       } catch {
         return;
       }
-      const parsed = claudeAdapter.parse(line);
-      if (parsed.length === 0) return;
       const entry = ensureTurn(scope);
+      if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return;
+      const parseLine = opts?.parseLine ?? entry.parseLine ?? options.parseLine ?? claudeAdapter.parse;
+      const parsed = parseLine(line);
+      if (parsed.length === 0) return;
       if (!entry.tracker || entry.trackerKey !== sourceKey) {
         entry.trackerKey = sourceKey;
         entry.tracker = createLeadPublicTracker({ ...(hide ? { hide } : {}), limits });
       }
+      const isStreamEvent = raw?.type === 'stream_event';
       for (const item of entry.tracker.ingest(parsed, raw)) {
+        if (item.channel === 'final_draft') continue;
         if (item.event.kind === 'tool.end' && item.nativeOutput) {
           entry.results.set(item.event.id, item.nativeOutput, item.event.reason);
         }
@@ -357,12 +484,16 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
           source: item.source,
           hasOutput: item.nativeOutput !== undefined,
           outputBytes: item.outputBytes,
+          streamDelta: isStreamEvent && item.event.kind === 'text',
         });
       }
     },
 
     recordNativeEvent(scope, item, opts) {
       const entry = ensureTurn(scope);
+      if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return null;
+      // Physical channel isolation: final_draft tokens never enter the bounded process ring.
+      if (item.channel === 'final_draft') return null;
       if (opts?.sourceKey !== undefined && opts.sourceSeq !== undefined) {
         const seen = entry.seenSourceSeq.get(opts.sourceKey) ?? -1;
         if (opts.sourceSeq <= seen) return null;
@@ -388,6 +519,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
 
     recordRemoteBatch(scope, remoteTurnId, machineId, batch, opts) {
       const entry = ensureTurn(scope);
+      if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return [];
       entry.remoteTurnId = remoteTurnId;
       entry.remoteMachineId = machineId;
       let tracker = entry.remoteTrackers.get(remoteTurnId);
@@ -418,6 +550,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     recordTychoStep(row, phase, opts) {
       const key = `tycho:${row.id}:${phase}`;
       const entry = ensureTurn({ messageId: row.message_id, projectId: row.project_id, leadId: row.lead_id });
+      if (opts?.attemptSeq !== undefined && opts.attemptSeq !== entry.attemptSeq) return null;
       if (entry.seenKeys.has(key)) return null;
       addBoundedSet(entry.seenKeys, key, limits.maxAuxEntries);
       const wire = routerStepEvent(row, phase);
@@ -428,36 +561,12 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
     },
 
     markEnded(messageId, opts) {
-      const entry = turns.get(messageId);
-      if (!entry) return;
-      for (const tracker of entry.remoteTrackers.values()) {
-        if (!tracker.hasGap()) continue;
-        const flushed = tracker.push([], { flush: true });
-        if (flushed.droppedGaps > 0) entry.ring.addDropped(flushed.droppedGaps);
-        appendValidatedRemote(entry, flushed.ready);
-      }
-      if (!entry.terminalMarked) {
-        entry.terminalMarked = true;
-        if (opts.interrupted) {
-          appendEvent(entry, { kind: 'interrupted' }, { source: 'native' });
-        } else if (opts.abnormalError) {
-          appendEvent(entry, { kind: 'diagnostic', level: 'fatal', message: clipUtf8Text(redactPublicText(opts.abnormalError), limits.maxReasonBytes).text }, { source: 'native' });
-        }
-      }
-      entry.ended = true;
-      entry.endedAt = now();
-      entry.finalReplyPresent = opts.finalReplyPresent;
-      entry.finalReplyOnly = opts.finalReplyPresent
-        && opts.finalReplyText !== undefined
-        && !opts.interrupted
-        && !opts.abnormalError
-        && entry.ring.dropped() === 0
-        && entry.toolCount === 0
-        && isTextOnlyMatchingFinal(entry.ring.items(), opts.finalReplyText);
-      entry.tracker = undefined;
-      // Keep flushed remote trackers' contiguous watermarks until turn eviction so late replays remain deduplicated.
-      persistTurn(entry);
-      evictIfNeeded();
+      settleEnded(messageId, opts);
+    },
+
+    settleTurnAndPublish(messageId, opts, publishTerminal) {
+      settleEnded(messageId, opts);
+      return publishTerminal();
     },
 
     summary(messageId, scope) {
@@ -465,15 +574,15 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = turns.get(messageId);
       if (entry) {
         if (scope && !scopeMatches(entry, scope)) return undefined;
-        if (entry.ended && entry.finalReplyOnly) return undefined;
         const total = entry.ring.items().length + entry.ring.dropped();
-        return total === 0 ? undefined : { count: total, tool_count: entry.toolCount, available: true };
+        return total === 0 ? undefined : { count: total, tool_count: entry.toolCount, available: true, attempt_seq: entry.attemptSeq };
       }
       const saved = persistence?.load(messageId);
       if (saved && (!scope || scopeMatches(saved, scope))) {
-        if (saved.ended && saved.finalReplyOnly) return undefined;
+        const total = saved.events.length + saved.dropped;
+        if (total === 0) return undefined;
         const toolCount = saved.events.filter((e) => e.event.kind === 'tool.start').length;
-        return { count: saved.events.length + saved.dropped, tool_count: toolCount, available: true };
+        return { count: total, tool_count: toolCount, available: true, attempt_seq: saved.attemptSeq ?? 1 };
       }
       return undefined;
     },
@@ -484,6 +593,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       const entry = turns.get(turnId);
       if (entry && scopeMatches(entry, scope)) {
         return makeSnapshot(scope, {
+          attemptSeq: entry.attemptSeq,
           firstSeq: entry.ring.firstSeq(),
           nextSeq: entry.nextSeq,
           dropped: entry.ring.dropped(),
@@ -494,6 +604,7 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
       }
       const saved = persistence?.load(turnId);
       if (saved && scopeMatches(saved, scope)) return makeSnapshot(scope, saved, opts);
+      const finalReplyPresent = opts?.finalReplyPresent ?? false;
       return {
         message_id: scope.messageId,
         turn_message_id: turnId,
@@ -504,7 +615,8 @@ export function createLeadProcessStore(options: LeadProcessStoreOptions = {}): L
         next_seq: 0,
         dropped: 0,
         ended: opts?.ended ?? true,
-        final_reply_present: opts?.finalReplyPresent ?? false,
+        final_reply_present: finalReplyPresent,
+        final_reply_ref: { authoritative: 'message', present: finalReplyPresent },
         events: [],
       };
     },

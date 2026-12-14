@@ -44,6 +44,8 @@ export interface SseRouterStepPayload {
   event: NormalizedEvent;
   turn_count?: number;
   seq?: number;
+  attempt_seq?: number;
+  coalesced?: true;
   source?: 'native' | 'tycho';
   has_output?: boolean;
   output_bytes?: number;

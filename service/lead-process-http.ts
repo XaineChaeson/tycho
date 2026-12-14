@@ -31,9 +31,10 @@ export async function handleLeadProcessRequest(args: {
   const trace = ledger.routerTurnTrace(message.project_id, message.id, null);
   const turnMessageId = trace.turn_message_id || message.id;
   const afterRaw = url.searchParams.get('after');
+  const attemptRaw = url.searchParams.get('attempt');
   const callId = url.searchParams.get('call');
-  if (afterRaw !== null && callId !== null) {
-    throw new InputError('不能同时指定 after 和 call');
+  if ((afterRaw !== null || attemptRaw !== null) && callId !== null) {
+    throw new InputError('不能同时指定 after/attempt 和 call');
   }
   const leadId = message.lead_id ?? null;
 
@@ -56,12 +57,25 @@ export async function handleLeadProcessRequest(args: {
     afterSeq = parsed;
   }
 
+  let attemptSeq: number | undefined;
+  if (attemptRaw !== null) {
+    if (!/^\d+$/.test(attemptRaw)) throw new InputError('无效的尝试序号');
+    const parsed = Number(attemptRaw);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) throw new InputError('无效的尝试序号');
+    attemptSeq = parsed;
+  }
+
   const ended = message.state !== 'received' && message.state !== 'processing';
   const finalReplyPresent = trace.exchanges.some((ex) => ex.outcome === 'completed' && Boolean(ex.output?.trim()));
 
   const snapshot = leadProcess.snapshot(
     { messageId: message.id, turnMessageId, projectId: message.project_id, leadId },
-    { ...(afterSeq === undefined ? {} : { afterSeq }), ended, finalReplyPresent },
+    {
+      ...(afterSeq === undefined ? {} : { afterSeq }),
+      ...(attemptSeq === undefined ? {} : { attemptSeq }),
+      ended,
+      finalReplyPresent,
+    },
   );
   sendNoStoreJson(response, 200, snapshot);
 }

@@ -102,7 +102,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
-import { parseTaskLabels, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin } from './worker-model.ts';
+import { parseTaskLabels, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin, type WorkerModelWriteOptions } from './worker-model.ts';
 import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
@@ -1853,7 +1853,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // The one way back from 待验收 to the queue: a note for the next round, as an input, and
   // the revision unmoved. Whoever sends a Task back — the owner, the Router, a review's
   // rejection — goes through here.
-  function sendBack(task: TaskRow, note: string, ctx: Ctx, detail: Record<string, unknown> = {}): string {
+  function sendBack(task: TaskRow, note: string, ctx: Ctx, detail: Record<string, unknown> = {}, modelOpts?: WorkerModelWriteOptions): string {
     if (task.state === 'done' && !task.owner_accept_required) {
       const snapshot = latestEndedRun(task.id)?.snapshot_json;
       const frozen = snapshot ? JSON.parse(snapshot) as { owner_accept_required?: boolean } : undefined;
@@ -1866,14 +1866,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
       }
     }
-    const id = ulid();
-    db.run(
-      `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-      id, nowIso(), task.id, note, ctx.actor, ctx.messageId ?? null,
-    );
+    const prevState = task.state as 'ready' | 'held' | 'done' | 'draft' | 'waiting_timer';
+    const { id, selection } = worker.insertQueuedInput({ taskId: task.id, text: note, actor: ctx.actor, messageId: ctx.messageId ?? null, kind: 'rework', createdAt: nowIso(), ...modelOpts });
+    worker.onInputEntryQueued(task.id, prevState);
     moveTask(task.id, 'queued');
-    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model:worker.workerModel(task.id)??undefined, revision: task.revision, ...detail });
+    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model: selection ?? undefined, revision: task.revision, ...detail });
     return id;
+  }
+
+  function revertIfInputsEmpty(taskId: string, ctx: Ctx): void {
+    const task = loadTask(taskId);
+    if (task.state !== 'queued' || activeRun(task) !== undefined) return;
+    if (db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', taskId, 'queued') !== undefined) return;
+    const ret = worker.returnStateWhenInputsEmpty(taskId);
+    if (!ret) return;
+    moveTask(taskId, ret, ret === 'done' ? { closed: true } : {});
+    worker.onTaskLeftQueue(taskId);
+    writeChange(db, ret === 'ready' ? 'task.revert_ready' : 'task.revert_state', ctx, { taskId }, { reason: 'queued_inputs_deleted', to: ret });
   }
 
   // ---- Review (docs/design/roles-and-tiers.md) ----
@@ -3426,6 +3435,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     }
     const lost = basis === 'not_started' ? 0 : lostInARow(task.id);
     if (lost >= lostLimit()) return { state: 'held', reason: `连续 ${lost} 次执行都丢失` };
+    worker.onTaskRetried(task.id, run?.id ?? null);
     writeChange(db, 'task.continue', RUNNER, { taskId: task.id, ...(run ? { runId: run.id } : {}) }, {
       reason: LOST_TEXT[basis], basis, ...(run ? { run_id: run.id, host: run.host } : {}),
     });
@@ -3623,6 +3633,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // counted: the quota comes back by itself. Only a restore nobody has gone through stops it.
   function afterQuota(task: TaskRow, run: RunRow, restUntil: string | undefined, kind: 'quota' | 'auth'): { state: 'queued' } | { state: 'held'; reason: string } {
     if (readSetting<RestoreMark | null>('restore', null)) return { state: 'held', reason: RESTORE_HOLD_REASON };
+    worker.onTaskRetried(task.id, run.id);
     writeChange(db, 'task.continue', RUNNER, { taskId: task.id, runId: run.id }, {
       reason: kind === 'auth' ? authReason(run.login_id) : QUOTA_REASON, basis: kind, run_id: run.id, host: run.host, login_id: run.login_id,
       ...(restUntil ? { rest_until: restUntil } : {}),
@@ -5424,12 +5435,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    queueTask(taskId: string, ctx: Ctx): void {
+    queueTask(taskId: string, ctx: Ctx, modelOpts?: WorkerModelWriteOptions): void {
       write(() => {
         const task = loadTask(taskId);
         requireState(task, ['draft'], '入队');
+        const selection = worker.onTaskQueued(taskId, ctx, modelOpts);
         moveTask(taskId, 'queued');
-        writeChange(db, 'task.queue', ctx, { taskId });
+        writeChange(db, 'task.queue', ctx, { taskId }, { worker_model: selection ?? undefined });
       });
     },
 
@@ -5439,13 +5451,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       write(() => {
         if (isBlank(reason)) throw new InputError('挂起原因不能为空');
         requireState(loadTask(taskId), ['queued', 'waiting_person', 'waiting_timer'], '挂起');
+        worker.onTaskLeftQueue(taskId);
         // The dispatcher stopping one is the rules; the Router or the owner parking one is not.
         moveTask(taskId, 'held', { reason, byHand: ctx.actor !== 'dispatcher' });
         writeChange(db, 'task.hold', ctx, { taskId }, { reason });
       });
     },
 
-    resumeTask(taskId: string, ctx: Ctx): void {
+    resumeTask(taskId: string, ctx: Ctx, modelOpts?: WorkerModelWriteOptions): void {
       write(() => {
         const task = loadTask(taskId);
         // A Task parked by the migration waits with no question to answer, so "继续" is
@@ -5457,8 +5470,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError(`任务 ${taskId} 在等你回答问题，回答后才能继续`);
         }
         requireNoActiveRun(task, '继续');
+        const selection = worker.onTaskResumed(taskId, ctx, modelOpts);
         moveTask(taskId, 'queued');
-        writeChange(db, 'task.resume', ctx, { taskId }, { from: task.state });
+        writeChange(db, 'task.resume', ctx, { taskId }, { from: task.state, worker_model: selection ?? undefined });
       });
     },
 
@@ -5491,6 +5505,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         } else {
           requireNoActiveRun(task, '放弃');
         }
+        worker.onTaskLeftQueue(taskId);
         moveTask(taskId, 'abandoned', { reason: effectiveReason, closed: true });
         writeChange(db, 'task.abandon', ctx, { taskId }, { reason: effectiveReason });
       });
@@ -6615,7 +6630,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // the caller read has to be what the Task still is — a note written about a definition
     // that has changed since does not apply to it — and the Task must have no Run left, or
     // the queue could hold two of them.
-    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx, cause?: { reviewRunId: string; productRunId: string }): string {
+    reworkTask(taskId: string, note: string, expectedRevision: number | undefined, ctx: Ctx, cause?: { reviewRunId: string; productRunId: string }, modelOpts?: WorkerModelWriteOptions): string {
       return write(() => {
         if (isBlank(note)) throw new InputError('退回说明不能为空');
         const task = loadTask(taskId);
@@ -6633,9 +6648,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             || binding?.task_id !== taskId || binding.run_id !== cause.productRunId || productStale(binding, productOf(task)) !== null) {
             throw new InputError('退回依据已失效，请核对当前产物与对应的打回结论');
           }
-          return sendBack(task, note, ctx, { review_run_id: run.id, product_run_id: binding.run_id });
+          return sendBack(task, note, ctx, { review_run_id: run.id, product_run_id: binding.run_id }, modelOpts);
         }
-        return sendBack(task, note, ctx);
+        return sendBack(task, note, ctx, {}, modelOpts);
       });
     },
 
@@ -6803,7 +6818,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       note: string,
       expectedRevision: number | undefined,
       ctx: Ctx,
-      options?: { title?: string; scope?: string; files?: ProjectFileRow[] },
+      options?: { title?: string; scope?: string; files?: ProjectFileRow[] } & WorkerModelWriteOptions,
     ): { id: string; queued: boolean; active: boolean } {
       return write(() => {
         if (isBlank(note)) throw new InputError('后续指令不能为空');
@@ -6830,15 +6845,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const hasActiveRun = activeRun(task) !== undefined;
         const isActiveState = task.state === 'queued' || task.state === 'running' || task.state === 'waiting_person';
         if (!hasActiveRun && !isActiveState && (task.state === 'ready' || task.state === 'held' || task.state === 'done' || task.state === 'draft' || task.state === 'waiting_timer')) {
-          const inputId = sendBack(task, note, ctx);
+          const inputId = sendBack(task, note, ctx, {}, options);
           return { id: inputId, queued: true, active: false };
         }
-        const id = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-          id, nowIso(), taskId, note, ctx.actor, ctx.messageId ?? null,
-        );
-        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined, active: true });
+        const { id, selection } = worker.insertQueuedInput({ taskId, text: note, actor: ctx.actor, messageId: ctx.messageId ?? null, kind: 'followup', createdAt: nowIso(), ...options });
+        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined, active: true });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到后续指令，本轮结束后自动续跑，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -7045,6 +7056,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         expectedRevision: number;
         expectedScope?: string | null;
         expectedPauseEpoch?: PauseEpochToken;
+        expectedInputIdsHash?: string;
+        expectedSelectionHash?: string;
         dispatchVersion?: string;
         dispatchNow?: number;
         loginVersion?: string;
@@ -7086,6 +7099,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const current = currentLogin(loginId);
         if (!current) throw new InputError(displayLogin(fields.login) + ' 已经不在了，不能派发');
         const { inputs, selection: workerModel } = worker.workerBatch(taskId);
+        if (fields.expectedInputIdsHash !== undefined || fields.expectedSelectionHash !== undefined) {
+          const fp = worker.workerBatchFingerprint(taskId);
+          if ((fields.expectedInputIdsHash !== undefined && fp.inputIdsHash !== fields.expectedInputIdsHash)
+            || (fields.expectedSelectionHash !== undefined && fp.selectionHash !== fields.expectedSelectionHash)) {
+            throw new InputError('准备快照期间待发输入或冻结模型已变更，重新排派');
+          }
+        }
         const routed = routeLogins(task, [current], entry => entry.routeIndex === fields.login.routeIndex, workerModel)[0];
         if (!routed || !workerFits(routed, fields.machine.id) ||
           ((routed.routeIndex !== undefined || workerModel) && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
@@ -7229,6 +7249,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor,
         );
         db.run("UPDATE input SET state = 'attached', run_id = ? WHERE task_id = ? AND state = 'queued' AND id IN (SELECT value FROM json_each(?))", id, taskId, JSON.stringify(inputs.map(row=>row.id)));
+        worker.onTaskLeftQueue(taskId);
         moveTask(taskId, 'running');
         writeChange(db, 'run.create', ctx, { taskId, runId: id }, {
           inputs: inputs.map(input => input.id), dispatchConditions: dispatchConditions(),
@@ -7779,9 +7800,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             } else {
               const hasQueuedInput = db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
               if (hasQueuedInput) {
+                worker.onInputEntryQueued(task.id, 'ready');
                 moveTask(task.id, 'queued');
                 writeChange(db, 'task.auto_continue', RUNNER, refs, { reason: 'queued_input' });
               } else {
+                worker.onTaskLeftQueue(task.id);
                 moveTask(task.id, 'ready');
               }
             }
@@ -7789,6 +7812,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           }
           case 'held': {
             if (resumeAutoFallback) {
+              worker.onTaskRetried(task.id, run.id);
               writeChange(db, 'task.continue', RUNNER, refs, {
                 reason: outcome.reason,
                 basis: 'resume_failed',
@@ -7799,6 +7823,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               break;
             }
             if (earlyFailover) {
+              worker.onTaskRetried(task.id, run.id);
               writeChange(db, 'task.early_failover', RUNNER, refs, earlyFailover);
               moveTask(task.id, 'queued');
               break;
@@ -7807,14 +7832,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const hasQueuedInput = outcome.exitKind === 'interrupted' && isOrdinary
               && db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
             if (hasQueuedInput) {
+              worker.onInputEntryQueued(task.id, 'held');
               moveTask(task.id, 'queued');
               writeChange(db, 'task.auto_continue', RUNNER, refs, { reason: 'interrupted_with_queued_input' });
             } else {
+              worker.onTaskLeftQueue(task.id);
               moveTask(task.id, 'held', { reason: reason ?? outcome.reason });
             }
             break;
           }
           case 'waiting_person':
+            worker.onTaskLeftQueue(task.id);
             askQuestions(task, runId, outcome.questions, RUNNER, {}, runPolicy);
             break;
           case 'waiting_timer':
@@ -8069,7 +8097,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       actor: string,
       via: string,
       messageId?: string,
-      opts?: { expectedRevision?: number; answerOrigin?: EventOrigin },
+      opts?: { expectedRevision?: number; answerOrigin?: EventOrigin } & WorkerModelWriteOptions,
     ): AnswerResult {
       return write((): AnswerResult => {
         const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
@@ -8221,38 +8249,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           { answers, answeredBy: actor, answeredVia: via },
           () => Date.parse(at),
         );
-        const inputId = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-          inputId,
-          at,
-          task.id,
-          JSON.stringify(questions.map((q, i) => ({
-            question: q.question,
-            ...(q.about ? { context: q.about } : {}),
-            answer: answers[i],
-          }))),
-          actor,
-          messageId ?? null,
-        );
-        moveTask(task.id, 'queued');
-        enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
-          external_id: `approval_answered:${approvalId}`,
-          approval_id: approvalId,
-          project_id: task.project_id,
-          task_id: task.id,
+        const { id: inputId, selection } = worker.insertQueuedInput({
+          taskId: task.id, createdAt: at, actor, messageId: messageId ?? null, kind: 'approval', ...opts,
+          text: JSON.stringify(questions.map((q, i) => ({ question: q.question, ...(q.about ? { context: q.about } : {}), answer: answers[i] }))),
         });
-        writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, via });
+        worker.onTaskLeftQueue(task.id);
+        moveTask(task.id, 'queued');
+        enqueueNotification(NOTICE_CHANNEL, 'approval_answered', { external_id: `approval_answered:${approvalId}`, approval_id: approvalId, project_id: task.project_id, task_id: task.id });
+        writeChange(db, 'approval.answer', { actor, messageId }, { taskId: task.id }, { approval_id: approvalId, input_id: inputId, via, worker_model: selection ?? undefined });
         return { status: 'accepted', input_id: inputId };
       });
     },
 
-    overrideApproval(
-      approvalId: string,
-      answers: unknown[],
-      actor: string,
-      via: string,
-    ): ApprovalCard {
+    overrideApproval(approvalId: string, answers: unknown[], actor: string, via: string, opts?: WorkerModelWriteOptions): ApprovalCard {
       return write((): ApprovalCard => {
         const allowed = readSetting<Whitelist>('whitelist', {})[via];
         if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 修改决策`);
@@ -8293,24 +8302,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const title = task?.title ?? approval.title ?? questions[0]?.question ?? '项目决策';
         const diffLines = questions.map((q, i) => `Q${i + 1}: ${q.question}\n- 原结论：${String(previousAnswers[i] ?? '（无）')}\n- 主人改选：${String(answers[i] ?? '')}`).join('\n');
 
+        let overrideInput: { id: string; selection: ReturnType<typeof worker.workerModel> } | undefined;
         if (task !== null && task.state !== 'done' && task.state !== 'abandoned') {
-          const inputId = ulid();
-          db.run(
-            `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, NULL, 'queued')`,
-            inputId,
-            at,
-            task.id,
-            JSON.stringify({
-              decision_override: true,
-              approval_id: approvalId,
-              changes: questions.map((q, i) => ({
-                question: q.question,
-                previous_answer: previousAnswers[i] ?? null,
-                new_answer: answers[i],
-              })),
-            }),
-            actor,
-          );
+          overrideInput = worker.insertQueuedInput({
+            taskId: task.id, createdAt: at, actor, messageId: null, kind: 'override', ...opts,
+            text: JSON.stringify({ decision_override: true, approval_id: approvalId, changes: questions.map((q, i) => ({ question: q.question, previous_answer: previousAnswers[i] ?? null, new_answer: answers[i] })) }),
+          });
         }
 
         if (projectId !== null) {
@@ -8350,6 +8347,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           approval.task_id ? { taskId: approval.task_id } : {},
           {
             approval_id: approvalId,
+            ...(overrideInput ? { input_id: overrideInput.id, worker_model: overrideInput.selection ?? undefined } : {}),
             project_id: projectId,
             via,
             previous_answers: previousAnswers,
@@ -8421,32 +8419,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               () => now.getTime(),
             );
             db.run('UPDATE approval SET auto_proceeded_at = ? WHERE id = ?', at, approval.id);
-            const inputId = ulid();
-            db.run(
-              `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, 'auto', NULL, 'queued')`,
-              inputId,
-              at,
-              task.id,
-              JSON.stringify(questions.map((q, i) => ({
-                question: q.question,
-                ...(q.about ? { context: q.about } : {}),
-                answer: answers[i],
-                auto_proceeded: true,
-              }))),
-            );
+            const { id: inputId, selection } = worker.insertQueuedInput({
+              taskId: task.id, createdAt: at, actor: 'auto', messageId: null, kind: 'auto_proceed',
+              text: JSON.stringify(questions.map((q, i) => ({ question: q.question, ...(q.about ? { context: q.about } : {}), answer: answers[i], auto_proceeded: true }))),
+            });
+            worker.onTaskLeftQueue(task.id);
             moveTask(task.id, 'queued');
-            enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
-              external_id: `approval_answered:${approval.id}`,
-              approval_id: approval.id,
-              project_id: task.project_id,
-              task_id: task.id,
-              auto_proceeded: true,
-            });
-            writeChange(db, 'approval.auto_proceed', TIMER, { taskId: task.id }, {
-              approval_id: approval.id,
-              project_id: task.project_id,
-              answers,
-            });
+            enqueueNotification(NOTICE_CHANNEL, 'approval_answered', { external_id: `approval_answered:${approval.id}`, approval_id: approval.id, project_id: task.project_id, task_id: task.id, auto_proceeded: true });
+            writeChange(db, 'approval.auto_proceed', TIMER, { taskId: task.id }, { approval_id: approval.id, input_id: inputId, project_id: task.project_id, answers, worker_model: selection ?? undefined });
             proceeded.push(approval.id);
             continue;
           }
@@ -8511,24 +8491,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    addInput(taskId: string, text: string, ctx: Ctx): string {
+    addInput(taskId: string, text: string, ctx: Ctx, modelOpts?: WorkerModelWriteOptions): string {
       return write(() => {
         if (isBlank(text)) throw new InputError('内容不能为空');
         const task = loadTask(taskId);
         if (task.state === 'done' || task.state === 'abandoned') {
           throw new InputError(`任务 ${taskId} 已关闭，不能插话`);
         }
-        const id = ulid();
-        db.run(
-          `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
-          id, nowIso(), taskId, text, ctx.actor, ctx.messageId ?? null,
-        );
-        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model:worker.workerModel(taskId)??undefined });
-        tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到插话，下一次 Run 启动时送达，不用回复`, {
-          task_id: taskId,
-          input_id: id,
-          text,
-        }, { quiet: true });
+        const { id, selection } = worker.insertQueuedInput({ taskId, text, actor: ctx.actor, messageId: ctx.messageId ?? null, kind: 'followup', createdAt: nowIso(), ...modelOpts });
+        writeChange(db, 'input.add', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined });
+        tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到插话，下一次 Run 启动时送达，不用回复`, { task_id: taskId, input_id: id, text }, { quiet: true });
         return id;
       });
     },
@@ -8557,20 +8529,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         db.run('DELETE FROM input WHERE id = ? AND task_id = ?', inputId, taskId);
         writeChange(db, 'input.delete', ctx, { taskId }, { input_id: inputId });
-        const task = loadTask(taskId);
-        if (task.state === 'queued' && activeRun(task) === undefined) {
-          const remaining = db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', taskId, 'queued');
-          if (remaining === undefined) {
-            const latestTransition = db.get<{ action: string }>(
-              `SELECT action FROM change WHERE task_id = ? AND action IN ('task.auto_continue', 'task.queue', 'task.resume', 'task.rework', 'task.wake', 'run.create') ORDER BY seq DESC LIMIT 1`,
-              taskId,
-            );
-            if (latestTransition?.action === 'task.auto_continue') {
-              moveTask(taskId, 'ready');
-              writeChange(db, 'task.revert_ready', ctx, { taskId }, { reason: 'queued_inputs_deleted' });
-            }
-          }
-        }
+        revertIfInputsEmpty(taskId, ctx);
       });
     },
 
@@ -8581,6 +8540,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (input.state !== 'queued') throw new InputError(`输入 ${inputId} 状态为 ${input.state}，不能作废`);
         db.run(`UPDATE input SET state = 'void' WHERE id = ?`, inputId);
         writeChange(db, 'input.void', ctx, { taskId: input.task_id }, { input_id: inputId });
+        revertIfInputsEmpty(input.task_id, ctx);
       });
     },
 
@@ -8668,6 +8628,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const messageIds = messages.markOpenUnverified();
         const tasks = db.all<{ id: string }>(`SELECT id FROM task WHERE state IN ('queued', 'waiting_timer') ORDER BY rowid`);
         for (const { id } of tasks) {
+          worker.onTaskLeftQueue(id);
           moveTask(id, 'held', { reason: RESTORE_HOLD_REASON });
           writeChange(db, 'task.hold', SERVICE, { taskId: id }, { reason: RESTORE_HOLD_REASON });
         }

@@ -6,7 +6,7 @@
 
 ## 受理和执行
 
-聊天和任务共用紧凑按钮。浏览执行器不写入。选定写入当前话题或任务覆盖，恢复默认移除覆盖。复用 setting、change 和既有事务，旧选择没有执行器时沿用原绑定。主人消息与任务补充受理时冻结选择，只有选择一致的输入才可合并。运行中不切换，队头失配时等待，恢复默认只影响之后的新输入。主动开新话题清空选择。目录按授权、绑定、位置、版本和适配器渲染校验复查，固定登录与订阅不跨界，额度替换必须满足显式组合。没有声明并可回读的速度能力就隐藏，沿用原策略。
+聊天和任务共用紧凑按钮（控制台由 `useChatModelChoice` 与 `useTaskModelChoice` 解耦维护各自状态，共用薄展示壳）。浏览执行器不写入。选定写入当前话题或任务覆盖，恢复默认移除覆盖。任务选模经单写源存储适配层 `service/worker-model-storage.ts` 维护当前选择、单调 `model_selection_version`、待发无附着轮次及每条排队输入的 `kind` 与冻结 `worker_model`（当 v72 正式列就绪时直读直写原生列、零 `change` 扫描；v71 过渡期经单任务 `setting` 键值原子落账，不额外写入 `change`）。主人消息与任务补充受理时冻结选择，只有选择一致的输入才可合并；决策回答（`approval.answer` / `auto_proceed`）与决策改选（`approval.override`）写入带冻结选择的输入并在解阻首轮优先领跑，定时唤醒（`task.wake`）仅切回 `queued`、绝不改写冻结选择或插入空轮次；撤回/删光由返工或自动续跑带入的最后一条排队输入时按原状态回退而不触发空默认轮。任务写操作支持 `expected_model_version` 乐观并发校验（冲突返 `409 MODEL_SELECTION_STALE`，旧客户端省略时保留兼容并附加 `X-Tycho-Model-Cas: legacy_unverified` 响应头），恢复挂起任务显式指定与已有排队输入冲突的模型时返 `409 MODEL_BATCH_CONFLICT`（除非明确传 `override_queued_inputs: true`）。派发器起 Run 前把预期批次指纹（`expectedInputIdsHash`、`expectedSelectionHash`）送入 `createRun` 事务复验，阻断竞态漂移。运行中不切换，队头失配时等待，恢复默认只影响之后的新输入。主动开新话题清空选择。目录按授权、绑定、位置、版本和适配器渲染校验复查，固定登录与订阅不跨界，额度替换必须满足显式组合。没有声明并可回读的速度能力就隐藏，沿用原策略。
 
 当前可写话题的 conversation 与 new-topic 响应把 model_selection 和段号一起交给控制台，复用现有作用域选择。null 表示跟随默认，缺字段表示未确认。首次创建段之前，段号可以为 null，已指定的选择仍然有效。历史段不附当前选择，旧消息保留当时的请求和运行回执。项目和分管的 model_view 没有话题归属，不能用作新话题的选择。
 

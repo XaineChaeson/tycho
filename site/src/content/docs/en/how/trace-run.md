@@ -41,7 +41,7 @@ Switch to the swimlane timeline. Parent and child tasks nest hierarchically in c
 
 ## Add a follow-up to the same thread
 
-Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task has its own draft. Resizing never sends it. If you just clicked **Send**, wait for that request to finish. There’s no need to send it again.
+Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task keeps its own draft and model choice. The model picker and queued input cards label running or queued rounds and each frozen input separately from the next follow-up; if the task model changed elsewhere, submission preserves your draft and refreshes the latest choice before retrying. Resizing never sends it. If you just clicked **Send**, wait for that request to finish. There’s no need to send it again.
 
 You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
 
@@ -68,9 +68,9 @@ Use the compact thread header to scan the explicit lifecycle rail, who currently
 
 ## Follow lead and Worker public steps in order
 
-Project leads, remote domain leads, and Workers share one chronological process view. Expanding the live activity row or opening a settled reply’s trajectory sheet shows authorized public text chunks, native tool starts and completions, public progress, and API retries in exact execution order without flattening earlier chunks together or repeating the final reply.
+Project leads, remote domain leads, and Workers share one chronological process view. Expanding the live activity row or opening a settled reply’s trajectory sheet shows authorized public text chunks, native tool starts and completions, public progress, and API retries in exact execution order per attempt without letting long reply streams evict tools or repeating the final reply.
 
-Native tool output bodies are never broadcast over SSE; they load on demand only when you expand a specific tool row, and cached outputs clear immediately if authorization is revoked. Lead process traces are currently kept in a bounded in-memory Host store without disk persistence, so older or evicted turns report missing history honestly instead of fabricating steps.
+Native tool output bodies are never broadcast over SSE; live process polling fetches incrementally by cursor, tool outputs load on demand only when you expand a specific row, and revoking authorization immediately clears cached live steps, outputs, and collapsed headlines. Lead process traces are currently kept in a bounded in-memory Host store without disk persistence, so older, post-restart, or evicted turns report missing history honestly instead of fabricating steps.
 
 [Understand review evidence](/tycho/en/explain/evidence/) · [Find the next wake-up](/tycho/en/how/schedule/)
 

@@ -487,6 +487,7 @@ export interface MultiRoundStreamProps {
   registerRoundElement: (runId: string, el: HTMLElement | null) => void;
   nowMs: number;
   sectionRef: (el: HTMLElement | null) => void;
+  showQueuedModel?: boolean;
 }
 
 export function MultiRoundStream({
@@ -508,6 +509,7 @@ export function MultiRoundStream({
   registerRoundElement,
   nowMs,
   sectionRef,
+  showQueuedModel = false,
 }: MultiRoundStreamProps) {
   const { t } = useI18n();
   const copy = useWorkCopy();
@@ -582,7 +584,7 @@ export function MultiRoundStream({
         />
 
         {queuedInputs.length > 0 ? (
-          <QueuedHandoffBlock taskId={taskId} projectId={projectId} inputs={queuedInputs} />
+          <QueuedHandoffBlock taskId={taskId} projectId={projectId} inputs={queuedInputs} showModel={showQueuedModel} />
         ) : null}
       </section>
     );
@@ -660,7 +662,7 @@ export function MultiRoundStream({
 
       {/* Pending queued inputs waiting for next round */}
       {queuedInputs.length > 0 ? (
-        <QueuedHandoffBlock taskId={taskId} projectId={projectId} inputs={queuedInputs} />
+        <QueuedHandoffBlock taskId={taskId} projectId={projectId} inputs={queuedInputs} showModel={showQueuedModel} />
       ) : null}
     </section>
   );
@@ -670,10 +672,12 @@ function QueuedHandoffBlock({
   taskId,
   projectId,
   inputs,
+  showModel = false,
 }: {
   taskId: string;
   projectId?: string;
   inputs: readonly TaskInput[];
+  showModel?: boolean;
 }) {
   const copy = useWorkCopy();
   return (
@@ -696,7 +700,7 @@ function QueuedHandoffBlock({
       </div>
       <div className="grid min-w-0 gap-2">
         {inputs.map((input) => (
-          <QueuedInputCard key={input.id} taskId={taskId} input={input} projectId={projectId} />
+          <QueuedInputCard key={input.id} taskId={taskId} input={input} projectId={projectId} showModel={showModel} />
         ))}
       </div>
     </section>

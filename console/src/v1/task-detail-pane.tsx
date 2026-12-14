@@ -1,4 +1,5 @@
-import {ChatChoice} from './chat/chat-choice';
+import type { RouterModel } from '@shared/router-model';
+import { ChatChoice } from './chat/chat-choice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Send } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -15,7 +16,7 @@ import { RunFactsCard } from '@/components/run-facts-card';
 import { Markdown } from '@/components/markdown';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { DraftTextarea } from '@/components/draft-textarea';
-import { api, messageOf, post } from '@/lib/api';
+import { api, ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
@@ -216,6 +217,9 @@ function Detail({
   const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [savedPickerModel, setSavedPickerModel] = useState<RouterModel | null | undefined>(undefined);
+  const [savedModelVersion, setSavedModelVersion] = useState<number | undefined>(undefined);
+  const [resumeConflict, setResumeConflict] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const liveStreamRef = useRef<HTMLElement | null>(null);
   const deliverablesRef = useRef<HTMLDivElement | null>(null);
@@ -259,6 +263,34 @@ function Detail({
   }, [runs, selectedRunId]);
 
   const liveRun = useMemo(() => runs.findLast((run) => run.state !== 'ended') ?? null, [runs]);
+  const taskInputs = taskDetail.data?.inputs ?? [];
+  const queuedInputCount = useMemo(() => taskInputs.filter((i) => i.state === 'queued').length, [taskInputs]);
+  const effectiveModelVersion = savedModelVersion ?? taskDetail.data?.worker_model_version;
+  const taskModelUrl = task ? `/api/tasks/${encodeURIComponent(task.id)}/chat-model` : '';
+  const showQueuedModel = useMemo(
+    () => Boolean(
+      (savedPickerModel !== undefined ? savedPickerModel : taskDetail.data?.worker_model)
+      ?? taskDetail.data?.queued_round?.selection,
+    ) || taskInputs.some((i) => i.state === 'queued' && i.worker_model != null),
+    [savedPickerModel, taskDetail.data?.worker_model, taskDetail.data?.queued_round?.selection, taskInputs],
+  );
+  const workerContext = useMemo(() => ({
+    liveRun: liveRun
+      ? { round: runs.indexOf(liveRun) + 1, executor: liveRun.executor, worker_receipt: liveRun.worker_receipt }
+      : null,
+    queuedRound: task?.state === 'queued' ? (taskDetail.data?.queued_round ?? null) : null,
+    queuedInputCount,
+    modelVersion: effectiveModelVersion,
+    onSaved: (selection: RouterModel | null, version?: number) => {
+      setSavedPickerModel(selection);
+      if (version !== undefined) setSavedModelVersion(version);
+      setFollowUpError(null);
+    },
+    onVersionStale: () => {
+      setSavedModelVersion(undefined);
+      void client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey });
+    },
+  }), [client, effectiveModelVersion, liveRun, queuedInputCount, runs, task?.state, taskDetail.data?.queued_round, taskId]);
   const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching' || Boolean(liveRun);
   useEffect(() => {
     if (!isRunning) return undefined;
@@ -383,12 +415,21 @@ function Detail({
     return isBareUlid(loginId) ? t('v1.dispatch.deletedLogin') : loginId;
   }
 
-  async function runAction(): Promise<void> {
+  async function runAction(resumeMode?: 'keep_queued' | 'override_queued'): Promise<void> {
     if (!task || !pendingAction || actionBusy) return;
     setActionBusy(true);
     setActionError(null);
+    setResumeConflict(false);
     try {
-      await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, {});
+      const payload: Record<string, unknown> = {};
+      if (pendingAction === 'resume') {
+        if (effectiveModelVersion !== undefined && resumeMode === undefined) payload.expected_model_version = effectiveModelVersion;
+        if (resumeMode === 'override_queued') {
+          payload.model_selection = savedPickerModel !== undefined ? savedPickerModel : (taskDetail.data?.worker_model ?? null);
+          payload.override_queued_inputs = true;
+        }
+      }
+      await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, payload);
       await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
         taskId: task.id,
         ...(task.project_id ? { projectId: task.project_id } : {}),
@@ -396,7 +437,17 @@ function Detail({
       await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
       setPendingAction(null);
     } catch (err) {
-      setActionError(messageOf(err));
+      if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_BATCH_CONFLICT') {
+        setResumeConflict(true);
+        setActionError(t('chat.taskResumeBatchConflict'));
+      } else if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE') {
+        setSavedModelVersion(undefined);
+        void client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey });
+        if (taskModelUrl) void client.invalidateQueries({ queryKey: ['chat-choice', taskModelUrl, undefined] });
+        setActionError(t('chat.taskModelStale'));
+      } else {
+        setActionError(messageOf(err));
+      }
     } finally {
       setActionBusy(false);
     }
@@ -407,17 +458,25 @@ function Detail({
     if (!task || !text || sendingFollowUp) return;
     setSendingFollowUp(true);
     setFollowUpError(null);
+    const cas = effectiveModelVersion === undefined ? {} : { expected_model_version: effectiveModelVersion };
     try {
       if (canContinueTaskState(task.state)) {
-        await post(`/api/tasks/${encodeURIComponent(task.id)}/continue`, { note: text });
+        await post(`/api/tasks/${encodeURIComponent(task.id)}/continue`, { note: text, ...cas });
       } else {
-        await post(`/api/tasks/${encodeURIComponent(task.id)}/inputs`, { text });
+        await post(`/api/tasks/${encodeURIComponent(task.id)}/inputs`, { text, ...cas });
       }
       setFollowUp('');
       await invalidateDomains(client, ['tasks', 'overview'], { taskId: task.id });
       await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
     } catch (err) {
-      setFollowUpError(messageOf(err));
+      if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE') {
+        setSavedModelVersion(undefined);
+        void client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey });
+        if (taskModelUrl) void client.invalidateQueries({ queryKey: ['chat-choice', taskModelUrl, undefined] });
+        setFollowUpError(t('chat.taskModelStale'));
+      } else {
+        setFollowUpError(messageOf(err));
+      }
     } finally {
       setSendingFollowUp(false);
     }
@@ -568,9 +627,10 @@ function Detail({
                   task={task}
                   run={activeRun}
                   runs={runs}
-                  inputs={taskDetail.data?.inputs ?? []}
+                  inputs={taskInputs}
                   round={activeRun ? runs.indexOf(activeRun) + 1 : 0}
                   hideQueued={runs.length > 0}
+                  showQueuedModel={showQueuedModel}
                 />
               ) : null}
 
@@ -643,7 +703,7 @@ function Detail({
                 taskId={taskId}
                 detail={taskDetail.data}
                 runs={runs}
-                inputs={taskDetail.data?.inputs ?? []}
+                inputs={taskInputs}
                 activeRun={activeRun}
                 liveRun={liveRun}
                 liveSite={site}
@@ -657,6 +717,7 @@ function Detail({
                 registerRoundElement={registerRoundElement}
                 nowMs={nowMs}
                 sectionRef={(el) => { liveStreamRef.current = el; }}
+                showQueuedModel={showQueuedModel}
               />
             </PageScroll>
 
@@ -670,7 +731,11 @@ function Detail({
                 className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
               >
                 {quote && <V1Button size="xs" type="button" onClick={() => { setFollowUp(prev => [prev, quote].filter(Boolean).join('\n')); setQuote(''); }}>{t('v1.w2.quote')}</V1Button>}
-                <div><ChatChoice key={task.id} url={`/api/tasks/${encodeURIComponent(task.id)}/chat-model`}/></div>
+                <ChatChoice
+                  key={task.id}
+                  url={taskModelUrl}
+                  workerContext={workerContext}
+                />
                 {followUpError ? (
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}
@@ -703,9 +768,20 @@ function Detail({
           destructive={dialogSpec.destructive}
           busy={actionBusy}
           error={actionError}
-          onConfirm={runAction}
-          onClose={() => { if (!actionBusy) setPendingAction(null); }}
-        />
+          onConfirm={() => void runAction()}
+          onClose={() => { if (!actionBusy) { setPendingAction(null); setResumeConflict(false); } }}
+        >
+          {resumeConflict && pendingAction === 'resume' ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <V1Button size="xs" type="button" disabled={actionBusy} onClick={() => void runAction('keep_queued')}>
+                {t('chat.taskResumeKeepQueued')}
+              </V1Button>
+              <V1Button size="xs" variant="primary" type="button" disabled={actionBusy} onClick={() => void runAction('override_queued')}>
+                {t('chat.taskResumeOverrideQueued')}
+              </V1Button>
+            </div>
+          ) : null}
+        </V1ConfirmDialog>
       ) : null}
     </>
   );

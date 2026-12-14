@@ -381,6 +381,8 @@ export interface TaskInput {
   text: string;
   state: string;
   created_at: string;
+  kind?: import('@shared/router-model.ts').WorkerInputKind;
+  worker_model?: import('@shared/router-model.ts').RouterModel | null;
 }
 
 // A release package a Run brought back, and how the last time one was put in place ended.
@@ -563,6 +565,9 @@ export interface TaskPage {
   children: Task[];
   runs: Run[];
   inputs: TaskInput[];
+  worker_model?: import('@shared/router-model.ts').RouterModel | null;
+  worker_model_version?: number;
+  queued_round?: import('@shared/router-model.ts').WorkerPendingRound | null;
   approvals: Omit<Approval, 'task_title'>[];
   releases: TaskReleases;
   // Review (docs/design/roles-and-tiers.md). Absent from an older service.

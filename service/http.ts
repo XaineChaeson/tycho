@@ -1,5 +1,5 @@
 import { createProviderProbe } from './provider-probe.ts';
-import {chatChoiceHttp} from './chat-choice-http.ts';
+import { chatChoiceHttp, workerModelWriteFromBody } from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
 import { freshRouterFacts } from './router-model.ts';
 import { routerExecutorView } from './router-subscriptions.ts';
@@ -62,7 +62,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
+import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, ModelConflict, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess } from './project-knowledge.ts';
@@ -1328,18 +1328,18 @@ export function createHttp(options: HttpOptions) {
   }
 
   async function answer(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
-    const { answers } = await readJson(request);
-    if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
-    const result = ledger.answerApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
+    const body = await readJson(request);
+    if (!Array.isArray(body.answers)) throw new HttpError(400, '缺少 answers');
+    const result = ledger.answerApproval(approvalId, body.answers, CONSOLE_ACTOR, 'console', undefined, workerModelWriteFromBody(body, response));
     if (result.status === 'closed') throw new HttpError(409, result.reason ?? '问题已关闭');
     sendJson(response, 200, result);
     kickAfterDecision();
   }
 
   async function overrideApproval(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
-    const { answers } = await readJson(request);
-    if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
-    const updated = ledger.overrideApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
+    const body = await readJson(request);
+    if (!Array.isArray(body.answers)) throw new HttpError(400, '缺少 answers');
+    const updated = ledger.overrideApproval(approvalId, body.answers, CONSOLE_ACTOR, 'console', workerModelWriteFromBody(body, response));
     sendJson(response, 200, { status: 'overridden', approval: formatApprovalCard(updated) });
     kickAfterDecision();
   }
@@ -1564,12 +1564,12 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, { run_id: run.id, verdict });
       return;
     }
-    const body = action === 'resume' ? {} : await readJson(request);
+    const body = action === 'resume' ? await readJsonOrNone(request) : await readJson(request);
     // What accepting brought back, when there was anything to bring: the answer says so.
     let artifacts: { stored: string[]; problem: string | null } | null = null;
     switch (action) {
       case 'resume':
-        ledger.resumeTask(taskId, ctx);
+        ledger.resumeTask(taskId, ctx, workerModelWriteFromBody(body, response));
         break;
       case 'abandon': {
         if (body.reason !== undefined && typeof body.reason !== 'string') throw new InputError('放弃理由要是字符串');
@@ -1598,20 +1598,20 @@ export function createHttp(options: HttpOptions) {
         if (typeof body.note !== 'string') throw new InputError('退回说明不能为空');
         // Optional optimistic lock: when supplied, refuse notes written against an older revision.
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx, undefined, workerModelWriteFromBody(body, response));
         sendJson(response, 201, { id, task: ledger.getTask(taskId) });
         return;
       }
       case 'continue': {
         if (typeof body.note !== 'string' || body.note.trim() === '') throw new InputError('后续指令不能为空');
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx, workerModelWriteFromBody(body, response));
         sendJson(response, 201, { id: res.id, queued: res.queued, active: res.active, task: ledger.getTask(taskId) });
         return;
       }
       case 'inputs': {
         if (typeof body.text !== 'string') throw new InputError('内容不能为空');
-        const id = ledger.addInput(taskId, body.text, ctx);
+        const id = ledger.addInput(taskId, body.text, ctx, workerModelWriteFromBody(body, response));
         session.kick();
         sendJson(response, 201, { id });
         return;
@@ -6891,7 +6891,7 @@ export function createHttp(options: HttpOptions) {
     if (response.headersSent) response.end();
     else sendJson(response, status, {
       error: (err as Error).message,
-      ...(policy ? { code: err.code } : {}),
+      ...(policy ? { code: err.code } : err instanceof ModelConflict ? { code: err.code, ...(err.detail ? { detail: err.detail } : {}) } : {}),
       ...(compute ? { code: err.code, detail: err.detail } : {}),
       ...(confirm ? { needs_confirm: true, ...err.detail } : {}),
     });

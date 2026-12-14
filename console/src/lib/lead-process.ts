@@ -14,6 +14,7 @@ export interface LeadStepStreamState {
   events: readonly NormalizedEvent[];
   sequenced: readonly LeadProcessEvent[];
   count: number;
+  attemptSeq?: number;
   firstSeq: number;
   nextSeq: number;
   dropped: number;
@@ -60,7 +61,26 @@ export function appendSequencedLeadStep(
   snapshotCount: number,
   payload: SseRouterStepPayload,
 ): LeadStepStreamState {
-  const { event, turn_count: turnCount, seq, source, has_output: hasOutput, output_bytes: outputBytes } = payload;
+  const {
+    event,
+    turn_count: turnCount,
+    seq,
+    attempt_seq: attemptSeq,
+    coalesced,
+    source,
+    has_output: hasOutput,
+    output_bytes: outputBytes,
+  } = payload;
+
+  // Attempt boundary isolation: ignore frames from an older attempt, and reset cleanly on a newer attempt.
+  if (attemptSeq !== undefined && prev?.attemptSeq !== undefined) {
+    if (attemptSeq < prev.attemptSeq) return prev;
+    if (attemptSeq > prev.attemptSeq) {
+      prev = undefined;
+      snapshotCount = 0;
+    }
+  }
+  const activeAttemptSeq = attemptSeq ?? prev?.attemptSeq;
   const prevEvents = prev?.events ?? [];
   const unseenStart = event.kind === 'tool.start' && !prevEvents.some((e) => 'id' in e && e.id === event.id);
   const known = Math.max(snapshotCount, prev?.count ?? 0);
@@ -72,6 +92,7 @@ export function appendSequencedLeadStep(
       events,
       sequenced: prev?.sequenced ?? [],
       count: baseCount,
+      ...(activeAttemptSeq === undefined ? {} : { attemptSeq: activeAttemptSeq }),
       firstSeq: prev?.firstSeq ?? 0,
       nextSeq: prev?.nextSeq ?? 0,
       dropped: prev?.dropped ?? 0,
@@ -80,10 +101,11 @@ export function appendSequencedLeadStep(
   }
   const bySeq = new Map<number, LeadProcessEvent>();
   for (const item of prev?.sequenced ?? []) bySeq.set(item.seq, item);
-  if (!bySeq.has(seq)) {
+  if (coalesced || !bySeq.has(seq)) {
     bySeq.set(seq, {
       seq,
       event,
+      ...(activeAttemptSeq === undefined ? {} : { attempt_seq: activeAttemptSeq }),
       ...(source ? { source } : {}),
       ...(hasOutput ? { has_output: true as const } : {}),
       ...(outputBytes !== undefined ? { output_bytes: outputBytes } : {}),
@@ -103,6 +125,7 @@ export function appendSequencedLeadStep(
     events: sequenced.map((item) => item.event),
     sequenced,
     count: Math.max(baseCount, sequenced.filter((item) => item.event.kind === 'tool.start').length),
+    ...(activeAttemptSeq === undefined ? {} : { attemptSeq: activeAttemptSeq }),
     firstSeq,
     nextSeq,
     dropped,
@@ -113,15 +136,33 @@ export function appendSequencedLeadStep(
 export function mergeLeadProcessSnapshot(
   live: LeadStepStreamState | undefined,
   snapshot: LeadProcessSnapshot | undefined,
-): { events: LeadProcessEvent[]; dropped: number } {
+): { events: LeadProcessEvent[]; dropped: number; attemptSeq?: number } {
+  const snapAttempt = snapshot?.attempt_seq;
+  const liveAttempt = live?.attemptSeq;
+  // Never mix events across attempt boundaries: the higher attempt wins exclusively.
+  if (snapAttempt !== undefined && liveAttempt !== undefined) {
+    if (snapAttempt > liveAttempt) {
+      return { events: [...(snapshot?.events ?? [])], dropped: snapshot?.dropped ?? 0, attemptSeq: snapAttempt };
+    }
+    if (liveAttempt > snapAttempt) {
+      return { events: [...(live?.sequenced ?? [])], dropped: live?.dropped ?? 0, attemptSeq: liveAttempt };
+    }
+  }
   const bySeq = new Map<number, LeadProcessEvent>();
   for (const item of snapshot?.events ?? []) bySeq.set(item.seq, item);
   for (const item of live?.sequenced ?? []) {
-    if (!bySeq.has(item.seq)) bySeq.set(item.seq, item);
+    const existing = bySeq.get(item.seq);
+    // Keep newer coalesced text from live SSE if it extends the snapshot's same-seq text event.
+    if (!existing) {
+      bySeq.set(item.seq, item);
+    } else if (existing.event.kind === 'text' && item.event.kind === 'text' && item.event.text.length > existing.event.text.length) {
+      bySeq.set(item.seq, item);
+    }
   }
   const events = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   const dropped = Math.max(snapshot?.dropped ?? 0, live?.dropped ?? 0);
-  return { events, dropped };
+  const attemptSeq = snapAttempt ?? liveAttempt;
+  return { events, dropped, ...(attemptSeq === undefined ? {} : { attemptSeq }) };
 }
 
 function unwrapMcpResultText(raw: string | null): string | null {

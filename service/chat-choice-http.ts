@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { t } from '../shared/i18n.ts';
 import type { ChatIssue, RouterModelView } from '../shared/router-model.ts';
 import { usesMachineCatalog } from './router-model.ts';
@@ -6,8 +7,31 @@ import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import type { HttpOptions } from './http.ts';
 import { InputError } from './errors.ts';
 import { routerScopeChoice, routerTargetReader } from './router-target-reader.ts';
+import type { WorkerModelWriteOptions } from './worker-model.ts';
 import { workerView } from './worker-model-view.ts';
 import { machineReporter } from './task-route.ts';
+
+// Parses optional WP1 model CAS / override fields from task/approval write bodies and marks
+// legacy clients that omit `expected_model_version` with `X-Tycho-Model-Cas: legacy_unverified`.
+export function workerModelWriteFromBody(body: Record<string, unknown>, response?: ServerResponse): WorkerModelWriteOptions {
+  let expectedModelVersion: number | undefined;
+  if (body.expected_model_version !== undefined) {
+    if (!Number.isInteger(body.expected_model_version) || (body.expected_model_version as number) < 0) {
+      throw new InputError('expected_model_version 要是非负整数');
+    }
+    expectedModelVersion = body.expected_model_version as number;
+  } else if (response && !response.headersSent) {
+    response.setHeader('X-Tycho-Model-Cas', 'legacy_unverified');
+  }
+  if (body.override_queued_inputs !== undefined && typeof body.override_queued_inputs !== 'boolean') {
+    throw new InputError('override_queued_inputs 要是布尔值');
+  }
+  return {
+    ...(expectedModelVersion === undefined ? {} : { expectedModelVersion }),
+    ...(body.model_selection !== undefined ? { modelSelection: body.model_selection } : {}),
+    ...(body.override_queued_inputs === true ? { overrideQueuedInputs: true } : {}),
+  };
+}
 
 export function chatChoiceHttp(
   { ledger, logins, nodes, session, runner, models }: {
@@ -138,8 +162,9 @@ export function chatChoiceHttp(
     const view = () => workerView(ledger, logins, row, machineReporter(nodes.reportedExecutors), nodes.connected, nodes.supportsIndependentReview);
     if (!body) return view();
     steady('调整任务模型');
+    const expectedModelVersion = body.expected_model_version !== undefined ? body.expected_model_version as number : undefined;
     return ledger.transaction(() => {
-      ledger.setWorkerModel(id, body.selection, ctx);
+      ledger.setWorkerModel(id, body.selection, ctx, ...(expectedModelVersion === undefined ? [] : [{ expectedModelVersion }]));
       const next = view();
       if (next.problem) throw new InputError(next.problem);
       return next;

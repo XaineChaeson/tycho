@@ -1010,7 +1010,7 @@ export function createDispatcher(options: DispatcherOptions) {
   async function createAndLaunch(
     task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined,
     placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
-    expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization,
+    expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization, batchFp?: { inputIdsHash: string; selectionHash: string },
   ): Promise<DispatchStep> {
     const executionDecision = executionAuth === undefined ? undefined : {
       decision: executionAuth.decision,
@@ -1020,7 +1020,7 @@ export function createDispatcher(options: DispatcherOptions) {
     let run: RunRow;
     try {
       run = ledger.createRun(task.id, { login, machine, snapshot, expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
-        failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+        failoverOf, placedBy, expectedPauseEpoch, ...(batchFp ? { expectedInputIdsHash: batchFp.inputIdsHash, expectedSelectionHash: batchFp.selectionHash } : {}), ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
@@ -1166,8 +1166,7 @@ export function createDispatcher(options: DispatcherOptions) {
         return hold([failover?.failureReason, GITHUB_FETCH_UPGRADE_REQUIRED].filter(Boolean).join('。'));
       }
     }
-    const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
-    const pauseEpoch = ledger.policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null);
+    const dispatchVersion = ledger.dispatchConfigVersion(task.project_id), pauseEpoch = ledger.policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null), batchFp = ledger.workerBatchFingerprint(task.id);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
     const place = await placeTask(task, candidates, without);
     // The probes took as long as the machines liked.
@@ -1237,7 +1236,7 @@ export function createDispatcher(options: DispatcherOptions) {
       || options.releaseDraining?.(machine.id) || options.protocolRefusal?.(machine.id)) return 'raced';
     const latest = authorizeMachineForTask(task, machine, login, source).auth;
     if (latest.decision !== finalAuth.decision || latest.profile?.bootId !== finalAuth.profile?.bootId) return 'raced';
-    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth);
+    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth, batchFp);
   }
 
   // Also repairs a watcher that died on a failed write. A Run whose login was removed

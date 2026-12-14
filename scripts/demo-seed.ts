@@ -843,6 +843,8 @@ status: draft
     }));
     seedMap['/api/tasks/' + runTask.id + '/chat-model'] = {
       selection: null, requested: {}, inherited: {}, models: [], problem: null,
+      model_selection_version: 0,
+      worker_effect: { scope: 'next_input', queued_round: null },
       groups: [{ executor: secondaryLogin.executor, models: taskModels }],
     };
     return { projectId: p1, workId: work.id, seedMap };

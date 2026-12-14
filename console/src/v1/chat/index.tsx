@@ -677,6 +677,7 @@ function AgentConversation() {
             open={activityOpen}
             onOpenChange={(next) => setActivityOpenState({ turnId: activity.messageId, open: next })}
             onOrderedTextVisible={setSnapshotOwnsLiveText}
+            onRevoked={() => live.clearRouterSteps(activity.messageId)}
           />
         )}
         {/* Bottom Status Callouts (Fatal Router / Remote Lead Offline / Archived) + Composer */}

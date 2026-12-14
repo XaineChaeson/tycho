@@ -12,16 +12,19 @@ import { useI18n } from '@/lib/i18n';
 import { useMounted } from '@/hooks/use-mounted';
 import { taskQuery } from '@/lib/queries';
 import type { TaskInput, TaskPage as TaskPageData } from '@/lib/types';
+import { formatWorkerModel } from './chat/chat-choice';
 import { TaskInputBody } from './work/task-input-renderer';
 
 export function QueuedInputCard({
   taskId,
   input,
   projectId,
+  showModel = false,
 }: {
   taskId: string;
   input: TaskInput;
   projectId?: string;
+  showModel?: boolean;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -108,7 +111,22 @@ export function QueuedInputCard({
       )}
       {error ? <Problem role="alert" className="text-xs">{error}</Problem> : null}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <Note className="text-2xs"><Time at={input.created_at} suffix={` · ${t('tsk.input.queued')}`} /></Note>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <Note className="text-2xs"><Time at={input.created_at} suffix={` · ${t('tsk.input.queued')}`} /></Note>
+          {(input.worker_model != null || showModel) ? (() => {
+            const modelLabel = formatWorkerModel(input.worker_model, t('router.choice.default'));
+            return (
+              <span
+                data-slot="queued-input-model"
+                aria-label={t('chat.queuedInputModelAria', { model: modelLabel })}
+                title={t('chat.queuedInputModelAria', { model: modelLabel })}
+                className="inline-flex max-w-full items-center rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-xs leading-4 text-[var(--fg-secondary)]"
+              >
+                <span className="truncate">{modelLabel}</span>
+              </span>
+            );
+          })() : null}
+        </div>
         {!editing ? (
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy !== null} onClick={() => setEditing(true)}>

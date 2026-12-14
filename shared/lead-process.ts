@@ -7,11 +7,14 @@ import { t } from './i18n.ts';
 import { ROUTER_RECEIPT } from './trajectory.ts';
 
 export type LeadProcessSource = 'native' | 'tycho';
+export type TurnEventChannel = 'process' | 'final_draft';
 
 export interface LeadProcessEvent {
   seq: number;
   event: NormalizedEvent;
   source?: LeadProcessSource;
+  attempt_seq?: number;
+  channel?: TurnEventChannel;
   has_output?: true;
   output_bytes?: number;
 }
@@ -20,6 +23,7 @@ export interface LeadProcessSummary {
   count: number;
   tool_count: number;
   available: boolean;
+  attempt_seq?: number;
 }
 
 export interface LeadProcessSnapshot {
@@ -28,11 +32,17 @@ export interface LeadProcessSnapshot {
   available: boolean;
   persisted: boolean;
   reason?: 'history_missing' | 'evicted' | 'unsupported';
+  attempt_seq?: number;
   first_seq: number;
   next_seq: number;
+  last_seq?: number;
   dropped: number;
   ended: boolean;
   final_reply_present: boolean;
+  final_reply_ref?: {
+    authoritative: 'message' | 'run_report';
+    present: boolean;
+  };
   events: LeadProcessEvent[];
 }
 
@@ -293,6 +303,7 @@ export function sanitizeToolOutput(
 export interface SanitizedLeadEvent {
   event: NormalizedEvent;
   source: LeadProcessSource;
+  channel?: TurnEventChannel;
   nativeOutput?: ToolOutput;
   outputBytes?: number;
 }
@@ -425,6 +436,7 @@ export function createBoundedResultCache(limits: LeadProcessLimits): BoundedResu
 
 export interface BoundedEventRing<T extends { seq: number }> {
   push(item: T): void;
+  replaceTail(item: T): boolean;
   addDropped(count: number): void;
   items(): readonly T[];
   sliceAfter(afterSeq?: number): T[];
@@ -452,6 +464,21 @@ export function createBoundedEventRing<T extends { seq: number }>(limits: LeadPr
         firstSeq = events[0]!.seq;
       }
       if (events.length === 1 && dropped === 0) firstSeq = item.seq;
+    },
+    replaceTail(item) {
+      if (events.length === 0) return false;
+      const prev = events[events.length - 1]!;
+      const prevBytes = utf8ByteLength(JSON.stringify(prev));
+      const nextBytes = utf8ByteLength(JSON.stringify(item));
+      events[events.length - 1] = item;
+      totalBytes = Math.max(0, totalBytes - prevBytes) + nextBytes;
+      while (events.length > 1 && totalBytes > limits.maxTurnBytes) {
+        const removed = events.shift()!;
+        totalBytes = Math.max(0, totalBytes - utf8ByteLength(JSON.stringify(removed)));
+        dropped += 1;
+        firstSeq = events[0]!.seq;
+      }
+      return true;
     },
     addDropped(count) {
       if (count > 0) dropped += count;
@@ -629,10 +656,21 @@ export function createNodeTurnProcessBuffer(options: {
   const ring = createBoundedEventRing<NodeTurnProcessEventItem>(limits);
   const outputs = createBoundedResultCache(limits);
   let nextSeq = 0;
+  let lastTailWasStreamDelta = false;
 
   return {
     ingest(parsed, rawLine) {
+      const isStreamEvent = rawLine?.type === 'stream_event';
       for (const item of tracker.ingest(parsed, rawLine)) {
+        if (item.channel === 'final_draft') continue;
+        if (isStreamEvent && item.event.kind === 'text' && lastTailWasStreamDelta) {
+          const tail = ring.items().at(-1);
+          if (tail && tail.event.kind === 'text') {
+            const combined = clipUtf8Text(tail.event.text + item.event.text, limits.maxTextBytes).text;
+            ring.replaceTail({ ...tail, event: { kind: 'text', text: combined } });
+            continue;
+          }
+        }
         const seq = nextSeq;
         nextSeq += 1;
         if (item.event.kind === 'tool.end' && item.nativeOutput) {
@@ -644,6 +682,7 @@ export function createNodeTurnProcessBuffer(options: {
           ...(item.nativeOutput ? { has_output: true as const } : {}),
           ...(item.outputBytes !== undefined ? { output_bytes: item.outputBytes } : {}),
         });
+        lastTailWasStreamDelta = isStreamEvent && item.event.kind === 'text';
       }
     },
 

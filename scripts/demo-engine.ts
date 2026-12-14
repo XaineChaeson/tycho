@@ -359,10 +359,14 @@ export default function activateDemo(INITIAL, locale) {
         return jsonRes({linked:meta.linked});
       }
       if (!view) return unsupported();
+      if (!meta && typeof body.expected_model_version === 'number' && typeof view.model_selection_version === 'number' && body.expected_model_version !== view.model_selection_version) {
+        return jsonRes({ error: english ? 'Task model selection changed elsewhere' : '任务模型选择已变更', code: 'MODEL_SELECTION_STALE' }, 409);
+      }
       const choice=body.selection;
       if (choice && !view.groups.some(g => g.executor === choice.executor && g.models.some(m =>
         m.id === choice.model && (choice.effort ? m.efforts.includes(choice.effort) : !m.requiresEffort)))) return unsupported();
       if (meta) meta.model_selection = choice;
+      else if (typeof view.model_selection_version === 'number') view.model_selection_version += 1;
       view.selection=choice;
       view.requested=choice||view.inherited;
       return jsonRes(view);

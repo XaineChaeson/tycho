@@ -320,12 +320,23 @@ test('Local Lead HTTP /process enforces auth, cross-project/lead isolation, reco
   const crossResult = await leadProcess.readResult({ messageId: activeMsg.id, projectId: otherProject, leadId: null }, 'tu_r1');
   assert.equal(crossResult.available, false);
 
-  // Truncation: pushing > maxEventsPerTurn drops oldest and advances first_seq cleanly.
-  for (let i = 0; i < 15; i += 1) {
+  // 600 consecutive text_delta chunks coalesce into 1 slot and NEVER evict prior tool events.
+  for (let i = 0; i < 600; i += 1) {
     leadProcess.ingestLocalLine(scope, 'ctx-1', JSON.stringify({
       type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: `chunk-${i}` } },
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: `d${i} ` } },
     }));
+  }
+  const coalescedSnap = await (await app.get(`/api/messages/${activeMsg.id}/process`)).json() as LeadProcessSnapshot;
+  assert.equal(coalescedSnap.dropped, 0, 'consecutive text_delta chunks must not evict prior tools');
+  assert.ok(coalescedSnap.events.some((e) => e.event.kind === 'tool.start' && e.event.id === 'tu_r1'));
+
+  // Truncation: pushing > maxEventsPerTurn distinct process events drops oldest and advances first_seq cleanly.
+  for (let i = 0; i < 15; i += 1) {
+    leadProcess.recordNativeEvent(scope, {
+      event: { kind: 'tool.progress', id: `prog_${i}`, name: 'Bash', text: `step-${i}` },
+      source: 'native',
+    });
   }
   const truncSnap = await (await app.get(`/api/messages/${activeMsg.id}/process`)).json() as LeadProcessSnapshot;
   assert.ok(truncSnap.dropped > 0);
@@ -1566,38 +1577,40 @@ test('Long-turn auxiliary collection bounds: seenKeys, seenSourceSeq, nativeTool
   assert.ok(nst.trackedTychoTools <= cap, `node tychoTools ${nst.trackedTychoTools} > ${cap}`);
 });
 
-test('Settled text-only reply identical to final reply omits ghost process summary while preserving live and non-trivial summaries', () => {
+test('Physical channel separation isolates final_draft out of process ring without string-comparison hacks while preserving process summaries', () => {
   const store = createLeadProcessStore();
   const plainScope = { messageId: 'm-plain', projectId: 'p-1', leadId: null };
   store.beginTurn(plainScope, { sourceKey: 'ctx-plain' });
-  store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '纯文本' }, source: 'native' });
-  store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '回复' }, source: 'native' });
-  // While live, summary stays present so RouterActivity knows ordered text exists.
-  assert.deepEqual(store.summary('m-plain', plainScope), { count: 2, tool_count: 0, available: true });
+  assert.equal(store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '纯文本' }, source: 'native', channel: 'final_draft' }), null);
+  assert.equal(store.recordNativeEvent(plainScope, { event: { kind: 'text', text: '回复' }, source: 'native', channel: 'final_draft' }), null);
+  // final_draft never enters the process ring, so zero ghost process pill appears live OR settled.
+  assert.equal(store.summary('m-plain', plainScope), undefined);
   store.markEnded('m-plain', { finalReplyPresent: true, finalReplyText: '纯文本回复' });
-  assert.equal(store.summary('m-plain', plainScope), undefined, 'settled text-only turn identical to final reply must not emit empty process pill');
-  // Direct snapshot read still exposes authentic recorded events.
-  assert.equal(store.snapshot(plainScope).events.length, 2);
+  assert.equal(store.summary('m-plain', plainScope), undefined);
+  const plainSnap = store.snapshot(plainScope);
+  assert.equal(plainSnap.events.length, 0);
+  assert.equal(plainSnap.dropped, 0);
+  assert.deepEqual(plainSnap.final_reply_ref, { authoritative: 'message', present: true });
 
-  // Distinct intermediate text vs final reply keeps its summary.
+  // Explicit process narration stays inspectable with its attempt_seq.
   const distinctScope = { messageId: 'm-distinct', projectId: 'p-1', leadId: null };
   store.beginTurn(distinctScope, { sourceKey: 'ctx-distinct' });
-  store.recordNativeEvent(distinctScope, { event: { kind: 'text', text: '先核对一下。' }, source: 'native' });
+  store.recordNativeEvent(distinctScope, { event: { kind: 'text', text: '先核对一下。' }, source: 'native', channel: 'process' });
   store.markEnded('m-distinct', { finalReplyPresent: true, finalReplyText: '单独终稿 F' });
-  assert.deepEqual(store.summary('m-distinct', distinctScope), { count: 1, tool_count: 0, available: true });
+  assert.deepEqual(store.summary('m-distinct', distinctScope), { count: 1, tool_count: 0, available: true, attempt_seq: 1 });
 
-  // Text-only turn with a diagnostic keeps its summary even when text matches final reply.
+  // Process diagnostic + process narration keeps its summary.
   const diagScope = { messageId: 'm-diag', projectId: 'p-1', leadId: null };
   store.beginTurn(diagScope, { sourceKey: 'ctx-diag' });
   store.recordNativeEvent(diagScope, { event: { kind: 'diagnostic', level: 'recovering', message: 'overloaded', attempt: 1, maxRetries: 2 }, source: 'native' });
   store.recordNativeEvent(diagScope, { event: { kind: 'text', text: '重试后回复' }, source: 'native' });
   store.markEnded('m-diag', { finalReplyPresent: true, finalReplyText: '重试后回复' });
-  assert.deepEqual(store.summary('m-diag', diagScope), { count: 2, tool_count: 0, available: true });
+  assert.deepEqual(store.summary('m-diag', diagScope), { count: 2, tool_count: 0, available: true, attempt_seq: 1 });
 
-  // Interrupted/unreplied text-only turn keeps its summary so partial public output remains inspectable.
+  // Interrupted/unreplied turn keeps its summary so partial public output remains inspectable.
   const partialScope = { messageId: 'm-partial', projectId: 'p-1', leadId: null };
   store.beginTurn(partialScope, { sourceKey: 'ctx-partial' });
   store.recordNativeEvent(partialScope, { event: { kind: 'text', text: '半截输出' }, source: 'native' });
   store.markEnded('m-partial', { finalReplyPresent: false, interrupted: true });
-  assert.deepEqual(store.summary('m-partial', partialScope), { count: 2, tool_count: 0, available: true });
+  assert.deepEqual(store.summary('m-partial', partialScope), { count: 2, tool_count: 0, available: true, attempt_seq: 1 });
 });

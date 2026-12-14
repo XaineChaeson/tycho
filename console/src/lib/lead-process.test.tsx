@@ -318,4 +318,149 @@ describe('unified Harness public process projection', () => {
     await waitFor(() => expect(screen.getByText(/未持久化或已清理/)).toBeInTheDocument());
     legacyView.unmount();
   });
+
+  test('WP1 attempt_seq boundary resets stream, coalesces text_delta in place, polls incrementally with ?after&attempt, and purges cached live steps & headline on 403 revocation', async () => {
+    // 1. Pure stream reducer: attempt_seq jump resets ring cleanly & drops stale older attempt frames; coalesced text updates in place.
+    const scope = { message_id: 'm-att', project_id: 'p1', lead_id: null };
+    let state = appendSequencedLeadStep(undefined, 0, {
+      ...scope,
+      seq: 0,
+      attempt_seq: 1,
+      source: 'native',
+      event: { kind: 'tool.start', id: 'old_t1', category: 'read', name: 'Read', title: 'old/attempt1.txt' },
+    });
+    expect(state.attemptSeq).toBe(1);
+    // Advance to attempt 2 -> old_t1 must be completely purged!
+    state = appendSequencedLeadStep(state, 1, {
+      ...scope,
+      seq: 0,
+      attempt_seq: 2,
+      source: 'native',
+      event: { kind: 'tool.start', id: 'new_t2', category: 'read', name: 'Read', title: 'new/attempt2.txt' },
+    });
+    expect(state.attemptSeq).toBe(2);
+    expect(state.sequenced.map((x) => x.event.kind === 'tool.start' ? x.event.id : '')).toEqual(['new_t2']);
+    // Late stale frame from attempt 1 must be ignored.
+    const afterStale = appendSequencedLeadStep(state, 1, {
+      ...scope,
+      seq: 1,
+      attempt_seq: 1,
+      source: 'native',
+      event: { kind: 'tool.end', id: 'old_t1', isError: false },
+    });
+    expect(afterStale).toBe(state);
+    // Coalesced text_delta updates the same seq in place without shifting sequence numbers.
+    state = appendSequencedLeadStep(state, 1, {
+      ...scope,
+      seq: 1,
+      attempt_seq: 2,
+      source: 'native',
+      event: { kind: 'text', text: 'chunk-0' },
+    });
+    state = appendSequencedLeadStep(state, 1, {
+      ...scope,
+      seq: 1,
+      attempt_seq: 2,
+      coalesced: true,
+      source: 'native',
+      event: { kind: 'text', text: 'chunk-0 chunk-1' },
+    });
+    expect(state.sequenced).toHaveLength(2);
+    expect(state.sequenced[1]?.event).toEqual({ kind: 'text', text: 'chunk-0 chunk-1' });
+    expect(state.hasGap).toBe(false);
+
+    // 2. Revocation cache purge: 403 on live /process invokes onRevoked AND masks collapsed headline (never leaking cached tool title).
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/messages/m-revoke/process')) {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+    });
+
+    const user = userEvent.setup();
+    let revokedCalls = 0;
+    const liveWithTool = appendSequencedLeadStep(undefined, 0, {
+      message_id: 'm-revoke',
+      project_id: 'p1',
+      lead_id: null,
+      seq: 0,
+      attempt_seq: 1,
+      source: 'native',
+      event: { kind: 'tool.start', id: 'secret_t', category: 'read', name: 'Read', title: 'secret/private-file.md' },
+    });
+    const view = wrapUi(
+      <RouterActivity
+        messageId="m-revoke"
+        steps={liveWithTool}
+        count={1}
+        since={null}
+        onRevoked={() => { revokedCalls += 1; }}
+      />,
+    );
+    // Before expanding, cached tool title is visible.
+    expect(screen.getByRole('button', { name: /secret\/private-file\.md/ })).toBeInTheDocument();
+    // Expand -> 403 arrives -> onRevoked fires and both drawer AND collapsed button stop showing secret/private-file.md!
+    await user.click(screen.getByRole('button', { name: /secret\/private-file\.md/ }));
+    await waitFor(() => expect(screen.getByText(/当前会话无权读取该回合过程详情/)).toBeInTheDocument());
+    expect(revokedCalls).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/secret\/private-file\.md/)).not.toBeInTheDocument();
+    // Collapse -> headline MUST remain masked ("当前无权查看执行过程"), NEVER resurrecting cached tool title!
+    await user.click(screen.getByRole('button', { name: /当前无权查看执行过程/ }));
+    expect(screen.queryByText(/secret\/private-file\.md/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /当前无权查看执行过程/ })).toBeInTheDocument();
+    view.unmount();
+
+    // 3. Incremental ?after=<last_seq>&attempt=<attempt_seq> cursor merges delta cleanly on live poll.
+    fetchMock.mockReset();
+    let pollCalls = 0;
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/messages/m-inc/trajectory')) {
+        return new Response(JSON.stringify({ message_id: 'm-inc', turn_message_id: 'm-inc', calls: [], exchanges: [], total: 0, next_cursor: null }), { status: 200 });
+      }
+      if (url.includes('/api/messages/m-inc/process')) {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          const snap: LeadProcessSnapshot = {
+            message_id: 'm-inc',
+            turn_message_id: 'm-inc',
+            available: true,
+            persisted: false,
+            attempt_seq: 2,
+            first_seq: 0,
+            next_seq: 1,
+            last_seq: 0,
+            dropped: 0,
+            ended: false,
+            final_reply_present: false,
+            events: [{ seq: 0, attempt_seq: 2, source: 'native', event: { kind: 'text', text: '增量首段' } }],
+          };
+          return new Response(JSON.stringify(snap), { status: 200 });
+        }
+        const delta: LeadProcessSnapshot = {
+          message_id: 'm-inc',
+          turn_message_id: 'm-inc',
+          available: true,
+          persisted: false,
+          attempt_seq: 2,
+          first_seq: 0,
+          next_seq: 2,
+          last_seq: 1,
+          dropped: 0,
+          ended: true,
+          final_reply_present: true,
+          events: [{ seq: 1, attempt_seq: 2, source: 'native', event: { kind: 'text', text: '增量续段' } }],
+        };
+        return new Response(JSON.stringify(delta), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const incView = wrapUi(<RouterActivity messageId="m-inc" count={0} since={null} open />);
+    await waitFor(() => expect(screen.getByText('增量首段')).toBeInTheDocument());
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/messages/m-inc/process?after=0&attempt=2'))).toBe(true), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByText(/增量首段.*增量续段/)).toBeInTheDocument());
+    incView.unmount();
+  });
 });

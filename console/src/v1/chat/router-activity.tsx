@@ -28,6 +28,7 @@ interface Props {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onOrderedTextVisible?: (visible: boolean) => void;
+  onRevoked?: () => void;
 }
 
 export function RouterActivity({
@@ -43,6 +44,7 @@ export function RouterActivity({
   open: controlledOpen,
   onOpenChange,
   onOrderedTextVisible,
+  onRevoked,
 }: Props) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
@@ -62,15 +64,24 @@ export function RouterActivity({
   };
 
   const needCatchUp = Boolean(!compactOnly && steps?.hasGap);
-  const processQuery = useLeadProcessSnapshot(messageId, (open && !compactOnly) || needCatchUp, true);
+  const processQuery = useLeadProcessSnapshot(messageId, (open && !compactOnly) || needCatchUp, true, { onRevoked });
   const processAuthDenied = isAuthDenial(processQuery.error);
-  const outputLoader = useLeadOutputLoader(messageId, open && !compactOnly && !processAuthDenied);
+  const outputLoader = useLeadOutputLoader(messageId, open && !compactOnly && !processAuthDenied, { onRevoked });
   const processRevoked = processAuthDenied || outputLoader.revoked;
   const processError = processQuery.error && !isNotFoundError(processQuery.error) && !processAuthDenied ? processQuery.error : null;
 
+  // Purge cached live SSE steps and terminal bits immediately when access is revoked so
+  // neither the expanded drawer nor the collapsed headline leaks revoked tool titles.
+  useEffect(() => {
+    if (!processRevoked) return;
+    setFinished(new Map());
+    onRevoked?.();
+  }, [onRevoked, processRevoked]);
+
+  const effectiveSteps = processRevoked ? undefined : steps;
   const merged = useMemo(
-    () => mergeLeadProcessSnapshot(steps, processRevoked ? undefined : processQuery.data),
-    [processQuery.data, processRevoked, steps],
+    () => mergeLeadProcessSnapshot(effectiveSteps, processRevoked ? undefined : processQuery.data),
+    [effectiveSteps, processQuery.data, processRevoked],
   );
   const nativeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -80,8 +91,8 @@ export function RouterActivity({
     return ids;
   }, [merged.events]);
 
-  const trace = useRouterTrace(messageId, true, steps?.events, finished, {
-    open: open && !compactOnly,
+  const trace = useRouterTrace(messageId, true, effectiveSteps?.events, finished, {
+    open: open && !compactOnly && !processRevoked,
     onOpenChange: handleOpenChange,
     nativeIds,
   });
@@ -119,25 +130,32 @@ export function RouterActivity({
     return () => onOrderedTextVisible?.(false);
   }, [onOrderedTextVisible, ownsLiveText]);
 
-  const { runningTools, currentTool, activeProgress, retrying } = useMemo(() => activeSiteStatus(effectiveSite), [effectiveSite]);
-  const liveStart = currentTool && steps?.events.find((e) => e.kind === 'tool.start' && e.id === currentTool.id);
-  const currentTitle = liveStart?.kind === 'tool.start'
-    ? humanizeDisplayPath(liveStart.title)
-    : currentTool
-      ? humanizeDisplayPath(currentTool.call.title || routerStepTitle(currentTool.call.name, null))
-      : undefined;
-  const totalTools = Math.max(count, steps?.count ?? 0, effectiveSite.calls, finished.size);
-  const headline = retrying
-    ? (retrying.attempt === undefined
-      ? t('tsk.site.retrying')
-      : t('v1.chat.activeRetrying', { attempt: retrying.attempt, max: retrying.maxRetries ?? '?' }))
-    : currentTitle
-      ? t('v1.chat.activeTitle', { title: currentTitle })
-      : activeProgress
-        ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
-        : replying
-          ? t('v1.chat.activeReply')
-          : t('v1.chat.activeWait');
+  const { runningTools, currentTool, activeProgress, retrying } = useMemo(
+    () => (processRevoked ? { runningTools: [], currentTool: undefined, activeProgress: undefined, retrying: undefined } : activeSiteStatus(effectiveSite)),
+    [effectiveSite, processRevoked],
+  );
+  const liveStart = !processRevoked && currentTool ? effectiveSteps?.events.find((e) => e.kind === 'tool.start' && e.id === currentTool.id) : undefined;
+  const currentTitle = processRevoked
+    ? undefined
+    : liveStart?.kind === 'tool.start'
+      ? humanizeDisplayPath(liveStart.title)
+      : currentTool
+        ? humanizeDisplayPath(currentTool.call.title || routerStepTitle(currentTool.call.name, null))
+        : undefined;
+  const totalTools = processRevoked ? 0 : Math.max(count, effectiveSteps?.count ?? 0, effectiveSite.calls, finished.size);
+  const headline = processRevoked
+    ? t('v1.chat.activeRevoked')
+    : retrying
+      ? (retrying.attempt === undefined
+        ? t('tsk.site.retrying')
+        : t('v1.chat.activeRetrying', { attempt: retrying.attempt, max: retrying.maxRetries ?? '?' }))
+      : currentTitle
+        ? t('v1.chat.activeTitle', { title: currentTitle })
+        : activeProgress
+          ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
+          : replying
+            ? t('v1.chat.activeReply')
+            : t('v1.chat.activeWait');
 
   const line = (
     <>
