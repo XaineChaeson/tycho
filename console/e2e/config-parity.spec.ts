@@ -101,16 +101,36 @@ test('ordered process and model picker keep the original identity', async ({page
   const receipt = page.locator('[data-slot="router-receipt"]');
   await receipt.locator('summary').click();
   await expect(receipt.getByText(executor, {exact: true})).toBeVisible();
-  await page.getByRole('button', {name: /执行 1 步/}).click();
+  const trajectory = page.getByRole('button', {name: /执行 1 步/});
+  await trajectory.click();
   await expect(page.locator('[data-tool]').filter({hasText: '核对交接清单'})).toHaveAttribute('data-status', 'completed');
   await page.keyboard.press('Escape');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toHaveCount(0);
+  await expect(trajectory).toBeFocused();
   const picker = page.getByRole('button', {name: /选择执行器和模型/});
   await picker.press('Enter');
   await expect(dialog.getByRole('button', {name: executor, exact: true})).toHaveAttribute('aria-pressed', 'true');
   await dialog.getByRole('button', {name: /演练轻量档/}).click();
   await expect(dialog.getByRole('button', {name: 'low', exact: true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeFocused();
+  // Open the next control after the sheet leaves the DOM, before its deferred focus return.
+  const nextTrigger = await picker.elementHandle();
+  await trajectory.click();
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate((sheet, trigger) => {
+    if (!(trigger instanceof HTMLButtonElement)) throw new Error('missing model button');
+    const observer = new MutationObserver(() => {
+      if (sheet.isConnected) return;
+      observer.disconnect();
+      trigger.focus();
+      trigger.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, nextTrigger);
+  await page.keyboard.press('Escape');
+  await expect(dialog.getByRole('button', {name: executor, exact: true})).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(picker).toBeFocused();
   await expect(input).toHaveValue(draft);

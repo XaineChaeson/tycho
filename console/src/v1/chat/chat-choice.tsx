@@ -8,6 +8,7 @@ import { useLocation, useNavigate } from 'react-router';
 import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
 type ModelGroup = NonNullable<RouterModelView['groups']>[number];
 import { messageOf, post } from '@/lib/api';
+import { respectCurrentFocus } from '@/components/ui/dialog';
 import { useI18n } from '@/lib/i18n';
 import type { Conversation } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
@@ -28,11 +29,6 @@ const option =
   'flex min-h-9 items-center gap-2 rounded-md px-2.5 py-2 text-left wrap-anywhere hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] aria-pressed:bg-[var(--surface-subtle)] aria-pressed:text-[var(--accent)] max-sm:min-h-11 pointer-coarse:min-h-11';
 const panel =
   'z-[70] overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
-
-// Radix returns focus after unmount. Do not override a newer focus choice.
-function respectCurrentFocus(event: Event) {
-  if (document.activeElement && document.activeElement !== document.body) event.preventDefault();
-}
 
 function ChoicePanel({
   open,

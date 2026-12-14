@@ -258,4 +258,6 @@
 
 常驻机器页（`/compute?tab=machines`）从 `GET /api/machines` 读取每台常驻机器的 `references` 摘要与已注销旧登记 `stale_registrations`（含仅剩未撤销 `desktop_client` 的失效 UID 与 `desktop_client_count` 徽章），通过「接替旧设备」与「待清理的失效设备登记」打开原地预览弹窗，调用 `POST /api/machines/replacement/preview`（核对项目范围、默认/次要目录来源、仅引用旧机登录的项目、需经真实 L2 `project.machines.update` 审批的范围交接、需经 L2 `agent.placement.set` 调整的只读/controller 放置交接、桌面端绑定与撤销契约门禁及按 `task.machine_uid` 核实的未完成任务，并行探测新机目录，并将带 TTL 的计划持久化至 v72 `machine_replacement_plan`）与 `POST /api/machines/replacement/apply`（仅提交严格 `{ plan_id, idempotency_key }`，经 `isReplacementApply` 与操作人会话/作用域/决策哈希/状态指纹单事务复验）。凡涉及项目 `machines_json` 变更，弹窗引导主人点击「发起 L2 范围审批」并通过真实 `POST /api/config-proposals/:id/approve` 逐项批准后自动重新核对，绝不直接改写；已注销旧登记若仍有未撤销桌面端绑定，`replace` 模式明确阻断并提供一键切换至「单独退役 / 清理」先确认撤销旧 UID 绑定，零项目引用时仍展示桌面端撤销明细卡与显式确认。确认提交与发起 L2 提案均强制携带 `expected_plan_id`、`expected_decision_hash` 与 `expected_state_fingerprint`。表单任一改动或二次预览失败立即作废旧预览并重置全部确认勾选，迟到响应丢弃且提交绝不自动补 `true`；存在运行放置（`readonly` 或 `controller` 均标 L2）时展示独立 `agent.placement.set` 交接入口并阻断退役；无 UID 旧任务仅警告不自动改派。智能体设置「代码与机器」在存在已注销记录且仍有其他有效机器时提供「清理已注销设备记录」及机器页直达入口；唯一授权项目不静默放宽，移动端弹窗控件触区 ≥44px，默认文案不暴露裸 ULID。
 
-接替前核对原设备和目录。预览后即使绑定数量没变，只要换了设备也要重新预览。项目机器清单和负责人放置各自需要批准。登录、信任和控制权限不会随机器名转移。 选模冲突保留附件、草稿和选择，刷新核对后由主人决定是否发送。
+接替前核对原设备和目录。预览后即使绑定数量没变，只要换了设备也要重新预览。项目机器清单和负责人放置各自需要批准。登录、信任和控制权限不会随机器名转移。
+
+选模冲突保留附件、草稿和选择，刷新核对后由主人决定是否发送。用 Esc 合上执行过程会回到原入口。如果已经移到另一个控件，就保留新焦点。窄屏或粗指针下，修复卡和确认弹窗的按钮至少 44×44。

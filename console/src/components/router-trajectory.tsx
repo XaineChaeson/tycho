@@ -9,7 +9,7 @@ import { isAuthDenial, isNotFoundError, useLeadOutputLoader, useLeadProcessSnaps
 import { SiteRows, ToolLine, ToolOutputLoaderContext } from '@/components/run-site';
 import { taskPath } from '@/components/work-row';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
+import { respectCurrentFocus, Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { ApiError, privateApi } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { flattenSiteTools, projectLeadProcessSite } from '@/lib/lead-process';
@@ -250,7 +250,7 @@ export function RouterTrajectory({
         </button>
       </SheetTrigger>
       {open ? (
-        <SheetContent title={t('proj.traj.sheetTitle')}>
+        <SheetContent title={t('proj.traj.sheetTitle')} onCloseAutoFocus={respectCurrentFocus}>
           {accessDeniedAll ? (
             <Problem>{t('proj.traj.processAccessDenied')}</Problem>
           ) : query.isPending && processQuery.isPending ? (

@@ -13,6 +13,11 @@ const Dialog = DialogPrimitive.Root;
 const DialogTrigger = DialogPrimitive.Trigger;
 const DialogClose = DialogPrimitive.Close;
 
+// Radix restores focus after unmount. A newer control may already own it.
+export function respectCurrentFocus(event: Event) {
+  if (document.activeElement && document.activeElement !== document.body) event.preventDefault();
+}
+
 const OVERLAY = 'fixed inset-0 z-50 bg-overlay data-[state=open]:animate-fade-in';
 const WINDOW = [
   'fixed top-1/2 left-1/2 z-50 flex max-h-[min(88dvh,760px)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col',
