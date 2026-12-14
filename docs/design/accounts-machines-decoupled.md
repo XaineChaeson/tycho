@@ -131,3 +131,13 @@
 项目负责人用 `list_logins` 查询已授权账号，按需展开模型和强度。创建任务时可传 `route: [{ account, model?, effort? }, ...]`，其中 account 取查询结果的引用。路由随任务保存，派发逐项检查可用机器、额度、并发与档位。未传路由的旧任务继续使用原来的派发规则。能承担 Worker 和能主持负责人会话分别由适配器声明。
 
 在智能体设置的「执行与模型」里选择**跟随订阅**，负责人会在选定机器上使用已授权的同订阅登录。选择单个机器登录会固定在原机；旧绑定也按原来保存的登录生效。目标位置没有身份已核实且支持所选档位的成员时，对话等待。
+
+## 常驻机器重装接替与失效登记安全清理
+
+仅针对普通常驻机器（`pool_id IS NULL AND ephemeral = 0 AND left_at IS NULL`）以及已注销但仍被项目范围、目录来源、放置候选或未完成任务引用的旧登记，不迁移账本版本（保持 schema v71）、不改节点协议（保持 v7）。
+
+- **按有效登记号核对，不按名字合并。** 新系统必须先完成 `tycho node join` 取得新的 `machine.uid`。预览 `POST /api/machines/replacement/preview`（只读）与提交 `POST /api/machines/replacement/apply`（L2 动作卡归类，要求 `plan_fingerprint` CAS 与 `idempotency_key` 幂等重放）均以 `machine.uid` 为准；状态漂移返回 `409 plan_stale`。
+- **范围最小化与 Fail-Closed。** 接替模式只把引用旧登记的项目范围替换为新 `machine.uid`，绝不放宽给无关机器；单独退役/清理模式遇到唯一授权项目时默认保持受限（保留占位，防止 `[uid]` 静默退化为 `[]`），仅在主人显式勾选 `confirm_widen_projects` 时才放宽。移除默认代码来源并顺位切换下一项同样需要 `confirm_default_changes` 显式确认。
+- **目录与运行安全闸门。** 接替模式经现有 `browse_dirs` 并行核实映射目录在目标机上真实存在；缺失或离线均阻塞提交。旧机存在活跃 Run、节点在报 Run、状态未知或待传输出时硬阻塞；离线旧机须勾选风险知情，主机只撤销登记，不假装停机。
+- **不自动复制边界与历史归属。** 绝不自动复制旧机的本机登录（`machine_login`）、凭据、外部隔离信任（`machine_isolation_trust`）、目录内容或负责人 `local_access = 'controller'` 权限。历史 `run` 与已终态 `task` 保持原旧登记归属；仅按决定更新未完成可重绑任务，冻结的复核任务保持原样。
+- **统一扫描与审计。** `GET /api/machines` 返回每台机器的 `references` 摘要和已注销旧登记 `stale_registrations`（从 `change` 表 `machine.delete` / `machine.join` 恢复原显示名与注销时间，默认文案不暴露裸 ULID）。单事务写入并记录 `machine.replacement.apply` 审计。

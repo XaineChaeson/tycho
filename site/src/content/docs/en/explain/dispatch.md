@@ -9,7 +9,7 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 ## Scope comes first
 
-The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
+The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created. A reinstalled permanent machine gets a new registration UID and never inherits old project scopes by name; retiring a project's sole allowed machine stays fail-closed until the owner explicitly replaces or cleans it up in **Machine Nodes**.
 
 ### Why agents on the same machine can offer different subscriptions
 

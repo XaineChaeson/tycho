@@ -1031,6 +1031,7 @@ export interface Machine {
   active_runs?: number;
   idle_since?: string | null;
   unfinished_tasks?: UnfinishedTaskRef[];
+  references?: import('@shared/machine-replacement.ts').MachineReferenceSummary | null;
   node: MachineNode;
   logins?: MachineLogin[];
 }
@@ -1241,6 +1242,7 @@ export interface AccountsAndMachines {
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];
   machines: Machine[];
+  stale_registrations?: import('@shared/machine-replacement.ts').StaleRegistrationSummary[];
   fleet_counts?: FleetMachineCounts;
   pools?: NodePool[];
   invites: Invite[];

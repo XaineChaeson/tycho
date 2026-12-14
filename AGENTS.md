@@ -7,7 +7,8 @@
 负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限依赖机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与书签共用 `console/src/lib/setting-destination.ts`，`dispatch.presets` 只留内部兼容。
 
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
-- **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
+- **退池保留外部实例。** `retire_pool_node(keep_external: true)` 过闸门后登记意图，注销时确认保留；已注销可用 `confirm_machine_retained` 补记，按本项目池/临时归属授权，写既有 `machine.external_retained` 审计。
+- **常驻机器接替与失效清理。** `service/machine-replacement-{scan,plan,store}.ts` 仅处理普通常驻机与已注销旧登记，按 `machine.uid` 预览（`POST /api/machines/replacement/preview`）并经 L2、CAS 指纹与幂等键单事务提交（`/apply`）；唯一授权与默认目录变更均须显式确认，绝不复制本机登录、凭据、隔离信任或 `controller` 权限，保留历史归属。
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。手机关闭区 ≥44×44，列表单独滚动。工作区与全局 Wiki 顶栏按需换行，窄屏与粗指针入口含伴随栏至少 40×40，安全区只留一次。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
@@ -54,7 +55,7 @@
 - **项目与渠道。** 每项目一个总控驱动，企微承载对话。外部副作用按项目 grants 和主人拍板。触发器只投消息，调度与去重入账。 [完整约束](docs/design/maintenance-contracts.md#项目与渠道)
 - **主人最新要求优先。** 等待、自行发起或撤销优先于 `needs_review` 和 `grants`，硬权限和审阅关不变。恢复与 `get_task` 共用 `taskOwnerRequests` 按项目因果回读主人原话。同话题问答与方案依据按分管隔离、有界续读。引用和相邻答复均不授权，不重放。附件按项目核对引用。交接按任务编号关联脱敏短标题，分开报告任务现状与工具收讫，未知明说，先核实。
 
-- **从互联网来的请求碰不到只该本机用的接口。** 登录后的主人经门牌能做控制台里的一切；只该本机用的是靠本机令牌的那几个接口。 内外监听共用路由声明：对内的（`http.port`）有全部接口；同机公网反代专用 `http.reverseProxyPort`、SSH 门牌专用 `gateway.localPort` 都只绑回环，只有页面和登录后的接口。接口都在 `service/http.ts` 的路由表里，一行一个；`outside: true` 是“经门牌可达”的显式标记，新加的接口不标就只在对内监听上，靠本机令牌的接口在类型上就标不了。入站来源的入口是路由表里唯一一种只认签名的路由（`inbound: true`，`POST /inbound/<来源编号>`）：主人登录、本机令牌、总控工具令牌在那里都不看、都代替不了签名。对外监听上的请求一律当作来自互联网，不看对端地址：经门牌进来的请求看起来来自本机。那里的会话和对内的互不通用，Cookie 带 `Secure`，写请求的来源只认 `http.publicUrl`。门牌本身受信任，不为“门牌被攻破”加机制；门牌连不上、对外端口被占是门牌的状态，服务照常。 先经可信通道配置 HTTPS 地址和专用端口，重启后才接 Nginx；新设备在已登录 Web 控制台用六位码放行。[完整步骤](docs/guide/remote-access.md)
+- **从互联网来的请求碰不到只该本机用的接口。** 登录后主人经门牌可用控制台全部功能；本机令牌接口只在对内监听（`http.port`）。同机反代 `http.reverseProxyPort` 与 SSH 门牌 `gateway.localPort` 仅绑回环且只开放页面与登录接口。`service/http.ts` 路由表一行一条：`outside: true` 显式标出对外可达，本机令牌路由类型上不可标；`inbound: true`（`POST /inbound/<id>`）只认签名。对外监听一律按互联网处理（不看对端地址），会话独立、Cookie 带 `Secure`、写请求来源只认 `http.publicUrl`。门牌受信任，断连或占口仅记状态，服务照常。先配 HTTPS 与专用端口重启后再接 Nginx，新设备六位码放行。[完整步骤](docs/guide/remote-access.md)
 - **Console 登录凭据不进入正常请求 URL。** auth 负责凭据、TTL、入口、状态与持久化后消费，HTTP 负责 fragment/form 与 pending Cookie 的传输；设备等待保留纯 HTML/meta-refresh，创建或恢复包含 approved 未领取申请，不提前消费。新服务不兑换旧 secret path；新 CLI 对旧 Host 的兼容只在 consoleSession 入口，不扩散到服务或原生登录。正文、Cookie 和 Set-Cookie 不进入日志；正常新 URI/Referer 不含 bearer，不扩成对任意恶意输入或跨 port 隔离的保证。详见 [登录约定](docs/design/phase1-design.md) 与 [门牌部署](docs/deploy.md)。
 - 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
 - 面向用户的文字用中文大白话；代码注释用英文，只写代码看不出来的原因。

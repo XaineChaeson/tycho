@@ -20,6 +20,7 @@ export function AgentSourcesSection({
   machines,
   allMachines,
   goneMachines,
+  onClearGone,
   onWiden,
   spawnMachines,
   disabled,
@@ -31,6 +32,7 @@ export function AgentSourcesSection({
   machines: readonly string[];
   allMachines: readonly { uid: string; name: string; online?: boolean }[];
   goneMachines: number;
+  onClearGone?: () => void;
   onWiden: () => void;
   spawnMachines: boolean;
   disabled: boolean;
@@ -89,9 +91,25 @@ export function AgentSourcesSection({
       {/* Allowed execution machines */}
       <div className="flex flex-col gap-2 text-xs">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.machinesScopeLabel')}</span>
-        {goneMachines > 0 && <p>{t('w3b.agent.missingMachines',{count:goneMachines})}</p>}
-        {goneMachines > 0 && machines.length===0 && <button type="button" className="w-fit underline" disabled={disabled} onClick={()=>setConfirmWiden(true)}>
-          {t('w3b.agent.widenAction')}</button>}
+        {goneMachines > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fg-secondary)]">
+            <p>{t('w3b.agent.missingMachines', { count: goneMachines })}</p>
+            {machines.length > 0 && onClearGone ? (
+              <button type="button" className="w-fit cursor-pointer underline underline-offset-2 text-[var(--fg-primary)]" disabled={disabled} onClick={onClearGone}>
+                {t('mach.replace.projectClearGone')}
+              </button>
+            ) : null}
+            {machines.length === 0 ? (
+              <button type="button" className="w-fit cursor-pointer underline underline-offset-2 text-[var(--fg-primary)]" disabled={disabled} onClick={() => setConfirmWiden(true)}>
+                {t('w3b.agent.widenAction')}
+              </button>
+            ) : null}
+            <Link to="/compute?tab=machines" className="inline-flex items-center gap-0.5 underline underline-offset-2 text-[var(--fg-primary)]">
+              <span>{t('mach.replace.projectManageLink')}</span>
+              <ArrowUpRight className="size-3" aria-hidden="true" />
+            </Link>
+          </div>
+        )}
         {allMachines.length === 0 ? (
           <span className="text-[var(--fg-tertiary)]">{t('w3b.agent.noRegistered')}</span>
         ) : (

@@ -489,6 +489,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       sources={shown.sources}
                       machines={shown.machines}
                       goneMachines={shown.clearGoneMachines ? 0 : agent.machines_gone ?? 0}
+                      onClearGone={() => edit({ clearGoneMachines: true })}
                       onWiden={() => edit({ machines: [], clearGoneMachines: true })}
                       allMachines={permanentMachines}
                       spawnMachines={shown.spawnMachines}

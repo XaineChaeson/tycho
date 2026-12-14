@@ -102,6 +102,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
+import { createMachineReplacementStore } from './machine-replacement-store.ts';
 import { parseTaskLabels, workerModelStore, workerLogins, workerMachineChecks, type WorkerLogin } from './worker-model.ts';
 import { routerModelKey, routerModelStore } from './router-model-store.ts';
 import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
@@ -4263,6 +4264,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // over them, and the cleanup of registrations whose history has run out
     // (`service/pool-lifecycle-store.ts`).
     ...poolLifecycle,
+    machineReplacement: createMachineReplacementStore(db, { write, listMachines: () => db.all<MachineRow>(`${MACHINE_SELECT} ORDER BY machine.rowid`).map(machineOf), roundsOn: (id) => db.get<{ active: number; unread: number }>(`SELECT coalesce(sum(state != 'ended'), 0) AS active, coalesce(sum(state = 'ended' AND exit_kind = 'lost'), 0) AS unread FROM run WHERE machine_id = ?`, id)!, scrubDispatchOrders, pruneMachineSkillBindings }),
     leadStops: leadStopStore(db, write),
     // When the Host's own background jobs last ran, by key (service/host-job-watermarks.ts):
     // one `setting` row each, so a restart resumes the cadence instead of starting it over.
@@ -9569,17 +9571,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const { uid } = db.get<{ uid: string }>('SELECT uid FROM machine WHERE id = ?', id)!;
         forgetMachineInProjects(machine, uid, ctx);
         db.run('DELETE FROM machine WHERE id = ?', id);
-        // Its own logins were the machine's: a machine of this name joining later is another
-        // one, with logins of its own (nodes.md §7).
         for (const login of db.all<{ id: string; machine_id: string; executor: string }>('SELECT id, machine_id, executor FROM machine_login WHERE machine_id = ?', id)) {
           db.run('DELETE FROM login_state WHERE id = ?', login.id);
           writeChange(db, 'machine_login.delete', ctx, {}, { login_id: login.id, login_name: machineLoginName(login.machine_id, login.executor), machine_id: id });
         }
-        db.run('DELETE FROM machine_login WHERE machine_id = ?', id);
-        // A refusal was about this registration; the machine joined again is another one.
-        db.run('DELETE FROM machine_login_refusal WHERE machine_uid = ?', uid);
-        pruneMachineSkillBindings(id);
-        writeChange(db, 'machine.delete', ctx, {}, { machine_id: id, machine: machineConfig(machine), active_runs: active });
+        db.run('DELETE FROM machine_login WHERE machine_id = ?', id); db.run('DELETE FROM machine_login_refusal WHERE machine_uid = ?', uid); pruneMachineSkillBindings(id);
+        writeChange(db, 'machine.delete', ctx, {}, { machine_id: id, machine_uid: uid, machine: machineConfig(machine), active_runs: active });
       });
     },
     // The machines by their registrations (machine.uid), so that one deleted and joined again
