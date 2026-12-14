@@ -1407,7 +1407,7 @@ mod tests {
         let (origin_a, server) = spawn_single_http_response(
             "403 Forbidden",
             &[("Content-Type", "application/json")],
-            br#"{"error":"该桌面端登记已被撤销","error_code":"DEVICE_REVOKED"}"#.to_vec(),
+            r#"{"error":"该桌面端登记已被撤销","error_code":"DEVICE_REVOKED"}"#.as_bytes().to_vec(),
         );
         let id_a = load_or_create_identity(home.path(), &origin_a).unwrap();
         let id_b = load_or_create_identity(home.path(), "https://host-b.example:8443").unwrap();
