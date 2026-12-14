@@ -33,6 +33,7 @@
 import { readFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import type { InstallPlace } from '../adapters/types.ts';
+import { verifyWin32ExecutableEntry } from './win32-pe.ts';
 import { CommandMissing, envOf, fullyQualified, locate, windowsFinder } from './locate.ts';
 import type { RegistryQuery, WindowsFinder } from './locate.ts';
 
@@ -146,6 +147,7 @@ export function launchOf(argv: string[], env: NodeJS.ProcessEnv, platform: NodeJ
   if (lookup.path === undefined) throw new CommandMissing(name, lookup.searched);
   const path = lookup.path;
   if (platform !== 'win32') return { command: path, args, verbatim: false, found: path };
+  verifyWin32ExecutableEntry(name, path, env, options);
   if (DIRECT.has(win32.extname(path).toLowerCase())) return { command: path, args, verbatim: false, found: path };
   const finder = windowsFinder(env, { ...options, exclude, excludeDirs });
   const shim = npmShim(path, finder, options.readFile ?? ((file) => readFileSync(file, 'utf8')));

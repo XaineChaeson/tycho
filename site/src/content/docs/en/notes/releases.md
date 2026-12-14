@@ -13,6 +13,69 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+[The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
+
+## v1.6.5
+
+**Reuse a ZIP from an earlier task.** Even if the task was later abandoned and the original machine retired, an authorized lead can [save a registered file and attach it by ID](/tycho/en/how/trace-run/#reuse-file) while the Host still has it. Pick the successful run and full path to distinguish files with the same name. The copy survives cleanup of the original. A missing or changed copy puts the new task on hold before launch.
+
+**Review decisions and tasks.** Press E to mark AI decisions as read. You have five seconds to undo. If the refresh stops, retrying only reads the list again. Dispatch and thread lists show existing tasks on first load. They offer to merge new tasks only while earlier rows are still visible.
+
+**Select Inbox rows with the keyboard.** Tab to a checkbox and press Space. If the bulk action bar would cover the row or its focus ring, the list scrolls just enough to show both. Tapping the checkbox on a touchscreen leaves the list in place.
+
+**Use touch and keyboard controls.** Agent and global Wiki headers wrap on narrow screens. On touchscreens, tap the mute button directly in the companion panel. Use the arrow keys to switch tabs. Open the command palette from file search and press Esc to return to the search box. During text composition, Esc leaves the palette open.
+
+**Upgrading from v1.6.4.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Drain tasks that rely on imported files before returning to v1.6.4, which does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the current ledger, project files, sessions and adjacent `.reclaim` files. Start the old version once.
+
+## v1.6.4
+
+**Keep editing a task follow-up.** Switch between the side panel and full screen without losing the cursor or selection. Press Esc to close the model picker, then Tab to return to the draft. If you already clicked another control, it keeps focus. [Try replacing a selection](/tycho/en/how/trace-run/#follow-up)
+
+**Upgrading from v1.6.3.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. No migration is required. Before returning to v1.6.3, confirm shutdown and verify the installation record and ledger. Keep the current ledger, sessions and adjacent `.reclaim` files. Start the old version once.
+
+## v1.6.3
+
+**Restarting after a crash.** Only one process can take over a stale lock at a time. It reads the lock again to check that the original owner has exited. If a takeover is already in progress, check `tycho status` before retrying. Delayed cleanup releases only its own claim. If ownership is uncertain, Tycho keeps the lock for inspection on the original machine. [Process lock fix #202](https://github.com/XaineChaeson/tycho/pull/202)
+
+**Upgrading from v1.6.2.** [Check pending upgrades and back up](/tycho/en/how/operate-host/#step-upgrade). New macOS locks record start times in UTC. When upgrading from an older macOS Console, the installer verifies the original service at handoff and again before shutdown. Ledger schema 71, node protocol 7 and Desktop 0.2.5 remain unchanged. No migration is required. Stop affected processes before rollback and keep the adjacent `.reclaim` files.
+
+## v1.6.2
+
+**Worker model selection.** When a login appears more than once, the Host checks each entry’s model, effort and target machine in order. A later entry can match even if the first one fails. When you see **Pick effort**, choose an effort to save both settings. On a phone the close button stays visible as you scroll. Closing without choosing keeps your last selection. The Host rechecks the choice saved for this run before launch, even if you changed it for later inputs. [How dispatch works](/tycho/en/explain/dispatch/)
+
+**Domain lead recovery.** Once ledger writes recover and checks finish, a lead can take its next message while the project router is still busy. Active turns finish normally. Interrupted messages remain available for inspection without automatic replay.
+
+**Test coverage.** [Dispatch tests](https://github.com/XaineChaeson/tycho/pull/197) used a temporary ledger and a simulated node. Each of six cases started once, covering inherited and overridden tiers with default dispatch, ordered routes and explicit choices. [Recovery tests](https://github.com/XaineChaeson/tycho/pull/199) varied the activity of a router and two leads across two test projects. [Test safeguards](https://github.com/XaineChaeson/tycho/pull/200) cover default paths in both the initial and system account home directories even when a child starts with an empty environment. These checks measured behavior only.
+
+**Upgrading from v1.6.1.** [Check work in progress and back up](/tycho/en/how/operate-host/#step-upgrade). Upgrade the Host first, then check node versions. Ledger schema 71, node protocol 7 and Desktop 0.2.5 remain unchanged. No migration is required.
+
+## v1.6.1
+
+When you open agent settings, group or reorder projects, or rename a category, the Host reads the machine inventory and login states once per full list response. It checks access separately for each project and reads fresh data on the next request. The sidebar summary still skips the machine inventory.
+
+[The final comparison](https://github.com/XaineChaeson/tycho/pull/196) used 100 test projects on one Mac with v1.6.0 and `8dd4d7aa`. Each cell shows the median and 95th percentile in milliseconds.
+
+| Measurement | v1.6.0 | With this change |
+| --- | ---: | ---: |
+| Full list over loopback HTTP, 40 requests per version | 73.20 / 86.24 | 38.47 / 54.18 |
+| Settings data ready in Edge, 32 runs per version | 467.3 / 564.5 | 388.8 / 515.8 |
+
+Machine reads per full list request fell from 600 to 1. The browser also waits for other requests. Switching between cached projects and opening the mobile drawer showed no consistent improvement.
+
+**Upgrading from v1.6.0.** [Back up and check work in progress](/tycho/en/how/operate-host/). Upgrade the Host first, then check node versions and existing sessions. Ledger schema 71 and node protocol 7 require no migration. Desktop stays at 0.2.5. To return to v1.6.0, drain work, confirm the new Host and agent processes have exited and verify the installation record and ledger compatibility. Switch back to the previous program and keep the current ledger and sessions.
+
+## v1.6.0
+
+- **Choose a model in chat.** Select an available executor, model and reasoning effort for the current topic or task. Tycho saves the choice with each input and leaves running turns alone. Receipts distinguish requested settings from confirmed ones. Preview, link or unlink a closed topic for the same project and lead. Messages and receipts stay in their original topic. Speed selection remains unavailable.
+- **Switch accounts.** The Router and leads can follow a verified subscription. Each turn rechecks access and machine capabilities. A pinned machine login stays on its machine. After quota exhaustion, Tycho can continue an input once on another eligible account if it verifies that no side effects occurred.
+- **Resume after a restart.** The Host checks machines, pools and leads independently so unrelated work can proceed. It checks the original run when launch is uncertain and holds notifications whose delivery is unknown.
+- **Updates and Wiki.** Interrupted executor updates use receipts from the original node. The built-in dsh updater supports verified official global npm installations only. Follow individual Wiki patrols, consolidation runs and scheduled writes to their commits and reverts.
+- **Managed gateway checks.** With local Host approval, a designated node can check fixed phrases on both tiers in isolation. The candidate receives no account credentials. Production preview remains disabled and dsh remains available for Worker tasks only.
+
+**Upgrading from v1.5.0.** Back up first. Update the Host with `tycho update --from <verified-archive>`, then check `tycho version`, `tycho status` and the Console. Ledger schema 71 and node protocol 7 are unchanged. No migration is needed. Let managed nodes follow when idle. Nodes on v1.5.0 cannot switch versions with active Workers. The desktop shell stays at 0.2.5.
+
+**Before a planned return to v1.5.0**, stop intake, drain accepted inputs and node tasks, disable automatic updates and reconcile pending operations. Unlink topics, clear chat and task choices and back up the ledger. The older version cannot interpret these choices or take over the new update queue.
+
 ## v1.5.0
 
 Upgrade the Host from v1.4.2 using the verified release archive with `tycho update --from <archive>`. Run `tycho version` and `tycho status`, open the Console, then let managed nodes follow the Host. Both versions use ledger schema 71 and node protocol 7. Your existing ledger opens directly. The desktop shell version is 0.2.5.
@@ -51,3 +114,9 @@ In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota pr
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
+
+## Why accounts and machines have separate controls
+
+In an isolated Edge session with a 390 × 844 mobile viewport and a 20 px minimum font, we gave one project 39 machine logins representing nine synthetic identities, a worker-only login and an inheritance option. The v1.6.0 selector listed 50 options, including both subscriptions and their members. The revised selector listed 11, covering nine subscriptions, inheritance and one saved pin requiring attention.
+
+With individual members behind **Pin a login**, switching locations leaves one question to check. Can that machine use the selected identity? This experiment counts choices. Authorization latency and execution speed require separate measurements.

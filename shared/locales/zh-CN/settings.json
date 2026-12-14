@@ -1449,6 +1449,7 @@
   "inbox.triage.exceptions": "系统异常待核实",
   "inbox.triage.handled": "已处理记录",
   "inbox.triage.aiGroup": "负责人已敲定",
+  "inbox.triage.interrupted": "列表刷新中断，重试可查看最新结果。",
   "inbox.triage.readAll": "全部标为已阅",
   "inbox.triage.read": "标为已阅",
   "inbox.triage.override": "修改结论",

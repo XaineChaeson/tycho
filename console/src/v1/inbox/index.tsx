@@ -1,10 +1,11 @@
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useActionCardCopy } from '@/components/action-card-copy';
 import { OneTimeSecretReveal, SecureActionCard, useOneTimeSecret } from '@/components/secure-action-card';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { hashKey, useQueryClient, type Query } from '@tanstack/react-query';
 import type { OutboxFailure } from '@/lib/types';
 import { post } from '@/lib/api';
+import { approvalsQuery, overviewQuery } from '@/lib/queries';
 import { invalidateDomains } from '@/lib/query-bus';
 import { Link, useSearchParams } from 'react-router';
 import { AlarmClock, CheckCheck, Inbox, ListFilter, Menu, Search, X } from 'lucide-react';
@@ -23,7 +24,8 @@ import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 import { useInbox } from './use-inbox.ts';
 import { markInbox } from './triage-state.ts';
 import { filterKind, groupOf, groups, QueueRows, rowKey, rowSummary, type Track } from './queue-rows.tsx';
-import type { InboxSelection } from './inbox-model.ts';
+import { revealFocusedInQueue, syncQueueStickyOffset } from './queue-focus.ts';
+import { beginCardSubmit, endCardSubmit, useCardSubmitting, type InboxSelection } from './inbox-model.ts';
 import './detail.css';
 
 const widthKey = 'tycho.v1.inboxQueueWidth';
@@ -48,6 +50,12 @@ const legacyKinds: Record<string, string> = { decisions: 'decision', delivery: '
 
 type Notice = { id: number; text: string; undo?: () => void | Promise<void>; expires: number };
 
+// The shell keeps these queries alive across navigation. A cancelled fetch can
+// restore idle success, so only a new result on the same query clears its fence.
+const before = new WeakMap<Query, number>();
+const reviewKeys = [approvalsQuery, overviewQuery].map(q => hashKey(q.queryKey));
+const DecisionDetail = memo(InboxDecisionDetail);
+
 export default function V1InboxPage() {
   const { t } = useI18n();
   const copy = useActionCardCopy();
@@ -58,12 +66,13 @@ export default function V1InboxPage() {
     || (!params.has('filter') && /^(incident|outbox):/.test(params.get('item') ?? ''));
   const inbox = useInbox({ includeHistory });
   const client = useQueryClient();
-  const actionLock = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const refreshReviews = () => invalidateDomains(client, ['approvals', 'overview']);
+  const busy = useCardSubmitting(client);
   const [customQueueWidth, setCustomQueueWidth] = useState<number | null>(savedWidth);
   const workspace = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const keyboardCheckbox = useRef<HTMLInputElement | null>(null);
+  const pendingReveal = useRef<{ target: HTMLElement; beforeHeight: number } | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   useLayoutEffect(() => {
     if (!workspace.current || typeof ResizeObserver === 'undefined') return;
@@ -112,12 +121,15 @@ export default function V1InboxPage() {
   const onlyFailures = selectedFailures.length > 0 && selectedFailures.length === chosen.length;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const scope = [track, agent, lead, kind, keyword].join('|');
-  useEffect(() => {
+  const activeScope = useRef(scope);
+  useLayoutEffect(() => {
+    activeScope.current = scope;
     setChecked(new Set());
     anchor.current = null;
     setSnoozeOpen(false);
     setBulkAgentId('');
     setChosenByMsg({});
+    return () => { activeScope.current = ''; };
   }, [scope]);
   useEffect(() => {
     if (!notices.length) return;
@@ -137,8 +149,21 @@ export default function V1InboxPage() {
     if (value) next.set(key, value); else next.delete(key);
     setParams(next, { replace: true });
   }
+  function clearKeyboardReveal() {
+    keyboardCheckbox.current = null;
+    pendingReveal.current = null;
+  }
+  function captureKeyboardReveal(viaShortcut = false) {
+    const scroller = scrollerRef.current;
+    const active = document.activeElement;
+    if (!scroller || !(active instanceof HTMLElement) || !scroller.contains(active)) return;
+    if (!viaShortcut && keyboardCheckbox.current !== active) return;
+    keyboardCheckbox.current = null;
+    pendingReveal.current = { target: active, beforeHeight: scroller.clientHeight };
+  }
   function choose(item: InboxSelection) { update('item', rowKey(item)); }
-  function toggle(item: InboxSelection, shift: boolean) {
+  function toggle(item: InboxSelection, shift: boolean, viaShortcut = false) {
+    captureKeyboardReveal(viaShortcut);
     const key = rowKey(item);
     const start = rows.findIndex(i => rowKey(i) === anchor.current);
     const end = rows.findIndex(i => rowKey(i) === key);
@@ -146,8 +171,13 @@ export default function V1InboxPage() {
     changeSelection(range, !checked.has(key));
     if (!shift || start < 0) anchor.current = key;
   }
+  function toggleGroup(items: InboxSelection[]) {
+    captureKeyboardReveal(false);
+    changeSelection(items, !items.every(i => checked.has(rowKey(i))));
+  }
   function changeSelection(items: InboxSelection[], include: boolean) {
     setChecked(prev => {
+      if (!include && !prev.size) return prev;
       const next = new Set(prev);
       for (const item of items) {
         if (include) next.add(rowKey(item)); else next.delete(rowKey(item));
@@ -155,30 +185,62 @@ export default function V1InboxPage() {
       return next;
     });
   }
-  async function apply(items: InboxSelection[], until?: number) {
-    if (actionLock.current || !items.length || track === 'unassigned' || track === 'history' || (!until && track !== 'ai')) return;
-    const route = window.location.hash;
-    actionLock.current = true;
-    setBusy(true);
+  const reviewQueries = () => reviewKeys.map(key => client.getQueryCache().get(key));
+  function refreshReviews() {
+    for (const q of reviewQueries()) if (q) before.set(q, q.state.dataUpdateCount);
+    void invalidateDomains(client, ['approvals', 'overview']);
+  }
+  const pending = reviewQueries().map(q => q && before.get(q) === q.state.dataUpdateCount);
+  const [cardsPending, overviewPending] = pending;
+  const cardIds = useMemo(() => new Set(inbox.cards.data?.map(card => card.id)), [inbox.cards.data]);
+  const needsOverview = (item: InboxSelection) => item.kind === 'decision' && !cardIds.has(item.id);
+  const checkOverview = track === 'ai' && (overviewPending || !inbox.overview.isSuccess) && matches.some(needsOverview);
+  const interrupted = [inbox.cards, inbox.overview].filter((q, i) => track === 'ai' && pending[i] && q.fetchStatus === 'idle');
+  const refreshing = cardsPending && inbox.cards.fetchStatus !== 'idle' ||
+    checkOverview && overviewPending && inbox.overview.fetchStatus !== 'idle';
+  function retry() {
+    if (error || inbox.error) void inbox.refetch();
+    else for (const q of interrupted) void q.refetch({ cancelRefetch: false });
+    setError('');
+  }
+  function unavailable(items: InboxSelection[]) {
+    return busy || !items.length || !inbox.cards.isSuccess || cardsPending ||
+      (checkOverview && (items === matches || items.some(needsOverview)));
+  }
+  function notify(text: string, undo?: Notice['undo']) {
+    const notice = { id: ++sequence.current, expires: Date.now() + 5_000, text, undo };
+    setNotices(list => [...list, notice]);
+  }
+  async function runAction(action: () => void | Promise<void>) {
+    if (busy || !beginCardSubmit(client)) return;
     try {
-      let undo: Notice['undo'];
-      if (until) {
-        undo = markInbox(items.map(rowKey), { until });
-      } else {
-        const { token } = await post<{ token: string }>('/api/inbox/review', { ids: items.map(i => i.id) });
-        undo = async () => {
-          const { restored } = await post<{ restored: number }>('/api/inbox/undo-review', { token });
-          await refreshReviews();
-          if (restored < items.length) {
-            const feedback = { id: ++sequence.current, expires: Date.now() + 5_000,
-              text: t('inbox.triage.undoPartial', { restored, count: items.length }) };
-            setNotices(list => [...list, feedback]);
-          }
-        };
-      }
-      setChecked(new Set()); setSnoozeOpen(false); setError('');
+      await action();
+      setError('');
+    } catch (err) { setError(String(err)); }
+    finally { endCardSubmit(client); }
+  }
+  async function review(items: InboxSelection[]) {
+    const { token } = await post<{ token: string }>('/api/inbox/review', { ids: items.map(i => i.id) });
+    refreshReviews();
+    return async () => {
+      const { restored } = await post<{ restored: number }>('/api/inbox/undo-review', { token });
+      refreshReviews();
+      if (restored < items.length) notify(t('inbox.triage.undoPartial', { restored, count: items.length }));
+    };
+  }
+  function apply(items: InboxSelection[], until?: number) {
+    if (!items.length || (track !== 'ai' && track !== 'pending')) return;
+    if (!until && (track !== 'ai' || unavailable(items))) return;
+    void runAction(async () => {
+      const route = window.location.hash;
+      const undo = until ? markInbox(items.map(rowKey), { until }) : await review(items);
+      notify(t(until ? 'inbox.triage.snoozeNotice' : 'inbox.triage.readNotice', { count: items.length }), undo);
+      if (activeScope.current !== scope) return;
+      changeSelection(items, false);
+      setSnoozeOpen(false);
       if (window.location.hash === route && selectedKey && items.some(i => rowKey(i) === selectedKey)) {
-        const remaining = rows.filter(i => !items.includes(i));
+        const removed = new Set(items);
+        const remaining = rows.filter(i => !removed.has(i));
         const index = rows.findIndex(i => rowKey(i) === selectedKey);
         const next = remaining[Math.min(index, remaining.length - 1)];
         const nextParams = new URLSearchParams(params);
@@ -186,28 +248,33 @@ export default function V1InboxPage() {
         if (next && !compact) nextParams.set('item', rowKey(next)); else nextParams.delete('item');
         setParams(nextParams, { replace: true });
       }
-      if (!until) await refreshReviews();
-      const notice = { id: ++sequence.current, expires: Date.now() + 5_000, undo,
-        text: t(until ? 'inbox.triage.snoozeNotice' : 'inbox.triage.readNotice', { count: items.length }) };
-      setNotices(list => [...list, notice]);
-    } catch (err) { setError(String(err)); }
-    finally { actionLock.current = false; setBusy(false); }
+    });
   }
-  async function undoNotice(notice: Notice) {
-    if (!notice.undo || actionLock.current || notice.expires <= Date.now()) return;
-    actionLock.current = true; setBusy(true);
-    try {
-      await notice.undo();
-      setNotices(list => list.filter(n => n !== notice));
-    } catch (err) { setError(String(err)); }
-    finally { actionLock.current = false; setBusy(false); }
+  function undoNotice({ id, undo, expires }: Notice) {
+    if (!undo || expires <= Date.now()) return;
+    void runAction(async () => {
+      await undo();
+      setNotices(list => list.filter(n => n.id !== id));
+    });
   }
   function wakeTomorrow() {
     const day = new Date();
     day.setDate(day.getDate() + 1); day.setHours(9, 0, 0, 0);
     return day.getTime();
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (scrollerRef.current) syncQueueStickyOffset(scrollerRef.current);
+  }, [track, sections.length, workspaceWidth]);
+  useLayoutEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending) return;
+    pendingReveal.current = null;
+    const scroller = scrollerRef.current;
+    if (!scroller || document.activeElement !== pending.target || !scroller.contains(pending.target)) return;
+    if (scroller.clientHeight >= pending.beforeHeight) return;
+    revealFocusedInQueue(scroller, pending.target);
+  }, [checked, chosen.length, selectedFailures.length, onlyFailures, notices.length, track]);
+  useLayoutEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : null;
       if (compact || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.isComposing
@@ -224,7 +291,7 @@ export default function V1InboxPage() {
         if (!next) return;
         choose(next);
         workspace.current?.querySelector<HTMLButtonElement>('[data-row-key="' + CSS.escape(rowKey(next)) + '"]')?.focus();
-      } else if (key === 'x' && selected && (track === 'ai' || track === 'pending')) toggle(selected, false);
+      } else if (key === 'x' && selected && (track === 'ai' || track === 'pending')) toggle(selected, false, true);
       else if (key === 'e' && track === 'ai') apply(chosen.length ? chosen : selected ? [selected] : []);
       else if (key === 'enter' && selected) { choose(selected); inspector.current?.focus(); }
       else return;
@@ -241,7 +308,7 @@ export default function V1InboxPage() {
   const showSheet = compact && !!selectedParam && (!!selected || !edited);
   const info = selected && rowSummary(selected, projects, t);
   const readOnly = track === 'history';
-  const detail = selected?.kind === 'decision' ? <InboxDecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
+  const detail = selected?.kind === 'decision' ? <DecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
     : selected?.kind === 'delivery' ? <InboxDeliveryDetail key={selectedKey} task={selected.task} agentById={projects} historical={readOnly} />
     : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} onConfirmGroup={setConfirmation} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
     : selected?.kind === 'action_card' ? <SecureActionCard variant="inspector" onReveal={setSecret} key={selectedKey} card={selected.card} readOnly={readOnly}/>
@@ -287,7 +354,10 @@ export default function V1InboxPage() {
       {compact ? <Popover><PopoverTrigger asChild><V1Button size="icon" variant="ghost" aria-label={t('w2b.inbox.filters')}><ListFilter aria-hidden="true" /></V1Button></PopoverTrigger>
         <PopoverContent align="end">{agentSelect}</PopoverContent></Popover> : agentSelect}
     </header>
-    {(inbox.error || error) && <p role="alert" className="px-4 py-2 text-xs text-[var(--state-failed)]">{humanizeDisplayPath(error || inbox.error?.message || '')} <V1Button onClick={() => { setError(''); inbox.refetch(); }}>{t('common.retry')}</V1Button></p>}
+    {(inbox.error || error || interrupted.length > 0) && <p role="alert" className="flex items-center gap-2 px-4 py-2 text-xs text-[var(--state-failed)]">
+      {humanizeDisplayPath(error || inbox.error?.message || t('inbox.triage.interrupted'))}
+      <V1Button onClick={retry}>{t('common.retry')}</V1Button>
+    </p>}
     <div ref={workspace} className="relative flex min-h-0 flex-1 overflow-clip">
       <aside data-slot="v1-inbox-queue" aria-label={t('v1b3.inbox.queueAria')} className="triage-queue"
         style={{ width: compact || zero ? '100%' : queueWidth }}>
@@ -300,13 +370,28 @@ export default function V1InboxPage() {
             <option value="">{t('inbox.triage.allKinds')}</option>
             {kinds.map(k => <option key={k} value={k}>{t('inbox.triage.' + k)}</option>)}
           </select>}
-          {track === 'ai' && <V1Button size="sm" variant="ghost" disabled={busy || !matches.length} onClick={() => apply(matches)}>
-            <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</V1Button>}
+          {track === 'ai' && <div className="grid shrink-0 place-items-center">
+            <V1Button size="sm" variant="ghost" className="col-start-1 row-start-1" aria-label={t('inbox.triage.readAll')}
+              disabled={unavailable(matches)} onClick={() => apply(matches)}>
+              <span className={busy || refreshing ? 'invisible flex gap-1' : 'flex items-center gap-1'}>
+                <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</span>
+            </V1Button>
+            <span role="status" className="pointer-events-none col-start-1 row-start-1 text-xs">{busy ? t('common.saving') : refreshing && t('common.loading')}</span>
+          </div>}
         </div>
         <div className="triage-body">
-          <div key={track} className="triage-scroll">
+          <div key={track} ref={scrollerRef} className="triage-scroll"
+            onKeyDownCapture={event => {
+              if ((event.key === ' ' || event.code === 'Space') && !event.ctrlKey && !event.altKey && !event.metaKey
+                && event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+                keyboardCheckbox.current = event.target;
+              }
+            }}
+            onPointerDownCapture={clearKeyboardReveal}
+            onTouchStartCapture={clearKeyboardReveal}
+            onWheel={clearKeyboardReveal}>
             {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
-              selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
+              selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={toggleGroup} />)}
             {track === 'history' && inbox.hasMoreHistory && (
               <div className="flex justify-center border-t border-[var(--border-subtle)] px-3 py-3">
                 <V1Button
@@ -334,7 +419,7 @@ export default function V1InboxPage() {
                 {selectedFailures.length > 0 && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmation(selectedFailures)}>
                   {t('v1b3.inbox.outboxConfirmAllBtn', { count: selectedFailures.length })}
                 </V1Button>}
-                {track === 'ai' && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => apply(chosen)}>
+                {track === 'ai' && <V1Button size="sm" variant="secondary" disabled={unavailable(chosen)} onClick={() => apply(chosen)}>
                   <CheckCheck aria-hidden="true" />{t('inbox.triage.read')}
                 </V1Button>}
                 <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}><PopoverTrigger asChild>

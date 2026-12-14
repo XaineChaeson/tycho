@@ -210,7 +210,7 @@ v66 退役 Wiki 的 propose 审批流：删掉 `wiki_proposal` 表及其索引�
 
 **收尾没做完就不算成功：** 只要有知识库的索引或发布指针没能收敛（工作副本不在主机上、指针与迁移提交分叉、对象读不到），报告 `status` 是 `needs_convergence`，`tycho wiki migrate-v66` 退出码为 **1**，账本版本仍如实报 `"66"`；该库的细节写在 `convergence` 与注意项里。修好现场（例如把工作副本放回、修好仓库）后重跑即补齐。`status` 为 `planned` / `done` / `already_migrated` 时退出码为 0。
 
-**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报账本在磁盘上的实际版本（当前程序从 v65 一路升级时会报升级到的现行版本，例如 `"71"`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `"65"`（账本当时还是 v65），已迁移账本的 `already_migrated` 如实报当时的 `schema_version`。这些值与重开账本读到的 `setting.schema_version` 一致。对高于当前程序支持的未知未来账本版本（现在是 v72 及以上），`tycho wiki migrate-v66` 返回 `status: "unsupported"` 并以退出码 **1** 明确拒绝，不改动账本。
+**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报账本在磁盘上的实际版本（当前程序从 v65 一路升级时会报升级到的现行版本，例如 `"72"`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `"65"`（账本当时还是 v65），已迁移账本的 `already_migrated` 如实报当时的 `schema_version`。这些值与重开账本读到的 `setting.schema_version` 一致。对高于当前程序支持的未知未来账本版本（现在是 v73 及以上），`tycho wiki migrate-v66` 返回 `status: "unsupported"` 并以退出码 **1** 明确拒绝，不改动账本。
 
 **回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开升级后的账本，升级过的账本不是回退路径。
 
@@ -229,7 +229,7 @@ v67 是原地增量升级（`setting.schema_version = 67`、`PRAGMA user_version
 - 在 v67 账本上运行 `tycho wiki migrate-v66` 仍会按 `wiki_commit` 核实并补齐未完成的 Wiki 页面索引与发布指针收敛；全部已到位时零写入并返回 `already_migrated`（`schema_version: "67"`）；遇到高于当前程序支持的未知未来版本（现在是 72 及以上）会明确拒绝并退出 1。
 - 离线项目移交（`export` → `stage` → `freeze` → `import`）会完整搬运项目的 `pause_epoch`、便携领域分管（含 `pause_epoch`/`paused_at`）、`accepted_event`、`approval.{origin_event_id, answer_revision}`、`breaker_scope` 及项目归属的已结清 `push` 路由记录；若存在在途熔断探针、未结清的汇总通知批次、待发送的路由通知或本项目房间未确认的知识整理提交，导出前会明确拒绝而不静默丢数。宿主本地的 `notification_batch`、`consolidation_cursor`/`consolidation_attempt` 与 `machine.external_isolation_trust_json` 留在各自宿主机，不随项目包复制。
 
-**升级前隔离副本演练（GO 线）。** 正式升级生产账本前，先取一份脱机副本（最新已验证备份的 `ledger.db`，或停服后经 `VACUUM INTO` 导出的独立文件）放到 `~/.tycho` 与 `TYCHO_DATA` 之外的路径，在一个空隔离目录内运行演练脚本。当前版本升级的是 v68–v71 这一段，用 v71 脚本：
+**升级前隔离副本演练（GO 线）。** 正式升级生产账本前，先取一份脱机副本（最新已验证备份的 `ledger.db`，或停服后经 `VACUUM INTO` 导出的独立文件）放到 `~/.tycho` 与 `TYCHO_DATA` 之外的路径，在一个空隔离目录内运行演练脚本。当前版本升级的是 v68–v72 这一段，沿用原脚本名：
 
 ```bash
 node scripts/rehearse-ledger-v71.ts \
@@ -238,7 +238,7 @@ node scripts/rehearse-ledger-v71.ts \
   --label production-copy
 ```
 
-脚本接受 v68、v69、v70 的副本并沿真实启动路径升到当前版本（v71 副本则核对「不必再升」），逐项核验：输入版本、升级前留存且可验证的回退副本（`ledger.before-v<旧版本+1>.db`）、落库版本与 `PRAGMA user_version = 0`、`integrity_check` 与 `foreign_key_check`、存量表行数没有丢失、v69–v71 的新表都在、与新建账本 100% 同形、重开不再写入、更高版本被拒绝打开，以及输入副本 SHA-256 一个字节都没变；最后输出 JSON 与 Markdown 报告，任何一项失败即 `NO-GO` 且退出码为 1。
+脚本接受 v68、v69、v70、v71 的副本并沿真实启动路径升到当前版本（v72 副本则核对「不必再升」），逐项核验：输入版本、升级前留存且可验证的回退副本（`ledger.before-v<旧版本+1>.db`）、落库版本与 `PRAGMA user_version = 0`、`integrity_check` 与 `foreign_key_check`、存量表行数没有丢失、v69–v72 的新表都在、与新建账本 100% 同形、重开不再写入、更高版本被拒绝打开，以及输入副本 SHA-256 一个字节都没变；最后输出 JSON 与 Markdown 报告，任何一项失败即 `NO-GO` 且退出码为 1。
 
 v66/v67 的旧副本仍用 14 项 GO 线的历史脚本：
 
@@ -258,7 +258,13 @@ node scripts/rehearse-ledger-v67.ts \
 
 在 kr 的 Linux 安装上，`app/current` 是权限为 `0600` 的纯文本版本文件。以安装用户执行 `cat ~/.tycho/app/current` 核对实际版本，程序位于 `app/versions/<版本>/`。升级时分别计时停旧服务、等候选启动及启动后的健康观察窗；停服用时不会扣减候选的启动预算。健康检查通过后再核对控制台与节点状态。
 
-v66 经 v67 迁到 v68，再沿后续步骤走到 v71：回到 v66 用 `ledger.before-v67.db`（整次升级只在第一步之前留一份副本）；从 v67 出发回到 v67 用 `ledger.before-v68.db`；从 v68 出发回到 v68 用 `ledger.before-v69.db`。先停服，保留整个已验证备份及同级 `snapshot-objects/`，恢复时让对象摘要校验通过，再用对应旧版启动。
+v66 经 v67 迁到 v68，再沿后续步骤走到 v72：回到 v66 用 `ledger.before-v67.db`（整次升级只在第一步之前留一份副本）；从 v67 出发回到 v67 用 `ledger.before-v68.db`；从 v68 出发回到 v68 用 `ledger.before-v69.db`。先停服，保留整个已验证备份及同级 `snapshot-objects/`，恢复时让对象摘要校验通过，再用对应旧版启动。
+
+### v71 升到 v72
+
+1. 停止受理，核实运行中的任务、待停回合、未结算输出和排队输入。保留完整备份、快照对象及知识库。在空工作目录按上面的命令验证离线副本，任何检查失败都先保留现场。
+2. 从 v71 首次可写打开会先留存 `ledger.before-v72.db`。只读打开不会升级。跨多版只在第一步前备份一次。核对版本、完整性、外键、原轮次与选择。固定机只有名字时暂停派发，核实实际机器和项目范围后再解除固定、重新指定。节点协议仍为 7。
+3. 需要回退时停服，确认没有待结算或待停回合，另存完整新库和对象。旧程序不能直接打开 v72。先在独立空目录用匹配程序验证升级前副本。升级后有新增写入或无法确认差异时，保留新库并先逐项对账，禁止用旧副本覆盖。恢复工具拒绝低版本备份覆盖高版本账本，同版本恢复也要先核实时间点。
 
 ### v68 升到 v71（v1.4.0）
 
@@ -268,7 +274,7 @@ v1.4.0 把账本从 v68 一路升到 v71，仍是原地增量：打开账本时�
 2. **v69 升到 v70。** 给 `project` 补上与 `project_lead` 对称的四列：`placement_mode`（默认 `host`）、`placement_machines_json`（默认 `[]`）、`offline_policy`（默认 `queue`）、`local_access`（默认 `readonly`）。新库与升级库逐列同形，重跑不写入。
 3. **v70 升到 v71。** 给 `machine` 增加 `last_remote_confirmed_at` 与 `last_remote_state`（后者取 `active` / `parked` / `gone` / `unknown`）。在同一事务内先按 `(pool_id, external_id)` 幂等收敛存量里重复的未注销注册：最新一条保留，其余补 `left_at` 并记一条 `machine.external_superseded` 审计，绝不删行；然后在已经满足条件的存量数据上建部分唯一索引 `idx_machine_pool_external_active`，另建 `idx_machine_pool_external_all` 供查全历史。
 
-升级前先做一份完整备份。升级后 `PRAGMA integrity_check` 应为 `ok`，`PRAGMA foreign_key_check` 应无输出。**回退。** 停服，把 `<dataDir>/ledger.before-v69.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`）。这一份就是整次 `v68 → v71` 的回退点，不必逐级回退。旧程序拒绝打开更高版本的账本，升级过的账本不是回退路径。节点协议保持 7，桌面薄壳保持 `0.2.5` 不变。
+升级前先做一份完整备份。升级后 `PRAGMA integrity_check` 应为 `ok`，`PRAGMA foreign_key_check` 应无输出。**回退。** 停服并核对新增写入，在独立空目录用 `<dataDir>/ledger.before-v69.db` 恢复。这一份就是整次 `v68 → v71` 的回退点，不必逐级回退。旧程序拒绝打开更高版本的账本，升级过的账本不是回退路径。节点协议保持 7，桌面薄壳保持 `0.2.5` 不变。
 
 ### 控制台自动检测与安全一键升级（推荐）
 
@@ -333,6 +339,10 @@ tycho update --from tycho.tar.gz
 ## 节点未接下任务时
 
 任务详情会记录未开工的轮次。连续上传失败后，主机会预约重试，等待时间按离线节点重试间隔加倍，最多四倍。节点恢复且等待期满后会自动继续。现场中，单条检索找不到匹配或比较发现差异时，退出码 1 使用灰色状态；测试失败和执行器明确报告的错误仍在诊断中列出。
+
+## 写库恢复后核对消息
+
+主机恢复写入后会重新清点。总控和分管各自完成还在处理的回合。已中断的消息标为「待核实」，不会自动重发。清点通过后，分管能取下一条消息，即使总控仍在忙。先回到原项目，选中当时的总控或分管，核对已提交的操作和现场结果，再决定是否补发指令。
 
 ## 托管机器未收到分管消息时
 

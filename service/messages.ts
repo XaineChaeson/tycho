@@ -6,8 +6,8 @@ import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import type { LedgerPolicy } from './ledger-policy.ts';
-import { serializeMessagePayload } from '../shared/composer-references.ts';
-import type { ComposerReference } from '../shared/composer-references.ts';
+import { serializeMessagePayload, type ComposerReference } from '../shared/composer-references.ts';
+import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import type { TierId } from '../shared/tiers.ts';
 import { OWNER_CHANNELS, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
@@ -15,45 +15,8 @@ import { scopeKey, type RouterScope } from './leads.ts';
 import { createApprovalReads } from './approval-reads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
 
-// `unassigned`: a message of the owner's that belongs to no project yet. It is never taken;
-// the owner gives it a project, which makes it `received` (docs/design/project-sessions.md §2).
-type MessageState = 'received' | 'unassigned' | 'processing' | 'processed' | 'ignored' | 'unverified';
-
-// Why a message belongs where it does (§1): the console page it was written on, the Task or Run
-// it names (or an internal event is about), the WeCom chat's current project, the owner's choice
-// or naming, the old global record (§6), or the trigger that delivered it (docs/design/triggers.md §3).
-type MessageBasis = 'console' | 'object' | 'current' | 'owner' | 'legacy' | 'trigger';
-
-export interface MessageRow {
-  id: string;
-  created_at: string;
-  channel: string;
-  external_id: string;
-  thread: string | null;
-  direction: 'in' | 'out';
-  actor: string | null;
-  text: string;
-  state: MessageState | null;
-  final: number;
-  at: string;
-  project_id: string | null;
-  // Set when the message is taken: what is queued follows the project's current segment.
-  segment_id: string | null;
-  basis: MessageBasis | null;
-  // What the WeCom front desk put to the owner when it could not place the message (§2): JSON of
-  // front-desk.ts Candidates. Null for every other message.
-  candidates_json: string | null;
-  // The Task an internal message is about; null for every other message.
-  task_id: string | null;
-  // Project file ids attached to this message as a JSON string array; null when none.
-  attachments_json: string | null;
-  // External message id this message replies to / quotes (from IM channel); null when none.
-  reply_to_external_id?: string | null;
-  // Optional domain lead inside the project (null = Project Router).
-  lead_id?: string | null;
-  // Derived on projection from the latest confirmed `message.take` (not a ledger column).
-  turn_message_id?: string | null;
-}
+import type { MessageBasis, MessageRow, MessageState } from './session-rows.ts';
+export type { MessageRow } from './session-rows.ts';
 
 // Among the messages a restart left processing, the first of each scope's turn, in the order
 // they were read (rowid): its audit rows are where the turn's committed operations hang, so a
@@ -173,6 +136,9 @@ export const projectStoppedIn = (db: Pick<Db, 'get'>, projectId: string | null):
 };
 
 export interface InputRow {
+  kind?: import('../shared/session-contract.ts').InputKind;
+  worker_model_json?: string | null;
+  origin_json?: string | null;
   id: string;
   created_at: string;
   task_id: string;
@@ -251,12 +217,8 @@ export interface TaskSummary {
 
 // `project_id`: the decision's or Task's project, for project banners and Decision Board.
 export type ApprovalCard = ApprovalRow & {
-  task_state: string | null;
-  task_title: string;
-  project_id: string | null;
-  project_name: string | null;
-  lead_id: string | null;
-  lead_name: string | null;
+  task_state: string | null; task_title: string; task_model_version?: number | null;
+  project_id: string | null; project_name: string | null; lead_id: string | null; lead_name: string | null;
 };
 
 const HOST: Ctx = { actor: 'session-host' };
@@ -376,7 +338,7 @@ export function createMessages(
       const headDomain = options.policy?.resolveMessagePolicy(next).privilegeDomain;
       if (leadId !== null) options.touchLead?.(leadId, nowIso(), HOST);
       const take = (row: QueuedMessage, firstId?: string): MessageRow => {
-        db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segment.id, row.id);
+        db.run(`UPDATE message SET state = 'processing', segment_id = ?, attempt_seq = attempt_seq + 1 WHERE id = ?`, segment.id, row.id);
         lifecycle('message.take', HOST, row.id, {
           project_id: projectId, segment_id: segment.id,
           ...(leadId ? { lead_id: leadId } : {}),
@@ -384,7 +346,7 @@ export function createMessages(
         });
         const { rowid: _rowid, ...rest } = row;
         options.taken?.(rest);
-        return { ...rest, state: 'processing', segment_id: segment.id };
+        return { ...rest, state: 'processing', segment_id: segment.id, attempt_seq: (row.attempt_seq ?? 0) + 1 };
       };
       const message = take(next);
       const attached: MessageRow[] = [];
@@ -610,7 +572,7 @@ export function createMessages(
       attachmentIds?: readonly string[];
       references?: readonly ComposerReference[];
       replyToExternalId?: string | null;
-      taskIntent?: unknown;
+      taskIntent?: unknown; senderOrigin?: VerifiedOriginSnapshot;
       // Trusted internal causal `accepted_event.id` ONLY; never populated from untrusted body text.
       causationId?: string | null;
     }) {
@@ -627,77 +589,55 @@ export function createMessages(
           replyToExternalId: fields.replyToExternalId ?? null,
           taskIntent: fields.taskIntent ?? null,
         };
-        const known = db.get<{
-          id: string;
-          state: MessageState;
-          actor: string | null;
-          text: string;
-          thread: string | null;
-          project_id: string | null;
-          lead_id: string | null;
-          reply_to_external_id: string | null;
-        }>(
-          'SELECT id, state, actor, text, thread, project_id, lead_id, reply_to_external_id FROM message WHERE channel = ? AND external_id = ?',
-          fields.channel,
-          fields.externalId,
-        );
-        if (known) {
-          if (known.state !== 'ignored' && fields.projectId !== undefined && fields.projectId !== known.project_id) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他项目使用`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          if (known.state !== 'ignored' && fields.leadId !== undefined && (fields.leadId ?? null) !== (known.lead_id ?? null)) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他分管使用`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          const acceptedRows = options.policy ? options.policy.listAcceptedByMessageId(known.id) : [];
-          const matchedAccepted = acceptedRows.find((rec) => rec.event.externalId === fields.externalId);
-          if (options.policy && known.project_id !== null && matchedAccepted !== undefined) {
-            // Re-run `acceptEvent` idempotency check: identical payload returns duplicate with 0 writes;
-            // different payload throws PolicyError('EVENT_ID_CONFLICT').
-            options.policy.acceptEvent({
-              projectId: known.project_id,
-              leadId: known.lead_id ?? null,
-              kind: matchedAccepted.event.kind,
-              origin: matchedAccepted.event.origin,
-              sourceBinding: matchedAccepted.event.sourceBinding,
-              externalId: fields.externalId,
-              payload: canonicalPayload,
-              messageId: known.id,
-            });
-            return { id: known.id, state: known.state };
-          }
-          const sameFields = known.actor === fields.actor
-            && known.text === fields.text
-            && (known.thread ?? null) === (fields.thread ?? null)
-            && (known.reply_to_external_id ?? null) === (fields.replyToExternalId ?? null);
-          if (!sameFields) {
-            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已用于不同内容`, {
-              channel: fields.channel,
-              externalId: fields.externalId,
-            });
-          }
-          return { id: known.id, state: known.state };
-        }
-        if (fields.projectId !== undefined) requireProject(fields.projectId);
         const leadId = fields.leadId ?? null;
+        if (fields.projectId !== undefined) requireProject(fields.projectId);
         if (leadId !== null) {
           if (fields.projectId === undefined) throw new InputError('指定分管负责人时必须同时指定所属项目');
           requireLeadForMessage(fields.projectId, leadId);
         }
         const allowed = fields.channel === 'internal' || (whitelist()[fields.channel] ?? []).includes(fields.actor);
+        const attachmentsJson = allowed ? serializeMessagePayload(fields.attachmentIds ?? [], fields.references ?? []) : null;
+        const known = db.get<{
+          id: string; state: MessageState; actor: string | null; text: string; thread: string | null;
+          project_id: string | null; lead_id: string | null; reply_to_external_id: string | null; attachments_json: string | null;
+        }>('SELECT id, state, actor, text, thread, project_id, lead_id, reply_to_external_id, attachments_json FROM message WHERE channel = ? AND external_id = ?', fields.channel, fields.externalId);
+        if (known) {
+          if (!allowed && known.state !== 'ignored') {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 无权复放`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          if (known.state !== 'ignored' && fields.projectId !== undefined && fields.projectId !== known.project_id) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他项目使用`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          if (known.state !== 'ignored' && fields.leadId !== undefined && leadId !== (known.lead_id ?? null)) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他分管使用`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          const acceptedRows = options.policy ? options.policy.listAcceptedByMessageId(known.id) : [];
+          const matchedAccepted = acceptedRows.find((rec) => rec.event.externalId === fields.externalId);
+          if (options.policy && known.project_id !== null && matchedAccepted !== undefined) {
+            options.policy.acceptEvent({
+              projectId: known.project_id, leadId: known.lead_id ?? null,
+              kind: matchedAccepted.event.kind, origin: matchedAccepted.event.origin,
+              sourceBinding: matchedAccepted.event.sourceBinding, externalId: fields.externalId,
+              payload: canonicalPayload, messageId: known.id,
+            });
+            return { id: known.id, state: known.state };
+          }
+          const sameFields = known.actor === fields.actor && known.text === fields.text
+            && (known.thread ?? null) === (fields.thread ?? null)
+            && (known.reply_to_external_id ?? null) === (fields.replyToExternalId ?? null)
+            && (known.attachments_json ?? null) === attachmentsJson;
+          if (!sameFields) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已用于不同内容`, { channel: fields.channel, externalId: fields.externalId });
+          }
+          return { id: known.id, state: known.state };
+        }
         const state: MessageState = !allowed ? 'ignored' : fields.projectId === undefined ? 'unassigned' : 'received';
         const basis: MessageBasis | null = !allowed || fields.projectId === undefined ? null : fields.channel === 'console' ? 'console' : 'object';
-        const attachmentsJson = allowed ? serializeMessagePayload(fields.attachmentIds ?? [], fields.references ?? []) : null;
         const id = ulid();
         const at = nowIso();
         db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO message (id, created_at, channel, external_id, thread, direction, actor, text, state, at, project_id, basis, attachments_json, reply_to_external_id, lead_id, origin_json)
+           VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           at,
           fields.channel,
@@ -709,7 +649,7 @@ export function createMessages(
           basis,
           attachmentsJson,
           fields.replyToExternalId ?? null,
-          allowed ? leadId : null,
+          allowed ? leadId : null, fields.senderOrigin ? JSON.stringify(fields.senderOrigin) : null,
         );
         if (allowed && fields.projectId !== undefined && options.policy) {
           const origin = options.policy.inferLegacyOrigin({
@@ -736,7 +676,7 @@ export function createMessages(
         }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
-          channel: fields.channel, state, ...(basis && {router_model:topic.choice(fields.projectId!,leadId)}),
+          channel: fields.channel, state, ...(basis && {router_model:topic.freeze(id,fields.projectId!,leadId)}),
           ...(basis === null ? {} : { project_id: fields.projectId, basis }),
           ...(allowed && leadId !== null ? { lead_id: leadId } : {}),
         });
@@ -772,7 +712,7 @@ export function createMessages(
               messageId: row.id,
             });
           }
-          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.choice(projectId,row.lead_id??null) });
+          lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id, router_model:topic.freeze(row.id,projectId,row.lead_id??null) });
         }
         return rows.map(({ id }) => loadMessage(id));
       });
@@ -918,7 +858,7 @@ export function createMessages(
           );
           if (!row) continue;
           options.policy?.ensureLegacyAcceptedEvents([row]);
-          db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segmentId, id);
+          db.run(`UPDATE message SET state = 'processing', segment_id = ?, attempt_seq = attempt_seq + 1 WHERE id = ?`, segmentId, id);
           lifecycle('message.take', HOST, id, {
             project_id: projectId,
             ...(segmentId ? { segment_id: segmentId } : {}),
@@ -927,7 +867,7 @@ export function createMessages(
             steered: true,
           });
           options.taken?.(row);
-          attached.push({ ...row, state: 'processing', segment_id: segmentId });
+          attached.push({ ...row, state: 'processing', segment_id: segmentId, attempt_seq: (row.attempt_seq ?? 0) + 1 });
         }
         return attached;
       });
@@ -1088,12 +1028,11 @@ export function createMessages(
       write(() => lifecycle('message.interrupt', ctx, id));
     },
 
-    // A message being handled when its turn can no longer be: none of a scope whose turn is
-    // still under way (`busy`: accepts either `projectId` or `scopeKey(projectId, leadId)`).
-    markProcessingUnverified(busy: readonly string[] = []): string[] {
+    // A live turn settles its own messages. A null lead identifies only the project's router.
+    markProcessingUnverified(isBusy?: (projectId: string, leadId: string | null) => boolean): string[] {
       return write(() => {
         const open = db.all<{ id: string; project_id: string | null; lead_id: string | null }>(`SELECT id, project_id, lead_id FROM message WHERE state = 'processing' ORDER BY rowid`)
-          .filter(({ project_id, lead_id }) => project_id === null || (!busy.includes(project_id) && !busy.includes(scopeKey(project_id, lead_id))));
+          .filter(({ project_id, lead_id }) => project_id === null || !isBusy?.(project_id, lead_id));
         for (const { id } of open) {
           db.run(`UPDATE message SET state = 'unverified' WHERE id = ?`, id);
           lifecycle('message.finish', { actor: 'service' }, id, { state: 'unverified', restart: true });
@@ -1117,7 +1056,7 @@ export function createMessages(
 
     // ---- Segments and executor contexts (docs/design/project-sessions.md §1, §3) ----
 
-    currentSegment, turnModel:topic.turnModel, topicSources:topic.sources, findTopicMessages:topic.findTopicMessages,
+    currentSegment, turnModel:topic.turnModel, topicSources:topic.sources, findTopicMessages:topic.findTopicMessages, beginMessageAttempt:topic.beginAttempt, messageAttemptSeq:topic.attemptSeq,
     linkTopic(project:string,lead:string|null,segment:string,source:string,link:boolean,ctx:Ctx) {
       write(()=>{ topic.linkTopic(project,lead,segment,source,link,ctx); this.closeScopeContext(project,lead,'调整话题关联',ctx); });
     },

@@ -9,7 +9,7 @@ import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
-import { api, messageOf, postMessage } from './api.ts';
+import { api, ApiError, messageOf, operationKey, postMessage } from './api.ts';
 import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
 import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
@@ -17,7 +17,8 @@ import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type Composer
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MAX_ATTACHMENTS, withAttachment } from './file-reference';
-import type { DraftAttachment, Message, NormalizedEvent, ProjectFileSummary, Task, TurnChanges } from './types.ts';
+import { appendSequencedLeadStep, type LeadStepStreamState } from './lead-process.ts';
+import type { DraftAttachment, Message, ProjectFileSummary, Task, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
@@ -36,6 +37,7 @@ const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
   projects: ['projects'],
   agents: ['projects'],
   approvals: ['approvals'],
+  'sign-in': ['sign-in'],
   accounts: ['accounts'],
   machines: ['machines'],
   nodes: ['machines'],
@@ -74,9 +76,7 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
 }
 
 function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
-  const extra: QueryKey[] = [];
-  if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
-  return extra;
+  return domains.includes('quota') || domains.includes('accounts') ? [[PAGE, 'v1-quota']] : [];
 }
 
 function loadTaskDrafts(): Map<string, string> {
@@ -124,7 +124,7 @@ export interface LiveState {
   earlierError: string | null;
   focus: Focus | null;
   subscriptionReady: boolean;
-  routerSteps: ReadonlyMap<string, { events: readonly NormalizedEvent[]; count: number }>;
+  routerSteps: ReadonlyMap<string, LeadStepStreamState>;
   // Whether the conversation in view has been read since the console opened. Until it has,
   // the page shows the shape of what is coming. Each conversation keeps what was last read of
   // it: one shown again starts from that, and is read again behind it.
@@ -145,8 +145,9 @@ export interface LiveState {
   // attachments and not in the text: a picked thing is a chip, not a token to keep in step with.
   references: readonly ComposerReference[];
   quotes: readonly ComposerQuote[];
-  // Why the draft is a text that was sent and came back.
+  // Why the draft is a text that was sent and came back (and optional machine code such as MODEL_SELECTION_STALE).
   refused: string | null;
+  refusedCode: string | null;
   // "Since you last opened": read once, before the first snapshot moves that moment.
   summary: string;
   error: string | null;
@@ -213,7 +214,7 @@ export function createLive({
   const defaults = client.getDefaultOptions();
   client.setDefaultOptions({ ...defaults, queries: { staleTime: POLL_MS, ...defaults.queries } });
   let pages = messagePages();
-  let state: LiveState = { ...initialPaging, focus: null, subscriptionReady: false, routerSteps: new Map(), loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
+  let state: LiveState = { ...initialPaging, focus: null, subscriptionReady: false, routerSteps: new Map(), loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, refusedCode: null, summary: '', error: null, taskDraftVersion: 0 };
   const listeners = new Set<() => void>();
   // The round under way, if the console is connected or connecting. A read that comes
   // back to find another round, or none, belongs to a connection that is over: all of
@@ -289,7 +290,7 @@ export function createLive({
       storeDraft(key, { ...readDraft(key), ...patch });
       refusals.delete(key);
     }
-    if (!key || focused) set({ ...patch, refused: null });
+    if (!key || focused) set({ ...patch, refused: null, refusedCode: null });
   }
   let nextQuoteSeq = 0;
   // What was typed & quoted into each task's follow-up/interjection composer, with revision
@@ -298,7 +299,7 @@ export function createLive({
   const taskQuotes = new Map<string, ComposerQuote[]>();
   const taskDraftRevisions = new Map<string, number>();
   // And why a text of a project's came back, while another one is in view.
-  const refusals = new Map<string, string>();
+  const refusals = new Map<string, { message: string; code: string | null }>();
   // What was last shown of each conversation read since the console opened (bounded LRU).
   const kept = new Map<string, Pick<LiveState, 'messages' | 'changes'>>();
   let gathering = false;
@@ -615,16 +616,15 @@ export function createLive({
     on('message', (data) => onMessage(data as Message));
     on('task', onTask);
     on('changed', invalidate, (data) => `changed:${JSON.stringify(data)}`);
-    on('router_step', ({ project_id, lead_id, message_id, event, turn_count }) => {
+    on('router_step', (payload) => {
+      const { project_id, lead_id, message_id } = payload;
       if (!state.focus || state.focus.project !== project_id || (state.focus.lead ?? null) !== lead_id) return;
       const belongs = [...state.messages.values()].some((row) => row.state === 'processing'
         && (row.turn_message_id ?? row.id) === message_id && (row.project_id ?? project_id) === project_id
         && (row.lead_id ?? null) === lead_id && (row.segment_id ?? null) === state.focus?.segment);
       if (!belongs) return;
-      const prev = state.routerSteps.get(message_id);
-      const count = Math.max(turn_count ?? 0, (prev?.count ?? state.changes.get(message_id)?.steps?.count ?? 0) + (event.kind === 'tool.start' && turn_count === undefined ? 1 : 0));
-      const events = [...prev?.events ?? [], event].slice(-64);
-      set({ routerSteps: new Map(state.routerSteps).set(message_id, { events, count }) });
+      const next = appendSequencedLeadStep(state.routerSteps.get(message_id), state.changes.get(message_id)?.steps?.count ?? 0, payload);
+      set({ routerSteps: new Map(state.routerSteps).set(message_id, next) });
     });
     mine.source.onopen = () => {
       if (!heard()) return;
@@ -873,7 +873,7 @@ export function createLive({
       if (focus) lastSegment.set(scopeDraftKey(focus.project, focus.lead ?? null), focus.segment);
       const nextKey = focus ? focusDraftKey(focus) : null;
       const { draft, attachments, references, quotes } = nextKey ? readDraft(nextKey) : emptyDraft;
-      const refused = nextKey ? refusals.get(nextKey) ?? null : null;
+      const ref = nextKey ? refusals.get(nextKey) : undefined;
       if (state.focus && state.loaded && !pages.protectedIds()) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
       // A scope's queue that has just been given its first segment is the same conversation.
       const grown = focus !== null && state.loaded
@@ -884,57 +884,47 @@ export function createLive({
       pages = messagePages();
       const pending = pendingForFocus(focus);
       set({
-        focus,
-        ...initialPaging,
-        draft,
-        attachments,
-        references,
-        quotes,
-        refused,
-        sending: pending?.text ?? null,
-        sendingAttachments: pending?.attachments ?? [],
-        sendingReferences: pending?.references ?? [],
-        loaded: back !== undefined,
-        messages: focus ? withAcknowledged(focus, back?.messages ?? new Map()) : new Map(),
-        changes: back?.changes ?? new Map(),
-        routerSteps: new Map(),
+        focus, ...initialPaging, draft, attachments, references, quotes,
+        refused: ref?.message ?? null, refusedCode: ref?.code ?? null,
+        sending: pending?.text ?? null, sendingAttachments: pending?.attachments ?? [], sendingReferences: pending?.references ?? [],
+        loaded: back !== undefined, messages: focus ? withAcknowledged(focus, back?.messages ?? new Map()) : new Map(),
+        changes: back?.changes ?? new Map(), routerSteps: new Map(),
       });
       const mine = round;
       if (focus && mine && !mine.reading) snapshot(mine, false).catch((err: unknown) => showError(messageOf(err)));
     },
 
+    clearRefused(): void {
+      const key = state.focus && focusDraftKey(state.focus);
+      if (key) refusals.delete(key);
+      if (state.refused !== null || state.refusedCode !== null) set({ refused: null, refusedCode: null });
+    },
+
     // Sends the draft. False when the service did not take it: the text is the draft
-    // again, with the reason.
-    async send(intent?: ConsoleTaskCreationIntent): Promise<boolean> {
-      const rawDraft = state.draft;
-      const quotes = state.quotes;
+    // again, with the reason. Carries the user-seen model CAS version without re-fetching.
+    async send(intent?: ConsoleTaskCreationIntent, opts?: { expectedModelVersion?: number; topic?: string | null }): Promise<boolean> {
+      const { draft: rawDraft, quotes, attachments, references, focus } = state;
       const text = composeWithQuotes(rawDraft, quotes, translate);
-      const attachments = state.attachments;
-      const references = state.references;
-      const project = state.focus?.project;
-      const lead = state.focus?.lead ?? null;
-      const segment = state.focus?.segment ?? null;
+      const project = focus?.project, lead = focus?.lead ?? null, segment = focus?.segment ?? null;
       if (project === undefined) {
         if (text.trim() === '' && attachments.length === 0 && references.length === 0) return false;
-        set({ refused: translate('core.live.requireProjectPage') });
+        set({ refused: translate('core.live.requireProjectPage'), refusedCode: null });
         return false;
       }
       const scopeKeyStr = focusDraftKey({ project, lead, segment });
       if ((text.trim() === '' && attachments.length === 0 && references.length === 0) || pendingSends.has(scopeKeyStr)) return false;
-      const attachmentIds = attachments.map((file) => file.id);
-      const externalId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const attachmentIds = attachments.map((file) => file.id), externalId = operationKey();
       const original = { draft: rawDraft, quotes, attachments, references };
       const pending: PendingSend = { original, project, lead, segment, text, attachments, references, externalId, confirmed: false, awaiting: null };
       pendingSends.set(scopeKeyStr, pending);
       storeDraft(scopeKeyStr, emptyDraft);
-      set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
+      set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, refusedCode: null, error: null });
       try {
+        const topic = opts?.topic !== undefined ? opts.topic : segment;
         const body = {
-          text, project_id: project, ...(segment ? { topic: segment } : {}),
-          ...(intent ? { task_intent: intent } : {}),
-          ...(lead ? { lead_id: lead } : {}),
-          ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
-          ...(references.length > 0 ? { references } : {}),
+          text, project_id: project, ...(topic ? { topic } : {}), ...(intent ? { task_intent: intent } : {}),
+          ...(opts?.expectedModelVersion === undefined ? {} : { expected_model_version: opts.expectedModelVersion }),
+          ...(lead ? { lead_id: lead } : {}), ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}), ...(references.length > 0 ? { references } : {}),
         };
         const { id } = await postMessage(body, externalId);
         if (pending.confirmed) return true;
@@ -946,27 +936,25 @@ export function createLive({
           ...(references.length > 0 ? { references: groupComposerReferences(references) } : {}),
         };
         pending.awaiting = id;
-        const sending = reconcileSending([row]);
-        set({
-          ...sending,
-          ...(state.focus && { messages: withAcknowledged(state.focus, state.messages) }),
-        });
+        set({ ...reconcileSending([row]), ...(state.focus && { messages: withAcknowledged(state.focus, state.messages) }) });
         return true;
       } catch (err) {
         if (pending.confirmed) return true;
-        if (pendingSends.get(scopeKeyStr) === pending) {
-          pendingSends.delete(scopeKeyStr);
-        }
+        if (pendingSends.get(scopeKeyStr) === pending) pendingSends.delete(scopeKeyStr);
         // Ahead of anything begun meanwhile from another page: neither text nor attachments are lost.
-        // Back in that scope's box, ahead of anything typed there since.
         const recovered = combineDrafts(original, readDraft(scopeKeyStr));
         storeDraft(scopeKeyStr, recovered);
-        refusals.set(scopeKeyStr, messageOf(err));
-        if (state.focus && focusDraftKey(state.focus) === scopeKeyStr) {
-          set({ ...sendingState(), ...recovered, refused: messageOf(err) });
-        }
+        const code = err instanceof ApiError && typeof err.body.code === 'string' ? err.body.code : (err instanceof ApiError && err.status === 409 ? 'CONFLICT' : null);
+        const reason = code === 'MODEL_SELECTION_STALE' ? translate('chat.modelStale') : messageOf(err);
+        refusals.set(scopeKeyStr, { message: reason, code });
+        if (state.focus && focusDraftKey(state.focus) === scopeKeyStr) set({ ...sendingState(), ...recovered, refused: reason, refusedCode: code });
         return false;
       }
+    },
+
+    clearRouterSteps(messageId: string): void {
+      if (!state.routerSteps.has(messageId)) return;
+      const next = new Map(state.routerSteps); next.delete(messageId); set({ routerSteps: next });
     },
   };
 }

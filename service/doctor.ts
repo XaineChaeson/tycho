@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { nodeIsEnough, requiredNode } from '../cli/paths.ts';
 import type { MachineFact } from '../runner/runner.ts';
 import type { Tier } from '../adapters/types.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
+import { routerExecutorOf } from '../adapters/router-executor.ts';
 import type { ClaudeInspection } from './claude-cli.ts';
 import type { GatewayStatus } from './gateway.ts';
 import type { RouterLaunch } from './session-host.ts';
@@ -124,8 +126,9 @@ const MACHINE_LOGIN = '这台电脑已有的登录';
 interface RouterLogin {
   executor?: string;
   account: string;
-  codexHealth?: Pick<DoctorCheck, 'level' | 'text'>;
-  geminiHealth?: Pick<DoctorCheck, 'level' | 'text'>;
+  health?: Pick<DoctorCheck, 'level' | 'text'>;
+  // Older callers sent their check under a name qualified by the executor.
+  [key: `${string}Health`]: Pick<DoctorCheck, 'level' | 'text'> | undefined;
   // The account holds a login token: that token is what the Router signs in with. Without
   // one it is this computer's own login.
   token: boolean;
@@ -135,7 +138,7 @@ interface RouterLogin {
   problem?: string | null;
 }
 
-const loginWhere = ({ account, token }: RouterLogin): string => {
+const loginWhere = ({ account, token }: Pick<RouterLogin, 'account' | 'token'>): string => {
   if (account === '') return MACHINE_LOGIN;
   return token ? `账号 ${account} 的令牌` : `账号 ${account} 的登录（用${MACHINE_LOGIN}）`;
 };
@@ -152,7 +155,7 @@ const launchedLogin = (launched: RouterLaunch): RouterLogin => ({
 // it runs on, and a check of it says nothing about the messages being handled.
 // With no process, or one whose own credential the ledger has replaced since it started,
 // the answer is about the next start, and only that one is claimed.
-const loginAsked = (launched: RouterLaunch | null | undefined, saved: RouterLogin, ofNextStart = false): string => {
+const loginAsked = (launched: RouterLaunch | null | undefined, saved: Pick<RouterLogin, 'account' | 'token'>, ofNextStart = false): string => {
   if (launched && ofNextStart) {
     return `负责人正在用的那份登录账本里已经换掉了，它现在还能不能用查不出来；查的是负责人下次启动会用的那一份：${loginWhere(saved)}`;
   }
@@ -165,18 +168,19 @@ const NO_MACHINE_LOGIN_FIX = `在这台电脑上以运行服务的用户运行 c
 const ACCOUNT_LOGIN_FIX = (account: string): string =>
   `到账号页给账号 ${account} 点“重新登录”，或在设置里改绑另一个账号，然后重启负责人`;
 
-function claudeChecks({ claude: { path, problem, settingGone, login, loginOfNextStart }, router, settings, routerLogin }: DoctorInput): DoctorCheck[] {
-  if (routerLogin?.executor === 'codex') {
-    const reason = routerLogin.problem;
-    const health = reason ? { level: 'fail' as const, text: reason } : routerLogin.codexHealth ??
-      { level: 'warn' as const, text: '尚未核对 Codex 命令和登录' };
-    return [{ id: 'codex-router', title: '负责人的 Codex', ...health, fix: health.level === 'fail' ? setting('router.account') : null }];
+function routerLoginChecks({ claude: { path, problem, settingGone, login, loginOfNextStart }, router, settings, routerLogin }: DoctorInput): DoctorCheck[] {
+  const executor = routerLogin?.executor ?? routerExecutorOf();
+  if (!isRouterExecutor(executor)) {
+    return [{ id: 'router-executor', level: 'fail', title: '负责人执行器',
+      text: routerLogin?.problem || '这个执行器不能担任负责人', fix: setting('router.account') }];
   }
-  if (routerLogin?.executor === 'gemini') {
-    const reason = routerLogin.problem;
-    const health = reason ? { level: 'fail' as const, text: reason } : routerLogin.geminiHealth ??
-      { level: 'warn' as const, text: '尚未核对 Gemini 命令和登录' };
-    return [{ id: 'gemini-router', title: '负责人的 Gemini', ...health, fix: health.level === 'fail' ? setting('router.account') : null }];
+  if (!registeredAdapter(executor)?.display?.usesRouterCliSetting) {
+    const name = loginLabelOf(executor);
+    const reason = routerLogin?.problem;
+    const report = routerLogin?.health ?? routerLogin?.[`${executor}Health`];
+    const health = reason ? { level: 'fail' as const, text: reason } : report ??
+      { level: 'warn' as const, text: `尚未核对 ${name} 命令和登录` };
+    return [{ id: executor + '-router', title: '负责人的 ' + name, ...health, fix: health.level === 'fail' ? setting('router.account') : null }];
   }
   const cli: DoctorCheck = problem
     ? { id: 'claude-cli', level: 'fail', title: 'Claude Code', text: `${problem}。负责人靠它运行：装好 Claude Code，或填上它的路径`, fix: setting('router.cli') }
@@ -442,19 +446,23 @@ export interface RouterSetup {
   tier: Tier | null;
 }
 
-const NO_CLI = '在 PATH 里找不到 claude';
 const NO_ACCOUNT = '没有绑定账号，用这台电脑已有的登录和默认档位';
-const NO_TIER = '没有指定，用 Claude Code 自己的默认档位';
 
-const tierShown = (tier: Tier | null, executor?: string): string => (
-  tier === null
-    ? (executor === 'codex' ? '没有指定，用 Codex 的默认档位' : executor === 'gemini' ? '没有指定，用 Gemini 的默认档位' : NO_TIER)
-    : `账号里的档位内容（${tier.text.length} 字）`
-);
+const routerAdapter = (executor: string) => isRouterExecutor(executor) ? registeredAdapter(executor) : undefined;
+const loginLabelOf = (executor: string): string => routerAdapter(executor)?.display?.displayName ?? executor;
+const cliNameOf = (executor: string): string => routerAdapter(executor)?.display?.cliLabel ?? loginLabelOf(executor);
+function cliMissingOf(executor: string): string {
+  const adapter = routerAdapter(executor);
+  if (!adapter) return '这个执行器不能担任负责人';
+  return (adapter.display?.usesRouterCliSetting ? '在 PATH 里找不到 ' : '找不到 ') + (adapter.probe?.command ?? executor);
+}
 
-const cliNameOf = (executor?: string): string => (executor === 'codex' ? 'Codex' : executor === 'gemini' ? 'Gemini (agy)' : 'Claude Code');
-const cliMissingOf = (executor?: string): string => (executor === 'codex' ? '找不到 codex' : executor === 'gemini' ? '找不到 agy' : NO_CLI);
-const loginLabelOf = (executor?: string): string => (executor === 'codex' ? 'Codex' : executor === 'gemini' ? 'Gemini' : 'Claude');
+function tierShown(tier: Tier | null, executor: string): string {
+  if (tier) return `账号里的档位内容（${tier.text.length} 字）`;
+  return routerAdapter(executor)?.display?.usesRouterCliSetting
+    ? `没有指定，用 ${cliNameOf(executor)} 自己的默认档位`
+    : `没有指定，用 ${loginLabelOf(executor)} 的默认档位`;
+}
 
 // What the settings page shows as read-only: where the data is, what the service really
 // listens on, and which Claude Code the Router runs, signed in or not. Paths, addresses
@@ -478,16 +486,18 @@ export function deploymentFacts(facts: Pick<DoctorInput, 'dataDir' | 'claude'> &
       }
     : saved;
   const which = launched ? '负责人正在用的' : '负责人下次启动会用的';
-  const exec = shown.executor ?? 'claude';
-  const savedExec = saved.executor ?? 'claude';
-  const bridged = exec === 'codex' || exec === 'gemini';
+  const exec = shown.executor ?? routerExecutorOf();
+  const savedExec = saved.executor ?? routerExecutorOf();
+  const adapter = routerAdapter(exec);
+  const inspected = adapter?.display?.usesRouterCliSetting;
   const tierOnly = launched?.account && savedExec === exec && saved.cli === shown.cli && saved.account === shown.account;
   const pending = [
     (savedExec !== exec || saved.cli !== shown.cli) && `${cliNameOf(savedExec)}：${saved.cli ?? cliMissingOf(savedExec)}`,
     saved.account !== shown.account && `账号：${saved.account || NO_ACCOUNT}`,
     JSON.stringify(saved.tier) !== JSON.stringify(shown.tier) && `档位：${tierShown(saved.tier, savedExec)}`,
   ].filter((line) => line !== false);
-  const login = bridged ? '登录与工具权限在处理消息时核验' : !claude.login
+  const login = !adapter ? '这个执行器不能担任负责人'
+    : !inspected ? '登录与工具权限在处理消息时核验' : !claude.login
     ? '查不了：没有可用的 Claude Code'
     : `${claude.login.loggedIn === true
       ? `已登录${claude.login.detail ? `（${claude.login.detail}）` : ''}`
@@ -495,8 +505,8 @@ export function deploymentFacts(facts: Pick<DoctorInput, 'dataDir' | 'claude'> &
   // What the setting names is said to be gone here too: the file shown is the one the
   // search took in its place, or the one the running process was started from. With
   // nothing found at all, the reason already says it.
-  const namedGone = claude.settingGone === undefined || claude.problem !== null ? '' : `（设置里填的 ${claude.settingGone} 不存在）`;
-  const cliShown = `${launched ? shown.cli! : claude.problem ?? shown.cli ?? cliMissingOf(exec)}${namedGone}`;
+  const namedGone = !inspected || claude.settingGone === undefined || claude.problem !== null ? '' : `（设置里填的 ${claude.settingGone} 不存在）`;
+  const cliShown = `${launched ? shown.cli! : (inspected ? claude.problem : null) ?? shown.cli ?? cliMissingOf(exec)}${namedGone}`;
   return [
     { title: '数据目录', value: dataDir },
     { title: '实际监听地址', value: `${listening.host}:${listening.port}` },
@@ -512,7 +522,7 @@ export function doctor(input: DoctorInput): DoctorCheck[] {
   return [
     nodeCheck(input.nodeVersion ?? process.version),
     dataDirCheck(input.dataDir),
-    ...claudeChecks(input),
+    ...routerLoginChecks(input),
     routerCheck(input.router),
     ...(input.hostMachine === null ? [{ id: 'host-machine', level: 'warn' as const, title: '主机的机器登记', text: HOST_MACHINE_UNKNOWN_TEXT, fix: MACHINES }] : []),
     ...loginChecks(input),

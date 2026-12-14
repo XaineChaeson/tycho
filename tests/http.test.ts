@@ -5,13 +5,14 @@
 // reach, a slow reader growing the process, and the stream leaking a shutdown.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import type { ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { connect } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -307,15 +308,18 @@ test('/api/shutdown takes only its own token and answers before it stops anythin
 });
 
 test('machine-local routes refuse any peer that is not this machine, whatever token it has', async (t) => {
-  const address = Object.values(networkInterfaces())
-    .flat()
-    .find((each) => each?.family === 'IPv4' && !each.internal)?.address;
-  if (!address) {
-    t.skip('这台机器没有非回环网卡');
-    return;
-  }
-  const { port, get } = await consoleApp(t, { host: '0.0.0.0' });
-  // This fixture tests the peer address, so an inherited proxy must not choose the route.
+  const address = '127.0.0.1';
+  const { port, get, newLink, state } = await consoleApp(t);
+  // Keep both ends on loopback. Inject only the peer seen by the real HTTP server,
+  // before the route authenticates this request, without touching the client socket.
+  const incoming = channel('http.server.request.start');
+  const peers: string[] = [];
+  const foreignPeer = (message: unknown) => {
+    const { request } = message as { request: IncomingMessage };
+    if (request.socket.localPort !== port) return;
+    peers.push(request.socket.remoteAddress ?? '');
+    Object.defineProperty(request.socket, 'remoteAddress', { value: '192.0.2.1' });
+  };
   const from = (path: string, token: string) => new Promise<{
     status: number | undefined; peerAddress: string | undefined; peerPort: number | undefined;
   }>((resolve, reject) => {
@@ -328,17 +332,23 @@ test('machine-local routes refuse any peer that is not this machine, whatever to
     call.on('error', reject);
     call.end('{}');
   });
-  t.diagnostic(`direct non-loopback target: ${address}:${port}`);
-  for (const [path, token] of [
-    ['/tools/list', TOOL_TOKEN], ['/tools/call', TOOL_TOKEN],
-    ['/api/login-links', LOGIN_TOKEN], ['/api/shutdown', SHUTDOWN_TOKEN],
-  ]) {
-    const response = await from(path!, token!);
-    assert.equal(response.peerAddress, address, 'request must reach the selected non-loopback interface directly');
-    assert.equal(response.peerPort, port, 'request must reach this fixture server');
-    assert.equal(response.status, 403);
+  incoming.subscribe(foreignPeer);
+  try {
+    for (const [path, token] of [
+      ['/tools/list', TOOL_TOKEN], ['/tools/call', TOOL_TOKEN],
+      ['/api/login-links', LOGIN_TOKEN], ['/api/shutdown', SHUTDOWN_TOKEN],
+    ] as const) {
+      const response = await from(path, token);
+      assert.equal(response.peerAddress, address);
+      assert.equal(response.peerPort, port, 'request must reach this fixture server');
+      assert.equal(response.status, 403);
+    }
+  } finally {
+    incoming.unsubscribe(foreignPeer);
   }
-  // Same server, same bind: the loopback is what made the difference.
+  assert.deepEqual(peers, [address, address, address, address]);
+  assert.equal(state.shutdowns, 0);
+  assert.match(await newLink(), /^\/login#/);
   assert.equal((await get('/api/state')).status, 200);
 });
 
@@ -720,9 +730,10 @@ test('the default read answers keep every field the pages already read, and add 
   state.current = message.id;
   await post('/tools/call', { name: 'list_tasks', arguments: {} }, { Authorization: `Bearer ${TOOL_TOKEN}` });
 
-  // A turn's changes: the fields stay, `steps` comes only from a turn that called a tool.
-  const changes = (await (await get(`/api/messages/${message.id}/changes`)).json()) as { changes: unknown[]; tasks: unknown[]; steps?: unknown };
-  assert.deepEqual(Object.keys(changes).sort(), ['changes', 'steps', 'tasks']);
+  // A turn's changes: the fields stay, `steps` and `process` come only from a turn with recorded activity.
+  const changes = (await (await get(`/api/messages/${message.id}/changes`)).json()) as { changes: unknown[]; tasks: unknown[]; steps?: unknown; process?: { count: number } };
+  assert.deepEqual(Object.keys(changes).sort(), ['changes', 'process', 'steps', 'tasks']);
+  assert.ok((changes.process?.count ?? 0) > 0);
   const quiet = f.ledger.receiveMessage({ channel: 'console', externalId: 'compat-quiet', actor: 'console', text: '没有工具', projectId: f.projectId });
   const quietChanges = (await (await get(`/api/messages/${quiet.id}/changes`)).json()) as Record<string, unknown>;
   assert.deepEqual(Object.keys(quietChanges).sort(), ['changes', 'tasks'], '没有调用就不多一个键');

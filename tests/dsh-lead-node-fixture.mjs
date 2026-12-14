@@ -1,7 +1,7 @@
 // The real node client runs separately from the temporary Host and exits with its input pipe.
 import './guard.ts';
 import { createInterface } from 'node:readline';
-import { dshAdapter } from '../adapters/dsh.ts';
+import { enableCandidate } from './dsh-candidate.ts';
 import { createClient } from '../node/client.ts';
 
 const input = createInterface({ input: process.stdin });
@@ -13,9 +13,10 @@ const line = await new Promise(resolve => {
   input.once('close', () => resolve(undefined));
 });
 if (line !== undefined) {
-  dshAdapter.canRoute = true;
+  const { lines, ...options } = JSON.parse(line);
+  enableCandidate(lines);
   const node = createClient({
-    ...JSON.parse(line),
+    ...options,
     lookupEnv: async () => ({ env: process.env }),
     homeProjection: 'none',
   });

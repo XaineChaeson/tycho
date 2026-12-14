@@ -584,6 +584,8 @@
   cursor: pointer;
 }
 .secure-card-form button[type="submit"]:hover:not(:disabled) { background: var(--cta-hover); }
+.secure-card-form button[type="submit"][data-danger] { background: var(--state-failed); color: var(--cta-fg); }
+.secure-card-form button[type="submit"][data-danger]:hover:not(:disabled) { background: var(--state-failed); opacity: .9; }
 .secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }
 
 @media (pointer: coarse) {

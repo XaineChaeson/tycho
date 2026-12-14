@@ -9,6 +9,7 @@
 // next start finds is what a killed process leaves, and tests/crash.test.ts shows a real
 // kill loses a transaction the same. The hooks reach the connection themselves, so this
 // holds in the middle of a start too. tests/stage.test.ts checks the facility itself.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,6 +86,9 @@ export async function signIn(service: Service) {
   };
 }
 
+// The CLI double doesn't cover the background catalogue, which runs even before sign-in.
+export const stageModelFetch: typeof fetch = async () => new Response(null, { status: 503 });
+
 // Every account of a stage holds a token from the start, as every account does: a file the
 // service hands to each round, which a test may replace.
 const stageTokens = (logins: Record<string, Login>): Record<string, string> =>
@@ -149,6 +153,7 @@ export function stage(t: TestContext, logins: Record<string, Login> = { own: { .
       // The stand-in build: a checkout under test has no console built.
       consoleDir: CONSOLE_DIST,
       connect: remote.connect,
+      modelFetch: stageModelFetch,
       reportedExecutors: signedInEverywhere(),
       reportedOutput:()=>OUTPUT_AVAILABLE,
       dispatchIntervalMs: 20,

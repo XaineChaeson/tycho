@@ -7,9 +7,27 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 <span id="step-system"></span>
 
+## Rehearse a host upgrade
+
+Before moving from ledger v71 to v72, keep a full backup with its snapshot objects. Put an offline copy and an empty rehearsal directory outside the data directory and separate from each other. From the source root run the following command.
+
+`node scripts/rehearse-ledger-v71.ts --source /offline/ledger.db --workdir /trial`
+
+Upgrading directly from v71 saves `ledger.before-v72.db`. Before rollback, stop the host, reconcile active runs and pending stops, and preserve the upgraded database. Validate the old copy with its matching program in a separate empty directory. Never overwrite later writes. Reconcile uncertain differences first.
+
+Pause intake, reconcile active work, pending output, queued input and stop requests, then stop the host and back it up. Verify existing work and one new input after upgrade. If there are new writes or differences are uncertain, retain the new ledger and reconcile with compatible software. Never switch the binary alone or overwrite newer data. Restore in a separate directory with the matching release. Earlier experimental v72 databases may differ and are unsuitable as upgrade sources.
+
 ## Find a system setting
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.
+
+## When a lock is busy
+
+Only one host or restore command can use a data directory at a time. The installer and each node client have separate locks. If a takeover is in progress, check `tycho status` and the processes on the original machine. If startup succeeded, leave it running. If the takeover stopped, confirm the process has exited before retrying once. Preserve incomplete or unidentified locks for investigation. On Linux, missing boot IDs prevent Tycho from confirming that a live PID changed owners. Check damaged machine IDs on the original machine. New macOS locks use UTC. Tycho keeps older locks with local timestamps while the PID is in use. Leave the system time zone unchanged. If local identity cannot be verified, approve the node with its six-digit code.
+
+When upgrading from an older macOS Console, leave the original service running. The installer verifies it at handoff and again before shutdown. If the old version shows a pending check, follow that attempt. Keep the lock in place and let the installer stop the service.
+
+Keep the adjacent `.reclaim` file in place. Use local storage that supports exclusive creation and SQLite file locking. Stop the relevant processes before rolling back so different versions never race to take over.
 
 <span id="step-quiet"></span>
 
@@ -29,19 +47,34 @@ In Updates & backups check the last successful backup and its location. Copy the
 
 After a normal restart, check the original task timeline in the console. Messages for a lead whose old process is still present stay queued. Once the process is gone, restart the lead to verify it again. All local leads wait if the process table cannot be read.
 
+If a message is unverified after ledger writes resume, open the original project and select the router or domain lead that handled it. Check committed actions and their results before sending further instructions. The host won’t resend the interrupted message automatically. Once checks pass, a lead can continue with its queue without interrupting a busy router.
+
 Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, then `tycho service start`. If an object or bundle fails verification, supply the matching complete backup. After startup examine every queued item, continue or abandon it, then resume dispatch when the inventory matches reality.
 
 <span id="step-upgrade"></span>
 
 ## Upgrade with a recovery point
 
-Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema.
+Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema. Desktop device binding, in-app local execution, and per-message origin records live in ledger schema 72 (upgrading from v71 saves `ledger.before-v72.db`); older Host binaries refuse to open a v72 ledger, while a newer Desktop client degrades cleanly to console-only mode against an older Host.
+
+**Switching between v1.6.2 and v1.6.3**
+
+1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.
+2. Upgrade the Host first, then check node versions. For an older macOS Console upgrade, leave the service running for the installer to verify and stop. For a manual switch, stop the affected processes first so different versions never compete for the same lock.
+3. Drain work and back up again before returning to v1.6.2. Confirm the new Host, lead processes and installers have exited. Verify the installation record and ledger schema 71. Keep the current ledger, sessions and adjacent `.reclaim` files. The old version lacks the new protection against competing starts. Start it once and check `tycho status`, existing sessions and task receipts.
+
+**Switching between v1.6.1 and v1.6.2**
+
+1. Stop accepting new tasks and inputs. Let inputs with explicit model, effort or route choices finish, then pause dispatch. If a launch acknowledgment is missing, check the original run. Wait for confirmation before switching versions or dispatching again.
+2. Inspect interrupted messages separately for each project router and domain lead. Check committed operations against their actual results. Preserve the records and avoid bulk retries. Verify a full backup, upgrade the Host first and check node versions. Refresh the Console and compare requested and confirmed settings in the task receipt.
+3. Repeat the checks and backup before returning to v1.6.1. Confirm that the new Host and lead processes have exited. Verify the installation record and ledger schema 71. Switch back to the old program and keep the current ledger and sessions. The old routing and recovery issues may recur. Pause affected routes and inspect each lead’s queue.
+4. If you paused dispatch for this change, verify the running Host, node versions and outstanding work. Choose **Resume dispatch** and reopen intake only when it is safe to proceed.
 
 ### Verify the dsh lead preview
 
-To test an authorized custom gateway, select the custom route on the account security card in the isolated installation. Enter its address, protocol and available models. Both tiers start with the first model. Check the route and model for each tier before testing both lead roles. Use only that installation’s test credentials. If the gateway goes offline, check the request log for any unexpected route change.
+For a live check, use the trusted host and registered node’s existing echo relay. Confirm the project grant, gateway ownership, transport protection, cost and purpose of both tiers first. The candidate runs under a separate user and receives only a loopback URL and two public words. Each lead initializes, reads one word and repeats it. The grant allows six steps in three minutes and can be revoked early. Stop on an unknown result. Keep login material and node tokens away from the candidate. [Deployment and cancellation](https://github.com/XaineChaeson/tycho/blob/main/docs/deploy.md#provider-probe)
 
-Use separate program and data directories in an isolated validation install. From the preview source checkout run `node scripts/dsh-lead-preview.ts --install <new-directory>`, then `--verify <preview-directory>` to check the version and files. Add its `bin` directory only to the validation processes' PATH. Run `node scripts/dsh-lead-preview.ts --test` for a disposable installation. The log reports npm downloads and extraction, lifecycle scripts, patching, startup, native turns and cleanup separately. To roll back, let turns finish or verify their exit, then stop the validation processes, remove the PATH entry and restore their original launch settings. Production dsh remains eligible for Worker tasks.
+Prepare an isolated directory with `node scripts/dsh-lead-preview.ts --install <new-directory>`. Verify the version and patches, then disable external networking. Run `node scripts/dsh-lead-preview.ts --test <preview-directory>` to exercise native host and node sessions and a six-step loopback simulation. Verify exit before removing the isolated directory. Production dsh remains available for Worker and review tasks only.
 
 ## Keep chatting after changing a lead’s login or model
 
@@ -77,7 +110,11 @@ Use the canonical absolute data directory of a service-managed Host. Include `--
 
 The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, uses the installer's drain, health and rollback checks, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Offline, manual-update and failed nodes appear separately.
 
-After an interruption, repeat the same command as the same user on the same workstation. Keep `~/.tycho-release/` with its frozen assets and journal, and the Host attempt record. For a failed candidate job, resolve the cause and rerun failed jobs on that workflow run. After rollback, an asset conflict or an ambiguous launch, inspect the Host's `release.json` and install lock. A release initially authorized for publication alone can later receive a separate deployment authorization on the same workstation.
+After an interruption, repeat the same command as the same user on the same workstation. Keep `~/.tycho-release/` with its frozen assets and journal, and the Host attempt record. For a failed candidate job, resolve the cause and rerun failed jobs on that workflow run. After rollback, an asset conflict or an ambiguous launch, inspect the Host's `release.json` and install lock. A later `publish-deploy` needs the original workstation, user and checkpoint, with the target Host running locally.
+
+**If the Host runs elsewhere**, finish `publish` on the release workstation. Save the commit and `sha256` from its JSON result. A machine without the frozen candidate will refuse an existing tag or release. On the authorized Host, download `tycho.tar.gz` and `SHA256SUMS` from that exact tag. Match the tag to the commit and the archive to both digests. Verify a complete backup and wait for active turns to finish. For an unchanged ledger schema, run `tycho update --from ./tycho.tar.gz --expect-version "$VERSION" --expect-sha256 "$SHA256" --automatic` with the numeric version and the 64-digit lowercase hexadecimal digest.
+
+Check `tycho version`, `tycho status`, recovery, an existing conversation, task receipts and node versions. Record the installation result separately. The publication checkpoint covers only the GitHub release. If the install was interrupted, reconcile the original attempt before taking further action.
 
 ## Check an interrupted upgrade
 
@@ -96,3 +133,32 @@ On macOS a local supervisor running a resident client directly can keep a Worker
 Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.
 
 Before rolling back to a version without chat choices, stop accepting new requests, let submitted messages finish, unlink topics, restore defaults and back up the ledger.
+
+<span id="provider-probe"></span>
+
+## Check a managed gateway and revoke approval
+
+Use trusted releases with the probe command on both the host and the registered node. Run the isolated program as a separate restricted user with network access only to the probe listener on loopback. Keep host and node directories, logs and tokens private. Disable network debugging. Verify gateway ownership and transport protection first. Only private or loopback IPv4 addresses, the fixed `/v1` path and `openai-completions` are accepted. Connect the node to the host over HTTPS or same-machine loopback.
+
+1. Run `node cli/provider-probe.ts inspect "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID"` from the host installation. Check the project, login, registration, destination and both tier selections including effort. An alias cannot verify gateway ownership.
+2. After approval run `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"` with the returned version. Keep the check ID.
+3. In the trusted installation on the designated node run `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`. Give the reviewed isolated checker only the returned loopback URL and two words. The project router and delegated lead each get one initialization and two echo turns. Approval expires after six requests or three minutes.
+4. To stop early run `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"` on the host. Stop the relay and remove the isolated environment. A host restart invalidates approval. A reservation without confirmation has an unknown outcome. Do not replay it. Rollback requires no login changes or ledger migration.
+
+## Check bindings and pending installations before changing versions
+
+Online older nodes may lack support for agent turns or local operations. Check the queue reason, update the node and verify its new report. Before rolling back, pause affected projects and verify pinned logins. Set the offline policy to queue for agents that must stay on their assigned machines. Older versions may mistake missing capability for disconnection.
+
+Back up the ledger, configuration and secrets. Keep node data. Review project grants for logins and machines, especially pinned logins. Check the effective location in **Execution & Models** after upgrading. If an older node reports no installation method, update the node or install the official tool as the node user. Sign-in still requires your consent.
+
+Before rollback, pause automatic updates and settle pending installations and authorizations. If delivery is uncertain, check the attempt and version on the original node before taking any further action. Ledger version 71 and node protocol 7 are unchanged. After switching to compatible host and node programs, verify bindings and pending work before resuming dispatch. Changing programs cannot uninstall an executor or restore the previous local login. Protect newer tasks from being overwritten by an older backup.
+
+**Install and Authorize** continues only in the original editor. After a Host restart, node disconnect or lost response, check the original installation and a fresh probe. If the tool is installed and sign-in is still needed, the owner can choose **Authorize on This Machine**. Never replay authorization from an installation record. If the editor already has a fresh report with the same install timestamp and version, it still reloads project permissions. The Host verifies the original connection and the single-use proof again.
+
+After upgrading, open agent settings on a phone. Check that **Execution & Models** and **Sub-Leads & Channels** are directly accessible. Verify the inherited source or the pinned machine. If you still see the old horizontal strip, save any edits and reload the Console. This check requires no new installation or authorization. If cancellation and sign-in finish together, check the original machine again and discard the old code.
+
+Check the sign-in close button and the code field above the phone keyboard. Progress notifications only prompt a fresh read. Polling continues if the stream drops. If you close before cancellation is confirmed, check the original machine before starting again.
+
+Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.
+
+Update the Host and Console together. If the old Host cannot confirm report freshness, update it before checking again. If **Install and Authorize** gets no reply, stay on the page and select **Check Again** to read the installation record too. Wait for a pending job. If no record matches, verify the original machine before taking any action. A success record alone cannot restart authorization.

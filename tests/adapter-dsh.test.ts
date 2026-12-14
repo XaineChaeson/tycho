@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { isRouterExecutor } from '../adapters/all.ts';
+import { isRouterExecutor } from '../adapters/access.ts';
 import { dshAdapter } from '../adapters/dsh.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 

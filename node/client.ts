@@ -32,16 +32,13 @@ import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
-import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
-import {
-  createNodeIsolationProbe,
-  type IsolatedSandboxBackend,
-  type IsolationBackendProbe,
-} from './isolated-launch.ts';
+import { createLeadTurnManager, leadForCommand, type CustomLeadTurnRunner } from './lead-turn.ts';
+import { createNodeIsolationProbe, type IsolatedSandboxBackend, type IsolationBackendProbe } from './isolated-launch.ts';
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
 import { executorAttempts } from './executor-attempts.ts';
+import { assistContextForStep, executeExecutorAssist, type AssistLocalContext } from './executor-assist.ts';
 import { installation, workerInstall } from './executor-install.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
@@ -115,7 +112,7 @@ interface ClientOptions {
   // How this machine asks its own executors about themselves (nodes.md §1.2). The program's
   // own declarations and this machine's login shell unless a test stands them in: no test may
   // run a real executor's command.
-  executors?: { questions?: ExecutorQuestion[]; run?: CommandRun; talk?: TalkRun; timeoutMs?: number; modelsTimeoutMs?: number; quotaTimeoutMs?: number; now?: () => number };
+  executors?: { questions?: ExecutorQuestion[]; run?: CommandRun; talk?: TalkRun; timeoutMs?: number; modelsTimeoutMs?: number; quotaTimeoutMs?: number; now?: () => number; assist?: Partial<Omit<AssistLocalContext, 'dir' | 'node'>> };
   // The version this client tells an executor it is, where an executor's own conversation names
   // one (the Codex app-server handshake). The program's own version unless a test gives one.
   version?: string;
@@ -304,7 +301,7 @@ export function createClient(options: ClientOptions) {
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
       for (const item of report.executors) {
-        const plan = item.installed && installation(item, read.env);
+        const plan = installation(item, read.env);
         if (plan) item.update_plan = plan.descriptor;
         item.update_supported = Boolean(plan);
       }
@@ -859,6 +856,9 @@ export function createClient(options: ClientOptions) {
       // The one command that asks nothing about a round: what the executors on this machine
       // are, asked again now (nodes.md §1.2). It carries no arguments, so what runs is this
       // machine's own closed set and nothing else.
+      case 'executor_assist':
+        if (options.backend) throw new Error('桥接节点不支持受控协助');
+        return executeExecutorAssist(assistContextForStep(dataDir, options.facts.node_id, command.step, command.request, options.executors?.assist), command.step, command.request);
       case 'probe':
         return look();
       // An ephemeral machine's work here is over (nodes.md §1.3). Answered first; the leave
@@ -956,22 +956,13 @@ export function createClient(options: ClientOptions) {
         return updates.execute(command);
       }
       case 'lead_turn_start': {
-        if (handingOver) {
-          return {
-            started: false,
-            turn_id: command.turn_id,
-            pid: null,
-            not_started_phase: 'launch',
-            error: '本机正在交回 systemd 托管，暂不启动分管回合',
-          };
-        }
+        const refuse = (not_started_phase: 'launch' | 'executor', error: string) =>
+          ({ started: false, turn_id: command.turn_id, pid: null, not_started_phase, error });
+        if (handingOver) return refuse('launch', '本机正在交回 systemd 托管，暂不启动分管回合');
+        try { leadForCommand(command, options.backend === undefined); }
+        catch (err) { return refuse('executor', String(err)); }
         if (updates.blocking(command.executor)) {
-          return {
-            started: false,
-            turn_id: command.turn_id,
-            pid: null,
-            not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`,
-          };
+          return refuse('executor', `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`);
         }
         return updates.duringStart(command.executor, async () => {
           const starting = new AbortController();
@@ -990,13 +981,10 @@ export function createClient(options: ClientOptions) {
           }
         });
       }
-      case 'lead_turn_status':
-        return leadTurns.status(command.turn_id);
-      case 'lead_turn_stop':
-        startingLeads.get(command.turn_id)?.abort();
-        return leadTurns.stop(command.turn_id);
-      case 'lead_turn_steer':
-        return leadTurns.steer(command.turn_id, command.text, command.request_id);
+      case 'lead_turn_status': return leadTurns.status(command.turn_id, command.event_after);
+      case 'lead_turn_output': return leadTurns.readOutput(command.turn_id, command.call_id);
+      case 'lead_turn_stop': startingLeads.get(command.turn_id)?.abort(); return leadTurns.stop(command.turn_id);
+      case 'lead_turn_steer': return leadTurns.steer(command.turn_id, command.text, command.request_id);
       default: {
         const never: never = command;
         throw new Error(`主机发来一条不认识的命令：${JSON.stringify(never)}`);
@@ -1204,7 +1192,7 @@ export function createClient(options: ClientOptions) {
               // A supervised single-turn manager is what a lead turn runs through here, so one can
               // carry a `local_access = 'controller'` command too. `false` with a backend: that path
               // is a bridge, and the host must fail closed rather than assume the grant travels.
-              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined,
+              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined, executor_repair: options.backend === undefined,
               // A read-only round's GitHub token serves its code fetch and is destroyed before the
               // Worker is started — by the watch process (node/watch.ts) for a round run here, and
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the

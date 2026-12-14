@@ -167,7 +167,11 @@
     height: 100%;
   }
 
-  /* Respect iOS/Android notch and home-indicator insets when launched as a standalone PWA. */
+  /* In these views the main pane owns the block insets. A full-height rail keeps its own space. */
+  #root:has(.v1-fit-header) {
+    padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+
   @media (display-mode: standalone) {
     #root {
       padding-top: env(safe-area-inset-top);
@@ -237,7 +241,52 @@
     }
   }
 
+  /* Repaint the selected candidates when focus jumps into the repair controls.
+     A nested scroller can otherwise show a blank frame after the outer scroll. */
+  .router-fields [data-slot="placement-fields"] fieldset:has(~ :focus-within) label:has(input:checked) {
+    background-color: var(--accent-soft);
+    border-radius: var(--radius-v1-sm);
+  }
+
+  .router-fields select {
+    scroll-margin-block: 1rem;
+  }
+
+  /* Leave room for a single-line caption during native focus scrolling. */
+  .router-fields [data-slot="placement-fields"] select {
+    scroll-margin-block-start: calc(1lh + 1rem);
+  }
+
   @supports (appearance: base-select) {
+    .router-fields select[data-slot="select"] {
+      /* The shared Select resets native appearance in the utilities layer. */
+      appearance: base-select !important;
+    }
+
+    .router-fields select[data-slot="select"]::picker(select) {
+      inline-size: anchor-size(width);
+      max-inline-size: calc(100dvw - 2rem);
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .router-fields select[name="router_pin"]::picker(select) {
+      max-block-size: min(28rem, 60dvh);
+    }
+
+    .router-fields select[data-slot="select"] option {
+      min-block-size: 2.75rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: .875rem;
+      line-height: 1.5;
+    }
+
+    .router-fields select[data-slot="select"] option:focus-visible {
+      outline: 2px solid var(--accent-focus);
+      outline-offset: -2px;
+    }
+
     select[data-slot="select"],
     select[data-slot="select"]::picker(select) {
       appearance: base-select;
@@ -312,6 +361,15 @@
       animation: none !important;
       transition: none !important;
     }
+  }
+}
+
+@layer utilities {
+  .placement-save:disabled {
+    opacity: 1;
+    color: var(--fg-secondary);
+    background: var(--surface-subtle);
+    border: 1px dashed var(--border-strong);
   }
 }
 
@@ -564,6 +622,11 @@
 }
 [data-slot="v1-agent-effective-runtime"] dt > span { height: auto; white-space: normal; }
 
+[data-slot="sheet"]:has([data-slot="v1-lead-editor"]) button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
+
 @media (pointer: coarse), (max-width: 640px) {
   :is([data-slot="secure-action-card"], [data-slot="config-proposal-card"], [data-pool-id]) :is(button, summary),
   [data-slot="v1-compute-pools"] button,
@@ -575,7 +638,7 @@
 
 @media (max-width: 640px) {
   [data-slot="v1-main"]:has([data-slot="v1-chat-page"], [data-slot="v1-settings-runtime"], [data-slot="v1-compute-pools"])
-    :is(button, summary, select, a.inline-flex, a.truncate) {
+    :is(button, summary, select, a.inline-flex, a.truncate):not(.v1-fit-header *) {
     min-inline-size: 44px;
     min-block-size: 44px;
   }

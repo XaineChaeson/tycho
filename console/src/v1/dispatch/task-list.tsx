@@ -1,7 +1,7 @@
 // Virtualized Live Dispatch Task List with container-query adaptive columns,
 // clean left-aligned title + right-aligned metadata (Agent, Executor/Login, Machine, Status/Duration),
 // inline streaming tool-call expansion, and native `<dialog>` write gates.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
@@ -23,13 +23,10 @@ import { pullRequestReading } from '@shared/pull-request.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
 import { useWorkCopy } from '../work/work-copy';
 import { ProjectMark } from '@/components/bits';
-import { SiteRows } from '@/components/run-site';
-import { useRunStreams } from '@/hooks/use-run-streams';
+import { WorkInlineStream } from '../work/inline-stream.tsx';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
-import { taskQuery } from '@/lib/queries';
-import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
 import { taskControls, taskElapsed } from '../task-presentation';
 import { cn } from '@/lib/utils';
@@ -62,48 +59,7 @@ function displayLoginOf(task: Task, fallbackLabel: string): string | null {
   return isBareUlid(raw) ? fallbackLabel : raw;
 }
 
-// Inline expanded streaming execution site for a single task row (collapsed by default).
-function InlineRunStream({ task }: { task: Task }) {
-  const { t } = useI18n();
-  const { data: detail, isPending } = useQuery(taskQuery(task.id));
-  const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
-  const runsForStream = useMemo(
-    () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
-    [detail?.runs, latestRun],
-  );
-  const streams = useRunStreams(runsForStream, latestRun?.id ?? null);
-  const events = latestRun ? streams.events(latestRun.id) : [];
-  const site = useMemo(() => projectSite(events, latestRun?.state === 'ended'), [events, latestRun?.state]);
-  const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
-
-  return (
-    <div
-      data-slot="v1-inline-stream"
-      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs"
-    >
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
-        <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
-        {site.failures > 0 ? (
-          <span className="font-mono text-[var(--state-failed)] tabular-nums">
-            · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
-          </span>
-        ) : null}
-        {diagText ? <span>· {diagText}</span> : null}
-        {streams.status ? <span className="text-[var(--state-waiting)]">· {streams.status}</span> : null}
-      </div>
-
-      {isPending && events.length === 0 ? (
-        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
-      ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
-        <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
-          <SiteRows site={site} id={`v1-inline:${task.id}:${latestRun?.id ?? 'none'}`} />
-        </div>
-      ) : (
-        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
-      )}
-    </div>
-  );
-}
+// Inline expanded streaming execution site reuses the shared `WorkInlineStream` component.
 
 const DISPATCH_MICRO_TONE: Record<CockpitTone, string> = {
   running: 'text-[var(--state-running)]',
@@ -447,7 +403,7 @@ export function DispatchTaskList({
           </div>
         </div>
 
-        {expanded ? <InlineRunStream task={task} /> : null}
+        {expanded ? <WorkInlineStream task={task} /> : null}
       </>
     );
   }

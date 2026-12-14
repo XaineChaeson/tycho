@@ -1449,6 +1449,7 @@
   "inbox.triage.exceptions": "Exceptions to investigate",
   "inbox.triage.handled": "Completed items",
   "inbox.triage.aiGroup": "Agent decisions",
+  "inbox.triage.interrupted": "Refresh interrupted. Retry to see the latest decisions.",
   "inbox.triage.readAll": "Mark all as read",
   "inbox.triage.read": "Mark as read",
   "inbox.triage.override": "Revise decision",

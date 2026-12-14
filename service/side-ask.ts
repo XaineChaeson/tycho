@@ -1,19 +1,12 @@
 // Ephemeral, strictly read-only Side Ask runner for quick clarifying questions in the console.
 // Never mutates the ledger, never writes project files, and never interrupts active Router or Worker turns.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ADAPTERS, type ExecutorId } from '../adapters/all.ts';
-import { claudeAmbientEnv } from '../adapters/claude.ts';
-import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
-import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
-import { codexSettings } from '../adapters/tier.ts';
+import { requireSideAsk, registeredAdapter } from '../adapters/access.ts';
 import { hider } from '../runner/redact.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack, type Locale } from '../shared/i18n.ts';
-import { codexRouterEnv } from './codex-router-safety.ts';
-import { nativeRouterEnv } from './native-router-launch.ts';
-import { dshSideAsk } from './router-dsh.ts';
 import { rootSpawnOptions } from './processes.ts';
 import type { RouterLaunch } from './session-host.ts';
 
@@ -42,7 +35,7 @@ export interface SideAskInput {
 
 export interface SideAskResult {
   answer: string;
-  executor: ExecutorId;
+  executor: string;
   duration_ms: number;
 }
 
@@ -105,34 +98,6 @@ export function buildSideAskPrompt(context: SideAskContext, input: SideAskInput)
   return lines.join('\n');
 }
 
-function extractGeminiJsonAnswer(stdout: string): string {
-  const trimmed = stdout.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    for (const key of ['response', 'result', 'text', 'output']) {
-      if (typeof parsed[key] === 'string' && parsed[key]!.trim() !== '') return parsed[key]!.trim();
-    }
-    if (parsed.command && typeof parsed.command === 'object') {
-      const resp = (parsed.command as Record<string, unknown>).response;
-      if (typeof resp === 'string' && resp.trim() !== '') return resp.trim();
-    }
-  } catch {
-    // Fall back to plain stdout if non-JSON.
-  }
-  return trimmed;
-}
-
-function parseJsonTier(text: string | undefined): Record<string, unknown> {
-  if (!text?.trim()) return {};
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
 function runSubprocess(
   command: string,
   args: string[],
@@ -185,10 +150,10 @@ export async function runSideAsk(
   input: SideAskInput,
   options: { timeoutMs?: number } = {},
 ): Promise<SideAskResult> {
-  const native = launch.executor && ADAPTERS[launch.executor]?.nativeRouterBridge;
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? DEFAULT_SIDE_ASK_TIMEOUT_MS;
-  const executor = launch.executor ?? 'claude';
+  const executor = launch.executor ?? '';
+  const driver = requireSideAsk(executor);
   const prompt = buildSideAskPrompt(context, input);
   const workDir = mkdtempSync(join(tmpdir(), 'tycho-side-ask-'));
   const secret = launch.token;
@@ -198,131 +163,13 @@ export async function runSideAsk(
     const [bin, ...lead] = launch.claude;
     if (!bin) throw new Error('未找到可用的负责人执行器命令');
 
-    if (native) {
-      if (!ADAPTERS[executor]?.canRoute) throw new Error('这个执行器尚未开放负责人会话');
-      const { credentialEnv, profile } = native.prepare({
-        home: workDir, provider: launch.provider, tierText: launch.tier?.text, credential: secret,
-      });
-      const text = await dshSideAsk({
-        argv: launch.claude, cwd: workDir, profile, question: prompt, timeoutMs,
-        env: nativeRouterEnv(process.env, credentialEnv), limit: MAX_OUTPUT_CHARS,
-      });
-      const answer = redact(text.trim());
-      if (!answer) throw new Error('执行器未返回回答内容');
-      return { answer, executor, duration_ms: Date.now() - started };
-    }
-
-    if (executor === 'codex') {
-      const outPath = join(workDir, 'last-message.txt');
-      const env = codexRouterEnv({ ...process.env }, secret);
-      let credentialArgs: string[] = [];
-      if (secret && (isCodexOAuthLease(secret) || isCodexOAuthSecret(secret))) {
-        const lease = decodeCodexOAuthLease(secret);
-        if (!lease) throw new Error('Codex 登录凭据无效');
-        const codexHome = join(workDir, 'codex-home');
-        mkdirSync(codexHome, { recursive: true, mode: 0o700 });
-        writeCodexAuthHome(codexHome, formatCodexAuthFile(lease, false));
-        env.CODEX_HOME = codexHome;
-        delete env.CODEX_API_KEY;
-        delete env.OPENAI_API_KEY;
-        credentialArgs = codexCredentialStoreArgs('file');
-      } else if (secret) {
-        // A managed API key is handed over the same way a Router's managed login is: the key in
-        // the environment, and the store the CLI must read instead of the machine's own.
-        env.OPENAI_API_KEY = secret;
-        credentialArgs = codexCredentialStoreArgs('api-key');
-      }
-      const tierPairs = codexSettings(launch.tier?.text ?? '');
-      const readTierVal = (key: string): string | undefined => {
-        const raw = tierPairs.find((item) => item.key.trim() === key)?.value.trim();
-        if (!raw) return undefined;
-        try { return JSON.parse(raw) as string; } catch { return raw; }
-      };
-      const model = readTierVal('model');
-      const args = [
-        ...lead,
-        'exec',
-        '--sandbox', 'read-only',
-        '--skip-git-repo-check',
-        '--ephemeral',
-        '-o', outPath,
-        // Before this executor's own tier, which is what a later `-c` for the same key wins over:
-        // the host's interactive speed and billing settings never reach this answer
-        // (adapters/codex.ts).
-        ...codexAmbientArgs(),
-        ...credentialArgs,
-        ...(model ? ['-m', model] : []),
-        '-',
-      ];
-      const res = await runSubprocess(bin, args, { cwd: workDir, env, stdin: prompt, timeoutMs });
-      if (res.timedOut) throw new Error('临时追问超时，请稍后重试或简化问题');
-      const fileText = existsSync(outPath) ? readFileSync(outPath, 'utf8').trim() : '';
-      const answer = fileText || res.stdout.trim();
-      if (res.code !== 0 && !answer) {
-        throw new Error(`临时追问失败（Codex 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
-      }
-      if (!answer) throw new Error('执行器未返回回答内容');
-      return { answer, executor, duration_ms: Date.now() - started };
-    }
-
-    if (executor === 'gemini') {
-      const env: NodeJS.ProcessEnv = Object.fromEntries(
-        Object.entries(process.env).filter(([k]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(k)),
-      );
-      if (secret) env.GEMINI_API_KEY = secret;
-      if (launch.baseUrl) env.GOOGLE_GEMINI_BASE_URL = launch.baseUrl;
-      const tierObj = parseJsonTier(launch.tier?.text);
-      const model = typeof tierObj.model === 'string' && tierObj.model.trim() !== '' ? tierObj.model.trim() : undefined;
-      const effort = typeof tierObj.effort === 'string' && tierObj.effort.trim() !== '' ? tierObj.effort.trim() : undefined;
-      // The account's own key is what this answer runs as: the settings file names the provider, the
-      // same way a dispatched round's snapshot does (runner/snapshot.ts) — a managed account never
-      // silently falls back to this machine's login. Effort travels on the command line, since the
-      // CLI validates and refuses it inside `--settings`.
-      const settings: Record<string, string> = {};
-      if (model) settings.model = model;
-      if (secret) settings.modelProvider = 'gemini';
-      let settingsPath: string | undefined;
-      if (Object.keys(settings).length > 0) {
-        settingsPath = join(workDir, 'tier.json');
-        writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
-      }
-      const args = [
-        ...lead,
-        '-p', prompt,
-        '--output-format', 'json',
-        '--mode', 'plan',
-        ...(settingsPath ? ['--settings', settingsPath] : []),
-        ...(effort ? ['--effort', effort] : []),
-      ];
-      const res = await runSubprocess(bin, args, { cwd: workDir, env, timeoutMs });
-      if (res.timedOut) throw new Error('临时追问超时，请稍后重试或简化问题');
-      const answer = extractGeminiJsonAnswer(res.stdout);
-      if (res.code !== 0 && !answer) {
-        throw new Error(`临时追问失败（Gemini 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
-      }
-      if (!answer) throw new Error('执行器未返回回答内容');
-      return { answer, executor, duration_ms: Date.now() - started };
-    }
-
-    // Claude Code one-shot tool-free read-only answer. The executor's declaration is the baseline:
-    // what the machine's interactive setup exported is not this answer's (adapters/claude.ts).
-    const env: NodeJS.ProcessEnv = claudeAmbientEnv({ ...process.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' });
-    if (secret) env.CLAUDE_CODE_OAUTH_TOKEN = secret;
-    const tierObj = parseJsonTier(launch.tier?.text);
-    const model = typeof tierObj.model === 'string' && tierObj.model.trim() !== '' ? tierObj.model.trim() : undefined;
-    const args = [
-      ...lead,
-      '-p', prompt,
-      '--output-format', 'text',
-      '--tools', '',
-      '--no-session-persistence',
-      ...(model ? ['--model', model] : []),
-    ];
-    const res = await runSubprocess(bin, args, { cwd: workDir, env, timeoutMs });
+    const { command, args, env, stdin } = driver.buildLaunch({ workDir, prompt, secret, tier: launch.tier, baseUrl: launch.baseUrl });
+    const res = await runSubprocess(command ?? bin, command === undefined ? [...lead, ...args] : args, { cwd: workDir, env, stdin, timeoutMs });
     if (res.timedOut) throw new Error('临时追问超时，请稍后重试或简化问题');
-    const answer = res.stdout.trim();
+    const answer = driver.parseOutput(res.stdout, workDir);
     if (res.code !== 0 && !answer) {
-      throw new Error(`临时追问失败（Claude 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
+      const name = registeredAdapter(executor)?.display?.displayName ?? executor;
+      throw new Error(`临时追问失败（${name} 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
     }
     if (!answer) throw new Error('执行器未返回回答内容');
     return { answer, executor, duration_ms: Date.now() - started };

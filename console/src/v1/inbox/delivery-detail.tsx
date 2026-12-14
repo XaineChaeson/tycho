@@ -20,7 +20,7 @@ import { pullRequestReading } from '@shared/pull-request.ts';
 import { isTaskInReview, isTaskReviewHeld } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { Markdown } from '@/components/markdown';
-import { messageOf, post, projectFileRawUrl } from '@/lib/api';
+import { ApiError, messageOf, post, projectFileRawUrl } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
@@ -122,11 +122,17 @@ export function InboxDeliveryDetail({
       await post(`/api/tasks/${encodeURIComponent(currentTask.id)}/rework`, {
         note,
         revision: currentTask.revision,
+        ...(detail.data?.worker_model_version === undefined ? {} : { expected_model_version: detail.data.worker_model_version }),
       });
       setReworkNote('');
       await refresh();
     } catch (err) {
-      setError(messageOf(err));
+      if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE') {
+        setError(t('chat.taskModelStale'));
+        await refresh();
+      } else {
+        setError(messageOf(err));
+      }
     } finally {
       setBusy(false);
     }

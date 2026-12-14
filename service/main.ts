@@ -1,4 +1,4 @@
-import { codexRouterCommand, geminiRouterCommand, nativeRouterCommand, savedRouterCommand } from './router-commands.ts';
+import { routerCommand } from './router-commands.ts';
 import type {OutputCapacity} from '../shared/node-output.ts';
 import type { SseChangedPayload } from '../shared/contracts/sse.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -6,11 +6,10 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor } from '../adapters/access.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
-import { claudeAdapter } from '../adapters/claude.ts';
-import { geminiBaseUrl } from '../adapters/gemini-provider.ts';
+import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
 import type { Adapter } from '../adapters/types.ts';
 import type { Wecom } from '../channels/wecom.ts';
 import { createWecom } from '../channels/wecom.ts';
@@ -20,6 +19,7 @@ import { createWeixin, type Weixin } from './weixin.ts';
 import { createGitHubService, type GitHubService } from './github.ts';
 import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
 import { createLeadTurnAuth } from './lead-turn-auth.ts';
+import { createLeadProcessStore } from './lead-process-store.ts';
 import { createRemoteLeadTurns } from './remote-lead-turns.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
@@ -28,8 +28,8 @@ import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
 import { globalTierChanged, driverModelKey, routerModelTier, type Binding } from './router-model.ts';
 import { routerTierProblem } from './router-quota-target.ts';
-import { routerSubscriptions, isSubscription } from './router-subscriptions.ts';
-import { usableMember, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
+import { isSubscription } from './router-subscriptions.ts';
+import { subscriptionPicker, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
@@ -44,10 +44,9 @@ import { createAcceptor, reviewArtifactSnapshot } from './accept.ts';
 import { createRetention } from './retention.ts';
 import type { BackupClock, BackupHooks, Backups } from './backup.ts';
 import { createBackups } from './backup.ts';
-import type { ClaudeInspection } from './claude-cli.ts';
-import { claudePath, inspectClaude, loginState, missingClaudeSetting } from './claude-cli.ts';
-import type { Instance } from './config.ts';
-import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile } from './config.ts';
+import { claudePath, inspectClaude, loginState, missingClaudeSetting, type ClaudeInspection } from './claude-cli.ts';
+import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile, type Instance } from './config.ts';
+import { createDesktopDevices } from './desktop-devices.ts';
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { approveRelease, launchFailed } from './release-handoff.ts';
@@ -102,7 +101,8 @@ import { createQuotaReads } from './quota-read.ts';
 import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
-import { fitsHere } from './executor-status.ts';
+import { fitsHere, placementListener } from './executor-status.ts';
+import { recoverHeldTasksOnRecheck } from './executor-repair.ts';
 import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
@@ -144,6 +144,7 @@ const log = (line: string): void => console.error(`${new Date().toISOString()} $
 export interface ServiceOptions {
   dataDir: string;
   adapters?: Record<string, Adapter>;
+  modelFetch?: typeof fetch;
   dispatchIntervalMs?: number;
   watchIntervalMs?: number;
   // In place of the CLI the settings name: one with leading arguments, which a setting cannot hold.
@@ -314,7 +315,7 @@ export async function startService(options: ServiceOptions) {
   const { phase, summary, reportCleanup } = startupTiming(log);
   const dataDir = prepareDataDir(options.dataDir);
   const lock = lockFile(dataDir);
-  acquireLock(lock, log);
+  const unlock = acquireLock(lock, log);
 
   // The pool provider kinds this host ships with, registered into the one registry the ledger
   // resolves bindings through (v1.4.0 Wave B5). A factory the caller already registered wins, so a
@@ -327,7 +328,7 @@ export async function startService(options: ServiceOptions) {
   // at the front as it comes up. A step that fails does not excuse the others.
   const teardown: [string, () => Promise<void> | void][] = [
     ['删除 service.json', () => rmSync(serviceFile(dataDir), { force: true })],
-    ['释放锁', () => rmSync(lock, { force: true })],
+    ['释放锁', unlock],
   ];
   async function runTeardown(): Promise<boolean> {
     let clean = true;
@@ -491,7 +492,7 @@ export async function startService(options: ServiceOptions) {
       ledger,
       accounts,
       limitMs: () => settings.get('accounts.loginTimeoutMs'),
-      models: { executors: adapters, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
+      models: { executors: adapters, fetch: options.modelFetch, timeoutMs: options.checkTimeoutMs ?? CHECK_TIMEOUT_MS },
       cleanupMs: () => settings.get('accounts.loginCleanupMs'),
       settleMs: () => settings.get('accounts.loginSettleMs'),
       ...options.claudeLogin,
@@ -515,7 +516,7 @@ export async function startService(options: ServiceOptions) {
     // Backfill real masked email & subscription plan from stored Codex OAuth JWTs so existing
     // centralized accounts immediately display their true login identity without re-signing in.
     for (const acc of accounts.list()) {
-      if (acc.executor !== 'codex') continue;
+      if (!adapters[acc.executor]?.credentialLease) continue;
       try {
         const cred = accounts.credentialOf(acc.id);
         const lease = cred ? decodeCodexOAuthLease(cred.value) : undefined;
@@ -596,7 +597,10 @@ export async function startService(options: ServiceOptions) {
     });
     // Sign-ins of an executor run on a machine itself (docs/design/native-login.md): memory
     // only, like the Claude login sessions, and given up with the service.
+    const rawStream = createStream();
+    const publishChanged = (payload: SseChangedPayload = {}) => rawStream.publish('changed', payload);
     const signIns = createSignIns({
+      onChange: () => publishChanged({domains:['sign-in']}),
       ledger,
       nodes,
       executors: adapters,
@@ -661,7 +665,6 @@ export async function startService(options: ServiceOptions) {
         )
         : [];
     };
-    let publishChanged: (payload?: SseChangedPayload) => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
     github = createGitHubService({ dataDir, ledger });
@@ -875,8 +878,9 @@ export async function startService(options: ServiceOptions) {
       onChanged: () => publishConfigChange?.(), onRouterChanged: () => kickRouterAfterProposal?.(),
       ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log, wecomReconnect: wecomReconnectNow, githubCheck: () => github?.check(), accounts: () => accounts, logins: () => logins, models: () => models, quota: () => quotaReads, runner: () => runner, machines: () => machines, nodes: () => nodes, executorUpdates: () => executorUpdates },
     });
+    const desktopDevices = createDesktopDevices({ ledger, isMachineConnected: nodes.connected, ...(options.now ? { now: options.now } : {}) });
     const actionCards = createActionCards({
-      ledger, ...createCardHandlers({ ledger, settings, accounts: () => accounts, logins: () => logins, inbounds: () => inbounds, wecomSecret: () => wecomSecret, weixin: () => weixin, github: () => github, claudeLogin: () => claudeLogin, codexLogin: () => codexLogin, signIns: () => signIns, auth: () => auth, nodes: () => nodes, log }),
+      ledger, ...createCardHandlers({ ledger, settings, accounts: () => accounts, logins: () => logins, inbounds: () => inbounds, wecomSecret: () => wecomSecret, weixin: () => weixin, github: () => github, claudeLogin: () => claudeLogin, codexLogin: () => codexLogin, signIns: () => signIns, auth: () => auth, nodes: () => nodes, desktopDevices: () => desktopDevices, onDesktopRevoked: ({ revokedSessionIds, revokedMachineId }) => { auth.evictSessions(revokedSessionIds); for (const sid of revokedSessionIds) stream.detach(sid); if (revokedMachineId) nodes.leave(revokedMachineId); }, log }),
       onChanged: () => publishConfigChange?.(),
       onWakeScope: () => kickRouterAfterProposal?.(),
       ...(options.now ? { now: options.now } : {}),
@@ -912,14 +916,13 @@ export async function startService(options: ServiceOptions) {
         materialTtlMs: materialTtlMs(),
       }),
     });
-    const rawStream = createStream();
     const stream: typeof rawStream = {
       get size() {
         return rawStream.size;
       },
       publish(event, data) {
         if (event === 'message') {
-          rawStream.publish('message', hydrateMessageEvent(ledger, data, dataDir));
+          rawStream.publish('message', hydrateMessageEvent(ledger, data, dataDir, nodes.connected));
         } else {
           rawStream.publish(event, data);
         }
@@ -928,7 +931,6 @@ export async function startService(options: ServiceOptions) {
       detach: rawStream.detach,
       close: rawStream.close,
     };
-    publishChanged = (payload) => stream.publish('changed', payload ?? {});
     const loginToken = randomBytes(32).toString('hex');
     const shutdownToken = randomBytes(32).toString('hex');
     const identity: Instance = { pid: process.pid, version: programVersion(), program_dir: PROGRAM_DIR, started_at: new Date().toISOString() };
@@ -994,9 +996,8 @@ export async function startService(options: ServiceOptions) {
     const machineModels = (executor: string, loginId?: string) => accountMachineCatalog(executor, loginId ? ledger.loginState(loginId).identity : undefined,
       machines.list(), options.reportedExecutors ?? nodes.reportedExecutors, nodes.connected);
     const models = createModels({
-      ledger,
-      logins: () => logins.accounts(),
-      executors: adapters,
+      ledger, logins: () => logins.accounts(),
+      executors: adapters, fetch: options.modelFetch,
       token: (id) => accounts.credentialOf(id)?.value,
       notify,
       refreshMs: () => settings.get('models.refreshMs'),
@@ -1007,10 +1008,7 @@ export async function startService(options: ServiceOptions) {
     });
     teardown.unshift(['停下模型列表的定时查询', () => models.stop()]);
     const executorUpdates = createExecutorUpdates({
-      ledger,
-      machines,
-      nodes,
-      notify,
+      ledger, machines, nodes, notify,
       onChanged: () => publishChanged(),
       upstreamTtlHours: () => settings.get('updates.upstreamTtlHours'),
       schedulerTickMinutes: () => settings.get('updates.schedulerTickMinutes'),
@@ -1021,15 +1019,17 @@ export async function startService(options: ServiceOptions) {
     // Whenever a machine connects or refreshes its executor probe, automatically sync centralized
     // accounts whose adapter relies on a machine-local CLI model catalog (e.g. Codex) if the
     // available model list changed or was never populated.
-    const placementReports = new Map<string, string>();
+    const onPlacementReport = placementListener(wakeDispatch);
     nodes.onExecutors((machineId, report) => {
-      const placement = JSON.stringify(report.executors.map((status) => [
-        status.executor, status.installed, status.logged_in, status.unusable ?? null,
-        status.credential?.adopted,
-      ]));
-      if (placementReports.get(machineId) !== placement) {
-        placementReports.set(machineId, placement);
-        wakeDispatch('executor_probe');
+      onPlacementReport(machineId, report);
+      try {
+        const { recovered } = recoverHeldTasksOnRecheck({ ledger, machineId, report });
+        if (recovered.length > 0) {
+          wakeDispatch('executor_probe');
+          publishChanged();
+        }
+      } catch (err) {
+        log(`重检自动恢复任务失败：${String(err)}`);
       }
       if (recovering) return;
       const reportedExecutors = new Set<string>();
@@ -1069,17 +1069,16 @@ export async function startService(options: ServiceOptions) {
     const scopeChoice = (projectId?: string, leadId?: string | null) => routerScopeChoice(ledger, projectId, leadId);
     const scopeQuota = (id: string, leadId: string | null, choice = scopeChoice(id, leadId)) => {
       const target = readTarget(id, leadId, choice);
-      return 'quotaBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
+      return 'quotaBlocked' in target || 'grantBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
-      const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
+      const none: Binding = { account: '', executor: LEGACY_ROUTER_EXECUTOR, tier: null, token: '', credentialRef: null, problem: null };
       // The one place the lead/project/global chain is written: service/router-binding.ts. The
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
       const quota = projectId && scopeQuota(projectId, leadId ?? null, choice);
-      if (quota && (quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
-      const defaultGroup = !projectId && isSubscription(choice.account) ? routerSubscriptions(ledger, undefined, choice.tier).get(choice.account) : undefined;
-      const globalMember = defaultGroup && usableMember(ledger, logins, nodes, null, defaultGroup, choice.tier, ledger.hostMachine(), false);
+      if (quota && ('grantBlocked' in quota || quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
+      const globalMember = !projectId ? subscriptionPicker(ledger, logins, routerNodes, null, choice)?.at(ledger.hostMachine(), false).member : undefined;
       const account = quota && !quota.problem && (quota.mode === 'host' || isSubscription(choice.account)) ? quota.account_id ?? choice.account : globalMember?.id ?? choice.account;
       const tier = choice.tier;
       if (account === '') return none;
@@ -1133,7 +1132,7 @@ export async function startService(options: ServiceOptions) {
 
     async function inspectNow(inUse?: RouterLaunch): Promise<ClaudeInspection> {
       const exec = inUse?.executor ?? binding().executor;
-      if (exec === 'codex' || exec === 'gemini' || adapters[exec]?.nativeRouterBridge) return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
+      if (!adapters[exec]?.display?.usesRouterCliSetting) return { path: inUse?.path ?? inUse?.claude.join(' ') ?? null, command: inUse?.claude ?? null, problem: null, login: null };
       if (inUse) {
         // The token the process was started with, if the ledger still names it: the
         // number is what says whether the two are the same one. A number whose file is
@@ -1181,10 +1180,15 @@ export async function startService(options: ServiceOptions) {
     // starting anything: the bound account's login and tier, resolved now.
     const routerSaved = (): RouterSetup => {
       const { account, executor, tier, credentialRef } = binding();
-      const cliPath = savedRouterCommand(executor, adapters[executor]);
+      let cliPath: string | null = null;
+      if (adapters[executor]?.display?.usesRouterCliSetting) {
+        cliPath = options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null;
+      } else {
+        try { cliPath = routerCommand(executor).found ?? null; } catch { /* Launch surfaces command errors. */ }
+      }
       return {
         executor,
-        cli: cliPath === undefined ? options.claude?.join(' ') ?? claudePath(settings.get('router.cli')) ?? null : cliPath,
+        cli: cliPath,
         account: account === '' ? '' : shownAccount(account), token: credentialRef !== null, tier,
       };
     };
@@ -1201,11 +1205,14 @@ export async function startService(options: ServiceOptions) {
       if (problem) throw new RouterUnavailable(problem + '。' + fix);
       const hostId = ledger.hostMachine();
       const hostExecVersion = hostId ? reported(hostId, executor)?.version ?? null : null;
-      if (executor === 'codex') {
-        const found = codexRouterCommand();
+      const adapter = adapters[executor];
+      if (!adapter?.lead || !isRouterExecutor(executor)) throw new RouterUnavailable('执行器不能担任负责人');
+      if (!adapter.display?.usesRouterCliSetting) {
+        const found = routerCommand(executor);
+        const baseUrl = account ? adapter.providerBaseUrl?.(accounts.get(account)?.provider) : undefined;
         let leasedToken = token;
         let leaseExpiresAt: number | undefined;
-        if (account !== '' && credentialRef !== null) {
+        if (adapter.credentialLease && account !== '' && credentialRef !== null) {
           const leased = await codexAuth.lease(account);
           if (!leased || leased.ref !== credentialRef) {
             throw new RouterUnavailable(`账号 ${shownAccount(account)} 的 Codex 登录已失效或暂时无法刷新。${fix}`);
@@ -1214,31 +1221,11 @@ export async function startService(options: ServiceOptions) {
           const parsedLease = decodeCodexOAuthLease(leasedToken);
           if (parsedLease) leaseExpiresAt = codexAccessExpiryMs(parsedLease.access_token);
         }
-        return { claude: [found.command, ...found.args], path: found.found, executor: 'codex',
+        return { claude: [found.command, ...found.args], path: found.found, executor, ...(baseUrl ? { baseUrl } : {}),
           ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
           account, accountName: logins.get(account)?.name,
           ...identity, ...(leasedToken ? { token: leasedToken } : {}), ...(credentialRef === null ? {} : { credentialRef }),
           ...(leaseExpiresAt === undefined ? {} : { leaseExpiresAt }), ...(tier === null ? {} : { tier }) };
-      }
-      const native = adapters[executor]?.nativeRouterBridge;
-      if (executor === 'gemini' || (native && isRouterExecutor(executor))) {
-        const found = native ? nativeRouterCommand(native.command) : geminiRouterCommand();
-        const provider = accounts.get(account)?.provider;
-        const baseUrl = native ? undefined : geminiBaseUrl(provider);
-        return {
-          claude: [found.command, ...found.args],
-          path: found.found,
-          executor,
-          ...(native && provider ? { provider } : {}),
-          ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
-          account,
-          accountName: logins.get(account)?.name,
-          ...identity,
-          ...(token ? { token } : {}),
-          ...(baseUrl ? { baseUrl } : {}),
-          ...(credentialRef === null ? {} : { credentialRef }),
-          ...(tier === null ? {} : { tier }),
-        };
       }
       const found = await inspectBinding(selected);
       if (!found.command) throw new RouterUnavailable(`${found.problem}。装好 Claude Code 或填上它的路径：${ROUTER_FIX}`);
@@ -1249,7 +1236,7 @@ export async function startService(options: ServiceOptions) {
       }
       return {
         claude: found.command,
-        executor: 'claude',
+        executor,
         ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
         ...identity,
         ...(found.path ? { path: found.path } : {}),
@@ -1305,16 +1292,14 @@ export async function startService(options: ServiceOptions) {
       const executor = target.executor;
       const held = target.account_id ? logins.get(target.account_id) : undefined;
       const managed = held && !held.machine;
-      const credential = managed ? (executor === 'codex' ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
+      const credential = managed ? (adapters[executor]?.credentialLease ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
       if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
       const tier = held && routerModelTier(held, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []);
       if (target.model_view?.selection && !tier) throw new RouterUnavailable('所选模型或强度不可用');
-      const provider = managed ? accounts.get(held.id)?.provider : undefined;
-      const baseUrl = executor === 'gemini' ? geminiBaseUrl(provider) : undefined;
+      const baseUrl = managed ? adapters[executor]?.providerBaseUrl?.(accounts.get(held.id)?.provider) : undefined;
       return {
         claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
         accountName: target.account_name ?? undefined, target, modelSelection: target.model_view?.selection ?? undefined,
-        ...(adapters[executor]?.nativeRouterBridge && provider ? { provider } : {}),
         ...(held ? { account: held.id, loginGeneration: ledger.quotaGeneration(held.id) } : {}),
         ...(credential ? { token: credential.value, credentialRef: credential.ref } : {}), ...(tier ? { tier } : {}), ...(baseUrl ? { baseUrl } : {}),
       };
@@ -1330,15 +1315,10 @@ export async function startService(options: ServiceOptions) {
       ...clock,
       log,
     });
-
+    const leadProcess = createLeadProcessStore({ publish: stream.publish, remoteOutputReader: remoteLeadTurns.readTurnOutput });
     const session = createSessionHost({
-      ledger,
-      dataDir,
-      launchWith: routerLaunch,
-      remoteLeadTurn: remoteLeadTurns.runner,
-      reportedIsolation: nodes.reportedIsolation,
-      ...clock,
-      quotaTarget: scopeQuota,
+      ledger, dataDir, launchWith: routerLaunch, remoteLeadTurn: remoteLeadTurns.runner, leadProcess,
+      reportedIsolation: nodes.reportedIsolation, isMachineConnected: nodes.connected, ...clock, quotaTarget: scopeQuota,
       globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),
       projectBinding: (id, leadId) => {
         const target = scopeQuota(id,leadId ?? null);
@@ -1389,7 +1369,7 @@ export async function startService(options: ServiceOptions) {
       },
       // Only the recorded local registration identifies this host's own login. With no
       // binding, the context records its display name without inventing a login reference.
-      hostLogin: () => { const machine = ledger.hostMachine(); return machine == null ? null : ledger.getMachineLogin(machine, 'claude')?.id ?? null; },
+      hostLogin: () => { const machine = ledger.hostMachine(); return machine == null ? null : ledger.getMachineLogin(machine, LEGACY_ROUTER_EXECUTOR)?.id ?? null; },
       verifyAccountAuth: (account, ref) => codexAuth.verifyCredential(account, ref),
       publish: stream.publish,
       observer,
@@ -1647,11 +1627,13 @@ export async function startService(options: ServiceOptions) {
     });
 
     // The Router is read once per check: the login asked about is that reading's process.
-    async function checkCodexRouter(login: Binding): Promise<Pick<DoctorCheck, 'level' | 'text'> | undefined> {
-      if (login.executor !== 'codex' || login.problem) return undefined;
-      try { codexRouterCommand(); }
+    async function checkRouter(login: Binding): Promise<Pick<DoctorCheck, 'level' | 'text'> | undefined> {
+      const adapter = adapters[login.executor];
+      if (login.problem || adapter?.display?.usesRouterCliSetting) return undefined;
+      try { routerCommand(login.executor); }
       catch (error) { return { level: 'fail', text: (error as Error).message }; }
 
+      if (!adapter?.credentialLease) return adapter?.loginHealth?.(login.credentialRef !== null);
       const account = accounts.get(login.account);
       if (!account || !codexAuth.quotaReader.canRead(account)) {
         return { level: 'warn', text: '已找到 Codex 命令，尚无可查询的托管 OAuth 授权' };
@@ -1671,21 +1653,10 @@ export async function startService(options: ServiceOptions) {
       return { level: 'ok', text: 'Codex 命令可用，托管授权已通过额度查询验证' };
     }
 
-    function checkGeminiRouter(login: Binding): Pick<DoctorCheck, 'level' | 'text'> | undefined {
-      if (login.executor !== 'gemini' || login.problem) return undefined;
-      try { geminiRouterCommand(); }
-      catch (error) { return { level: 'fail', text: (error as Error).message }; }
-      if (login.credentialRef !== null) {
-        return { level: 'ok', text: 'agy 命令可用，使用托管 Gemini API 密钥' };
-      }
-      return { level: 'warn', text: '已找到 agy 命令，本机 Gemini 登录状态将在处理消息时核验（未登录可在本机运行 agy acp --login）' };
-    }
-
     const selfCheck = async (): Promise<DoctorCheck[]> => {
       const router = session.status();
       const login = binding();
-      const codexHealth = await checkCodexRouter(login);
-      const geminiHealth = checkGeminiRouter(login);
+      const health = await checkRouter(login);
       return doctor({
         dataDir,
         settings,
@@ -1698,8 +1669,7 @@ export async function startService(options: ServiceOptions) {
           // Why the binding cannot be started, said as itself: with one, the check is that
           // reason and nothing else (docs/design/native-login.md §2).
           problem: login.problem,
-          ...(codexHealth ? { codexHealth } : {}),
-          ...(geminiHealth ? { geminiHealth } : {}),
+          ...(health ? { health } : {}),
         },
         // Logins expected to run out, as the ledger reads them from the executors' own
         // declarations: the same derivation the expiry notices are made from.
@@ -1739,15 +1709,7 @@ export async function startService(options: ServiceOptions) {
       weixin,
       github,
       runKnowledgeAuth,
-      leadTurnAuth,
-      remoteLeadTurns,
-      ledger,
-      claudeLogin,
-      codexLogin,
-      signIns,
-      runner,
-      tools,
-      accept,
+      leadTurnAuth, remoteLeadTurns, leadProcess, ledger, desktopDevices, claudeLogin, codexLogin, signIns, runner, tools, accept,
       deliverables: { ingestTask: deliverables.ingestTask },
       auth,
       session,
@@ -1849,7 +1811,7 @@ export async function startService(options: ServiceOptions) {
         if (isExternalSnapshot(snapshot)) return null;
         const adapter = adapters[snapshot.executor ?? ''];
         if (!adapter?.credential || run.login_id === null) return null;
-        const held = snapshot.executor === 'codex'
+        const held = adapter.credentialLease
           ? await codexAuth.lease(run.login_id)
           : accounts.credentialOf(run.login_id);
         // The same guard the Runner applies before a start: a token the owner replaced
@@ -1930,10 +1892,9 @@ export async function startService(options: ServiceOptions) {
       [recoveryTask, runInventory.idle(), poolReconciler.idle()], stopWaitMs(), log,
     )]);
 
-    // `busy`: the projects whose turn is still under way; their messages end by themselves.
-    function markUnfinished(busy: readonly string[] = []): void {
+    function markUnfinished(): void {
       const unfinished = ledger.transaction(() => {
-        const ids = ledger.markProcessingUnverified(busy);
+        const ids = ledger.markProcessingUnverified(session.isScopeBusy);
         const messages = ids.map((id) => ledger.getMessage(id));
         // A merged turn's messages were being handled as one: the later ones say what the first
         // one committed, as the Session Host does when it ends a turn.
@@ -2082,9 +2043,7 @@ export async function startService(options: ServiceOptions) {
       if (!recovering && !ledger.dispatchConditions().degraded) return;
       if (!ledger.recover()) return;
       recovering = true;
-      // A failed write can strand a message in processing, which blocks the next one of its
-      // project. Each project by its own turn: one still under way is not another's answer.
-      markUnfinished(session.busyProjects());
+      markUnfinished();
       await inventory(true);
       if (stopping()) return;
       recovering = false;

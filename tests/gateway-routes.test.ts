@@ -10,9 +10,8 @@
 // listener; a login credential leaking through Referer; pages missing outside; or a
 // file catalog read extending a session or writing any other state on the host.
 import './guard.ts';
-import './guard.ts';
 import assert from 'node:assert/strict';
-import { networkInterfaces } from 'node:os';
+import { Server } from 'node:net';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { consoleApp, LOGIN_TOKEN, SHUTDOWN_TOKEN, TOOL_TOKEN } from './console-helpers.ts';
@@ -170,6 +169,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/messages',
     'POST /api/messages',
     'GET /api/messages/:id/changes',
+    'GET /api/messages/:id/process',
     'GET /api/messages/:id/trajectory',
     'GET /api/stream',
     'GET /api/state',
@@ -278,6 +278,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/projects/:id/chat-search',
     'PUT /api/tasks/:id/chat-model',
     'GET /api/tasks/:id/chat-model',
+    'POST /api/projects/:id/chat-model',
     'PUT /api/projects/:id/chat-model',
     'GET /api/projects/:id/chat-model',
     'POST /api/projects/:id/new-topic',
@@ -322,6 +323,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/machines/:uid/dirs',
     'POST /api/machines/:uid/dirs',
     'PUT /api/machines/:uid/dirs',
+    // Permanent-machine replacement preview & L2-confirmed apply: owner manages from any device.
+    'POST /api/machines/replacement/preview',
+    'POST /api/machines/replacement/apply',
     // A machine's own login: what tycho adds to it, and its rest ended by hand.
     'PUT /api/machines/:uid/logins/:executor',
     'PUT /api/logins/:id',
@@ -370,6 +374,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // internet, because that is the point — a machine has no way in of its own.
     'POST /api/node/join',
     'POST /api/node/poll',
+    'POST /api/node/provider-probe',
     'POST /api/node/status',
     'POST /api/node/report',
     'GET /api/node/runs/:id/snapshot',
@@ -390,6 +395,18 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // Desktop thin-shell release metadata & allowlisted binary downloads (anonymous, same-origin verified).
     'GET /api/desktop/latest',
     'GET /api/desktop/download/:name',
+    // Desktop installation binding, in-app local execution opt-in, and scoped private runtime bootstrap.
+    // Anonymous native-client routes require a single-use short-lived action/bind ticket + install_secret.
+    'GET /api/desktop/device',
+    'GET /api/desktop/devices',
+    'POST /api/desktop/bind/challenge',
+    'POST /api/desktop/bind/complete',
+    'POST /api/desktop/device/action-ticket',
+    'POST /api/desktop/device/link-existing',
+    'POST /api/desktop/device/disable',
+    'POST /api/desktop/devices/:id/revoke',
+    'POST /api/desktop/runtime/info',
+    'POST /api/desktop/runtime/package',
     // Logical-account priority slots, aliases, batch login updates, themes, and fleet CLI updaters.
     'PUT /api/dispatch/slots',
     'PUT /api/logins/alias',
@@ -404,6 +421,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/executors/updates/check',
     'POST /api/executors/updates/run',
     'PUT /api/executors/updates/policy',
+    'GET /api/executors/assist/trust',
+    'PUT /api/executors/assist/trust',
     // Host version check and Console-confirmed safe one-click upgrade.
     'GET /api/host/update',
     'POST /api/host/update/check',
@@ -661,11 +680,13 @@ test('the outside listener answers on this machine alone, and says so when its p
   await assert.rejects(app.http.outside.listen(app.port), /对外入口的端口 \d+ 被别的程序占着/);
   // The failed attempt took the old listener down with it; a new one comes up as asked.
   await assert.rejects(fetch(`${out.url}/login`));
+  const listen = t.mock.method(Server.prototype, 'listen');
   const port = await app.http.outside.listen(0);
   assert.equal((await fetch(`http://127.0.0.1:${port}/login`)).status, 200);
-  // Only the loopback answers: nothing reaches it from another machine but through the gateway.
-  const address = Object.values(networkInterfaces()).flat().find((each) => each?.family === 'IPv4' && !each.internal)?.address;
-  if (address) await assert.rejects(fetch(`http://${address}:${port}/login`), '对外入口只绑 127.0.0.1');
+  // Check the actual bound address even when the test environment has no external interface.
+  const listener = listen.mock.calls.at(-1)?.this as Server;
+  assert.deepEqual(listener.address(), { address: '127.0.0.1', family: 'IPv4', port });
+  listen.mock.restore();
   await app.http.outside.close();
   await assert.rejects(fetch(`http://127.0.0.1:${port}/login`));
   assert.equal((await app.get('/api/state')).status, 200, '对内的不受影响');

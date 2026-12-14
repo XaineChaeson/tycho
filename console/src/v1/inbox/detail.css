@@ -50,8 +50,9 @@
 .triage-search { gap: .4rem; flex: 1; max-width: 35rem; padding-inline: .5rem; }
 .triage-search:focus-within { outline: 2px solid var(--accent-focus); outline-offset: 1px; }
 .triage-search input { flex: 1; min-width: 0; align-self: stretch; outline-offset: -2px; }
+.triage-search input::placeholder { color: var(--fg-tertiary); opacity: .85; }
 .triage-select { max-width: 12rem; padding-inline: .375rem; }
-.triage-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.triage-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-top: var(--triage-sticky-offset, 2.5rem); scroll-padding-bottom: 0.375rem; }
 .triage-group { position: sticky; top: 0; z-index: 1; padding-inline-end: .875rem; min-height: 2.25rem; gap: .4rem; color: var(--fg-secondary); font-size: .6875rem; background: var(--surface-muted); border-bottom: 1px solid var(--border-subtle); }
 .triage-group h2 { font-weight: 600; }
 .triage-group:not(:has(.triage-check)) { padding-inline-start: .875rem; }
@@ -63,6 +64,7 @@
 .triage-row[data-active="true"], .triage-row[data-checked="true"] { background: var(--bg-active); }
 .triage-row[data-active="true"] { box-shadow: inset 2px 0 var(--accent-focus); }
 .triage-open { flex: 1; display: flex; min-width: 0; min-height: 3.75rem; flex-direction: column; align-items: stretch; justify-content: center; gap: .25rem; padding: .45rem .875rem .45rem 0; text-align: start; font-size: .8125rem; cursor: pointer; }
+.triage-open:focus-visible { outline-offset: -2px; }
 .triage-open:first-child { padding-inline-start: .875rem; }
 .triage-shortcuts { flex: none; border-top: 1px solid var(--border-subtle); padding: .5rem .75rem; font-size: .6875rem; color: var(--fg-secondary); }
 /* Dedicated flex footer below .triage-scroll so bulk controls never occlude queue rows at any scroll offset. */
@@ -84,11 +86,13 @@
   .triage-tabs { gap: 0; }
   .triage-tabs button { font-size: .75rem; padding-inline: .45rem; }
   .triage-group { min-height: 2.75rem; }
+  .triage-scroll { scroll-padding-top: var(--triage-sticky-offset, 3rem); }
 }
 
 @media (pointer: coarse), (max-width: 640px) {
   .triage-top button { min-width: 40px; min-height: 40px; }
   .triage-search, .triage-select { min-height: 42px; }
+  .triage-page > [role="alert"] button, .triage-tools button, .triage-actions button { min-width: 44px; min-height: 44px; }
 }
 
 @media (max-width: 480px) {

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { dshNativeRouterBridge } from '../adapters/dsh-lead.ts';
+import { DSH_LEAD_COMMAND } from '../adapters/dsh-lead.ts';
 import { launchOf } from '../node/launch.ts';
 
 const repo = resolve(import.meta.dirname, '..');
@@ -16,7 +16,7 @@ const packages = ['dsh', 'dsh-acp', 'dsh-mcp-client', 'dsh-scope'];
 const dependencies = { '@deepseek-ai/dsh': version, '@deepseek-ai/dsh-scope': version, zod: '4.6.6' };
 const patched = ['dsh-acp', 'dsh-mcp-client'];
 const entry = `${scope}/dsh/lib/bin.js`;
-const command = dshNativeRouterBridge.command;
+const command = DSH_LEAD_COMMAND;
 const driver = `bin/${command}`;
 const manifest = 'dsh-lead-preview.json';
 
@@ -114,7 +114,7 @@ async function npmInstall(scratch: string, home: string) {
   const progress = npmProgress();
   const report = (stage: string) => console.log(JSON.stringify({ stage, ms: Date.now() - start, ...progress.snapshot() }));
   report('npm-start');
-  const child = spawn(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--foreground-scripts',
+  const child = spawn(process.execPath, [npmEntry(), 'install', '--no-audit', '--no-fund', '--ignore-scripts',
     '--timing', '--loglevel=info', '--no-color', '--no-progress', '--no-update-notifier',
     '--fetch-timeout', '60000', '--fetch-retries', '1',
     '--registry', 'https://registry.npmjs.org', '--userconfig', join(home, 'user.npmrc'),
@@ -185,13 +185,15 @@ async function install(prefix: string): Promise<void> {
 
 if (import.meta.main) {
   const [action, directory] = process.argv.slice(2);
-  if (action === '--test' && directory === undefined) {
+  if (action === '--test') {
     const scratch = mkdtempSync(join(tmpdir(), 'tycho-dsh-lead-install-'));
     try {
-      const prefix = join(scratch, 'preview');
-      await install(prefix);
-      timed('acp-tests', () => run(process.execPath, ['scripts/test.ts', 'tests/dsh-router-protocol.test.ts', 'tests/dsh-native-lead.test.ts'], repo, {
-        ...process.env, TYCHO_TEST_DSH_LEAD_ENTRY: join(prefix, entry),
+      const prefix = directory ? resolve(directory) : join(scratch, 'preview');
+      if (directory) verify(prefix);
+      else await install(prefix);
+      timed('acp-tests', () => run(process.execPath, ['scripts/test.ts', 'tests/dsh-router-protocol.test.ts', 'tests/dsh-native-lead.test.ts', 'tests/dsh-lead-echo.test.ts'], repo, {
+        ...isolatedEnv(scratch), TYCHO_DISABLE_UPDATE_CHECK: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+        TYCHO_TEST_DSH_LEAD_ENTRY: join(prefix, entry),
       }));
     } finally {
       timed('test-cleanup', () => rmSync(scratch, { recursive: true, force: true }));
@@ -202,6 +204,6 @@ if (import.meta.main) {
     else verify(prefix);
     console.log(`${command} ${version} · ${join(prefix, 'bin')}`);
   } else {
-    throw new Error('用法：node scripts/dsh-lead-preview.ts --install <新目录> | --verify <预览目录> | --test');
+    throw new Error('用法：node scripts/dsh-lead-preview.ts --install <新目录> | --verify <预览目录> | --test [预览目录]');
   }
 }

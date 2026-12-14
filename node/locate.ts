@@ -327,9 +327,10 @@ export function locate(name: string, options: LocateOptions): Lookup {
   const windows = platform === 'win32';
   const env = options.env;
   const searched: string[] = [];
+  const commandKey = windows ? win32.basename(name).replace(/\.(exe|cmd|bat|com)$/i, '').toLowerCase() : posix.basename(name).toLowerCase();
+  const matchedAdapter = Object.values(ADAPTERS).find((adapter) => adapter.probe?.command.toLowerCase() === commandKey);
   if (testLookup) {
-    const command = windows ? win32.basename(name).replace(/\.(exe|cmd|bat|com)$/i, '').toLowerCase() : posix.basename(name).toLowerCase();
-    if (Object.values(ADAPTERS).some(adapter => adapter.probe?.command === command || adapter.nativeRouterBridge?.command === command)) {
+    if (matchedAdapter) {
       const regular = windows ? isFileOnDisk : isExecutableOnDisk;
       options = {
         ...options,
@@ -338,6 +339,25 @@ export function locate(name: string, options: LocateOptions): Lookup {
         registry: options.registry ?? (() => undefined),
       };
     }
+  }
+  const unsafeRules = matchedAdapter?.installDiagnostics?.unsafePaths?.filter((rule) => rule.platforms.includes(platform)) ?? [];
+  if (unsafeRules.length > 0) {
+    // Desktop app execution aliases and GUI bundles can launch a GUI or Store dialog even for a version probe.
+    const unsafe = (candidate: string): boolean => {
+      const norm = windows ? win32.normalize(candidate) : posix.normalize(candidate);
+      return unsafeRules.some((rule) => rule.pattern.test(norm));
+    };
+    const regular = options.isFile ?? (windows ? isFileOnDisk : isExecutableOnDisk);
+    const real = options.realpath ?? realpathSync.native;
+    options = {
+      ...options,
+      isFile: (candidate) => !unsafe(candidate) && regular(candidate),
+      realpath: (candidate) => {
+        const resolved = real(candidate);
+        if (unsafe(resolved)) throw new Error('桌面程序不能用作执行器');
+        return resolved;
+      },
+    };
   }
   const finder = windows ? windowsFinder(env, options) : undefined;
   const isFile = options.isFile ?? (windows ? isFileOnDisk : isExecutableOnDisk);

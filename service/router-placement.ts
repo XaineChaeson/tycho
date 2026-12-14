@@ -1,11 +1,13 @@
 import { routerCandidateReason, type RouterCandidate } from '../shared/router-candidates.ts';
+import { isEnglish, t } from '../shared/i18n.ts';
 import type { Source } from '../shared/sources.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { RemoteLeadPlacement } from './session-host.ts';
 import { resolveRouterCwd, type RouterBindingChoice } from './router-binding.ts';
-import { ADAPTERS, isRouterExecutor, type ExecutorId } from '../adapters/all.ts';
+import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
+import { routerRoleProblem } from '../adapters/router-executor.ts';
 
-export type RemoteRouterExecutor = ExecutorId;
+export type RemoteRouterExecutor = string;
 
 export interface RemoteFallbackCandidate {
   executor: RemoteRouterExecutor;
@@ -18,36 +20,31 @@ export interface RemoteFallbackCandidate {
   slotRank: 0 | 1 | 2;
 }
 
-const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
-  claude: 0,
-  codex: 1,
-  gemini: 2,
-  dsh: 3,
-};
+function fallbackOrder(executor: string): number {
+  return registeredAdapter(executor)?.display?.fallbackOrder ?? Number.MAX_SAFE_INTEGER;
+}
+
+function canFallback(executor: string, configured: boolean): boolean {
+  return isRouterExecutor(executor) && (configured || registeredAdapter(executor)?.display?.allowsAmbientRouterFallback === true);
+}
 
 // Choose the best router-capable local executor on a target node when a Domain Lead does not
 // have an explicit same-machine or usable centralized account binding.
-// Ranking (lexicographic, lowest wins):
-//   1. Healthy (not resting/refused/quota-exhausted) ALWAYS beats exhausted
-//   2. Matches the inherited project/global router executor (e.g. kr/gemini -> node/gemini)
-//   3. Has a configured machine_login on the target node (carries tiers & quota tracking)
-//   4. Effective dispatch slot (P1 < P2 < off)
-//   5. Stable tie-break: claude < codex < gemini
+// Rank healthy executors by inheritance, configured login, slot, then stable default order.
 export function pickRemoteFallbackExecutor(
   candidates: readonly RemoteFallbackCandidate[],
   inheritedExecutor: RemoteRouterExecutor | null,
 ): RemoteRouterExecutor | null {
-  const eligible = candidates.filter((c) => !ADAPTERS[c.executor]?.nativeRouterBridge && c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
+  const eligible = candidates.filter((c) => canFallback(c.executor, c.configured)
+    && c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
-    const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);
-    if (healthDiff !== 0) return healthDiff;
     const inheritDiff = (a.executor === inheritedExecutor ? 0 : 1) - (b.executor === inheritedExecutor ? 0 : 1);
     if (inheritDiff !== 0) return inheritDiff;
     const cfgDiff = (a.configured ? 0 : 1) - (b.configured ? 0 : 1);
     if (cfgDiff !== 0) return cfgDiff;
     if (a.slotRank !== b.slotRank) return a.slotRank - b.slotRank;
-    return DEFAULT_REMOTE_EXECUTOR_ORDER[a.executor] - DEFAULT_REMOTE_EXECUTOR_ORDER[b.executor];
+    return fallbackOrder(a.executor) - fallbackOrder(b.executor);
   });
   return sorted[0]!.executor;
 }
@@ -56,54 +53,39 @@ export function pickRemoteFallbackExecutor(
 interface CandidateMachine {
   id: string;
   uid: string;
-  connected: boolean;
+  connected: boolean | undefined;
   supportsTurns: boolean;
   controller: boolean;
 }
 
-export function chooseRouterMachine(placement: AgentPlacement, pool: CandidateMachine[], stickyUid?: string | null): RemoteLeadPlacement {
+export function chooseRouterMachine(placement: AgentPlacement, pool: CandidateMachine[], stickyUid?: string | null,
+  hasMember?: (machineId: string) => boolean): RemoteLeadPlacement {
   if (placement.placement_mode === 'host') return { mode: 'host' };
-  if (pool.length === 0) {
-    const reason = '未配置有效的候选托管机器';
+  const online = pool.filter(m => m.connected);
+  const names = (machines: CandidateMachine[]) => machines.map(m => m.id).join(isEnglish() ? ', ' : '、');
+  if (!online.length) {
+    // Missing registrations, revoked access and absent telemetry are not evidence of disconnection.
+    if (!pool.length || pool.length !== placement.placement_machines.length || pool.some(m => m.connected !== false))
+      return { mode: 'queue', reason: t('v1.agentSettings.runtimeOfflineUnknown') };
+    const reason = t('v1.agentSettings.runtimeOffline', {machines:names(pool)});
     return placement.offline_policy === 'fallback_host'
       ? { mode: 'host', fallbackReason: reason }
       : { mode: 'queue', reason };
   }
+  const capable = online.filter(m => m.supportsTurns);
+  if (!capable.length)
+    return { mode: 'queue', reason: `托管机器（${names(online)}）已在线，请升级节点客户端以支持负责人托管` };
+  const eligible = placement.local_access === 'controller' ? capable.filter(m => m.controller) : capable;
+  if (!eligible.length)
+    return { mode: 'queue', reason: `托管机器（${names(capable)}）尚未声明支持本机执行权（controller），请升级节点客户端` };
 
-  const connectedPool = pool.filter((m) => m.connected && m.supportsTurns);
-  // A `controller` turn may only run where the client itself declared it hosts one. When the
-  // owner granted it and the candidate machines are online without that declaration, the turn
-  // waits here with the reason said out loud: running it read-only would be a silent downgrade,
-  // and running it on the Host would be a different machine than the owner named.
-  const eligible = placement.local_access === 'controller'
-    ? connectedPool.filter((m) => m.controller)
-    : connectedPool;
-  if (placement.local_access === 'controller' && eligible.length === 0 && connectedPool.length > 0) {
-    return {
-      mode: 'queue',
-      reason: `托管机器（${connectedPool.map((m) => m.id).join('、')}）在线的节点客户端尚未声明支持本机执行权（controller），升级后自动续接；已按主人授权等待，不降级执行`,
-    };
-  }
-  if (eligible.length > 0) {
-    // Prompt Cache affinity: prefer the machine already holding this lead's open context.
-    const sticky = eligible.find(m => m.uid === stickyUid);
-    const chosen = sticky ?? eligible[0]!;
-    return {
-      mode: 'machine',
-      machineId: chosen.id,
-      machineUid: chosen.uid,
-      localAccess: placement.local_access,
-    };
-  }
-
-  const onlineWithoutCap = pool.filter((m) => m.connected);
-  const names = pool.map((m) => m.id).join('、');
-  const reason = onlineWithoutCap.length > 0
-    ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持负责人托管的版本`
-    : `托管机器（${names}）当前离线，上线后将自动续接`;
-  return placement.offline_policy === 'fallback_host'
-    ? { mode: 'host', fallbackReason: reason }
-    : { mode: 'queue', reason };
+  // If no member fits, retain the intended location for the account diagnostic.
+  const sticky = eligible.find(m => m.uid === stickyUid);
+  const preferred = sticky ?? eligible[0]!;
+  const chosen = hasMember && !hasMember(preferred.id)
+    ? eligible.find(m => m !== preferred && hasMember(m.id)) ?? preferred
+    : preferred;
+  return { mode: 'machine', machineId: chosen.id, machineUid: chosen.uid, localAccess: placement.local_access };
 }
 
 export function machineRouterCwd(sources: readonly Source[], machineUid: string, defaultId?: string | null) {
@@ -141,17 +123,19 @@ export function resolveRouterTarget(facts: RouterTargetFacts) {
   let used: { id: string | null; name: string; executor: string } | undefined = login;
   let substituted: { configured: string; used: string; why: string } | null = null;
   let problem: string | null = null;
+  // Losing a role is not an offline or exhausted login. A substitute must not hide this denial.
+  const roleProblem = login && routerRoleProblem(login.executor);
   if (location.mode === 'queue') problem = location.reason;
+  else if (roleProblem) problem = roleProblem;
   else if (choice.account) {
     if (!login) problem = '负责人绑定的账号已不存在';
-    else if (!isRouterExecutor(login.executor)) problem = login.executor + ' 仅支持 Worker';
     else if (login.poolId || (login.machine && login.machine !== machine)) problem = '该登录只在原机器可用：' + (login.machine ?? login.name);
     else if (remote && facts.installationProblem) problem = facts.installationProblem;
     else if (login.credential === 'missing') problem = '登录凭据缺失';
     else if (remote && !explicit && !login.machine && facts.exhausted) problem = '继承的账号正在歇息或额度已用完';
   }
-  if (remote && (!choice.account || (problem && !explicit))) {
-    if (fallback) {
+  if (remote && !roleProblem && (!choice.account || (problem && !explicit))) {
+    if (fallback && canFallback(fallback.executor, fallback.id !== null)) {
       if (choice.account && problem) substituted = { configured: login?.name ?? facts.deletedAccountName ?? '已删除的账号', used: fallback.name, why: problem };
       used = fallback;
       problem = null;
@@ -164,8 +148,9 @@ export function resolveRouterTarget(facts: RouterTargetFacts) {
 export type RouterTarget = ReturnType<typeof resolveRouterTarget>;
 
 export function routerCandidate(login: TargetLogin, mode: AgentPlacement['placement_mode'], refs: readonly string[],
-  hostId: string | null | undefined, machineUid: string | null | undefined): RouterCandidate {
+  hostId: string | null | undefined, machineUid: string | null | undefined, allowed: boolean): RouterCandidate {
   const facts = { id: login.id, executor: login.executor, name: login.name,
+    ...(!allowed ? { blocked_reason: t('v1.agentSettings.runtimeProjectDenied') } : {}),
     can_route: !login.poolId && isRouterExecutor(login.executor),
     host_allowed: !login.machine || login.machine === hostId,
     machine_refs: login.machine ? [login.machine, ...(machineUid ? [machineUid] : [])] : [] };

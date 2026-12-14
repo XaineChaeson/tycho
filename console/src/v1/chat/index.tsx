@@ -1,7 +1,7 @@
 import { ConversationTranscript } from './conversation-transcript';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronRight, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { ArrowUpRight, PanelRightClose, PanelRightOpen, Pause, Play } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useSearchParams } from 'react-router';
@@ -15,7 +15,6 @@ import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { isTerminalTaskState } from '@shared/task-semantics.ts';
-import { sanitizeRouterBannerError } from '@shared/router-tools.ts';
 import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import { FileReferenceTarget } from '@/components/file-reference-action';
@@ -23,11 +22,12 @@ import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import { FileReferenceHandoff } from './file-reference-handoff';
 import type { Conversation, Message, Segment, Task, ProjectFileSummary } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { humanizeDisplayPath, V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
+import { humanizeDisplayPath, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
-import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
+import { AttachmentPreviewGroup, AttachmentPreviewLog } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment';
 import { RouterActivity } from './router-activity.tsx';
+import { RouterStoppedBanner } from './router-stopped-banner.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
 import { CurrentChatLink } from './current-chat-link.tsx';
@@ -251,6 +251,7 @@ function AgentConversation() {
   const busy = processing !== undefined;
   const turnId = processing?.turn_message_id || processing?.id;
   const [inlineActivityNode, setInlineActivityNode] = useState<HTMLDivElement | null>(null);
+  const [compactNode, setCompactNode] = useState<HTMLDivElement | null>(null);
   const [inlineVisible, setInlineVisible] = useState(false);
   useEffect(() => {
     setInlineVisible(false);
@@ -263,11 +264,21 @@ function AgentConversation() {
   }, [inlineActivityNode]);
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
+    replying: rows.some(row => row.direction === 'out' && row.external_id === 'reply:' + turnId && row.final === 0 && row.text),
     count: changes.get(turnId)?.steps?.count ?? 0,
+    processCount: changes.get(turnId)?.process?.count ?? 0,
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
   const canStartNewTopic = Boolean(meta.data) && writable && !archived && !busy && rows.length > 0;
   const scrollOutput = useMemo(() => ({ conversation, steps: routerSteps.get(turnId ?? '') }), [conversation, routerSteps, turnId]);
+  const [activityOpenState, setActivityOpenState] = useState<{ turnId: string | null; open: boolean }>({ turnId: null, open: false });
+  const activityOpen = Boolean(activity && activityOpenState.turnId === activity.messageId && activityOpenState.open);
+  const [snapshotOwnsLiveText, setSnapshotOwnsLiveText] = useState(false);
+  const streamHasLiveText = Boolean(
+    activity?.steps?.sequenced.some((item) => item.event.kind === 'text')
+    || activity?.steps?.events.some((event) => event.kind === 'text'),
+  );
+  const orderedProcessOwnsLiveText = Boolean(activity && activityOpen && (streamHasLiveText || snapshotOwnsLiveText));
 
   const projectRouter = serviceState?.router.projects?.find(
     (each) => each.project_id === agentId && (each.lead_id ?? null) === activeLeadId,
@@ -279,25 +290,23 @@ function AgentConversation() {
       ?? (machineLead ? machineLead.error : (projectRouter?.error ?? activeLead?.error))
       ?? (!machineLead && (activeLead?.router_account ?? agent?.router?.account ?? null) === null ? serviceState.router.error : null))
     : (meta.data?.router_error ?? activeLead?.error ?? null);
-  const routerErrorInfo = fatalRouterError ? sanitizeRouterBannerError(fatalRouterError) : null;
-  const routerErrorSummary = routerErrorInfo ? routerErrorInfo.text.trim().replace(/\s+/g, ' ') : '';
-  const routerErrorDetail = routerErrorInfo
-    ? (routerErrorInfo.detail ? `${routerErrorInfo.text}\n\n${routerErrorInfo.detail}` : fatalRouterError!)
-    : '';
-  const isLongRouterError = Boolean(
-    routerErrorInfo && (routerErrorInfo.detail || routerErrorInfo.text.includes('\n') || routerErrorSummary.length > 72),
-  );
 
   async function handleNewTopicConfirm(): Promise<void> {
     if (!canStartNewTopic || newTopicBusy) return;
     setNewTopicBusy(true);
     setProblem(null);
     try {
-      const { segment } = await post<{ segment: Segment }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const { segment, model_selection, model_selection_version } = await post<{
+        segment: Segment;
+        model_selection?: Conversation['model_selection'];
+        model_selection_version?: number;
+      }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
       const current = conversationMetaQuery(agentId, activeLeadId);
       await client.cancelQueries({ queryKey: current.queryKey, exact: true });
-      client.setQueryData<Conversation>(current.queryKey, previous => previous && ({
-        ...previous, segment: segment.id, writable: true, linked:[],
+      client.setQueryData<Conversation>(current.queryKey, previous => previous?.segment !== shownSegment ? previous : ({
+        ...previous, segment: segment.id, model_selection,
+        ...(model_selection_version === undefined ? {} : { model_selection_version }),
+        writable: true, linked: [],
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
@@ -407,7 +416,6 @@ function AgentConversation() {
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
   const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
     : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
-  const modelView = activeLeadId ? activeLead?.model_view : agent?.effective_runtime?.model_view;
   const choiceUrl=chatChoiceUrl(agentId,activeLeadId);
   const [linking,setLinking]=useState(false);
   const linked=!!askedSegment&&meta.data?.linked?.includes(askedSegment);
@@ -427,6 +435,7 @@ function AgentConversation() {
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
   const canFitCompanion = workspaceWidth >= MIN_CENTER_WIDTH + COMPANION_MIN + 8;
   const companionOpen = !selectedTaskId && (railChoice ?? canFitCompanion);
+  const companionSheetOpen = companionOpen && !canFitCompanion;
   const maxRailWidth = Math.min(520, workspaceWidth - MIN_CENTER_WIDTH - 8);
   const effectiveRailWidth = Math.max(COMPANION_MIN, Math.min(maxRailWidth, railWidth ?? Math.round(workspaceWidth * 0.3)));
   function saveRailWidth(next: number | null) {
@@ -442,19 +451,20 @@ function AgentConversation() {
   }, [companionOpen, selectedTaskId, selectTask]);
   const closeCompanion = () => {
     setRailChoice(false);
-    toggleRef.current?.focus();
+    // A mounted sheet would pull focus back. Its onCloseAutoFocus owns the return.
+    if (canFitCompanion) toggleRef.current?.focus();
   };
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyB') {
         e.preventDefault();
         toggleCompanion();
-        toggleRef.current?.focus();
+        if (!companionSheetOpen) toggleRef.current?.focus();
       }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [toggleCompanion]);
+  }, [toggleCompanion, companionSheetOpen]);
   const maxInspector = Math.max(360, workspaceWidth - MIN_CENTER_WIDTH);
   const canFitInspector = Boolean(selectedTaskId) && workspaceWidth >= MIN_CENTER_WIDTH + 360;
   const effectiveInspectorW = Math.min(inspectorMax ? INSPECTOR_MAX_WIDTH : INSPECTOR_WIDTH, maxInspector);
@@ -463,9 +473,10 @@ function AgentConversation() {
     if (!live.addAttachment(file, activeLeadId, shownSegment)) throw new Error(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
     const focus = live.getState().focus;
     if (focus?.project !== agentId || (focus.lead ?? null) !== activeLeadId || focus.segment !== shownSegment) return;
-    if (companionOpen && !canFitCompanion) {
+    if (companionSheetOpen) {
       focusAfterRail.current = true;
       setRailChoice(false);
+      return;
     }
     setFocusSignal(value => value + 1);
   }
@@ -488,9 +499,9 @@ function AgentConversation() {
           aria-label={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           title={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
           aria-keyshortcuts="Control+Alt+B Meta+Alt+B" onClick={toggleCompanion}
-          className="inline-flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
           {companionOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          <span className="hidden shell:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
+          <span className="hidden @[800px]/header:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
         </button>, headerActions)}
       {/* Center Primary Conversation Column (strictly >= 420px) */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
@@ -556,7 +567,7 @@ function AgentConversation() {
         ) : null}
 
         {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
-        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] min-w-0 flex-1 flex-col">
+        <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] [@media(height<600px)]:min-h-20 min-w-0 flex-1 flex-col">
         <PageScroll follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
@@ -603,7 +614,7 @@ function AgentConversation() {
             ) : null}
 
             {focused && ready && <EarlierMessages key={location.key} anchor={location.state?.message} />}
-            <div role="log" aria-label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
+            <AttachmentPreviewLog label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
               {writable && summary ? (
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>
               ) : null}
@@ -620,6 +631,11 @@ function AgentConversation() {
                     ))}</div>
                   </details>
                 );
+                // When inline RouterActivity is expanded and already shows ordered live text chunks,
+                // avoid duplicating the flat concatenated streaming draft right below it.
+                if (orderedProcessOwnsLiveText && item.kind === 'reply' && item.liveDraft && !item.attachments?.length) {
+                  return null;
+                }
                 return (
                   <Fragment key={item.key}>
                     <V1MessageItem
@@ -644,7 +660,7 @@ function AgentConversation() {
                       )}
                     />
                     {activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                      ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : null}
+                      ? <div ref={setInlineActivityNode} /> : null}
                   </Fragment>
                 );
               }}</ConversationTranscript> : meta.error ? null : (
@@ -653,12 +669,23 @@ function AgentConversation() {
                   <div className="h-20 w-4/5 rounded-xl bg-[var(--surface-subtle)]" />
                 </div>
               )}
-
-            </div>
+            </AttachmentPreviewLog>
           </div>
         </PageScroll>
         </div>
 
+        {activity && (
+          <RouterActivity
+            key={activity.messageId}
+            {...activity}
+            inline={inlineActivityNode}
+            compact={compactNode}
+            open={activityOpen}
+            onOpenChange={(next) => setActivityOpenState({ turnId: activity.messageId, open: next })}
+            onOrderedTextVisible={setSnapshotOwnsLiveText}
+            onRevoked={() => live.clearRouterSteps(activity.messageId)}
+          />
+        )}
         {/* Bottom Status Callouts (Fatal Router / Remote Lead Offline / Archived) + Composer */}
         {archived ? (
           <div className="flex-none border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3 text-center text-xs text-[var(--fg-secondary)]">
@@ -667,79 +694,12 @@ function AgentConversation() {
         ) : !askedSegment && meta.data?.writable !== false ? (
           <>
             {writable && fatalRouterError ? (
-              <div
-                data-slot="v1-chat-router-stopped"
-                className="mx-auto w-full max-w-[960px] flex-none px-3 pt-1.5 sm:px-5 sm:pt-2"
-              >
-                <div
-                  role="alert"
-                  className="flex max-h-[36dvh] flex-col gap-2 overflow-y-auto rounded-[var(--radius-v1-md)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] sm:flex-row sm:items-start sm:justify-between sm:px-3.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    {isLongRouterError ? (
-                      <details data-slot="v1-chat-router-error-details" className="group/err min-w-0">
-                        <summary className="flex cursor-pointer list-none items-start gap-1.5 text-[var(--state-failed)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-focus)] [&::-webkit-details-marker]:hidden">
-                          <ChevronRight className="mt-0.5 size-3.5 flex-none transition-transform duration-150 group-open/err:rotate-90" aria-hidden="true" />
-                          <span className="min-w-0 flex-1">
-                            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 align-baseline">
-                              {/* i18n-ignore */}
-                              {/breaker_open|BREAKER_OPEN|熔断/i.test(fatalRouterError) ? (
-                                <V1Badge tone="failed">
-                                  <ShieldAlert className="size-3" aria-hidden="true" />
-                                  <span>{t('v1.chat.breakerNoticeBadge')}</span>
-                                </V1Badge>
-                              ) : null}
-                              <span className="font-semibold">{t('v1.chat.routerStoppedTitle')}</span>
-                              <span className="text-[11px] font-medium underline underline-offset-2 group-open/err:hidden">
-                                {t('mach.cli.viewDetails')}
-                              </span>
-                              <span className="hidden text-[11px] font-medium underline underline-offset-2 group-open/err:inline">
-                                {t('common.collapse')}
-                              </span>
-                            </span>
-                            <span className="mt-0.5 line-clamp-1 group-open/err:hidden sm:line-clamp-2 wrap-anywhere">
-                              {routerErrorSummary}
-                            </span>
-                          </span>
-                        </summary>
-                        <div className="mt-1.5 max-h-32 overflow-y-auto rounded-[var(--radius-v1-xs)] border border-[var(--failed-border)] bg-[var(--surface-primary)] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--fg-primary)] whitespace-pre-wrap wrap-anywhere">
-                          {routerErrorDetail}
-                        </div>
-                      </details>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        {/* i18n-ignore */}
-                        {/breaker_open|BREAKER_OPEN|熔断/i.test(fatalRouterError) ? (
-                          <V1Badge tone="failed">
-                            <ShieldAlert className="size-3" aria-hidden="true" />
-                            <span>{t('v1.chat.breakerNoticeBadge')}</span>
-                          </V1Badge>
-                        ) : null}
-                        <span className="font-semibold">{t('v1.chat.routerStoppedTitle')}</span>
-                        <span className="wrap-anywhere">{routerErrorSummary}</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-none flex-wrap items-center gap-2 sm:pt-0.5">
-                    <V1Button
-                      size="xs"
-                      variant="secondary"
-                      className="h-auto min-h-[40px] px-2.5 py-1 sm:min-h-6 sm:px-2 pointer-coarse:min-h-[40px] pointer-coarse:px-3"
-                      disabled={restartingRouter || Boolean(serviceState?.router.restarting)}
-                      onClick={() => void restartRouter()}
-                    >
-                      <RotateCcw className="size-3" aria-hidden="true" />
-                      <span>{t('v1.chat.routerRestartBtn')}</span>
-                    </V1Button>
-                    <Link
-                      to={`/agents/${encodeURIComponent(agentId)}/settings`}
-                      className="inline-flex min-h-[40px] items-center rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium text-[var(--fg-primary)] no-underline hover:underline sm:min-h-6 sm:px-1.5 sm:text-[11px] pointer-coarse:min-h-[40px] pointer-coarse:px-2.5"
-                    >
-                      {t('v1.chat.routerSettingsLink')}
-                    </Link>
-                  </div>
-                </div>
-              </div>
+              <RouterStoppedBanner
+                agentId={agentId}
+                error={fatalRouterError}
+                restarting={restartingRouter || Boolean(serviceState?.router.restarting)}
+                onRestart={() => void restartRouter()}
+              />
             ) : null}
 
             {writable && machineLead && remoteNotice ? (
@@ -765,10 +725,41 @@ function AgentConversation() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
+              activity={writable && activity ? <div ref={setCompactNode} className={inlineVisible ? 'min-w-0 max-[839px]:hidden' : 'min-w-0'} /> : null}
               focusSignal={focusSignal}
-              choice={<ChatChoice key={choiceUrl+shownSegment} url={choiceUrl} topic={shownSegment} initial={modelView}/>}
+              choice={(
+                <ChatChoice
+                  key={JSON.stringify([choiceUrl, shownSegment])}
+                  url={choiceUrl}
+                  topic={shownSegment}
+                  selection={meta.isSuccess && writable ? meta.data.model_selection : undefined}
+                  modelVersion={meta.isSuccess && writable ? meta.data.model_selection_version : undefined}
+                  onCommitted={(next) => {
+                    const current = conversationMetaQuery(agentId, activeLeadId);
+                    client.setQueryData<Conversation>(current.queryKey, (previous) => {
+                      if (!previous || previous.segment !== shownSegment) return previous;
+                      const nextSeg = next.topic ?? previous.segment;
+                      const nextSegments = nextSeg && !previous.segments.some((item) => item.id === nextSeg)
+                        ? [...previous.segments, { id: nextSeg, created_at: new Date().toISOString(), project_id: agentId, seq: previous.segments.length + 1, state: 'current' as const, closed_at: null }]
+                        : previous.segments;
+                      return {
+                        ...previous,
+                        segment: nextSeg,
+                        model_selection: next.selection,
+                        ...(next.model_selection_version === undefined ? {} : { model_selection_version: next.model_selection_version }),
+                        segments: nextSegments,
+                      };
+                    });
+                  }}
+                />
+              )}
               currentSegmentId={shownSegment}
+              expectedModelVersion={writable ? meta.data?.model_selection_version : undefined}
+              onRefreshConflict={async () => {
+                await client.invalidateQueries({ queryKey: ['chat-choice', choiceUrl] });
+                await meta.refetch();
+                live.clearRefused();
+              }}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
               onRequestNewTopic={() => setConfirmNewTopic(true)}
@@ -804,12 +795,18 @@ function AgentConversation() {
         </>
       ) : (
         <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>
-          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => {
-            e.preventDefault();
-            if (focusAfterRail.current) setFocusSignal(n => n + 1);
-            else toggleRef.current?.focus();
-            focusAfterRail.current = false;
-          }}>
+          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0"
+            onEscapeKeyDown={e => {
+              // Another dialog can already have focus while this sheet still owns Escape.
+              const dialog = e.target instanceof Element && e.target.closest('[role="dialog"]');
+              if (e.isComposing || (dialog && !dialog.querySelector('#chat-companion'))) e.preventDefault();
+            }}
+            onCloseAutoFocus={e => {
+              e.preventDefault();
+              if (focusAfterRail.current) setFocusSignal(n => n + 1);
+              else toggleRef.current?.focus();
+              focusAfterRail.current = false;
+            }}>
             <div id="chat-companion" className="h-full">{companion}</div>
           </SheetContent>
         </Sheet>

@@ -10,6 +10,7 @@
 import type { Auth } from '../auth.ts';
 import type { ClaudeLogin } from '../claude-login.ts';
 import type { CodexLogin } from '../codex-login.ts';
+import type { DesktopDevices } from '../desktop-devices.ts';
 import { InputError } from '../errors.ts';
 import { HttpError } from '../http-response.ts';
 import type { Inbounds } from '../inbound.ts';
@@ -45,12 +46,16 @@ export interface CardServices {
   readonly claudeLogin?: LazyService<Pick<ClaudeLogin, 'get'>>;
   readonly codexLogin?: LazyService<Pick<CodexLogin, 'get'>>;
   readonly signIns?: LazyService<Pick<SignIns, 'get'>>;
+  readonly desktopDevices?: LazyService<Pick<DesktopDevices, 'revokeDesktopClient'>>;
+  readonly onDesktopRevoked?: (ev: { installId: string; revokedSessionIds: string[]; revokedMachineId: string | null }) => void;
   readonly log?: (line: string) => void;
 }
 
 export interface CardSubmitOutcome {
   // Handed back once, in the `Cache-Control: no-store` answer, and never persisted.
   readonly one_time_secret?: string;
+  // Transient HTTP cookie-clear hint when the owner revoked their own active session/desktop.
+  readonly clear_session_cookie?: boolean;
 }
 
 export type CardSubmitHandler = (card: ActionCardRecord, payload: Record<string, unknown>, actor: string) => CardSubmitOutcome;

@@ -69,7 +69,9 @@ export function generateReference(site, env) {
         '主机按调用方、来件来源和权限过滤工具发现与执行。下表列出主人回合里负责人和分管的工具集合；Worker 知识访问见 [Wiki 权限](../wiki/)。',
       '', en ? '| Tool | Scope | Action | Required arguments |' : '| 工具 | 作用域 | 操作类型 | 必填参数 |', '| --- | --- | --- | --- |',
       ...project.map(t => '| <span id="' + t.name + '"></span>`' + t.name + '` | `' + t.scope + '` | `' +
-        t.actionKind + '` | ' + (t.required.map(key => '`' + key + '`').join(', ') || '—') + ' |'),
+        t.actionKind + '` | ' + (t.name === 'write_project_file'
+          ? (en ? '`name`, `content` or [`from_artifact`](../../how/trace-run/#reuse-file)' : '`name`、`content` 或 [`from_artifact`](../../how/trace-run/#reuse-file)')
+          : t.required.map(key => '`' + key + '`').join(', ') || '—') + ' |'),
       '', en ? '## Prefer an executor' : '## 优先使用指定执行器', '',
       en ? 'Set `prefer_executor` on `create_task` or `update_task` to try healthy matching logins below the quota threshold in P1, then P2, within the selected tier. If neither slot has a match, normal P1 then P2 selection applies. Disabled entries stay excluded. When proposing changes to enabled slots, carry over the full `off` list from `get_dispatch_policy`.' :
         '在 `create_task` 或 `update_task` 中填写 `prefer_executor`，依次从本档 P1、P2 寻找可用且低于额度阈值的匹配登录。两个槽都没有匹配时，按常规 P1、P2 顺序派发。停用项始终排除。提议调整启用顺序时，请保留 `get_dispatch_policy` 返回的完整 `off` 清单。',

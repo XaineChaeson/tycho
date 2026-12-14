@@ -22,7 +22,7 @@ export function WorkInlineStream({ task }: { task: Task }) {
   const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
 
   return (
-    <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs">
+    <div data-slot="v1-inline-stream" className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
         <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
         {site.failures > 0 ? (

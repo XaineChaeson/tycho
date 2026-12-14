@@ -6,7 +6,7 @@ import type { Adapter, AmbientPolicy, Launch, ModelInfo, NormalizedEvent, Readin
 import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
-import { dshNativeRouterBridge } from './dsh-lead.ts';
+import { dshLeadDrivers } from './dsh-lead.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { join } from 'node:path';
@@ -480,8 +480,12 @@ export const dshAdapter: Adapter = {
   // Recorded on rc.5: ACP discards the provider's AUTH / QUOTA / RATE_LIMIT codes,
   // SDK has no per-turn cancellation, and headless exits after each task.
   // See tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json.
-  canRoute: false,
-  nativeRouterBridge: dshNativeRouterBridge,
+  roles: { worker: true, review: true, lead: false, sideAsk: false },
+  // No live routes or production qualification. The isolated harness binds its own relay.
+  ...dshLeadDrivers([]),
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: false },
+  get canRoute() { return this.roles.lead && this.lead != null; },
+  tierFileName: 'tier.patch.yml',
   routerSteer: {
     supported: false,
     reason: 'dsh 只接派发任务。ACP 无法区分登录失败、额度用完和临时限流，也不接受同一会话的并发提示；SDK 无法取消单轮。',
@@ -544,6 +548,8 @@ export const dshAdapter: Adapter = {
   memory: { scope: 'unknown', why: 'dsh 的档位和机器上的 profile 能插入任何插件，有没有跨任务的记忆确认不了' },
   // A tier is a patch list; the form edits the `agent-default-model` entry's provider,
   // model and reasoning effort, and leaves every other entry and setting as it was.
+  usage: { cumulativeOnResume: false },
+  identity: { groupingPolicy: 'route_strict' },
   tierForm: { ...PATCH_LIST, fields: ['provider', 'model', 'effort'], efforts: TIER_EFFORTS },
   // Both tiers are the empty text: a patch that writes a strength alone replaces the whole
   // `config`, and with it the provider and model the machine is configured for. So an adopted

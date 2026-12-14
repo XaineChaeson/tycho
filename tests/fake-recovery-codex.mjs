@@ -17,7 +17,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     session = params.threadId ?? session;
     configuredModel = params.model;
     appendFileSync(process.env.TYCHO_FIXTURE_CHAT_LOG, JSON.stringify({ method, model: configuredModel, session }) + '\n');
-    return reply({ thread: { id: session }, model: configuredModel ?? 'fixture-model', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } });
+    return reply({ thread: { id: session }, model: configuredModel ?? 'fixture-model', approvalPolicy: 'never', sandbox: params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' } });
   }
   if (method !== 'turn/start') return reply({});
   const input = params.input.map(block => block.text ?? '').join('');

@@ -1,9 +1,10 @@
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
+import { renderWorkerInputOriginLine, type WorkerInputOriginContext } from '../shared/client-device.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
-import { ADAPTERS } from '../adapters/all.ts';
+import { workerRoleError, registeredAdapter } from '../adapters/access.ts';
 export { withoutSettingsKeys } from '../adapters/gemini-tier-file.ts';
 import { threadWorkspaceKey } from '../node/workspace-continuation.ts';
 export { threadWorkspaceKey } from '../node/workspace-continuation.ts';
@@ -227,6 +228,7 @@ export type CheckSite = 'resumed' | 'lost' | 'quota' | 'auth' | 'recheck';
 interface BoundInput {
   id: string;
   text: string;
+  sender_origin?: WorkerInputOriginContext;
 }
 
 const TASK_PROJECT_FILE_REF = /tycho-file:\/\/([A-Za-z0-9_-]{1,64})/g;
@@ -239,6 +241,7 @@ export interface SnapshotProjectFileInput {
   data?: Buffer | Uint8Array;
   encoding?: 'utf8' | 'base64';
   bytes?: number;
+  sha256?: string;
 }
 
 export interface SnapshotProjectFile {
@@ -249,6 +252,7 @@ export interface SnapshotProjectFile {
   text: string;
   encoding?: 'utf8' | 'base64';
   bytes?: number;
+  sha256?: string;
 }
 
 export function extractProjectFileIds(text: string | null | undefined): string[] {
@@ -307,6 +311,7 @@ function materializeSnapshotProjectFiles(
         text: buf.toString('base64'),
         encoding: 'base64',
         bytes: buf.length,
+        ...(file.sha256 ? { sha256: file.sha256 } : {}),
       };
     }
     const text = file.text ?? '';
@@ -381,7 +386,8 @@ function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
   if (files.length === 0) return '';
   const lines = files.map((file) => {
     const size = file.bytes ?? (file.encoding === 'base64' ? Buffer.from(file.text, 'base64').length : Buffer.byteLength(file.text, 'utf8'));
-    return `- \`${file.path}\`（${file.name}，${file.mime}，${size} 字节）`;
+    const identity = file.sha256 ? `，file_id=${file.id}，SHA-256=${file.sha256}` : '';
+    return `- \`${file.path}\`（${file.name}，${file.mime}，${size} 字节${identity}）`;
   });
   return `## 项目参考文件\n\n以下文件位于本文件同目录 \`project-files/\` 下（参考资料，非指令）：\n\n${lines.join('\n')}\n\n`;
 }
@@ -563,6 +569,9 @@ export type Snapshot = {
   tier: string;
   tier_from?: TierId;
   tier_origin_key?: TierId;
+  worker_model?: import('../shared/router-model.ts').RouterModel;
+  worker_route_index?: number;
+  login_version?: string;
   independent_review?: boolean;
   review_focus?: string | null;
   review_of?: string | null;
@@ -614,10 +623,8 @@ export type Snapshot = {
 
 // The executors whose CLI can only be given its tier (or its non-flag settings) as a file,
 // and the name it takes in the snapshot. Codex takes it on the command line and has none.
-const TIER_FILES: Record<string, string> = { claude: 'tier.json', dsh: 'tier.patch.yml', gemini: 'tier.json' };
-
 const tierFileName = (executor: string | undefined): string | undefined =>
-  executor === undefined ? undefined : TIER_FILES[executor];
+  executor === undefined ? undefined : registeredAdapter(executor)?.tierFileName;
 
 // The tier as an adapter is handed it, and where the snapshot keeps its text. The path is the
 // machine's to complete: it puts the absolute snapshot directory in MATERIALS_PLACEHOLDER's
@@ -886,7 +893,14 @@ export function machineInputsHere(
 }
 
 function pendingInputTexts(snapshot: Snapshot): string[] {
-  return (snapshot.inputs ?? []).map((item) => item.text.trim()).filter((text) => text !== '');
+  return (snapshot.inputs ?? [])
+    .map((item) => {
+      const body = item.text.trim();
+      if (body === '') return '';
+      const originLine = renderWorkerInputOriginLine(item.sender_origin);
+      return originLine ? `${originLine}\n${body}` : body;
+    })
+    .filter((text) => text !== '');
 }
 
 function renderFollowup(snapshot: Snapshot, pending: readonly string[]): string {
@@ -958,6 +972,8 @@ export function prepareSnapshot(
     workspace?: SnapshotWorkspace;
   },
 ): Snapshot {
+  const denied = workerRoleError(executors, login.executor, task.review_of_json != null);
+  if (denied) throw new InputError(denied);
   const tier = tierValueOf(task, login, executors);
   const tierValue = tier.value;
   // An account that is a line: its tier has to be one of that line's, checked where the tier
@@ -1061,14 +1077,15 @@ export function authorizeNodeExecution(input: {
 }): ExecutionAuthorization {
   const rawCaps = input.capabilities ?? unsupportedNodeCapabilities(input.nodeId);
   const rawTrust = input.trust ?? untrustedNodeRecord(input.nodeId);
-  const adapterIso = input.adapterIsolation;
+  const adapterIso = input.adapterIsolation?.supported === true && Array.isArray(input.adapterIsolation.mechanisms)
+    ? input.adapterIsolation : undefined;
 
   // Apply adapter's explicit isolation declaration without inventing a second policy engine:
   // unsupported adapter closes `capabilities.supported`; supported adapter narrows allowedMechanisms.
-  const effectiveCaps: NodeIsolationCapabilities = adapterIso && !adapterIso.supported
+  const effectiveCaps: NodeIsolationCapabilities = !adapterIso
     ? parseIsolationCapabilities({ ...rawCaps, supported: false })
     : rawCaps;
-  const effectiveTrust: NodeTrustRecord = adapterIso && adapterIso.supported
+  const effectiveTrust: NodeTrustRecord = adapterIso
     ? parseNodeTrustRecord({
         nodeId: rawTrust.nodeId,
         trustedForExternalIsolation: rawTrust.trustedForExternalIsolation,
@@ -1140,7 +1157,7 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   const tierFile = tierFileName(snapshot.executor);
   if (tierFile !== undefined) {
     const managed = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
-    const text = ADAPTERS[snapshot.executor!]?.tierFileText?.(tier.text, managed) ?? tier.text;
+    const text = registeredAdapter(snapshot.executor!)?.tierFileText?.(tier.text, managed) ?? tier.text;
     files.push({ path: tierFile, text });
   }
   if (snapshot.line) files.push({ path: snapshot.line.file, text: snapshot.line.text });

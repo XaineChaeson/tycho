@@ -11,7 +11,8 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ADAPTERS } from '../adapters/all.ts';
+import { withFakeAdapters } from './wp2-fixture.ts';
+import { ADAPTERS, executorIsolationCapability } from '../adapters/access.ts';
 import {
   authorizeNodeExecution,
   unsupportedNodeCapabilities,
@@ -840,6 +841,13 @@ test('authorizeNodeExecution closes isolated path when adapter declares unsuppor
     assert.ok(decision.reasons.includes('CAPABILITIES_UNSUPPORTED'));
   }
 
+  for (const adapterIsolation of [null, undefined]) {
+    const denied = authorizeNodeExecution({
+      request: req, nodeId: 'node-1', capabilities: caps, trust: nodeTrust, adapterIsolation, now: clock.now,
+    });
+    assert.equal(denied.decision, 'suspend_unisolated');
+  }
+
   // Supported adapter with disjoint mechanism refuses with MECHANISM_NOT_ALLOWED.
   const disjoint = authorizeNodeExecution({
     request: req,
@@ -887,4 +895,18 @@ test('authorizeNodeExecution closes isolated path when adapter declares unsuppor
   assert.ok(legacy.reasons.includes('CAPABILITIES_UNSUPPORTED'));
   assert.equal(unsupportedNodeCapabilities('legacy-node').supported, false);
   assert.equal(untrustedNodeRecord('legacy-node').trustedForExternalIsolation, false);
+});
+
+test('C-01/02/04 a fresh trusted sandbox still needs an explicit adapter grant', async () => {
+  await withFakeAdapters(async () => {
+    const request = parseExecutionRequestSnapshot(snapshot({ hasTypedQueryFallback: false }));
+    const capabilitiesNow = parseIsolationCapabilities(capabilities());
+    for (const executor of ['fake-full', 'fake-worker-only', 'unknown-unregistered-exec']) {
+      const auth = authorizeNodeExecution({
+        request, nodeId: 'node-1', capabilities: capabilitiesNow, trust: parseNodeTrustRecord(trust()),
+        adapterIsolation: executorIsolationCapability(executor), now: virtualClock().now,
+      });
+      assert.equal(auth.decision, executor === 'fake-full' ? 'isolated_native_readonly' : 'suspend_unisolated');
+    }
+  });
 });

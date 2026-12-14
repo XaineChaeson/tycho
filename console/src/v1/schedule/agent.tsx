@@ -167,7 +167,7 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
                   <p className="mt-2 text-sm">{localTime(wake.wake_at,locale)} · {zone}</p>
                   <p className="my-2 whitespace-pre-wrap break-words text-sm text-[var(--fg-secondary)]">{wake.reason}</p>
                   <div className="flex flex-wrap gap-2">
-                    <V1Button size="sm" disabled={busy} onClick={()=>void act(()=>post('/api/tasks/'+encodeURIComponent(wake.id)+'/continue',{note:t('schedule.wakeNow')}),true)}>{t('schedule.wakeNow')}</V1Button>
+                    <V1Button size="sm" disabled={busy} onClick={()=>void act(()=>post('/api/tasks/'+encodeURIComponent(wake.id)+'/continue',{note:t('schedule.wakeNow'),...(wake.worker_model_version===undefined?{}:{expected_model_version:wake.worker_model_version})}),true)}>{t('schedule.wakeNow')}</V1Button>
                     <V1Button size="sm" disabled={busy} onClick={()=>void act(()=>post('/api/tasks/'+encodeURIComponent(wake.id)+'/hold',{reason:''}),true)}>{t('schedule.hold')}</V1Button>
                   </div></>}
               </article>}

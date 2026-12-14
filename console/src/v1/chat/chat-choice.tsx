@@ -1,22 +1,34 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, History, RotateCcw, X } from 'lucide-react';
+// Shared model-choice presentation shell (`ChoicePanel` + `ModelChoiceShell` + `TopicHistory`),
+// delegating state/IO to `useChatModelChoice` (Lead/topic chat) or `useTaskModelChoice` (Worker tasks).
+import { useQuery } from '@tanstack/react-query';
+import { Check, ChevronDown, History, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { Dialog, Popover } from 'radix-ui';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import type { RouterModel, RouterModelView } from '@shared/router-model';
-import { api, messageOf, post, put } from '@/lib/api';
+import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
+type ModelGroup = NonNullable<RouterModelView['groups']>[number];
+import { messageOf, post } from '@/lib/api';
+import { respectCurrentFocus } from '@/components/ui/dialog';
 import { useI18n } from '@/lib/i18n';
-import { PAGE } from '@/lib/queries';
 import type { Conversation } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
+import { useChatModelChoice } from './use-chat-model-choice';
+import {
+  formatWorkerModel,
+  useTaskModelChoice,
+  type ActiveWorkerRoundView,
+  type WorkerChoiceContext,
+} from './use-task-model-choice';
+
+export { formatWorkerModel, type WorkerChoiceContext };
 
 export const chatChoiceUrl = (project: string, lead: string | null) =>
   '/api/projects/' + encodeURIComponent(project) + '/chat-model' + (lead ? '?lead=' + encodeURIComponent(lead) : '');
 
 const option =
-  'flex min-h-9 items-center gap-2 rounded-md px-2.5 py-2 text-left wrap-anywhere hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] aria-pressed:bg-[var(--surface-subtle)] aria-pressed:text-[var(--accent)] pointer-coarse:min-h-11';
+  'flex min-h-9 items-center gap-2 rounded-md px-2.5 py-2 text-left wrap-anywhere hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] aria-pressed:bg-[var(--surface-subtle)] aria-pressed:text-[var(--accent)] max-sm:min-h-11 pointer-coarse:min-h-11';
 const panel =
-  'z-[70] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
+  'z-[70] overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--fg-primary)] shadow-dialog';
 
 function ChoicePanel({
   open,
@@ -32,6 +44,13 @@ function ChoicePanel({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  // Native task sheets make body portals inert, including tablet popovers.
+  const [container, setContainer] = useState<HTMLDialogElement | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  function changeOpen(next: boolean) {
+    if (next) setContainer(button.current?.closest('dialog') ?? null);
+    onOpenChange(next);
+  }
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 639px)');
@@ -39,41 +58,44 @@ function ChoicePanel({
     mq.addEventListener('change', change);
     return () => mq.removeEventListener('change', change);
   }, []);
-  if (mobile)
+  if (mobile) {
     return (
-      <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[69] bg-overlay" />
+      <Dialog.Root open={open} onOpenChange={changeOpen}>
+        <Dialog.Trigger asChild ref={button}>{trigger}</Dialog.Trigger>
+        <Dialog.Portal container={container}>
+          <Dialog.Overlay className="fixed inset-0 z-[69] overflow-hidden overscroll-contain bg-overlay" />
           <Dialog.Content
+            onCloseAutoFocus={respectCurrentFocus}
             aria-describedby={undefined}
             className={
               panel +
-              ' fixed inset-x-0 bottom-0 max-h-[82dvh] rounded-b-none px-3 pb-[max(1rem,env(safe-area-inset-bottom))]'
+              ' fixed inset-x-0 bottom-0 flex max-h-[82dvh] flex-col overflow-hidden rounded-b-none px-3 pb-[max(1rem,env(safe-area-inset-bottom))]'
             }
           >
-            <div className="flex items-center justify-between pl-2">
+            <div className="flex shrink-0 items-center justify-between pl-2">
               <Dialog.Title className="font-semibold">{title}</Dialog.Title>
-              <Dialog.Close className={option} aria-label={t('common.close')}>
+              <Dialog.Close className={option + ' size-11 shrink-0 justify-center'} aria-label={t('common.close')}>
                 <X size={18} aria-hidden />
               </Dialog.Close>
             </div>
-            {children}
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-0.5">{children}</div>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
     );
+  }
   return (
-    <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
-      <Popover.Portal>
+    <Popover.Root open={open} onOpenChange={changeOpen}>
+      <Popover.Trigger asChild ref={button}>{trigger}</Popover.Trigger>
+      <Popover.Portal container={container}>
         <Popover.Content
+          onCloseAutoFocus={respectCurrentFocus}
           side="top"
           align="start"
           sideOffset={8}
           collisionPadding={12}
           aria-label={title}
-          className={panel + ' max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)]'}
+          className={panel + ' overflow-y-auto max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)]'}
         >
           {children}
         </Popover.Content>
@@ -82,141 +104,354 @@ function ChoicePanel({
   );
 }
 
-export function ChatChoice({ url, topic, initial }: { url: string; topic?: string | null; initial?: RouterModelView }) {
+function revealEfforts(el: HTMLFieldSetElement | null) {
+  el?.scrollIntoView({ block: 'nearest' });
+}
+
+interface ModelChoiceShellProps {
+  mode: 'chat' | 'task';
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  ready: boolean;
+  pending: boolean;
+  title: string;
+  label: string;
+  groups: readonly ModelGroup[];
+  group: ModelGroup | undefined;
+  chosen: ModelOption | undefined;
+  marked: ModelOption | undefined;
+  expanded: ModelOption | undefined;
+  onBrowse: (next: { executor: string; model?: ModelOption } | undefined) => void;
+  onSelect: (value: RouterModel | null) => Promise<void>;
+  effortSelected: (model: ModelOption, effort: string) => boolean;
+  notice: string | null;
+  resetDisabled: boolean;
+  resetPressed: boolean | undefined;
+  // Chat-only recovery controls
+  savedLabel?: string;
+  recover?: boolean;
+  checking?: boolean;
+  action?: 'machine' | 'catalog';
+  onRecheck?: () => void;
+  // Worker-task effective round context
+  workerContext?: WorkerChoiceContext;
+  activeRound?: ActiveWorkerRoundView | null;
+  roundDiffers?: boolean;
+  roundNoticeText?: string | null;
+}
+
+function ModelChoiceShell({
+  mode,
+  open,
+  onOpenChange,
+  ready,
+  pending,
+  title,
+  label,
+  groups,
+  group,
+  chosen,
+  marked,
+  expanded,
+  onBrowse,
+  onSelect,
+  effortSelected,
+  notice,
+  resetDisabled,
+  resetPressed,
+  savedLabel = '',
+  recover = false,
+  checking = false,
+  action,
+  onRecheck,
+  workerContext,
+  activeRound = null,
+  roundDiffers = false,
+  roundNoticeText = null,
+}: ModelChoiceShellProps) {
   const { t } = useI18n();
-  const client = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [browse, setBrowse] = useState('');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
-  const queryKey = ['chat-choice', url, topic];
-  const query = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => api<RouterModelView>(url, { signal }),
-    enabled: open || topic === undefined,
-    retry: false,
-  });
-  const view = query.data ?? initial;
-  const selection = view?.selection;
-  const current = selection?.executor ?? view?.executor;
-  const label =
-    [current, view?.requested?.model, view?.requested?.effort]
-      .filter(Boolean)
-      .map((x) => humanizeDisplayPath(x!))
-      .join(' · ') || t('router.choice.default');
-  const groups = view?.groups ?? [];
-  const group = groups.find((g) => g.executor === (browse || current)) ?? groups[0];
-  const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
-  const title = t('chat.pick');
-  async function select(value: RouterModel | null) {
-    if (pending) return;
-    setPending(true);
-    setError('');
-    try {
-      const next = await put<RouterModelView>(url, { topic, selection: value });
-      await client.cancelQueries({ queryKey });
-      client.setQueryData(queryKey, next);
-      setOpen(false);
-      void client.invalidateQueries({ queryKey: [PAGE, 'conversation'] });
-    } catch (err) {
-      setError(messageOf(err));
-      void query.refetch();
-    } finally {
-      setPending(false);
-    }
+  const isTask = mode === 'task';
+
+  function effortOptions(model: ModelOption) {
+    return (
+      <fieldset ref={expanded ? revealEfforts : undefined} className="flex min-w-0 flex-wrap gap-1 py-2">
+        <legend className="w-full border-t border-[var(--border-subtle)] px-2.5 pt-2 text-xs wrap-anywhere text-[var(--fg-secondary)]">
+          {expanded ? t('chat.chooseEffortFor', { model: humanizeDisplayPath(model.id) }) : t('router.choice.effort')}
+        </legend>
+        {model.efforts?.map((effort) => (
+          <button
+            key={effort}
+            type="button"
+            className={option}
+            aria-pressed={effortSelected(model, effort)}
+            onClick={() => void onSelect({ executor: group!.executor, model: model.id, effort })}
+          >
+            {effort}
+          </button>
+        ))}
+      </fieldset>
+    );
   }
-  return (
+
+  const panelNode = (
     <ChoicePanel
       open={open}
       title={title}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setBrowse('');
-        setError('');
-      }}
+      onOpenChange={onOpenChange}
       trigger={
         <button
           type="button"
+          disabled={!ready}
           aria-label={title + ' · ' + label}
-          title={label}
-          className="inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 pointer-coarse:min-h-10"
+          title={workerContext ? `${t('chat.taskNextPrefix')} · ${label}` : label}
+          className={
+            workerContext
+              ? 'inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] max-sm:min-h-11 pointer-coarse:min-h-11'
+              : 'inline-flex min-h-8 max-w-[min(56vw,20rem)] min-w-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] pointer-coarse:min-h-10'
+          }
         >
+          {workerContext ? (
+            <span className="shrink-0 font-normal text-[var(--fg-secondary)]">{`${t('chat.taskNextPrefix')} · `}</span>
+          ) : null}
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
         </button>
       }
     >
-      <p className="px-2.5 py-2 text-xs text-[var(--fg-secondary)]">{t('chat.apply')}</p>
-      <fieldset disabled={pending} className="min-w-0">
-        {groups.length > 1 && (
-          <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
-            {groups.map((g) => (
-              <button
-                type="button"
-                key={g.executor}
-                className={option}
-                aria-pressed={group === g}
-                onClick={() => setBrowse(g.executor)}
-              >
-                {g.executor}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="grid min-w-0 gap-0.5 py-1">
-          {group?.models.map((m) => (
-            <button
-              key={m.id}
-              className={option + ' justify-between'}
-              type="button"
-              aria-pressed={m === chosen}
-              onClick={() => void select({ executor: group.executor, model: m.id })}
+      {open && (
+        <fieldset disabled={pending} className="min-w-0">
+          {!recover && !checking && (
+            <p className="px-2.5 py-2 text-xs leading-relaxed text-[var(--fg-secondary)]">
+              {workerContext ? t(activeRound && !activeRound.locked ? 'chat.taskApplyUnlocked' : 'chat.taskApply') : t('chat.apply')}
+            </p>
+          )}
+          {workerContext && (activeRound || (workerContext.queuedInputCount ?? 0) > 0) ? (
+            <dl
+              data-slot="worker-effect-summary"
+              className="mx-1 mb-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2 text-xs leading-5"
             >
-              {humanizeDisplayPath(m.id)}
-              {m === chosen && <Check size={15} aria-hidden />}
-            </button>
-          ))}
-        </div>
-        {!!chosen?.efforts?.length && (
-          <div className="border-t border-[var(--border-subtle)] py-2">
-            <p className="px-2.5 py-1 text-xs text-[var(--fg-secondary)]">{t('router.choice.effort')}</p>
-            <div className="flex flex-wrap gap-1">
-              {chosen.efforts.map((effort) => (
+              {activeRound ? (
+                <>
+                  <dt className="text-[var(--fg-secondary)]">{activeRound.summaryLabel}</dt>
+                  <dd className="min-w-0 font-medium wrap-anywhere text-[var(--fg-primary)]">{activeRound.label}</dd>
+                </>
+              ) : null}
+              {(workerContext.queuedInputCount ?? 0) > 0 ? (
+                <>
+                  <dt className="text-[var(--fg-secondary)]">{t('chat.taskSummaryQueuedInputs')}</dt>
+                  <dd className="min-w-0 wrap-anywhere text-[var(--fg-primary)]">
+                    {t('chat.taskSummaryQueuedInputsCount', { count: workerContext.queuedInputCount! })}
+                  </dd>
+                </>
+              ) : null}
+              <dt className="text-[var(--fg-secondary)]">{t('chat.taskSummaryNext')}</dt>
+              <dd className="min-w-0 font-medium wrap-anywhere text-[var(--fg-primary)]">{label}</dd>
+            </dl>
+          ) : null}
+          {!isTask && (
+            <div className="grid min-w-0 gap-2 px-2.5 py-2 text-sm leading-normal wrap-anywhere">
+              {(recover || checking) && savedLabel && <p className="font-medium text-balance">{t('chat.saved', { value: savedLabel })}</p>}
+              <div role="status" className="text-[var(--fg-secondary)]">{notice}</div>
+              {(recover || checking) && onRecheck && (
                 <button
-                  key={effort}
                   type="button"
-                  className={option}
-                  aria-pressed={effort === view?.requested.effort}
-                  onClick={() => void select({ executor: group!.executor, model: chosen.id, effort })}
+                  className={option + ' min-h-11 w-fit bg-[var(--cta-bg)] font-medium text-[var(--cta-fg)] hover:bg-[var(--cta-hover)]'}
+                  aria-disabled={checking}
+                  onClick={onRecheck}
                 >
-                  {effort}
+                  <RefreshCw size={15} aria-hidden />
+                  {t(action === 'machine' ? 'chat.probe' : action === 'catalog' ? 'chat.catalogCheck' : 'chat.recheck')}
+                </button>
+              )}
+            </div>
+          )}
+          {groups.length > 1 && (
+            <div className="flex flex-wrap gap-1 border-b border-[var(--border-subtle)] pb-2">
+              {groups.map((g) => (
+                <button
+                  type="button"
+                  key={g.executor}
+                  className={option}
+                  aria-pressed={group === g}
+                  onClick={() => onBrowse({ executor: g.executor })}
+                >
+                  {g.executor}
                 </button>
               ))}
             </div>
+          )}
+          <div className="grid min-w-0 gap-0.5 py-1">
+            {group?.models.map((m) => (
+              <Fragment key={m.id}>
+                <button
+                  className={option + ' justify-between'}
+                  type="button"
+                  aria-pressed={m === marked}
+                  aria-expanded={m.requiresEffort && m === expanded}
+                  onClick={() => {
+                    if (m.requiresEffort) onBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
+                    else void onSelect({ executor: group.executor, model: m.id });
+                  }}
+                >
+                  {humanizeDisplayPath(m.id)}
+                  {m === marked && <Check size={15} aria-hidden />}
+                  {m.requiresEffort && (
+                    <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
+                      {t('chat.chooseEffort')}
+                      <ChevronDown size={14} className={m === expanded ? 'rotate-180' : ''} aria-hidden />
+                    </span>
+                  )}
+                </button>
+                {m === expanded && effortOptions(m)}
+              </Fragment>
+            ))}
           </div>
-        )}
-        <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">
-          {pending || query.isFetching
-            ? t('common.loading')
-            : error || query.error || view?.problem
-              ? humanizeDisplayPath(error || view?.problem || messageOf(query.error))
-              : !group
-                ? t('chat.empty')
-                : selection?.effort
-                  ? t('chat.effortReset')
-                  : null}
-        </div>
-        <button
-          className={option + ' mt-1 w-full text-[var(--accent)]'}
-          type="button"
-          onClick={() => void select(null)}
-        >
-          <RotateCcw size={14} aria-hidden />
-          {t('chat.reset')}
-        </button>
-      </fieldset>
+          {!expanded && !!chosen?.efforts?.length && effortOptions(chosen)}
+          {isTask && notice && (
+            <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">{notice}</div>
+          )}
+          <button
+            className={option + ' mt-1 w-full ' + (recover || checking ? 'text-[var(--fg-secondary)]' : 'text-[var(--accent)]')}
+            type="button"
+            disabled={resetDisabled}
+            aria-pressed={resetPressed}
+            onClick={() => void onSelect(null)}
+          >
+            <RotateCcw size={14} aria-hidden />
+            {t('chat.reset')}
+          </button>
+        </fieldset>
+      )}
     </ChoicePanel>
   );
+
+  if (!workerContext) return panelNode;
+  return (
+    <div data-slot="worker-choice-bar" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {panelNode}
+      {activeRound && roundNoticeText ? (
+        <span
+          data-slot="worker-round-effect"
+          data-differs={roundDiffers ? 'true' : 'false'}
+          data-locked={activeRound.locked ? 'true' : 'false'}
+          role={roundDiffers ? 'status' : undefined}
+          className={
+            roundDiffers
+              ? 'inline-flex max-w-full min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 text-xs leading-5 text-[var(--fg-primary)]'
+              : 'min-w-0 px-1 text-xs leading-5 text-[var(--fg-secondary)]'
+          }
+        >
+          <span className="truncate">{roundNoticeText}</span>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function TopicChatChoice({
+  url,
+  topic,
+  selection,
+  modelVersion,
+  onCommitted,
+  initial,
+}: {
+  url: string;
+  topic: string | null;
+  selection?: RouterModel | null;
+  modelVersion?: number;
+  onCommitted?: (next: RouterModelView) => void;
+  initial?: RouterModelView;
+}) {
+  const state = useChatModelChoice({ url, topic, savedProp: selection, modelVersion, onCommitted, initial });
+  return (
+    <ModelChoiceShell
+      mode="chat"
+      open={state.open}
+      onOpenChange={state.handleOpenChange}
+      ready={state.ready}
+      pending={state.pending}
+      title={state.title}
+      label={state.label}
+      savedLabel={state.savedLabel}
+      groups={state.groups}
+      group={state.group}
+      chosen={state.chosen}
+      marked={state.marked}
+      expanded={state.expanded}
+      onBrowse={state.setBrowse}
+      onSelect={state.select}
+      effortSelected={state.effortSelected}
+      notice={state.notice}
+      resetDisabled={state.resetDisabled}
+      resetPressed={state.resetPressed}
+      recover={state.recover}
+      checking={state.checking}
+      action={state.action}
+      onRecheck={state.recheck}
+    />
+  );
+}
+
+function TaskChatChoice({
+  url,
+  initial,
+  workerContext,
+}: {
+  url: string;
+  initial?: RouterModelView;
+  workerContext?: WorkerChoiceContext;
+}) {
+  const state = useTaskModelChoice({ url, initial, workerContext });
+  return (
+    <ModelChoiceShell
+      mode="task"
+      open={state.open}
+      onOpenChange={state.handleOpenChange}
+      ready={state.ready}
+      pending={state.pending}
+      title={state.title}
+      label={state.label}
+      groups={state.groups}
+      group={state.group}
+      chosen={state.chosen}
+      marked={state.marked}
+      expanded={state.expanded}
+      onBrowse={state.setBrowse}
+      onSelect={state.select}
+      effortSelected={state.effortSelected}
+      notice={state.notice}
+      resetDisabled={state.resetDisabled}
+      resetPressed={state.resetPressed}
+      workerContext={workerContext}
+      activeRound={state.activeRound}
+      roundDiffers={state.roundDiffers}
+      roundNoticeText={state.roundNoticeText}
+    />
+  );
+}
+
+export function ChatChoice({
+  url,
+  topic,
+  selection,
+  modelVersion,
+  onCommitted,
+  initial,
+  workerContext,
+}: {
+  url: string;
+  topic?: string | null;
+  selection?: RouterModel | null;
+  modelVersion?: number;
+  onCommitted?: (next: RouterModelView) => void;
+  initial?: RouterModelView;
+  workerContext?: WorkerChoiceContext;
+}) {
+  if (topic === undefined) {
+    return <TaskChatChoice url={url} initial={initial} workerContext={workerContext} />;
+  }
+  return <TopicChatChoice url={url} topic={topic} selection={selection} modelVersion={modelVersion} onCommitted={onCommitted} initial={initial} />;
 }
 
 export function TopicHistory({ meta, select }: { meta: Conversation; select: (id: string, message?: string) => void }) {

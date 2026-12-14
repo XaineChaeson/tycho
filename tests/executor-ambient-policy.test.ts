@@ -11,9 +11,10 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeShim } from './wp2-lead-shim.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -87,7 +88,7 @@ if (mode === 'app-server') {
     let m; try { m = JSON.parse(line); } catch { return; }
     if (m.id === undefined) return;
     let result = {};
-    if (m.method === 'thread/start' || m.method === 'thread/resume') result = { thread: { id: 'ambient-thread' } };
+    if (m.method === 'thread/start' || m.method === 'thread/resume') result = { thread: { id: 'ambient-thread' }, sandbox: { type: 'readOnly', networkAccess: false } };
     if (m.method === 'config/read') result = { config: { mcp_servers: {} } };
     if (m.method === 'mcpServerStatus/list') result = { data: [] };
     process.stdout.write(JSON.stringify({ id: m.id, result }) + '\\n');
@@ -102,34 +103,6 @@ if (mode === 'app-server') {
   await import(process.env.AMBIENT_PLAY_MODULE);
 }
 `;
-
-// The npm cmd-shim signature node/launch.ts recognizes, so a lead turn finds this `claude` on PATH.
-// The stand-in beside it is named as it is written, so the shim never carries a second copy.
-function writeShim(dir: string, name: string, script: string): void {
-  if (process.platform === 'win32') {
-    writeFileSync(join(dir, `${name}.cmd`), [
-      '@ECHO off',
-      'GOTO start',
-      ':find_dp0',
-      'SET dp0=%~dp0',
-      'EXIT /b',
-      ':start',
-      'SETLOCAL',
-      'CALL :find_dp0',
-      'IF EXIST "%dp0%\\node.exe" (',
-      '  SET "_prog=%dp0%\\node.exe"',
-      ') ELSE (',
-      '  SET "_prog=node"',
-      ')',
-      `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${relative(dir, script)}" %*`,
-      '',
-    ].join('\r\n'));
-  } else {
-    const sh = join(dir, name);
-    writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-    chmodSync(sh, 0o755);
-  }
-}
 
 // 一份 0.172.0 的 chats 租约：托管登录一侧用它走 cli_auth_credentials_store="file" 那条路。
 // 租约里本来就没有 refresh_token（下发到机器上的那份从不带）。
@@ -397,7 +370,7 @@ test('机器上的负责人回合：Claude 一样按声明剥环境，并按共�
   // The one shape both a Host Router and this turn are started with (adapters/claude.ts).
   assert.equal(seen.argv[seen.argv.indexOf('--settings') + 1], join(dataDir, 'lead-turns', 'tier-turn-ambient.json'));
   assert.deepEqual(seen.argv.slice(-2), ['--session-id', 'ambient-marker']);
-  assert.equal(seen.argv[seen.argv.indexOf('--disallowedTools') + 1], 'Bash,Edit,Write,NotebookEdit', '只读的一轮说清不许动什么');
+  assert.equal(seen.argv[seen.argv.indexOf('--disallowedTools') + 1], 'Bash,Edit,Write,NotebookEdit,PowerShell,MultiEdit', '只读的一轮说清不许动什么');
   assert.equal(seen.argv[seen.argv.indexOf('--append-system-prompt') + 1], 'sys');
 });
 

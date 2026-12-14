@@ -1,4 +1,4 @@
-import { routerAccountName } from '../router-accounts.ts';
+import { routerAccountName, validateProjectRouter } from '../router-accounts.ts';
 // Wave B2: a project's dispatch configuration — the slots and login order per tier, the Router
 // binding, and the range of permanent machines. L2 `project.machines.update` is the one action an
 // Agent may never auto-apply (scripts/check-architecture.ts enforces the declaration too).
@@ -157,7 +157,7 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
       const rawTier = nested ? nested.tier : (raw.tier === undefined ? null : raw.tier);
       const account = rawAccount === null || rawAccount === undefined || rawAccount === '' ? null : String(rawAccount).trim();
       const tier = rawTier === null || rawTier === undefined || rawTier === '' ? null : rawTier as TierId;
-      if (account !== null && !routerAccountName(ctx.ledger, ctx.logins, account, project.id)) throw new InputError(`找不到负责人账号：${account}`);
+      validateProjectRouter(ctx.ledger, ctx.logins, project.id, account);
       if (tier !== null && !isTierId(tier)) throw new InputError(`不认识的负责人档位：${String(tier)}`);
       if (account === null && tier !== null) throw new InputError('沿用服务默认负责人时也沿用它的档位');
       const beforeText = formatRouterBinding(project.router_account, project.router_tier as TierId | null, ctx.resolver);
@@ -177,9 +177,14 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
         after_text: projectRouterText((record.input.account as string | null) ?? null, (record.input.tier as TierId | null) ?? null, record.after_text, resolver),
       };
     },
-    apply: (params, ctx, actorCtx) => { ctx.ledger.setProjectRouter(params.project_id!, params.account ?? null, params.tier ?? null, actorCtx); ctx.onRouterChanged?.(); },
+    apply(params, ctx, actorCtx) {
+      validateProjectRouter(ctx.ledger, ctx.logins, params.project_id, params.account ?? null);
+      ctx.ledger.setProjectRouter(params.project_id, params.account ?? null, params.tier ?? null, actorCtx);
+      ctx.onRouterChanged?.();
+    },
     revert(params, before, ctx, actorCtx) {
       const held = before as { account?: string | null; tier?: TierId | null };
+      validateProjectRouter(ctx.ledger, ctx.logins, params.project_id, held.account ?? null);
       ctx.ledger.setProjectRouter(params.project_id!, held.account ?? null, held.tier ?? null, actorCtx);
       ctx.onRouterChanged?.();
     },
@@ -218,6 +223,7 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
       const current = ctx.ledger.projectMachines(project.id);
       const beforeNames = current.machines.map((machine) => machine.name);
       const display = (names: readonly string[]) => [...names, ...(current.gone > 0 ? [`已注销 ${current.gone} 台`] : [])].join('、') || '不限常驻机器';
+      const displayFresh = (names: readonly string[]) => names.join('、') || '不限常驻机器';
       if (raw.machines !== undefined) {
         const refs = [...new Set(stringListOf(raw.machines, '允许的机器'))];
         const machines = refs.map((ref) => permanentMachine(ctx, ref));
@@ -225,8 +231,8 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
         return {
           params: { project_id: project.id, machines: refs }, scope: 'project', projectId: project.id, projectName: project.name,
           before: { machines: JSON.parse(project.machines_json) as string[] },
-          diff: [changeItem('项目常驻机器范围', beforeNames, machines.map((machine) => machine.id), display(beforeNames), display(machines.map((machine) => machine.id)))],
-          summary: `整份调整项目「${project.name}」的常驻机器范围`, beforeText: display(beforeNames), afterText: display(machines.map((machine) => machine.id)),
+          diff: [changeItem('项目常驻机器范围', beforeNames, machines.map((machine) => machine.id), display(beforeNames), displayFresh(machines.map((machine) => machine.id)))],
+          summary: `整份调整项目「${project.name}」的常驻机器范围`, beforeText: display(beforeNames), afterText: displayFresh(machines.map((machine) => machine.id)),
         };
       }
       if (raw.action !== 'add' && raw.action !== 'remove') throw new InputError('机器变更需要指定 add 或 remove（或直接给 machines 清单）');

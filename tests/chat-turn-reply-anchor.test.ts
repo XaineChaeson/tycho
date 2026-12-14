@@ -203,7 +203,7 @@ test('rejected, requeued, re-taken (as primary or new batch member), unverified,
   assert.equal(tc.message.id, mCrash1);
   const mCrash2 = ledger.receiveMessage({ channel: 'console', externalId: 'sc2', actor: 'console', text: '崩从', projectId }).id;
   ledger.attachSteeredMessages(projectId, null, mCrash1, segId, [mCrash2]);
-  ledger.markProcessingUnverified([]);
+  ledger.markProcessingUnverified();
 
   // Legacy message without any `message.take` row in `change`.
   const mLegacy = ledger.receiveMessage({ channel: 'console', externalId: 'sl1', actor: 'console', text: '老数据', projectId }).id;

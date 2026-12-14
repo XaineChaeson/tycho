@@ -1,23 +1,24 @@
 // The intent is the attempt journal. Every transition is serialized by this installation's
 // existing lock. An elapsed launch timeout never transfers authority to another installer.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isVersion, layoutOf, readCurrent, releaseVersion } from '../cli/paths.ts';
 import { readRecord } from '../cli/record.ts';
 import { checkRelease } from '../cli/release.ts';
-import { serviceState } from '../cli/service-client.ts';
+import { instanceAt, recordedInstance, serviceState, type Running } from '../cli/service-client.ts';
 import { lockFile } from './config.ts';
 import { verifySnapshot } from './db.ts';
-import { claimLock, heldBy, holderAlive, readHolder, type Holder } from './lock.ts';
+import { tryLock, heldBy, holderAlive, legacyMacProcessStart, readHolder, type Holder } from './lock.ts';
 import { handoffReceipt, matchesAttempt, readReleaseIntent, writeReleaseIntent, writeReleaseResult,
   type ReleaseHandoff, type ReleaseIntent, type ReleaseResult, type TaskReleaseAttempt } from './releases.ts';
 
 type Attempt = ReleaseIntent & TaskReleaseAttempt & { handoff: ReleaseHandoff };
 const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const stamp = () => new Date().toISOString();
-const same = (a: Holder | undefined, b: Holder) =>
-  !!a && !!b && a.pid === b.pid && !!a.start && a.start === b.start && a.machine === b.machine && heldBy(a, b.pid);
+const matchesHolder = (a: Holder | undefined, b: Holder): a is Holder =>
+  !!a && !!b && a.pid === b.pid && !!a.start && a.start === b.start && a.machine === b.machine;
+const same = (a: Holder | undefined, b: Holder) => matchesHolder(a, b) && heldBy(a, b.pid);
 
 function identified(holder?: Holder) {
   return !!holder && Number.isSafeInteger(holder.pid) && holder.pid > 0 && typeof holder.start === 'string' && !!holder.start && !!holder.machine;
@@ -74,15 +75,10 @@ function validateFiles(intent: Attempt) {
   } else if (allow_migration || intent.run_id === 'host-update') throw new Error('缺少升级前的备份');
 }
 
-function releaseLock(prefix: string) {
-  const file = layoutOf(prefix).lock;
-  const held = readHolder(file);
-  if (held && heldBy(held, process.pid)) rmSync(file);
-}
-
 export function approveRelease(data: string, prefix: string, from: string, intent: ReleaseIntent & TaskReleaseAttempt,
     allowMigration: boolean, backup: string | null) {
-  if (claimLock(layoutOf(prefix).lock, () => {})) throw new Error('另一个安装正在进行');
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') throw new Error('另一个安装正在进行');
   try {
     if (unresolvedRelease(data, prefix) || readCurrent(prefix) !== from) throw new Error('上次上线仍待核实，或当前版本已变');
     const handoff: ReleaseHandoff = {
@@ -93,7 +89,7 @@ export function approveRelease(data: string, prefix: string, from: string, inten
     const attempt = { ...intent, handoff };
     validateFiles(attempt);
     writeReleaseIntent(data, attempt);
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }
 
 function finish(intent: Attempt, result: ReleaseResult) {
@@ -112,22 +108,47 @@ function failed(intent: Attempt, line: string) {
 
 // Failure of the starter is conclusive only if no installer has claimed the attempt.
 export function launchFailed(data: string, prefix: string, attempt: TaskReleaseAttempt, reason: string) {
-  if (claimLock(layoutOf(prefix).lock, () => {})) return;
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') return;
   try {
     const intent = journal(data, prefix);
     if (intent && matchesAttempt(intent, attempt) && intent.handoff.phase === 'approved') failed(intent, reason);
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }
 
-export function claimRelease(data: string, prefix: string, attempt: TaskReleaseAttempt, version: string, migrate: boolean) {
+// All four timestamps came from toISOString. Date.parse alone accepts
+// zone-less input and normalizes invalid calendar dates.
+function instant(value: string): number {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+}
+
+// A pre-UTC macOS approval names an unzoned lock. Bind it to the authenticated
+// host that was already serving this installation when the approval was written.
+function legacyHost(intent: Attempt, lock: Holder | undefined, live?: Running) {
+  const h = intent.handoff;
+  if (!live || !matchesHolder(lock, h.host) || !lock.legacyClaimedAt || live.pid !== lock.pid ||
+      live.version !== h.from || live.programDir !== join(h.prefix, 'versions', h.from) ||
+      realpathSync.native(live.dataDir) !== h.data_dir || !recordedInstance(h.data_dir, live)) return;
+  const processAt = legacyMacProcessStart(lock);
+  const locked = instant(lock.legacyClaimedAt), started = instant(live.startedAt), requested = instant(intent.at);
+  if (processAt !== undefined && processAt <= locked && locked <= started && started <= requested && requested <= instant(h.changed_at)) {
+    return { processAt, locked };
+  }
+}
+
+export function claimRelease(data: string, prefix: string, attempt: TaskReleaseAttempt, version: string, migrate: boolean, live?: Running) {
   const lock = layoutOf(prefix).lock;
   const installer = owner(lock);
   const intent = journal(data, prefix);
   if (installer.pid !== process.pid || !intent || !matchesAttempt(intent, attempt) || intent.version !== version ||
-      intent.handoff.phase !== 'approved' || intent.handoff.allow_migration !== migrate ||
-      intent.handoff.from !== readCurrent(prefix) || !same(readHolder(lockFile(data)), intent.handoff.host)) {
+      intent.handoff.phase !== 'approved' || intent.handoff.installer || intent.handoff.allow_migration !== migrate ||
+      intent.handoff.from !== readCurrent(prefix)) {
     throw new Error('上线尝试、原服务或迁移授权已变，拒绝接手');
   }
+  const host = readHolder(lockFile(data));
+  const legacy = legacyHost(intent, host, live);
+  if (!legacy && !same(host, intent.handoff.host)) throw new Error('原服务身份无法核实，拒绝接手');
   const approved = intent;
   validateFiles(approved);
   function guarded() {
@@ -147,11 +168,18 @@ export function claimRelease(data: string, prefix: string, attempt: TaskReleaseA
   advance('claimed');
   return {
     advance,
-    verifyHost(pid: number) {
+    async verifyHost(service: Running) {
+      const changed = new Error('原服务已更换，不能停止');
+      if (service.pid !== approved.handoff.host.pid) throw changed;
+      if (legacy) {
+        if (!live || service.port !== live.port || service.token !== live.token || service.startedAt !== live.startedAt) throw changed;
+        validateFiles(approved);
+        const fresh = await instanceAt(live.port, live.token);
+        const again = legacyHost(approved, readHolder(lockFile(data)), fresh ?? undefined);
+        if (!fresh || fresh.startedAt !== live.startedAt || !again || again.processAt !== legacy.processAt ||
+            again.locked !== legacy.locked || readCurrent(prefix) !== approved.handoff.from) throw changed;
+      } else if (!same(readHolder(lockFile(data)), approved.handoff.host)) throw changed;
       guarded();
-      if (pid !== intent.handoff.host.pid || !same(readHolder(lockFile(data)), intent.handoff.host)) {
-        throw new Error('原服务已更换，不能停止');
-      }
     },
     finish(result: ReleaseResult) { guarded(); finish(intent, result); },
   };
@@ -165,7 +193,8 @@ export async function recoverHandoff(data: string, prefix: string) {
   if (!pending.phase || !['approved', 'claimed', 'checking'].includes(pending.phase)) return;
   const first = journal(data, prefix);
   if (!first || (first.handoff.phase === 'approved' && holderAlive(first.handoff.host))) return;
-  if (claimLock(layoutOf(prefix).lock, () => {})) return;
+  const unlock = tryLock(layoutOf(prefix).lock, () => {});
+  if (typeof unlock !== 'function') return;
   try {
     const intent = journal(data, prefix);
     if (!intent || !matchesAttempt(intent, first)) return;
@@ -191,5 +220,5 @@ export async function recoverHandoff(data: string, prefix: string) {
         !same(readHolder(lockFile(data)), host) || !heldBy(owner(layoutOf(prefix).lock), process.pid)) return;
     finish(intent, { at: stamp(), from: h.from, to: current, in_use: current, verified: true, ok: true, rolled_back: false,
       lines: ['重启后重新核对了已切换的版本', ...check.lines], task_release: { run_id: intent.run_id, attempt_id: intent.attempt_id } });
-  } finally { releaseLock(prefix); }
+  } finally { unlock(); }
 }

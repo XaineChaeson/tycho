@@ -53,14 +53,16 @@ function seedV68Db(seed?: (conn: DatabaseSync) => void): { dir: string; path: st
 }
 
 test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, losslessly backfills all 6 legacy kinds, deletes old key, and rolls back cleanly on crash', (t) => {
-  assert.equal(SCHEMA_VERSION, 71);
+  assert.equal(SCHEMA_VERSION, 72);
   assert.equal(V68_SCHEMA_VERSION, 68);
   assert.equal(V69_SCHEMA_VERSION, 69);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string; tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.version, '1.5');
-  assert.equal(pkg.tycho.ledger, 71);
+  assert.equal(pkg.version, '1.6');
+  assert.equal(pkg.tycho.ledger, 72);
   assert.ok(pkg.tycho.basis.includes('70 → 71'));
+  assert.ok(pkg.tycho.basis.startsWith('71 → 72'));
+  assert.ok(pkg.tycho.basis.includes('v1.6.4 → v1.6.5'));
 
   const P1 = '01M9PROJ000000000000000001';
   const legacyItems = [
@@ -78,7 +80,7 @@ test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, los
   });
 
   // Read-only open refuses the old ledger without mutating it.
-  assert.throws(() => new Db(path, true), /比程序的 71 旧/);
+  assert.throws(() => new Db(path, true), /比程序的 72 旧/);
   assert.equal(existsSync(join(dir, 'ledger.before-v69.db')), false);
 
   // Crash right before the v68 -> v69 commit rolls back that step's DDL, backfill, key deletion
@@ -97,7 +99,7 @@ test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, los
   // Subsequent open completes v68 -> v69 -> v70 -> v71 atomically.
   const upgraded = new Db(path, false, {}, { log: () => {} });
   upgraded.close();
-  assert.equal(verifySnapshot(path).get('schema_version'), '71');
+  assert.equal(verifySnapshot(path).get('schema_version'), '72');
 
   const freshPath = join(dir, 'fresh-v71.db');
   const fresh = new Db(freshPath, false, {}, { log: () => {} });
@@ -132,7 +134,7 @@ test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, los
   // `tests/agent-placement-controller.test.ts`.
   {
     using rw = new DatabaseSync(path);
-    assert.deepEqual(applyV71Migration(rw), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
+    assert.throws(() => applyV71Migration(rw), /schema_version 为 72/);
     assert.throws(() => applyV69Migration(rw), /仅支持从 68 升级/);
   }
   const home = createProjectHome(join(dir, 'home'));
@@ -176,12 +178,12 @@ test('unified config registry enforces secret rejection, external isolation, str
   const catalogText = catalogRes.content[0]!.text;
   // Wave B2 grew the directory to 59 actions, Wave B3 to 83 (`legacy6.ts`'s two actions move into
   // the compute module and 24 new ones join the accounts / pools / machines / executors domains),
-  // Wave B4 adds the one placement / local-access action.
+  // Wave B4 adds the one placement / local-access action; WP4 adds `executor.assist.trust` (L2).
   // The listing is ids + tier + scope + delivery + title (never prose); the measured size is
   // asserted so the next addition notices.
   assert.ok(catalogText.length / 4 <= 4300, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
   const catalog = JSON.parse(catalogText) as { actions: { action_id: string }[] };
-  assert.equal(catalog.actions.length, 84);
+  assert.equal(catalog.actions.length, 85);
 
   const detailRes = await tools.call('list_config_actions', { action_id: 'setting.update' }, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(detailRes.isError, undefined);

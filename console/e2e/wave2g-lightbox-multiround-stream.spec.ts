@@ -287,9 +287,17 @@ test('Wave 2G shared zoom lightbox (390px touch + 1920px desktop) and multi-roun
     const firstThumb = mobile.getByRole('button', { name: 'desktop-telemetry-1920x1080.png' }).first();
     await expect(firstThumb).toBeVisible();
 
-    // Record underlying chat scrollTop before opening lightbox to verify zero scroll bleed.
+    // Font swaps can resize the chat. PageScroll follows the new bottom on a later frame.
     const scroller = mobile.locator('[data-scroll]').first();
+    await mobile.evaluate(() => document.fonts.ready);
+    await expect.poll(() => scroller.evaluate((el) =>
+      el.scrollTop > 0 && el.scrollTop === el.scrollHeight - el.clientHeight,
+    )).toBe(true);
+    // Bring the thumbnail fully clear of the sticky header before measuring scrollBefore so
+    // Playwright's pre-click scrollIntoViewIfNeeded does not masquerade as lightbox scroll bleed.
+    await firstThumb.scrollIntoViewIfNeeded();
     const scrollBefore = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBefore).toBeGreaterThan(0);
 
     await firstThumb.click();
     const dialog = mobile.locator('dialog[data-slot="image-lightbox"][open]');
@@ -320,6 +328,7 @@ test('Wave 2G shared zoom lightbox (390px touch + 1920px desktop) and multi-roun
     }
 
     await assertCleanSurface(mobile, 390, '390 mobile lightbox default');
+    expect(await scroller.evaluate((el) => el.scrollTop), 'Opening the lightbox must not scroll chat').toBe(scrollBefore);
     await capture(mobile, '390-mobile-lightbox-default-after.png');
 
     // Real touchscreen double-tap on the right detail region -> zooms 1x -> 2.5x anchored around tap point!
@@ -330,8 +339,9 @@ test('Wave 2G shared zoom lightbox (390px touch + 1920px desktop) and multi-roun
     await mobile.waitForTimeout(80);
     await mobile.touchscreen.tap(tapX, tapY);
     await expect(readout).toHaveText('250%');
-    // Allow zoom transition to settle into native-resolution rasterization before pan & capture.
-    await mobile.waitForTimeout(220);
+    await expect(stageEl.locator('[data-slot="lightbox-transform"]')).toHaveAttribute('data-animating', 'false');
+    expect(await scroller.evaluate((el) => el.scrollTop), 'Zooming must not scroll chat').toBe(scrollBefore);
+    const panBeforeDrag = Number(await stageEl.getAttribute('data-pan-x'));
 
     // Drag pan with single touch pointer to verify bounded pan & zero underlying page scroll bleed.
     await stageEl.evaluate((el, b) => {
@@ -344,6 +354,7 @@ test('Wave 2G shared zoom lightbox (390px touch + 1920px desktop) and multi-roun
 
     const panX = Number(await stageEl.getAttribute('data-pan-x'));
     expect(Math.abs(panX), 'Single-finger drag pan must translate zoomed image').toBeGreaterThan(20);
+    expect(panX, 'Drag must move the image left from its zoom anchor').toBeLessThan(panBeforeDrag);
     const scrollAfterPan = await scroller.evaluate((el) => el.scrollTop);
     expect(scrollAfterPan, 'Dragging zoomed lightbox must NOT scroll underlying page').toBe(scrollBefore);
 

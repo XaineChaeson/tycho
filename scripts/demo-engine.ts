@@ -20,7 +20,18 @@ export default function activateDemo(INITIAL, locale) {
     return jsonRes({ error: 'This action is unavailable in the offline demo', code: 'demo_unsupported' }, 501);
   }
   const deepClone = (v) => JSON.parse(JSON.stringify(v));
+  // Keep the demo's spot check inside the 72-hour window on older static builds.
+  for (const card of INITIAL.seedMap['/api/approvals']?.approvals ?? []) {
+    if (card.answered_via === 'advisory') card.decided_at = new Date().toISOString();
+  }
   let db = deepClone(INITIAL.seedMap);
+  // Native download links bypass the demo's fetch handler.
+  document.addEventListener('click', event => {
+    const link = event.target.closest?.('a[download]');
+    if (link?.origin === demoBase.origin && link.pathname.endsWith('/raw') && typeof db[link.pathname] === 'string') {
+      link.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(db[link.pathname]);
+    }
+  });
   const inboxReviewBatches = new Map();
   const DEFAULT_PROJECT = INITIAL.projectId;
   const DEFAULT_WORK = INITIAL.workId;
@@ -309,14 +320,27 @@ export default function activateDemo(INITIAL, locale) {
 
     if (parsed.pathname.endsWith('/chat-model')) {
       const view=db[pathWithQuery];
-      if(method==='GET')return jsonRes(view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null});
-      if (method !== 'PUT') return unsupported();
+      const lead = parsed.searchParams.get('lead');
+      const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
+      const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
+      const meta = db[prefix + scope];
+      const topic = meta?.segment ?? null;
+      if (view?.check) {
+        if (method === 'GET') return jsonRes({ ...view, topic, issue:'chat.issue.stale',
+          problem:english ? 'Machine report expired' : '机器报告已过期', groups:[], models:[] });
+        if (method === 'POST') {
+          if (body.key !== view.check.key || body.topic !== topic) return unsupported();
+          delete view.check;
+          return jsonRes({ ...view, topic });
+        }
+      }
+      if (method === 'GET') {
+        const catalog = view || {selection:null,requested:{},inherited:{},groups:[],models:[],problem:null};
+        return jsonRes(meta ? { ...catalog, topic } : catalog);
+      }
+      if (method !== 'PUT' || (meta && body.topic !== meta.segment)) return unsupported();
       if (body.history !== undefined) {
-        const lead = parsed.searchParams.get('lead');
-        const scope = lead ? '&lead=' + encodeURIComponent(lead) : '';
-        const prefix = parsed.pathname.replace('/chat-model', '/conversation?meta_only=1');
-        const meta = db[prefix + scope];
-        if (!meta || body.topic !== meta.segment || typeof body.link !== 'boolean' ||
+        if (!meta || typeof body.link !== 'boolean' ||
             !meta.segments.some(seg => seg.id === body.history && seg.state === 'closed')) return unsupported();
         const linked = new Set(meta.linked || []);
         if (body.link) linked.add(body.history);
@@ -335,8 +359,14 @@ export default function activateDemo(INITIAL, locale) {
         return jsonRes({linked:meta.linked});
       }
       if (!view) return unsupported();
+      if (!meta && typeof body.expected_model_version === 'number' && typeof view.model_selection_version === 'number' && body.expected_model_version !== view.model_selection_version) {
+        return jsonRes({ error: english ? 'Task model selection changed elsewhere' : '任务模型选择已变更', code: 'MODEL_SELECTION_STALE' }, 409);
+      }
       const choice=body.selection;
-      if(choice&&!view.groups.some(g=>g.executor===choice.executor&&g.models.some(m=>m.id===choice.model&&(!choice.effort||m.efforts.includes(choice.effort)))))return unsupported();
+      if (choice && !view.groups.some(g => g.executor === choice.executor && g.models.some(m =>
+        m.id === choice.model && (choice.effort ? m.efforts.includes(choice.effort) : !m.requiresEffort)))) return unsupported();
+      if (meta) meta.model_selection = choice;
+      else if (typeof view.model_selection_version === 'number') view.model_selection_version += 1;
       view.selection=choice;
       view.requested=choice||view.inherited;
       return jsonRes(view);
@@ -666,6 +696,7 @@ export default function activateDemo(INITIAL, locale) {
         const report = db[parsed.pathname + '/' + days + '/' + (params.get('project_id') || '')];
         return report ? jsonRes(report) : jsonRes({ error: 'No demo sample for this window' }, 404);
       }
+      if (pathWithQuery.endsWith('/raw') && typeof db[pathWithQuery] === 'string') return new Response(db[pathWithQuery]);
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname === '/api/tasks/ended' && parsed.searchParams.has('q')) {
         const scope = new URLSearchParams(parsed.searchParams);
@@ -684,7 +715,7 @@ export default function activateDemo(INITIAL, locale) {
         return jsonRes({ works, children, total: works.length, next: null });
       }
       if ((parsed.pathname === '/api/tasks/ended' && parsed.search) || parsed.pathname.endsWith('/conversation') || parsed.pathname.endsWith('/file-catalog')
-          || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory')
+          || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory') || parsed.pathname.endsWith('/process')
           || (parsed.pathname.endsWith('/page') && parsed.searchParams.has('commit'))) {
         return jsonRes({ error: 'This view is unavailable in the offline demo' }, 404);
       }
@@ -698,7 +729,7 @@ export default function activateDemo(INITIAL, locale) {
   if (window.self === window.top) {
     const mountBar = () => {
       const styles = document.createElement('style');
-      styles.textContent = ':root{--demo-strip:36px}[data-v1-tree-toggle]{min-width:24px;min-height:24px}#root .h-dvh:has(>[data-slot="v1-sidebar"]){height:calc(100dvh - var(--demo-strip))}.demo-strip{box-sizing:border-box;position:fixed;inset:auto 0 0;z-index:10;height:var(--demo-strip);display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;border-top:1px solid var(--border-section);background:var(--surface-subtle);color:var(--fg-secondary);font:12px/1.35 system-ui,sans-serif}.demo-strip span{margin-right:auto}.demo-strip a,.demo-strip button{color:var(--accent);font:inherit;display:inline-flex;align-items:center;min-height:100%;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.demo-strip :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}@media(max-width:600px){:root{--demo-strip:44px}.demo-strip{gap:.85rem;padding-inline:.7rem}}';
+      styles.textContent = ':root{--demo-strip:36px}[data-slot="v1-sidebar"] [data-v1-tree-toggle]{min-width:24px;min-height:24px}#root [data-slot="v1-shell"]{height:calc(100% - var(--demo-strip))}.demo-strip{box-sizing:border-box;position:fixed;inset:auto 0 0;z-index:10;height:var(--demo-strip);display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;border-top:1px solid var(--border-section);background:var(--surface-subtle);color:var(--fg-secondary);font:12px/1.35 system-ui,sans-serif}body:has(.v1-fit-header) .demo-strip{bottom:env(safe-area-inset-bottom)}.demo-strip span{margin-right:auto}.demo-strip a,.demo-strip button{color:var(--accent);font:inherit;display:inline-flex;align-items:center;min-height:100%;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.demo-strip :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}@media(max-width:600px){:root{--demo-strip:44px}.demo-strip{gap:.85rem;padding-inline:.7rem}}';
       document.head.appendChild(styles);
       const bar = document.createElement('nav');
       bar.className = 'demo-strip';

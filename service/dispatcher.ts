@@ -1,4 +1,5 @@
-import { isUtf8 } from 'node:buffer';
+import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
+import { matchesTaskPin } from './task-machine-pin.ts';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
@@ -7,14 +8,11 @@ import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/r
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
-import type { CheckSite, Snapshot, SnapshotProjectFileInput, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
+import type { CheckSite, Snapshot, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
 import {
   authorizeNodeExecution,
   buildSnapshotWorkspace,
   prepareSnapshot,
-  eligibleMachines,
-  extractProjectFileIds,
-  machineAllowed,
   runMachineUid,
   workspaceAuthDomainOf,
   workspaceResumeCompatible,
@@ -27,24 +25,22 @@ import {
   type NodeIsolationCapabilities,
   type RequestOrigin,
 } from './execution-isolation.ts';
-import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
+import { snapshotAttachments } from './task-project-files.ts';
 import { InputError } from './errors.ts';
+import { OriginDispatchRefused } from './message-origin.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
 import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
-import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
-import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
-import type { Wait } from './pick.ts';
-import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
-import type { PlacementGroup } from './pick.ts';
+import { loginRefused, neverStarted, workerNeverRan, type Ctx, type Ledger, type RunMetaRow, type RunResumeFields, type RunRow, type TaskRow } from './ledger.ts';
+import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable, type PlacementGroup, type Wait } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
+import { buildTaskDiagnosticsExtras } from './executor-repair.ts';
 import { workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
-import type { PlacedBy } from '../shared/tasks.ts';
-import { parseTaskPrefer, preferredExecutorOf } from '../shared/tasks.ts';
+import { parseTaskPrefer, preferredExecutorOf, type PlacedBy } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
-import { matchesLabels } from '../shared/node-pools.ts';
+import { workerMachines } from './worker-model.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch } from '../shared/github-remote.ts';
 
@@ -382,21 +378,13 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function defaultExecutionRequest(origin: RequestOrigin, sessionOrigin: RequestOrigin | null): ExecutionRequestSnapshot {
-    if (origin === 'external') {
-      return parseExecutionRequestSnapshot({
-        origin: 'external',
-        sessionOrigin,
-        requestedCapabilities: ['read_query'],
-        nativeReadonlyTools: false,
-        hasTypedQueryFallback: true,
-      });
-    }
+    const external = origin === 'external';
     return parseExecutionRequestSnapshot({
       origin,
       sessionOrigin,
-      requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
+      requestedCapabilities: external ? ['read_query'] : ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
       nativeReadonlyTools: false,
-      hasTypedQueryFallback: false,
+      hasTypedQueryFallback: external,
     });
   }
 
@@ -424,7 +412,7 @@ export function createDispatcher(options: DispatcherOptions) {
       nodeId: machine.nodeId,
       capabilities: options.reportedIsolation?.(machine.id) ?? null,
       trust: machine.externalIsolationTrust ?? null,
-      adapterIsolation: executors[login.executor]?.isolation ?? null,
+      adapterIsolation: executorIsolationCapability(login.executor, executors),
       now,
     });
     return { request, auth };
@@ -474,46 +462,6 @@ export function createDispatcher(options: DispatcherOptions) {
     const checkSite: CheckSite | undefined = left === 'lost' || left === 'quota' || left === 'auth'
       ? left
       : resumedAfterRun(ledger.listChanges({ taskId: task.id })) ? 'resumed' : undefined;
-    const projectFiles: SnapshotProjectFileInput[] = [];
-    if (task.project_id !== null && options.dataDir) {
-      const maxFiles = Math.max(1, Math.floor(options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT));
-      const maxBytes = Math.max(1, Math.floor(options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT)) * 1024 * 1024;
-      const fileIds = extractProjectFileIds(task.scope).slice(0, maxFiles);
-      if (fileIds.length > 0) {
-        const rowsById = new Map(
-          ledger.listProjectFilesByIds(task.project_id, fileIds).map((row) => [row.id, row]),
-        );
-        let totalBytes = 0;
-        for (const fileId of fileIds) {
-          const file = rowsById.get(fileId);
-          if (!file) {
-            log(`任务 ${task.id} 引用的项目文件 ${fileId} 已不存在，跳过写入快照`);
-            continue;
-          }
-          let bytes: Buffer | null = null;
-          try {
-            bytes = readProjectFileBytes(options.dataDir, task.project_id, file.id);
-          } catch (err) {
-            log(`任务 ${task.id} 读取项目文件 ${file.id} 失败，跳过：${String(err)}`);
-            continue;
-          }
-          if (bytes === null) {
-            log(`任务 ${task.id} 引用的项目文件 ${file.id} 磁盘缺失，跳过写入快照`);
-            continue;
-          }
-          if (totalBytes + bytes.length > maxBytes) {
-            log(`任务 ${task.id} 附带的项目文件超出 ${maxBytes} 字节上限，跳过 ${file.name}`);
-            continue;
-          }
-          totalBytes += bytes.length;
-          projectFiles.push(
-            isTextFileMime(file.mime) && isUtf8(bytes)
-              ? { id: file.id, name: file.name, mime: file.mime, text: bytes.toString('utf8'), bytes: bytes.length }
-              : { id: file.id, name: file.name, mime: file.mime, data: bytes, bytes: bytes.length },
-          );
-        }
-      }
-    }
     const wikiVaults = task.project_id === null || independent
       ? []
       : ledger.wiki.listProjectVaults(task.project_id)
@@ -529,6 +477,9 @@ export function createDispatcher(options: DispatcherOptions) {
       projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
       pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent,
     }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
+    const projectFiles = snapshotAttachments(ledger, task, options.dataDir, log,
+      options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT,
+      options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT);
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
       ...(wiki ? { wiki } : {}),
@@ -571,55 +522,19 @@ export function createDispatcher(options: DispatcherOptions) {
   // is not offered new work. Both are about where new work goes, never about
   // where a Run already is: the Runner judges a Run on a draining machine by the same rules
   // as any other.
-  function parseTargetLabels(raw: string | null | undefined): string[] {
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function machineFitsTaskPool(machine: Machine, task: TaskRow): boolean {
-    if (machine.poolId !== undefined) {
-      const pool = ledger.nodePools?.getPool(machine.poolId);
-      if (!pool || !poolAllowedForProject(pool, task.project_id)) return false;
-    }
-    if (task.pool_id) {
-      if (machine.poolId !== task.pool_id) return false;
-      const requiredLabels = parseTargetLabels(task.target_labels_json);
-      if (!matchesLabels(machine.labels, requiredLabels)) return false;
-    }
-    return true;
-  }
-
   function offeredMachines(login: Login, task: TaskRow,requireOutput=true): Machine[] {
     const range = ledger.machineRange(task);
     if ('conflict' in range) return [];
     const pin = pinOf(task);
     const fix = fixOf(task, pin);
     if (fix.kind === 'gone') return [];
-    // A folder source names its machine outright: the project's allowed machines do not
-    // narrow it (docs/design/code-sources.md §2). A repository source prefers the machine its
-    // first round ran on so its checkout is reused when available, and falls back to any other
-    // eligible machine if the original machine is offline or gone.
-    const candidates = (() => {
-      if (fix.kind === 'machine') {
-        const allowed = fix.from === 'folder' ? [] : range.allowed;
-        const scopeProject = fix.from === 'folder' ? (task.project_id ?? undefined) : range.projectId;
-        return [fix.machine].filter((machine) => machineAllowed(machine, login, allowed, scopeProject));
-      }
-      const all = eligibleMachines(login, range.allowed, machines, range.projectId);
-      if (fix.kind === 'prefer') {
-        const idx = all.findIndex((machine) => machine.id === fix.machine.id && machine.uid === fix.machine.uid);
-        if (idx > 0) return [all[idx]!, ...all.slice(0, idx), ...all.slice(idx + 1)];
-      }
-      return all;
-    })();
-    const failover = ledger.earlyFailoverPlacement(task);
-    const scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task) && ledger.workerFits(task.id,login,machine.id)
-      && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
+    const accepts = workerMachines(ledger, task, pin, range);
+    const candidates = fix.kind === 'machine' ? [fix.machine] : machines.list();
+    const scoped = candidates.filter(machine => accepts(machine, login) && ledger.workerFits(login, machine.id));
+    if (fix.kind === 'prefer') {
+      const idx = scoped.findIndex(machine => machine.id === fix.machine.id && machine.uid === fix.machine.uid);
+      if (idx > 0) scoped.unshift(...scoped.splice(idx, 1));
+    }
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
@@ -656,10 +571,8 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     if (task.machine_id !== null) {
-      const target = machines.list().find((each) => each.id === task.machine_id && each.leftAt === undefined);
-      if (target === undefined) {
-        return { kind: 'gone', why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销：改派到别的机器，或者取消指定机器` };
-      }
+      const target = machines.list().find((each) => matchesTaskPin(task, each) && each.leftAt === undefined);
+      if (!target) return { kind: 'gone', why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销，或登记无法核实。请改派或取消固定后重新指定` };
       if (folderMachine !== undefined && folderMachine.uid !== target.uid) {
         return { kind: 'gone', why: `任务指定的目标机器 ${target.id} 与代码来源 ${pinText(pin!)} 所在机器 ${folderMachine.id} 冲突：传 source: null 使用默认任务目录，或改派目标机器` };
       }
@@ -747,6 +660,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // where it is and later rounds ask again. A machine's own login goes only where that
   // machine still reports itself signed in; an account's token goes with the round.
   function fittingMachines(login: Login, task: TaskRow, requireOutput = true, managedFetch = needsManagedFetch(task)): Machine[] {
+    if (workerRoleError(executors, login.executor, task.review_of_json != null)) return [];
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
     const source = snapshotSourceFor(task, pinOf(task));
@@ -883,7 +797,10 @@ export function createDispatcher(options: DispatcherOptions) {
       && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
-    return compatibleWithFix(task, taskCandidates(ledger, logins, task));
+    const route = parseTaskPrefer(task.prefer_json)?.route;
+    const repeated = route && new Set(route.map(entry => entry.account)).size < route.length;
+    const accepts = repeated ? (login: Login) => fittingMachines(login, task, false).length > 0 : undefined;
+    return compatibleWithFix(task, taskCandidates(ledger, logins, task, accepts));
   }
   // A review's fallback: logins of the executors that wrote its product (including a pinned
   // writer login when explicitly requested).
@@ -1084,7 +1001,7 @@ export function createDispatcher(options: DispatcherOptions) {
   async function createAndLaunch(
     task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined,
     placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
-    expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization,
+    expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization, batchFp?: { inputIdsHash: string; selectionHash: string },
   ): Promise<DispatchStep> {
     const executionDecision = executionAuth === undefined ? undefined : {
       decision: executionAuth.decision,
@@ -1093,12 +1010,13 @@ export function createDispatcher(options: DispatcherOptions) {
     };
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
-        failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+      run = ledger.createRun(task.id, { login, machine, snapshot, expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
+        failoverOf, placedBy, expectedPauseEpoch, ...(batchFp ? { expectedInputIdsHash: batchFp.inputIdsHash, expectedSelectionHash: batchFp.selectionHash } : {}), ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}), ...(options.connected ? { isMachineConnected: options.connected } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
       if (!(err instanceof InputError || err instanceof PolicyError)) throw err;
+      if (err instanceof OriginDispatchRefused) return ledger.holdQueuedTask(task, err.message, DISPATCHER) ? 'held' : 'raced';
       log(`任务 ${task.id} 本轮未派发：${err.message}`);
       return err instanceof PolicyError && (err.code === 'BREAKER_OPEN' || err.code === 'BREAKER_HALF_OPEN_BUSY')
         ? 'blocked'
@@ -1240,8 +1158,7 @@ export function createDispatcher(options: DispatcherOptions) {
         return hold([failover?.failureReason, GITHUB_FETCH_UPGRADE_REQUIRED].filter(Boolean).join('。'));
       }
     }
-    const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
-    const pauseEpoch = ledger.policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null);
+    const dispatchVersion = ledger.dispatchConfigVersion(task.project_id), pauseEpoch = ledger.policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null), batchFp = ledger.workerBatchFingerprint(task.id);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
     const place = await placeTask(task, candidates, without);
     // The probes took as long as the machines liked.
@@ -1310,8 +1227,9 @@ export function createDispatcher(options: DispatcherOptions) {
     if (!sending() || options.connected?.(machine.id) === false || !options.outputReady?.(machine.id)
       || options.releaseDraining?.(machine.id) || options.protocolRefusal?.(machine.id)) return 'raced';
     const latest = authorizeMachineForTask(task, machine, login, source).auth;
+    if (workerRoleError(executors, login.executor, task.review_of_json != null)) return 'raced';
     if (latest.decision !== finalAuth.decision || latest.profile?.bootId !== finalAuth.profile?.bootId) return 'raced';
-    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth);
+    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth, batchFp);
   }
 
   // Also repairs a watcher that died on a failed write. A Run whose login was removed
@@ -1412,25 +1330,24 @@ export function createDispatcher(options: DispatcherOptions) {
       const conditions = ledger.dispatchConditions();
       const taskPolicy = ledger.policy.resolveTaskPolicy(task.id);
       const scopeAgent = agentIdFor(task.project_id, task.lead_id ?? null);
-      const breakerPeek = ledger.policy.peekBreakerState({
-        agentId: scopeAgent,
-        origin: taskPolicy.origin,
-        budgetKey: budgetKeyForScope(task.project_id, task.lead_id ?? null),
-      }, at);
+      const breakerPeek = ledger.policy.peekBreakerState({ agentId: scopeAgent, origin: taskPolicy.origin, budgetKey: budgetKeyForScope(task.project_id, task.lead_id ?? null) }, at);
       const breakerOpen = breakerPeek?.state === 'open';
+      const scopePaused = Boolean(conditions.paused || ledger.scopePaused(task.project_id, task.lead_id ?? null));
       const blocked = task.state !== 'queued' ? task.state
         : conditions.degraded ? 'degraded' : conditions.recovering ? 'recovering'
-        : conditions.paused || ledger.scopePaused(task.project_id, task.lead_id ?? null) ? 'paused'
+        : scopePaused ? 'paused'
         : breakerOpen ? 'breaker_open'
         : task.wake_at && Date.parse(task.wake_at) > at ? 'wake_at'
         : ('conflict' in range ? range.conflict : undefined)
           ?? (task.login_id ? ledger.loginRefusal(task, task.login_id) : undefined)
           ?? sourceStop(task, pinOf(task), range) ?? null;
       const choice = blocked ? undefined : nextChoice(task, pool, statuses, at);
+      const diagExtras = buildTaskDiagnosticsExtras({
+        ledger, machines, connected: options.connected, reported: options.reported, task, executors: visible.map(l => l.executor), blockedBy: blocked ?? (choice ? null : 'no_candidate'), projectPaused: scopePaused, breakerOpen, latestRunError: runs.at(-1)?.error_json ?? null });
       return {
         as_of: new Date(at).toISOString(), revision: task.revision, tier: task.tier,
         policy_source: policy ? `${policy.source}_${policy.slots ? 'slots' : 'order'}` : null,
-        candidates, blocked_by: blocked ?? (choice ? null : 'no_candidate'),
+        candidates, blocked_by: blocked ?? (choice ? null : 'no_candidate'), ...diagExtras,
         prediction: choice ? {
           login_id: choice.login.id, placed_by: choice.placedBy, affinity: Boolean(choice.affinity),
           prefer_executor: preferred ?? null,

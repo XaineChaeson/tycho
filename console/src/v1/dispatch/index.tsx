@@ -149,7 +149,7 @@ export default function V1DispatchPage() {
   useEffect(() => {
     if (!selectedTaskId) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.key !== 'Escape') return;
       if (document.querySelector('dialog[open], [role="dialog"][data-state="open"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
@@ -337,7 +337,7 @@ export default function V1DispatchPage() {
   const filterKey = `${scope}|${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
-    filterKey,
+    listing ? filterKey : null,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,

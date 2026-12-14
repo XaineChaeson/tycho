@@ -1,35 +1,74 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 
-export function useNavigationDrawer() {
+// Crossing the breakpoint replaces the trigger, sometimes inside a now-closed drawer.
+export function focusInvoker(trigger: HTMLElement | null, openLabel: string) {
+  if (!trigger) return;
+  if (trigger.isConnected) return trigger.focus();
+  const main = document.querySelector('main');
+  const opener = () => main?.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(openLabel)}"]`);
+  const open = opener();
+  if (open?.getClientRects().length) return open.focus();
+  const replacement = document.getElementById(trigger.id);
+  if (replacement?.getClientRects().length) return replacement.focus();
+
+  // The workspace can still be suspended when the form closes. Hand off only
+  // while focus remains on this workspace and the original route is current.
+  const loading = main?.querySelector(':scope > [role="status"]');
+  if (!main || !loading) return;
+  const url = location.href;
+  main.tabIndex = -1;
+  main.focus();
+  const observer = new MutationObserver(() => {
+    if (loading.isConnected) return;
+    observer.disconnect();
+    if (document.activeElement === main && location.href === url) opener()?.focus();
+  });
+  observer.observe(main, { childList: true });
+  main.addEventListener('blur', () => {
+    observer.disconnect();
+    main.removeAttribute('tabindex');
+  }, { once: true });
+}
+
+export function useNavigationDrawer(overlayOpen: boolean) {
   const location = useLocation();
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const drawerRef = useRef<HTMLDialogElement | null>(null);
-  const closeDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [media] = useState(() => matchMedia('(width < 840px)'));
+  const subscribe = useCallback((sync: () => void) => {
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [media]);
+  const narrow = useSyncExternalStore(subscribe, () => media.matches);
+  const [request, setDrawerOpen] = useState<boolean | 'language'>(false);
+  const drawerOpen = Boolean(request);
+  // Changing a portal container remounts its form and loses unsaved edits.
+  const inDrawer = narrow || (drawerOpen && overlayOpen);
+  const drawerRef = useRef<HTMLDialogElement>(null);
   const language = location.pathname === '/system' && new URLSearchParams(location.search).get('setting') === 'ui.locale';
 
-  useEffect(() => {
-    const button = document.getElementById('sidebar-language');
-    const inDrawer = language && !button?.getClientRects().length;
-    setDrawerOpen(inDrawer);
-    if (language && !inDrawer) button?.focus();
-  }, [location.key, language]);
+  useLayoutEffect(() => {
+    // A bookmark is a navigation event. Replaying it on resize would move an open form.
+    setDrawerOpen(language && media.matches ? 'language' : false);
+    if (language && !media.matches) document.getElementById('sidebar-language')?.focus();
+  }, [location.key, language, media]);
 
-  // Sync native `<dialog>` for mobile navigation drawer.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = drawerRef.current;
     if (!el) return;
-    if (drawerOpen) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') el.showModal();
-        else el.setAttribute('open', '');
+    if (request && inDrawer) {
+      const target = el.querySelector<HTMLElement>(request === 'language' ? '#sidebar-language' : '#close-navigation');
+      if (el.open) target?.focus();
+      else {
+        // Native dialog focus runs inside showModal, before a subsequent focus() can redirect it.
+        target?.setAttribute('autofocus', '');
+        el.showModal();
+        target?.removeAttribute('autofocus');
       }
-      (language ? el.querySelector<HTMLButtonElement>('#drawer-language') : closeDrawerBtnRef.current)?.focus();
-    } else if (el.open || el.hasAttribute('open')) {
-      if (typeof el.close === 'function') el.close();
-      else el.removeAttribute('open');
+    } else if (el.open) {
+      el.close();
+      setDrawerOpen(false);
     }
-  }, [drawerOpen, language]);
+  }, [request, inDrawer]);
 
-  return {drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef};
+  return { inDrawer, drawerOpen, setDrawerOpen, drawerRef };
 }

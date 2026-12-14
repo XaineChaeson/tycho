@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { dataDirOf, lockFile } from '../service/config.ts';
 import { projectHomeEnabled } from '../service/project-home.ts';
 import { SCHEMA_VERSION } from '../service/db.ts';
-import { claimLock, elsewhereText, isAlive, lockElsewhere, machineName } from '../service/lock.ts';
+import { tryLock, elsewhereText, isAlive, lockElsewhere, machineName } from '../service/lock.ts';
 import type { LedgerPeek, PeekedDriver } from '../service/ledger-peek.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
 import { hostProcesses, type Processes } from '../service/processes.ts';
@@ -163,13 +163,13 @@ export function autostartManages(system: System, appRoot: string, dataDir: strin
 
 // Null when another one is at work, which has been said. Otherwise what releases the lock.
 function lockPrefix(cli: Cli, layout: Layout): (() => void) | null {
-  const holder = claimLock(layout.lock, () => {});
-  if (holder) {
-    const where = lockElsewhere(holder) === undefined ? '' : `另一台机器 ${machineName(holder)} 上的`;
-    cli.err(`另一个安装、升级或卸载（${where}进程 ${holder.pid}）正在这个程序目录里进行：${layout.prefix}。等它结束再试。`);
+  const unlock = tryLock(layout.lock, () => {});
+  if (typeof unlock !== 'function') {
+    const where = lockElsewhere(unlock) === undefined ? '' : `另一台机器 ${machineName(unlock)} 上的`;
+    cli.err(`另一个安装、升级或卸载（${where}进程 ${unlock.pid}）正在这个程序目录里进行：${layout.prefix}。等它结束再试。`);
     return null;
   }
-  return () => rmSync(layout.lock, { force: true });
+  return unlock;
 }
 
 // The same lock around a command that reads and rewrites the install record or a role's
@@ -328,7 +328,7 @@ async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, ver
     }
     if (!managed || !ours) continue;
     await waitForTurn(cli, service);
-    handoff?.verifyHost(service.pid);
+    if (handoff) await handoff.verifyHost(service);
     if (!(await stopService(service, cli.timing))) {
       throw new Error(`原来的服务（进程 ${service.pid}）没有停下来。等它停了以后运行 tycho doctor --fix，再运行 tycho service start。`);
     }
@@ -813,7 +813,7 @@ async function installLocked(cli: Cli, layout: Layout, version: string, node: st
         service.pid !== intent.handoff.host.pid || !autostartManages(system, old, resultDir).managed) {
       throw new Error('原服务和授权时的安装不符，未接手');
     }
-    handoff = claimRelease(resultDir, prefix, taskRelease, version, allowLedgerMigration);
+    handoff = claimRelease(resultDir, prefix, taskRelease, version, allowLedgerMigration, service);
   } else if (context?.sha256 || system.env.TYCHO_VERIFIED_RELEASE_SHA256 || dataDirs.some(dir => unresolvedRelease(dir, prefix))) {
     throw new Error('安装交接未核实，不能切换版本');
   }
@@ -1270,7 +1270,8 @@ async function uninstallLocked(cli: Cli, layout: Layout): Promise<number> {
   let later = false;
   if (busy.length > 0) {
     // The record goes last, with them: until then it still says what is the installer's.
-    const waiting = [...busy, layout.record, layout.lock];
+    // The lock is released by this command. A later path deletion could hit its successor.
+    const waiting = [...busy, layout.record];
     const problem = system.platform === 'win32'
       ? system.launch(tool(system, 'powershell'), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodedCommand(deferredRemoval(prefix, waiting, process.pid))])
       : '这个系统上没有延后删除的办法';

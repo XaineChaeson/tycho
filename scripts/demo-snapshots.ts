@@ -54,14 +54,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
   }
   await snapshot(`/api/messages/${requestId}/changes`);
   await snapshot(`/api/messages/${requestId}/trajectory`);
-
-  // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
-  const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(vaultId)}/pages`] as { pages?: { page_id: string }[] } | undefined;
-  for (const pg of wikiPagesBox?.pages ?? []) {
-    const pgPath = `/api/wiki/vaults/${encodeURIComponent(vaultId)}/page?page_id=${encodeURIComponent(pg.page_id)}`;
-    const pgDetail = await apiGet(pgPath, false);
-    if (pgDetail !== null) seedMap[pgPath] = pgDetail;
-  }
+  await snapshot(`/api/messages/${requestId}/process`);
 
   // Any page the console can open — resident or on demand — is opened at the commit granted to
   // that project, which can differ from today's page.
@@ -91,13 +84,15 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     }
   }
 
-  // Polish display-only GitHub remote URL on the snapshotted Wiki vault (offline build safety)
+  // Every vault offered by the switcher needs a readable offline index and page bodies.
   const wikiIndex = seedMap['/api/wiki'] as { vaults?: Record<string, unknown>[] } | undefined;
   if (wikiIndex?.vaults) {
     for (const v of wikiIndex.vaults) {
-      const tree = `/api/wiki/vaults/${encodeURIComponent(String(v.id))}/tree`;
-      seedMap[tree] = await apiGet(tree, true);
-      await snapshot('/api/wiki/vaults/' + encodeURIComponent(String(v.id)) + '/runs');
+      const base = '/api/wiki/vaults/' + encodeURIComponent(String(v.id));
+      await snapshot(base + '/tree');
+      await snapshot(base + '/runs');
+      const index = await snapshot(base + '/pages') as { pages: { page_id: string }[] };
+      for (const page of index.pages) await snapshot(base + '/page?page_id=' + encodeURIComponent(page.page_id));
       if (v.id === vaultId) {
         v.remote_url = 'https://github.com/acme/eng-wiki.git';
         v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';
@@ -173,7 +168,6 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     ['/api/action-cards', true],
     ['/api/executors/updates', true],
     ['/api/wiki', true],
-    [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/pages`, true],
     [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/lint`, true],
     [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/commits?limit=50`, true],
     ['/api/skills', true],

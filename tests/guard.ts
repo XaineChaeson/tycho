@@ -1,23 +1,31 @@
 // Ordinary test env reconstruction must not remove the identity passed to a helper.
 // Only test processes install this guard; the runtime does not replace process APIs.
 // Preloading it in Node helpers protects grandchildren even if the helper imports no app code.
+import './loopback.ts';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 type ProcessFunctions = Record<string, (...args: unknown[]) => unknown>;
 const MARK = 'TYCHO_TEST_GUARD';
+// Host refreshes also consult ambient credentials, before a fixture has signed in.
+if (!process.env[MARK]) {
+  const ambient = new Set(['GH_TOKEN', 'GITHUB_TOKEN', 'TYCHO_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'DSH_API_KEY',
+    'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'DEEPSEEK_API_KEY', 'TYCHO_DSH_API_KEY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']);
+  for (const key of Object.keys(process.env)) if (ambient.has(key.toUpperCase())) delete process.env[key];
+}
 const PRELOAD = '--import=' + import.meta.url;
 // The owner's home as the first test process saw it. A child whose HOME a test points at a
 // temporary directory would otherwise take that directory for the owner's and refuse it.
 const HOME_MARK = 'TYCHO_TEST_OWNER_HOME';
-const ownerHome = process.env[HOME_MARK] || homedir();
-// The owner's own home, as the guard compares it: a child is never handed a home under it to
-// make (a test's temporary homes live under %TEMP%, which is under the owner's home, so only
-// that one directory itself is excluded here).
-const OWNER_HOME = resolve(ownerHome).toLowerCase();
+const ownerHome = resolve(process.env[HOME_MARK] || homedir() || userInfo().homedir);
+// %TEMP% can be inside a protected profile, so exclude only the profiles themselves.
+const protectedProfiles = process.platform === 'win32'
+  ? [ownerHome, userInfo().homedir].map(home => resolve(home).toLowerCase()) : [];
 
 // Windows answers "where is the local app data folder" from the home a process was given, and
 // the answer is empty while <home>\AppData\Local is missing: Windows PowerShell then builds its
@@ -30,7 +38,7 @@ function completeWindowsHome(env: NodeJS.ProcessEnv): void {
   if (process.platform !== 'win32') return;
   const home = env.USERPROFILE;
   if (!home || (!/^[A-Za-z]:[\\/]/.test(home) && !home.startsWith('\\\\'))) return;
-  if (resolve(home).toLowerCase() === OWNER_HOME) return;
+  if (protectedProfiles.includes(resolve(home).toLowerCase())) return;
   try {
     mkdirSync(join(home, 'AppData', 'Local'), { recursive: true });
   } catch {

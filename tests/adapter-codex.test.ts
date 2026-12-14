@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { manualResumeCommand } from '../adapters/all.ts';
+import { manualResumeCommand } from '../adapters/access.ts';
 import { codexAdapter } from '../adapters/codex.ts';
 import type { Turn } from '../adapters/types.ts';
 import { roundTurn } from '../runner/snapshot.ts';

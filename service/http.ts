@@ -1,24 +1,35 @@
-import {chatChoiceHttp} from './chat-choice-http.ts';
+import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
+import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
+import { executorRepairRoutes } from './http-executor-repair.ts';
+import { chatChoiceRoutes } from './http-chat-choice.ts';
+import { createProviderProbe } from './provider-probe.ts';
+import { parseExpectedModelVersion, workerModelWriteFromBody } from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
-import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
+import { freshRouterFacts } from './router-model.ts';
+import { routerExecutorView } from './router-subscriptions.ts';
+import { createRepairRequests } from './router-repair.ts';
+import { routerPreferences, validateProjectRouter, parseRouterForm, subscriptionChoices } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
-import { HttpError, sendJson } from './http-response.ts';
+import { HttpError, parseObject, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 import { createProjectOrgHandlers } from './http-project-org.ts';
 import { createConfigHttpHandlers } from './http-config-routes.ts';
+import { createDesktopDevices, type DesktopDevices } from './desktop-devices.ts';
 import type { ActionCards } from './action-cards.ts';
 import { hider } from '../runner/redact.ts';
-import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-identity.ts';
+import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
 import { routerModelForm } from './router-model-form.ts';
 import { projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
+import { buildMessagesChangesMap, handleLeadProcessRequest } from './lead-process-http.ts';
+import { createLeadProcessStore, type LeadProcessStore } from './lead-process-store.ts';
 import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
@@ -56,7 +67,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
+import { AssistGateError, AttemptInProgressError, ConfigConflict, ConfirmationRequired, DegradedError, InputError, ModelConflict, RepairPlanStaleError, RepairRequestConflictError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess } from './project-knowledge.ts';
@@ -71,12 +82,11 @@ import type { GatewayStatus } from './gateway.ts';
 import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
-import type { LoginSettingsInput } from './accounts.ts';
-import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
+import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
-import { ROUTER_RECEIPT, routerCallReceipt, routerStepEvent, type RouterCallTrace } from '../shared/trajectory.ts';
+import { ROUTER_RECEIPT, routerCallReceipt, type RouterCallTrace } from '../shared/trajectory.ts';
 import { debuglog } from 'node:util';
 import { hostOperationTimer } from './host-timing.ts';
 import { createStreamState } from './stream-state.ts';
@@ -90,6 +100,7 @@ import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts
 import type { Login, Snapshot } from '../runner/snapshot.ts';
 import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunRow, TaskRow } from './ledger.ts';
 import { createReportReader, performanceQuery } from './performance.ts';
+import type { MachineReferenceSummary } from '../shared/machine-replacement.ts';
 import type { LoginMode, ProjectRow } from './messages.ts';
 import {
   isPreviewableArtifactMime,
@@ -110,7 +121,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { dshGroupKey, quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
+import { dshGroupKey, quotaGroupReader, ownerKeysOf, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -140,7 +151,7 @@ import type { Acceptor } from './accept.ts';
 import type { SessionHost } from './session-host.ts';
 import type { SettingKey, Settings, SettingValue } from './settings.ts';
 import { LOOPBACK as LOOPBACK_ADDRESS, settingKey } from './settings.ts';
-import type { AccountInput, Accounts } from './accounts.ts';
+import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
@@ -257,9 +268,9 @@ function sameSecret(shown: unknown, expected: string | undefined): boolean {
 // A Task whose machine is out of contact is being worked on by the rules, not by the owner.
 const MOVING = new Set(['queued', 'running', 'stopping', 'needs_verification']);
 
-type Visitor = ConsoleSession & { fromMemory?: true };
+export type Visitor = ConsoleSession & { fromMemory?: true };
 
-interface Asked {
+export interface Asked {
   request: IncomingMessage;
   response: ServerResponse;
   url: URL;
@@ -367,7 +378,6 @@ function requireConfigVersion(version: unknown, current: string | undefined): vo
 }
 
 type ProjectDispatchOrder = Partial<Record<TierId, string[]>>;
-type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
 export interface HttpOptions {
   // The Host supplies the data directory containing its live ledger.db.
@@ -377,7 +387,8 @@ export interface HttpOptions {
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
   leadTurnAuth?: LeadTurnAuth;
-  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle' | 'recordStop'>>;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle' | 'recordStop' | 'readTurnOutput'>>;
+  leadProcess?: LeadProcessStore;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;
@@ -390,28 +401,30 @@ export interface HttpOptions {
   };
   stream: Stream;
   runner?: Pick<Runner, 'events' | 'eventBase' | 'subscribe' | 'interrupt' | 'eventSnapshot' | 'abandon' | 'machines' | 'check' | 'checkMachine'> & Partial<Pick<Runner, 'readReportFile' | 'recoverRunReport' | 'readStderrSnippet'>>;
-  accounts: Pick<Accounts, 'list' | 'get' | 'put' | 'remove' | 'executors' | 'permissionModes' | 'tierForms' | 'providerForms' | 'checkLine' | 'credentialExecutors' | 'accountLogins' | 'setCredential'> & Partial<Pick<Accounts, 'judgeReport' | 'machineQuotaOffered' | 'canRoute'>>;
+  accounts: Pick<Accounts, 'list' | 'get' | 'put' | 'remove' | 'executors' | 'permissionModes' | 'tierForms' | 'providerForms' | 'checkLine' | 'credentialExecutors' | 'accountLogins' | 'setCredential'> & Partial<Pick<Accounts, 'credentialOf' | 'judgeReport' | 'machineQuotaOffered' | 'canRoute'>>;
   // Signing in to a Claude account from the console (docs/design/native-login.md). Absent in a
   // service without it: the page offers no login, and the routes say there is none.
   claudeLogin?: Pick<ClaudeLogin, 'executor' | 'available' | 'start' | 'get' | 'submit' | 'save' | 'cancel'>;
   codexLogin?: Pick<CodexLogin, 'executor' | 'available' | 'start' | 'get' | 'save' | 'cancel'>;
   // Signing a machine in to one of its executors, run on that machine (service/sign-ins.ts).
   // Absent in a service without it: the routes say there is none, and polls name no sign-in.
-  signIns?: Pick<SignIns, 'start' | 'get' | 'submitCode' | 'cancel' | 'listFor'>;
+  signIns?: Pick<SignIns, 'start' | 'get' | 'submitCode' | 'cancel' | 'listFor' | 'busy'>;
   // Every login a round can run as, and the machines' own logins to set.
   logins: Pick<Logins, 'get' | 'list' | 'machineLogins' | 'putMachineLogin' | 'removeMachineLogin'>;
   // What an account's executor last reported about its models. Absent in a service without
   // one, and then an account shows no list rather than a made-up one.
   models?: Pick<Models, 'state' | 'refresh' | 'reschedule'> & Partial<Pick<Models, 'readLine'>>;
   // Multi-machine CLI fleet updater (version drift check, idle-safe updates, scheduled policy).
-  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>;
+  executorUpdates?: Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'> & Partial<Pick<ExecutorUpdates, 'queryOriginal'>>;
   // Host automatic update check and safe one-click upgrade from GitHub Releases.
   hostUpdate?: Pick<HostUpdateService, 'status' | 'checkNow' | 'applyUpdate'>
     & Partial<Pick<HostUpdateService, 'desktopLatestManifest' | 'resolveDesktopDownload'>>;
   // Self-configuration proposal & safe-tuning engine (project & global operational settings).
   configProposals?: ConfigProposals;
   // Zero-secret 3-state action card engine for credential/OAuth/destructive owner actions.
-  actionCards?: ActionCards;
+  actionCards?: ActionCards; desktopDevices?: DesktopDevices;
+  // Optional #225 desktop domain revocation port for machine retirement.
+  revokeDesktopBindings?: (machineUid: string, ctx: Ctx, db?: import('./db.ts').Db) => { readonly revoked_install_ids: readonly string[] };
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -420,7 +433,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'> & Partial<Pick<Machines, 'getIsolationTrust' | 'setIsolationTrust'>>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -562,16 +575,6 @@ async function readText(request: IncomingMessage): Promise<string> {
   }
 }
 
-function parseObject(text: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('不是对象');
-    return value as Record<string, unknown>;
-  } catch {
-    throw new HttpError(400, '请求体不是 JSON 对象');
-  }
-}
-
 const USAGE_RANGE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
 
 // The range the usage page asks for: two instants and the reader's offset from UTC in minutes,
@@ -617,6 +620,7 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 
 export function createHttp(options: HttpOptions) {
   const library = createLibrary(options.ledger);
+  const probe = createProviderProbe(options);
   // What the chat box may offer for a project, and the server's own reading of a posted
   // reference (service/composer-refs.ts). A machine-local skill comes from what that machine
   // last reported, keyed the way the hub keys it: the machine's own id.
@@ -648,7 +652,7 @@ export function createHttp(options: HttpOptions) {
 
   const { buildAttentionContext, listWorks, ended, byEnding, currentWorks, descendants, batchPresentContext, present, runMetaView, taskPage, listTasks } = createTaskViews({
     ledger, session, releaseView, restingUntil, logins: options.logins, machines: options.machines,
-    settings: options.settings, taskWait: options.taskWait, lostGraceMs: options.lostGraceMs, now: options.now,
+    settings: options.settings, taskWait: options.taskWait, lostGraceMs: options.lostGraceMs, now: options.now, isMachineConnected: (id: string) => options.nodes?.connected(id) ?? false,
   });
 
   const waitingLogins = (): WaitingLogin[] => options.waitingLogins?.() ?? [];
@@ -870,17 +874,16 @@ export function createHttp(options: HttpOptions) {
   // A Router's step goes out live, from the row the ledger just wrote: the same `router_call.id`,
   // the redacted request as the input, and never the result body. Best effort: a page that misses
   // one reads the turn's steps with its next snapshot.
-  function announceRouterStep(callId: string, phase: 'start' | 'end'): void {
-    if (stream.size === 0) return;
+  const leadProcess = options.leadProcess ?? createLeadProcessStore({
+    publish: stream.publish,
+    ...(options.remoteLeadTurns?.readTurnOutput ? { remoteOutputReader: options.remoteLeadTurns.readTurnOutput } : {}),
+  });
+  function announceRouterStep(callId: string, phase: 'start' | 'end', attemptSeq: number): void {
     try {
       const row = ledger.routerStepRow(callId);
       if (!row) return;
-      const payload = routerStepEvent(row, phase);
-      if (phase === 'start') {
-        const count = ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count;
-        if (count !== undefined) payload.turn_count = count;
-      }
-      stream.publish('router_step', payload);
+      const turnCount = phase === 'start' ? ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count : undefined;
+      leadProcess.recordTychoStep(row, phase, { ...(attemptSeq > 0 ? { attemptSeq } : {}), ...(turnCount === undefined ? {} : { turnCount }) });
     } catch (err) {
       log(`广播负责人步骤 ${callId} 失败：${String(err)}`);
     }
@@ -896,6 +899,7 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     try {
+      const attemptSeq = ledger.messageAttemptSeq(admission.messageId);
       const { name, arguments: args } = await readJson(request);
       if (typeof name !== 'string') throw new HttpError(400, '缺少工具名');
       // Asked again right before it acts: the service may have gone degraded or into an
@@ -913,11 +917,11 @@ export function createHttp(options: HttpOptions) {
         name: knownTool ? name : '未知工具',
         request: knownTool ? routerCallText(args ?? {}, redact) : null,
       });
-      announceRouterStep(toolCallId, 'start');
+      announceRouterStep(toolCallId, 'start', attemptSeq);
       const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
         try {
           ledger.finishRouterCall(toolCallId, state, text);
-          announceRouterStep(toolCallId, 'end');
+          announceRouterStep(toolCallId, 'end', attemptSeq);
         } catch {
           log(`记录负责人工具 ${toolCallId} 的返回失败`);
         }
@@ -1018,7 +1022,22 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir);
+  const isMachineConnected = (machineId: string): boolean => options.nodes?.connected(machineId) ?? false;
+  const desktopDevices = options.desktopDevices ?? createDesktopDevices({ ledger, isMachineConnected, now: options.now });
+  function onDeviceRevoked({ revokedSessionIds, revokedMachineId }: { revokedSessionIds: string[]; revokedMachineId: string | null }) {
+    auth.evictSessions(revokedSessionIds);
+    for (const sid of revokedSessionIds) stream.detach(sid);
+    if (revokedMachineId) options.nodes?.leave(revokedMachineId);
+  }
+  const desktopHttp = createDesktopDeviceHandlers({
+    desktopDevices, readJson, nameIsSafe, hostVersion: () => options.releases.version,
+    desktopReleasesDir: () => { const base = options.dataDir ?? options.releases?.dataDir; return base ? join(base, 'desktop-releases') : null; },
+    hostUpdate: options.hostUpdate, nodeRelease: options.nodeRelease,
+    onDeviceChange: () => stream.publish('changed', {}),
+    onDeviceRevoked,
+    clearSessionCookie: (outside) => auth.clearCookie(outside),
+  });
+  const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir, isMachineConnected);
 
   async function uploadProjectFile(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('上传项目文件');
@@ -1158,7 +1177,7 @@ export function createHttp(options: HttpOptions) {
 
   // Written on a project's page, it goes to that project's current segment; with no project it
   // waits for the owner to give it one, like any message that names none (project-sessions §2).
-  async function postMessage(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function postMessage(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void> {
     const externalId = request.headers[MESSAGE_REQUEST_HEADER];
     if (externalId !== undefined && (typeof externalId !== 'string' || !/^[0-9a-f]{32}$/.test(externalId))) {
       throw new HttpError(400, '发送请求编号格式有误');
@@ -1184,57 +1203,39 @@ export function createHttp(options: HttpOptions) {
     const rawAttachmentIds = body.attachment_ids;
     let attachmentIds: string[] = [];
     if (rawAttachmentIds !== undefined) {
-      if (!Array.isArray(rawAttachmentIds) || rawAttachmentIds.some((each) => typeof each !== 'string' || each.trim() === '')) {
-        throw new HttpError(400, 'attachment_ids 应为非空字符串数组');
-      }
+      if (!Array.isArray(rawAttachmentIds) || rawAttachmentIds.some((each) => typeof each !== 'string' || each.trim() === '')) throw new HttpError(400, 'attachment_ids 应为非空字符串数组');
       attachmentIds = [...new Set(rawAttachmentIds as string[])];
-      if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
-        throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
-      }
+      if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) throw new HttpError(400, `单条消息最多附带 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
     }
     const requested = composerRequestReferences(body.references);
-    if (requested === null) {
-      throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
-    }
+    if (requested === null) throw new HttpError(400, 'references 应为形状正确的引用数组（/ 技能与 @ 上下文引用，条数不超过上限）');
     let resolvedReferences: ComposerReference[] = [];
     if (requested.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带引用的消息必须指定项目：project_id');
-      // The labels, revisions and slugs are the catalogue's: the client names an object, the
-      // server says what it is. A reference of another project is refused here.
       resolvedReferences = await composerRefs.resolve(projectId, requested);
     }
     if (text.trim() === '' && attachmentIds.length === 0 && resolvedReferences.length === 0) throw new HttpError(400, '消息不能为空');
     if (attachmentIds.length > 0) {
       if (projectId === undefined) throw new HttpError(400, '带附件的消息必须指定项目：project_id');
       ledger.getProject(projectId);
-      const found = ledger.listProjectFilesByIds(projectId, attachmentIds);
-      if (found.length !== attachmentIds.length) {
-        throw new HttpError(400, '存在无效或不属于当前项目的附件');
-      }
+      if (ledger.listProjectFilesByIds(projectId, attachmentIds).length !== attachmentIds.length) throw new HttpError(400, '存在无效或不属于当前项目的附件');
     }
+    const modelCas = projectId === undefined ? undefined : parseExpectedModelVersion(body.expected_model_version, response);
     const received = ledger.transaction(() => {
-      if (projectId !== undefined && leadId !== null) {
-        const lead = requireProjectLead(projectId, leadId);
-        if (lead.state === 'dormant') {
-          ledger.activateLead(leadId, { actor: CONSOLE_ACTOR });
-        }
-      }
+      const lead = projectId !== undefined && leadId !== null ? requireProjectLead(projectId, leadId) : null;
       const result = ledger.receiveMessage({
-        channel: 'console', externalId: externalId ?? ulid(),
-        actor: CONSOLE_ACTOR,
-        text,
-        ...(projectId === undefined ? {} : { projectId }),
-        ...(leadId === null ? {} : { leadId }),
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
+        channel: 'console', externalId: externalId ?? ulid(), actor: CONSOLE_ACTOR, text,
+        ...(projectId === undefined ? {} : { projectId }), ...(leadId === null ? {} : { leadId }),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}), ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
+        senderOrigin: desktopDevices.captureConsoleOrigin(visitor),
         ...(Object.keys(taskIntent).length > 0 ? { taskIntent } : {}),
       });
       if (!result.fresh) return result;
-      if (body.topic !== undefined && (!projectId || body.topic !== ledger.currentSegment(projectId, leadId)?.id)) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
+      if (projectId !== undefined) ledger.assertRouterModelVersion(projectId, leadId, modelCas?.expectedModelVersion);
+      if (body.topic !== undefined && (!projectId || body.topic !== (ledger.currentSegment(projectId, leadId)?.id ?? null))) throw new HttpError(409, '话题已变更，草稿已保留，请刷新后核对');
+      if (lead?.state === 'dormant') ledger.activateLead(lead.id, { actor: CONSOLE_ACTOR });
       ledger.setMessageTaskIntent(result.id, taskIntent);
-      if (projectId !== undefined && attachmentIds.length > 0) {
-        ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
-      }
+      if (projectId !== undefined && attachmentIds.length > 0) ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
       return result;
     });
     if (!received.fresh) {
@@ -1272,22 +1273,22 @@ export function createHttp(options: HttpOptions) {
     if (message.direction !== 'in' || message.project_id === null) throw new HttpError(404, '没有这条项目消息的回合');
     const after = url.searchParams.get('after');
     if (after !== null && !/^[0-9A-Z]{26}$/.test(after)) throw new InputError('无效的调用游标');
-    sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after));
+    sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after, url.searchParams.get('calls_only') === '1', url.searchParams.get('call')));
   }
 
   function changesOf(messageId: string, url: URL): unknown {
-    ledger.getMessage(messageId);
+    const msg = ledger.getMessage(messageId);
     const limit = auditLimit(url.searchParams.get('limit'));
     if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
-    // A message with more committed changes than one page keeps the most recent ones: the page
-    // reads chronologically either way, but what a long turn did last is what it is read for.
     const changes = ledger.listChanges({ messageId }, { limit });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
     const steps = ledger.routerCallSummaries([messageId]).get(messageId);
+    const process = msg.project_id ? leadProcess.summary(messageId, { projectId: msg.project_id, leadId: msg.lead_id ?? null }) : undefined;
     return {
       changes,
       tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [],
       ...(steps === undefined ? {} : { steps }),
+      ...(process === undefined ? {} : { process }),
     };
   }
 
@@ -1333,18 +1334,18 @@ export function createHttp(options: HttpOptions) {
   }
 
   async function answer(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
-    const { answers } = await readJson(request);
-    if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
-    const result = ledger.answerApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
+    const body = await readJson(request);
+    if (!Array.isArray(body.answers)) throw new HttpError(400, '缺少 answers');
+    const result = ledger.answerApproval(approvalId, body.answers, CONSOLE_ACTOR, 'console', undefined, workerModelWriteFromBody(body, response));
     if (result.status === 'closed') throw new HttpError(409, result.reason ?? '问题已关闭');
     sendJson(response, 200, result);
     kickAfterDecision();
   }
 
   async function overrideApproval(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
-    const { answers } = await readJson(request);
-    if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
-    const updated = ledger.overrideApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
+    const body = await readJson(request);
+    if (!Array.isArray(body.answers)) throw new HttpError(400, '缺少 answers');
+    const updated = ledger.overrideApproval(approvalId, body.answers, CONSOLE_ACTOR, 'console', workerModelWriteFromBody(body, response));
     sendJson(response, 200, { status: 'overridden', approval: formatApprovalCard(updated) });
     kickAfterDecision();
   }
@@ -1530,7 +1531,7 @@ export function createHttp(options: HttpOptions) {
     try { return await request; } finally { reviewRequests.delete(taskId); }
   }
 
-  async function taskAction(request: IncomingMessage, response: ServerResponse, taskId: string, action: string): Promise<void> {
+  async function taskAction(request: IncomingMessage, response: ServerResponse, taskId: string, action: string, visitor: Visitor): Promise<void> {
     ledger.getTask(taskId);
     const ctx = { actor: CONSOLE_ACTOR };
     if (action === 'review') {
@@ -1569,12 +1570,12 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, { run_id: run.id, verdict });
       return;
     }
-    const body = action === 'resume' ? {} : await readJson(request);
+    const body = action === 'resume' ? await readJsonOrNone(request) : await readJson(request);
     // What accepting brought back, when there was anything to bring: the answer says so.
     let artifacts: { stored: string[]; problem: string | null } | null = null;
     switch (action) {
       case 'resume':
-        ledger.resumeTask(taskId, ctx);
+        ledger.resumeTask(taskId, ctx, workerModelWriteFromBody(body, response));
         break;
       case 'abandon': {
         if (body.reason !== undefined && typeof body.reason !== 'string') throw new InputError('放弃理由要是字符串');
@@ -1603,20 +1604,20 @@ export function createHttp(options: HttpOptions) {
         if (typeof body.note !== 'string') throw new InputError('退回说明不能为空');
         // Optional optimistic lock: when supplied, refuse notes written against an older revision.
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const id = ledger.reworkTask(taskId, body.note, body.revision as number | undefined, ctx, undefined, desktopDevices.captureConsoleOrigin(visitor), workerModelWriteFromBody(body, response));
         sendJson(response, 201, { id, task: ledger.getTask(taskId) });
         return;
       }
       case 'continue': {
         if (typeof body.note !== 'string' || body.note.trim() === '') throw new InputError('后续指令不能为空');
         if (body.revision !== undefined && !Number.isInteger(body.revision)) throw new InputError('revision 要是整数');
-        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx);
+        const res = ledger.continueTask(taskId, body.note, body.revision as number | undefined, ctx, { ...workerModelWriteFromBody(body, response), senderOrigin: desktopDevices.captureConsoleOrigin(visitor) });
         sendJson(response, 201, { id: res.id, queued: res.queued, active: res.active, task: ledger.getTask(taskId) });
         return;
       }
       case 'inputs': {
         if (typeof body.text !== 'string') throw new InputError('内容不能为空');
-        const id = ledger.addInput(taskId, body.text, ctx);
+        const id = ledger.addInput(taskId, body.text, ctx, desktopDevices.captureConsoleOrigin(visitor), workerModelWriteFromBody(body, response));
         session.kick();
         sendJson(response, 201, { id });
         return;
@@ -1959,8 +1960,7 @@ export function createHttp(options: HttpOptions) {
   const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
     // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
     // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
-    //   1. Confirmed organizationId or quotaOwner (from machine/provider identity probe), OR
-    //   2. Identical non-empty accountLabel + identical routeLabel across scoped logins.
+    //   Keep owner and tenant together. A masked label is never an identity.
     // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
     //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
     //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
@@ -1978,16 +1978,9 @@ export function createHttp(options: HttpOptions) {
       const route = routeOfRow(row);
       const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
       if (gateway !== undefined) return gateway;
-      const organization = organizationIdOf(identity.organizationId);
-      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization, route);
-      if (identity.quotaOwner) return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
-      const label = identity.accountLabel?.trim().toLowerCase();
-      if (label) {
-        return JSON.stringify([row.executor, 'label', label, route]);
-      }
-      return undefined;
+      const keys = ownerKeysOf(row.executor, identity, route);
+      return keys.length ? JSON.stringify(keys) : undefined;
     };
-    const personal = new Set(rows.filter(isScoped).map(explicitKey));
     const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
     const routeOnlyScoped: T[] = [];
     const unlabeledMachines: T[] = [];
@@ -2016,9 +2009,7 @@ export function createHttp(options: HttpOptions) {
     for (const row of rows) {
       const match = explicitKey(row);
       if (match !== undefined) {
-        const identity = ledger.loginState(row.login_id).identity;
-        const key = personal.has(match) || identity.quotaOwner || identity.organizationId ? match : row.login_id;
-        registerRow(key, row, true);
+        registerRow(match, row, true);
       } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
       } else if (routeOfRow(row)) {
@@ -2459,21 +2450,40 @@ export function createHttp(options: HttpOptions) {
   // `sidebar` answers with the rail's own projection only: its place in the tree, whether it is
   // put away, and the counts. Nothing that costs a look at the tables behind deleting it, its
   // machines or its dispatch slots is read for a rail drawn on every change.
-  function projectView(
-    row: ProjectRow,
-    context: {
-      sidebar?: boolean;
-      all?: readonly TaskRow[];
-      attentionCtx?: AttentionContext;
-      approvals?: ReturnType<Ledger['listApprovalCards']>;
-      identities?: Readonly<Record<string, AgentIdentity>>;
-    } = {},
-  ) {
-    const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
-    const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, (context.identities ?? ledger.projectIdentities())[id] ?? null);
-    const own = context.all === undefined ? ledger.listTasks({ projectId: id }) : context.all.filter((task) => task.project_id === id);
-    const attentionCtx = context.attentionCtx ?? buildAttentionContext(own);
-    const summarize = workSummaries(own, context.approvals ?? ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
+  function projectContext(sidebar: boolean, projectId?: string) {
+    const tasks = ledger.listTasks(projectId ? { projectId } : {});
+    return {
+      byProject: Map.groupBy(tasks, task => task.project_id),
+      attention: buildAttentionContext(tasks),
+      approvals: ledger.listApprovalCards(),
+      identities: ledger.projectIdentities(),
+      detail: sidebar ? null : projectDetails(),
+    };
+  }
+
+  // Hold only raw facts for this synchronous response. Each project still goes through
+  // the ledger's two distinct pool rules and the live placement and subscription readers.
+  function projectDetails() {
+    const fixed = <T>(value: T) => () => value;
+    const inventory = ledger.listMachines();
+    const facts: Ledger = {
+      ...ledger,
+      listMachines: fixed(inventory),
+      listAccounts: fixed(ledger.listAccounts()),
+      listMachineLogins: fixed(ledger.listMachineLogins()),
+      loginStates: fixed(ledger.loginStates()),
+      loginPool: (task, restricted) => ledger.loginPool(task, restricted, inventory),
+    };
+    const logins = { ...options.logins, list: fixed(options.logins.list()) };
+    return { facts, preferences: routerPreferences(facts, logins, options.settings), runtime: runtimeReader(facts, logins, inventory) };
+  }
+
+  function projectView(row: ProjectRow, context: ReturnType<typeof projectContext>) {
+    const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, category, pinned, sort_order } = row;
+    const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, context.identities[id] ?? null);
+    const own = context.byProject.get(id) ?? [];
+    const attentionCtx = context.attention;
+    const summarize = workSummaries(own, context.approvals, { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const topWorks = own
       .filter(({ parent_id }) => parent_id === null)
       .map((work) => {
@@ -2487,25 +2497,7 @@ export function createHttp(options: HttpOptions) {
     const waiting = topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length + ledger.listProjectOpenDecisions(id).length;
     // Every work not over: what the archive confirmation counts.
     const unfinished = topWorks.filter(({ group }) => group !== WORK_GROUPS.ended).length;
-    if (context.sidebar) {
-      return {
-        id,
-        name,
-        identity,
-        identity_auto,
-        category: category ?? null,
-        pinned: pinned === 1,
-        sort_order: sort_order ?? 0,
-        paused_at,
-        archived_at,
-        moving,
-        waiting,
-        unfinished,
-      };
-    }
-    const sources = ledger.projectSourceViews(id);
-    const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
-    return {
+    const summary = {
       id,
       name,
       identity,
@@ -2513,6 +2505,21 @@ export function createHttp(options: HttpOptions) {
       category: category ?? null,
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
+      paused_at,
+      archived_at,
+      moving,
+      waiting,
+      unfinished,
+    };
+    if (!context.detail) return summary;
+    const { facts, preferences, runtime } = context.detail;
+    const placement = facts.agentPlacement(id);
+    const pool = facts.loginPool({ project_id: id }).ids;
+    const sources = ledger.projectSourceViews(id);
+    const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
+    const { machines, gone } = ledger.projectMachines(id);
+    return {
+      ...summary,
       active_leads: projectLeads.filter((l) => l.state === 'active').length,
       leads: projectLeads.map(projectLeadBrief),
       // Where its code comes from, in order, the first being the default; and the sources still
@@ -2520,77 +2527,62 @@ export function createHttp(options: HttpOptions) {
       sources: sources.sources,
       sources_pending_machine: sources.pending,
       spawn_machines: spawn_machines === 1,
-      paused_at,
-      archived_at,
       // Nothing of it has left a record behind, or it is archived and no round of it is still
       // running: what may be deleted, why not when it may not, and what would go with it.
       deletable: ledger.projectDeletable(id),
       grants: grantsOf(grants_json),
-      router: {
-        account: router_account,
-        account_name: routerAccountName(ledger, options.logins, router_account, id),
-        tier: router_tier,
-      },
+      ...preferences(row, placement),
       // Where this project's Router runs and what it may do there (v70), read through the one
       // placement model rather than off the row type.
-      ...ledger.agentPlacement(id, null),
+      ...placement,
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
-      effective_runtime: effectiveRuntimeOf(id, null),
-      router_candidates: projectRouterCandidates(ledger, options.logins, id),
+      effective_runtime: runtime(id, null),
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
       // The logins it runs as now: the ledger's one derivation (project-sessions §5).
-      pool: ledger.loginPool({ project_id: id }).ids,
-      dispatch_order: projectDispatchOrderOf(id),
-      dispatch_slots: projectDispatchSlotsOf(id),
+      pool,
+      ...dispatchView(id, pool),
       dispatch_config_version: ledger.dispatchConfigVersion(id),
-      effective_dispatch_order: effectiveProjectDispatchOrderOf(id),
-
-      // The machines it names, and how many it names that were deleted since: those match
-      // nothing, so a list of only them allows no machine (service/ledger.ts machineRange).
-      // Each by its registration, which is what a save sends back, and the name it goes by now.
-      ...((({ machines, gone }) => ({ machines, machines_gone: gone }))(ledger.projectMachines(id))),
-      moving,
-      waiting,
-      unfinished,
+      machines,
+      machines_gone: gone,
     };
   }
 
   // What a project's Router runs as and where, in one read: the same inheritance chain and
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
-  const chatChoice = chatChoiceHttp(options,CONSOLE_ACTOR,requireSteady);
-  const readRouter = routerTargetReader(ledger, options.logins, options.nodes);
-  const effectiveRuntimeOf = createEffectiveRouterReader({
-    target: (project,lead,choice) => readRouter(project,lead,choice,true),
-    project: (projectId) => ledger.getProject(projectId),
-    lead: (leadId) => ledger.findLead(leadId),
-    globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
-    toolCount: (projectId, leadId) => (options.tools.namesFor ? options.tools.namesFor({ projectId, leadId }).length : options.tools.names.length),
-    placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
-  });
 
-  const modelForm = routerModelForm(ledger,effectiveRuntimeOf,CONSOLE_ACTOR);
-  function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
-    return ledger.projectDispatchOrder?.(projectId) ?? null;
+  function runtimeReader(ledger: Ledger, logins: HttpOptions['logins'], inventory?: MachineRecord[]) {
+    const readRouter = routerTargetReader(ledger, logins, options.nodes);
+    return createEffectiveRouterReader({
+      target: (project, lead, choice) => readRouter(project, lead, choice, true),
+      project: ledger.getProject,
+      lead: ledger.findLead,
+      globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
+      toolCount: (projectId, leadId) => tools.namesFor?.({ projectId, leadId }, inventory).length ?? tools.names.length,
+      placement: ledger.agentPlacement,
+    });
+  }
+  const effectiveRuntimeOf = runtimeReader(ledger, options.logins);
+  const modelForm = routerModelForm(ledger, effectiveRuntimeOf, CONSOLE_ACTOR);
+
+  function dispatchView(id: string, pool?: string[]) {
+    return {
+      dispatch_order: ledger.projectDispatchOrder(id),
+      dispatch_slots: ledger.projectDispatchSlots(id),
+      effective_dispatch_order: ledger.effectiveProjectDispatchOrder(id, pool),
+    };
   }
 
-  function projectDispatchSlotsOf(projectId: string): DispatchSlotsConfig | null {
-    return ledger.projectDispatchSlots?.(projectId) ?? null;
+  function projectList(sidebar = false, sidebar_groups = ledger.sidebarGroups()) {
+    const context = projectContext(sidebar);
+    return { projects: ledger.listProjects().map(project => projectView(project, context)), sidebar_groups };
   }
 
-  function effectiveProjectDispatchOrderOf(projectId: string): EffectiveProjectDispatchOrder {
-    if (typeof ledger.effectiveProjectDispatchOrder === 'function') return ledger.effectiveProjectDispatchOrder(projectId);
-    const pool = new Set(ledger.loginPool({ project_id: projectId }).ids);
-    return Object.fromEntries(TIER_IDS.map(tier => [tier, ledger.loginOrder(tier).filter(id => pool.has(id))]));
-  }
-
-  // A project as the console's project page shows it. Its code sources are the same list the
-  // Router's get_project answers with; nothing about a checkout is asked of the disk any more.
   function shownProject(row: ProjectRow): Record<string, unknown> {
-    return projectView(row);
+    return projectView(row, projectContext(false, row.id));
   }
 
   // The console's "新建项目" (project-sessions §5, §8 step 1): a name, and where its code comes
@@ -2651,16 +2643,15 @@ export function createHttp(options: HttpOptions) {
     const status = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
     const effectiveAccount = scopeOwnAccount({ lead, project });
     const {id,name,paused_at,archived_at}=project;
+    const writable = (home === null || home.phase === 'owned')
+      && (!shown || shown.state === 'current') && lead?.state !== 'retired';
     return {
-      project: { id,name,paused_at,archived_at,dispatch_order:projectDispatchOrderOf(projectId),
-        dispatch_slots:projectDispatchSlotsOf(projectId),effective_dispatch_order:effectiveProjectDispatchOrderOf(projectId) },
+      project: { id, name, paused_at, archived_at, ...dispatchView(projectId) },
       ...(lead ? { lead_id: lead.id } : {}),
       segments: segments.map(({ id, seq, state, created_at, closed_at }) => ({ id, seq, state, created_at, closed_at })),
       linked: current ? ledger.topicSources(current.id).slice(1) : [], segment: shown?.id ?? null,
-      writable: (home === null || home.phase === 'owned')
-        && (shown === undefined || shown.state === 'current')
-        && (lead === null || lead.state !== 'retired'),
-      home,
+      writable, home,
+      ...(writable ? { model_selection: ledger.routerModel(projectId, leadId), model_selection_version: ledger.routerModelVersion(projectId, leadId) } : {}),
       messages: hydrateMessages(messages),
       messages_total: messagesTotal, messages_truncated: metaOnly ? false : messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
@@ -2943,6 +2934,7 @@ export function createHttp(options: HttpOptions) {
       ledger.forceEndProjectRuns(projectId, '删除项目时由主人立即中止', { actor: CONSOLE_ACTOR });
     }
     ledger.deleteProject(projectId, confirmName, { actor: CONSOLE_ACTOR });
+    leadProcess.clearProject(projectId);
     // Housekeeping, not part of the answer: a sweep that cannot finish leaves the bytes for
     // the next pass, and must not turn a deletion that committed into a failed request.
     try {
@@ -2960,7 +2952,7 @@ export function createHttp(options: HttpOptions) {
     if (leadId !== null) requireProjectLead(projectId, leadId);
     const segment = ledger.newTopic(projectId, { actor: CONSOLE_ACTOR }, leadId);
     session.kick();
-    sendJson(response, 201, { segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
+    sendJson(response, 201, { model_selection: ledger.routerModel(projectId, leadId), model_selection_version: ledger.routerModelVersion(projectId, leadId), segment: { id: segment.id, seq: segment.seq, state: segment.state, created_at: segment.created_at, closed_at: segment.closed_at } });
   }
 
   async function sideAskProject(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
@@ -3032,6 +3024,7 @@ export function createHttp(options: HttpOptions) {
         wake_at: task.wake_at,
         reason: task.reason,
         paused: project.paused_at !== null || project.archived_at !== null,
+        worker_model_version: ledger.workerModelVersion(task.id),
       }));
     sendJson(response, 200, {
       triggers: ledger.listTriggers(projectId),
@@ -3383,16 +3376,14 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
-  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, shownProject, ledger });
+  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, projectList, ledger });
   const configHttp = createConfigHttpHandlers({
-    actor: CONSOLE_ACTOR,
-    readJson,
-    readJsonOrNone,
-    requireSteady,
+    actor: CONSOLE_ACTOR, readJson, readJsonOrNone, requireSteady,
     agentAutoApply: () => options.settings.get('config.agentAutoApply'),
     publishChanged: () => stream.publish('changed', {}),
     configProposals: options.configProposals,
-    actionCards: options.actionCards,
+    actionCards: options.actionCards, clearSessionCookie: (outside) => auth.clearCookie(outside),
+    loadReplacementPlan: (planId) => ledger.replacementStore.getPlanMeta?.(planId),
   });
 
   function accountId(encoded: string): string {
@@ -3505,9 +3496,11 @@ export function createHttp(options: HttpOptions) {
     return options.signIns;
   }
 
+  const repairs = createRepairRequests(options);
   async function startSignIn(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const { machine, executor, machine_uid } = await readJson(request);
+    const body = await readJson(request);
     requireSteady('在机器上登录');
+    const { machine, executor, machine_uid } = repairs.check(body);
     sendJson(response, 201, { sign_in: signIns().start(machine, executor, machine_uid) });
   }
 
@@ -3758,6 +3751,7 @@ export function createHttp(options: HttpOptions) {
   }
 
   interface MachineFleetBatch {
+    fresh: ReturnType<typeof freshRouterFacts>;
     managedCredentials: ReturnType<typeof managedCredentials>;
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>;
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
@@ -3768,10 +3762,12 @@ export function createHttp(options: HttpOptions) {
     queued?: ReadonlyMap<string, number>;
     allMachineLogins?: readonly Login[];
     loginAliases?: Readonly<Record<string, string>>;
+    referencesByUid?: ReadonlyMap<string, MachineReferenceSummary>;
   }
 
   function batchMachineFleet(): MachineFleetBatch {
     return {
+      fresh: freshRouterFacts(ledger),
       managedCredentials: managedCredentials(),
       roundsByMachine: typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined,
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
@@ -3782,6 +3778,7 @@ export function createHttp(options: HttpOptions) {
       queued: queuedByLogin(),
       allMachineLogins: options.logins.machineLogins(),
       loginAliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
+      referencesByUid: typeof ledger.replacementStore?.machineReferencesBatch === 'function' ? ledger.replacementStore.machineReferencesBatch() : undefined,
     };
   }
 
@@ -3946,13 +3943,9 @@ export function createHttp(options: HttpOptions) {
     const reported = options.nodes.reportedExecutors(machine.id);
     // Each read by this host's own declarations: whether it offers read-only, and whether its
     // version is one this host's commands work on.
-    const executors = reported === null ? null : { ...reported, executors: reported.executors.map((entry) => {
-      const item = judgedExecutor(entry);
-      const auth_state = reportedAuthState(item);
-      if (!item.identity) return { ...item, auth_state };
-      const { quotaOwner: _owner, ...identity } = item.identity;
-      return { ...item, identity, auth_state };
-    }) };
+    const fresh = (batch?.fresh ?? freshRouterFacts(ledger))(reported?.at);
+    const executors = reported && { ...reported, fresh,
+      executors: reported.executors.map(entry => routerExecutorView(judgedExecutor(entry), fresh)) };
     // Its own logins: every executor it says it is signed in to, and every one the owner has
     // set up here, signed in now or not (docs/design/accounts-machines-decoupled.md).
     const said = new Map((reported?.executors ?? []).map((each) => [each.executor, each]));
@@ -3998,6 +3991,7 @@ export function createHttp(options: HttpOptions) {
       active_runs: rounds.active,
       idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
       unfinished_tasks: unfinishedTasks,
+      references: batch?.referencesByUid?.get(machine.uid) ?? null,
       managed_routes: managedRoutes,
       logins: own.map((executor) => machineLoginView(machine, executor, said.get(executor) ?? null, reported?.at ?? null, batch)),
       // Which client it is, and whether it is here now. Nothing here is a secret; the token's
@@ -4428,6 +4422,7 @@ export function createHttp(options: HttpOptions) {
     const token = shownToken(request);
     const turnSession = options.leadTurnAuth?.authenticate(token);
     if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    const attemptSeq = ledger.messageAttemptSeq(turnSession.messageId);
     const { name, arguments: args } = await readJson(request);
     if (typeof name !== 'string') throw new HttpError(400, '缺少工具名');
     // Re-verify barrier & ephemeral token right before acting (disconnect/interrupt/degraded).
@@ -4439,8 +4434,10 @@ export function createHttp(options: HttpOptions) {
       });
       return;
     }
+    // Fetching redaction material can itself revoke a stale grant.
+    const turnCred = options.remoteLeadTurns?.credentialForTurn(turnSession.turnId, turnSession.machineId);
     const stillValid = options.leadTurnAuth?.authenticate(token);
-    if (!stillValid || stillValid.turnId !== turnSession.turnId) {
+    if (!stillValid || stillValid.turnId !== turnSession.turnId || (options.remoteLeadTurns && !turnCred)) {
       sendJson(response, 200, {
         content: [{ type: 'text', text: '分管托管回合已结束或已吊销，工具不执行' }],
         isError: true,
@@ -4450,7 +4447,6 @@ export function createHttp(options: HttpOptions) {
     const { projectId, leadId, messageId, messageIds, contextId, pauseEpoch } = stillValid;
     const batch = ledger.policy.resolveBatchPolicy(messageIds);
     options.leadTurnAuth?.recordToolCall(stillValid.turnId);
-    const turnCred = options.remoteLeadTurns?.credentialForTurn(stillValid.turnId, stillValid.machineId);
     const redact = hider([token, turnCred?.tools_token, turnCred?.credential_value]);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);
@@ -4463,11 +4459,11 @@ export function createHttp(options: HttpOptions) {
       name: knownTool ? name : '未知工具',
       request: knownTool ? routerCallText(args ?? {}, redact) : null,
     });
-    announceRouterStep(toolCallId, 'start');
+    announceRouterStep(toolCallId, 'start', attemptSeq);
     const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
       try {
         ledger.finishRouterCall(toolCallId, state, text);
-        announceRouterStep(toolCallId, 'end');
+        announceRouterStep(toolCallId, 'end', attemptSeq);
       } catch {
         log(`记录节点托管分管工具 ${toolCallId} 的返回失败`);
       }
@@ -4625,11 +4621,11 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.get(id);
     if (!machine) throw new InputError('机器不存在：' + id);
     if (!options.runner) throw new HttpError(503, '执行服务不可用');
-    sendJson(response, 200, await options.runner.checkMachine(machine));
+    const result = await options.runner.checkMachine(machine); void options.executorUpdates?.queryOriginal?.(id); sendJson(response, 200, result);
   }
 
-  const DIR_COMMAND_TIMEOUT_MS = 15_000;
   const HANDOVER_COMMAND_TIMEOUT_MS = 15_000;
+  const machineDirsHttp = createMachineDirsHttp({ ledger, nodes: options.nodes, readJson });
 
   async function handoverMachineService(response: ServerResponse, id: string): Promise<void> {
     requireSteady('移交节点 systemd 托管');
@@ -4717,49 +4713,6 @@ export function createHttp(options: HttpOptions) {
       machine_id: machine.id,
       unit: typeof result.unit === 'string' ? result.unit : null,
     });
-  }
-
-  async function runMachineDirCommand(uid: string, command: { kind: 'browse_dirs'; path?: string; show_hidden?: boolean } | { kind: 'create_dir'; parent: string; name: string } | { kind: 'rename_dir'; path: string; name: string }): Promise<unknown> {
-    const machine = ledger.listMachines().find((each) => each.uid === uid);
-    if (!machine) throw new InputError(`机器登记不存在：${uid}`);
-    if (!options.nodes.send) throw new HttpError(503, '这个服务不支持远程目录浏览');
-    if (!options.nodes.connected(machine.id)) throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法访问目录`);
-    try {
-      return await options.nodes.send(machine.id, command, DIR_COMMAND_TIMEOUT_MS);
-    } catch (error) {
-      if (error instanceof NodeAway) throw new HttpError(409, `机器 ${machine.id} 已断开连接，无法访问目录`);
-      if (error instanceof NodeCommandTimeout) throw new HttpError(504, `机器 ${machine.id} 响应超时，请稍后重试`);
-      if (error instanceof NodeRefused) {
-        if (error.message.includes('不认识的命令')) {
-          throw new HttpError(501, `机器 ${machine.id} 的客户端版本较旧，尚未支持远程目录操作，请等待节点自动升级或手动输入路径`);
-        }
-        throw new InputError(error.message);
-      }
-      throw error;
-    }
-  }
-
-  async function browseMachineDirs(response: ServerResponse, uid: string, url: URL): Promise<void> {
-    const path = url.searchParams.get('path') ?? undefined;
-    const showHidden = url.searchParams.get('show_hidden') === '1';
-    const result = await runMachineDirCommand(uid, { kind: 'browse_dirs', ...(path ? { path } : {}), ...(showHidden ? { show_hidden: true } : {}) });
-    sendJson(response, 200, result);
-  }
-
-  async function createMachineDir(request: IncomingMessage, response: ServerResponse, uid: string): Promise<void> {
-    const { parent, name } = await readJson(request);
-    if (typeof parent !== 'string' || parent.trim() === '') throw new InputError('缺少父目录路径');
-    if (typeof name !== 'string' || name.trim() === '') throw new InputError('请输入文件夹名称');
-    const result = await runMachineDirCommand(uid, { kind: 'create_dir', parent: parent.trim(), name: name.trim() });
-    sendJson(response, 201, result);
-  }
-
-  async function renameMachineDir(request: IncomingMessage, response: ServerResponse, uid: string): Promise<void> {
-    const { path, name } = await readJson(request);
-    if (typeof path !== 'string' || path.trim() === '') throw new InputError('缺少要重命名的目录路径');
-    if (typeof name !== 'string' || name.trim() === '') throw new InputError('请输入新的文件夹名称');
-    const result = await runMachineDirCommand(uid, { kind: 'rename_dir', path: path.trim(), name: name.trim() });
-    sendJson(response, 200, result);
   }
 
   async function setWecomSecret(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -4952,33 +4905,7 @@ export function createHttp(options: HttpOptions) {
     const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
     const total = ledger.countMessages(baseFilter);
     const hydrated = hydrateMessages(messages);
-    // What each request's turn changed, with the page it belongs to: a conversation is drawn
-    // from one read, not one more per turn. Include confirmed `turn_message_id` anchors so
-    // paginated pages still carry task capsules when the head message scrolled off.
-    const changeIds = new Set<string>();
-    for (const msg of hydrated) {
-      if (msg.direction !== 'in') continue;
-      changeIds.add(msg.id);
-      if (msg.turn_message_id) changeIds.add(msg.turn_message_id);
-    }
-    const changes: Record<string, unknown> = {};
-    // One read for the page: every turn's changes and every turn's steps, not one query per turn.
-    const ids = [...changeIds];
-    const byMessage = ledger.listChangesForMessages(ids);
-    const stepSummaries = ledger.routerCallSummaries(ids);
-    const capsuleIds = [...new Set(ids.flatMap((id) => (byMessage.get(id) ?? []).flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []))))];
-    const capsules = capsuleIds.length ? ledger.listTaskSummaries({ ids: capsuleIds }).map((task) => present(task)) : [];
-    for (const id of ids) {
-      const rows = byMessage.get(id) ?? [];
-      const steps = stepSummaries.get(id);
-      if (rows.length === 0 && steps === undefined) continue;
-      const created = new Set(rows.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : [])));
-      changes[id] = {
-        changes: rows,
-        tasks: created.size ? capsules.filter((task) => created.has(task.id)) : [],
-        ...(steps === undefined ? {} : { steps }),
-      };
-    }
+    const changes = buildMessagesChangesMap({ ledger, leadProcess, hydrated, presentTask: (task) => present(task) });
     sendJson(response, 200, { messages: hydrated, changes, total, has_more: hasMore });
     // Only the whole picture counts as having seen it; a page of newer rows does not.
     if (!after && !before) markSeen(visitor.id);
@@ -5183,150 +5110,6 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, extractTaskFacts({ task, runs, changes, eventsByRun, coverageByRun }));
   }
 
-  function desktopReleasesDir(): string | null {
-    const base = options.dataDir ?? options.releases?.dataDir;
-    return base ? join(base, 'desktop-releases') : null;
-  }
-
-  async function desktopLatest({ response, url }: Asked): Promise<void> {
-    const platform = url.searchParams.get('platform')?.trim() || '';
-    const arch = url.searchParams.get('arch')?.trim() || '';
-    const key = platform && arch ? `${platform}-${arch}` : platform;
-    const dir = desktopReleasesDir();
-    const manifestPath = dir ? join(dir, 'latest.json') : null;
-    if (dir && manifestPath && existsSync(manifestPath)) {
-      try {
-        const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-          version?: unknown;
-          published_at?: unknown;
-          notes?: unknown;
-          platforms?: Record<string, { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown }>;
-        };
-        const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
-        if (version && raw.platforms && typeof raw.platforms === 'object') {
-          const picked = key ? raw.platforms[key] : undefined;
-          const safeArtifact = (entry: { filename?: unknown; sha256?: unknown; size?: unknown; installer_filename?: unknown; installer_sha256?: unknown } | undefined) => {
-            if (!entry || typeof entry.filename !== 'string' || !nameIsSafe(entry.filename)) return null;
-            const sha256 = typeof entry.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.sha256) ? entry.sha256.toLowerCase() : null;
-            if (!sha256 || !existsSync(join(dir, entry.filename))) return null;
-            const installerFilename = typeof entry.installer_filename === 'string' && nameIsSafe(entry.installer_filename) && existsSync(join(dir, entry.installer_filename))
-              ? entry.installer_filename
-              : null;
-            const installerSha256 = installerFilename && typeof entry.installer_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(entry.installer_sha256)
-              ? entry.installer_sha256.toLowerCase()
-              : null;
-            return {
-              filename: entry.filename,
-              sha256,
-              size: typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : statSync(join(dir, entry.filename)).size,
-              url: `/api/desktop/download/${encodeURIComponent(entry.filename)}`,
-              ...(installerFilename && installerSha256 ? {
-                installer_filename: installerFilename,
-                installer_sha256: installerSha256,
-                installer_url: `/api/desktop/download/${encodeURIComponent(installerFilename)}`,
-              } : {}),
-            };
-          };
-          const artifact = key ? safeArtifact(picked) : null;
-          const platforms = Object.fromEntries(
-            Object.entries(raw.platforms)
-              .map(([k, v]) => [k, safeArtifact(v)] as const)
-              .filter(([, v]) => v !== null),
-          );
-          sendJson(response, 200, {
-            version,
-            published_at: typeof raw.published_at === 'string' ? raw.published_at : null,
-            notes: typeof raw.notes === 'string' ? raw.notes : null,
-            ...(key ? { artifact } : {}),
-            platforms,
-          });
-          return;
-        }
-      } catch {
-        // Fall through to unified Host release bridge below.
-      }
-    }
-    // Bridge unified GitHub Release desktop binaries through Host so legacy `v0.2.0`–`v0.2.3`
-    // desktop clients and intranet clients receive verified same-origin desktop updates.
-    if (options.hostUpdate?.desktopLatestManifest) {
-      try {
-        const bridged = await options.hostUpdate.desktopLatestManifest(key || undefined);
-        if (bridged) {
-          sendJson(response, 200, bridged);
-          return;
-        }
-      } catch {
-        // Return version: null on transient upstream error.
-      }
-    }
-    sendJson(response, 200, { version: null });
-  }
-
-  async function desktopDownload({ response, params }: Asked): Promise<void> {
-    const dir = desktopReleasesDir();
-    const rawName = params[0] ?? '';
-    let name: string;
-    try { name = decodeURIComponent(rawName); } catch { throw new HttpError(400, '无效的文件名'); }
-    if (!nameIsSafe(name) || !/\.(exe|dmg|AppImage|deb)$/i.test(name)) {
-      throw new HttpError(404, '未找到桌面端安装包');
-    }
-
-    let filePath: string | null = null;
-    // 1. Prefer locally hosted desktop-releases/latest.json artifacts when explicitly registered.
-    if (dir) {
-      const manifestPath = join(dir, 'latest.json');
-      if (existsSync(manifestPath)) {
-        try {
-          const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-            platforms?: Record<string, { filename?: unknown; installer_filename?: unknown }>;
-          };
-          const registered = new Set<string>();
-          for (const entry of Object.values(raw.platforms ?? {})) {
-            if (typeof entry?.filename === 'string' && nameIsSafe(entry.filename)) registered.add(entry.filename);
-            if (typeof entry?.installer_filename === 'string' && nameIsSafe(entry.installer_filename)) registered.add(entry.installer_filename);
-          }
-          if (registered.has(name)) filePath = join(dir, name);
-        } catch {
-          // Fall through to bridged unified release cache.
-        }
-      }
-    }
-    // 2. Otherwise download, SHA-256 verify, and cache from the unified GitHub Release.
-    if (!filePath && options.hostUpdate?.resolveDesktopDownload) {
-      filePath = await options.hostUpdate.resolveDesktopDownload(name);
-    }
-    if (!filePath) throw new HttpError(404, '未找到桌面端安装包');
-
-    let st: ReturnType<typeof lstatSync>;
-    try {
-      st = lstatSync(filePath);
-    } catch {
-      throw new HttpError(404, '未找到桌面端安装包');
-    }
-    if (!st.isFile() || st.isSymbolicLink()) throw new HttpError(404, '未找到桌面端安装包');
-    const stream = createReadStream(filePath);
-    let headersSent = false;
-    stream.on('open', () => {
-      headersSent = true;
-      response.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(st.size),
-        'Content-Disposition': `attachment; filename="${name}"`,
-        'Cache-Control': 'public, max-age=3600',
-      });
-      stream.pipe(response);
-    });
-    stream.on('error', () => {
-      if (!headersSent && !response.headersSent) {
-        sendJson(response, 404, { error: '未找到桌面端安装包' });
-      } else {
-        response.destroy();
-      }
-    });
-    response.on('close', () => {
-      if (!stream.destroyed) stream.destroy();
-    });
-  }
 
   const selfCheck = async ({ response }: Asked): Promise<void> => sendJson(response, 200, { checks: await options.doctor() });
 
@@ -5413,6 +5196,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/tools/list', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => listTools(request, response) },
     { method: 'POST', path: '/tools/call', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => callTool(request, response) },
     { method: 'POST', path: '/api/login-links', token: () => loginToken, handle: createLoginLink },
+    { method: 'POST', path: '/api/provider-probe', token: () => shutdownToken, handle: async ({ request, response }: Asked) => sendJson(response, 200, probe.owner(await readJson(request))) },
     { method: 'POST', path: '/api/shutdown', token: () => shutdownToken, handle: shutdown },
     { method: 'GET', path: '/api/instance', token: () => shutdownToken, handle: ({ response }: Asked) => sendJson(response, 200, options.instance()) },
     // What only this service knows about the release it is running: a command putting a
@@ -5444,8 +5228,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/wiki/vaults/:id/revert', token: () => shutdownToken, ifShown: true, handle: wikiRevert('cli') },
     { method: 'POST', path: '/api/wiki/vaults/:id/push', token: () => shutdownToken, ifShown: true, handle: wikiPush('cli') },
 
-    { method: 'GET', path: '/api/desktop/latest', anonymous: true, outside: true, handle: desktopLatest },
-    { method: 'GET', path: '/api/desktop/download/:name', anonymous: true, outside: true, handle: desktopDownload },
+    { method: 'GET', path: '/api/desktop/latest', anonymous: true, outside: true, handle: desktopHttp.desktopLatest },
+    { method: 'GET', path: '/api/desktop/download/:name', anonymous: true, outside: true, handle: desktopHttp.desktopDownload },
 
     // Signing in.
     { method: 'GET', path: '/login', anonymous: true, outside: true, handle: ({ response }) => sendPage(response, 200, enterPage(imLoginChannels(), { hasPassphrase: auth.hasPassphrase() })) },
@@ -5462,11 +5246,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/admissions/lookup', outside: true, handle: asked => admission(asked, 'lookup') },
     { method: 'POST', path: '/api/admissions/approve', outside: true, handle: asked => admission(asked, 'approve') },
     { method: 'POST', path: '/api/admissions/reject', outside: true, handle: asked => admission(asked, 'reject') },
-    { method: 'GET', path: '/api/console-sessions', outside: true, handle: listConsoleSessions },
-    { method: 'POST', path: '/api/console-sessions/:id/revoke', outside: true, handle: revokeConsoleSession },
-    { method: 'POST', path: '/api/console-sessions/revoke-others', outside: true, handle: revokeOtherConsoleSessions },
+    ...desktopDeviceRoutes(listConsoleSessions, revokeConsoleSession, revokeOtherConsoleSessions, desktopHttp),
     { method: 'GET', path: '/api/messages', outside: true, handle: listMessages },
-    { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response }) => postMessage(request, response) },
+    { method: 'POST', path: '/api/messages', outside: true, handle: ({ request, response, visitor }) => postMessage(request, response, visitor) },
     { method: 'GET', path: '/api/stream', outside: true, handle: attachStream },
     { method: 'GET', path: '/api/state', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
     { method: 'GET', path: '/api/status', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
@@ -5591,6 +5373,7 @@ export function createHttp(options: HttpOptions) {
           buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null, computeBatch));
         sendJson(response, 200, {
           machines: mappedMachines,
+          stale_registrations: typeof ledger.replacementStore?.listStaleRegistrations === 'function' ? ledger.replacementStore.listStaleRegistrations() : [],
           fleet_counts: computeFleetMachineCounts(mappedMachines),
           pools,
           invites: ledger.listInvites().map(inviteView),
@@ -5905,58 +5688,18 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { ok: true, machine_id: machine.id, retained_at: retained.at, retained_by: retained.by });
       },
     },
-    {
-      method: 'GET', path: '/api/executors/updates', outside: true,
-      handle: ({ response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        sendJson(response, 200, options.executorUpdates.status());
-      },
-    },
-    {
-      method: 'POST', path: '/api/executors/updates/check', outside: true,
-      handle: async ({ response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        await options.executorUpdates.refreshUpstream(true);
-        sendJson(response, 200, options.executorUpdates.status());
-      },
-    },
-    {
-      method: 'POST', path: '/api/executors/updates/run', outside: true,
-      handle: async ({ request, response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        const body = await readJson(request);
-        const executor = typeof body.executor === 'string' ? body.executor.trim() : '';
-        if (!executor) throw new InputError('请指定要更新的执行器');
-        if (body.machine_ids !== undefined && (!Array.isArray(body.machine_ids) ||
-          !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
-        const queued = options.executorUpdates.triggerUpdate({
-          executor, expectedVersion: body.target_version, approvals: body.approvals,
-          machineIds: body.machine_ids as string[] | undefined,
-          outdatedOnly: body.outdated_only === true,
-          trigger: 'manual',
-        });
-        sendJson(response, 200, { queued, status: options.executorUpdates.status() });
-      },
-    },
-    {
-      method: 'PUT', path: '/api/executors/updates/policy', outside: true,
-      handle: async ({ request, response }) => {
-        if (!options.executorUpdates) throw new HttpError(503, '执行器更新服务未启用');
-        const body = await readJson(request);
-        const policy = options.executorUpdates.setPolicy(body);
-        sendJson(response, 200, { policy, status: options.executorUpdates.status() });
-      },
-    },
+    ...executorRepairRoutes(options, repairs, readJson),
     { method: 'DELETE', path: '/api/invites/:id', outside: true, handle: revokeInvite },
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
-    { method: 'DELETE', path: '/api/machines/:id', outside: true, handle: ({ response, url, params }) => deleteMachine(response, accountId(params[0]!), url.searchParams.get('confirm') === '1') },
+    ...machineReplacementRoutes({ auth, deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings, desktopDevices: options.desktopDevices, onDeviceRevoked }),
     // The machines that come back by themselves (nodes.md §8.2). `join` is the only node
     // route without a token: the six digits point at a request, and the secret the machine
     // kept is what exchanges for the token. Everything else takes a node token only.
     { method: 'POST', path: '/api/node/join', anonymous: true, outside: true, handle: nodeJoin },
     { method: 'POST', path: '/api/node/poll', node: true, outside: true, handle: nodePoll },
+    { method: 'POST', path: '/api/node/provider-probe', node: true, outside: true, handle: async ({ request, response, node }: Asked & { node: MachineRecord }) => sendJson(response, 200, await probe.node(await readJson(request), node, response)) },
     { method: 'POST', path: '/api/node/status', node: true, outside: true, handle: nodeStatus },
     { method: 'POST', path: '/api/node/report', node: true, outside: true, handle: nodeReport },
     { method: 'GET', path: '/api/node/runs/:id/snapshot', node: true, outside: true, handle: nodeSnapshot },
@@ -6249,22 +5992,7 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'GET', path: '/api/projects', outside: true,
-      handle: ({ response, url }) => {
-        const projects = ledger.listProjects();
-        const identities = ledger.projectIdentities();
-        const sidebar_groups = ledger.sidebarGroups();
-        if (url.searchParams.get('view') !== 'sidebar') {
-          sendJson(response, 200, { projects: projects.map((project) => projectView(project, { identities })), sidebar_groups });
-          return;
-        }
-        const all = ledger.listTasks();
-        const attentionCtx = buildAttentionContext(all);
-        const approvals = ledger.listApprovalCards();
-        sendJson(response, 200, {
-          projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals, identities })),
-          sidebar_groups,
-        });
-      },
+      handle: ({ response, url }) => sendJson(response, 200, projectList(url.searchParams.get('view') === 'sidebar')),
     },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
     { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => projectOrgHttp.reorderProjects(request, response) },
@@ -6333,10 +6061,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params, url }) => deleteProjectFile(response, params[0]!, params[1]!, url.searchParams.get('only') === 'ephemeral') },
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, handle: async ({request,response,params,url}) => sendJson(response,200,ledger.findTopicMessages(params[0]!,url.searchParams.get('lead')||null,String((await readJson(request)).query??''))) },
-    { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!,await readJson(request))) },
-    { method: 'GET', path: '/api/tasks/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.task(params[0]!)) },
-    { method: 'PUT', path: '/api/projects/:id/chat-model', outside: true, handle: async ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url,await readJson(request))) },
-    { method: 'GET', path: '/api/projects/:id/chat-model', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, chatChoice.project(params[0]!,url)) },
+    ...chatChoiceRoutes(options, CONSOLE_ACTOR, requireSteady, readJson),
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/pause', outside: true, handle: ({ request, response, params }) => pauseProject(request, response, params[0]!) },
@@ -6488,9 +6213,9 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/sign-ins/:id/code', outside: true, handle: ({ request, response, params }) => submitSignInCode(request, response, params[0]!) },
     { method: 'POST', path: '/api/sign-ins/:id/cancel', outside: true, handle: ({ response, params }) => sendJson(response, 200, { sign_in: signInOr404(signIns().cancel(params[0]!)) }) },
     { method: 'PUT', path: '/api/accounts/:id/credential', outside: true, handle: ({ request, response, params }) => setAccountCredential(request, response, accountId(params[0]!)) },
-    { method: 'GET', path: '/api/machines/:uid/dirs', outside: true, handle: ({ response, url, params }) => browseMachineDirs(response, accountId(params[0]!), url) },
-    { method: 'POST', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => createMachineDir(request, response, accountId(params[0]!)) },
-    { method: 'PUT', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => renameMachineDir(request, response, accountId(params[0]!)) },
+    { method: 'GET', path: '/api/machines/:uid/dirs', outside: true, handle: ({ response, url, params }) => machineDirsHttp.browseDirs(response, accountId(params[0]!), url) },
+    { method: 'POST', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => machineDirsHttp.createDir(request, response, accountId(params[0]!)) },
+    { method: 'PUT', path: '/api/machines/:uid/dirs', outside: true, handle: ({ request, response, params }) => machineDirsHttp.renameDir(request, response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:uid/logins/:executor', outside: true, handle: ({ request, response, params }) => putMachineLogin(request, response, { uid: accountId(params[0]!), executor: accountId(params[1]!) }) },
     { method: 'PUT', path: '/api/logins/batch', outside: true, handle: ({ request, response }) => putMachineLoginsBatch(request, response) },
     {
@@ -6521,12 +6246,12 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'PUT', path: '/api/dispatch/slots', outside: true, handle: ({ request, response }) => putDispatchSlots(request, response) },
     { method: 'GET', path: '/api/config-proposals', outside: true, handle: ({ response, url }) => configHttp.listConfigProposals(response, url) },
-    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params }) => configHttp.approveProposal(request, response, params[0]!) },
+    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params, visitor }) => configHttp.approveProposal(request, response, params[0]!, visitor) },
     { method: 'POST', path: '/api/config-proposals/:id/reject', outside: true, handle: ({ request, response, params }) => configHttp.rejectProposal(request, response, params[0]!) },
     { method: 'POST', path: '/api/config-proposals/:id/revert', outside: true, handle: ({ response, params }) => configHttp.revertProposal(response, params[0]!) },
     { method: 'GET', path: '/api/action-cards', outside: true, handle: ({ response, url }) => configHttp.listActionCards(response, url) },
     { method: 'POST', path: '/api/action-cards/:id/begin', outside: true, handle: ({ request, response, params, visitor }) => configHttp.beginActionCard(request, response, params[0]!, visitor.id) },
-    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, handle: ({ request, response, params, visitor }) => configHttp.submitActionCard(request, response, params[0]!, visitor.id) },
+    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, handle: ({ request, response, params, visitor, outside }) => configHttp.submitActionCard(request, response, params[0]!, visitor.id, outside) },
     { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, handle: ({ request, response, params, visitor }) => configHttp.completeActionCard(request, response, params[0]!, visitor.id) },
     { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, handle: ({ request, response, params, visitor }) => configHttp.cancelActionCard(request, response, params[0]!, visitor.id) },
     {
@@ -6590,7 +6315,7 @@ export function createHttp(options: HttpOptions) {
         throw new InputError('commit 必须是 7 到 40 位十六进制提交号');
       }
       const note = `将当前工作分支代码回退到提交 ${commit} 并汇报状态，不强推远端`;
-      const res = ledger.continueTask(taskId, note, undefined, { actor: CONSOLE_ACTOR });
+      const res = ledger.continueTask(taskId, note, undefined, { actor: CONSOLE_ACTOR }, workerModelWriteFromBody(body, response));
       session.kick();
       sendJson(response, 201, { id: res.id, queued: res.queued, active: res.active, commit, task: ledger.getTask(taskId) });
     } },
@@ -6613,7 +6338,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/tasks/:id/thread', outside: true, handle: ({ request, response, params }) => updateTaskThread(request, response, params[0]!) },
     {
       method: 'POST', path: '/api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)', outside: true,
-      handle: ({ request, response, params }) => taskAction(request, response, params[0]!, params[1]!),
+      handle: ({ request, response, params, visitor }) => taskAction(request, response, params[0]!, params[1]!, visitor),
     },
     { method: 'GET', path: '/api/runs/:id/:part(events|snapshot|trace)', outside: true, handle: runPart },
     { method: 'GET', path: '/api/runs/:id/diagnostics', outside: true, handle: runDiagnostics },
@@ -6654,6 +6379,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await options.replay.run(await readJson(request)));
     } },
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
+    { method: 'GET', path: '/api/messages/:id/process', outside: true, handle: ({ response, params, url }) => handleLeadProcessRequest({ ledger, leadProcess, messageId: params[0]!, url, response }) },
     { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, changesOf(params[0]!, url)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
@@ -6953,7 +6679,7 @@ export function createHttp(options: HttpOptions) {
     if (response.headersSent) response.end();
     else sendJson(response, status, {
       error: (err as Error).message,
-      ...(policy ? { code: err.code } : {}),
+      ...(policy || err instanceof AttemptInProgressError || err instanceof RepairPlanStaleError || err instanceof RepairRequestConflictError || err instanceof AssistGateError ? { code: err.code } : err instanceof ModelConflict ? { code: err.code, ...(err.detail ? { detail: err.detail } : {}) } : {}),
       ...(compute ? { code: err.code, detail: err.detail } : {}),
       ...(confirm ? { needs_confirm: true, ...err.detail } : {}),
     });
@@ -7030,6 +6756,7 @@ export function createHttp(options: HttpOptions) {
 
     async close(): Promise<void> {
       closing = true;
+      probe.close();
       const closeReports = reports.close();
       clearInterval(poll);
       stopChanged();

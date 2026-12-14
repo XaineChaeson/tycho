@@ -115,7 +115,7 @@ rl.on('line', line => {
   let result = {};
   if (m.method === 'config/read') result = { config: { mcp_servers: {} } };
   if (m.method === 'thread/start' || m.method === 'thread/resume') {
-    result = { thread: { id: 'thr-usage-1' }, approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' }, model: 'test' };
+    result = { thread: { id: 'thr-usage-1' }, approvalPolicy: 'never', sandbox: m.params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' }, model: 'test' };
   }
   if (m.method === 'mcpServerStatus/list') {
     result = { data: [{ name: 'tycho', runtimeStatus: 'connected', tools: { hello: {} }, toolsError: null }], nextCursor: null };
@@ -285,14 +285,14 @@ rl.on('line', (line) => {
     if (markerFile) fs.writeFileSync(markerFile, 'saved-in-turn-1');
   }
   if (m.method === 'thread/start') {
-    result = { thread: { id: 'thr-persist' }, approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' }, model: 'test' };
+    result = { thread: { id: 'thr-persist' }, approvalPolicy: 'never', sandbox: m.params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' }, model: 'test' };
   }
   if (m.method === 'thread/resume') {
     if (!markerFile || !fs.existsSync(markerFile)) {
       send({ id: m.id, error: { code: -32000, message: 'managedHome was wiped between turns!' } });
       return;
     }
-    result = { thread: { id: 'thr-persist' }, approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' }, model: 'test' };
+    result = { thread: { id: 'thr-persist' }, approvalPolicy: 'never', sandbox: m.params.sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : { type: 'dangerFullAccess' }, model: 'test' };
   }
   if (m.method === 'mcpServerStatus/list') {
     result = { data: [{ name: 'tycho', runtimeStatus: 'connected', tools: { list_tasks: {} }, toolsError: null }], nextCursor: null };

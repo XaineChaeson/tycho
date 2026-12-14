@@ -97,10 +97,14 @@ test('scope selection is durable, independent of login inheritance, and filters 
     return login.id;
   });
   const store = { list: () => ledger.listMachineLogins(), get: (id: string) => ledger.getMachineLoginById(id) };
+  const probes: string[] = [];
   const nodes = {
     connected: () => true,
     supportsLeadTurns: () => true,
-    reportedExecutors: (id: string) => reports.get(id)!,
+    reportedExecutors: (id: string) => {
+      probes.push(id);
+      return reports.get(id)!;
+    },
   };
   const ref = projectRouterCandidates(ledger, store, projectId).find((row) => row.subscription)!.id;
   ledger.setProjectRouter(projectId, ref, 'standard', USER);
@@ -115,7 +119,9 @@ test('scope selection is durable, independent of login inheritance, and filters 
   assert.deepEqual(target(lead.id).requested, { model: 'fixture-base', effort: 'low' });
   assert.equal(store.get(ids[0]!)!.tiers.standard!.text, tiers.standard.text);
   ledger.setProjectPlacement(projectId, { placement_mode: 'machine', placement_machines: ['near', 'far'] }, USER);
+  probes.length = 0;
   assert.equal(target().account_id, ids[2]);
+  assert.deepEqual(probes, ['near', 'far'], 'one live report per machine within one synchronous decision');
   reports.get('far')!.at = '2000-01-01T00:00:00Z';
   assert.match(target().problem ?? '', /模型|目录/);
   reports.get('far')!.at = new Date().toISOString();

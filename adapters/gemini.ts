@@ -1,9 +1,12 @@
+import { geminiSideAsk } from './side-ask.ts';
+import { bridgeLead } from './lead-launch.ts';
+import { parseLeadStreamJson } from './claude.ts';
 import { gatewayIdentityKey } from './gateway-identity.ts';
 import { geminiTierFileText } from './gemini-tier-file.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { emailAccountLabel, maskEmailIdentity, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import { GEMINI_SETTINGS_JSON } from '../shared/tier-form.ts';
 import { geminiBaseUrl, geminiProvider, parseGeminiModelsListing } from './gemini-provider.ts';
@@ -21,7 +24,7 @@ const PERMISSION_MODES = ['dangerously-skip-permissions', 'accept-edits', 'auto'
 const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
-  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.exe'] },
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['agy', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.cmd'] },
@@ -651,6 +654,17 @@ export function parseGeminiAcpIdentity(line: string): ExecutorIdentity {
 
 const EXECUTOR_HOME = { dir: '.gemini' };
 export const geminiAdapter: Adapter = {
+  lead: bridgeLead({
+    managedHomeTag: 'gemini', bridge: 'router-gemini.ts',
+    locateCommand: () => [geminiAdapter.probe!.command],
+    parseLine: parseLeadStreamJson,
+  }, ({ env, token, baseUrl }) => {
+    const clean = Object.fromEntries(Object.entries(env)
+      .filter(([key]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key)));
+    if (token) clean.GEMINI_API_KEY = token;
+    if (baseUrl) clean.GOOGLE_GEMINI_BASE_URL = baseUrl;
+    return clean;
+  }, ({ cwd, baseUrl }) => ({ cwd, baseUrl })),
   credential: () => ({ variable: 'GEMINI_API_KEY' }),
   accountLogin: ['machine', 'key', 'provider'],
   provider: geminiProvider,
@@ -666,7 +680,14 @@ export const geminiAdapter: Adapter = {
   resumable: true,
   manualResumePrefix: 'agy --conversation',
   tierFileText: geminiTierFileText,
-  canRoute: true,
+  providerBaseUrl: geminiBaseUrl,
+  loginHealth: managed => managed
+    ? { level: 'ok', text: 'agy 命令可用，使用托管 Gemini API 密钥' }
+    : { level: 'warn', text: '已找到 agy 命令，本机 Gemini 登录状态将在处理消息时核验（未登录可在本机运行 agy acp --login）' },
+  roles: { worker: true, review: true, lead: true, sideAsk: true },
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: true },
+  get canRoute() { return this.roles.lead && this.lead != null; },
+  tierFileName: 'tier.json',
   // Measured on `agy 1.5.22` (`agy acp --stdio`, available since 1.5.0): a concurrent
   // `session/prompt` acquires the active turn lease (`Lease.Steer`), immediately settling the
   // superseded `session/prompt` (`Lease.Superseded`) with `{ stopReason: "end_turn" }` and no
@@ -695,6 +716,39 @@ export const geminiAdapter: Adapter = {
     ],
   },
   permissionModes: PERMISSION_MODES,
+  installDiagnostics: {
+    unsafePaths: [
+      { platforms: ['win32'], pattern: /\\(?:WindowsApps|resources\\app)(?:\\|$)/i },
+      { platforms: ['win32'], pattern: /\\Programs\\Antigravity\\agy\.exe$/i },
+    ],
+    firstInstallBlockReason({ env, inside }) {
+      const local = env.LOCALAPPDATA || env.localappdata;
+      if (!local) return 'unsupported';
+      if (!inside(local, win32.join(local, 'antigravity', 'staging'))) return 'unsupported';
+      return null;
+    },
+    firstInstall: {
+      platforms: ['win32', 'darwin', 'linux'],
+      method: 'agy-install',
+      repairMethod: 'agy-repair',
+      vendorLabel: 'Google',
+      installUrlPs1: 'https://antigravity.google/cli/install.ps1',
+      installUrlSh: 'https://antigravity.google/cli/install.sh',
+      localBootstrapHint: {
+        win32: 'irm https://antigravity.google/cli/install.ps1 | iex; agy --version',
+        darwin: 'curl -fsSL https://antigravity.google/cli/install.sh | bash && agy --version',
+        linux: 'curl -fsSL https://antigravity.google/cli/install.sh | bash && agy --version',
+      },
+    },
+    desktopEvidence: {
+      platforms: ['win32'],
+      desktopLabel: 'Antigravity',
+      files: [
+        { variable: 'LOCALAPPDATA', path: ['Programs', 'Antigravity', 'Antigravity.exe'] },
+        { variable: 'LOCALAPPDATA', path: ['Programs', 'Antigravity IDE', 'Antigravity IDE.exe'] },
+      ],
+    },
+  },
   home: EXECUTOR_HOME,
   nativeSkills: { path: ['config', 'skills'], managed: false },
   memory: {
@@ -705,6 +759,22 @@ export const geminiAdapter: Adapter = {
     { kind: 'mcp', argv: ['agy', 'mcp', 'list'], parse: parseMcpList },
     { kind: 'plugins', argv: ['agy', 'plugin', 'list', '--json'], parse: parsePlugins },
   ],
+  sideAsk: geminiSideAsk,
+  display: {
+    displayName: 'Gemini', cliLabel: 'Gemini (agy)',
+    loginHint: '在这台电脑上以运行服务的用户重新登录 Gemini（运行 agy 或检查 GEMINI_API_KEY），然后到“设置 › 负责人”点“重启负责人”',
+    allowsAmbientRouterFallback: true, fallbackOrder: 2,
+  },
+  usage: { cumulativeOnResume: false },
+  identity: { groupingPolicy: 'account' },
+  checkRouterTier({ text }) {
+    if (!text.trim()) return;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        && Object.keys(parsed).some(key => !['model', 'effort'].includes(key))) return 'Gemini 负责人目前只支持档位中的 model 和 effort';
+    } catch { /* The adapter reports malformed JSON. */ }
+  },
   tierForm: { ...GEMINI_SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
   ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },
   checkTier,

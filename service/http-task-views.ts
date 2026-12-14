@@ -1,5 +1,5 @@
 import { modelFields } from '../shared/router-model.ts';
-import { manualResumeCommand } from '../adapters/all.ts';
+import { manualResumeCommand } from '../adapters/access.ts';
 import { RECENT_ENDED } from '../shared/labels.ts';
 import type { ServerResponse } from 'node:http';
 import type { Logins } from './logins.ts';
@@ -10,7 +10,8 @@ import type { Ledger, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskR
 import { toProjectFileSummary, workerDeliverableMatcher, type ProjectFileSummary } from './project-files.ts';
 import { scopeOwnAccount } from './router-binding.ts';
 import { loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason } from './run-state.ts';
-import { taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
+import { isOwnerActionableCategory, taskBucketOf, type AttentionOwner, type TaskBucket, type TaskHoldKind } from '../shared/task-semantics.ts';
+import { classifyHeldTask } from './executor-repair.ts';
 import type { Wait } from './pick.ts';
 import type { Settings } from './settings.ts';
 import type { Machines } from './machines.ts';
@@ -21,6 +22,7 @@ import { workSummaries, type WorkSummary } from './work-summary.ts';
 import { runErrorView } from './run-view.ts';
 import { reportFilesOf } from './reports.ts';
 import { sendJson } from './http-response.ts';
+import { hydrateTaskInputsWithOrigin } from './message-origin.ts';
 import type { ExecutionModel } from './ledger-run-queries.ts';
 
 export interface TaskAssignment {
@@ -54,8 +56,11 @@ interface TaskViewOptions {
     'listTaskSummaries' | 'listTasks' | 'loginState' | 'lostLimitReached' | 'placementOf' | 'placementsOf' |
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
-    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
-  > & Parameters<typeof landableOf>[0];
+    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
+    'workerModel' | 'workerModelVersion' | 'workerPendingRound' | 'queuedInputMeta'
+    | 'readTaskInputOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'
+  > & Partial<Pick<Ledger, 'repairStore'>> & Parameters<typeof landableOf>[0];
+  isMachineConnected?: (machineId: string) => boolean;
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
   logins: Pick<Logins, 'get'>;
@@ -381,6 +386,8 @@ export function createTaskViews(options: TaskViewOptions) {
   function present<T extends {
     id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null;
     target_labels_json?: string | null; tier?: string | null;
+    machine_uid?: string | null; model_selection_json?: string | null; pending_round_json?: string | null;
+    recovery_json?: string | null; recovery_consumed_epoch?: number | null;
     revision?: number;
     login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null;
     thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
@@ -404,7 +411,8 @@ export function createTaskViews(options: TaskViewOptions) {
       ? null
       : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
     // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
+    const { machine_uid: _uid, model_selection_json: _choice, pending_round_json: _pending,
+      recovery_json: _recovery, recovery_consumed_epoch: _consumed, source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
       ...row } = task;
     let targetLabels: string[] | undefined;
     if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
@@ -435,8 +443,13 @@ export function createTaskViews(options: TaskViewOptions) {
     const attCtx = attentionCtx ?? (task.state === 'ready' ? buildAttentionContext() : undefined);
     let acceptanceHandoff: 'router_processing' | 'router_queued' | 'owner' | null = null;
     let attentionOwner: AttentionOwner = 'none';
-    if (task.state === 'waiting_person' || task.state === 'held') {
+    let holdKind: TaskHoldKind | undefined;
+    if (task.state === 'waiting_person') {
       attentionOwner = 'owner';
+    } else if (task.state === 'held') {
+      const cat = classifyHeldTask(ledger, { id: task.id, state: task.state, reason: (task as { reason?: string | null }).reason ?? null });
+      holdKind = cat === 'none' ? 'technical_blocked' : cat;
+      attentionOwner = isOwnerActionableCategory(holdKind) ? 'owner' : 'none';
     } else if (task.state === 'ready') {
       if (reviewGate?.kind === 'in_review') {
         attentionOwner = 'none';
@@ -462,6 +475,7 @@ export function createTaskViews(options: TaskViewOptions) {
       active_review: activeReviewId,
       attention_owner: attentionOwner,
       acceptance_handoff: acceptanceHandoff,
+      ...(holdKind ? { hold_kind: holdKind } : {}),
     });
     const shown = {
       ...row,
@@ -476,6 +490,7 @@ export function createTaskViews(options: TaskViewOptions) {
       review_gate: reviewGate,
       attention_owner: attentionOwner,
       display_bucket: displayBucket,
+      ...(holdKind ? { hold_kind: holdKind } : {}),
       ...(task.state === 'ready' ? {
         accept_blocked: reviewGate?.message ?? null,
         active_review: activeReviewId,
@@ -679,11 +694,27 @@ export function createTaskViews(options: TaskViewOptions) {
         };
       }),
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
-      inputs: ledger.listInputs(taskId),
+      inputs: (() => {
+        const list = hydrateTaskInputsWithOrigin(ledger.listInputs(taskId), taskId, task.project_id, {
+        ledger: ledger as Ledger,
+        isMachineConnected: options.isMachineConnected,
+      });
+        const hasQueued = list.some((input) => input.state === 'queued');
+        const meta = hasQueued ? ledger.queuedInputMeta(taskId) : null;
+        return list.map((input) => {
+          if (input.state !== 'queued') return input;
+          const info = meta?.get(input.id);
+          return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? input.kind ?? 'followup' };
+        });
+      })(),
+      worker_model: ledger.workerModel(taskId),
+      worker_model_version: ledger.workerModelVersion(taskId),
+      queued_round: task.state === 'queued' ? ledger.workerPendingRound(taskId) : null,
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({
         ...approval,
+        task_model_version: ledger.workerModelVersion(taskId),
         default_answers: approval.default_answers_json === null ? null : JSON.parse(approval.default_answers_json),
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),

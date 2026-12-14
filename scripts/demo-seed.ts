@@ -1,20 +1,27 @@
 // Capture actual Console responses from a disposable host and its local Git Wiki.
+import { registry } from '../adapters/registry.ts';
+import { ownLoginHere } from '../service/executor-status.ts';
+import { ADAPTERS, requireLeadAccess, workerRoleError } from '../adapters/access.ts';
+import { createHash } from 'node:crypto';
+import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
+import { routerSubscriptions } from '../service/router-subscriptions.ts';
 import { requestedModel } from '../service/router-model.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
 import { fakeRemote } from '../tests/fake-remote.ts';
 import { claudeTier, codexTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from '../tests/helpers.ts';
-import { signIn, until } from '../tests/stage.ts';
+import { signIn, stageModelFetch, until } from '../tests/stage.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_CLAUDE = join(ROOT, 'tests', 'fake-claude.mjs');
@@ -69,7 +76,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     FAKE_CLAUDE_TOOLS: JSON.stringify(tools.names.map((n: string) => `mcp__tycho__${n}`)),
   });
 
-  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点', "Build and GPU node") };
+  const gpuMachine = { ...testMachine('linux-gpu-01'), host: 'linux-gpu-01', note: s('主构建与 GPU 算力节点 · 上海研发中心一号工作站', "Build and GPU node · Shanghai engineering workstation 1") };
   const macMachine = { ...testMachine('macbook-pro'), host: 'macbook-pro', note: s('随身开发与跨模型审阅节点', "Development and independent review") };
   const winMachine = { ...testMachine('win-workstation'), host: 'win-workstation', note: s('桌面端与本地验证工作站', "Desktop verification workstation") };
 
@@ -100,12 +107,16 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     logins: { 'work-claude': primaryLogin, 'mac-codex': secondaryLogin },
   });
 
+  // Bootstrap the scripted tasks, then expose the per-machine reports to the actual Console readers.
+  const bootstrap = signedInEverywhere();
+  const reports = new Map<string, NodeExecutorReport>();
   const service = await startService({
     dataDir,
     claude: [process.execPath, FAKE_CLAUDE],
+    modelFetch: stageModelFetch,
     port: 0,
     connect: remote.connect,
-    reportedExecutors: signedInEverywhere(),
+    reportedExecutors: id => reports.get(id) ?? bootstrap(),
     reportedOutput: () => OUTPUT_AVAILABLE,
     dispatchIntervalMs: 20,
     watchIntervalMs: 20,
@@ -296,6 +307,16 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
+    // The Windows fixture's installed CLI and balance do not qualify it for lead conversations.
+    if (registry.supports('dsh', 'lead') || registry.supports('dsh', 'sideAsk') ||
+        !registry.supports('dsh', 'worker') || !registry.supports('dsh', 'review')) {
+      throw new Error('演示中的 dsh 资格与生产登记不符，请复核预览边界');
+    }
+    requireLeadAccess(secondaryLogin.executor, 'readonly');
+    if (!ownLoginHere(bootstrap().executors.find(row => row.executor === primaryLogin.executor) ?? null) ||
+        workerRoleError(ADAPTERS, primaryLogin.executor, false)) {
+      throw new Error('演示中的登录不再支持相应角色，请核对负责人和任务执行器');
+    }
     const requested = requestedModel(secondaryLogin.executor, secondaryLogin.tiers.standard);
     ledger.recordRouterModel(reqMsg.id, p1, { executor: secondaryLogin.executor, requested, confirmed: {} });
     const tc1 = 'demo-call-1';
@@ -318,7 +339,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       ledger.queueTask(t.id, rctx);
       return t;
     });
-    ledger.finishRouterCall(tc1, 'returned', null);
+    ledger.finishRouterCall(tc1, 'returned', s('已创建任务，等待核对重试上限。', 'Task created to verify the retry cap.'));
 
     const run1 = await launched(readyTask.id);
     const report1 = [
@@ -354,10 +375,15 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       loginId: primaryLogin.id, }, USER);
     ledger.queueTask(doneTask.id, USER);
     const runDone = await launched(doneTask.id);
+    const benchmarkReport = [
+      s('Webhook 压测通过：P99 = 42ms。', 'Webhook load test passed: P99 42 ms.'),
+      s('请在清退前指定成功轮次和登记文件的完整路径，让负责人转存到同一项目。派发时若缺少必需的副本，新任务会挂起。',
+        'Before cleanup, give the lead the successful run ID and the registered file path. Ask them to save a copy in the same project. If a required copy is missing, the new task goes on hold.'),
+    ].join('\n\n');
     Object.assign(remote.runOf(runDone.id), {
       stdout: said(s('运行 10,000 并发 Webhook 压测基线，P99 = 42ms，内存曲线平稳。', "At 10k concurrent callbacks, P99 was 42 ms with stable memory usage."))
         + toolCall('b1', 'Bash', { command: 'node scripts/bench-webhook.ts --concurrency=10000' }) + toolDone('b1')
-        + ndjson({ type: 'result', is_error: false, result: s('Webhook 压测通过：P99 = 42ms。\n\n```receipt\n', "Webhook load test passed: P99 42 ms.\n\n```receipt\n") + JSON.stringify({
+        + ndjson({ type: 'result', is_error: false, result: benchmarkReport + '\n\n```receipt\n' + JSON.stringify({
           status: 'done', summary: s('10k 并发压测通过（P99 42ms），基线已固化。', "10k concurrent requests passed with P99 of 42 ms."),
           artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }],
         }) + '\n```', session_id: 'demo-s2' }),
@@ -397,11 +423,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     const clusterTask = ledger.createTask({
       projectId: p2,
       leadId: clusterScheduleLead.id,
+      machineId: gpuMachine.id,
       title: s('均衡 Q4 批量回测队列的 GPU 显存水位', "Balance GPU memory across batch jobs"),
       goal: s('按弹性算力池可用槽位重排回测作业并发窗口，减少队列抖动。', "Tune the concurrency window to match available GPU capacity."),
       acceptance: s('并发利用率提升且零 OOM', "Increase utilization without out-of-memory failures"),
       loginId: primaryLogin.id,
     }, USER);
+    if (clusterTask.machine_uid !== ledger.getMachine(gpuMachine.id)?.uid) throw new Error('Demo registration mismatch');
     ledger.queueTask(clusterTask.id, USER);
     const clusterRun = await launched(clusterTask.id);
     remote.runOf(clusterRun.id).stdout = said(s('正在采样集群节点显存水位与弹性算力池排队情况。', "Sampling GPU memory and the pool queue."))
@@ -676,7 +704,7 @@ status: draft
     const tzOffset = nowDate.getTimezoneOffset();
 
     // Feed the same account and executor projections as a live Console. The demo key is synthetic.
-    service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
+    const {account} = service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
       tiers: { standard: codexTier('demo') } }, USER);
     for (const machine of [gpuMachine, macMachine, winMachine]) {
       const id = machine.id;
@@ -700,10 +728,22 @@ status: draft
                   { window: 'gateway_budget:demo-gateway:$75.00/$100', used: 0.25, resets_at: null },
                 ] } },
             ];
+      const report: NodeExecutorReport = { at: new Date().toISOString(), executors: execs.map(status => {
+        if (!status.logged_in) return status;
+        if (status.executor === 'codex') return { ...status, identity: {
+          quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test', planLabel: 'Plus',
+        } };
+        if (status.executor === 'claude' && id === gpuMachine.id) return { ...status, identity: {
+          quotaOwner: 'v1:' + 'c'.repeat(64),
+          accountLabel: 'design.review.and.release.coordination.for.remote.workstations@e***.test',
+        } };
+        return status;
+      }) };
+      reports.set(id, report);
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
-        executors: { at: new Date().toISOString(), executors: execs.map(status => status.executor === 'codex' && status.logged_in
-          ? { ...status, identity: { quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test' } } : status) },
+        capabilities: { lead_turns: id !== winMachine.id, controller_turns: id === macMachine.id },
+        executors: report,
         skills: {
           digest: 'demo-skills', synced: [demoSkills[0]!.slug],
           native: {
@@ -717,9 +757,17 @@ status: draft
         },
         output_survey_pending: true });
     }
+    const result = s('一万并发请求的 P99 延迟为 42 ms。', 'P99 latency at 10,000 concurrent requests was 42 ms.');
+    const bytes = Buffer.from(result);
+    const file = ledger.createProjectFile({
+      projectId: p1, name: 'webhook.txt', mime: 'text/plain', kind: 'artifact', origin: 'router',
+      size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    writeProjectFileBytes(dataDir, p1, file.id, bytes);
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
-      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations."),
+      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft.")
+        + s(`\n\n打开[压测结果](tycho-file://${file.id})，按 Esc 回到原处。`, `\n\nOpen the [load test results](tycho-file://${file.id}) and press Esc to return to this message.`),
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 
@@ -737,7 +785,7 @@ status: draft
 
     // Give the quota popover a real cooldown without inventing a usage window.
     ledger.restRouterLogin(secondaryLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
-    const seedMap: Record<string, unknown> = {};
+    const seedMap: Record<string, unknown> = { [`/api/projects/${p1}/files/${file.id}/raw`]: result };
     // Use the Console's three supported windows against the isolated ledger. Keep the
     // service timestamps so the offline panel displays when the sample was captured.
     for (const days of [7, 30, 90]) {
@@ -748,6 +796,15 @@ status: draft
         seedMap[`/api/usage/performance/${days}/${project}`] = await apiGet(`/api/usage/performance?${params}`, true);
       }
     }
+    const inherited = [...routerSubscriptions(ledger, p2).values()].find(group => group.executor === primaryLogin.executor);
+    if (!inherited) throw Error('Missing demo subscription');
+    service.settings.set('router.account', inherited.id, USER);
+    ledger.setProjectLogins(p1, [primaryLogin.id, secondaryLogin.id, account.id], USER);
+    ledger.setProjectRouter(p1, account.id, 'standard', USER);
+    ledger.updateLead(tyFrontendLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
+    ledger.setProjectRouter(p2, inherited.id, null, USER);
+    ledger.updateLead(clusterScheduleLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
+    ledger.setProjectPlacement(p2, { placement_mode: 'machine', placement_machines: [gpuMachine.id, macMachine.id] }, USER);
     await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, tzOffset);
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;
@@ -793,7 +850,19 @@ status: draft
     const choiceUrl = '/api/projects/' + p1 + '/chat-model';
     seedMap[choiceUrl] = sample;
     seedMap[choiceUrl + '?lead=' + tyCoreLead.id] = { ...sample };
-    seedMap['/api/tasks/' + runTask.id + '/chat-model'] = { ...sample };
+    seedMap[choiceUrl + '?lead=' + tyFrontendLead.id] = { ...sample, check: {kind:'machine', key:'demo'} };
+    // This simulated task has its own catalog and starts without a per-input override.
+    const taskModels = Array.from({ length: 32 }, (_, i) => ({
+      id: models[i]?.id ?? s('演示选项 ', 'Demo option ') + (i + 1),
+      efforts: i === 0 ? ['medium', 'high'] : ['low', 'medium', 'high'],
+      requiresEffort: i === 0 || undefined,
+    }));
+    seedMap['/api/tasks/' + runTask.id + '/chat-model'] = {
+      selection: null, requested: {}, inherited: {}, models: [], problem: null,
+      model_selection_version: 0,
+      worker_effect: { scope: 'next_input', queued_round: null },
+      groups: [{ executor: secondaryLogin.executor, models: taskModels }],
+    };
     return { projectId: p1, workId: work.id, seedMap };
   } finally {
     await service.stop();

@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
+import { launchOf } from '../node/launch.ts';
+import { DSH_LEAD_COMMAND, dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 
 export interface DshLeadConfig {
@@ -265,8 +266,17 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
 if (import.meta.main) {
   const file = process.argv[process.argv.indexOf('--config') + 1];
   try {
-    if (!process.argv.includes('--config') || !file) throw new Error('缺少启动配置');
-    await run(JSON.parse(readFileSync(file, 'utf8')) as DshLeadConfig);
+    if (process.argv.includes('--side-ask')) {
+      const found = launchOf([DSH_LEAD_COMMAND], process.env);
+      if (found.verbatim) throw new Error('缺少可直接启动的侧问命令');
+      const { question, profile } = JSON.parse(readFileSync(0, 'utf8'));
+      const answer = await dshSideAsk({ question, profile, argv: [found.command, ...found.args],
+        cwd: process.cwd(), env: process.env, limit: 32_000, timeoutMs: 80_000 });
+      process.stdout.write(JSON.stringify(answer));
+    } else {
+      if (!process.argv.includes('--config') || !file) throw new Error('缺少启动配置');
+      await run(JSON.parse(readFileSync(file, 'utf8')) as DshLeadConfig);
+    }
   } catch {
     process.stderr.write('dsh 负责人启动或运行失败\n');
     process.exitCode = 1;

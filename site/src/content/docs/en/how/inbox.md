@@ -23,7 +23,11 @@ To add a dsh account, ask your agent in chat to open an account card. Start the 
 
 ## Select and undo
 
-Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect. The bulk selection toolbar stays inside the queue column so it never overlaps the detail actions, and only shows actions that apply to the active lane (E marks the selection as read in AI handled). Snooze defers a row on this browser; read status syncs. Use Undo within five seconds. For bulk receipt confirmation check the exact list in the dialog.
+On desktop, use J/K to move and Enter to inspect. Press X to check an item or Shift-click to select a range. In **Handled by AI**, E marks the checked items as read. With nothing checked, E applies only to the current item. On mobile, check items and tap **Mark as read**. The toolbar stays below the queue and leaves the detail actions visible. When keyboard selection opens or grows the bar, the queue scrolls minimally to keep the focused checkbox, focus ring, and row visible without moving items that are already in view.
+
+Read status syncs across devices. Choose **Undo** within five seconds and continue as soon as the list returns. Pressing E again during a save won’t mark the next item. If some decisions have changed, the notice shows how many were restored. If a refresh fails or stops, the previous list stays visible. **Retry** only reloads data. If the overview stops while approvals are still loading, Retry leaves the approval request running. Wait for the loading message to clear. Check the selection before pressing E again. You can keep reviewing refreshed approvals while the overview loads.
+
+Snooze applies only in this browser. Check the exact list in the dialog before confirming a batch of receipts.
 
 ## Check an uncertain notification
 
@@ -33,7 +37,7 @@ Look for the notification in the original chat. For a long message, check the la
 
 ## Find a prior decision
 
-Each Inbox tab opens at the top of its queue. Search History by type, agent or keyword. Select a security card to read its receipt directly in the detail pane or phone drawer. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
+Each Inbox tab opens at the top of its queue. Search the queue or History by type, agent, or keyword (the search box placeholder stays legible at AA contrast in both light and dark themes while remaining distinct from typed text). Select a security card to read its receipt directly in the detail pane or phone drawer. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
 
 [Inspect a delivery](/tycho/en/how/trace-run/) · [Quiet hours](/tycho/en/how/operate-host/)
 

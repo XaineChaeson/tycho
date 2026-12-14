@@ -46,7 +46,13 @@ export function projectInbox(data: InboxSources, marks: Marks, now: number) {
   for (const task of tasks.values()) {
     if (task.summary?.leaf === false || heldReviews.has(task.id)) continue;
     const ownerDelivery = task.owner_accept_required === 1 && isTaskReadyForOwner(task);
-    if (ownerDelivery || task.state === 'held' || isTaskReviewHeld(task)) {
+    // Only held tasks that genuinely need owner approval enter the owner attention lane;
+    // owner_paused, env_waiting, and technical_blocked stay out of "待主人处理".
+    const ownerHeld = task.state === 'held'
+      && (task.attention_owner === 'owner'
+        || task.hold_kind === 'needs_owner_approval'
+        || (task.attention_owner === undefined && task.hold_kind === undefined));
+    if (ownerDelivery || ownerHeld || isTaskReviewHeld(task)) {
       add({ kind: 'delivery', id: task.id, task }, 'pending', task.project_id, task.updated_at ?? task.created_at);
     }
   }

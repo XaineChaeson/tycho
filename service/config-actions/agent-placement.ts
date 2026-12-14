@@ -2,9 +2,8 @@
 //
 // One action covers the Project Router (`lead_id` absent) and a Domain Lead (`lead_id` given),
 // because both carry the same four columns and the same legal values (service/agent-placement.ts).
-// Handing out the owner's `controller` grant escalates the proposal itself to L2 here: the registry
-// reads `normalized.riskLevel`, so a controller change is always `approve_diff` and never
-// auto-applied, whatever the agent's tunable setting says.
+// Every placement change (both `readonly` and `controller`, for both Project Router and Domain Lead)
+// is L2 `approve_diff` and never auto-applied, whatever the agent's tunable setting says.
 import { InputError } from '../errors.ts';
 import type { ProjectRow } from '../messages.ts';
 import { described, object } from '../tool-schema.ts';
@@ -51,15 +50,15 @@ export function createAgentPlacementActions(): readonly ConfigActionSpec<any>[] 
   const placement: ConfigActionSpec<any> = {
     actionId: 'agent.placement.set',
     domain: 'project',
-    // L1 by default; `normalize` raises a `controller` grant to L2 with `approve_diff`.
-    riskLevel: 'L1',
+    // Every placement or local-access change is L2 `approve_diff` and never auto-applied.
+    riskLevel: 'L2',
     delivery: 'approve_diff',
     scope: 'project',
     rollbackMode: 'snapshot',
-    allowAgentAutoApply: true,
+    allowAgentAutoApply: false,
     allowLead: false,
     title: '调整负责人运行位置与本机执行权',
-    summary: '把项目总控或某个分管负责人放到主机或指定机器上运行，并决定它只能只读编排还是可以直接在本机改文件跑命令；开启本机执行权始终需要主人批准',
+    summary: '把项目总控或某个分管负责人放到主机或指定机器上运行，并决定只读编排或本机执行权；所有放置变更（含 readonly 与 controller）始终走主人 L2 审批，绝不自动生效',
     ulidFallback: '已删除负责人',
     inputSchema: object({
       project_id: PROJECT_ID_SCHEMA,
@@ -141,11 +140,10 @@ export function createAgentPlacementActions(): readonly ConfigActionSpec<any>[] 
         summary: `调整${who}的运行位置与本机执行权`,
         beforeText: diff.map((item) => item.before_text ?? '').join('；'),
         afterText: diff.map((item) => item.after_text ?? '').join('；'),
-        // The owner's controller grant is a security boundary: it never rides the ordinary L1
-        // path, and `approve_diff` means the Host waits for the owner's own approval.
-        ...(localAccess === 'controller' && accessChanged
-          ? { riskLevel: 'L2' as const, delivery: 'approve_diff' as const, allowAgentAutoApply: false }
-          : {}),
+        // Every placement change is an L2 security boundary: always `approve_diff` and never auto-applied.
+        riskLevel: 'L2' as const,
+        delivery: 'approve_diff' as const,
+        allowAgentAutoApply: false,
       };
     },
     apply(params, ctx, actorCtx) {

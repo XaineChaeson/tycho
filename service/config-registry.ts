@@ -38,9 +38,9 @@ const CONFIG_ACTION_ID_ALIASES: Readonly<Record<string, string>> = {
   'dispatch.set_global_slots': 'dispatch.slots.global',
   'account.set_login_max_runs': 'login.max_runs.set',
 };
-// The project's machine scope is the one action an Agent may never auto-apply, whatever tier it
-// is given (also enforced statically by `scripts/check-architecture.ts`).
-const NEVER_AUTO_APPLY = 'project.machines.update';
+// Actions an Agent may never auto-apply, whatever tier or tunable setting is given
+// (also enforced statically by `scripts/check-architecture.ts`).
+const NEVER_AUTO_APPLY_ACTIONS = new Set(['project.machines.update', 'agent.placement.set']);
 
 const SECRET_KEY_RE = /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|password|passwd|passphrase|secret|client[-_]?secret|credentials?|private[-_]?key|(?:.*[-_])?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|token))$/i;
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -134,7 +134,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
   const byActionId = new Map<string, ConfigActionSpec<any>>();
   const byLegacyKind = new Map<string, ConfigActionSpec<any>>();
   for (const spec of actions) {
-    if ((spec.riskLevel === 'L2' || spec.actionId === NEVER_AUTO_APPLY) && spec.allowAgentAutoApply) {
+    if ((spec.riskLevel === 'L2' || NEVER_AUTO_APPLY_ACTIONS.has(spec.actionId)) && spec.allowAgentAutoApply) {
       throw new Error(`Invariant violation: ${spec.actionId} (${spec.riskLevel}) cannot enable allowAgentAutoApply`);
     }
     byActionId.set(spec.actionId, spec);
@@ -235,7 +235,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
       return {
         action_id: spec.actionId, domain: spec.domain, risk_level: spec.riskLevel, delivery: spec.delivery,
         scope: spec.scope, rollback_mode: spec.rollbackMode,
-        allow_agent_auto_apply: spec.riskLevel !== 'L2' && spec.actionId !== NEVER_AUTO_APPLY && spec.allowAgentAutoApply,
+        allow_agent_auto_apply: spec.riskLevel !== 'L2' && !NEVER_AUTO_APPLY_ACTIONS.has(spec.actionId) && spec.allowAgentAutoApply,
         requires_restart: Boolean(spec.requiresRestart), title: spec.title, summary: spec.summary,
         input_schema: toJsonSchema(spec.inputSchema), current: spec.readCurrent ? spec.readCurrent(ctx, projectId) : null,
       };
@@ -295,7 +295,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
         throw new InputError(`动作 ${spec.actionId} 涉及安全边界，请改用 request_action_card 发起安全卡`);
       }
       const sweptBefore = withInternalWrite(() => sweepStale({ at, ctx }));
-      const canAutoApply = riskLevel !== 'L2' && spec.actionId !== NEVER_AUTO_APPLY && (normalized.allowAgentAutoApply ?? spec.allowAgentAutoApply) === true;
+      const canAutoApply = riskLevel !== 'L2' && !NEVER_AUTO_APPLY_ACTIONS.has(spec.actionId) && (normalized.allowAgentAutoApply ?? spec.allowAgentAutoApply) === true;
       const directApply = delivery === 'direct';
       const autoApply = directApply || (canAutoApply && settings.get('config.agentAutoApply') === true);
       const inputJson = JSON.stringify(normalized.params);

@@ -32,6 +32,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -51,10 +52,10 @@ jobs:
         run: npm run build:console
 
       - name: Test web console
-        run: npm run test:console
+        run: bash scripts/ci-loopback.sh npm run test:console
 
       - name: Test server & CLI
-        run: npm test
+        run: bash scripts/ci-loopback.sh npm test
 
       - name: Verify architecture, i18n, OSS hygiene & generated references
         shell: bash
@@ -73,15 +74,47 @@ jobs:
 
       - name: Verify system settings and personal assistant preferences
         working-directory: console
-        run: npx playwright test e2e/system-personal-assistant.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts
 
       - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console
-        run: npx playwright test e2e/smoke.spec.ts e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts e2e/chat-mobile-scroll.spec.ts e2e/chat-mobile-quote.spec.ts e2e/wave2-contrast.spec.ts e2e/chat-topic-drafts.spec.ts e2e/chat-history-return.spec.ts e2e/execution-views.spec.ts e2e/schedule.spec.ts e2e/cold-dispatch.spec.ts e2e/quota-recovery.spec.ts e2e/router-target.spec.ts e2e/wave3a-mobile-memory-inbox.spec.ts e2e/wide-workspaces.spec.ts e2e/chat-image-activity.spec.ts e2e/decision-reading.spec.ts e2e/inbox-triage.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/smoke.spec.ts e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts e2e/chat-mobile-scroll.spec.ts e2e/chat-mobile-quote.spec.ts e2e/wave2-contrast.spec.ts e2e/chat-topic-drafts.spec.ts e2e/chat-history-return.spec.ts e2e/execution-views.spec.ts e2e/schedule.spec.ts e2e/cold-dispatch.spec.ts e2e/quota-recovery.spec.ts e2e/router-target.spec.ts e2e/wave3a-mobile-memory-inbox.spec.ts e2e/wide-workspaces.spec.ts e2e/chat-image-activity.spec.ts e2e/decision-reading.spec.ts e2e/inbox-triage.spec.ts
 
       - name: Run Wave 2 dense-data UI geometry and regression E2E gates
         working-directory: console
-        run: npx playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts e2e/executor-repair.spec.ts e2e/chat-cas-conflict.spec.ts
+
+  windows-worker:
+    name: Windows Node Diagnostics & Recovery (Node 24)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Record checkout commit and runtime
+        shell: pwsh
+        run: |
+          Write-Host "HEAD=$(git rev-parse HEAD)"
+          Write-Host "TREE=$(git rev-parse 'HEAD^{tree}')"
+          Write-Host "NODE=$(node -v)"
+          Write-Host "OS=$([System.Environment]::OSVersion.VersionString)"
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Verify Windows PE32+ probing, C-04 registry status, executor repair, recovery & source classification
+        shell: pwsh
+        run: |
+          . ./scripts/ci-windows-test.ps1
+          npm test -- tests/executor-status-registry.test.ts tests/executor-repair.test.ts tests/executor-repair-rework.test.ts tests/executor-m04-gaps.test.ts tests/executor-recovery.test.ts tests/source-classification.test.ts tests/shared-contracts.test.ts tests/executor-resume.test.ts tests/node-executors.test.ts
 
   native-dsh-lead:
     name: Native dsh lead (${{ matrix.os }})
@@ -95,13 +128,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - run: npm ci
-      - run: node scripts/dsh-lead-preview.ts --test
+      - run: node scripts/dsh-lead-preview.ts --install "${{ runner.temp }}/dsh-preview"
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci-loopback.sh node scripts/dsh-lead-preview.ts --test "$RUNNER_TEMP/dsh-preview"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . ./scripts/ci-windows-test.ps1
+          node scripts/dsh-lead-preview.ts --test "$env:RUNNER_TEMP/dsh-preview"
 
   desktop-rust:
     name: Desktop Rust Tests
@@ -109,6 +150,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -132,6 +175,55 @@ jobs:
             librsvg2-dev \
             libwebkit2gtk-4.1-dev
 
+      - name: Fetch Rust dependencies
+        working-directory: desktop/src-tauri
+        run: cargo fetch --locked
+
       - name: Run Rust unit tests
         working-directory: desktop/src-tauri
-        run: cargo test
+        run: bash ../../scripts/ci-loopback.sh cargo test --locked --offline
+
+
+  desktop-windows:
+    name: Desktop & Device Origin (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Fetch locked Windows dependencies
+        working-directory: desktop/src-tauri
+        run: cargo fetch --locked
+
+      - name: Run Rust unit and clean-bootstrap tests on Windows
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --offline
+
+      - name: Build Windows Desktop release binary
+        working-directory: desktop/src-tauri
+        run: cargo build --locked --offline --release
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run Windows Desktop device binding and origin routing tests
+        shell: pwsh
+        run: |
+          . ./scripts/ci-windows-test.ps1
+          npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts tests/machine-retirement-desktop.test.ts

@@ -11,7 +11,8 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dshAdapter } from '../adapters/dsh.ts';
-import { dshNativeRouterBridge } from '../adapters/dsh-lead.ts';
+import { enableCandidate } from './dsh-candidate.ts';
+import { DSH_LEAD_COMMAND } from '../adapters/dsh-lead.ts';
 import { previewWindowsShim } from '../scripts/dsh-lead-preview.ts';
 import { signIn, stage, until } from './stage.ts';
 
@@ -40,21 +41,21 @@ if (process.env.DSH_HOME && process.argv[3] === 'acp') {
   writeFileSync(join(process.env.DSH_HOME, '..', 'fixture-pid'), String(process.pid));
 }
 const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); await runCli();\n`);
-    for (const command of ['dsh', dshNativeRouterBridge.command]) {
+    for (const command of ['dsh', DSH_LEAD_COMMAND]) {
       writeFileSync(join(bin, command + '.cmd'), previewWindowsShim('dsh-fixture.mjs'));
     }
   } else {
     const executable = argv.map(each => "'" + each.replaceAll("'", "'\"'\"'") + "'").join(' ');
-    for (const command of ['dsh', dshNativeRouterBridge.command]) {
+    for (const command of ['dsh', DSH_LEAD_COMMAND]) {
       writeFileSync(join(bin, command), `#!/bin/sh\nif [ -n "$DSH_HOME" ] && [ "$2" = acp ]; then\n  echo $$ > "\${DSH_HOME%/*}/fixture-pid"\nfi\nexec ${executable} "$@"\n`, { mode: 0o700 });
     }
   }
   process.env.PATH = bin + delimiter + process.env.PATH;
   assert.equal(dshAdapter.canRoute, false);
-  dshAdapter.canRoute = true;
-  t.after(() => { dshAdapter.canRoute = false; });
+
 
   const requests: { text: string; tools: string[]; model: string }[] = [];
+  let failOnce = false;
   let hold = false;
   let incoming = Promise.withResolvers<void>();
   let heldClosed = false;
@@ -82,6 +83,12 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
       if (!await held.promise) return;
     } else {
       incoming.resolve();
+    }
+    if (failOnce && text.includes('temporary outage')) {
+      failOnce = false;
+      res.writeHead(503, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'service unavailable' } }));
+      return;
     }
     if (mode === 'quota' || mode === 'rate') {
       res.writeHead(mode === 'quota' ? 402 : 429, { 'content-type': 'application/json', 'retry-after': '1' })
@@ -116,25 +123,25 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
   const address = homeGateway.address();
   assert(address && typeof address !== 'string');
   const port = address.port;
-  const provider = (id: string) => ({ line: 'custom', api: 'anthropic-messages', baseURL: `http://127.0.0.1:${port}`,
-    models: [{ id, image: true }, { id: id + '-alternate', image: true }] });
-  const tierText = (id: string) => `- id: agent-default-model\n  config:\n    provider: tycho\n    model: ${id}\n`;
+  const provider = (id: string) => ({ line: 'custom', api: 'anthropic-messages', baseURL: `http://127.0.0.1:${port}/${id}`,
+    models: [{ id, image: true, efforts: ['high', 'max'] }, { id: id + '-alternate', image: true, efforts: ['high', 'max'] }] });
+  const lines = [provider(model), provider(model + '-second')];
+  const restore = enableCandidate(lines);
+  t.after(() => { restore(); });
+  const tierText = (id: string) => `- id: agent-default-model\n  config:\n    provider: tycho\n    model: ${id}\n    reasoningEffort: high\n`;
 
   await t.test('refuses a prompt before any model request if MCP cannot start', { timeout: 60_000 }, async () => {
     // A failed child MCP connection may not result in a prompt with an empty tool list.
     const readinessHome = join(dataDir, 'readiness');
     mkdirSync(readinessHome);
-    const { credentialEnv, profile } = dshNativeRouterBridge.prepare({
-      home: readinessHome, provider: provider(model), tierText: tierText(model), credential: 'fixture-readiness',
+    const mcpConfigPath = join(readinessHome, 'bridge.json');
+    const plan = dshAdapter.lead!.buildLaunch({
+      argv, cwd: readinessHome, managedHome: readinessHome, token: 'synthetic', model, baseUrl: provider(model).baseURL,
+      access: 'readonly', marker: 'test', prompt: 'Disposable test', tools: ['get_project'], env: process.env,
+      settingsPath: '', mcpConfigPath, proxy: { command: join(readinessHome, 'missing-mcp'), args: [], env: {} },
     });
-    const readinessConfig = join(readinessHome, 'bridge.json');
-    writeFileSync(readinessConfig, JSON.stringify({
-      argv, cwd: readinessHome, prompt: 'Disposable test', tools: ['get_project'], profile,
-      mcp: { command: join(readinessHome, 'missing-mcp'), args: [], env: {} },
-    }));
-    const blocked = spawn(process.execPath, [dshNativeRouterBridge.script, '--config', readinessConfig], {
-      env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ...credentialEnv }, stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    writeFileSync(mcpConfigPath, JSON.stringify(plan.config));
+    const blocked = spawn(plan.command, plan.args, { env: plan.env, stdio: ['pipe', 'pipe', 'ignore'] });
     t.after(() => { if (blocked.exitCode === null) blocked.kill('SIGKILL'); });
     const blockedResult = once(blocked, 'close');
     let blockedOutput = '';
@@ -162,7 +169,7 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
   const service = await start({ reportedExecutors: undefined, ledgerHooks: {
     beforeCommit: actions => disconnect(actions, true),
     afterCommit: actions => disconnect(actions, false),
-  } }, { settings: { 'node.commandTimeoutMs': 10_000 } });
+  } }, { settings: { 'node.commandTimeoutMs': 10_000, 'quota.readStaleMs': 0 } });
   const ui = await signIn(service);
   async function createAccount(name: string, selectedModel: string) {
     const create = await ui.post('/api/accounts', {
@@ -269,7 +276,10 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     assert(!busyRequests.some(r => r.text.includes('root-side-only')));
 
     priorId = priorTask.id;
-    assert.equal(service.ledger.routerReceipts([seed]).get(seed)?.confirmed.model, model);
+    const receipt = service.ledger.routerReceipts([seed]).get(seed);
+    assert.equal(receipt?.confirmed.model, model);
+    assert.equal(receipt?.requested.effort, 'high');
+    assert.equal(receipt?.confirmed.effort, 'high');
   });
 
   await t.test('Host scopes preserve grants and receipts across account changes', { timeout: 60_000 }, async () => {
@@ -341,6 +351,22 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
     mode = 'normal';
   });
 
+  await t.test('restart resumes the native session and a transient failure retries only through the ledger', async () => {
+    const previous = service.ledger.currentContext(pid)!;
+    await service.session.restart();
+    assert.equal(await state(await say('continue after restart')), 'processed');
+    assert.equal(service.ledger.currentContext(pid)?.session_ref, previous.session_ref);
+    assert(requests.at(-1)?.text.includes('first after replacing'));
+    failOnce = true;
+    const id = await say('temporary outage');
+    assert.equal(await state(id), 'processed');
+    assert.equal(failOnce, false);
+    assert.equal(service.ledger.getMessage(id).attempt_seq, 2);
+    assert.equal(service.ledger.listMessages({ projectId: pid, limit: 100 })
+      .filter(row => row.direction === 'out' && row.external_id === 'reply:' + id && row.final).length, 1);
+    assert.equal(service.ledger.routerReceipts([id]).get(id)?.confirmed.model, model + '-second');
+  });
+
   await t.test('native process loss before commit and after commit before receipt', { timeout: 60_000 }, async () => {
     const tasks = () => service.ledger.listTasks({ projectId: pid });
     for (const failure of ['drop-before', 'drop-after'] as const) {
@@ -389,7 +415,7 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
       try { await exited; } finally { link.close(); }
     };
     node.stdin.write(JSON.stringify({
-      dataDir: join(dataDir, 'node-test'), origin: link.origin, token: machineToken,
+      lines, dataDir: join(dataDir, 'node-test'), origin: link.origin, token: machineToken,
       facts: { node_id: nodeId, name: machine.id, platform: process.platform, hostname: machine.id },
     }) + '\n');
     await until(() => service.nodes.connected(machine.id) && service.nodes.supportsLeadTurns(machine.id), 'isolated node connected');
@@ -413,7 +439,7 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
   await t.test('the chat picker changes only the next managed turn and retains the original topic', async () => {
     const current = service.ledger.currentContext(pid)!;
     const choose = (selected: string | null) => bind(projectEndpoint + '/chat-model', {
-      topic: current.segment_id, selection: selected ? { executor: 'dsh', model: selected } : null,
+      topic: current.segment_id, selection: selected ? { executor: 'dsh', model: selected, effort: 'max' } : null,
     });
     assert.equal((await choose('undeclared')).status, 400);
     const inherited = model + '-second';
@@ -425,6 +451,8 @@ const { runCli } = await import(${JSON.stringify(pathToFileURL(dsh).href)}); awa
       const receipt = service.ledger.routerReceipts([id]).get(id);
       assert.equal(receipt?.requested.model, selected ?? inherited);
       assert.equal(receipt?.confirmed.model, selected ?? inherited);
+      assert.equal(receipt?.requested.effort, selected ? 'max' : 'high');
+      assert.equal(receipt?.confirmed.effort, selected ? 'max' : 'high');
       assert.equal(requests.at(-1)?.model, selected ?? inherited);
       assert.equal(service.ledger.currentContext(pid)?.segment_id, current.segment_id);
       assert(requests.at(-1)?.text.includes('remote root continue'));

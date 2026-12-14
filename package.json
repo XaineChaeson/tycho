@@ -1,6 +1,6 @@
 {
   "name": "tycho",
-  "version": "1.5",
+  "version": "1.6",
   "description": "Self-hosted orchestration control plane for native AI coding agents (Claude Code, Codex, Gemini, dsh).",
   "license": "MIT",
   "repository": {
@@ -32,12 +32,12 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 71,
+    "ledger": 72,
     "project_home": 1,
     "node_run_pool_args": 1,
     "node_watch_handoff": 1,
     "release_handoff": 1,
-    "basis": "账本 70 → 71 原地增量升级（v1.4.0 Wave B5，弹性算力池生命周期）：为 machine 表新增可空列 last_remote_confirmed_at / last_remote_state（后者带 active/parked/gone/unknown CHECK），在同一 BEGIN IMMEDIATE 事务内先按 (pool_id, external_id) 幂等收敛存量重复的未注销注册（最新者存活，旧者补 left_at 并记 machine.external_superseded 审计，绝不删除行），再建部分唯一索引 idx_machine_pool_external_active（WHERE pool_id IS NOT NULL AND external_id IS NOT NULL AND left_at IS NULL）与辅助索引 idx_machine_pool_external_all，可重跑收敛；上一版 69 → 70 给 project 补齐与 project_lead 对称的 4 列（placement_mode 默认 'host'、placement_machines_json 默认 '[]'、offline_policy 默认 'queue'、local_access 默认 'readonly'）保持不变。保持所有存量表、run 窄列布局与 PRAGMA user_version = 0 不变；tycho wiki migrate-v66 支持 v71 并拒绝 v72+。回退须停服并恢复升级前留存的 ledger.before-v71.db（或跨级升级前的对应备份）。"
+    "basis": "71 → 72 增加会话和设备登记字段。停服备份，旧版拒开新库，禁止用升级前副本覆盖后续写入。历史步骤：v1.6.4 → v1.6.5 支持把成功轮次的登记文件转存后交给新任务。账本 71、节点协议 7 不变，无需迁移。换版前核实在途升级、排空工作并备份。旧版 macOS 控制台升级由安装器核实并停止原服务。禁止新旧版本并发接管，保留 .reclaim。退回 v1.6.4 前先排空依赖转存件的任务，旧版不检查必需副本。确认相关进程已退出，核对安装记录与账本，保留当前账本和会话，旧版只启动一次。若继续退到 v1.5.0，先停止受理、排空带选择的输入、解除话题关联、清除覆盖，核对在途操作并备份。更早的 70 → 71 迁移新增机器远端状态列与索引，跨该迁移回退须停服、核对新增写入并恢复迁移前备份。"
   },
   "scripts": {
     "start": "node service/main.ts",

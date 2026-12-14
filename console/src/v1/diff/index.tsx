@@ -56,6 +56,7 @@ export interface V1DiffPanelProps {
   taskId: string;
   taskState: string;
   taskRevision?: number | null;
+  expectedModelVersion?: number;
   selectedRunId?: string | null;
   fallbackChanges?: readonly FileChange[];
   checkpointCommits?: readonly V1CheckpointCommit[];
@@ -211,6 +212,7 @@ export function V1DiffPanel({
   checkpointCommits,
   defaultMode = 'unified',
   defaultTreeOpen = true,
+  expectedModelVersion,
   onSubmitted,
   className,
 }: V1DiffPanelProps) {
@@ -489,13 +491,9 @@ export function V1DiffPanel({
     setSubmitting(true);
     setSubmitError(null);
     const payload = formatV1AnnotationsMarkdown(annotations, currentCommit);
-    const isContinue = canContinueTaskState(taskState);
+    const cas = expectedModelVersion === undefined ? {} : { expected_model_version: expectedModelVersion };
     try {
-      if (isContinue) {
-        await post(`/api/tasks/${encodeURIComponent(taskId)}/continue`, { note: payload });
-      } else {
-        await post(`/api/tasks/${encodeURIComponent(taskId)}/inputs`, { text: payload });
-      }
+      await post(`/api/tasks/${encodeURIComponent(taskId)}/${canContinueTaskState(taskState) ? 'continue' : 'inputs'}`, canContinueTaskState(taskState) ? { note: payload, ...cas } : { text: payload, ...cas });
       await Promise.all([
         client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey }),
         client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
@@ -516,7 +514,7 @@ export function V1DiffPanel({
     setRollingBack(true);
     setRollbackError(null);
     try {
-      await post(`/api/tasks/${encodeURIComponent(taskId)}/rollback`, { commit: rollbackTarget });
+      await post(`/api/tasks/${encodeURIComponent(taskId)}/rollback`, { commit: rollbackTarget, ...(expectedModelVersion === undefined ? {} : { expected_model_version: expectedModelVersion }) });
       await Promise.all([
         client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey }),
         client.invalidateQueries({ queryKey: diffQueryKey }),

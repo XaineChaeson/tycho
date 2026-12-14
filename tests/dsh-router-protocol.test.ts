@@ -2,9 +2,9 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
-import { nativeRouterEnv } from '../service/native-router-launch.ts';
-import { dshLeadFailure, dshLeadReady, dshNativeRouterBridge, dshSideAskReady } from '../adapters/dsh-lead.ts';
+import { createLeadProcessStore } from '../service/lead-process-store.ts';
+import { registry } from '../adapters/registry.ts';
+import { dshLeadFailure, dshLeadReady, dshLeadDrivers, dshSideAskReady } from '../adapters/dsh-lead.ts';
 import { npmCmdScript } from '../node/launch.ts';
 import { previewWindowsShim, npmProgress } from '../scripts/dsh-lead-preview.ts';
 
@@ -30,7 +30,7 @@ test('only the negotiated native version and exact registered tool names may sta
   assert.equal(dshSideAskReady(protocol, empty), true);
 });
 
-test('only native quota evidence with an explicit tool-activity observation can reach quota handling', () => {
+test('quota and transient recovery need native evidence and an explicit tool-activity observation', () => {
   const failure = (code: string, status: number, toolActivity?: boolean) =>
     dshLeadFailure({ data: { tychoLeadCode: code, status, toolActivity } });
   assert.deepEqual(failure('AUTH', 401, false), {
@@ -39,6 +39,12 @@ test('only native quota evidence with an explicit tool-activity observation can 
   assert.equal(failure('QUOTA', 402, false).error_kind, 'quota');
   assert.equal(failure('QUOTA', 402, true).tool_activity, true);
   assert.equal(failure('QUOTA', 402).error_kind, undefined);
+  for (const code of ['SERVER', 'TRANSPORT', 'TIMEOUT']) {
+    assert.equal(failure(code, 503, false).error_kind, 'transient_network');
+    assert.equal(failure(code, 503, true).error_kind, undefined);
+    assert.equal(failure(code, 503).error_kind, undefined);
+    assert.equal(failure(code, 429, false).error_kind, undefined);
+  }
   assert.equal(failure('RATE_LIMIT', 429, false).error_kind, undefined);
   assert.equal(failure('QUOTA', 401, false).error_kind, undefined);
   assert.equal(dshLeadFailure({ message: 'usage limit reached; private metadata' }).result, 'dsh 回合未确认完成');
@@ -57,39 +63,58 @@ test('npm progress exposes bounded phase counters and error codes without raw np
   assert.deepEqual(log.snapshot(), { manifests: 1, tarballs: 1, unpacked: 1, scripts: 1, slowestFetchMs: 32, error: 'ETIMEDOUT' });
 });
 
-test('official preview uses only the managed environment and the recorded line patch', () => {
-  const fixture = (name: string) => readFileSync(new URL('./fixtures/dsh/0.2.2-rc.1/line/' + name, import.meta.url), 'utf8');
-  const args = { home: 'isolated', provider: { line: 'official' }, tierText: fixture('official.tier.patch.yml') };
-  assert.throws(() => dshNativeRouterBridge.prepare(args));
-  const { profile, credentialEnv } = dshNativeRouterBridge.prepare({ ...args, credential: 'synthetic-test-value' });
-  const env = nativeRouterEnv({ DEEPSEEK_API_KEY: 'ambient', DEEPSEEK_BASE_URL: 'ambient',
-    DSH_HOME: 'ambient', TYCHO_DSH_API_KEY: 'ambient', TYCHO_TOOLS_TOKEN: 'ambient' }, credentialEnv);
-  assert.equal(env.DEEPSEEK_API_KEY, 'synthetic-test-value');
-  assert(!Object.values(env).includes('ambient'));
-  assert.equal(profile.provider, 'deepseek-official');
-  assert.deepEqual(profile.patches, [fixture('official.line.patch.yml')]);
-  assert(!JSON.stringify(profile).includes('synthetic-test-value'));
+test('inactive lead and side ask never accept an ambient login, a foreign protocol or an undeclared route', () => {
+  assert(!registry.supports('dsh', 'lead') && !registry.supports('dsh', 'sideAsk'));
+  assert(registry.supports('dsh', 'worker') && registry.supports('dsh', 'review'));
+  const baseUrl = 'http://127.0.0.1:31234/v1';
+  const line = { line: 'custom', baseURL: baseUrl, api: 'openai-completions', models: [{ id: 'fixture', efforts: ['high'] }] };
+  for (const baseURL of ['https://gateway.invalid/v1', 'http://localhost:20', 'http://127.0.0.1:90@bad.invalid', 'http://127.0.0.1:80/?a']) {
+    assert.throws(() => dshLeadDrivers([{ ...line, baseURL }]));
+  }
+  assert.throws(() => dshLeadDrivers([{ line: 'official' }]));
+  assert.throws(() => dshLeadDrivers([{ ...line, more: 'headers: {}' }]));
+  assert.throws(() => dshLeadDrivers([line, { ...line, api: 'anthropic-messages' }]));
+  const drivers = dshLeadDrivers([line]);
+  assert.throws(() => drivers.providerBaseUrl({ ...line, api: 'anthropic-messages' }));
+  assert.throws(() => drivers.providerBaseUrl(undefined));
+  assert.equal(drivers.providerBaseUrl(line), baseUrl);
+  const input = {
+    argv: ['isolated'], cwd: null, managedHome: 'isolated', access: 'readonly' as const,
+    env: { DEEPSEEK_API_KEY: 'ambient', DSH_HOME: 'ambient', TYCHO_DSH_API_KEY: 'ambient', TYCHO_TOOLS_TOKEN: 'ambient' },
+    marker: 'probe', token: 'never-export', baseUrl, model: 'fixture', effort: 'high', tools: ['get_project'],
+    prompt: '', proxy: { command: 'proxy', args: [], env: {} }, settingsPath: '', mcpConfigPath: '',
+  };
+  for (const bad of [{ baseUrl: undefined }, { token: undefined }, { model: 'unknown' }, { effort: 'max' }, { managedHome: undefined }]) {
+    assert.throws(() => drivers.lead.buildLaunch({ ...input, ...bad }));
+  }
+  assert.throws(() => drivers.lead.buildLaunch({ ...input, access: 'controller' }));
+  const launch = drivers.lead.buildLaunch(input);
+  assert(!/ambient|never-export/.test(JSON.stringify(launch)));
+  assert(JSON.stringify(launch.config).includes(baseUrl));
+  assert.equal(launch.env.HOME, 'isolated');
+  const text = '- id: agent-default-model\n  config:\n    provider: other\n    model: fixture\n';
+  assert(drivers.checkRouterTier({ kind: 'content', text }));
 });
 
-test('custom leads stay on a declared model and never inherit a wallet or a different provider', () => {
-  const provider = { line: 'custom', api: 'openai-completions', baseURL: 'https://gateway.invalid/v1',
-    models: [{ id: 'fixture-a' }, { id: 'fixture-b' }] };
-  const prepare = (model: string, route = 'tycho') => dshNativeRouterBridge.prepare({
-    home: 'isolated', credential: 'fixture-key', provider,
-    tierText: `- id: agent-default-model\n  config:\n    provider: ${route}\n    model: ${model}\n`,
-  });
-  for (const { id } of provider.models) {
-    const { credentialEnv, profile } = prepare(id);
-    const env = nativeRouterEnv({ DEEPSEEK_API_KEY: 'wallet', DEEPSEEK_BASE_URL: 'wrong', TYCHO_DSH_API_KEY: 'ambient' }, credentialEnv);
-    assert.equal(env.TYCHO_DSH_API_KEY, 'fixture-key');
-    assert.equal(env.DEEPSEEK_API_KEY, undefined);
-    assert.equal(env.DEEPSEEK_BASE_URL, undefined);
-    assert.equal(profile.provider, 'tycho');
-    assert.equal(profile.model, id);
-    assert.match(profile.patches[0]!, /openai-completions/);
-    assert.match(profile.patches[0]!, /https:\/\/gateway\.invalid\/v1/);
-    assert(!JSON.stringify(profile).includes('fixture-key'));
+test('dsh replay cannot publish an expired reply or attach old tools to the new attempt', () => {
+  const store = createLeadProcessStore({});
+  const parseLine = dshLeadDrivers([]).lead.parseLine;
+  for (const leadId of [null, 'domain']) {
+    const scope = { projectId: 'isolated', leadId, messageId: leadId ?? 'root' };
+    const emit = (attemptSeq: number, raw: object) =>
+      store.ingestLocalLine(scope, 'acp', JSON.stringify(raw), undefined, { attemptSeq, parseLine });
+    const tool = (id: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'get_project' }] } });
+    store.beginTurn(scope, { attemptSeq: 1, parseLine });
+    emit(1, tool('old'));
+    assert.equal(store.snapshot(scope).events.length, 1);
+    store.beginTurn(scope, { attemptSeq: 2, parseLine });
+    emit(1, tool('late'));
+    emit(1, { type: 'result', result: 'expired', is_error: false });
+    const settle = (attemptSeq: number, publish: () => void) =>
+      store.settleTurnAndPublish(scope.messageId, { attemptSeq, finalReplyPresent: true }, publish);
+    assert.equal(settle(1, assert.fail).published, false);
+    assert.deepEqual(store.snapshot(scope).events, []);
+    assert.equal(settle(2, () => {}).published, true);
+    assert.equal(settle(2, assert.fail).published, false);
   }
-  assert.throws(() => prepare('fixture-a', 'deepseek-official'));
-  assert.throws(() => prepare('undeclared'), /模型/);
 });

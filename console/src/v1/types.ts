@@ -66,6 +66,10 @@ export interface DispatchDiagnosticsResponse {
   policy_source: string | null;
   candidates: DispatchDiagnosticCandidate[];
   blocked_by: string | null;
+  blocking_layer?: import('@shared/dispatch-diagnostics.ts').BlockingLayer | 'none' | 'unknown';
+  wait_category?: import('@shared/task-semantics.ts').TaskWaitCategory;
+  source_error?: string | null;
+  repair_targets?: import('@shared/executor-updates.ts').TaskRepairSuggestion[];
   prediction: DispatchDiagnosticPrediction | null;
   registered_runs: DispatchDiagnosticRegisteredRun[];
 }

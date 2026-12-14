@@ -1,7 +1,7 @@
 // Project configuration determines the tools a process mounts. Connections coming and going,
 // available quota and the number of running rounds never change this set.
 import { parseGitHubRepo } from './github.ts';
-import type { Ledger } from './ledger.ts';
+import type { Ledger, MachineRecord } from './ledger.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type ToolCapability = 'machines' | 'spawn' | 'pool' | 'retirement' | 'github' | 'group' | 'broadcast' | 'inbound' | 'leads';
@@ -21,12 +21,13 @@ export const capabilityUnavailable = (capability: ToolCapability) => unavailable
 
 export function projectToolCapabilities(
   ledger: Ledger, projectId: string, hasMachines: () => boolean, githubConnected: () => boolean,
+  inventory?: readonly MachineRecord[],
 ) {
   const facts: Record<ToolCapability, () => boolean> = {
     machines: hasMachines,
     spawn: () => ledger.getProject(projectId).spawn_machines === 1,
     pool: () => ledger.nodePools.listPools().some(pool => poolAllowedForProject(pool, projectId)),
-    retirement: () => enabled('pool') || enabled('spawn') || ledger.listMachines().some(m => m.scope?.project_id === projectId),
+    retirement: () => enabled('pool') || enabled('spawn') || (inventory ?? ledger.listMachines()).some(m => m.scope?.project_id === projectId),
     github: () => ledger.projectSources(projectId).some(source => source.kind === 'repo' && parseGitHubRepo(source.url) !== null) && githubConnected(),
     group: () => ledger.listImGroupBindings(projectId).some(group => group.enabled),
     broadcast: () => ledger.listProjectBroadcastGroups(projectId).length > 0,

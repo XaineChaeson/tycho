@@ -89,19 +89,20 @@ function localDir(path: string): string {
   return path;
 }
 
-test('Wave B2+B3+B4 register 84 actions; every L2 and project.machines.update refuses auto-apply and only dispatch slots allows a lead', () => {
+test('Wave B2+B3+B4+WP4 register 85 actions; every L2 and project.machines.update refuses auto-apply and only dispatch slots allows a lead', () => {
   const actions = createConfigActions();
-  assert.equal(actions.length, 84);
+  assert.equal(actions.length, 85);
   const byId = new Map(actions.map((action) => [action.actionId, action]));
   for (const id of UPDATE_ACTIONS) assert.ok(byId.has(id), `missing action ${id}`);
   for (const action of actions) {
     if (action.riskLevel === 'L2') assert.equal(action.allowAgentAutoApply, false, `${action.actionId} is L2 and must never auto-apply`);
   }
-  // Wave B4: the one action whose tier depends on its own parameters. It is declared L1 and raises
-  // a `controller` grant to L2 in `normalize`, so it must stay auto-appliable only for `readonly`.
+  // Every placement change (readonly or controller, project router or domain lead) is L2 approve_diff
+  // and must never auto-apply.
   const placement = byId.get('agent.placement.set')!;
-  assert.equal(placement.riskLevel, 'L1');
-  assert.equal(placement.allowAgentAutoApply, true);
+  assert.equal(placement.riskLevel, 'L2');
+  assert.equal(placement.delivery, 'approve_diff');
+  assert.equal(placement.allowAgentAutoApply, false);
   assert.equal(placement.allowLead, false, 'a domain lead may never grant itself local access');
   const machines = byId.get('project.machines.update')!;
   assert.equal(machines.riskLevel, 'L2');
@@ -477,4 +478,17 @@ test('the two live-channel operations forward to the injected executors and fail
   // The action forwards to the live channel; an answer of null is "not configured here".
   s.channel.wecom = false;
   assert.throws(() => s.proposals.proposeAction({ actionId: 'im.wecom.reconnect', params: {}, projectId: s.project, actor: 'router', reason: '未配置' }), /还没有启用企业微信/);
+});
+
+test('project and lead proposals cannot bypass the login allow-list or router capability', async t => {
+  const s = await setup(t);
+  const lead = s.ledger.createLead(s.project, { name: '分管' }, { actor: 'owner' });
+  s.ledger.putAccount({ id: 'worker', name: 'worker', executor: 'dsh', tiers: {} }, { actor: 'owner' }, 'fixture');
+  const proposeRouter = (account: string) => s.propose('project.router.set', { account });
+  const proposeLead = (router_account: string) => s.propose('lead.governance.update', { lead_id: lead.id, router_account });
+  assert.throws(() => proposeRouter('worker'), /Worker/);
+  assert.throws(() => proposeLead('worker'), /Worker/);
+  s.ledger.setProjectLogins(s.project, ['worker'], { actor: 'owner' });
+  assert.throws(() => proposeRouter('acc-codex'), /项目/);
+  assert.throws(() => proposeLead('acc-codex'), /项目/);
 });

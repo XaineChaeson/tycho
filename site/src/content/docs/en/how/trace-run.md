@@ -5,6 +5,26 @@ description: "Start with one task title in Dispatch or in an agent’s Threads t
 
 Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
 
+Open **List** to see the tasks already in scope. Status updates appear in place. While earlier tasks are still visible, a banner counts new arrivals. Choose **Merge into list** when you finish reading. Older tasks you load appear at the end automatically.
+
+If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
+
+## Check a tool call
+
+In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.
+
+If a completion update was missed, opening the tool row to read the saved result updates both the reply and composer indicators. The call stays finished when you collapse the steps. Other calls can still be running, and the final reply arrives separately.
+
+Live updates carry summaries. Opening the steps fetches saved results with redaction and size limits applied. Saved calls load in pages of 20. Open a recent live step directly to fetch its result without paging through older calls. A failed read, denied access and a missing record have separate messages. If a page fails to load, **Retry** reads that page again without running the tool. After the turn ends, reopen the step count to check committed changes and acknowledgments separately. Missing outputs cannot be reconstructed.
+
+Expand individual calls in a task’s live stream too. Errors, file changes and retries reported by the executor stay with the run. Switching models keeps you in the same topic or task thread.
+
+## Check the topic before sending
+
+In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
+
+Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
+
 <span id="step-graph"></span>
 
 ## Follow the edges
@@ -17,11 +37,40 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
 
+<span id="follow-up"></span>
+
+## Add a follow-up to the same thread
+
+Type “Check Friday’s logs” at the bottom of the live stream in task details. Select “Friday” and narrow the window until the panel fills the screen. Type “Saturday” to replace the selection. You can keep typing in place when you widen the window again. Each task keeps its own draft and model choice. The model picker and queued input cards label running or queued rounds and each frozen input separately from the next follow-up; if the task model changed elsewhere, submission preserves your draft and refreshes the latest choice before retrying. Resizing never sends it. If you just clicked **Send**, wait for that request to finish. There’s no need to send it again.
+
+You can also resize the window with the model picker open. Press Esc to dismiss just the picker and return to its button, then Tab to continue typing. If you have already moved to the draft or another control, focus stays there.
+
+<span id="reuse-file"></span>
+
+## Give a historical ZIP to a new task
+
+Ask the lead to save `results/sample.zip` from the second run of last week's benchmark and have a new task verify its length and SHA-256 without unpacking it. This works even if the task was later abandoned or its machine retired. Act before the host removes the original.
+
+1. Find closed tasks with `list_tasks` and `states: ["done", "abandoned"]`. Use `get_task` to select a successful run and parse `registration` from its `artifacts_json`.
+2. Pass only `from_artifact` to `write_project_file`. Include `task_id`, `run_id`, `registration_id` (the registration's `id`) and one file entry's full relative `name`, `bytes` and `sha256`. Check the returned `source`, `bytes` and `sha256`. Recheck any replacement registration. External read-only turns cannot import files.
+3. Pass the returned `file.id` in `file_ids` on `create_task` or `continue_task`. The snapshot lists each ID, SHA-256 and path under `project-files/`. Later files with the same name get an ID suffix. Leads can look up the recorded `sha256` with `read_project_file` by ID.
+4. A missing, changed or over-limit copy puts the task on hold. Use `get_task` to find the file ID in `task.reason`. Restore the exact copy and call `resume_task`. To replace a file, remove its reference from the scope with `update_task` and attach the new ID with `continue_task`.
+
+Storage allows 15 MiB per file and 10 MiB for raster images. Dispatch defaults to 20 files and 10 MiB total. Split large batches. A single file over the dispatch limit can still be saved within storage limits. For larger files an authorized user can download the original from task details before cleanup. Pinning a project file does not extend the original's lifetime.
+
 <span id="step-report"></span>
 
 ## Verify and share the selected run
 
-Use the compact thread header to scan the explicit lifecycle rail, who currently holds the baton, and—while running—the latest action with heartbeat age. Blocked states (waiting for a decision, held, or abandoned) anchor directly beneath the affected stage with a direct unblock action instead of hiding the track. Switch between attempts and independent review verdicts from the round capsule strip, jump straight to PR, commit diff, or report anchors, and review structured approval answers rendered as Markdown under **Brief & round inputs**. When a task runs across multiple rounds, the live execution stream segments each turn with an explicit round header (**Initial dispatch**, **Follow-up**, **Decision reply**, or **Review rework**), an expandable two-line prompt preview, on-demand historical step loading, an **All rounds / Current round** switch, and a **Queued for next round** handoff block at the tail—clicking any round capsule scrolls straight to and expands that round. Click any deliverable screenshot, chat image, or embedded Markdown image to inspect it in the shared zoom lightbox (`1×–5×` pinch or wheel zoom, double-tap `1× ↔ 2.5×`, bounded pan, and keyboard `+`/`-`/`0`/`Esc`). Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
+Use the compact thread header to scan the explicit lifecycle rail, who currently holds the baton, and—while running—the latest action with heartbeat age. Blocked states (waiting for a decision, held, or abandoned) anchor directly beneath the affected stage with a direct unblock action instead of hiding the track. Switch between attempts and independent review verdicts from the round capsule strip, jump straight to PR, commit diff, or report anchors, and review structured approval answers rendered as Markdown under **Brief & round inputs**. When a task runs across multiple rounds, the live execution stream segments each turn with an explicit round header (**Initial dispatch**, **Follow-up**, **Decision reply**, or **Review rework**), an expandable two-line prompt preview, on-demand historical step loading, an **All rounds / Current round** switch, and a **Queued for next round** handoff block at the tail—clicking any round capsule scrolls straight to and expands that round. When you first preview an image or file in chat, a loading message appears without moving the conversation. While it loads, you can select an attachment in another message in the same conversation. Only the last selection opens. Press Esc while the attachment has focus to cancel the pending preview. Once the panel opens, press Esc once to return to that last attachment. Click any deliverable screenshot, chat image, or embedded Markdown image to inspect it in the shared zoom lightbox (`1×–5×` pinch or wheel zoom, double-tap `1× ↔ 2.5×`, bounded pan, and keyboard `+`/`-`/`0`/`Esc`). Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
+
+<span id="public-process"></span>
+
+## Follow lead and Worker public steps in order
+
+Project leads, remote domain leads, and Workers share one chronological process view. Expanding the live activity row or opening a settled reply’s trajectory sheet shows authorized public text chunks, native tool starts and completions, public progress, and API retries in exact execution order per attempt without letting long reply streams evict tools or repeating the final reply.
+
+Native tool output bodies are never broadcast over SSE; live process polling fetches incrementally by cursor, tool outputs load on demand only when you expand a specific row, and revoking authorization immediately clears cached live steps, outputs, and collapsed headlines. Lead process traces are currently kept in a bounded in-memory Host store without disk persistence, so older, post-restart, or evicted turns report missing history honestly instead of fabricating steps.
 
 [Understand review evidence](/tycho/en/explain/evidence/) · [Find the next wake-up](/tycho/en/how/schedule/)
 

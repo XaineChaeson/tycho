@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { dataDirFromEnv, lockFile } from './config.ts';
 import { isEntry } from './entry.ts';
 import { copySnapshotObjects } from './snapshot-object-backup.ts';
-import { verifySnapshot } from './db.ts';
+import { SCHEMA_VERSION, openStoppedLedger, verifySnapshot } from './db.ts';
 import type { RestoreCounts } from './ledger.ts';
 import { openLedger } from './ledger.ts';
 import { withRestoredWikis } from './wiki-backup.ts';
@@ -58,12 +58,12 @@ function checkpoint(file: string): void {
 // Judged on the working copy, after its -wal is merged in: a backup copied by hand can
 // have its commits there, and opening the input itself would write beside it. This comes
 // before openLedger, which would build a new ledger in a file that has no tables.
-function prepare(source: string, prepared: string): void {
+function prepare(source: string, prepared: string): number {
   removeWithSides(prepared);
   copyWithSides(source, prepared);
   try {
     checkpoint(prepared);
-    verifySnapshot(prepared);
+    return Number(verifySnapshot(prepared).get('schema_version'));
   } catch (err) {
     removeWithSides(prepared);
     throw new Error(`${source} 不能用来恢复：${(err as Error).message}`);
@@ -107,11 +107,19 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
   // A restore onto a new machine starts from nothing, as a first start does.
   mkdirSync(dataDir, { recursive: true });
   const lock = lockFile(dataDir);
-  acquireLock(lock, log);
+  const unlock = acquireLock(lock, log);
   try {
     const current = join(dataDir, 'ledger.db');
     const prepared = join(dataDir, 'ledger.restoring.db');
-    prepare(source, prepared);
+    const version = prepare(source, prepared);
+    if (version < SCHEMA_VERSION && existsSync(current)) {
+      using existing = openStoppedLedger(current);
+      const stored = existing.prepare("SELECT value_json FROM setting WHERE key='schema_version'").get();
+      if (!stored || !(Number(stored.value_json) <= version)) {
+        removeWithSides(prepared);
+        throw new Error('旧版备份不能覆盖已升级账本，请先在空目录恢复并核对新增写入');
+      }
+    }
     copySnapshotObjects({ ledgerFile: prepared, from: dirname(source), to: dataDir });
     const counts = seal(prepared, from);
     hooks.beforeReplace?.();
@@ -119,7 +127,7 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
     hooks.afterReplace?.();
     return { ...counts, kept };
   } finally {
-    rmSync(lock, { force: true });
+    unlock();
   }
 }
 

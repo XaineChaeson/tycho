@@ -163,10 +163,10 @@ function insertV70Machine(conn: DatabaseSync, row: {
 }
 
 test('v70 -> v71 adds the two columns and the one-live-registration index, converging duplicates deterministically', (t) => {
-  assert.equal(SCHEMA_VERSION, 71);
+  assert.equal(SCHEMA_VERSION, 72);
   assert.equal(V71_SCHEMA_VERSION, 71);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.tycho.ledger, 71, 'the package declares the ledger it ships');
+  assert.equal(pkg.tycho.ledger, 72, 'the package declares the ledger it ships');
   assert.ok(pkg.tycho.basis.includes('70 → 71'), 'the ledger basis names the step it upgrades from');
 
   const { dir, path } = seedFrom(SCHEMA_V70_URL, 'b5-v71');
@@ -190,7 +190,7 @@ test('v70 -> v71 adds the two columns and the one-live-registration index, conve
   openWritable(freshPath);
   using upgraded = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 0);
   assert.deepEqual(schemaShape(upgraded), schemaShape(fresh), 'an upgraded ledger is the ledger a fresh program makes');
   assert.deepEqual(duplicateLivePoolInstances(upgraded), []);
@@ -247,7 +247,7 @@ test('v70 -> v71 adds the two columns and the one-live-registration index, conve
   openWritable(path);
   assert.equal(hashOf(path), before, 'a rerun of the same version writes nothing');
   using conn = new DatabaseSync(path);
-  assert.deepEqual(applyV71Migration(conn), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
+  assert.throws(() => applyV71Migration(conn), /schema_version 为 72/);
 });
 
 test('v68 chains through to the same schema a fresh latest ledger has, and the v71 step refuses a ledger it did not come from', (t) => {
@@ -258,7 +258,7 @@ test('v68 chains through to the same schema a fresh latest ledger has, and the v
   openWritable(freshPath);
   using chained = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
+  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '72');
   assert.deepEqual(schemaShape(chained), schemaShape(fresh));
   assert.deepEqual(livePoolInstances(chained), []);
 });

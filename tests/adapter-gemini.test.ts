@@ -438,7 +438,7 @@ test('换号前发出的额度查询晚到的鉴权失败，只归旧登录', as
   let owner = 'first';
   const questions = questionsFrom({ gemini: { ...geminiAdapter, localIdentity: () => ({ quotaOwner: owner }) } });
   const look = () => probeExecutors({ questions, env: {}, run: async argv => ({
-    code: 0, stdout: argv[1] === 'models' ? 'fixture' : '', stderr: '',
+    code: 0, stdout: argv[1] === 'models' ? 'fixture' : argv[1] === '--version' ? readFileSync(join(DIR, 'version.stdout'), 'utf8') : '', stderr: '',
   }) });
   const pending = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const options = { version: '1', timeoutMs: 1000 };

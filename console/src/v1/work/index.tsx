@@ -153,7 +153,7 @@ export default function V1AgentWorkPage() {
   useEffect(() => {
     if (!selectedTaskId) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.key !== 'Escape') return;
       if (document.querySelector('dialog[open], [role="dialog"][data-state="open"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
@@ -262,7 +262,7 @@ export default function V1AgentWorkPage() {
   const filterKey = `${agentId}|${scope}|${from}|${to}|${memberFilter}|${search.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
-    filterKey,
+    listing ? filterKey : null,
     selectedTaskId,
     viewMode === 'list',
     history.appendedIds,

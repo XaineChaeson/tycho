@@ -1,5 +1,5 @@
 // Node-side supervised single-turn executor manager for machine-hosted Domain Leads.
-// Each turn runs one bounded turn of a lead-capable harness locally on the node (gaining direct
+// Each turn runs one bounded turn of Claude / Codex / Gemini locally on the node (gaining direct
 // intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
 // the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
 import { rootSpawnOptions } from '../service/processes.ts';
@@ -8,26 +8,25 @@ import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
 import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, isRouterExecutor, routerSteerCapability } from '../adapters/all.ts';
-import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
-import { geminiAdapter } from '../adapters/gemini.ts';
+import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, registeredAdapter } from '../adapters/access.ts';
+import { leadHomePrefix } from '../adapters/lead-launch.ts';
+import { leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
-import { codexSettings } from '../adapters/tier.ts';
 import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
-import { codexRouterEnv } from '../service/codex-router-safety.ts';
-import { nativeRouterLaunch } from '../service/native-router-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
+import { createNodeTurnProcessBuffer, type NodeTurnProcessBuffer } from '../shared/lead-process.ts';
 import { hider } from '../runner/redact.ts';
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
   NodeLeadTurnErrorKind,
+  NodeLeadTurnOutputResult,
   NodeLeadTurnStart,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
@@ -43,29 +42,12 @@ import {
 } from './isolated-launch.ts';
 
 const TOOLS_PROXY_PATH = fileURLToPath(new URL('../service/tools-proxy.ts', import.meta.url));
-const CODEX_BRIDGE_PATH = fileURLToPath(new URL('../service/router-codex.ts', import.meta.url));
-const GEMINI_BRIDGE_PATH = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
-const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1' };
-// What a read-only turn may not touch, for the one executor that takes such a list on its command
-// line. The prompt says the same thing for every executor; a `controller` turn is sent no list.
-const READONLY_DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit';
 const FINISHED_KEEP_MS = 10 * 60_000;
 const MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MANAGED_HOME_SWEEP_MS = 60 * 60_000;
 const MAX_FINISHED_TURNS = 64;
 const STDERR_TAIL = 2000;
 const FORCE_STOP_MS = 5_000;
-
-function scrubbedClaudeEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (/^(?:CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_.*|CLAUDE_CONFIG_DIR)$/i.test(key)) continue;
-    out[key] = value;
-  }
-  // Then the executor's own declaration: what the machine's interactive setup exported (model,
-  // effort, thinking budget, rate-limit tier) is not this turn's (adapters/claude.ts).
-  return { ...claudeAmbientEnv(out), ...ROUTER_ENV };
-}
 
 function safeMarkerSegment(marker: string): string {
   const cleaned = marker.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -141,34 +123,7 @@ interface ManagedTurn {
   cleanupFns: (() => void)[];
   steerRecords: Map<string, NodeSteerRecord>;
   customSteer?: (text: string) => Promise<boolean> | boolean;
-}
-
-function userLine(text: string): string {
-  return `${JSON.stringify({
-    type: 'user',
-    session_id: '',
-    message: {
-      role: 'user',
-      content: [{ type: 'text', text }],
-    },
-    parent_tool_use_id: null,
-  })}\n`;
-}
-
-function contextSizeOf(usage: Record<string, unknown> | undefined): number | undefined {
-  if (!usage || typeof usage !== 'object') return undefined;
-  const input = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
-  const cacheCreate = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0;
-  const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
-  const total = input + cacheCreate + cacheRead;
-  return total > 0 ? total : undefined;
-}
-
-// What one result line says this turn used, as the executor's own adapter reads it. The
-// bridges print Claude Code's own result shape, and the Claude adapter is its authority; a
-// line it does not recognize yields nothing rather than a guess.
-function turnUsage(line: string): Usage[] {
-  return claudeAdapter.parse(line).flatMap((each) => (each.kind === 'usage' ? each.usage : []));
+  processBuffer: NodeTurnProcessBuffer;
 }
 
 function writeOwnerOnlyJson(path: string, value: unknown): void {
@@ -192,6 +147,16 @@ export interface LeadTurnManagerOptions {
   isolationBootId?: () => string;
   isolationBackends?: readonly IsolatedSandboxBackend[];
   adapterIsolationFor?: (executor: string) => ExecutorIsolationCapability | undefined;
+}
+
+export function leadForCommand(command: NodeLeadTurnStart, supported: boolean) {
+  if (!supported) throw new Error('ACCESS_MODE_UNSUPPORTED：节点不支持托管负责人');
+  const access = command.local_access ?? 'readonly';
+  if (access === 'controller' && (command.isolated_launch !== undefined ||
+      (command.execution_decision !== undefined && command.execution_decision !== 'standard_trusted'))) {
+    throw new Error('ACCESS_MODE_UNSUPPORTED：外部回合只允许只读权限');
+  }
+  return requireLeadAccess(command.executor, access, supported);
 }
 
 export function createLeadTurnManager(options: LeadTurnManagerOptions) {
@@ -230,9 +195,11 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     const started = Date.now();
     evictFinished();
     sweeping = (async () => {
+      const prefixes = Object.values(ADAPTERS).flatMap(a => leadHomePrefix(a.lead) ?? []);
       for await (const entry of await opendir(turnsDir)) {
-        const marker = /^(?:codex|gemini|router)-home-(.+)$/.exec(entry.name)?.[1];
-        if (!entry.isDirectory() || marker === undefined) continue;
+        const prefix = prefixes.find(name => entry.name.startsWith(name));
+        const marker = prefix && entry.name.slice(prefix.length);
+        if (!entry.isDirectory() || !marker) continue;
         const full = join(turnsDir, entry.name);
         const stat = await lstat(full).catch(() => undefined);
         if (!stat?.isDirectory() || started - stat.mtimeMs <= MANAGED_HOME_TTL_MS) continue;
@@ -328,13 +295,23 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     secrets: NodeLeadTurnCredentialAnswer,
   ): Promise<NodeLeadTurnStartResult> {
     maintain();
+    const executor = command.executor;
+    const access = command.local_access ?? 'readonly';
+    const refuse = (error: string) => ({ started: false, turn_id: command.turn_id, pid: null, error });
+    const requiresIsolation = command.execution_decision === 'isolated_native_readonly' || command.isolated_launch !== undefined;
+    let lead;
+    try {
+      lead = leadForCommand(command, true);
+    } catch (err) { return refuse('不支持的负责人执行器：' + String(err)); }
+    if (secrets.credential_env !== undefined && secrets.credential_env !== lead.credentialEnvVar?.()) {
+      return refuse('负责人登录凭据与执行器不符');
+    }
     const existing = turns.get(command.turn_id);
     if (existing) {
+      if (existing.marker !== command.marker || existing.executor !== executor) return refuse('托管回合身份不符');
       return { started: true, turn_id: command.turn_id, pid: existing.pid };
     }
     const abort = new AbortController();
-    const executor = command.executor;
-    if (!isRouterExecutor(executor)) return { started: false, turn_id: command.turn_id, pid: null, error: '不支持的负责人执行器：' + executor };
     const redact = hider([secrets.credential_value, secrets.tools_token], '[REDACTED]');
     const turn: ManagedTurn = {
       turnId: command.turn_id,
@@ -360,10 +337,10 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       cleanupPaths: [],
       cleanupFns: [],
       steerRecords: new Map(),
+      processBuffer: createNodeTurnProcessBuffer({ hide: redact }),
     };
     turns.set(command.turn_id, turn);
 
-    const requiresIsolation = command.execution_decision === 'isolated_native_readonly' || command.isolated_launch !== undefined;
     if (requiresIsolation) {
       if (!command.isolated_launch) {
         const error = '外部隔离分管回合缺少 isolated_launch 启动规格，已拒绝启动普通进程';
@@ -390,7 +367,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         try {
           const prepared = prepareIsolatedLaunch(command.isolated_launch, {
             currentBootId: options.isolationBootId?.() ?? readNodeBootId(),
-            adapterIsolation: options.adapterIsolationFor?.(command.executor) ?? ADAPTERS[command.executor]?.isolation,
+            adapterIsolation: options.adapterIsolationFor ? options.adapterIsolationFor(executor) : executorIsolationCapability(executor),
             ...(options.isolationBackends === undefined ? {} : { backends: options.isolationBackends }),
           });
           turn.cleanupFns.push(prepared.cleanup);
@@ -438,6 +415,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         : resolveCwd(command.cwd);
       const env = await options.lookupEnv();
       abort.signal.throwIfAborted();
+      if (requireLeadAccess(executor, access) !== lead) throw new Error('负责人执行器已变化');
       let spawnCmd: string;
       let spawnArgs: string[];
       let spawnEnv: NodeJS.ProcessEnv;
@@ -447,7 +425,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         // Strictly launch through the verified isolated launcher; never fall back to an ordinary process.
         const prepared = prepareIsolatedLaunch(command.isolated_launch, {
           currentBootId: options.isolationBootId?.() ?? readNodeBootId(),
-          adapterIsolation: options.adapterIsolationFor?.(command.executor) ?? ADAPTERS[command.executor]?.isolation,
+          adapterIsolation: options.adapterIsolationFor ? options.adapterIsolationFor(executor) : executorIsolationCapability(executor),
           ...(options.isolationBackends === undefined ? {} : { backends: options.isolationBackends }),
         });
         turn.cleanupFns.push(prepared.cleanup);
@@ -456,129 +434,50 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         spawnEnv = { ...prepared.spawn.env };
         spawnCwd = prepared.spawn.cwd;
       } else {
-      const mcpConfigPath = join(turnsDir, `mcp-${command.turn_id}.json`);
-      const tierFilePath = join(turnsDir, `tier-${command.turn_id}.json`);
-      // Key managed executor homes by durable context marker (NOT per-turn ID) so Codex/Gemini
-      // native thread rollouts survive across Turn 1 -> Turn 2+ resume on the same context.
-      const markerKey = safeMarkerSegment(command.marker);
-      await removingHomes.get(markerKey);
-      abort.signal.throwIfAborted();
-      const managedCodexHome = resolve(turnsDir, `codex-home-${markerKey}`);
-      const managedGeminiHome = resolve(turnsDir, `gemini-home-${markerKey}`);
-      turn.cleanupPaths.push(mcpConfigPath, tierFilePath);
-
-      const proxy = {
-        command: process.execPath,
-        args: [TOOLS_PROXY_PATH, '--marker', command.marker],
-        env: {
-          TYCHO_TOOLS_URL: `${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}`,
-          TYCHO_TOOLS_LIST_PATH: '/list',
-          TYCHO_TOOLS_CALL_PATH: '/call',
-          TYCHO_TOOLS_TOKEN: secrets.tools_token,
-        },
-      };
-
-
-      const native = ADAPTERS[executor]?.nativeRouterBridge;
-      if (native) {
-        const found = launchOf([native.command], env, process.platform, { exclude: options.exclude && [...options.exclude] });
-        if (found.verbatim) throw new Error('负责人需要可直接启动的 CLI');
-        const prepared = nativeRouterLaunch(native, {
-          argv: [found.command, ...found.args], home: join(turnsDir, `router-home-${markerKey}`), cwd, env,
-          localAccess: command.local_access, credential: secrets.credential_value, provider: secrets.native_router_provider,
-          tierText: command.tier_text, prompt: command.system_prompt, tools: command.tools_names, mcp: proxy, resume: command.session_ref,
-        });
-        writeOwnerOnlyJson(mcpConfigPath, prepared.config);
-        spawnCmd = process.execPath;
-        spawnArgs = [native.script, '--marker', command.marker, '--config', mcpConfigPath];
-        spawnEnv = prepared.env;
-      } else if (executor === 'codex') {
-        if (!existsSync(CODEX_BRIDGE_PATH)) throw new Error('节点缺少 Codex 负责人桥接脚本');
-        const found = launchOf(['codex'], env, process.platform, { ...(options.exclude ? { exclude: [...options.exclude] } : {}) });
-        if (found.verbatim) throw new Error('本机未找到可直接启动的 codex 可执行文件');
-        const tierValues = codexSettings(command.tier_text ?? '');
-        const tierValue = (key: string): string | undefined => {
-          const val = tierValues.find((item) => item.key.trim() === key)?.value.trim();
-          if (!val) return undefined;
-          try { return JSON.parse(val) as string; } catch { return val; }
-        };
-        if (secrets.credential_value) {
-          mkdirSync(managedCodexHome, { recursive: true, mode: 0o700 });
-          try { chmodSync(managedCodexHome, 0o700); } catch { /* Windows */ }
-        }
-        writeOwnerOnlyJson(mcpConfigPath, {
-          argv: [found.command, ...found.args],
-          prompt: command.system_prompt,
-          ...(command.session_ref ? { resume: command.session_ref } : {}),
-          tools: command.tools_names,
-          mcp: proxy,
-          ...(secrets.credential_value ? { managedHome: managedCodexHome } : {}),
-          ...(tierValue('model') ? { model: tierValue('model') } : {}),
-          ...(tierValue('model_reasoning_effort') ? { effort: tierValue('model_reasoning_effort') } : {}),
-        });
-        spawnCmd = process.execPath;
-        spawnArgs = [CODEX_BRIDGE_PATH, '--marker', command.marker, '--config', mcpConfigPath];
-        spawnEnv = codexRouterEnv({ ...env }, secrets.credential_value);
-      } else if (executor === 'gemini') {
-        if (!existsSync(GEMINI_BRIDGE_PATH)) throw new Error('节点缺少 Gemini 负责人桥接脚本');
-        const found = launchOf(['agy'], env, process.platform, {
-          places: geminiAdapter.installs,
+        const mcpConfigPath = join(turnsDir, `mcp-${command.turn_id}.json`);
+        const tierFilePath = join(turnsDir, `tier-${command.turn_id}.json`);
+        // Native sessions survive across turns under the context marker.
+        const marker = safeMarkerSegment(command.marker);
+        await removingHomes.get(marker);
+        abort.signal.throwIfAborted();
+        if (requireLeadAccess(executor, access) !== lead) throw new Error('负责人执行器已变化');
+        const adapter = registeredAdapter(executor)!;
+        const commandLine = lead.locateCommand();
+        const found = launchOf(commandLine, env, process.platform, {
+          places: adapter.installs,
           ...(options.exclude ? { exclude: [...options.exclude] } : {}),
         });
-        if (found.verbatim) throw new Error('本机未找到可直接启动的 agy 可执行文件');
-        let geminiTier: Record<string, unknown> = {};
-        if (command.tier_text?.trim()) {
-          try {
-            const parsed = JSON.parse(command.tier_text) as unknown;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) geminiTier = parsed as Record<string, unknown>;
-          } catch { /* ignore invalid tier */ }
+        if (found.verbatim) throw new Error(`本机未找到可直接启动的 ${commandLine[0]} 可执行文件`);
+        const prefix = leadHomePrefix(lead);
+        const managedHome = prefix && secrets.credential_value ? resolve(turnsDir, prefix + marker) : undefined;
+        if (managedHome) {
+          mkdirSync(managedHome, { recursive: true, mode: 0o700 });
+          try { chmodSync(managedHome, 0o700); } catch { /* Windows */ }
         }
-        if (secrets.credential_value) {
-          mkdirSync(managedGeminiHome, { recursive: true, mode: 0o700 });
-          try { chmodSync(managedGeminiHome, 0o700); } catch { /* Windows */ }
-        }
-        writeOwnerOnlyJson(mcpConfigPath, {
-          argv: [found.command, ...found.args],
-          prompt: command.system_prompt,
-          ...(command.session_ref ? { resume: command.session_ref } : {}),
-          tools: command.tools_names,
-          mcp: proxy,
-          cwd: cwd !== emptyDir ? cwd : null,
-          ...(secrets.credential_value ? { managedHome: managedGeminiHome } : {}),
-          ...(secrets.base_url ? { baseUrl: secrets.base_url } : {}),
-          ...(typeof geminiTier.model === 'string' && geminiTier.model.trim() ? { model: geminiTier.model.trim() } : {}),
-          ...(typeof geminiTier.effort === 'string' && geminiTier.effort.trim() ? { effort: geminiTier.effort.trim() } : {}),
+        const fields = adapter.tierForm?.parse(command.tier_text ?? '');
+        const plan = lead.buildLaunch({
+          argv: [found.command, ...found.args], env, marker: command.marker, access,
+          settingsPath: tierFilePath, mcpConfigPath, prompt: command.system_prompt, tools: command.tools_names,
+          cwd: cwd !== emptyDir ? cwd : null, resume: command.session_ref,
+          managedHome, token: secrets.credential_value, baseUrl: secrets.base_url,
+          ...modelFields(fields?.model, fields?.effort),
+          proxy: {
+            command: process.execPath,
+            args: [TOOLS_PROXY_PATH, '--marker', command.marker],
+            env: {
+              TYCHO_TOOLS_URL: `${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}`,
+              TYCHO_TOOLS_LIST_PATH: '/list',
+              TYCHO_TOOLS_CALL_PATH: '/call',
+              TYCHO_TOOLS_TOKEN: secrets.tools_token,
+            },
+          },
         });
-        spawnCmd = process.execPath;
-        spawnArgs = [GEMINI_BRIDGE_PATH, '--marker', command.marker, '--config', mcpConfigPath];
-        spawnEnv = Object.fromEntries(
-          Object.entries(env).filter(([key]) => !/^(CODEX_.*|OPENAI_API_KEY|ANTHROPIC_.*|CLAUDE.*|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GEMINI_BASE_URL)$/i.test(key)),
-        );
-        if (secrets.credential_value) spawnEnv.GEMINI_API_KEY = secrets.credential_value;
-        if (secrets.base_url) spawnEnv.GOOGLE_GEMINI_BASE_URL = secrets.base_url;
-      } else {
-        const found = launchOf(['claude'], env, process.platform, {
-          places: claudeAdapter.installs,
-          ...(options.exclude ? { exclude: [...options.exclude] } : {}),
-        });
-        if (found.verbatim) throw new Error('本机未找到可直接启动的 claude 可执行文件');
-        writeOwnerOnlyJson(mcpConfigPath, { mcpServers: { tycho: proxy } });
-        writeFileSync(tierFilePath, command.tier_text?.trim() ? command.tier_text : '{}');
-        spawnCmd = found.command;
-        spawnArgs = claudeRouterArgs({
-          prefix: found.args,
-          settingsPath: tierFilePath,
-          mcpConfigPath,
-          systemPrompt: command.system_prompt,
-          sessionId: command.marker,
-          ...(command.session_ref ? { resume: command.session_ref } : {}),
-          ...((command.local_access ?? 'readonly') === 'readonly' ? { disallowedTools: READONLY_DISALLOWED_TOOLS } : {}),
-        });
-        spawnEnv = scrubbedClaudeEnv(env);
-        if (secrets.credential_env && secrets.credential_value) {
-          spawnEnv[secrets.credential_env] = secrets.credential_value;
-        }
-      }
+        turn.cleanupPaths.push(mcpConfigPath, tierFilePath);
+        writeOwnerOnlyJson(mcpConfigPath, plan.config);
+        if (plan.writeSettings) writeFileSync(tierFilePath, command.tier_text?.trim() ? command.tier_text : '{}');
+        spawnCmd = plan.command;
+        spawnArgs = plan.args;
+        spawnEnv = plan.env;
       }
 
       const child = spawn(spawnCmd, spawnArgs, {
@@ -607,6 +506,9 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         } catch {
           return;
         }
+        if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+        const parsed = lead.parseLine(line);
+        turn.processBuffer.ingest(parsed, event);
         if (event.type === 'system' && event.subtype === 'init') {
           turn.initSeen = true;
           turn.confirmed = modelFields(event.model,event.effort);
@@ -668,7 +570,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           if (event.tool_activity === true) turn.toolActivity = true;
           const size = contextSizeOf(event.usage);
           if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
-          const used = turnUsage(line);
+          const used = turnUsage(parsed);
           if (used.length > 0) turn.usage = addUsage(turn.usage, used);
           const resultText = typeof event.result === 'string' ? event.result : turn.draft;
           // What the bridge's own field says about the failure, kept as it stands: the Host reads
@@ -720,7 +622,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
   }
 
-  function status(turnId: string): NodeLeadTurnStatusResult {
+  function status(turnId: string, eventAfter?: number): NodeLeadTurnStatusResult {
     const turn = turns.get(turnId);
     if (!turn) return { turn_id: turnId, state: 'missing' };
     const steerOutcomes: NodeLeadTurnSteerSettlement[] = [];
@@ -732,6 +634,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         ...(record.reason ? { reason: record.reason } : {}),
       });
     }
+    const sliced = turn.processBuffer.sliceAfter(eventAfter);
     return {
       turn_id: turn.turnId,
       state: turn.state,
@@ -752,7 +655,16 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(turn.error ? { error: turn.error } : {}),
       ...(turn.errorKind === 'quota' ? { quota_tool_activity: turn.toolActivity === true }
         : turn.errorKind ? { error_kind: turn.errorKind } : {}),
+      ...(sliced.events.length > 0 || sliced.dropped > 0
+        ? { events: sliced.events, events_first_seq: sliced.firstSeq, ...(sliced.dropped > 0 ? { events_dropped: sliced.dropped } : {}) }
+        : {}),
     };
+  }
+
+  function readOutput(turnId: string, callId: string): NodeLeadTurnOutputResult {
+    const turn = turns.get(turnId);
+    if (!turn) return { turn_id: turnId, call_id: callId, found: false, reason: 'not_found' };
+    return turn.processBuffer.readOutput(turnId, callId);
   }
 
   async function stop(turnId: string): Promise<{ stopped: boolean; state: NodeLeadTurnStatusResult['state'] }> {
@@ -808,7 +720,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         };
       }
     }
-    const adapter = ADAPTERS[turn.executor];
+    const adapter = registeredAdapter(turn.executor);
     if (!turn.initSeen && turn.executorVersion === null && adapter?.routerSteer.supported && adapter.routerSteer.minVersion) {
       return { steered: false, turn_id: turnId, outcome: 'rejected', reason: 'not_ready' };
     }
@@ -866,7 +778,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
   }
 
   const activeExecutors = () => [...turns.values()].filter(turn => turn.state === 'running').map(turn => turn.executor);
-  return { start, status, stop, steer, activeCount, activeExecutors, stopAll, maintain };
+  return { start, status, readOutput, stop, steer, activeCount, activeExecutors, stopAll, maintain };
 }
 
 export type LeadTurnManager = ReturnType<typeof createLeadTurnManager>;

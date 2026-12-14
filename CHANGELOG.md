@@ -7,6 +7,58 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-14
+
+- **Project files.** An authorized lead can save a successful run’s registered ZIP before cleanup, even after the task was abandoned or the machine retired. Attach the copy by ID. A missing or changed required copy puts the task on hold. [#212](https://github.com/XaineChaeson/tycho/pull/212)
+- **Inbox and lists.** After undoing a review, press E again once the affected rows refresh. Retrying an interrupted refresh only reads data. Dispatch and thread lists show the first batch immediately and stage arrivals only while earlier rows remain visible. [#206](https://github.com/XaineChaeson/tycho/pull/206) · [#203](https://github.com/XaineChaeson/tycho/pull/203)
+- **Keyboard selection.** Press Space on an Inbox checkbox to select the row. When the bulk action bar appears, the Inbox scrolls just enough to keep the row and focus ring in view. Tapping the checkbox leaves the list in place. [#218](https://github.com/XaineChaeson/tycho/pull/218)
+- **Navigation.** Agent and Wiki headers wrap. The companion panel supports touch controls, arrow-key navigation and focus return from the command palette. [#204](https://github.com/XaineChaeson/tycho/pull/204) · [#211](https://github.com/XaineChaeson/tycho/pull/211)
+- **Tests.** The lightbox test checks that opening, zooming and dragging leave the chat scroll position unchanged. [#213](https://github.com/XaineChaeson/tycho/pull/213)
+
+Check pending upgrades, drain work and back up. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Before returning to v1.6.4, drain tasks with imported files because the older version does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the ledger, project files, sessions and `.reclaim` files. Start the old version once.
+
+## [1.6.4] - 2026-12-13
+
+- **Task follow-ups.** Switching between the side panel and full screen keeps the cursor, selection and in-progress text composition in the same editor. The Send button stays disabled while the request is in progress. Closing the model picker respects focus you moved elsewhere. [#207](https://github.com/XaineChaeson/tycho/pull/207)
+- **Restart tests.** Two checks now wait for the previous run to settle before inspecting the result. This changes only the tests. [#208](https://github.com/XaineChaeson/tycho/pull/208)
+
+Check pending upgrades, drain work and back up before switching. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.3, confirm shutdown and verify the installation record and ledger. Keep the current ledger, sessions and `.reclaim` files. Start the old version once.
+
+## [1.6.3] - 2026-12-13
+
+- **Process locks.** After a crash, competing starts recheck the old lock under exclusive access. A delayed cleanup can only release its own claim. Tycho preserves locks with uncertain ownership. On macOS, new locks record UTC and the installer checks the original service twice during an upgrade from an older Console. [#202](https://github.com/XaineChaeson/tycho/pull/202)
+
+Reconcile pending upgrades, drain work and back up before switching. Keep `.reclaim` files. Never let different versions compete for a lock. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.2, confirm shutdown and installation compatibility, retain the current ledger and sessions, and start the old version once.
+
+## [1.6.2] - 2026-12-13
+
+- **Worker model selection.** Tycho checks the model, effort and target machine before removing duplicate logins. This lets a later matching entry run. The picker saves a required effort together with the model. On phones the close button stays visible as the list scrolls. Before launch, the Host rechecks the original login and the settings frozen for that run. [#197](https://github.com/XaineChaeson/tycho/pull/197)
+- **Domain lead recovery.** After ledger writes recover, a busy project router no longer blocks a lead’s next message. Live turns finish normally. Interrupted messages stay available for inspection without automatic replay. [#199](https://github.com/XaineChaeson/tycho/pull/199)
+- **Test isolation.** Test processes protect default data, program and executor paths under both the initial home and the system account’s home, even when a child starts with an empty environment. [#200](https://github.com/XaineChaeson/tycho/pull/200)
+
+Isolated checks used temporary SQLite ledgers. Six dispatch cases combined inherited or overridden tiers with default, routed or explicitly selected inputs on a simulated node. Recovery tests varied router and lead activity across two projects. These checks cover correctness only.
+
+Before switching versions, drain inputs with explicit choices or routes, reconcile uncertain launches against the original runs and back up. Upgrade the Host first. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.1, verify shutdown and installation compatibility, keep the ledger and sessions, and pause affected routes.
+
+## [1.6.1] - 2026-12-13
+
+- **Project lists.** The Host reads the machine inventory and login states once per full list response, including replies to grouping, reordering and category renaming. It checks access per project and reads fresh data on the next request. The sidebar summary still skips the machine inventory. [#196](https://github.com/XaineChaeson/tycho/pull/196)
+
+On one Mac with 100 test projects, the full loopback HTTP request took 73.20 → 38.47 ms at p50 and 86.24 → 54.18 ms at p95 (v1.6.0 vs `8dd4d7aa`, 40 requests each). Machine reads fell from 600 to 1 per request. In a separate Edge test, settings data became available in 467.3 → 388.8 ms at p50 (32 runs each). Cached switches and the mobile drawer showed no consistent gain.
+
+Back up before upgrading the Host. Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. To return to v1.6.0, verify shutdown and compatibility, switch the program back and keep the current ledger and sessions.
+
+## [1.6.0] - 2026-12-13
+
+- **Chat and history.** Choose an executor, model and effort for a topic or task. Each accepted input keeps its choice. Compare requested and confirmed settings in the receipt. Link a closed topic for the same project and lead without moving its messages. Speed selection remains unavailable. [#187](https://github.com/XaineChaeson/tycho/pull/187) · [#190](https://github.com/XaineChaeson/tycho/pull/190)
+- **Accounts.** Routers and leads can follow verified subscriptions across eligible logins. A quota interruption permits one automatic continuation per input with evidence of zero side effects. Gateway balances stay separate when ownership is uncertain. [#169](https://github.com/XaineChaeson/tycho/pull/169) · [#183](https://github.com/XaineChaeson/tycho/pull/183)
+- **Recovery and dispatch.** Unrelated work can resume while the Host checks individual machines, pools and leads. Reconcile uncertain launches and notification deliveries before retrying. Remote stop requests survive a restart within their original deadline. [#180](https://github.com/XaineChaeson/tycho/pull/180) · [#189](https://github.com/XaineChaeson/tycho/pull/189) · [#192](https://github.com/XaineChaeson/tycho/pull/192)
+- **Updates.** Release promotion resumes from a local checkpoint. The installer tracks each handoff. Executor updates reconcile interrupted attempts with the original node. [#168](https://github.com/XaineChaeson/tycho/pull/168) · [#184](https://github.com/XaineChaeson/tycho/pull/184) · [#188](https://github.com/XaineChaeson/tycho/pull/188)
+- **Wiki.** Trace patrols, consolidation runs and scheduled writes to recorded commits and reverts. [#186](https://github.com/XaineChaeson/tycho/pull/186)
+- **Managed gateway checks.** A locally approved, isolated check exchanges fixed phrases on two tiers. The candidate receives no account credentials. Production preview remains disabled. dsh remains Worker-only. [#193](https://github.com/XaineChaeson/tycho/pull/193)
+
+Back up and upgrade the Host first. v1.5.0 and v1.6.0 share ledger schema 71 and node protocol 7. Nodes upgrading from v1.5.0 must wait for idle. Desktop stays at 0.2.5. Before a planned rollback, drain work, disable automatic updates, reconcile pending operations, unlink topics, clear choices and back up the current ledger.
+
 ## [1.5.0] - 2026-12-11
 
 - **Task dispatch.** A lead can use `list_logins` with `include_models` and give a task an ordered `route` of project logins with optional model and effort overrides. Dispatch rechecks eligibility. If every entry is unavailable, the task queues. Tasks without a route retain their slot order and executor preferences. [#166](https://github.com/XaineChaeson/tycho/pull/166)

@@ -315,7 +315,7 @@ export function AgentIdentityEditor({
           <div
             role="group"
             aria-label={t('v1.identity.emojiGridAria')}
-            className="grid grid-cols-8 gap-1"
+            className="grid grid-cols-8 gap-1 [.v1-drawer-dialog_&]:grid-cols-[repeat(auto-fit,minmax(44px,1fr))]"
           >
             {QUICK_EMOJIS.map((emoji) => {
               const active = draft.emoji.trim() === emoji;

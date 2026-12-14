@@ -1,3 +1,4 @@
+import './guard.ts';
 import { migrationId, migrationNames } from './migration-names.ts';
 // Guards against an upgrade that loses or rewrites what an older ledger held, a crash in
 // the middle of an upgrade leaving a ledger that is neither version (tables of the new
@@ -395,7 +396,8 @@ function clearedV4(rows: ReturnType<ReturnType<typeof version4>['dump']>) {
       ...row, allowed_targets_json: '[]',
       placement_mode: 'host', placement_machines_json: '[]', offline_policy: 'queue', local_access: 'readonly',
     })),
-    task: rows.task!.map((row) => ({ ...row, target_id: null })),
+    task: rows.task!.map((row) => ({ ...row, target_id: null, machine_uid: null, model_selection_json: null, model_selection_version: 0,
+      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null, origin_message_id: null })),
     run: rows.run!.map((row) => ({ ...row, target_id: null })),
   };
 }

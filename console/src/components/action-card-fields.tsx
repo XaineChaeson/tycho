@@ -22,13 +22,13 @@ export function targetParam(card: ActionCardRecord, ...keys: string[]) {
   return '';
 }
 
-export function CardForm({children, send, action, disabled}: {
-  children: ReactNode; send: (data: FormData) => void; action: string; disabled?: boolean;
+export function CardForm({children, send, action, disabled, danger}: {
+  children: ReactNode; send: (data: FormData) => void; action: string; disabled?: boolean; danger?: boolean;
 }) {
   return <form className={form} method="post" autoComplete="off" onSubmit={e => {
     e.preventDefault();
     if (!disabled && e.currentTarget.reportValidity()) send(new FormData(e.currentTarget));
-  }}>{children}<button type="submit" disabled={disabled}>{action}</button></form>;
+  }}>{children}<button type="submit" disabled={disabled} data-danger={danger || undefined}>{action}</button></form>;
 }
 
 export type Choice = {id:string; name:string};

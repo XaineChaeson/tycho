@@ -379,6 +379,7 @@ export function createAuth({ ledger, dataDir, linkTtlMs, sessionDays, temporaryS
         id: session.id, device: session.device ?? '未知设备', entry: session.outside ? 'outside' as const : 'inside' as const,
         method: session.method ?? null, created_at: session.created_at, last_seen_at: session.last_used_at ?? session.last_seen_at,
         expires_at: iso(deadline(session)), current: session.id === currentId,
+        ...(session.desktop_install_id ? { desktop_install_id: session.desktop_install_id } : {}),
       }));
     },
 
@@ -390,6 +391,19 @@ export function createAuth({ ledger, dataDir, linkTtlMs, sessionDays, temporaryS
 
     revokeOthers(currentId: string, ctx: Ctx): string[] {
       return revoke(ledger.listConsoleSessions().filter(session => session.id !== currentId).map(session => session.id), ctx);
+    },
+
+    // Drops sessions already removed in another atomic ledger transaction (e.g. Desktop revoke).
+    evictSessions(ids: readonly string[]): void {
+      for (const id of ids) {
+        verified.delete(id);
+        usedAt.delete(id);
+        extendedAt.delete(id);
+      }
+    },
+
+    clearCookie(outside = false): string {
+      return `${COOKIE}=; ${attributes(outside)}; Max-Age=0`;
     },
 
     // Returns the Set-Cookie value that clears it.

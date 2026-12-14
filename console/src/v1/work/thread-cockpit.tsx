@@ -178,7 +178,7 @@ export function ThreadCockpit({
       {/* Compact 34px Title Chrome: single-pass identity (pinned badge + tier/rev once) */}
       <header
         data-slot="v1-inspector-topbar"
-        className="flex h-[34px] flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5"
+        className="flex h-[34px] pointer-coarse:h-11 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5"
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
@@ -212,7 +212,7 @@ export function ThreadCockpit({
             <V1Button
               size="icon"
               variant="ghost"
-              className="size-6"
+              className="size-6 pointer-coarse:size-11"
               aria-label={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
               title={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
               onClick={onToggleMaximize}
@@ -227,7 +227,8 @@ export function ThreadCockpit({
           <V1Button
             size="icon"
             variant="ghost"
-            className="size-6"
+            className="size-6 pointer-coarse:size-11"
+            data-slot="task-detail-close"
             aria-label={t('v1.dispatch.inspectorClose')}
             title={t('v1.dispatch.inspectorClose')}
             onClick={onClose}

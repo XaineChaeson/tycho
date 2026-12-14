@@ -109,11 +109,18 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
     ...V67_NEW_TABLES,
     ...V68_NEW_TABLES,
     ...V69_NEW_TABLES,
+    'desktop_client', 'machine_replacement_plan',
   ].sort();
   assert.deepEqual(Object.keys(after).sort(), withLaterSteps(Object.keys(before).filter((table) => table !== 'task_contract')));
   for (const table of Object.keys(after)) {
     if (['change', 'message', 'setting'].includes(table)) continue; // the version and the records below
     if (before[table] === undefined) continue; // a table a later step added
+    if (table === 'task') {
+      assert.deepEqual(after.task!.map(row => ({...row})), before.task!.map(row => ({ ...row,
+        machine_uid: null, model_selection_json: null, model_selection_version: 0,
+      pending_round_json: null, recovery_json: null, recovery_consumed_epoch: null, origin_message_id: null })));
+      continue;
+    }
     if (table === 'project') {
       assert.deepEqual(
         after[table]!.map(({ pause_epoch, placement_mode, placement_machines_json, offline_policy, local_access, ...rest }) => {

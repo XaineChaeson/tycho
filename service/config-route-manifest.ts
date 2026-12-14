@@ -1,5 +1,5 @@
 // Exhaustive manifest of every browser write route (`auth === 'login'`, `method !== 'GET'`)
-// in `service/http.ts`. Mechanically audited by `scripts/check-architecture.ts`
+// in `service/http.ts` and the statically mounted HTTP_ROUTE_MODULES. Mechanically audited by `scripts/check-architecture.ts`
 // (`require-config-route-registration`, maxAllowed = 0) to prevent silent drift between
 // the Owner Console HTTP surface and the Agent MCP / Action Card configuration surface.
 //
@@ -53,13 +53,13 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
       'project.logins.set', 'project.sources.set', 'project.grants.set', 'project.spawn_machines.set',
       'agent.placement.set',
     ],
-    note: 'One route, one action per field group; the action refuses a target other than the calling project. `placement_mode` / `placement_machines` / `offline_policy` / `local_access` go through `agent.placement.set`, which raises a `controller` grant to L2',
+    note: 'One route, one action per field group; the action refuses a target other than the calling project. `placement_mode` / `placement_machines` / `offline_policy` / `local_access` go through `agent.placement.set`, which is always L2 `approve_diff`',
   },
   'POST /api/projects/:id/pause': { kind: 'registered', actionIds: ['project.pause.set'] },
   'POST /api/projects/:id/archive': { kind: 'registered', actionIds: ['project.archive.set'] },
   'POST /api/projects/:id/files/:fileId/pin': { kind: 'registered', actionIds: ['project.file.pin'] },
   'DELETE /api/projects/:id/files/:fileId': { kind: 'registered', actionIds: ['project.file.delete'] },
-  'PUT /api/projects/:id/leads/:leadId': { kind: 'registered', actionIds: ['lead.governance.update', 'agent.placement.set'], note: 'The governance action covers grants_override / router_account / router_tier; name, charter and placement are the console form, and `local_access` / placement changes go through `agent.placement.set` (L2 for a `controller` grant)' },
+  'PUT /api/projects/:id/leads/:leadId': { kind: 'registered', actionIds: ['lead.governance.update', 'agent.placement.set'], note: 'The governance action covers grants_override / router_account / router_tier; name, charter and placement are the console form, and all `local_access` / placement changes go through `agent.placement.set` (always L2 `approve_diff`)' },
   'POST /api/projects/:id/leads/:leadId/activate': { kind: 'registered', actionIds: ['lead.activate'] },
   'POST /api/projects/:id/leads/:leadId/retire': { kind: 'registered', actionIds: ['lead.retire'] },
   'POST /api/projects/:id/leads/:leadId/revoke-merge': { kind: 'registered', actionIds: ['lead.revoke_merge'] },
@@ -104,6 +104,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/executors/updates/check': { kind: 'registered', actionIds: ['executor.updates.check'] },
   'POST /api/executors/updates/run': { kind: 'registered', actionIds: ['executor.updates.run'] },
   'PUT /api/executors/updates/policy': { kind: 'registered', actionIds: ['executor.updates.policy'] },
+  'PUT /api/executors/assist/trust': { kind: 'registered', actionIds: ['executor.assist.trust'], note: 'L2: explicit owner-approved pinned Ed25519 helper trust grant or revoke; zero secrets' },
   'DELETE /api/invites/:id': { kind: 'registered', actionIds: ['machine.invite.revoke'] },
   'POST /api/machines/:id/check': { kind: 'registered', actionIds: ['machine.check'] },
   'POST /api/machines/:id/handover-service': { kind: 'registered', actionIds: ['machine.handover_service'] },
@@ -129,6 +130,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/admissions/reject': { kind: 'action_card', cardKind: 'admit_device_or_machine' },
   'POST /api/console-sessions/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/console-sessions/revoke-others': { kind: 'action_card', cardKind: 'manage_console_sessions' },
+  'POST /api/desktop/devices/:id/revoke': { kind: 'action_card', cardKind: 'manage_console_sessions' },
   'POST /api/pools': { kind: 'action_card', cardKind: 'pool_create_with_token' },
   'POST /api/pools/:id/token/rotate': { kind: 'action_card', cardKind: 'pool_token_manage' },
   'DELETE /api/pools/:id/token': { kind: 'action_card', cardKind: 'pool_token_manage' },
@@ -186,6 +188,13 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/projects/:id/leads/:leadId/retry': { kind: 'exempt', reason: 'Owner manual runtime turn retry' },
   'POST /api/projects/:id/messages/:messageId/retry': { kind: 'exempt', reason: 'Owner manual unverified message retry' },
   'POST /api/projects/:id/chat-search': { kind: 'exempt', reason: 'Read-only chat search' },
+  'POST /api/projects/:id/chat-model': { kind: 'exempt', reason: 'Owner recheck of the current authorized chat target without configuration edits' },
+  'POST /api/machines/replacement/preview': { kind: 'exempt', reason: 'Read-only machine replacement and stale-registration impact preview with persisted v72 plan' },
+  'POST /api/machines/replacement/apply': {
+    kind: 'registered',
+    actionIds: ['project.machines.update', 'project.sources.set'],
+    note: 'Owner-only machine replacement and stale-registration cleanup accepting strict { plan_id, idempotency_key } against v72 machine_replacement_plan; machine scope changes must complete via L2 project.machines.update approvals first (never raw UPDATE machines_json), and placement changes stay exclusively on agent.placement.set L2',
+  },
   'PUT /api/projects/:id/chat-model': { kind: 'exempt', reason: 'Owner chat model choice or history association' },
   'PUT /api/tasks/:id/chat-model': { kind: 'exempt', reason: 'Owner task thread model choice' },
   'POST /api/projects/:id/new-topic': { kind: 'exempt', reason: 'Owner console chat segment reset' },
@@ -210,4 +219,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/action-cards/:id/submit': { kind: 'exempt', reason: 'Owner browser-only ticket-bound secret/action submission gate' },
   'POST /api/action-cards/:id/complete': { kind: 'exempt', reason: 'Owner browser-only ticket-bound interactive flow completion gate' },
   'POST /api/action-cards/:id/cancel': { kind: 'exempt', reason: 'Owner cancellation gate for open/in-progress action cards' },
+  'POST /api/desktop/bind/challenge': { kind: 'exempt', reason: 'Owner console session handshake ticket for native Desktop identity binding' },
+  'POST /api/desktop/device/action-ticket': { kind: 'exempt', reason: 'Owner console session single-use ticket for explicit Desktop local execution opt-in' },
+  'POST /api/desktop/device/disable': { kind: 'exempt', reason: 'Owner disable gate for Desktop local execution mode on current session' },
 };

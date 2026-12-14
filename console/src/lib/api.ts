@@ -2,6 +2,10 @@ import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { t } from '@shared/i18n.ts';
 import type { ProjectFileKind, ProjectFileSummary } from './types.ts';
 
+export function operationKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 // The answer goes with the error: a refusal can say more than its sentence, such as
 // that it only wants to be asked again with consent.
 export class ApiError extends Error {
@@ -59,8 +63,8 @@ export function privateApi<T>(path: string, init?: RequestInit): Promise<T> {
   return api<T>(path, {...init, cache:'no-store'});
 }
 
-export function privatePost<T = unknown>(path: string, body: unknown = {}): Promise<T> {
-  return privateApi<T>(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+export function privatePost<T = unknown>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
+  return privateApi<T>(path, {signal, method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 }
 
 const json = (method: string) => <T = unknown>(path: string, body: unknown = {}): Promise<T> =>

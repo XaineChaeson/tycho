@@ -18,3 +18,13 @@ export function sendJson(response: ServerResponse, status: number, body: unknown
   });
   response.end(bytes);
 }
+
+export function parseObject(text: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('不是对象');
+    return value as Record<string, unknown>;
+  } catch {
+    throw new HttpError(400, '请求体不是 JSON 对象');
+  }
+}
