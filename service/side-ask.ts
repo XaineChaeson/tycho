@@ -7,6 +7,10 @@ import { join } from 'node:path';
 import { requireSideAsk, registeredAdapter } from '../adapters/access.ts';
 import { hider } from '../runner/redact.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack, type Locale } from '../shared/i18n.ts';
+import { LeadRouteError } from '../shared/lead-route.ts';
+import { launchAllowed } from './router-context-launch.ts';
+import { watchRoute } from './router-model.ts';
+import type { Ledger } from './ledger.ts';
 import { rootSpawnOptions } from './processes.ts';
 import type { RouterLaunch } from './session-host.ts';
 
@@ -101,7 +105,7 @@ export function buildSideAskPrompt(context: SideAskContext, input: SideAskInput)
 function runSubprocess(
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs: number },
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -114,6 +118,8 @@ function runSubprocess(
       stdio: ['pipe', 'pipe', 'pipe'],
       ...rootSpawnOptions(process.platform),
     });
+    const cancel = () => child.kill('SIGKILL');
+    options.signal?.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
@@ -127,12 +133,14 @@ function runSubprocess(
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
+      options.signal?.removeEventListener('abort', cancel);
       clearTimeout(timer);
       reject(err);
     });
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
+      options.signal?.removeEventListener('abort', cancel);
       clearTimeout(timer);
       resolve({ stdout, stderr, code, timedOut });
     });
@@ -148,32 +156,57 @@ export async function runSideAsk(
   launch: RouterLaunch,
   context: SideAskContext,
   input: SideAskInput,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; ledger?: Ledger; signal?: AbortSignal } = {},
 ): Promise<SideAskResult> {
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? DEFAULT_SIDE_ASK_TIMEOUT_MS;
   const executor = launch.executor ?? '';
+  const check = () => {
+    if (options.signal?.aborted || !launchAllowed(launch, input.leadId ?? null) || (launch.route && launch.target?.mode !== 'host'))
+      throw new LeadRouteError('stamp_mismatch');
+  };
+  check();
   const driver = requireSideAsk(executor);
   const prompt = buildSideAskPrompt(context, input);
   const workDir = mkdtempSync(join(tmpdir(), 'tycho-side-ask-'));
   const secret = launch.token;
   const redact = hider([secret]);
 
+  const abort = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
+  const release = options.ledger && launch.routeCurrent
+    ? watchRoute(options.ledger, launch.routeCurrent, () => abort.abort()) : undefined;
   try {
     const [bin, ...lead] = launch.claude;
     if (!bin) throw new Error('未找到可用的负责人执行器命令');
 
-    const { command, args, env, stdin } = driver.buildLaunch({ workDir, prompt, secret, tier: launch.tier, baseUrl: launch.baseUrl });
-    const res = await runSubprocess(command ?? bin, command === undefined ? [...lead, ...args] : args, { cwd: workDir, env, stdin, timeoutMs });
+    const { command, args, env: driverEnv, stdin } = driver.buildLaunch({
+      workDir, prompt, secret, tier: launch.tier, ...(launch.route ? { route: launch.route } : { baseUrl: launch.baseUrl }),
+    });
+    const env = { ...driverEnv };
+    if (launch.route) {
+      for (const key of Object.keys(env)) {
+        if (/^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TYCHO_TOOLS_.*|TYCHO_WIKI_.*)$/i.test(key)) delete env[key];
+      }
+      Object.assign(env, { HOME: workDir, USERPROFILE: workDir, APPDATA: workDir, LOCALAPPDATA: workDir });
+      check();
+    }
+    const res = await runSubprocess(command ?? bin, command === undefined ? [...lead, ...args] : args, { cwd: workDir, env, stdin, timeoutMs, signal });
+    check();
     if (res.timedOut) throw new Error('临时追问超时，请稍后重试或简化问题');
     const answer = driver.parseOutput(res.stdout, workDir);
-    if (res.code !== 0 && !answer) {
+    if (res.code !== 0 && (!answer || launch.route)) {
       const name = registeredAdapter(executor)?.display?.displayName ?? executor;
       throw new Error(`临时追问失败（${name} 退出码 ${res.code}）：${redact(res.stderr.trim()).slice(0, 240)}`);
     }
     if (!answer) throw new Error('执行器未返回回答内容');
-    return { answer, executor, duration_ms: Date.now() - started };
+    check();
+    return { answer: redact(answer), executor, duration_ms: Date.now() - started };
+  } catch (error) {
+    if (launch.route) throw new LeadRouteError('stamp_mismatch');
+    throw error;
   } finally {
+    release?.();
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
