@@ -388,7 +388,14 @@ export function V1MessageItem({
             ) : null}
 
           </AttachmentPreviewGroup>
-          {item.turnMessageId && item.turnMessageId !== processingTurn && <RouterTrajectory messageId={item.turnMessageId} steps={item.steps} />}
+          {item.turnMessageId && item.turnMessageId !== processingTurn && (
+            <RouterTrajectory
+              messageId={item.turnMessageId}
+              steps={item.steps}
+              process={item.process}
+              finalReplyText={item.text}
+            />
+          )}
           {item.incomplete ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
           ) : null}
@@ -601,7 +608,7 @@ export function V1MessageItem({
               </V1Button>
             ) : null}
           </div>
-          <RouterTrajectory messageId={item.turnMessageId ?? item.messageId} steps={item.steps} />
+          <RouterTrajectory messageId={item.turnMessageId ?? item.messageId} steps={item.steps} process={item.process} />
           {item.changes === null ? (
             <p className="mt-1.5 text-[var(--fg-secondary)]">{t('proj.conv.unverifiedUnread')}</p>
           ) : item.changes.length > 0 ? (

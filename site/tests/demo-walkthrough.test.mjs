@@ -24,7 +24,33 @@ test('The browser opens the independent review, original run report and schedule
       await createGroup.waitFor();
       assert.equal(await createGroup.evaluate(el => getComputedStyle(el).opacity), '1');
       const scene = await (await page.request.get(url + 'demo/scene-' + lang + '.json')).json();
+      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const modelPicker = page.getByRole('button', { name: en ? /Choose executor and model/ : /选择执行器和模型/ });
+      const follow = en ? 'Follow default' : '跟随默认';
+      await modelPicker.getByText(follow, { exact: true }).waitFor();
+      await modelPicker.click();
+      const selected = scene.seedMap['/api/projects/' + scene.projectId + '/chat-model'].groups[0].models[0].id;
+      await page.getByRole('button', { name: selected, exact: true }).click();
+      await modelPicker.filter({ hasText: selected }).waitFor();
+      await modelPicker.click();
+      await page.getByRole('button', { name: follow, exact: true }).click();
+      await modelPicker.getByText(follow, { exact: true }).waitFor();
+      await page.getByRole('log').getByRole('button', { name: en ? /^1 steps/ : /^执行 1 步/ }).first().click();
+      const tool = page.getByRole('dialog').locator('[data-tool]');
+      await tool.locator('summary').click();
+      await tool.getByText(en ? 'Task created to verify the retry cap.' : '已创建任务，等待核对重试上限。').waitFor();
+      await page.keyboard.press('Escape');
+      await page.goto(demo + '/dispatch');
+
       const [path, choices] = Object.entries(scene.seedMap).find(([key]) => /^\/api\/tasks\/[^/]+\/chat-model$/.test(key));
+      const [probe] = Object.entries(scene.seedMap).find(([, value]) => value?.check?.key === 'demo');
+      const checked = await page.evaluate(async path => {
+        const before = await (await fetch(path)).json();
+        const body = JSON.stringify({topic:before.topic, key:before.check.key});
+        const after = await (await fetch(path, {method:'POST', body})).json();
+        return [before.groups.length, after.groups.length, before.selection, after.selection];
+      }, probe);
+      assert.deepEqual(checked, [0, 1, null, null]);
       const group = choices.groups[0];
       const model = group.models.find(m => m.requiresEffort);
       const result = await page.evaluate(async ({ path, executor, model }) => {
@@ -67,6 +93,15 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
+      await attachment.click();
+      await page.getByRole('dialog').getByText(/P99.*42 ms/).waitFor();
+      const download = page.waitForEvent('download');
+      await page.getByRole('dialog').locator('a[download]').click();
+      assert.equal((await download).suggestedFilename(), 'webhook.txt');
+      await page.keyboard.press('Escape');
+      await attachment.and(page.locator(':focus')).waitFor();
       await page.goto(demo + '/inbox');
       await page.getByRole('tab', { name: en ? 'Handled by AI' : 'AI 已代办' }).click();
       const decision = page.getByRole('button', { name: en ? /Choose a staging baseline/ : /预发压测的对照版本/ });

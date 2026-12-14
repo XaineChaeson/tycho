@@ -7,7 +7,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { MachineReplacementPreview } from '@shared/machine-replacement.ts';
+import { isReplacementApply, type MachineReplacementPreview } from '@shared/machine-replacement.ts';
 import { I18nProvider } from '@/lib/i18n';
 import V1ComputePage from '../compute/index';
 import { AgentSourcesSection } from '../project-settings/sources-section';
@@ -124,6 +124,7 @@ function makePreview(overrides: Partial<MachineReplacementPreview> = {}): Machin
     decision_hash: 'dh-123456',
     state_fingerprint: 'sf-123456',
     expires_at: '2026-12-14T18:00:00.000Z',
+    confirmed: false,
     mode: 'replace',
     retire_old: true,
     repin_unfinished_tasks: true,
@@ -270,7 +271,11 @@ describe('Machine replacement and stale registration UI', () => {
       if (call.path === '/api/executors/updates') {
         return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
       }
-      if (call.path === '/api/machines/replacement/preview') return { preview: makePreview() };
+      if (call.path === '/api/machines/replacement/preview') {
+        const body = (call.body ?? {}) as Record<string, unknown>;
+        const isConfirmCall = body.confirm_l2_changes === true && body.acknowledge_offline_output_risk === true;
+        return { preview: makePreview({ plan_id: isConfirmCall ? 'mrp-confirmed-1' : 'mrp-test-1', confirmed: isConfirmCall }) };
+      }
       if (call.path === '/api/machines/replacement/apply') {
         applied = true;
         return {
@@ -318,15 +323,20 @@ describe('Machine replacement and stale registration UI', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
     expect(await screen.findByText(/已由「dev-new」接替旧登记/)).toBeInTheDocument();
-    const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
-    expect(applyCall?.body).toMatchObject({
+    const previewCalls = calls.filter((c) => c.path === '/api/machines/replacement/preview');
+    expect(previewCalls.at(-1)?.body).toMatchObject({
       old_uid: OLD_UID,
       target_uid: NEW_UID,
       mode: 'replace',
-      plan_fingerprint: 'fp-123456',
       confirm_l2_changes: true,
       acknowledge_offline_output_risk: true,
+      expected_decision_hash: 'dh-123456',
+      expected_state_fingerprint: 'sf-123456',
     });
+    const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
+    expect(isReplacementApply(applyCall?.body)).toBe(true);
+    expect(applyCall?.body).toMatchObject({ plan_id: 'mrp-confirmed-1' });
+    expect(Object.keys((applyCall?.body ?? {}) as Record<string, unknown>).sort()).toEqual(['idempotency_key', 'plan_id']);
   });
 
   test('blocks submit on missing directory, handles 409 plan_stale recovery, and cancel causes zero apply calls', async () => {
@@ -452,7 +462,7 @@ describe('Machine replacement and stale registration UI', () => {
         if (previewCalls === 2) {
           return { status: 500, body: { error: '二次预览失败：模拟网络中断' } };
         }
-        return { preview: makePreview({ plan_fingerprint: 'fp-third', retire_old: false, requires_l2_confirm: false, requires_offline_output_ack: false }) };
+        return { preview: makePreview({ plan_id: 'mrp-third', plan_fingerprint: 'fp-third', confirmed: true, retire_old: false, requires_l2_confirm: false, requires_offline_output_ack: false }) };
       }
       if (call.path === '/api/machines/replacement/apply') {
         return {
@@ -496,10 +506,12 @@ describe('Machine replacement and stale registration UI', () => {
     await user.click(submitBtn);
 
     const applyCall = calls.find((c) => c.path === '/api/machines/replacement/apply');
-    expect(applyCall?.body).toMatchObject({
-      plan_fingerprint: 'fp-third',
-      confirm_l2_changes: false,
-      acknowledge_offline_output_risk: false,
-    });
+    expect(isReplacementApply(applyCall?.body)).toBe(true);
+    expect(applyCall?.body).toMatchObject({ plan_id: 'mrp-third' });
+    expect(Object.keys((applyCall?.body ?? {}) as Record<string, unknown>).sort()).toEqual(['idempotency_key', 'plan_id']);
+    // No auto-filled true confirmations were ever sent on the third preview!
+    const lastPreviewBody = calls.filter((c) => c.path === '/api/machines/replacement/preview').at(-1)?.body as Record<string, unknown>;
+    expect(lastPreviewBody?.confirm_l2_changes).not.toBe(true);
+    expect(lastPreviewBody?.acknowledge_offline_output_risk).not.toBe(true);
   });
 });

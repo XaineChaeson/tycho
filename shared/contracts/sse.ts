@@ -33,15 +33,20 @@ export interface SseChangedPayload {
   readonly lead_id?: string | null;
 }
 
-// One step of the Router's turn, live: the tool it is calling and when. `event` carries the
-// same tool row a Worker's trajectory does (`tool.start` / `tool.end`), with the redacted
-// request as its input and never the result body.
+// One step of the Router's turn, live: public process events (`text`, `tool.start`,
+// `tool.progress`, `tool.end`, `diagnostic`, `interrupted`, `truncated`) in monotonic
+// Host `seq` order. Native tool result bodies are never broadcast over SSE; they are
+// read on demand by reference. Optional fields keep older Console clients compatible.
 export interface SseRouterStepPayload {
   message_id: string;
   project_id: string;
   lead_id: string | null;
   event: NormalizedEvent;
   turn_count?: number;
+  seq?: number;
+  source?: 'native' | 'tycho';
+  has_output?: boolean;
+  output_bytes?: number;
 }
 
 export interface SseEventMap {

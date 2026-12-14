@@ -5,9 +5,12 @@
 // idempotent replay, zero-side-effect cancel, partial recovery, and historical attribution.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
+import { isReplacementApply } from '../shared/machine-replacement.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
+import { openLedger } from '../service/ledger.ts';
 import { createLogins } from '../service/logins.ts';
 import { NodeRefused, type Nodes } from '../service/nodes.ts';
 import { createNodes } from '../service/nodes.ts';
@@ -33,6 +36,11 @@ function startRunOn(
 }
 
 const json = async (response: Response): Promise<any> => response.json();
+
+function businessDump(f: Awaited<ReturnType<typeof consoleApp>>['f']) {
+  const { machine_replacement_plan: _plans, ...rest } = f.dump();
+  return rest;
+}
 
 interface FakeNodeState {
   connected: Set<string>;
@@ -187,8 +195,8 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   const queuedTask = f.ledger.createTask({ projectId: f.projectId, title: 'Queued task after reinstall', goal: 'queue', acceptance: 'ok' }, USER);
   f.ledger.queueTask(queuedTask.id, USER);
 
-  // 1. Preview replacement (read-only).
-  const dumpBeforeCancel = f.dump();
+  // 1. Preview replacement (read-only against all business tables; persists uncommitted v72 plan).
+  const dumpBeforeCancel = businessDump(f);
   const prevResp = await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: old.uid,
     mode: 'replace',
@@ -198,6 +206,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(prevResp.status, 200);
   const { preview } = await json(prevResp);
   assert.equal(preview.can_apply, true);
+  assert.equal(preview.confirmed, false);
   assert.equal(preview.requires_l2_confirm, true);
   assert.equal(preview.requires_offline_output_ack, true);
   assert.equal(preview.old_registration.output_state, 'offline_unknown');
@@ -205,43 +214,54 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(preview.old_registration.has_isolation_trust, true);
   assert.equal(preview.projects.length, 2);
   assert.equal(preview.historical_summary.completed_tasks_on_old, 1);
-  // Cancel has zero side effects.
-  assert.deepEqual(f.dump(), dumpBeforeCancel, '仅预览不确认对账本零副作用');
+  // Cancel has zero side effects on business tables.
+  assert.deepEqual(businessDump(f), dumpBeforeCancel, '仅预览不确认对业务表零副作用');
 
-  // 2. Missing L2 confirmation -> refused.
-  const noL2 = await app.send('POST', '/api/machines/replacement/apply', {
+  // 2. Missing L2 confirmation -> refused on strict apply.
+  const noL2Prev = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
-    plan_fingerprint: preview.plan_fingerprint,
     acknowledge_offline_output_risk: true,
+  }));
+  const noL2 = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: noL2Prev.preview.plan_id,
+    idempotency_key: 'idem-no-l2',
   });
   assert.equal(noL2.status, 400);
-  assert.match((await json(noL2)).error, /L2/);
+  assert.match((await json(noL2)).error, /勾选确认/);
 
-  // 3. Missing offline output risk ack -> refused.
-  const noAck = await app.send('POST', '/api/machines/replacement/apply', {
+  // 3. Missing offline output risk ack -> refused on strict apply.
+  const noAckPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
-    plan_fingerprint: preview.plan_fingerprint,
     confirm_l2_changes: true,
+  }));
+  const noAck = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: noAckPrev.preview.plan_id,
+    idempotency_key: 'idem-no-ack',
   });
   assert.equal(noAck.status, 400);
   assert.match((await json(noAck)).error, /离线输出风险/);
 
-  // 4. Confirmed apply -> succeeds atomically.
-  const applyResp = await app.send('POST', '/api/machines/replacement/apply', {
+  // 4. Confirmed preview + strict { plan_id, idempotency_key } apply -> succeeds atomically.
+  const confirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
-    plan_fingerprint: preview.plan_fingerprint,
-    idempotency_key: 'idem-renamed-1',
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
+    expected_decision_hash: preview.decision_hash,
+    expected_state_fingerprint: preview.state_fingerprint,
+  }));
+  assert.equal(confirmedPrev.preview.confirmed, true);
+  const applyResp = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: confirmedPrev.preview.plan_id,
+    idempotency_key: 'idem-renamed-1',
   });
   assert.equal(applyResp.status, 200);
   const applied = await json(applyResp);
@@ -250,17 +270,11 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(applied.retired_old, true);
   assert.equal(applied.updated_projects.length, 2);
 
-  // 5. Repeated submission with same idempotency_key -> idempotent replay even if target goes offline!
+  // 5. Repeated submission with same { plan_id, idempotency_key } -> idempotent replay even if target goes offline!
   state.connected.delete('dev-new');
   const replayResp = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
-    plan_fingerprint: preview.plan_fingerprint,
+    plan_id: confirmedPrev.preview.plan_id,
     idempotency_key: 'idem-renamed-1',
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
   });
   assert.equal(replayResp.status, 200);
   const replayed = await json(replayResp);
@@ -268,16 +282,10 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(replayed.audit_seq, applied.audit_seq);
   state.connected.add('dev-new');
 
-  // Reusing same idempotency_key for a different target -> 409 IDEMPOTENCY_CONFLICT.
+  // Reusing same idempotency_key for a different plan_id -> 409 IDEMPOTENCY_CONFLICT.
   const badReplay = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: otherUid,
-    retire_old: true,
-    plan_fingerprint: preview.plan_fingerprint,
+    plan_id: noAckPrev.preview.plan_id,
     idempotency_key: 'idem-renamed-1',
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
   });
   assert.equal(badReplay.status, 409);
   assert.equal((await json(badReplay)).code, 'IDEMPOTENCY_CONFLICT');
@@ -393,17 +401,15 @@ test('same-name reinstall with already-deleted stale registration: surfaces in /
     old_uid: old.uid,
     mode: 'replace',
     target_uid: freshUid,
+    confirm_l2_changes: true,
   }));
   assert.equal(prev.preview.old_registration.kind, 'stale');
   assert.equal(prev.preview.retire_old, false);
   assert.equal(prev.preview.can_apply, true);
 
   const apply = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: freshUid,
-    plan_fingerprint: prev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
+    plan_id: prev.preview.plan_id,
+    idempotency_key: 'idem-same-name-1',
   });
   assert.equal(apply.status, 200);
 
@@ -459,13 +465,16 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
   assert.equal(p1Impact.machines_action, 'keep_restricted', '唯一允许设备默认保持受限，不自动全开放');
 
   // Attempt removing default source without confirm_default_changes -> refused.
-  const noDefaultConfirm = await app.send('POST', '/api/machines/replacement/apply', {
+  const prevNoDef = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: oldUid,
     mode: 'retire',
     retire_old: true,
-    plan_fingerprint: prev.preview.plan_fingerprint,
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
+  }));
+  const noDefaultConfirm = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: prevNoDef.preview.plan_id,
+    idempotency_key: 'idem-no-default-confirm',
   });
   assert.equal(noDefaultConfirm.status, 400);
   assert.match((await json(noDefaultConfirm)).error, /默认代码来源/);
@@ -476,29 +485,31 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
     mode: 'retire',
     retire_old: true,
     sole_machine_decisions: [{ project_id: f.projectId, action: 'widen_all' }],
+    confirm_l2_changes: true,
+    confirm_default_changes: [f.projectId],
+    acknowledge_offline_output_risk: true,
   }));
   const noWidenConfirm = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'retire',
-    retire_old: true,
-    sole_machine_decisions: [{ project_id: f.projectId, action: 'widen_all' }],
-    plan_fingerprint: prevWiden.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    confirm_default_changes: [f.projectId],
-    acknowledge_offline_output_risk: true,
+    plan_id: prevWiden.preview.plan_id,
+    idempotency_key: 'idem-no-widen-confirm',
   });
   assert.equal(noWidenConfirm.status, 400);
-  assert.match((await json(noWidenConfirm)).error, /不限常驻机器/);
+  assert.match((await json(noWidenConfirm)).error, /不限制机器/);
 
   // Apply with keep_restricted (default) + explicit default source confirmation.
-  const okRetire = await app.send('POST', '/api/machines/replacement/apply', {
+  const okRetirePrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: oldUid,
     mode: 'retire',
     retire_old: true,
-    plan_fingerprint: prev.preview.plan_fingerprint,
     confirm_l2_changes: true,
     confirm_default_changes: [f.projectId],
     acknowledge_offline_output_risk: true,
+    expected_decision_hash: prev.preview.decision_hash,
+    expected_state_fingerprint: prev.preview.state_fingerprint,
+  }));
+  const okRetire = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: okRetirePrev.preview.plan_id,
+    idempotency_key: 'idem-retire-restricted-1',
   });
   assert.equal(okRetire.status, 200);
 
@@ -559,18 +570,16 @@ test('missing target directory blocks apply until user picks an existing path', 
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(missingPrev.preview.can_apply, false);
   assert.equal(missingPrev.preview.projects[0].folder_sources[0].path_status, 'missing');
   assert.ok(missingPrev.preview.blockers.some((b: any) => b.code === 'path_missing'));
 
   const refused = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    plan_fingerprint: missingPrev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: missingPrev.preview.plan_id,
+    idempotency_key: 'idem-missing-dir',
   });
   assert.equal(refused.status, 400);
 
@@ -580,18 +589,15 @@ test('missing target directory blocks apply until user picks an existing path', 
     mode: 'replace',
     target_uid: newUid,
     source_decisions: [{ project_id: f.projectId, source_id: src!.id, action: 'remap', path: '/new/valid-dir' }],
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(fixedPrev.preview.can_apply, true);
   assert.equal(fixedPrev.preview.projects[0].folder_sources[0].path_status, 'verified');
 
   const ok = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    source_decisions: [{ project_id: f.projectId, source_id: src!.id, action: 'remap', path: '/new/valid-dir' }],
-    plan_fingerprint: fixedPrev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: fixedPrev.preview.plan_id,
+    idempotency_key: 'idem-fixed-dir',
   });
   assert.equal(ok.status, 200);
   assert.deepEqual(f.ledger.projectSources(f.projectId), [
@@ -660,46 +666,40 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
   assert.ok(unkPrev.preview.blockers.some((b: any) => b.code === 'unknown_output_sources'));
   state.outputByMachine.delete('dev-old');
 
-  // 4. Old machine reconnect between preview & apply -> 409 plan_stale!
+  // 4. Old machine reconnect between preview & apply -> 409 PLAN_STALE!
   const cleanPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(cleanPrev.preview.can_apply, true);
   state.connected.add('dev-old');
   const staleReconnect = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
-    plan_fingerprint: cleanPrev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: cleanPrev.preview.plan_id,
+    idempotency_key: 'idem-stale-reconnect',
   });
   assert.equal(staleReconnect.status, 409);
   assert.equal((await json(staleReconnect)).code, 'PLAN_STALE');
   state.connected.delete('dev-old');
 
-  // 5. Concurrent project mutation between preview & apply -> 409 plan_stale!
+  // 5. Concurrent project mutation between preview & apply -> 409 PLAN_STALE!
   const prevBeforeMut = await json(await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: oldUid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(p2Id)}`, {
     machines: [oldUid, newUid],
   })).status, 200);
   const staleMut = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
-    plan_fingerprint: prevBeforeMut.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: prevBeforeMut.preview.plan_id,
+    idempotency_key: 'idem-stale-mut',
   });
   assert.equal(staleMut.status, 409);
 
@@ -710,16 +710,12 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
     target_uid: newUid,
     project_ids: [f.projectId],
     retire_old: false,
+    confirm_l2_changes: true,
   }));
   assert.equal(stage1Prev.preview.can_apply, true);
   assert.equal((await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    project_ids: [f.projectId],
-    retire_old: false,
-    plan_fingerprint: stage1Prev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
+    plan_id: stage1Prev.preview.plan_id,
+    idempotency_key: 'idem-stage-1',
   })).status, 200);
   assert.ok(f.ledger.getMachine('dev-old'), '第一阶段仅迁移 P1，保留旧设备');
 
@@ -728,17 +724,14 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(stage2Prev.preview.projects.length, 1, '第二阶段仅剩未迁移的 P2');
   assert.equal(stage2Prev.preview.projects[0].project_id, p2Id);
   assert.equal((await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: oldUid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
-    plan_fingerprint: stage2Prev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: stage2Prev.preview.plan_id,
+    idempotency_key: 'idem-stage-2',
   })).status, 200);
   assert.equal(f.ledger.getMachine('dev-old'), undefined, '第二阶段完成并退役旧设备');
 
@@ -754,16 +747,13 @@ test('hard safety blockers: active run, pending outputs, unknown output sources,
     mode: 'replace',
     target_uid: bUid,
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   f.ledger.deleteMachine('dev-b', USER);
   const revApply = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: aUid,
-    mode: 'replace',
-    target_uid: bUid,
-    retire_old: true,
-    plan_fingerprint: revPrev.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    plan_id: revPrev.preview.plan_id,
+    idempotency_key: 'idem-rev-target',
   });
   assert.equal(revApply.status, 400);
   assert.ok(f.ledger.getMachine('dev-a'), '目标机并发撤权后旧机与项目均未受损');
@@ -893,17 +883,12 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
     mode: 'replace',
     target_uid: newM.uid,
     retire_old: false,
+    confirm_l2_changes: true,
   }));
   assert.equal(prevKeepOld.preview.can_apply, true);
   const applyKeepOld = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newM.uid,
-    retire_old: false,
     plan_id: prevKeepOld.preview.plan_id,
-    plan_fingerprint: prevKeepOld.preview.plan_fingerprint,
     idempotency_key: 'idem-r02-keep-old',
-    confirm_l2_changes: true,
   });
   assert.equal(applyKeepOld.status, 200);
 
@@ -924,9 +909,10 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
   const explicitAfter = f.ledger.getTask(explicitLoginTask.id)!;
   assert.equal(explicitAfter.login_id, old.claudeLoginId, '显式选旧机本地登录的任务绝不可清空 login_id 静默切换身份');
 
-  // Managed pinned task repinned to dev-ctrl-new cleanly.
+  // Managed pinned task repinned to dev-ctrl-new cleanly (both machine_id and machine_uid).
   const managedAfter = f.ledger.getTask(managedPinnedTask.id)!;
   assert.equal(managedAfter.machine_id, 'dev-ctrl-new');
+  assert.equal(managedAfter.machine_uid, newM.uid);
 
   // 3. After owner independently updates placement via setProjectPlacement/updateLead to readonly on newM, retire succeeds!
   f.ledger.setProjectPlacement(f.projectId, {
@@ -945,17 +931,13 @@ test('R-02: never mutates placement or transfers controller access, blocks retir
     old_uid: old.uid,
     mode: 'retire',
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(prevFinalRetire.preview.can_apply, true);
   const applyFinalRetire = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'retire',
-    retire_old: true,
     plan_id: prevFinalRetire.preview.plan_id,
-    plan_fingerprint: prevFinalRetire.preview.plan_fingerprint,
     idempotency_key: 'idem-r02-retire',
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
   });
   assert.equal(applyFinalRetire.status, 200);
   assert.equal(f.ledger.getMachine('dev-ctrl-old'), undefined);
@@ -1025,6 +1007,7 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     target_uid: newUid,
     retire_old: false,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
+    confirm_l2_changes: true,
   }));
   assert.equal(prevA.preview.can_apply, true);
   assert.ok(
@@ -1032,39 +1015,31 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     '仅引用旧机本地登录的项目必须出现在预览影响列表中',
   );
 
-  // 2. R-01: Mutating target path to ANOTHER valid dir (/work/dir-b) with prevA fingerprint -> 409 PLAN_DECISION_MISMATCH, zero writes!
-  const dumpBeforeMut = f.dump();
+  // 2. R-01: Mutating target path to ANOTHER valid dir (/work/dir-b) on apply or preview CAS -> 409 PLAN_DECISION_MISMATCH, zero writes!
+  const dumpBeforeMut = businessDump(f);
   const mutPathRes = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: false,
-    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-b' }],
     plan_id: prevA.preview.plan_id,
-    plan_fingerprint: prevA.preview.plan_fingerprint,
     idempotency_key: 'idem-mut-path',
-    confirm_l2_changes: true,
+    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-b' }],
   });
   assert.equal(mutPathRes.status, 409);
   assert.equal((await json(mutPathRes)).code, 'PLAN_DECISION_MISMATCH');
-  assert.deepEqual(f.dump(), dumpBeforeMut);
+  assert.deepEqual(businessDump(f), dumpBeforeMut);
 
-  // 3. R-01: Mutating retire_old from false -> true with prevA fingerprint -> 409 PLAN_DECISION_MISMATCH, zero writes!
-  const mutRetireRes = await app.send('POST', '/api/machines/replacement/apply', {
+  // 3. R-01: Mutating retire_old from false -> true with prevA expected_decision_hash -> 409 PLAN_DECISION_MISMATCH, zero writes!
+  const mutRetireRes = await app.send('POST', '/api/machines/replacement/preview', {
     old_uid: old.uid,
     mode: 'replace',
     target_uid: newUid,
     retire_old: true,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
-    plan_id: prevA.preview.plan_id,
-    plan_fingerprint: prevA.preview.plan_fingerprint,
-    idempotency_key: 'idem-mut-retire',
+    expected_decision_hash: prevA.preview.decision_hash,
     confirm_l2_changes: true,
     acknowledge_offline_output_risk: true,
   });
   assert.equal(mutRetireRes.status, 409);
   assert.equal((await json(mutRetireRes)).code, 'PLAN_DECISION_MISMATCH');
-  assert.deepEqual(f.dump(), dumpBeforeMut);
+  assert.deepEqual(businessDump(f), dumpBeforeMut);
 
   // 4. Removing the LAST / ONLY default source MUST require confirm_default_changes!
   const prevRemoveLast = await json(await app.send('POST', '/api/machines/replacement/preview', {
@@ -1073,32 +1048,20 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     target_uid: newUid,
     retire_old: false,
     source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remove' }],
+    confirm_l2_changes: true,
   }));
   assert.equal(prevRemoveLast.preview.default_source_changes.length, 1, '删除唯一/最后一个默认来源也必须纳入 default_source_changes');
   const noDefConfirm = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: false,
-    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remove' }],
     plan_id: prevRemoveLast.preview.plan_id,
-    plan_fingerprint: prevRemoveLast.preview.plan_fingerprint,
-    confirm_l2_changes: true,
+    idempotency_key: 'idem-no-last-default',
   });
   assert.equal(noDefConfirm.status, 400);
-  assert.deepEqual(f.dump(), dumpBeforeMut);
+  assert.deepEqual(businessDump(f), dumpBeforeMut);
 
   // 5. R-03: Commit prevA with idempotency_key='idem-r03-1', verify exact replay succeeds AND mutated replay fails with 409 IDEMPOTENCY_CONFLICT!
   const commitRes = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: false,
-    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
     plan_id: prevA.preview.plan_id,
-    plan_fingerprint: prevA.preview.plan_fingerprint,
     idempotency_key: 'idem-r03-1',
-    confirm_l2_changes: true,
   });
   assert.equal(commitRes.status, 200);
   const commitBody = await json(commitRes);
@@ -1110,31 +1073,16 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
 
   // Exact replay after commit (even though DB state has changed!) MUST return 200 idempotent_replay: true!
   const replaySame = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: false,
-    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
     plan_id: prevA.preview.plan_id,
-    plan_fingerprint: prevA.preview.plan_fingerprint,
     idempotency_key: 'idem-r03-1',
-    confirm_l2_changes: true,
   });
   assert.equal(replaySame.status, 200);
   assert.equal((await json(replaySame)).idempotent_replay, true);
 
-  // Reusing SAME idempotency_key with a DIFFERENT plan/decision (even copying the old plan_id/fingerprint!) MUST return 409 IDEMPOTENCY_CONFLICT!
+  // Reusing SAME idempotency_key with a DIFFERENT plan_id MUST return 409 IDEMPOTENCY_CONFLICT!
   const replayConflict = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'replace',
-    target_uid: newUid,
-    retire_old: true,
-    source_decisions: [{ project_id: f.projectId, source_id: srcId, action: 'remap', path: '/work/dir-a' }],
-    plan_id: prevA.preview.plan_id,
-    plan_fingerprint: prevA.preview.plan_fingerprint,
+    plan_id: prevRemoveLast.preview.plan_id,
     idempotency_key: 'idem-r03-1',
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
   });
   assert.equal(replayConflict.status, 409);
   assert.equal((await json(replayConflict)).code, 'IDEMPOTENCY_CONFLICT');
@@ -1144,6 +1092,8 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     old_uid: old.uid,
     mode: 'retire',
     retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
   }));
   assert.equal(prevBeforePlacement.preview.can_apply, true);
   f.ledger.setProjectPlacement(f.projectId, {
@@ -1152,15 +1102,232 @@ test('R-01 & R-03: decision mutations rejected with 409 PLAN_DECISION_MISMATCH, 
     local_access: 'controller',
   }, USER);
   const stalePlacementRes = await app.send('POST', '/api/machines/replacement/apply', {
-    old_uid: old.uid,
-    mode: 'retire',
-    retire_old: true,
     plan_id: prevBeforePlacement.preview.plan_id,
-    plan_fingerprint: prevBeforePlacement.preview.plan_fingerprint,
-    confirm_l2_changes: true,
-    acknowledge_offline_output_risk: true,
+    idempotency_key: 'idem-stale-placement',
   });
   assert.equal(stalePlacementRes.status, 409);
   assert.equal((await json(stalePlacementRes)).code, 'PLAN_STALE');
   assert.ok(f.ledger.getMachine('dev-dec-old'), '并发开启 controller 放置后拒绝退役，零写入');
+});
+
+test('WP0 v72 integration: replacementStore SQLite persistence across reopen, strict isReplacementApply, task.machine_uid sync, and no name-only authorization without UID', async (t) => {
+  const f = fixture(t);
+  const state: FakeNodeState = {
+    connected: new Set(['dev-v72-new']),
+    dirsByMachine: new Map([['dev-v72-new', new Set(['/work/v72'])]]),
+    outputByMachine: new Map(),
+    reportedRunsByMachine: new Map(),
+  };
+  const app = await consoleApp(t, { f, nodes: makeFakeNodes(f.ledger, state) });
+  const { accounts, machines } = app;
+  accounts.setCredential('t1', 'test-fixture-token', USER);
+  const old = seedMachineWithLogins(f, 'dev-v72-old', 'node-v72-old');
+  holdMachine(f.ledger, testMachine('dev-v72-new', 'dev-v72-new.local', 'node-v72-new'));
+  const newM = f.ledger.getMachine('dev-v72-new')!;
+
+  assert.equal((await app.send('PUT', `/api/projects/${encodeURIComponent(f.projectId)}`, {
+    machines: [old.uid],
+    logins: ['t1'],
+    login_mode: 'selected',
+    sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/v72' }],
+  })).status, 200);
+
+  // Task A: verified v72 pin (machine_uid === old.uid) -> MUST repin both machine_uid and machine_id!
+  const verifiedTask = f.ledger.createTask({
+    projectId: f.projectId,
+    title: 'Verified UID pinned task',
+    goal: 'repin uid + id',
+    acceptance: 'ok',
+    machineId: 'dev-v72-old',
+  }, USER);
+  f.ledger.queueTask(verifiedTask.id, USER);
+  assert.equal(f.ledger.getTask(verifiedTask.id).machine_uid, old.uid);
+
+  // Task B: legacy unverified pin (machine_id === 'dev-v72-old', machine_uid === NULL) -> MUST NEVER be auto-repinned or authorized by name!
+  const legacyNoUidTask = f.ledger.createTask({
+    projectId: f.projectId,
+    title: 'Legacy name-only task without UID',
+    goal: 'stay unverified',
+    acceptance: 'ok',
+    machineId: 'dev-v72-old',
+  }, USER);
+  f.ledger.queueTask(legacyNoUidTask.id, USER);
+  f.force('UPDATE task SET machine_uid = NULL WHERE id = ?', legacyNoUidTask.id);
+  assert.equal(f.ledger.getTask(legacyNoUidTask.id).machine_uid, null);
+
+  // Desktop client bound to old.uid -> surfaced as not-copied warning and NEVER mutated/copied!
+  f.force(
+    `INSERT INTO desktop_client(install_id, host_id, public_key, name, platform, created_at, execution_opt_in, machine_uid, node_id)
+     VALUES ('desk-v72-1', 'host-1', 'pk-v72-1', 'Old Desktop', 'linux', '2026-12-14T00:00:00.000Z', 1, ?, 'node-v72-old')`,
+    old.uid,
+  );
+
+  // 1. Preview WITHOUT confirmations persists plan in SQLite `machine_replacement_plan`,
+  //    flags legacy task as unverified (NOT repin), and cannot be applied unconfirmed!
+  const unconfirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: true,
+  }));
+  assert.equal(unconfirmedPrev.preview.can_apply, true);
+  assert.equal(unconfirmedPrev.preview.confirmed, false);
+  assert.equal(unconfirmedPrev.preview.old_registration.desktop_client_count, 1);
+  assert.ok(unconfirmedPrev.preview.warnings.some((w: any) => w.code === 'desktop_clients_not_copied'));
+  assert.ok(unconfirmedPrev.preview.warnings.some((w: any) => w.code === 'unverified_task_machine_pin'));
+
+  const projImpact = unconfirmedPrev.preview.projects.find((p: any) => p.project_id === f.projectId);
+  const verifiedImpact = projImpact.unfinished_tasks.find((tItem: any) => tItem.task_id === verifiedTask.id);
+  const legacyImpact = projImpact.unfinished_tasks.find((tItem: any) => tItem.task_id === legacyNoUidTask.id);
+  assert.equal(verifiedImpact.action, 'repin');
+  assert.equal(legacyImpact.action, 'keep_history', '无 UID 旧任务绝不可自动改派');
+  assert.equal(legacyImpact.has_unverified_machine_pin, true);
+
+  // Verify SQLite persistence in `machine_replacement_plan` via `ledger.replacementStore.get(...)` across reopen!
+  const storedRow = f.peek<{ plan_id: string; actor_id: string; scope_hash: string; decision_hash: string }>(
+    'SELECT plan_id, actor_id, scope_hash, decision_hash FROM machine_replacement_plan WHERE plan_id = ?',
+    unconfirmedPrev.preview.plan_id,
+  )[0];
+  assert.ok(storedRow, '预览计划必须持久化写入 v72 machine_replacement_plan 表');
+  assert.equal(storedRow.decision_hash, unconfirmedPrev.preview.decision_hash);
+  const reopened = openLedger(join(f.dir, 'ledger.db'));
+  try {
+    const plan = reopened.replacementStore.get(storedRow.actor_id, storedRow.scope_hash, storedRow.plan_id);
+    assert.ok(plan, '重启重开账本后仍可通过 ledger.replacementStore.get 读取已持久化的计划');
+    assert.equal(plan.decision.old_uid, old.uid);
+    assert.equal(plan.decision.target_uid, newM.uid);
+    assert.equal(reopened.replacementStore.get('other-actor', storedRow.scope_hash, storedRow.plan_id), undefined);
+    assert.equal(reopened.replacementStore.get(storedRow.actor_id, 'other-scope', storedRow.plan_id), undefined);
+  } finally {
+    reopened.close();
+  }
+
+  // Applying unconfirmed plan with strict { plan_id, idempotency_key } MUST be rejected (400)!
+  const unconfirmedApply = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: unconfirmedPrev.preview.plan_id,
+    idempotency_key: 'idem-v72-unconfirmed',
+  });
+  assert.equal(unconfirmedApply.status, 400);
+
+  // 2. Confirmed preview mints confirmed plan_id bound to expected_decision_hash & expected_state_fingerprint.
+  const confirmedPrev = await json(await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: old.uid,
+    mode: 'replace',
+    target_uid: newM.uid,
+    retire_old: true,
+    confirm_l2_changes: true,
+    acknowledge_offline_output_risk: true,
+    expected_decision_hash: unconfirmedPrev.preview.decision_hash,
+    expected_state_fingerprint: unconfirmedPrev.preview.state_fingerprint,
+  }));
+  assert.equal(confirmedPrev.preview.confirmed, true);
+
+  // Extra/override field in /apply MUST fail isReplacementApply and return 409 PLAN_DECISION_MISMATCH!
+  const overridePayload = {
+    plan_id: confirmedPrev.preview.plan_id,
+    idempotency_key: 'idem-v72-override',
+    override_decision: { retire_old: false },
+  };
+  assert.equal(isReplacementApply(overridePayload), false);
+  const overrideRes = await app.send('POST', '/api/machines/replacement/apply', overridePayload);
+  assert.equal(overrideRes.status, 409);
+  assert.equal((await json(overrideRes)).code, 'PLAN_DECISION_MISMATCH');
+
+  // Cross-session isolation: another signed-in browser session CANNOT apply Session A's plan_id!
+  const otherCookie = await app.signIn();
+  const hijackRes = await fetch(`${app.url}/api/machines/replacement/apply`, {
+    method: 'POST',
+    headers: { Cookie: otherCookie, ...app.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ plan_id: confirmedPrev.preview.plan_id, idempotency_key: 'idem-v72-hijack' }),
+  });
+  assert.equal(hijackRes.status, 409);
+  assert.equal((await json(hijackRes)).code, 'PLAN_DECISION_MISMATCH');
+
+  // Strict { plan_id, idempotency_key } succeeds!
+  const applyPayload = {
+    plan_id: confirmedPrev.preview.plan_id,
+    idempotency_key: 'idem-v72-commit-1',
+  };
+  assert.equal(isReplacementApply(applyPayload), true);
+  const applyRes = await app.send('POST', '/api/machines/replacement/apply', applyPayload);
+  assert.equal(applyRes.status, 200);
+  const applyBody = await json(applyRes);
+  assert.equal(applyBody.ok, true);
+  assert.equal(applyBody.idempotent_replay, false);
+  assert.equal(applyBody.retired_old, true);
+
+  // Verify idempotent replay survives ledger reopen/restart from SQLite `machine_replacement_plan`!
+  const reopenedAfterApply = openLedger(join(f.dir, 'ledger.db'));
+  try {
+    const restartedReplay = reopenedAfterApply.replacementStore.findReplay(
+      'idem-v72-commit-1',
+      confirmedPrev.preview.plan_id,
+      storedRow.actor_id,
+      storedRow.scope_hash,
+    );
+    assert.ok(restartedReplay, '重启重开账本后仍可按 idempotency_key 幂等重放');
+    assert.equal(restartedReplay.idempotent_replay, true);
+    assert.equal(restartedReplay.audit_seq, applyBody.audit_seq);
+  } finally {
+    reopenedAfterApply.close();
+  }
+
+  // Task A has BOTH machine_uid AND machine_id updated to newM!
+  const verifiedAfter = f.ledger.getTask(verifiedTask.id);
+  assert.equal(verifiedAfter.machine_uid, newM.uid, '合法改派必须同步更新 task.machine_uid');
+  assert.equal(verifiedAfter.machine_id, newM.id, '合法改派必须同步更新 task.machine_id');
+
+  // Task B (legacy no-UID pin) MUST remain untouched (machine_uid === null, machine_id === 'dev-v72-old')!
+  const legacyAfter = f.ledger.getTask(legacyNoUidTask.id);
+  assert.equal(legacyAfter.machine_uid, null, '无 UID 旧任务绝不可被回填或改绑 machine_uid');
+  assert.equal(legacyAfter.machine_id, 'dev-v72-old', '无 UID 旧任务绝不可按名称自动改派');
+
+  // desktop_client row MUST NOT be copied or rewritten to newM!
+  const deskRow = f.peek<{ machine_uid: string | null }>('SELECT machine_uid FROM desktop_client WHERE install_id = ?', 'desk-v72-1')[0];
+  assert.equal(deskRow?.machine_uid, old.uid, '接替绝不复制或改写 desktop_client 绑定');
+
+  // Real dispatcher: Task A dispatches to newM; Task B stays blocked (unverified pin)!
+  const launched: { taskId: string; machine: string }[] = [];
+  const dispatcher = createDispatcher({
+    ...DISPATCH_TUNED,
+    ledger: f.ledger,
+    machines,
+    executors: ADAPTERS,
+    logins: createLogins({ ledger: f.ledger, accounts, executors: ADAPTERS }),
+    runTimeoutMs: tuned('run.timeoutMs'),
+    outputReady: () => true,
+    runner: {
+      findMachine: async (_login, offered) => offered.find((m) => m.id === newM.id),
+      launch: async (run) => { launched.push({ taskId: run.task_id, machine: run.machine_id! }); },
+      watch: async () => {},
+      sweep: async () => {},
+      lostCandidates: () => [],
+      presume: async () => 'unknown',
+    },
+    log: () => {},
+  });
+  await dispatcher.tick();
+  assert.ok(launched.some((l) => l.taskId === verifiedTask.id && l.machine === newM.id));
+  assert.ok(!launched.some((l) => l.taskId === legacyNoUidTask.id), '无 UID 旧任务在真实派发中绝不可放行');
+
+  // Same { plan_id, idempotency_key } replay returns 200 idempotent_replay: true!
+  const replayRes = await app.send('POST', '/api/machines/replacement/apply', applyPayload);
+  assert.equal(replayRes.status, 200);
+  assert.equal((await json(replayRes)).idempotent_replay, true);
+
+  // Same idempotency_key with a DIFFERENT plan_id returns 409 IDEMPOTENCY_CONFLICT!
+  const conflictRes = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: unconfirmedPrev.preview.plan_id,
+    idempotency_key: 'idem-v72-commit-1',
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.equal((await json(conflictRes)).code, 'IDEMPOTENCY_CONFLICT');
+
+  // Name-only stale lookup (passing machine name instead of UID when no registration has that UID) MUST NOT match or restore authorization!
+  const nameOnlyPrev = await app.send('POST', '/api/machines/replacement/preview', {
+    old_uid: 'dev-v72-old',
+    mode: 'replace',
+    target_uid: newM.uid,
+  });
+  assert.equal(nameOnlyPrev.status, 400, '旧登记无 UID 时不可按名称恢复授权或匹配项目');
 });

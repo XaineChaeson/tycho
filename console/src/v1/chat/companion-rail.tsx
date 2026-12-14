@@ -21,6 +21,7 @@ import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
 import { tasksQuery } from '@/lib/queries';
 import { taskElapsed, taskExecutionLabel, taskGroup, taskGroupOrder } from '../task-presentation';
+import { activeSiteStatus } from '@/lib/lead-process';
 import { projectSite } from '@/lib/timeline';
 import type { Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -54,6 +55,18 @@ function SingleLineLiveStep({ task }: { task: Task }) {
   const site = useMemo(() => projectSite(events, false), [events]);
 
   const latestStep = useMemo(() => {
+    const status = activeSiteStatus(site);
+    if (status.retrying) {
+      return status.retrying.attempt === undefined
+        ? t('tsk.site.retrying')
+        : t('v1.chat.activeRetrying', { attempt: status.retrying.attempt, max: status.retrying.maxRetries ?? '?' });
+    }
+    if (status.currentTool) {
+      return status.currentTool.call.title || status.currentTool.call.name || status.currentTool.call.category;
+    }
+    if (status.activeProgress) {
+      return status.activeProgress.text || status.activeProgress.name || t('tsk.site.progressFallback');
+    }
     for (let i = site.rows.length - 1; i >= 0; i -= 1) {
       const row = site.rows[i]!;
       if (row.kind === 'tool') {
@@ -65,7 +78,7 @@ function SingleLineLiveStep({ task }: { task: Task }) {
       }
     }
     return null;
-  }, [site.rows]);
+  }, [site, t]);
 
   const text = latestStep
     ? t('v1.chat.companionLiveStep', { step: latestStep })

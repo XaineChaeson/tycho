@@ -41,6 +41,7 @@ export interface UnfinishedTaskScanRow {
   revision: number;
   source_json: string | null;
   machine_id: string | null;
+  machine_uid: string | null;
   prefer_machine_id: string | null;
   login_id: string | null;
   review_of_json: string | null;
@@ -129,8 +130,16 @@ export function loadLeads(db: Db): LeadScanRow[] {
   );
 }
 
+export function countDesktopClients(db: Db, oldUid: string): number {
+  return db.get<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM desktop_client WHERE machine_uid = ? AND revoked_at IS NULL',
+    oldUid,
+  )?.n ?? 0;
+}
+
 export function countUndisposedOutputs(db: Db, oldUid: string, oldMachine: MachineRecord | undefined): number {
   const oldId = oldMachine?.id ?? '';
+  const oldNodeId = oldMachine?.nodeId ?? '';
   return db.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM run
      WHERE state = 'ended'
@@ -141,9 +150,12 @@ export function countUndisposedOutputs(db: Db, oldUid: string, oldMachine: Machi
        )
        AND (
          (json_valid(snapshot_json) AND json_extract(snapshot_json, '$.machine_uid') = ?)
-         OR (? != '' AND machine_id = ?)
+         OR (
+           (NOT json_valid(snapshot_json) OR json_extract(snapshot_json, '$.machine_uid') IS NULL)
+           AND ? != '' AND machine_id = ? AND (node_id IS NULL OR node_id = ?)
+         )
        )`,
-    oldUid, oldId, oldId,
+    oldUid, oldId, oldId, oldNodeId,
   )?.n ?? 0;
 }
 
@@ -169,19 +181,25 @@ export function countPendingLeadStops(db: Db, oldUid: string, oldMachine: Machin
 
 export function loadUnfinishedTasks(db: Db, oldUid: string, oldActive: MachineRecord | undefined): UnfinishedTaskScanRow[] {
   const oldId = oldActive?.id ?? '';
+  const oldNodeId = oldActive?.nodeId ?? '';
   return db.all<UnfinishedTaskScanRow>(
     `SELECT t.id, t.project_id, t.title, t.state, t.revision, t.source_json,
-            t.machine_id, t.prefer_machine_id, t.login_id, t.review_of_json,
+            t.machine_id, t.machine_uid, t.prefer_machine_id, t.login_id, t.review_of_json,
             (SELECT r.machine_id FROM run r WHERE r.task_id = t.id AND r.machine_id IS NOT NULL ORDER BY r.rowid DESC LIMIT 1) AS last_run_machine_id,
             (SELECT r.node_id FROM run r WHERE r.task_id = t.id AND r.machine_id IS NOT NULL ORDER BY r.rowid DESC LIMIT 1) AS last_run_node_id,
             (SELECT count(*) FROM run r WHERE r.task_id = t.id AND r.state != 'ended') AS active_run_count,
             (SELECT count(*) FROM run r WHERE r.task_id = t.id AND r.state != 'ended'
-              AND ((json_valid(r.snapshot_json) AND json_extract(r.snapshot_json, '$.machine_uid') = ?)
-                OR (? != '' AND r.machine_id = ?))) AS active_run_on_old
+              AND (
+                (json_valid(r.snapshot_json) AND json_extract(r.snapshot_json, '$.machine_uid') = ?)
+                OR (
+                  (NOT json_valid(r.snapshot_json) OR json_extract(r.snapshot_json, '$.machine_uid') IS NULL)
+                  AND ? != '' AND r.machine_id = ? AND (r.node_id IS NULL OR r.node_id = ?)
+                )
+              )) AS active_run_on_old
      FROM task t
      WHERE t.state NOT IN ('done', 'abandoned')
      ORDER BY t.rowid DESC`,
-    oldUid, oldId, oldId,
+    oldUid, oldId, oldId, oldNodeId,
   );
 }
 
@@ -276,8 +294,9 @@ export function scanStaleRegistrations(db: Db, machines: readonly MachineRecord[
   const liveIds = new Set(machines.map((m) => m.id));
   const projects = loadProjects(db);
   const leads = loadLeads(db);
-  const tasks = db.all<{ id: string; project_id: string | null; source_json: string | null }>(
-    `SELECT id, project_id, source_json FROM task WHERE state NOT IN ('done', 'abandoned') AND source_json IS NOT NULL`,
+  const tasks = db.all<{ id: string; project_id: string | null; source_json: string | null; machine_uid: string | null }>(
+    `SELECT id, project_id, source_json, machine_uid FROM task
+     WHERE state NOT IN ('done', 'abandoned') AND (source_json IS NOT NULL OR machine_uid IS NOT NULL)`,
   );
 
   interface Acc {
@@ -332,12 +351,19 @@ export function scanStaleRegistrations(db: Db, machines: readonly MachineRecord[
   }
   for (const task of tasks) {
     const pinned = parseTaskSourceSafe(task.source_json);
-    if (!pinned || pinned.pinned.kind !== 'folder') continue;
-    const uid = pinned.pinned.machine_uid;
-    if (!uid || uid === PENDING_MACHINE_UID || liveUids.has(uid)) continue;
-    const acc = touch(uid);
-    if (task.project_id) acc.projects.add(task.project_id);
-    acc.unfinishedTasks.add(task.id);
+    if (pinned?.pinned.kind === 'folder') {
+      const uid = pinned.pinned.machine_uid;
+      if (uid && uid !== PENDING_MACHINE_UID && !liveUids.has(uid)) {
+        const acc = touch(uid);
+        if (task.project_id) acc.projects.add(task.project_id);
+        acc.unfinishedTasks.add(task.id);
+      }
+    }
+    if (task.machine_uid && !liveUids.has(task.machine_uid)) {
+      const acc = touch(task.machine_uid);
+      if (task.project_id) acc.projects.add(task.project_id);
+      acc.unfinishedTasks.add(task.id);
+    }
   }
 
   const uids = [...byUid.keys()];
@@ -369,12 +395,12 @@ export function scanMachineReferences(db: Db, machines: readonly MachineRecord[]
     id: string;
     state: string;
     source_json: string | null;
-    machine_id: string | null;
+    machine_uid: string | null;
     prefer_machine_id: string | null;
     last_run_machine_id: string | null;
     active_runs: number;
   }>(
-    `SELECT t.id, t.state, t.source_json, t.machine_id, t.prefer_machine_id,
+    `SELECT t.id, t.state, t.source_json, t.machine_uid, t.prefer_machine_id,
             (SELECT r.machine_id FROM run r WHERE r.task_id = t.id AND r.machine_id IS NOT NULL ORDER BY r.rowid DESC LIMIT 1) AS last_run_machine_id,
             (SELECT count(*) FROM run r WHERE r.task_id = t.id AND r.state != 'ended') AS active_runs
      FROM task t
@@ -443,7 +469,7 @@ export function scanMachineReferences(db: Db, machines: readonly MachineRecord[]
     const touched = new Set<string>();
     const pinned = parseTaskSourceSafe(task.source_json);
     if (pinned?.pinned.kind === 'folder' && liveUids.has(pinned.pinned.machine_uid)) touched.add(pinned.pinned.machine_uid);
-    if (task.machine_id && byId.has(task.machine_id)) touched.add(byId.get(task.machine_id)!.uid);
+    if (task.machine_uid && liveUids.has(task.machine_uid)) touched.add(task.machine_uid);
     if (task.prefer_machine_id && byId.has(task.prefer_machine_id)) touched.add(byId.get(task.prefer_machine_id)!.uid);
     if (task.last_run_machine_id && byId.has(task.last_run_machine_id)) touched.add(byId.get(task.last_run_machine_id)!.uid);
     for (const uid of touched) {

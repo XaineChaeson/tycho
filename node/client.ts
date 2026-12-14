@@ -304,7 +304,7 @@ export function createClient(options: ClientOptions) {
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
       for (const item of report.executors) {
-        const plan = item.installed && installation(item, read.env);
+        const plan = installation(item, read.env);
         if (plan) item.update_plan = plan.descriptor;
         item.update_supported = Boolean(plan);
       }
@@ -990,13 +990,10 @@ export function createClient(options: ClientOptions) {
           }
         });
       }
-      case 'lead_turn_status':
-        return leadTurns.status(command.turn_id);
-      case 'lead_turn_stop':
-        startingLeads.get(command.turn_id)?.abort();
-        return leadTurns.stop(command.turn_id);
-      case 'lead_turn_steer':
-        return leadTurns.steer(command.turn_id, command.text, command.request_id);
+      case 'lead_turn_status': return leadTurns.status(command.turn_id, command.event_after);
+      case 'lead_turn_output': return leadTurns.readOutput(command.turn_id, command.call_id);
+      case 'lead_turn_stop': startingLeads.get(command.turn_id)?.abort(); return leadTurns.stop(command.turn_id);
+      case 'lead_turn_steer': return leadTurns.steer(command.turn_id, command.text, command.request_id);
       default: {
         const never: never = command;
         throw new Error(`主机发来一条不认识的命令：${JSON.stringify(never)}`);

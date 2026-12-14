@@ -7,6 +7,14 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 <span id="step-system"></span>
 
+## Rehearse a host upgrade
+
+Before moving from ledger v71 to v72, keep a full backup with its snapshot objects. Put an offline copy and an empty rehearsal directory outside the data directory and separate from each other. From the source root run the following command.
+
+`node scripts/rehearse-ledger-v71.ts --source /offline/ledger.db --workdir /trial`
+
+Upgrading directly from v71 saves `ledger.before-v72.db`. Before rollback, stop the host, reconcile active runs and pending stops, and preserve the upgraded database. Validate the old copy with its matching program in a separate empty directory. Never overwrite later writes. Reconcile uncertain differences first.
+
 ## Find a system setting
 
 Search System, or select Overview, Connections & channels, Devices & security, Notifications, Updates & backups or Advanced parameters. On the host run `tycho service install` for automatic startup and `tycho status` to confirm. On a Linux user service enable lingering if it must survive logout.
@@ -128,3 +136,21 @@ Use trusted releases with the probe command on both the host and the registered 
 2. After approval run `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"` with the returned version. Keep the check ID.
 3. In the trusted installation on the designated node run `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`. Give the reviewed isolated checker only the returned loopback URL and two words. The project router and delegated lead each get one initialization and two echo turns. Approval expires after six requests or three minutes.
 4. To stop early run `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"` on the host. Stop the relay and remove the isolated environment. A host restart invalidates approval. A reservation without confirmation has an unknown outcome. Do not replay it. Rollback requires no login changes or ledger migration.
+
+## Check bindings and pending installations before changing versions
+
+Online older nodes may lack support for agent turns or local operations. Check the queue reason, update the node and verify its new report. Before rolling back, pause affected projects and verify pinned logins. Set the offline policy to queue for agents that must stay on their assigned machines. Older versions may mistake missing capability for disconnection.
+
+Back up the ledger, configuration and secrets. Keep node data. Review project grants for logins and machines, especially pinned logins. Check the effective location in **Execution & Models** after upgrading. If an older node reports no installation method, update the node or install the official tool as the node user. Sign-in still requires your consent.
+
+Before rollback, pause automatic updates and settle pending installations and authorizations. If delivery is uncertain, check the attempt and version on the original node before taking any further action. Ledger version 71 and node protocol 7 are unchanged. After switching to compatible host and node programs, verify bindings and pending work before resuming dispatch. Changing programs cannot uninstall an executor or restore the previous local login. Protect newer tasks from being overwritten by an older backup.
+
+**Install and Authorize** continues only in the original editor. After a Host restart, node disconnect or lost response, check the original installation and a fresh probe. If the tool is installed and sign-in is still needed, the owner can choose **Authorize on This Machine**. Never replay authorization from an installation record. If the editor already has a fresh report with the same install timestamp and version, it still reloads project permissions. The Host verifies the original connection and the single-use proof again.
+
+After upgrading, open agent settings on a phone. Check that **Execution & Models** and **Sub-Leads & Channels** are directly accessible. Verify the inherited source or the pinned machine. If you still see the old horizontal strip, save any edits and reload the Console. This check requires no new installation or authorization. If cancellation and sign-in finish together, check the original machine again and discard the old code.
+
+Check the sign-in close button and the code field above the phone keyboard. Progress notifications only prompt a fresh read. Polling continues if the stream drops. If you close before cancellation is confirmed, check the original machine before starting again.
+
+Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.
+
+Update the Host and Console together. If the old Host cannot confirm report freshness, update it before checking again. If **Install and Authorize** gets no reply, stay on the page and select **Check Again** to read the installation record too. Wait for a pending job. If no record matches, verify the original machine before taking any action. A success record alone cannot restart authorization.

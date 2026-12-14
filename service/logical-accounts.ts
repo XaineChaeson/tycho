@@ -70,14 +70,6 @@ export interface BackendPoolLoginInput {
   status?: LoginStatus;
 }
 
-function normalizeLabel(label: string | null | undefined): string {
-  return label?.trim().toLowerCase() ?? '';
-}
-
-function routesCompatible(a: string | null, b: string | null): boolean {
-  return (normalizeRouteKey(a) ?? '') === (normalizeRouteKey(b) ?? '');
-}
-
 function poolHasEvidence(pl: BackendPoolLoginInput): boolean {
   return pl.signed_in_members > 0
     || (pl.status?.usage?.length ?? 0) > 0
@@ -165,40 +157,11 @@ export function resolveBackendLogicalAccounts(input: {
     });
   }
 
-  const findMatchingCluster = (
-    executor: string,
-    loginId: string,
-    accountLabel: string | null,
-    route: string | null,
-    identityMixed: boolean,
-  ): Cluster | undefined => {
-    const sg = groupIndexById.get(loginId);
-    if (sg !== undefined) {
-      const byGroup = clusters.find((c) => c.executor === executor && c.serverGroup === sg && !c.identityMixed);
-      return byGroup;
-    }
-    if (identityMixed) return undefined;
-    const normLabel = normalizeLabel(accountLabel);
-    if (normLabel) {
-      const byLabel = clusters.find((c) =>
-        c.executor === executor
-        && !c.identityMixed
-        && normalizeLabel(c.accountLabel) === normLabel
-        && routesCompatible(c.route, route),
-      );
-      if (byLabel) return byLabel;
-    }
-    const normRoute = normalizeRouteKey(route);
-    if (!normLabel && normRoute) {
-      const byRoute = clusters.find((c) =>
-        c.executor === executor
-        && !c.identityMixed
-        && !normalizeLabel(c.accountLabel)
-        && normalizeRouteKey(c.route) === normRoute,
-      );
-      if (byRoute) return byRoute;
-    }
-    return undefined;
+  // The Host already grouped every entry, including singleton and ambiguous rows.
+  const findMatchingCluster = (executor: string, id: string) => {
+    const group = groupIndexById.get(id);
+    return group === undefined ? undefined
+      : clusters.find(c => c.executor === executor && c.serverGroup === group && !c.identityMixed);
   };
 
   // Pass 2: Permanent machine logins attach to matching cluster or start a new one.
@@ -207,7 +170,7 @@ export function resolveBackendLogicalAccounts(input: {
       if (!login.configured || !login.id) continue;
       const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
       const label = login.account_label ?? null;
-      const existing = findMatchingCluster(login.executor, login.id, label, route, false);
+      const existing = findMatchingCluster(login.executor, login.id);
       if (existing) {
         existing.machines.push({ machine, login });
         if (!existing.accountLabel && label) existing.accountLabel = label;
@@ -235,15 +198,7 @@ export function resolveBackendLogicalAccounts(input: {
   for (const pl of input.pool_logins) {
     if (!poolHasEvidence(pl)) continue;
     const route = effectiveRouteOfLogin({ routeLabel: pl.route_label, tiers: pl.tiers });
-    let existing = findMatchingCluster(pl.executor, pl.id, pl.account_label, route, pl.identity_mixed);
-    if (!existing && !groupIndexById.has(pl.id) && !pl.identity_mixed && !normalizeLabel(pl.account_label) && route) {
-      const sameRoute = clusters.filter((c) =>
-        c.executor === pl.executor
-        && !c.identityMixed
-        && normalizeRouteKey(c.route) === normalizeRouteKey(route),
-      );
-      if (sameRoute.length === 1) existing = sameRoute[0];
-    }
+    const existing = !pl.identity_mixed && findMatchingCluster(pl.executor, pl.id);
     if (existing) {
       existing.pools.push(pl);
       if (!existing.accountLabel && pl.account_label) existing.accountLabel = pl.account_label;

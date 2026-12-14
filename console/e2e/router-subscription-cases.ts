@@ -41,8 +41,24 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     ]) {
       await page.setViewportSize({ width, height });
       await page.goto(settings);
-      await expect(field.locator('option:checked')).toContainText('host-a/gemini');
-      await field.focus();
+      await expect(field.locator('option:checked')).toContainText('已固定登录');
+      await expect(field.locator('option:checked')).toContainText('reader@example.test');
+      await expect(field).not.toContainText('host-a');
+      await expect(field).toHaveAccessibleDescription(/host-a/);
+      await page.getByRole('button', { name: '指定一份登录' }).click();
+      const pin = page.getByRole('combobox', { name: '指定一份登录' });
+      await expect(pin.locator('option:checked')).toContainText('host-a');
+      await pin.click();
+      await expect(pin.locator('option:checked')).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(pin).toBeFocused();
+      await page.getByRole('button', { name: '指定一份登录' }).click();
+      await field.click();
+      const checked = field.locator('option:checked');
+      await expect(checked).toBeInViewport();
+      await expect(checked).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(field).toBeFocused();
       await expect(field.locator('option').filter({ hasText: '跟随订阅' })).toHaveCount(1);
       await shot('settings-' + width);
       await page.goto(url + '/#/compute?tab=accounts');
@@ -72,6 +88,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await page.setViewportSize({ width, height });
       await field.scrollIntoViewIfNeeded();
       await field.focus();
+      expect(await field.evaluate(el => parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThanOrEqual(24);
       await shot('selected-' + width);
     }
     await page.goto(url + '/#/agents/' + project + '/chat');

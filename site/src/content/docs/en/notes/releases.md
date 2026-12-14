@@ -13,6 +13,18 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.6.5
+
+**Reuse a ZIP from an earlier task.** Even if the task was later abandoned and the original machine retired, an authorized lead can [save a registered file and attach it by ID](/tycho/en/how/trace-run/#reuse-file) while the Host still has it. Pick the successful run and full path to distinguish files with the same name. The copy survives cleanup of the original. A missing or changed copy puts the new task on hold before launch.
+
+**Review decisions and tasks.** Press E to mark AI decisions as read. You have five seconds to undo. If the refresh stops, retrying only reads the list again. Dispatch and thread lists show existing tasks on first load. They offer to merge new tasks only while earlier rows are still visible.
+
+**Select Inbox rows with the keyboard.** Tab to a checkbox and press Space. If the bulk action bar would cover the row or its focus ring, the list scrolls just enough to show both. Tapping the checkbox on a touchscreen leaves the list in place.
+
+**Use touch and keyboard controls.** Agent and global Wiki headers wrap on narrow screens. On touchscreens, tap the mute button directly in the companion panel. Use the arrow keys to switch tabs. Open the command palette from file search and press Esc to return to the search box. During text composition, Esc leaves the palette open.
+
+**Upgrading from v1.6.4.** [Check pending upgrades, drain work and back up](/tycho/en/how/operate-host/#step-upgrade). Ledger schema 71, node protocol 7 and Desktop 0.2.5 are unchanged. Drain tasks that rely on imported files before returning to v1.6.4, which does not enforce required copies. Confirm shutdown and verify the installation record and ledger. Keep the current ledger, project files, sessions and adjacent `.reclaim` files. Start the old version once.
+
 ## v1.6.4
 
 **Keep editing a task follow-up.** Switch between the side panel and full screen without losing the cursor or selection. Press Esc to close the model picker, then Tab to return to the draft. If you already clicked another control, it keeps focus. [Try replacing a selection](/tycho/en/how/trace-run/#follow-up)
@@ -100,3 +112,9 @@ In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota pr
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
+
+## Why accounts and machines have separate controls
+
+In an isolated Edge session with a 390 × 844 mobile viewport and a 20 px minimum font, we gave one project 39 machine logins representing nine synthetic identities, a worker-only login and an inheritance option. The v1.6.0 selector listed 50 options, including both subscriptions and their members. The revised selector listed 11, covering nine subscriptions, inheritance and one saved pin requiring attention.
+
+With individual members behind **Pin a login**, switching locations leaves one question to check. Can that machine use the selected identity? This experiment counts choices. Authorization latency and execution speed require separate measurements.

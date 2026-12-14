@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { t } from '../shared/i18n.ts';
+import type { ChatIssue, RouterModelView } from '../shared/router-model.ts';
+import { usesMachineCatalog } from './router-model.ts';
+import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import type { HttpOptions } from './http.ts';
 import { InputError } from './errors.ts';
 import { routerScopeChoice, routerTargetReader } from './router-target-reader.ts';
@@ -5,7 +10,9 @@ import { workerView } from './worker-model-view.ts';
 import { machineReporter } from './task-route.ts';
 
 export function chatChoiceHttp(
-  { ledger, logins, nodes, session }: {
+  { ledger, logins, nodes, session, runner, models }: {
+    runner?: Pick<NonNullable<HttpOptions['runner']>, 'checkMachine'>;
+    models?: Pick<NonNullable<HttpOptions['models']>, 'refresh'>;
     ledger: HttpOptions['ledger'];
     logins: Pick<HttpOptions['logins'], 'get' | 'list'>;
     nodes: Pick<HttpOptions['nodes'], 'reportedExecutors' | 'connected' | 'supportsIndependentReview' | 'reportedCapabilities' | 'supportsLeadTurns'>;
@@ -16,14 +23,100 @@ export function chatChoiceHttp(
 ) {
   const read = routerTargetReader(ledger, logins, nodes);
   const ctx = { actor };
-  const project = (id: string, url: URL, body?: Record<string, unknown>) => {
+  const scope = (id: string, url: URL) => {
     const lead = url.searchParams.get('lead') || null;
     ledger.getProject(id);
     const member = lead ? ledger.findLead(lead) : null;
     if (lead && (!member || member.project_id !== id || member.state === 'retired'))
       throw new InputError('负责人不可用');
+    return lead;
+  };
+
+  function inspect(id: string, url: URL): { view: RouterModelView; run?: () => Promise<boolean> } {
+    const lead = scope(id, url);
+    const topic = ledger.currentSegment(id, lead)?.id ?? null;
+    const choice = routerScopeChoice(ledger, id, lead);
+    const target = read(id, lead, choice, true, true);
+    const view: RouterModelView = { ...target.model_view!, topic };
+    const { selection } = view;
+    function unavailable(issue: ChatIssue) {
+      return { view: { selection, requested: selection ?? {}, inherited: {}, topic, issue, problem: t(issue), groups: [], models: [] } };
+    }
+    // Queue mode has no target. In particular the host's report cannot stand in for a remote.
+    if (target.mode === 'queue') {
+      const pinned = choice.account && ledger.getMachineLoginById(choice.account);
+      if (pinned && !ledger.loginPool({ project_id: id }, true).ids.includes(pinned.id))
+        return unavailable('chat.issue.grant');
+      const refs = ledger.agentPlacement(id, lead).placement_machines;
+      const pool = ledger.composerMachines(id).filter(m => refs.includes(m.uid) || refs.includes(m.id));
+      const candidates = pinned ? pool.filter(m => m.id === pinned.machine) : pool;
+      if (!candidates.length || pool.length !== refs.length) return unavailable('chat.issue.target');
+      if (candidates.every(m => !nodes.connected(m.id))) return unavailable('chat.issue.offline');
+      return unavailable('chat.issue.capability');
+    }
+    const machine = target.machineId ?? ledger.hostMachine();
+    if (!machine) return unavailable('chat.issue.target');
+    if (view.issue === 'chat.issue.scope') return unavailable(view.issue);
+    if (view.issue === 'chat.issue.grant') {
+      const denied = unavailable(isSubscription(choice.account) ? 'chat.issue.subscription' : view.issue);
+      // Alternatives have independent grants. Never expose inherited fields from a revoked binding.
+      if (!view.groups?.length || !nodes.connected(machine)) return denied;
+      return { view: { ...denied.view, groups: view.groups } };
+    }
+    if (!nodes.connected(machine)) return unavailable('chat.issue.offline');
+    if (!view.issue) return { view };
+    // A placement error may contain a private machine name. Use only the verified plan's reason.
+    view.problem = t(view.issue);
+    const catalog = view.issue === 'chat.issue.catalog';
+    if (!catalog && !['chat.issue.stale', 'chat.issue.missing', 'chat.issue.executor', 'chat.issue.version',
+      'chat.issue.login', 'chat.issue.local'].includes(view.issue)) return { view };
+    const node = ledger.getMachine(machine);
+    const login = target.account_id ? logins.get(target.account_id) : undefined;
+    const sub = !login && !catalog && isSubscription(choice.account)
+      ? routerSubscriptions(ledger, id, choice.tier).get(choice.account)
+      : undefined;
+    const subMembers = sub?.members.filter(m => !m.machine || m.machine === machine);
+    const home = ledger.projectHome(id);
+    if (!node || (!login && !subMembers?.length) || (home && home.phase !== 'owned') || (catalog ? !models : !runner)) return { view };
+    const localCatalog = catalog && !!login && usesMachineCatalog(login);
+    if (localCatalog && !runner) return { view };
+    const kind = catalog ? 'catalog' : 'machine';
+    const authStamp = login
+      ? [login.id, login.executor, ledger.accountCredentialRef(login.id), ledger.quotaGeneration(login.id)]
+      : [sub!.id, sub!.executor, subMembers!.map(m => [m.id, ledger.accountCredentialRef(m.id), ledger.quotaGeneration(m.id)])];
+    const key = createHash('sha256').update(JSON.stringify([id, lead, topic, choice, selection, node.uid, authStamp, kind])).digest('hex');
+    return {
+      view: { ...view, check: { kind, key } },
+      run: async () => {
+        if (!catalog) return (await runner!.checkMachine(node)).reachable;
+        if (localCatalog) {
+          if (!(await runner!.checkMachine(node)).reachable) return false;
+          // A command-backed catalog consumes a report. Recheck the grant across the await.
+          steady('核对账号目录');
+          if (inspect(id, url).view.check?.key !== key) return true;
+        }
+        return (await models!.refresh(login!)).ok;
+      },
+    };
+  }
+
+  const active = new Map<string, Promise<boolean>>();
+  async function check(id: string, url: URL, body: Record<string, unknown>) {
+    steady('核对可用模型');
+    const { view, run } = inspect(id, url);
+    if (!run || !view.check || body.key !== view.check.key || body.topic !== view.topic)
+      throw new InputError('核对条件已变更，请重新核对');
+    const { key } = view.check;
+    const pending = active.get(key) ?? run().finally(() => active.delete(key));
+    active.set(key, pending);
+    if (!(await pending.catch(() => false))) throw new InputError('未能取得新的报告或目录，请重新核对');
+    return inspect(id, url).view;
+  }
+
+  const project = (id: string, url: URL, body?: Record<string, unknown>): RouterModelView => {
+    if (!body) return inspect(id, url).view;
+    const lead = scope(id, url);
     const view = () => read(id, lead, routerScopeChoice(ledger, id, lead), true, true).model_view!;
-    if (!body) return view();
     steady('调整话题');
     const result = ledger.transaction(() => {
       const current = ledger.currentSegment(id, lead)?.id ?? null;
@@ -52,5 +145,5 @@ export function chatChoiceHttp(
       return next;
     });
   };
-  return { project, task };
+  return { project, task, check };
 }

@@ -130,14 +130,26 @@
 
 项目负责人用 `list_logins` 查询已授权账号，按需展开模型和强度。创建任务时可传 `route: [{ account, model?, effort? }, ...]`，其中 account 取查询结果的引用。路由随任务保存，派发逐项检查可用机器、额度、并发与档位。未传路由的旧任务继续使用原来的派发规则。能承担 Worker 和能主持负责人会话分别由适配器声明。
 
-在智能体设置的「执行与模型」里选择**跟随订阅**，负责人会在选定机器上使用已授权的同订阅登录。选择单个机器登录会固定在原机；旧绑定也按原来保存的登录生效。目标位置没有身份已核实且支持所选档位的成员时，对话等待。
+## 负责人选择
+
+在「执行与模型」里，账号和运行位置可以分开选。**跟随订阅**按执行器和已核实身份列出账号，同名时看末尾短码。要用原机的固定登录，展开「指定一份登录」。目标机同时缺工具和授权时，点一次**安装并授权**，核实安装成功后再由你本人确认授权。已有可用托管登录时无需逐机登录。
+
+总控与分管的手选和继承共用订阅成员判定。主机按 freshRouterFacts 与 models.refreshMs 判断报告时效，机器视图在 executors.fresh 返回结果，过期、缺身份或探测错误不提供 subscription_id。曾是成员、已登录或已保存都不足以确认当前机上订阅。运行时仍逐轮查成员、原机、当前身份和可用性。混合订阅可走有效托管路径，指定本机登录仍只认原机。
+
+总控可继承全局账号，分管优先继承项目总控的账号。核对来源、账号和目标机后，按提示安装或授权。继承独立托管账号时，缺工具只需点「安装 Harness」，无需逐机登录。保存后账号和档位仍跟随上游。
+
+项目详情的 `router_inheritance` 分别给出总控和分管选择继承时的上游。主机用 `resolveRouterBinding` 跳过当前编辑层，预览与安装提交共用 `routerPreferences`。订阅须获准且按档位解析出的成员与候选一致。独立托管账号须获准、可路由、凭据有效、档位可用且通过派发排序的可用性检查。已有订阅归属的成员不当作独立账号。安装重读来源、账号、档位、机器报告、登记和计划，独立托管账号不签发后续授权证明，也不能用于替换本机登录。空字符串、固定登录和未知身份均不推断订阅。每次请求共用各档订阅索引，逐项目过滤。实际选机仍逐轮核实。
+
+总控和分管先检查项目授权、连接和节点能力，再从符合要求的机器中优先选用保有当前上下文且有可用登录的一台。缺少机器登记、项目撤权或连接状态未知时，不能据此切回主机。外部来件始终只读。
+
+保存只记录选择。每次对话前，主机重新核对项目允许的登录、目标机、线路、档位、额度和节点报告。账号同名或额度窗口相同，都不足以换用另一份登录。没有合格成员时对话会等待。已指定的本机登录即使离线也只等原机。旧绑定保留，身份凭据不足时需要重新核实。任务仍按任务指定的登录和冻结输入执行。
 
 ## 常驻机器重装接替与失效登记安全清理
 
-仅针对普通常驻机器（`pool_id IS NULL AND ephemeral = 0 AND left_at IS NULL`）以及已注销但仍被项目范围、目录来源、放置候选或未完成任务引用的旧登记，不迁移账本版本（保持 schema v71）、不改节点协议（保持 v7）。
+仅针对普通常驻机器（`pool_id IS NULL AND ephemeral = 0 AND left_at IS NULL`）以及已注销但仍被项目范围、目录来源、放置候选或未完成任务（按 `task.machine_uid`）引用的旧登记，接入账本 v72 `machine_replacement_plan` 表、`task.machine_uid` 列、`ledger.replacementStore`、`isReplacementApply` 与 `machineReplacementRoutes`，节点协议保持 v7。
 
-- **按有效登记号核对与完整决策绑定，不按名字合并。** 新系统必须先完成 `tycho node join` 取得新的 `machine.uid`。预览 `POST /api/machines/replacement/preview`（只读，远程目录探测不占数据库写锁）签发带 10 分钟 TTL 的 `plan_id`、`state_fingerprint`、`decision_hash` 与组合 `plan_fingerprint`（绑定操作人、完整决策、全部受影响项目含仅引用旧机本机登录项目、目录探测结果与放置状态）。提交 `POST /api/machines/replacement/apply`（主人控制台专属 L2 门禁，先鉴权再查幂等，后复验状态与决策）：完全一致的同 `idempotency_key` 重试返回 `200 idempotent_replay: true`（即使首次提交已退役旧机）；同键异计划返 `409 IDEMPOTENCY_CONFLICT`；同态异决策返 `409 PLAN_DECISION_MISMATCH`；状态漂移返 `409 PLAN_STALE`；超时返 `409 PLAN_EXPIRED`。
+- **按有效登记 UID 持久化预览与严格两键提交，绝不按名字恢复授权。** 新系统必须先完成 `tycho node join` 取得新的 `machine.uid`。预览 `POST /api/machines/replacement/preview`（对业务表零副作用，远程目录探测不占数据库写锁）将带 10 分钟 TTL 的计划写入 v72 `machine_replacement_plan` 表（绑定 `actor_id`、`scope_hash`、完整 `decision_json`、`decision_hash`、`state_fingerprint` 与显式确认状态）。提交 `POST /api/machines/replacement/apply` 经 `isReplacementApply` 严格**仅接收 `{ plan_id, idempotency_key }`**（重传或篡改决策字段立即返 `409 PLAN_DECISION_MISMATCH`；跨会话/跨作用域返 `409 PLAN_DECISION_MISMATCH`；同 `idempotency_key` + 同 `(actor_id, scope_hash, plan_id)` 跨重启返回 `200 idempotent_replay: true`；同键异计划返 `409 IDEMPOTENCY_CONFLICT`；状态漂移返 `409 PLAN_STALE`；超时返 `409 PLAN_EXPIRED`）。旧登记无 UID 时绝不按名称匹配项目或恢复授权。
 - **范围最小化与 Fail-Closed。** 接替模式只把引用旧登记的项目范围替换为新 `machine.uid`，绝不放宽给无关机器；单独退役/清理模式遇到唯一授权项目时默认保持受限（保留占位，防止 `[uid]` 静默退化为 `[]`），仅在主人显式勾选 `confirm_widen_projects` 时才放宽。移除默认代码来源（含最后一个默认来源）同样需要 `confirm_default_changes` 显式确认。
-- **放置、`controller` 与显式登录任务红线。** 接替与退役事务**严禁直接修改** `project`/`project_lead` 的 `placement_machines_json`、`placement_mode`、`local_access` 或 `default_machine_id`；任何引用旧设备的放置均在 `placement_handoffs` 中显式列出并阻断退役（`409 PLACEMENT_REQUIRES_L2`），强制由主人经 `agent.placement.set` 独立完成审批调整。仅 `draft`/`queued`/`held` 且无活跃 Run 的任务允许改绑机器/目录；显式绑定旧机本地 `machine_login` 的未完成任务绝不清空 `login_id` 静默切换身份，保持等待直至主人重选登录。
+- **放置、`controller`、显式登录任务与 `task.machine_uid` 红线。** 接替与退役事务**严禁直接修改** `project`/`project_lead` 的 `placement_machines_json`、`placement_mode`、`local_access` 或 `default_machine_id`；任何引用旧设备的放置均在 `placement_handoffs` 中显式列出并阻断退役（`409 PLACEMENT_REQUIRES_L2`），强制由主人经 `agent.placement.set` 独立完成审批调整。仅 `draft`/`queued`/`held` 且无活跃 Run、且 `task.machine_uid === old_uid`（或目录绑定 `machine_uid === old_uid`）的任务允许同步改绑 `task.machine_uid` 与 `task.machine_id`；缺少 `machine_uid` 的历史同名任务保持未核实且绝不自动改派；显式绑定旧机本地 `machine_login` 的未完成任务绝不清空 `login_id` 静默切换身份，保持等待直至主人重选登录。
 - **目录与运行安全闸门。** 接替模式经现有 `browse_dirs` 并行核实映射目录在目标机上真实存在；缺失或离线均阻塞提交。旧机存在活跃 Run、节点在报 Run、状态未知、未决 `lead_stop` 或待传/未处置输出时硬阻塞；离线旧机须勾选风险知情，主机只撤销登记，不假装停机。
-- **不自动复制边界、历史归属与审计。** 绝不自动复制旧机的本机登录（`machine_login`）、凭据、外部隔离信任（`machine_isolation_trust`）、目录内容或负责人 `local_access = 'controller'` 权限。历史 `run` 与已终态 `task` 保持原旧登记归属。`GET /api/machines` 返回每台机器的 `references` 摘要和已注销旧登记 `stale_registrations`（从 `change` 表 `machine.delete` / `machine.join` 恢复原显示名与注销时间，默认文案不暴露裸 ULID）。单事务写入并按模式记录 `machine.replace` 或 `machine.retire_cleanup` 审计；软件回退不自动还原已撤销的旧机器登记。
+- **不自动复制边界、历史归属与审计。** 绝不自动复制旧机的本机登录（`machine_login`）、凭据、外部隔离信任（`machine_isolation_trust`）、桌面端设备绑定（`desktop_client`）、目录内容或负责人 `local_access = 'controller'` 权限。历史 `run` 与已终态 `task` 保持原旧登记归属。`GET /api/machines` 返回每台机器的 `references` 摘要和已注销旧登记 `stale_registrations`（从 `change` 表 `machine.delete` / `machine.join` 恢复原显示名与注销时间，默认文案不暴露裸 ULID）。单事务写入并按模式记录 `machine.replace` 或 `machine.retire_cleanup` 审计，同事务回填 `machine_replacement_plan.committed_at` 与 `idempotency_key`；软件回退不自动还原已撤销的旧机器登记。

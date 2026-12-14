@@ -109,6 +109,7 @@ function MachineReplaceDialogBody({
 
   const reqSeq = useRef(0);
   const idemKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const confirmedPlanRef = useRef<{ key: string; planId: string; idempotencyKey: string } | null>(null);
 
   const currentRequestPayload = useMemo(() => {
     const source_decisions: SourceReplacementDecision[] = Object.entries(sourceDecisions)
@@ -149,6 +150,7 @@ function MachineReplaceDialogBody({
     setError(null);
     setStaleConflict(false);
     setPreviewState(null);
+    confirmedPlanRef.current = null;
     setConfirmL2(false);
     setConfirmOfflineRisk(false);
     setConfirmWiden(false);
@@ -223,6 +225,17 @@ function MachineReplaceDialogBody({
     event.preventDefault();
     if (!canSubmit || !preview) return;
 
+    const widenIds = confirmWiden ? preview.widen_projects.map((p) => p.project_id) : [];
+    const defaultIds = confirmDefaultChange ? preview.default_source_changes.map((d) => d.project_id) : [];
+    const confirmKey = JSON.stringify({
+      planId: preview.plan_id,
+      fp: preview.plan_fingerprint,
+      confirmL2,
+      confirmOfflineRisk,
+      widenIds,
+      defaultIds,
+    });
+
     const idem = idemKeyRef.current?.fingerprint === preview.plan_fingerprint
       ? idemKeyRef.current.key
       : makeIdempotencyKey();
@@ -232,20 +245,36 @@ function MachineReplaceDialogBody({
     setError(null);
     setStaleConflict(false);
     try {
+      let planId = confirmedPlanRef.current?.key === confirmKey ? confirmedPlanRef.current.planId : null;
+      let idempotencyKey = confirmedPlanRef.current?.key === confirmKey ? confirmedPlanRef.current.idempotencyKey : idem;
+
+      if (!planId) {
+        if (preview.confirmed) {
+          planId = preview.plan_id;
+        } else {
+          const attested = await post<{ preview: MachineReplacementPreview }>('/api/machines/replacement/preview', {
+            ...currentRequestPayload,
+            confirm_l2_changes: confirmL2,
+            acknowledge_offline_output_risk: confirmOfflineRisk,
+            confirm_widen_projects: widenIds,
+            confirm_default_changes: defaultIds,
+            expected_decision_hash: preview.decision_hash,
+            expected_state_fingerprint: preview.state_fingerprint,
+          });
+          planId = attested.preview.plan_id;
+        }
+        confirmedPlanRef.current = { key: confirmKey, planId, idempotencyKey };
+      }
+
+      // WP0 v72 strict contract: `/apply` accepts ONLY `{ plan_id, idempotency_key }`.
       const result = await post<MachineReplacementApplyResult>('/api/machines/replacement/apply', {
-        ...currentRequestPayload,
-        ...(preview.plan_id ? { plan_id: preview.plan_id } : {}),
-        plan_fingerprint: preview.plan_fingerprint,
-        ...(preview.decision_hash ? { decision_hash: preview.decision_hash } : {}),
-        idempotency_key: idem,
-        confirm_l2_changes: confirmL2,
-        acknowledge_offline_output_risk: confirmOfflineRisk,
-        confirm_widen_projects: confirmWiden ? preview.widen_projects.map((p) => p.project_id) : [],
-        confirm_default_changes: confirmDefaultChange ? preview.default_source_changes.map((d) => d.project_id) : [],
+        plan_id: planId,
+        idempotency_key: idempotencyKey,
       });
       await onDone(result);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
+        confirmedPlanRef.current = null;
         setStaleConflict(true);
       }
       setError(messageOf(err));

@@ -11,6 +11,7 @@
 //     they were written with, which match no page path.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import { renameSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -416,6 +417,8 @@ test('the copy kept before the upgrade restores a working v60 ledger', (t) => {
   // The kept copy is the way back: it still holds the library the upgrade deleted, so a program
   // of the old version can read it. A restore takes its own working copy forward again, which is
   // why the ledger the service then opens is at 61 — the bytes that were saved are what matters.
+  assert.throws(() => restoreBackup(f.dir, copy), /旧版备份/);
+  renameSync(f.path, join(f.dir, 'retained.db'));
   restoreBackup(f.dir, copy);
   assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(tableNames(join(f.dir, 'ledger.db')).includes('knowledge'), false);

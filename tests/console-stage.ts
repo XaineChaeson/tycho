@@ -48,7 +48,9 @@ const USER = { actor: 'test' };
 const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
 const said = (text: string): string => line({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const toolCall = (id: string, name: string, input: object = {}): string => line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
-const toolDone = (id: string, failed = false): string => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok', is_error: failed }] } });
+const lineOfResult = (id: string, content: string, failed = false): string => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: failed }] } });
+
+const toolDone = (id: string, failed = false): string => lineOfResult(id, 'ok', failed);
 
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-console-e2e-'));
 const remote = fakeRemote();
@@ -102,6 +104,8 @@ computeProviderRegistry.register({
   }),
 }, { replace: true });
 const otherLogin = machineLogin('h2', 'claude', { tiers: LOGIN.tiers });
+const choiceProbe = process.env.TYCHO_CHOICE_STAGE === '1' ? join(dataDir, 'selections') : undefined;
+if (choiceProbe) process.env.FAKE_CLAUDE_CHOICE = choiceProbe;
 const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
 const ownLogin = executionStage ? { ...LOGIN, tiers: { standard: claudeTier('sonnet') } } : LOGIN;
 let wikiRuns;
@@ -126,6 +130,12 @@ seed(dataDir, {
 });
 
 
+const choiceReport = () => ({
+  at: new Date().toISOString(),
+  executors: [{ executor: 'claude', installed: true, version: '2.1.309', logged_in: true,
+    models: { list: [{ id: 'fixture-A' }, { id: 'fixture-B' }] } }],
+});
+
 const service = await startService({
   dataDir,
   ...(process.env.TYCHO_STAGE_CONSOLE_DIST ? { consoleDir: process.env.TYCHO_STAGE_CONSOLE_DIST } : {}),
@@ -136,7 +146,7 @@ const service = await startService({
   },
   port: 0,
   connect: remote.connect,
-  reportedExecutors: signedInEverywhere(),
+  reportedExecutors: choiceProbe ? choiceReport : signedInEverywhere(),
   reportedOutput: () => OUTPUT_AVAILABLE,
   dispatchIntervalMs: 20,
   watchIntervalMs: 20,
@@ -144,11 +154,32 @@ const service = await startService({
   stopWaitMs: 2000,
 });
 
+// Chat model reads verify the target machine is connected on the node hub (#217),
+// so the choice stage keeps the host machine polling with its synthetic report.
+const hostNodeAbort = new AbortController();
+const hostNodePoll = choiceProbe ? (async () => {
+  let cursor: string | undefined;
+  while (!hostNodeAbort.signal.aborted) {
+    const cmd = await service.nodes.poll(MACHINE.id, {
+      facts: { name: MACHINE.id, hostname: MACHINE.host, platform: 'test', node_id: MACHINE.nodeId! },
+      runs: [],
+      ...(cursor ? { cursor } : {}),
+      executors: choiceReport(),
+    }, hostNodeAbort.signal);
+    if (!cmd) continue;
+    cursor = cmd.id;
+    if (cmd.kind === 'probe') service.nodes.report(MACHINE.id, cmd.id, true, choiceReport());
+    else service.nodes.report(MACHINE.id, cmd.id, false, 'choice fixture only answers executor probes');
+  }
+})().catch((err) => { if (!hostNodeAbort.signal.aborted) throw err; }) : undefined;
+
 let stopping = false;
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
+  hostNodeAbort.abort();
   await service.stop();
+  await hostNodePoll;
   rmSync(dataDir, { recursive: true, force: true });
   process.exit(0);
 }
@@ -303,6 +334,9 @@ try {
     // turns atomically before commit so the live SessionHost poll cannot take a turn first
     // and silently block `seedSettledChat`.
     drainLeadInbox(chatId, null);
+    if (process.env.TYCHO_CHAT_IMAGES_STAGE === '1') {
+      seedSettledChat(chatId, null, 'preview-guide', '接班时看哪份材料？', `[接班手册.md](tycho-file://${olderFile})`);
+    }
     if (process.env.TYCHO_MOBILE_SCROLL_STAGE === '1') {
       const checks = [
         ['流量切换前的基线', '已对齐旧版本的分位延迟、错误率和采样时段。'],
@@ -316,7 +350,15 @@ try {
         seedSettledChat(chatId, null, `mobile-shift-${index}`, `请核对${subject}。`, answer!);
       }
     }
-    return { historyId, chatId, reportId, olderFile, cardId: card.id };
+    const traceLead = process.env.TYCHO_TRACE_STAGE
+      ? ledger.createLead(chatId, { name: '采样复核', charter: '复查交接记录' }, USER).id : null;
+    if (traceLead && process.env.TYCHO_TRACE_STAGE === '1') {
+      for (const role of [null, traceLead]) {
+        for (let i = 1; i <= 40; i++) seedSettledChat(chatId, role, 'trace-' + role + '-' + i,
+          '核对第 ' + i + ' 批采样。', '该批采样已登记。' + (i % 5 ? '' : ' release-window-' + 'sampling'.repeat(14)));
+      }
+    }
+    return { historyId, chatId, reportId, olderFile, cardId: card.id, traceLead };
   }) : null;
 
   // A work with two tasks: one has reported and waits to be accepted, one waits for the owner.
@@ -733,20 +775,30 @@ try {
         writeFileSync(join(dataDir, line), '');
         return;
       }
-      if (line !== 'wave2-step') return;
+      if (line !== 'wave2-step' && line !== 'lead-step') return;
+      const leadId = line === 'lead-step' ? wave2.traceLead : null;
       // The processing row appears before the fake CLI receives its turn. Its first draft proves delivery.
       await until(() => ledger.listMessages({ projectId: wave2.chatId, limit: 1 }).some(
         row => row.direction === 'out' && row.final === 0 && row.text.length > 0,
       ), '值班回合写入首段回复');
-      const token = service.session.toolTokens().find(key => service.session.projectOfToken(key) === wave2.chatId);
+      const token = service.session.toolTokens().find(key => {
+        const scope = service.session.scopeOfToken(key);
+        return scope?.projectId === wave2.chatId && scope.leadId === leadId;
+      });
       if (!token) throw new Error('值班回合尚未启动');
       const result = await fetch(`http://127.0.0.1:${service.port}/tools/call`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'list_tasks', arguments: {} }),
       });
       if (!result.ok) throw new Error(`值班工具返回 ${result.status}`);
-      const reply = await result.json() as { isError?: boolean };
+      const reply = await result.json() as { isError?: boolean; content: { text: string }[] };
       if (reply.isError) throw new Error('值班工具调用被拒绝');
+      if (wave2.traceLead && !leadId) {
+        // Feed the same public result through the native Worker's event reader.
+        remote.runOf(inspection.id).stdout += toolDone('latency-2') + said('开始做')
+          + toolCall('trace-list', 'list_tasks')
+          + lineOfResult('trace-list', reply.content[0]!.text) + said('采样图已核对，交接记录已更新。');
+      }
     });
   }
 
@@ -754,7 +806,7 @@ try {
     ledger.restRouterLogin(otherLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
   }
   console.log(JSON.stringify({
-    wave2, wikiRuns,
+    wave2, wikiRuns, choiceProbe,
     imageInputLog: process.env.TYCHO_CHAT_IMAGES_STAGE === '1' ? process.env.FAKE_CLAUDE_LOG : undefined,
     waterfallProject,
     modelProject: process.env.TYCHO_EXECUTION_MODEL_STAGE === '1' ? executionModelProject(ledger, ownLogin, service.machines.get(ownLogin.machine!)!) : undefined,

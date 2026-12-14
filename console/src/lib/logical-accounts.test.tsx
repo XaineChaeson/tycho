@@ -451,3 +451,13 @@ test('dsh uses confirmed groups across route aliases and keeps unrelated logins 
   expect(rows.map(r => r.memberLoginIds)).toEqual([['managed', 'machine-0'], ['machine-1'], ['machine-2']]);
   expect(rows[0]?.usage.map(w => w.used)).toEqual([.25]);
 });
+
+test('the account editor cannot undo a server separation just because masked labels are identical', () => {
+  const page = buildRealisticMultiPoolFixture(0);
+  page.login_groups = [];
+  page.pool_logins = [];
+  page.machines = ['one','two'].map(id => makePermMachine(id, true, [
+    makeMachineLogin(id,{id,executor:'codex',account_label:page.accounts[0]!.account_label}),
+  ]));
+  expect(resolveLogicalAccounts(page).map(a=>a.memberLoginIds)).toEqual([['acc-codex'],['one'],['two']]);
+});

@@ -1,3 +1,4 @@
+// Guard against competing previews while the lazy module loads.
 // Verify role alignment against rendered reply text and image delivery against the native CLI input.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,7 +13,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 let host: ChildProcessWithoutNullStreams;
 let browser: Browser;
 let storage: Awaited<ReturnType<BrowserContext['storageState']>>;
-let stage: { url: string; login: string; wave2: { chatId: string }; imageInputLog: string };
+let stage: { url: string; login: string; wave2: { chatId: string; traceLead: string; cardId: string }; imageInputLog: string };
 let page: Page;
 const editor = () => page.locator('[data-slot="v1-chat-composer"] textarea');
 const log = () => page.getByRole('log');
@@ -34,7 +35,7 @@ async function capture(name: string) {
 
 test.beforeAll(async ({ playwright }) => {
   host = spawn(process.execPath, ['tests/console-stage.ts'], {
-    cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_MOBILE_SCROLL_STAGE: '1', TYCHO_CHAT_IMAGES_STAGE: '1' },
+    cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_MOBILE_SCROLL_STAGE: '1', TYCHO_CHAT_IMAGES_STAGE: '1', TYCHO_TRACE_STAGE: 'roles' },
   });
   host.stderr.pipe(process.stderr);
   for await (const line of createInterface({ input: host.stdout })) {
@@ -88,8 +89,13 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   host.stdin.write('first-delta\n');
   const draft = log().getByText('开始做', { exact: true });
   await expect(draft).toBeVisible();
+  await expect(activity).toContainText('正在回复');
+  await expect(activity).toContainText('已 0 步');
   host.stdin.write('wave2-step\n');
+  const detail = page.waitForResponse(r => r.url().endsWith('/trajectory?calls_only=1') && r.ok());
   await activity.getByRole('button', { name: /已 1 步/ }).click();
+  const { calls: [call] } = await (await detail).json();
+  expect(call.result).toContain('复查发布窗口内的请求延迟');
   const tool = activity.locator('summary').filter({ hasText: 'list_tasks' });
   await expect(tool).toBeVisible();
   for (const width of widths) {
@@ -107,6 +113,9 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
     await tool.scrollIntoViewIfNeeded();
     if (width !== 1920) await capture('assistant-activity-' + width + '.png');
   }
+  await tool.press('Enter');
+  await expect(activity.locator('pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await expect(activity.locator('[data-tool]')).toHaveCount(1);
   host.stdin.write('finish-chat\n');
   const final = log().getByText('采样图已核对，交接记录已更新。', { exact: true });
   await expect(final).toBeVisible();
@@ -116,6 +125,68 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
     expect(finalLeft).toBeCloseTo(baselineLeft, 0);
   }
   await expect(activity).toHaveCount(0);
+  await page.reload();
+  await log().getByRole('button', { name: /执行 1 步/ }).last().click();
+  const sheet = page.getByRole('dialog');
+  await sheet.locator('[data-tool] summary').filter({ hasText: 'list_tasks' }).click();
+  await expect(sheet.locator('[data-tool] pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await resize(1440);
+  const { chatId, cardId, traceLead } = stage.wave2;
+  await page.goto('/#/agents/' + chatId + '/work?view=list&task=' + cardId);
+  const worker = page.locator('[data-slot="v1-work-inspector"]');
+  const workerCall = worker.locator('[data-tool]').filter({ hasText: 'list_tasks' });
+  await expect(workerCall).toHaveCount(1);
+  await workerCall.locator('summary').click();
+  await expect(workerCall.locator('pre').last()).toHaveText(JSON.parse(call.result).content[0].text);
+  await page.goto('/#/agents/' + chatId + '/chat?lead=' + traceLead);
+  await editor().fill('长回合，请单独检查分管的采样任务。');
+  await editor().press('Enter');
+  await expect(log().getByText('开始做', { exact: true })).toBeVisible();
+  host.stdin.write('lead-step\n');
+  const leadRead = page.waitForResponse(r => r.url().endsWith('/trajectory?calls_only=1') && r.ok());
+  await activity.getByRole('button', { name: /已 1 步/ }).click();
+  const { calls: [leadCall] } = await (await leadRead).json();
+  expect(leadCall.id).not.toBe(call.id);
+  await tool.click();
+  await expect(activity.locator('pre').last()).toHaveText(JSON.parse(leadCall.result).content[0].text);
+  await expect(activity).not.toContainText('复查发布窗口内的请求延迟');
+  await activity.getByRole('button', { name: /已 1 步/ }).click();
+  host.stdin.write('lead-step\n'.repeat(34));
+  const open = activity.getByRole('button', { name: /已 35 步/ });
+  await expect(open).toBeVisible();
+  const reads: string[] = [];
+  page.on('request', r => {
+    const url = new URL(r.url());
+    if (url.pathname.endsWith('/trajectory')) reads.push(r.method() + url.search);
+  });
+  await open.click();
+  await expect(activity.locator('[data-tool]')).toHaveCount(35);
+  const group = activity.locator('[data-group] > details > summary').last();
+  await group.click();
+  const last = activity.locator('[data-tool]').last();
+  await expect(last).toHaveAttribute('data-status', 'completed');
+  await last.locator('summary').click();
+  await expect(last.locator('pre').last()).toHaveText(JSON.parse(leadCall.result).content[0].text);
+  expect(reads.filter(x => x.includes('call='))).toHaveLength(1);
+  expect(reads.some(x => x.includes('after='))).toBe(false);
+  await page.route('**/trajectory?after=*', route => route.fulfill({ status: 503, json: { error: '测试翻页失败' } }), { times: 1 });
+  await activity.getByRole('button', { name: '更多调用' }).click();
+  await expect(activity.getByText('测试翻页失败')).toBeVisible();
+  const retried = page.waitForResponse(r => r.url().includes('/trajectory?after=') && r.ok());
+  await activity.getByRole('button', { name: '重试' }).click();
+  const { calls: tail } = await (await retried).json();
+  expect(tail).toHaveLength(15);
+  expect(reads.filter(x => x.includes('call='))).toEqual(['GET?calls_only=1&call=' + tail.at(-1).id]);
+  await expect(activity.getByRole('button', { name: '更多调用' })).toHaveCount(0);
+  await expect(activity.locator('[data-tool]')).toHaveCount(35);
+  await expect(last.locator('pre').last()).toHaveText(JSON.parse(leadCall.result).content[0].text);
+  const cursors = reads.filter(x => x.includes('after='));
+  expect(cursors[1]).toBe(cursors[0]);
+  expect(reads.every(x => x.startsWith('GET'))).toBe(true);
+  host.stdin.write('finish-chat\n');
+  await expect(final).toBeVisible();
 });
 
 test('reference owner and run images from chat, recent files, picker and file desk, then deliver both originals', async () => {
@@ -219,3 +290,97 @@ test('reference owner and run images from chat, recent files, picker and file de
   await mobileMessage.locator('img').first().tap();
   await expect(page.getByRole('dialog').getByRole('button', { name: '引用此图' })).toBeVisible();
 });
+
+async function holdPreview() {
+  let release!: () => void;
+  const chunk = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/file-preview-*.js', async route => {
+    await chunk;
+    await route.continue();
+  });
+  return release;
+}
+
+test('loading the first attachment preview leaves the chat and its reading position intact', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = log().getByRole('button', { name: /放大查看图片：值班页面/ });
+  const image = trigger.locator('img');
+  const pane = page.locator('[data-scroll]').filter({ has: log() });
+  await pane.press('Home');
+  // The reading indicator appears on keydown, before the compositor finishes scrolling.
+  await expect.poll(() => pane.evaluate(box => box.scrollTop)).toBe(0);
+  await image.scrollIntoViewIfNeeded();
+  await image.evaluate(async img => {
+    await (img as HTMLImageElement).decode();
+    await document.fonts.ready;
+  });
+  const geometry = () => image.evaluate(img => {
+    const pane = img.closest('[data-scroll]')!;
+    return [pane.scrollTop, pane.scrollHeight, pane.clientHeight, img.getBoundingClientRect().top];
+  });
+  const release = await holdPreview();
+  await trigger.focus();
+  const before = await geometry();
+  await page.keyboard.press('Enter');
+  const loading = page.getByRole('status').filter({ hasText: '加载中…' });
+  try {
+    await expect(loading).toHaveCount(1);
+    expect(await geometry()).toEqual(before);
+    await expect(loading).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(page.locator('dialog[open][data-slot="image-lightbox"]')).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await geometry()).toEqual(before);
+});
+
+for (const imageLast of [false, true]) {
+  test(`only the last message preview opens while loading (${imageLast ? 'text to image' : 'image to text'})`, async () => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const image = log().getByRole('button', { name: /放大查看图片：值班页面/ });
+    const text = log().getByRole('button', { name: /接班手册.md/ });
+    const [first, last] = imageLast ? [text, image] : [image, text];
+    const pane = page.locator('[data-scroll]').filter({ has: log() });
+    await pane.press('Home');
+    await expect.poll(() => pane.evaluate(box => box.scrollTop)).toBe(0);
+    await image.locator('img').evaluate(async img => {
+      await (img as HTMLImageElement).decode();
+      await document.fonts.ready;
+    });
+    await text.evaluate(el => el.scrollIntoView({ block: 'end' }));
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const position = () => last.evaluate(el => [el.closest('[data-scroll]')!.scrollTop, el.getBoundingClientRect().y]);
+    const before = await position();
+    const loading = page.getByRole('status').filter({ hasText: '加载中…' });
+    const release = await holdPreview();
+    try {
+      await first.click();
+      await expect(loading).toBeInViewport();
+      await last.click();
+      await expect(last).toBeFocused();
+      await expect(loading).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(loading).toHaveCount(0);
+      await expect(last).toBeFocused();
+      await first.click();
+      await last.click();
+      await last.click();
+      await expect(loading).toHaveCount(1);
+      await expect(loading).toBeInViewport();
+      expect(await position()).toEqual(before);
+    } finally {
+      release();
+    }
+    const dialog = page.locator('dialog[open]');
+    await expect(dialog).toHaveAccessibleName(imageLast ? /值班页面/ : /接班手册/);
+    await expect(loading).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(last).toBeFocused();
+    expect(await position()).toEqual(before);
+  });
+}

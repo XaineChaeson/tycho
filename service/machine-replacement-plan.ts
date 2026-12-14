@@ -25,6 +25,7 @@ import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { MachineRecord } from './ledger.ts';
 import {
+  countDesktopClients,
   countPendingLeadStops,
   countUndisposedOutputs,
   hasAnyMatch,
@@ -75,7 +76,7 @@ export const PLAN_TTL_MS = 10 * 60 * 1000;
 
 const NOT_COPIED_ITEMS: readonly string[] = [
   '旧设备的本机执行器登录与凭据不会复制到新设备，请在新设备各自完成登录',
-  '旧设备的外部隔离信任记录不会复制到新设备，请在新设备单独核验并开启',
+  '旧设备的外部隔离信任记录与桌面端设备绑定（desktop_client）不会复制到新设备，请在新设备单独核验并重新配对',
   '项目总控与分管的运行放置（placement）及本机执行权（controller）绝不由接替改写，必须经 agent.placement.set 独立 L2 审批',
   '旧设备上的本地文件夹内容与工作树不会自动复制，只核对并更新目录绑定',
   '历史任务与历史运行轮次仍归属旧设备登记，保持原样可查',
@@ -151,6 +152,7 @@ export function buildReplacementPlan(
   const unreadRuns = oldMachine ? rounds.unread : 0;
   const undisposedOutputs = countUndisposedOutputs(db, oldUid, oldMachine);
   const pendingLeadStops = countPendingLeadStops(db, oldUid, oldMachine);
+  const desktopClientCount = countDesktopClients(db, oldUid);
 
   // Offline machines must never be misread as clean from stale in-memory cache.
   const outputState: MachineReplacementOutputState = !oldMachine
@@ -299,7 +301,8 @@ export function buildReplacementPlan(
       if (task.project_id !== project.id) return false;
       const pinned = parseTaskSourceSafe(task.source_json);
       return (pinned?.pinned.kind === 'folder' && pinned.pinned.machine_uid === oldUid)
-        || Boolean(oldMachine && task.machine_id === oldMachine.id)
+        || task.machine_uid === oldUid
+        || Boolean(oldMachine && task.machine_id === oldMachine.id && task.machine_uid === null)
         || Boolean(oldMachine && task.prefer_machine_id === oldMachine.id)
         || Boolean(task.login_id && oldLoginIds.has(task.login_id))
         || Boolean(oldMachine && task.last_run_machine_id === oldMachine.id && (task.last_run_node_id === null || task.last_run_node_id === oldMachine.nodeId))
@@ -444,7 +447,10 @@ export function buildReplacementPlan(
     for (const task of relatedTasks) {
       const pinned = parseTaskSourceSafe(task.source_json);
       const pinnedOldSourceId = pinned?.pinned.kind === 'folder' && pinned.pinned.machine_uid === oldUid ? pinned.source_id : null;
-      const pinnedOldMachine = Boolean(oldMachine && task.machine_id === oldMachine.id);
+      // Only verified `task.machine_uid === oldUid` counts as a machine pin on this registration.
+      // Legacy name-only rows (`machine_uid === null`) are NEVER auto-repinned or authorized by name.
+      const pinnedOldMachine = task.machine_uid === oldUid;
+      const hasUnverifiedMachinePin = Boolean(oldMachine && task.machine_id === oldMachine.id && task.machine_uid === null);
       const prefersOldMachine = Boolean(oldMachine && task.prefer_machine_id === oldMachine.id);
       const oldLogin = task.login_id ? oldLoginById.get(task.login_id) : undefined;
       const isReview = task.review_of_json !== null;
@@ -454,6 +460,15 @@ export function buildReplacementPlan(
       let action: TaskReplacementImpact['action'] = 'keep_history';
       if (hasActiveRun) {
         action = 'blocked_active';
+      } else if (hasUnverifiedMachinePin) {
+        action = 'keep_history';
+        warnings.push({
+          code: 'unverified_task_machine_pin',
+          severity: 'warning',
+          project_id: project.id,
+          task_id: task.id,
+          message: `未完成任务「${task.title}」仅按旧机器名固定且缺少有效登记 UID，按规则绝不自动改派或恢复授权，请在任务详情核实后手动解除固定并重新指定`,
+        });
       } else if (isReview && (pinnedOldSourceId || pinnedOldMachine)) {
         action = 'frozen_review';
         warnings.push({
@@ -502,6 +517,7 @@ export function buildReplacementPlan(
         is_review: isReview,
         pinned_to_old_source_id: pinnedOldSourceId,
         pinned_to_old_machine: pinnedOldMachine,
+        ...(hasUnverifiedMachinePin ? { has_unverified_machine_pin: true } : {}),
         prefers_old_machine: prefersOldMachine,
         pinned_to_old_login_executor: oldLogin?.executor ?? null,
         action,
@@ -602,6 +618,9 @@ export function buildReplacementPlan(
   if (oldMachine?.externalIsolationTrust) {
     warnings.push({ code: 'isolation_trust_not_copied', severity: 'warning', message: '旧设备的外部隔离信任配置不会复制到新设备，请在新设备单独核验并开启' });
   }
+  if (desktopClientCount > 0) {
+    warnings.push({ code: 'desktop_clients_not_copied', severity: 'warning', message: `旧设备关联了 ${desktopClientCount} 个桌面端绑定，接替不会复制或继承设备信任，请在新设备重新完成桌面端配对` });
+  }
   const skillBindingCount = oldMachine ? skillBindingCountFor(db, oldMachine.id) : 0;
   if (retireOld && skillBindingCount > 0) {
     warnings.push({ code: 'skill_bindings_pruned', severity: 'warning', message: `退役旧设备将移除 ${skillBindingCount} 条指向旧设备的目录技能定向范围` });
@@ -622,9 +641,9 @@ export function buildReplacementPlan(
         connected: oldObs!.connected, reportedRuns: oldObs!.reportedRuns, reportedUnknown: oldObs!.reportedUnknown,
         outputReported: oldObs!.outputReported, reservedBytes: oldObs!.reservedBytes, unknownOutputSources: oldObs!.unknownOutputSources,
         activeRuns, unreadRuns, undisposedOutputs, pendingLeadStops,
-        logins: oldLogins.map((l) => l.id), hasTrust: Boolean(oldMachine.externalIsolationTrust), hostMachineBound,
+        logins: oldLogins.map((l) => l.id), hasTrust: Boolean(oldMachine.externalIsolationTrust), desktopClientCount, hostMachineBound,
       }
-      : { kind: 'stale', uid: oldUid, activeRuns, undisposedOutputs, pendingLeadStops, hostMachineBound },
+      : { kind: 'stale', uid: oldUid, activeRuns, undisposedOutputs, pendingLeadStops, desktopClientCount, hostMachineBound },
     target: targetMachine
       ? { uid: targetMachine.uid, id: targetMachine.id, nodeId: targetMachine.nodeId, leftAt: targetMachine.leftAt ?? null, connected: targetObs!.connected, platform: targetMachine.platform ?? null }
       : null,
@@ -653,7 +672,7 @@ export function buildReplacementPlan(
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((t) => ({
         id: t.id, revision: t.revision, state: t.state, source_json: t.source_json,
-        machine_id: t.machine_id, prefer_machine_id: t.prefer_machine_id, login_id: t.login_id,
+        machine_id: t.machine_id, machine_uid: t.machine_uid, prefer_machine_id: t.prefer_machine_id, login_id: t.login_id,
         active_run_count: t.active_run_count, active_run_on_old: t.active_run_on_old,
       })),
     verified_paths: [...verifiedPaths.entries()]
@@ -711,12 +730,21 @@ export function buildReplacementPlan(
     ? (oldMachine.note?.trim() || oldMachine.id)
     : staleDisplayName({ last_known_name: historyMeta?.lastKnownName ?? null, last_known_host: historyMeta?.lastKnownHost ?? null }, '已注销的旧设备');
 
+  const requiresOfflineOutputAck = retireOld && outputState === 'offline_unknown';
+  const confirmedWidenSet = new Set(request.confirm_widen_projects ?? []);
+  const confirmedDefaultSet = new Set(request.confirm_default_changes ?? []);
+  const confirmed = (!hasAnyProjectMutation || request.confirm_l2_changes === true)
+    && (!requiresOfflineOutputAck || request.acknowledge_offline_output_risk === true)
+    && widenProjects.every((p) => confirmedWidenSet.has(p.project_id))
+    && defaultSourceChanges.every((d) => confirmedDefaultSet.has(d.project_id));
+
   const preview: MachineReplacementPreview = {
     plan_id: planId,
     plan_fingerprint: planFingerprint,
     decision_hash: decisionHash,
     state_fingerprint: stateFingerprint,
     expires_at: new Date(nowMs + PLAN_TTL_MS).toISOString(),
+    confirmed,
     mode,
     retire_old: retireOld,
     repin_unfinished_tasks: repinTasks,
@@ -731,6 +759,7 @@ export function buildReplacementPlan(
       deleted_at: historyMeta?.deletedAt ?? null,
       host_machine_bound: hostMachineBound,
       has_isolation_trust: Boolean(oldMachine?.externalIsolationTrust),
+      desktop_client_count: desktopClientCount,
       skill_binding_count: skillBindingCount,
       machine_logins: oldLogins.map((l) => ({ id: l.id, executor: l.executor, name: machineLoginName(l.machine_id, l.executor) })),
       output_state: outputState,

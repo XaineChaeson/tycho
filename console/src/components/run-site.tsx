@@ -2,14 +2,29 @@
 // per call with its short title and how it ended, the whole input and output a click
 // away; neighbouring reads and searches folded into one line; what the executor said
 // about itself folded into one line; and the files it reports it changed.
+import { createContext, useContext, useEffect, type ReactNode } from 'react';
 import { BookOpen, Pencil, Search, Terminal, type LucideIcon } from 'lucide-react';
-import { t as translate } from '@shared/i18n.ts';
 import { Markdown } from '@/components/markdown';
 import { Details, Dot, Note, PRE, Problem } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
-import { diagnosticsSummary, groupSummary, type Diagnostic, type Site, type ToolRow, type ToolStatus } from '@/lib/timeline';
-import type { FileChange } from '@/lib/types';
+import { diagnosticsSummary, groupSummary, type Diagnostic, type Site, type ToolProgressInfo, type ToolRow, type ToolStatus } from '@/lib/timeline';
+import type { FileChange, ToolOutput } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+export interface OnDemandToolOutputState {
+  status: 'idle' | 'loading' | 'loaded' | 'error' | 'revoked';
+  output?: ToolOutput;
+  reasonText?: string;
+  missingReason?: string;
+  error?: string;
+}
+
+export interface ToolOutputLoader {
+  read(callId: string): OnDemandToolOutputState;
+  load(callId: string): void;
+}
+
+export const ToolOutputLoaderContext = createContext<ToolOutputLoader | null>(null);
 
 const TOOL_TEXT_KEYS: Record<ToolStatus, string> = {
   running: 'tsk.site.toolStatus.running',
@@ -33,7 +48,17 @@ const OP_TEXT_KEYS: Record<string, string> = {
 const OUT = cn(PRE, 'my-1 max-h-80 overflow-auto p-2.5');
 const LABEL = 'mt-2 text-xs text-faint';
 // A line that folds: the title one line long, cut at the end; the state never shrinks.
-const LINE = 'min-h-7 gap-2 text-foreground';
+const LINE = 'min-h-7 gap-2 py-0.5 text-foreground max-sm:min-h-hit pointer-coarse:min-h-hit';
+
+function formatProgressInline(progress: ToolProgressInfo, t: (key: string, params?: Record<string, string | number>) => string): string {
+  const parts: string[] = [];
+  if (progress.text) parts.push(progress.text);
+  if (progress.elapsedSeconds !== undefined) {
+    const rounded = Math.round(progress.elapsedSeconds * 10) / 10;
+    parts.push(t('tsk.site.progressElapsed', { seconds: rounded }));
+  }
+  return parts.join(' · ') || t('tsk.site.progressFallback');
+}
 
 function Status({ status }: { status: ToolStatus }) {
   const { t } = useI18n();
@@ -45,18 +70,39 @@ function Status({ status }: { status: ToolStatus }) {
   );
 }
 
-function ToolDetail({ row }: { row: ToolRow }) {
+export const ToolSupplement = createContext<((id: string) => ReactNode) | null>(null);
+
+function ToolDetail({ row, extra }: { row: ToolRow; extra: ReactNode }) {
   const { t } = useI18n();
-  const { call, output, reason, exitCode } = row;
+  const loader = useContext(ToolOutputLoaderContext);
+  const onDemand = loader && row.hasOutput && !row.output ? loader.read(row.id) : null;
+  useEffect(() => {
+    if (loader && row.hasOutput && !row.output && onDemand?.status === 'idle') {
+      loader.load(row.id);
+    }
+  }, [loader, row.hasOutput, row.id, row.output, onDemand?.status]);
+  const { call, reason, exitCode } = row;
+  const output = row.output ?? onDemand?.output;
+  const effectiveReason = reason ?? onDemand?.reasonText;
+  const missingKey = onDemand?.missingReason ? `proj.traj.processReason.${onDemand.missingReason}` : '';
+  const missingLabel = onDemand?.missingReason
+    ? (t(missingKey) === missingKey ? onDemand.missingReason : t(missingKey))
+    : undefined;
   return (
-    <div className="mb-2 ml-[22px] min-w-0">
+    <div className="mb-2 ml-[22px] min-w-0 pt-1.5">
       <Note className="text-xs">
         {exitCode === undefined
           ? t('tsk.site.toolHeader', { name: call.name })
           : t('tsk.site.toolHeaderWithExit', { name: call.name, exitCode })}
+        {row.durationMs !== undefined && <> · {t('tsk.site.toolDuration', { ms: row.durationMs })}</>}
       </Note>
+      {row.progress ? (
+        <Note className="text-xs tabular-nums">
+          {t('tsk.site.progressLabel')}: {formatProgressInline(row.progress, t)}
+        </Note>
+      ) : null}
       {call.input ? <><p className={LABEL}>{t('tsk.site.input')}</p><pre className={OUT}>{call.input}</pre></> : null}
-      {reason ? <><p className={LABEL}>{t('tsk.site.reason')}</p><pre className={cn(OUT, row.status === 'failed' && 'text-destructive')}>{reason}</pre></> : null}
+      {effectiveReason ? <><p className={LABEL}>{t('tsk.site.reason')}</p><pre className={cn(OUT, row.status === 'failed' && 'text-destructive')}>{effectiveReason}</pre></> : null}
       {output ? (
         <>
           <p className={LABEL}>{t('tsk.site.output')}</p>
@@ -64,34 +110,62 @@ function ToolDetail({ row }: { row: ToolRow }) {
           {output.executorTruncated ? <Note className="text-xs">{t('tsk.site.executorTruncated')}</Note> : null}
           {output.omittedBytes ? <Note className="text-xs">{t('tsk.site.omittedBytes', { bytes: output.omittedBytes })}</Note> : null}
         </>
+      ) : onDemand?.status === 'loading' ? (
+        <Note className="text-xs">{t('tsk.site.outputLoading')}</Note>
+      ) : onDemand?.status === 'error' ? (
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+          <span role="alert" className="text-destructive">{onDemand.error ?? t('tsk.site.outputUnavailable')}</span>
+          <button
+            type="button"
+            className="min-h-hit-sm cursor-pointer rounded-sm px-1.5 text-xs underline hover:text-foreground focus-visible:outline focus-visible:outline-2 pointer-coarse:min-h-hit"
+            onClick={() => loader?.load(row.id)}
+          >
+            {t('tsk.site.outputRetry')}
+          </button>
+        </div>
+      ) : onDemand?.status === 'revoked' ? (
+        <Note className="text-xs text-destructive">{t('proj.traj.processAccessDenied')}</Note>
+      ) : onDemand?.status === 'loaded' && !output ? (
+        <Note className="text-xs">
+          {missingLabel ? t('tsk.site.outputUnavailableReason', { reason: missingLabel }) : t('tsk.site.outputUnavailable')}
+        </Note>
       ) : null}
-      {!call.input && !output && !reason ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
+      {row.outputMissing ? <Note className="text-xs">{t('proj.traj.noOutput')}</Note> : null}
+      {extra}
+      {!extra && !row.outputMissing && !call.input && !output && !effectiveReason && !onDemand && !row.progress ? <Note className="text-xs">{t('tsk.site.noToolIo')}</Note> : null}
     </div>
   );
 }
 
 export function ToolLine({ row, id }: { row: ToolRow; id: string }) {
   const { t } = useI18n();
+  const extra = useContext(ToolSupplement)?.(row.id);
+  const loader = useContext(ToolOutputLoaderContext);
   const Icon = TOOL_ICONS[row.call.category] ?? Terminal;
   const running = row.status === 'running';
+  const progressText = running && row.progress ? formatProgressInline(row.progress, t) : undefined;
   // Why it failed: the executor's reason, else its exit code, else the first line it printed.
   const printed = row.output?.text.split('\n').find((line) => line.trim());
   const why = row.status === 'failed' ? row.reason ?? (row.exitCode === undefined ? printed : t('tsk.site.exitCode', { code: row.exitCode })) : undefined;
+  const lazy = Boolean(extra) || Boolean(loader && row.hasOutput && !row.output);
   return (
     <div data-tool={row.call.category} data-status={row.status} className="min-w-0 text-sm">
       <Details
         id={`tool:${id}`}
+        lazy={lazy}
         summaryClassName={cn(LINE, running && '-mx-1.5 rounded-md px-1.5 animate-shimmer-subtle')}
         title={(
           <>
             <Icon className="size-3.5 flex-none text-faint" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate font-mono text-xs" title={row.call.title}>{row.call.title}</span>
+            {progressText ? <span className="hidden max-w-72 truncate text-xs text-faint tabular-nums sm:inline" title={progressText}>{progressText}</span> : null}
             <Status status={row.status} />
           </>
         )}
       >
-        <ToolDetail row={row} />
+        <ToolDetail row={row} extra={extra} />
       </Details>
+      {progressText ? <p className="ml-[42px] truncate text-xs text-faint tabular-nums sm:hidden" title={progressText}>{progressText}</p> : null}
       {why ? <p className="ml-[42px] truncate text-xs text-destructive" title={why}>{why.split('\n').find((line) => line.trim()) ?? why}</p> : null}
     </div>
   );
@@ -102,7 +176,7 @@ function groupStatus(tools: readonly ToolRow[]): ToolStatus {
   return tools.some((row) => row.status === 'incomplete') ? 'incomplete' : 'completed';
 }
 
-function ToolGroup({ tools, id }: { tools: ToolRow[]; id: string }) {
+function ToolGroup({ tools, id, siteId }: { tools: ToolRow[]; id: string; siteId: string }) {
   const { t } = useI18n();
   const current = tools.findLast((row) => row.status === 'running');
   const status = groupStatus(tools);
@@ -136,7 +210,8 @@ function ToolGroup({ tools, id }: { tools: ToolRow[]; id: string }) {
       >
         <div className="ml-[22px]">
           <p className="mb-0.5 text-2xs text-faint tabular-nums">{stepHint}</p>
-          {tools.map((row) => <ToolLine key={row.id} row={row} id={`${id}:${row.id}`} />)}
+          {/* Stable per-tool disclosure id so moving into/out of a group preserves open state & focus. */}
+          {tools.map((row) => <ToolLine key={row.id} row={row} id={`${siteId}:tool:${row.id}`} />)}
         </div>
       </Details>
     </div>
@@ -160,7 +235,7 @@ export function Diagnostics({ list, id }: { list: Diagnostic[]; id: string }) {
   if (!list.length) return null;
   return (
     <div data-diagnostics className="min-w-0 text-sm text-muted-foreground">
-      <Details id={`diagnostics:${id}`} summaryClassName="min-h-7 text-xs" title={diagnosticsSummary(list)}>
+      <Details id={`diagnostics:${id}`} summaryClassName="min-h-7 py-0.5 text-xs max-sm:min-h-hit pointer-coarse:min-h-hit" title={diagnosticsSummary(list)}>
         <ul className="ml-[22px]">{list.map((item, index) => <DiagnosticItem key={index} item={item} />)}</ul>
       </Details>
     </div>
@@ -239,10 +314,21 @@ export function SiteRows({ site, id, foldTrailingTextAt = -1 }: { site: Site; id
                 </div>
               </Details>
             );
+          case 'progress': {
+            const label = formatProgressInline(row, t);
+            return (
+              <div key={key} data-progress className="flex min-w-0 items-center gap-2 py-0.5 text-xs text-muted-foreground tabular-nums">
+                <Dot tone="running" />
+                <span className="min-w-0 truncate" title={label}>
+                  {row.name ? `${row.name} · ${label}` : t('tsk.site.progressStandalone', { text: label })}
+                </span>
+              </div>
+            );
+          }
           case 'tool':
             return <ToolLine key={key} row={row} id={key} />;
           case 'group':
-            return <ToolGroup key={key} tools={row.tools} id={key} />;
+            return <ToolGroup key={key} tools={row.tools} id={key} siteId={id} />;
           case 'fatal':
             return <Problem key={key}>{row.count > 1 ? t('tsk.site.fatalCount', { message: row.message, count: row.count }) : row.message}</Problem>;
           case 'truncated':
@@ -262,12 +348,4 @@ export function SiteRows({ site, id, foldTrailingTextAt = -1 }: { site: Site; id
       ) : null}
     </>
   );
-}
-
-// What an ended round's folded process says on its one line.
-export function processTitle(site: Site): string {
-  if (!site.calls) return translate('tsk.site.processTitleEmpty');
-  return site.failures
-    ? translate('tsk.site.processTitleWithFailures', { calls: site.calls, failures: site.failures })
-    : translate('tsk.site.processTitle', { calls: site.calls });
 }

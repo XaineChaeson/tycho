@@ -1,7 +1,7 @@
 // Guard against writing a representative login, resetting global tier roles, or widening machine scope silently.
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, expect, test } from 'vitest';
-import { open } from '@/test/harness';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, test, vi } from 'vitest';
+import { deferred, open, shellStream } from '@/test/harness';
 // Finish cold route transforms before the first DOM query starts its timeout.
 import '../project-settings/index.tsx';
 
@@ -14,9 +14,9 @@ const members = Array.from({length: 7}, (_, i) => ({
     account_label: '研究订阅', tiers: {}, signed_in: true, status: { usage: [], active_runs: 0 } }],
 }));
 const slots = { standard: { p1: ['billing'], off: ['other'], p2: [] }, light: { off: ['billing'], p1: ['other'], p2: [] } };
-function openAgent(options: {stale?: string; offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
+function openAgent(options: {priority?: string[]; stale?: string; offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
   return open('#/agents/a/settings', call => {
-    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
+    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', placement_mode:options.priority ? 'machine' : 'host', placement_machines:options.priority, router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
       sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
       category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
     if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
@@ -202,7 +202,9 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
   expect(document.querySelector('dialog.v1-dialog[open]')).toBeNull();
   await user.click(within(sheet).getByText('托管、权限与派发'));
   expect(within(sheet).getByRole('option', { name: 'workstation-mac.local' })).toBeInTheDocument();
-  expect(within(sheet).getByRole('option', { name: 'workstation-mac.local · 主机 Codex' })).toBeInTheDocument();
+  const accounts = within(sheet).getByRole('combobox', { name:'负责人登录' });
+  expect(accounts).toHaveTextContent('主机 Codex');
+  expect(accounts).not.toHaveTextContent('workstation-mac.local');
   expect(sheet.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
 
   fireEvent.change(within(sheet).getByLabelText('分管名称'), { target: { value: '改名草稿' } });
@@ -227,18 +229,209 @@ test.each([
   }
 });
 
-test('both account fields expose a saved login missing from the current placement', async () => {
-  const stale = 'build-station/gemini';
-  const {user} = openAgent({stale});
-  await openSection(user, /运行|执行与模型/);
-  const check = async (area: HTMLElement) => {
-    const field = within(area).getByRole('option', {name: /build-station.*已失效/}).closest('select')!;
-    expect(field).toHaveValue(stale);
-    await user.click(within(area).getByRole('button', {name: '恢复继承'}));
-    expect(field).toHaveValue('');
-  };
-  await check(document.body);
-  await openSection(user, /分管与协作/);
-  await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
-  await check(await screen.findByRole('dialog'));
+test.each(['build-station/gemini', 'subscription:' + 'c'.repeat(64), '01M99LOG000000000000000001'])(
+  'both fields keep the stale value private and allow clearing %s', async stale => {
+    const {user} = openAgent({stale});
+    await openSection(user, /运行|执行与模型/);
+    const check = async (area: HTMLElement) => {
+      const field = within(area).getByRole('option', {name: /已失效/}).closest('select')!;
+      expect(field).not.toHaveTextContent(stale);
+      expect(field).not.toHaveTextContent('build-station');
+      expect(field).toHaveValue(stale);
+      await user.click(within(area).getByRole('button', {name: '恢复继承'}));
+      expect(field).toHaveValue('');
+    };
+    await check(document.body);
+    await openSection(user, /分管与协作/);
+    await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
+    await check(await screen.findByRole('dialog'));
+});
+
+test('switching through inheritance preserves the explicitly chosen tier and never silently changes a pin', async () => {
+  const {user,calls} = open('#/agents/a/settings?section=runtime', call => {
+    if (call.path === '/api/projects') return {projects:[{
+      id:'a', name:'研究员', sources:[], machines:[], logins:[], grants:[], login_mode:'all',
+      router:{account:'pinned',tier:'standard'},
+      router_candidates:[
+        {id:'sub',name:'研究组',executor:'codex',subscription:true,member_ids:['pinned'],machine_refs:[],host_allowed:true,can_route:true},
+        {id:'pinned',name:'原登录',executor:'codex',machine_refs:[],host_allowed:true,can_route:true},
+      ],
+    }]};
+    if (call.path === '/api/accounts') return {accounts:[]};
+    if (call.path === '/api/machines') return {machines:[],pools:[],invites:[]};
+    if (call.path.includes('/leads')) return {leads:[]};
+    return undefined;
+  });
+  const input = await screen.findByLabelText('总控执行账号');
+  expect(input).toHaveValue('pinned');
+  await user.selectOptions(input, 'sub');
+  await user.selectOptions(input, '');
+  await user.selectOptions(input, 'sub');
+  expect(screen.getByLabelText('总控算力档位')).toHaveValue('standard');
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({router:{account:'sub',tier:'standard'}}));
+});
+
+test('moving a machine into and out of the ordered selection keeps keyboard focus', async () => {
+  const { user } = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const machine = await screen.findByRole('checkbox', {name:'node-1'});
+  machine.focus();
+  await user.keyboard(' ');
+  expect(machine).toHaveFocus();
+  expect(machine).toBeChecked();
+  const scroll = vi.spyOn(machine.closest('label')!, 'scrollIntoView').mockClear();
+  await user.keyboard(' ');
+  expect(machine).toHaveFocus();
+  expect(machine).not.toBeChecked();
+  expect(scroll).toHaveBeenCalledWith({block:'nearest', inline:'nearest'});
+});
+
+test('only a clipped focused machine needs scrolling after a priority edit', async () => {
+  const { user } = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const target = screen.getByRole('checkbox', {name:'node-5'});
+  const label = target.closest('label')!;
+  const scroll = vi.spyOn(label, 'scrollIntoView').mockClear();
+  let report: (ratio: number) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: (entries: {intersectionRatio:number}[])=>void) {
+      report = ratio => callback([{intersectionRatio:ratio}]);
+    }
+    observe(element: Element) {expect(element).toBe(label);}
+    disconnect = disconnect;
+  });
+  try {
+    await user.click(target);
+    expect(scroll).not.toHaveBeenCalled();
+    report!(1);
+    await user.keyboard(' ');
+    report!(1);
+    expect(scroll).not.toHaveBeenCalled();
+    await user.keyboard(' ');
+    report!(0.4);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(target).toHaveFocus();
+    await user.keyboard(' ');
+    target.blur();
+    report!(0);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(disconnect).toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('a legacy name and a UID keep their own priority through move and undo', async () => {
+  const { user, calls } = openAgent({priority:['node-1', 'uid-1', 'uid-2']});
+  await openSection(user, '执行与模型');
+  const rows = () => screen.getAllByRole('checkbox', {name:/^node-[12]#/});
+  expect(rows().map(row => row.closest('label')!.textContent)).toEqual(['node-1#1', 'node-1#2', 'node-2#3']);
+  await user.click(screen.getAllByRole('button', {name:'提高优先级'})[0]!);
+  const target = rows()[2]!;
+  await user.click(target);
+  expect(target).toHaveFocus();
+  await user.keyboard(' ');
+  expect(target).toBeChecked();
+  await user.click(screen.getByRole('button', {name:'应用 1 项更改'}));
+  await waitFor(() => expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({
+    placement_machines:['uid-1', 'node-1', 'uid-2'],
+  }));
+});
+
+test('clearing the last priority keeps the focused row attached and ready for undo', async () => {
+  const {user} = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const target = screen.getByRole('checkbox', {name:'node-5'});
+  await user.click(target);
+  const removed: Node[] = [];
+  const observer = new MutationObserver(records => {
+    for (const record of records) removed.push(...record.removedNodes);
+  });
+  observer.observe(target.closest('fieldset')!, {subtree:true, childList:true});
+  await user.keyboard(' ');
+  observer.disconnect();
+  expect(removed.some(node => node.contains(target))).toBe(false);
+  expect(target).not.toBeChecked();
+  expect(target).toHaveFocus();
+  await user.keyboard(' ');
+  expect(target).toBeChecked();
+});
+
+test('checking one target leaves other controls and their native state untouched', async () => {
+  const {user} = openAgent();
+  await openSection(user, '执行与模型');
+  await user.selectOptions(await screen.findByRole('combobox', {name:'运行位置'}), 'machine');
+  const other = screen.getByRole('checkbox',{name:'node-5'});
+  const changes: MutationRecord[] = [];
+  const observer = new MutationObserver(records => changes.push(...records));
+  observer.observe(other, {attributes:true});
+  await user.click(screen.getByRole('checkbox',{name:'node-2'}));
+  expect(screen.getByRole('checkbox',{name:'node-5'})).toBe(other);
+  observer.disconnect();
+  expect(changes.map(m => m.attributeName)).toEqual([]);
+});
+
+test.each([false, true])('reuse the saved project only when no newer read intervened (revoked=%s)', async revoked => {
+  const receipt = deferred();
+  let changed = false;
+  const base = {id:'a', name:'研究员', sources:[], machines:[], logins:[], grants:[], login_mode:'all',
+    router:{account:'sub',tier:'standard'}, router_candidates:[
+      {id:'sub',name:'研究组',executor:'codex',subscription:true,member_ids:['pinned'],machine_refs:[],host_allowed:true,can_route:true},
+    ]};
+  const applied = {...base,router:{account:'sub',tier:'light'},
+    effective_runtime:{mode:'host',account_name:'已核实的负责人',placement_mode:'host',source:'project',tool_count:2}};
+  const {user,reads,calls} = open('#/agents/a/settings?section=runtime', call => {
+    if (call.path === '/api/projects') return {projects:[changed ? {...base,router_candidates:[],
+      effective_runtime:{...applied.effective_runtime,account_name:'已撤销权限'}} : base]};
+    if (call.path === '/api/accounts') return {accounts:[]};
+    if (call.path === '/api/machines') return {machines:[],pools:[],invites:[]};
+    if (call.method === 'PUT') return receipt.promise;
+  });
+  const tier = await screen.findByLabelText('总控算力档位');
+  const count = reads.filter(p=>p==='/api/projects').length;
+  await user.selectOptions(tier,'light');
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(() => expect(calls.some(c=>c.method==='PUT')).toBe(true));
+  if (revoked) {
+    changed = true;
+    act(() => shellStream().emit('changed',{domain:'projects'}));
+    expect(await screen.findByText('已撤销权限')).toBeVisible();
+  }
+  await act(async () => receipt.resolve({project:applied}));
+  await waitFor(() => expect(tier).toBeEnabled());
+  expect(await screen.findByText(revoked ? '已撤销权限' : '已核实的负责人')).toBeVisible();
+  expect(tier).toHaveValue(revoked ? 'standard' : 'light');
+  if (!revoked) expect(reads.filter(p=>p==='/api/projects')).toHaveLength(count);
+});
+
+test('same-name subscriptions and unverified logins can be distinguished before choosing', async () => {
+  const prefix = '研发'.repeat(36);
+  const facts = {executor:'codex',can_route:true,machine_refs:[],host_allowed:true};
+  const {user} = open('#/agents/a/settings?section=runtime', call => {
+    if (call.path === '/api/projects') return {projects:[{
+      id:'a', name:'研发', sources:[], machines:[], logins:[], grants:[], login_mode:'all',
+      router_candidates:[
+        ...['a12bc3','d45ef6'].map(key => ({...facts, id:key, name:prefix+' · #'+key, subscription:true})),
+        ...['lab-1','lab-2'].map(ref => ({...facts,id:ref+'/codex', name:ref+'/codex', machine_refs:[ref]})),
+      ],
+    }]};
+    if (call.path === '/api/accounts') return {accounts:[]};
+    if (call.path === '/api/machines') return {machines:[],pools:[],invites:[]};
+    return undefined;
+  });
+  const field = await screen.findByLabelText('总控执行账号');
+  expect(field).toHaveAttribute('data-slot','select');
+  const labels = within(field).getAllByRole('option').map(o=>o.textContent);
+  expect(new Set(labels).size).toBe(5);
+  expect(labels.join(' ')).not.toMatch(/lab-[12]/);
+  expect(labels[1]).toContain(prefix+' · #a12bc3');
+  expect(labels[2]).toContain(prefix+' · #d45ef6');
+  await user.selectOptions(field, 'd45ef6');
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('d45ef6');
 });

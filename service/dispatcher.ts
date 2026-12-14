@@ -1,3 +1,4 @@
+import { matchesTaskPin } from './task-machine-pin.ts';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
@@ -579,10 +580,8 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     if (task.machine_id !== null) {
-      const target = machines.list().find((each) => each.id === task.machine_id && each.leftAt === undefined);
-      if (target === undefined) {
-        return { kind: 'gone', why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销：改派到别的机器，或者取消指定机器` };
-      }
+      const target = machines.list().find((each) => matchesTaskPin(task, each) && each.leftAt === undefined);
+      if (!target) return { kind: 'gone', why: `任务指定的目标机器 ${task.machine_id} 已不存在或已注销，或登记无法核实。请改派或取消固定后重新指定` };
       if (folderMachine !== undefined && folderMachine.uid !== target.uid) {
         return { kind: 'gone', why: `任务指定的目标机器 ${target.id} 与代码来源 ${pinText(pin!)} 所在机器 ${folderMachine.id} 冲突：传 source: null 使用默认任务目录，或改派目标机器` };
       }

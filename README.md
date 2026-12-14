@@ -6,17 +6,35 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.6.4](https://xainechaeson.github.io/tycho/en/notes/releases/#v164) Select text in a task follow-up, resize the window and type to replace the selection. Resizing while a follow-up is being sent won’t submit it twice. Upgrading from v1.6.3 needs no ledger migration.
+[v1.6.5](https://xainechaeson.github.io/tycho/en/notes/releases/#v165) Reuse a ZIP after the original machine leaves the pool. Ask the lead to save it before Host cleanup and attach the copy by ID. Upgrading from v1.6.4 needs no ledger migration.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
 
-In agent settings, choose **Follow subscription** to use an authorized login for that subscription on the selected machine. Individual logins keep their existing binding. A chat waits when the selected location has no verified member that can run its tier.
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Tap a machine name to select or clear it. Numbers show priority. Use Tab or Shift+Tab to review machine names. If a name is taller than the list, the checkbox stays in view. Scroll to read the rest. Check the number of unsaved changes at the bottom before applying them. The machine you just unchecked stays below the selected machines. Press Space to select it again. Use Tab or Shift+Tab to return to **Execution placement** and check the field name and value together. Tab to the installation button to highlight the selected machines. Check the name beside the button before pressing Enter. If the failure message is off screen, choose **View failed installation** to return to it. Changing machines updates the availability of a pinned login. Discard the old code if you cancel sign-in.
+
+On a phone, scroll a long sign-in title to check the machine. Tap **Cancel sign-in** once. If you close the dialog before the outcome is clear, check the original machine before starting again.
+
+On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead.
+
+The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
+
+If the original controls disappear, look below the list for the result by priority number. If you cannot see the whole result, tap **View this result** or Tab to the button and press Enter. You can scroll up without being pulled back. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
+
+Watch progress beside the target machine. Wait for a confirmed failure before retrying manually. If you choose **Cancel Follow-up Authorization**, the submitted installation continues. When the outcome is unclear, **Check Again** reads the current status without sending another installation request or opening sign-in.
+
+A verified subscription can still need a check on the target machine. If its report is old, incomplete or shows a probe error, wait for a new report and select **Check Again**. **Replace Local Sign-in** appears only for a confirmed different subscription.
+
+The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
+
+On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
 
 On a phone, the six agent tabs wrap so you can reach **Settings** even with large text. Open the companion from the chat header or switch vaults at the top of **Wiki**.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
-Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. The previous topic keeps its draft and execution receipts in history. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+
+If model selection is unavailable in chat, open the picker to see why. Refresh the machine report or account models when offered. **Check again** reads existing records after a fix. Checking keeps your choice and draft and sends no message.
 
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
 
@@ -25,6 +43,8 @@ Release maintainers can authorize one exact main commit for publication or publi
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
 
 On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
+
+Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
 
 ## Quickstart
 
@@ -47,6 +67,8 @@ If two starts race after a crash, only one can take over the old lock. If Tycho 
 ## Why Tycho
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
+
+In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Open a recent live step directly to read its result without paging through earlier calls. Once a call ends, both chat indicators reflect its confirmed status even after you collapse the steps. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.
 
 DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
 
@@ -77,7 +99,7 @@ Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/e
 | Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |
 | Read a verified finding later | Inspect a recipient’s startup context in Memory, follow a Wiki link by page title to the cited page or section, or edit a private room page with live Markdown preview. |
 | Check a notification after a restart | The host records each attempt before sending. If delivery is uncertain, that notice waits in Inbox while other channels continue. Check the original chat before forcing a resend. |
-| Triage pending decisions | Open Inbox or chat to answer blocking questions with unified tactile decision cards and sticky detail actions, handle pending proposals and security cards at the end of chat, copy a one-time key before closing its box, and find receipts in their topic by decision time or in Inbox history, snooze or batch-confirm receipts from the dedicated non-occluding queue footer bar (keyboard selection keeps the focused checkbox, ring, and row visible without jumping already-visible items), and audit AI-handled items separately. |
+| Triage pending decisions | Open Inbox or chat to answer blocking questions with unified tactile decision cards and sticky detail actions, handle pending proposals and security cards at the end of chat, copy a one-time key before closing its box, search the queue with AA-readable placeholder text in both light and dark themes, and find receipts in their topic by decision time or in Inbox history, snooze or batch-confirm receipts from the dedicated non-occluding queue footer bar (keyboard selection keeps the focused checkbox, ring, and row visible without jumping already-visible items), and audit AI-handled items separately. |
 | Read older chat messages | At the top of the current or a past conversation, choose **Load earlier messages**. To resume your draft, click **Back to current chat** or press Enter when the link has focus. |
 | Spot-check AI decisions | On desktop, press E to mark checked items as read, or the current item if none are checked. Undo within five seconds. When the list returns, press E again. If a refresh stops, Retry reads again and leaves pending reads running. On mobile, use the list buttons. |
 | Ask about part of a reply | Select the passage in chat. Choose **Quote** beside the selection to add it to your draft, or **Side Ask** to ask a separate question about it. |
@@ -86,7 +108,8 @@ Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/e
 | Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and configure each agent in a left-nav single-column Settings layout (top scrollable pills on mobile) across General & Appearance, Execution & Models, Role & Preferences, Sources & Machines, Dispatch & Grants, Sub-Leads & Channels, and Danger Zone—with 8 OKLCH badge colors and cross-section unsaved-draft protection synced through the host. An agent that never picked a badge gets a stable non-gray color derived from its own name, shown as automatic until you choose one (a manual choice, gray included, always wins). **Execution & Models** surfaces the effective runtime, conversation account/tier, and touch-friendly global router/slot jump links (`≥ 40px` on mobile), chat keeps selected main-agent and sub-lead pending count badges at AA contrast and folds long halted-controller diagnostics behind an on-demand disclosure so mobile transcripts stay readable, while System Settings keeps everyday standard parameters at the top level and folds low-level advanced knobs by default. |
 | Add a follow-up | Type at the bottom of the task details. Your cursor and selection stay in place when you switch between the side panel and full screen. Press Esc to close the model picker, then Tab to return to the draft. |
 | Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. Multi-round streams separate each turn (`Initial dispatch`, `Follow-up`, `Decision reply`, `Review rework`) with expandable prompt previews, on-demand historical steps, and a queued handoff block at the tail. |
-| Zoom screenshots & artifacts | Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
+| Compare lead & Worker public steps | Project leads, remote domain leads, and Workers present authorized public text chunks, native tool starts/completions, progress, and retries in the same chronological order without duplicating the final reply. Native tool outputs load on demand only when expanded, and turns without saved process history report the gap instead of inventing steps. |
+| Zoom screenshots & artifacts | The first time you preview a chat attachment, a loading message appears without moving the conversation. If you select another attachment in the conversation while it loads, only the last one opens. Press Esc to return to that attachment. Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
 
 In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Select a security card in Inbox history to read its receipt immediately. Chat and Inbox handle security settings, passphrase changes and API key accounts. On a dsh account card, choose **DeepSeek Official** or enter a custom gateway’s address, protocol and models. Enter the API key in the card. Use **Check remote state** on a compute pool to refresh its member observations.
 

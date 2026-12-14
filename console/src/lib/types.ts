@@ -1,3 +1,10 @@
+import type { MachineNode } from './types/machines.ts';
+export type * from './types/machines.ts';
+export type * from './types/executors.ts';
+import type { PendingDevice } from './types/desktop.ts';
+export type * from './types/desktop.ts';
+import type { TaskInput } from './types/session.ts';
+export type * from './types/session.ts';
 import type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 import type { AgentIdentity } from '@shared/agent-identity.ts';
 export type { AgentIdentity, SidebarGroupsConfig } from '@shared/agent-identity.ts';
@@ -7,7 +14,6 @@ import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState a
 import type { ComposerReferences } from '@shared/composer-references.ts';
 import type { FleetMachineCounts, LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import type { Locale } from '@shared/i18n.ts';
-import type {OutputCapacity} from '@shared/node-output.ts';
 import type { ReportDescriptor } from '@shared/report.ts';
 export type { ReportDescriptor } from '@shared/report.ts';
 import type { RouterCallTrace, RouterStepSummary } from '@shared/trajectory.ts';
@@ -15,12 +21,11 @@ import type { InboundKind, InboundReach } from '@shared/triggers.ts';
 import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
-import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
+import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds } from '@shared/labels.ts';
 import type { DirectorySkill, IgnoredSkillEntry, SkillRegistryMap } from '@shared/skill-catalog.ts';
 import type { ReviewGateInfo, ReviewOf, SameExecutor, TaskCreationIntent, VerdictRecord } from '@shared/review.ts';
 import type { DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
-import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
-import type { ExecutorAuthState, NodeCapabilities } from '@shared/node-protocol.ts';
+import type { AccountLoginOffer } from '@shared/logins.ts';
 import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId, TierSource } from '@shared/tiers.ts';
@@ -105,6 +110,7 @@ export interface TaskCapsule {
 
 export interface TurnChanges {
   steps?: RouterStepSummary;
+  process?: import('@shared/lead-process.ts').LeadProcessSummary;
   changes: Change[];
   tasks: TaskCapsule[];
 }
@@ -372,14 +378,6 @@ export interface Task extends TaskSourceView {
   thread_archived_at?: string | null;
   thread_lifecycle?: 'active' | 'pinned' | 'warm' | 'archived';
   assignment?: TaskAssignment | null;
-}
-
-export interface TaskInput {
-  id: string;
-  run_id: string | null;
-  text: string;
-  state: string;
-  created_at: string;
 }
 
 // A release package a Run brought back, and how the last time one was put in place ended.
@@ -739,14 +737,6 @@ export interface Outbox {
 import type { InboxIncident } from '@shared/inbox-incident.ts';
 export type { InboxIncident } from '@shared/inbox-incident.ts';
 
-export interface PendingDevice {
-  id: string;
-  entry: 'inside' | 'outside';
-  device: string;
-  created_at: number;
-  expires_at: number;
-}
-
 export interface Overview {
   pending_devices?: PendingDevice[];
   active_breakers?: InboxIncident[];
@@ -834,76 +824,12 @@ export interface SettingsPage {
 // when it asked (nodes.md §1.2): whether its command is on that machine at all, the version
 // line it printed, and whether it is signed in. `logged_in` is null when the executor has no
 // such command, or that command could not be run — `error` says which, in the owner's words.
-export interface MachineExecutor {
-  update_supported?: boolean;
-  update_plan?: import('@shared/node-protocol.ts').ExecutorInstallPlan;
-  executor: string;
-  installed: boolean;
-  version: string | null;
-  logged_in: boolean | null;
-  // Where the machine found its command; when it is not installed, `error` says where it looked.
-  path?: string;
-  error?: string;
-  // This version cannot run the service's commands at all, and why (shared/node-protocol.ts).
-  unusable?: string;
-  // Whether the executor's read-only way started there, and how far it reaches.
-  // False when this executor offers no read-only way at all: no read-only task goes to it.
-  identity?: ExecutorIdentity;
-  models?: { list: { id: string }[]; error?: string };
-  quota?: { at: string; windows: { window: string; used: number; resets_at?: string | null }[] };
-  credential?: { adopted: boolean; error?: string };
-  auth_state?: ExecutorAuthState;
-}
-
-// What a machine last reported of its own executors, and when it asked them. Null on a
-// machine means it has not said yet — never that nothing is installed there.
-export interface MachineExecutors {
-  at: string;
-  executors: MachineExecutor[];
-}
-
 // A machine that came back to the service by itself: which client it is, and whether it is
 // here right now. `source` is the round that spawned it, null when the owner let it in by
 // hand; `scope` is what its quota allows it and `ends` its endings, each its own fact
 // (nodes.md §1.3) — both only on a spawned machine. `reported_runs` is what the machine
 // itself last said was alive on it, and `reported_unknown` the rounds it holds whose
 // processes it could not read.
-export interface MachineNode {
-  isolation?: import('@shared/node-protocol.ts').NodeIsolationCapabilitiesReport | null;
-  isolation_trust?: import('@shared/node-protocol.ts').ParsedNodeTrustRecord | null;
-  auto_update?: boolean | null;
-  capabilities?: NodeCapabilities | null;
-  service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;
-  bounded_output?:1|null;
-  output?:{capacity:OutputCapacity;unknown_sources?:number}|null;
-  node_id: string;
-  platform: string | null;
-  joined_at: string | null;
-  last_seen_at: string | null;
-  connected: boolean;
-  reported_runs: number;
-  reported_unknown: number;
-  source: MachineSourceView | null;
-  ephemeral: boolean;
-  scope: { project_id: string; executors: string[] | null } | null;
-  ends: MachineEnds | null;
-  // What the machine said about its own executors. Null: it has not reported yet.
-  executors: MachineExecutors | null;
-  // Read-only metadata summary of non-mirror local skills on this node (zero body/scripts).
-  local_skills?: { slug: string; name: string; description: string }[];
-  skill_projection?: { linked: number; local: number } | null;
-  // What version its client runs and what it is doing about being behind the host
-  // (docs/design/nodes.md §1.4). Null: a client too old to report it.
-  release: NodeRelease | null;
-}
-
-// A machine's own report of the version it runs, and its last move towards the host's.
-export interface NodeRelease {
-  version: string;
-  at: string;
-  upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string };
-}
-
 // A machine's own login of one executor (docs/design/accounts-machines-decoupled.md): one
 // the machine says it is signed in to, or one set up here. It runs on that machine alone,
 // with the tiers and limits set here. `configured` false is one the machine reports and
@@ -1116,9 +1042,12 @@ export interface EffectiveRuntime extends Partial<Placement> {
   tool_count: number;
 }
 
+import type { InheritedRouter } from '@shared/router-candidates.ts';
 export type { RouterCandidate } from '@shared/router-candidates.ts';
+export type RepairInheritance = InheritedRouter & {lead_id: string | true | null; own: string | null};
 
 export interface Project extends Partial<Placement> {
+  router_inheritance?: Record<'router' | 'lead', InheritedRouter | null>;
   router_candidates?: import('@shared/router-candidates.ts').RouterCandidate[];
   home?: ProjectHome | null;
   id: string;
@@ -1237,7 +1166,7 @@ export interface AccountsAndMachines {
   accounts: Account[];
   pool_logins?: PoolLoginView[];
   logical_accounts?: LogicalAccountSummary[];
-  router_subscriptions?: {id:string; name:string; executor:string}[];
+  router_subscriptions?: {id:string; name:string; executor:string; member_ids?:string[]}[];
   login_aliases?: Record<string, string>;
   login_telemetry?: Record<string, LoginTelemetry>;
   login_groups?: string[][];
@@ -1306,6 +1235,7 @@ export interface Segment {
 }
 
 export interface Conversation {
+  model_selection?: import('@shared/router-model.ts').RouterModel | null;
   home?: ProjectHome | null;
   project: { id: string; name: string; paused_at?: string | null; archived_at?: string | null };
   lead_id?: string | null;

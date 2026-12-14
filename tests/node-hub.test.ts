@@ -272,6 +272,10 @@ test('在线的判定：poll 挂着就在，答完之后只再算一小会儿，
   // takes to arrive, and no longer.
   at += 2_000;
   assert.equal(nodes.connected(machine.id), true, '答完几秒内它还在来的路上');
+  const connection = nodes.connection(machine.id);
+  assert.ok(connection);
+  await nodes.poll(machine.id, { runs: [], facts: FACTS });
+  assert.equal(nodes.connection(machine.id), connection);
   at += 60_000;
   assert.equal(nodes.connected(machine.id), false, '答完很久没再来，就是不在了');
   await assert.rejects(() => nodes.send(machine.id, { kind: 'list', alive_only: false }), (err: unknown) => err instanceof NodeAway);
@@ -279,6 +283,7 @@ test('在线的判定：poll 挂着就在，答完之后只再算一小会儿，
   // Gone: the connection a poll was held on broke before it was answered.
   const abort = new AbortController();
   const broken = nodes.poll(machine.id, { runs: [], facts: FACTS }, abort.signal);
+  assert.notEqual(nodes.connection(machine.id), connection);
   assert.equal(nodes.connected(machine.id), true);
   abort.abort();
   assert.equal(await broken, null);

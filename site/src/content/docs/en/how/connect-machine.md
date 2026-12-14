@@ -1,11 +1,15 @@
 ---
 title: "Connect a machine and choose its login"
-description: "Start on the computer that will do the work. It needs a route to the host and an installed native executor."
+description: "Start on the computer that will do the work. It needs a route to the host. Check its executor and login after it joins."
 ---
 
-Start on the computer that will do the work. It needs a route to the host and an installed native executor.
+Start on the computer that will do the work. It needs a route to the host. Check its executor and login after it joins.
 
 <span id="step-join"></span>
+
+## When a machine rejoins under the same name
+
+Check the machine, project permissions and folder binding. A task with only a name on record waits. Once you verify the target, clear the pin, save, then select the machine again. Editing the title preserves the old registration. Earlier runs keep their original target.
 
 ## Join from the machine
 
@@ -35,14 +39,14 @@ Once the whole work has been closed for `retention.endedDays`, native nodes veri
 
 ## Replace a reinstalled machine and clean up stale registrations
 
-After reinstalling a permanent machine, enroll the new installation with `tycho node join` so it has its own verified registration. Tycho never merges machines by hostname or display name, and never copies machine-local logins, credentials, external isolation trust, directory contents, or `controller` access automatically.
+After reinstalling a permanent machine, enroll the new installation with `tycho node join` so it has its own verified registration. Tycho never merges machines by hostname or display name, and never copies machine-local logins, credentials, external isolation trust, desktop device bindings, directory contents, or `controller` access automatically.
 
 In **Accounts & Nodes → Machine Nodes**, open **Manage** on the old permanent machine and choose **Replace machine** (or, for an already-retired machine still referenced by projects, use **Replace registration** or **Safe cleanup** under **Stale machine registrations**):
 
 1. **Pick the enrolled replacement machine**: Tycho scans every affected project's machine scope, default and secondary folder sources, old local-login references, independent placement handoffs, and unfinished tasks, then verifies each mapped target directory live on the new machine. If a path moved or is missing, edit it or browse directories on the target machine in place.
 2. **Keep scope, placement, and default sources explicit**: For a project where the old machine was the sole allowed machine, standalone retirement defaults to staying restricted rather than opening the project to all machines—widening requires explicit owner confirmation. Removing a default source (including the last remaining default source) also requires explicit confirmation. Router/lead placement and `controller` local access are never mutated here; any placement still referencing the old machine blocks retirement until updated separately via `agent.placement.set` L2 in **Execution & Models**. In an agent's **Sources & Machines** settings, when other valid machines remain, you can also select **Clear retired registrations** directly without widening scope.
-3. **Respect active work, explicit task logins, and offline reality**: Active runs, node-reported runs, pending lead stops, or un-disposed pending outputs block retirement until resolved. Unfinished tasks pinned to an old machine-local login keep their `login_id` rather than silently switching identity, waiting until you pick a new login. When the old machine is offline, retirement revokes its registration only and never pretends to stop remote processes.
-4. **Confirm atomically**: Cancelling or a failed preview leaves all state untouched, and any form edit immediately invalidates prior preview and confirmation checkboxes. Confirming updates scopes, folder sources, and eligible unfinished task bindings in one transaction while preserving historical run and task attribution on the old registration. A revoked registration cannot be restored automatically by rolling back code; re-enroll if needed. If state changes after preview, click **Re-verify** and confirm again.
+3. **Respect active work, explicit task logins, unverified pins, and offline reality**: Active runs, node-reported runs, pending lead stops, or un-disposed pending outputs block retirement until resolved. Legacy name-only task pins without a verified registration UID are never auto-repinned or re-authorized by name and stay untouched until manually cleared and re-pinned. Unfinished tasks pinned to an old machine-local login keep their `login_id` rather than silently switching identity, waiting until you pick a new login. When the old machine is offline, retirement revokes its registration only and never pretends to stop remote processes.
+4. **Confirm atomically**: Cancelling or a failed preview leaves all project, machine, and task state untouched, and any form edit immediately invalidates prior preview and confirmation checkboxes. Confirming submits only the persisted preview `plan_id` and `idempotency_key`, updating scopes, folder sources, and verified-UID unfinished task bindings in one transaction while preserving historical run and task attribution on the old registration. A revoked registration cannot be restored automatically by rolling back code; re-enroll if needed. If state changes after preview, click **Re-verify** and confirm again.
 
 ## Park or wake a pool
 
@@ -71,3 +75,28 @@ Executor upgrades update the CLI installed on a node. Manage the Tycho Host vers
 Open **Machine Nodes** to see whether Tycho can update the installed dsh. The built-in updater verifies the official npm global installation, updates it in place from `@deepseek-ai/dsh@latest`, and reads back the active CLI version. The publisher may point `latest` to a release candidate. To opt into a separate preview tag, configure a machine-local updater.
 
 On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and user Applications folders. Update that bundled CLI from the desktop app. If Tycho cannot verify the installation source, use its original installer or configure a local updater. [Executor updater settings](/tycho/en/reference/extensions/#step-updater)
+
+## Choose an account and machine for an agent or lead
+
+In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Tap a machine name to select or clear it. Numbers show priority. Use Tab or Shift+Tab to review machine names. If a name is taller than the list, the checkbox stays in view. Scroll to read the rest. Check the number of unsaved changes at the bottom before applying them. The machine you just unchecked stays below the selected machines. Press Space to select it again. Use Tab or Shift+Tab to return to **Execution placement** and check the field name and value together. Tab to the installation button to highlight the selected machines. Check the name beside the button before pressing Enter. Older settings may identify a machine by name. Reselecting it binds its registration ID on save, so the change count can increase even if the name looks the same.
+
+After you pin a login, check the original machine name below the account field when available. If the label starts with **Unavailable**, check the machine and location before choosing another login or restoring inheritance. Adding or removing a machine updates the availability of a pinned login. Once cancellation is confirmed, the old code stays hidden. If sign-in finished on the machine at the same time, recheck its status.
+
+On a phone, scroll the long title separately to check the full machine name. The close button stays at the top right. After submitting a code, wait for verification. Tap **Cancel sign-in** once to stop. If cancellation fails, retry in the open dialog. Closing it also requests cancellation of that attempt. Use a new code for the next sign-in.
+
+The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
+
+If the original controls disappear, look below the list for the result by priority number. If you cannot see the whole result, tap **View this result** or Tab to the button and press Enter. You can scroll up without being pulled back. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
+
+If installation fails while the focused message is partly visible, the page scrolls to show it. Moving focus away or scrolling the message entirely out of view keeps your place. In that case, choose **View failed installation** at the bottom to return to an off-screen message. Press Tab to reach the install button. Check the machine and the cause of the failure before retrying.
+
+If the controller also inherits, the lead shows global settings as its source. Account and tier come from the same source. The project must allow the verified subscription or eligible standalone managed account selected upstream. Tycho checks the machine after installation. If the result is unclear, choose **Check Again**. Automatic dispatch still chooses an account per turn. Tycho checks availability each turn after you save. A local subscription login needs a confirmed identity for that turn. A subscription with both kinds of login can use a working managed login without a separate sign-in on every machine.
+
+A verified subscription can still need a check on the target machine. If its report is old, incomplete or shows a probe error, wait for a new report and select **Check Again**. **Replace Local Sign-in** appears only for a confirmed different subscription. This check reads the latest report the Host has received. Before replacing a login, check who relies on it.
+
+When running on machines, select at least one candidate to enable saving. After you clear a machine, it appears first among unchecked machines so you can select it again. The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
+
+1. Check the project allows this machine and login. For a restricted project, include the target login first.
+2. Check the machine, executor and account. For a single missing step, choose **Install Harness** or **Authorize on This Machine**. If both are missing and the node supports the flow, choose **Install and Authorize**. The status beside the target first shows that the request is being submitted. It shows **Installing** once the Host reports installation in progress. **Cancel Follow-up Authorization** prevents the sign-in window from opening. The submitted installation continues. If remote installation is unavailable, install the official tool as the node user.
+3. Keep the editor open and follow the sign-in prompt. After changing accounts or targets, refreshing the page or losing connectivity, recheck the machine. Rechecking reads the original attempt and version without resubmitting installation or sign-in. Retry manually after a confirmed failure.
+4. Wait for a fresh report confirming the selected account. Save and check the effective runtime. If another account is signed in, check who uses it before choosing **Replace Local Sign-in**. Canceling keeps the current form selection.
