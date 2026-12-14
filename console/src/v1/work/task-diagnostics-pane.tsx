@@ -1,5 +1,6 @@
 // Dispatch Diagnostics tab body extracted from `TaskDetailPane` to keep inspector modules well
 // under the architecture SLOC cap while preserving identical diagnostics semantics.
+import { TaskWorkerRepair } from '../compute/worker-repair';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import { taskStateLabel } from '@shared/labels.ts';
 import { useI18n } from '@/lib/i18n';
@@ -98,6 +99,7 @@ export function TaskDiagnosticsPane({
             </div>
           ) : null}
 
+          {diag.blocked_by && !!diag.worker_targets?.length && <TaskWorkerRepair targets={diag.worker_targets} />}
           <div className="flex items-center justify-between gap-2 text-xs">
             <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
             {diag.policy_source ? (

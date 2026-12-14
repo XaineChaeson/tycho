@@ -60,3 +60,13 @@ Executor upgrades update the CLI installed on a node. Manage the Tycho Host vers
 Open **Machine Nodes** to see whether Tycho can update the installed dsh. The built-in updater verifies the official npm global installation, updates it in place from `@deepseek-ai/dsh@latest`, and reads back the active CLI version. The publisher may point `latest` to a release candidate. To opt into a separate preview tag, configure a machine-local updater.
 
 On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and user Applications folders. Update that bundled CLI from the desktop app. If Tycho cannot verify the installation source, use its original installer or configure a local updater. [Executor updater settings](/tycho/en/reference/extensions/#step-updater)
+
+## Windows has the desktop app but tasks still wait
+
+In **Accounts & Nodes → Machine Nodes** or a blocked task’s **Dispatch diagnostics**, select **Check again**. A connected permanent Windows node can check Codex CLI and Antigravity CLI (agy) before it can run any task. If a command is missing, verify the machine and tool, then confirm installation.
+
+Tycho reuses an existing CLI. After installation, check login status and the original task’s dispatch diagnostics. Sign in separately if needed. If no login qualifies, check project permissions for accounts and machines. The task, draft and existing permissions stay in place.
+
+The node uses PowerShell as the current Windows user. No global npm is required. The default launchers are `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`. The installer may change the user PATH. The node refreshes its environment and verifies the resolved command and version. Gemini uses `agy`, a separate tool from `gemini`.
+
+Press Esc to cancel before confirming. Update older nodes and check again. For launch errors, timeouts or invalid versions, check the existing installation and permissions. For disabled or unsupported installs, review local settings. On disconnect, wait for the original node’s receipt. After a confirmed failure, check network and write access before checking again.

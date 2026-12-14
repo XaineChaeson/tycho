@@ -339,6 +339,19 @@ export function locate(name: string, options: LocateOptions): Lookup {
       };
     }
   }
+  if (windows && (name === 'codex' || name === 'agy')) {
+    // App execution aliases can open a GUI or the Store even for a version probe.
+    const unsafe = (path: string) => /\\(?:WindowsApps|resources\\app|Codex\\resources)(?:\\|$)/i.test(win32.normalize(path))
+      || /\\Programs\\(?:Codex|Antigravity)\\(?:codex|agy)\.exe$/i.test(path);
+    const regular = options.isFile ?? isFileOnDisk;
+    const real = options.realpath ?? realpathSync.native;
+    options = { ...options, isFile: path => !unsafe(path) && regular(path),
+      realpath: path => {
+        const resolved = real(path);
+        if (unsafe(resolved)) throw new Error('桌面程序不能用作执行器');
+        return resolved;
+      } };
+  }
   const finder = windows ? windowsFinder(env, options) : undefined;
   const isFile = options.isFile ?? (windows ? isFileOnDisk : isExecutableOnDisk);
   const outsidePosix = windows ? undefined : posixOutside(options);

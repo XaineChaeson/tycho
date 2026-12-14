@@ -163,6 +163,13 @@ export function resolveExecutorUpdaterPlan(
 
   switch (executor) {
     case 'codex': {
+      if (!p && platform === 'win32') return {
+        kind: 'run', method: 'codex-install',
+        argv: remoteInstallArgv('https://chatgpt.com/codex/install.ps1', '', env, platform),
+        extraEnv: { CODEX_NON_INTERACTIVE: '1' },
+      };
+      if (platform === 'win32' && p.endsWith('/programs/openai/codex/bin/codex.exe'))
+        return { kind: 'unsupported', reason: '独立安装的 Codex 请使用官方更新方式' };
       if (isBrewPath(p)) {
         return { kind: 'run', method: 'brew', argv: ['brew', 'upgrade', 'codex'], extraEnv: { HOMEBREW_NO_INSTALL_CLEANUP: '0' } };
       }

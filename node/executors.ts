@@ -21,7 +21,8 @@ import { createInterface } from 'node:readline';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { Adapter, CredentialCheck, MachineQuota, MinVersion, ModelInfo, ModelQuery, QuotaReading, QuotaStep, QuotaWindow } from '../adapters/types.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
-import { tooOld } from '../adapters/version.ts';
+import { desktopPresent } from './windows-worker.ts';
+import { versionOf, tooOld } from '../adapters/version.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_QUOTA_WINDOWS_MAX } from '../shared/node-protocol.ts';
 import type { NodeExecutorReport, NodeExecutorStatus, NodeQuotaStatus } from '../shared/node-protocol.ts';
 import type { ConfigKind } from '../shared/machine-inputs.ts';
@@ -123,6 +124,8 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
 }
 
 export interface CommandAnswer {
+  commandMissing?: true;
+  timedOut?: true;
   stdout: string;
   stderr: string;
   // Null when the command could not be run to an exit code at all: not found, refused, or
@@ -196,7 +199,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
     launch = runtime.launch ?? shellInvocation(argv, platform, env, runtime.exclude);
   } catch (error) {
     const failure = error instanceof CommandMissing ? error.message : `运行不了 ${argv[0]}：${(error as Error).message}`;
-    return Promise.resolve({ stdout: '', stderr: '', code: null, failure });
+    return Promise.resolve({ stdout: '', stderr: '', code: null, failure, ...(error instanceof CommandMissing && { commandMissing: true as const }) });
   }
   const { command, args } = launch;
   return new Promise<CommandAnswer>((resolve) => {
@@ -204,6 +207,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
     const err: Buffer[] = [];
     let settled = false;
     let ending = false;
+    let timedOut = false;
     let child: ChildProcess;
     const finish = (answer: { code: number | null; failure?: string; owed?: number }): void => {
       if (settled) return;
@@ -215,6 +219,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
         code: answer.code,
+        ...(timedOut && { timedOut: true as const }),
         ...(answer.failure === undefined ? {} : { failure: answer.failure }),
         ...(path === undefined || answer.code === null ? {} : { path }),
         ...(answer.owed === undefined ? {} : { owed: answer.owed }),
@@ -256,7 +261,7 @@ export function shellRun(argv: string[], timeoutMs: number, platform: NodeJS.Pla
       resolve({ stdout: '', stderr: '', code: null, failure: `运行不了 ${argv[0]}：${(error as Error).message}` });
       return;
     }
-    const clock = setTimeout(() => end(`超过 ${timeoutMs} 毫秒没有回答`), timeoutMs);
+    const clock = setTimeout(() => { timedOut = true; end(`超过 ${timeoutMs} 毫秒没有回答`); }, timeoutMs);
     runtime.signal?.addEventListener('abort', released, { once: true });
     child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => err.push(chunk));
@@ -633,11 +638,20 @@ async function askOne(
 ): Promise<NodeExecutorStatus> {
   const argv = [question.command, ...question.version];
   const version = await runQuietly(run, argv, timeoutMs);
+  const worker = question.executor === 'codex' || question.executor === 'gemini';
   if (version.failure !== undefined || version.code === null) {
-    return { executor: question.executor, installed: false, version: null, logged_in: null, error: version.failure ?? `运行不了 ${argv.join(' ')}` };
+    const probe_failure: NodeExecutorStatus['probe_failure'] = version.commandMissing ? 'missing' : version.timedOut ? 'timeout' : 'launch';
+    const desktop = worker && version.commandMissing && process.platform === 'win32' && localEnv && await desktopPresent(question.executor, localEnv);
+    return { executor: question.executor, installed: false, version: null, logged_in: null,
+      ...(worker && { probe_failure }), ...(desktop && { desktop_present: true as const }),
+      ...(worker && version.commandMissing && { command_missing: true as const }), error: worker ? '未能核实命令，请重新核对' : version.failure ?? `运行不了 ${argv.join(' ')}` };
   }
   // Nothing is started on a machine that cannot run the executor's own command, and the
   // login question is not asked either.
+  if (worker && (version.code !== 0 || !versionOf(versionLine(version.stdout, version.stderr) ?? ''))) {
+    return { executor: question.executor, installed: false, version: null, logged_in: null, probe_failure: 'version',
+      error: '命令没有返回可识别的版本' };
+  }
   if (version.code !== 0) {
     const said = versionLine(version.stdout, version.stderr);
     return {

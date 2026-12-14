@@ -1,3 +1,4 @@
+import { missingLabel } from './worker-repair';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { versionOf } from '@shared/version.ts';
 import { useI18n } from '@/lib/i18n';
@@ -25,7 +26,7 @@ export function MachineExecutors({ machine, logins, manage = false, busy, onSign
       const name = providerLabelOf(executor);
       const version = reported?.version && versionOf(reported.version);
       const label = version ? name + ' ' + version : name;
-      const localState = reported && !reported.installed ? t('mach.exec.notInstalled')
+      const localState = reported && !reported.installed ? missingLabel(reported, t)
         : reported?.unusable ?? executorLoginText(row);
       const canSignIn = reported?.installed && auth !== 'unusable' && logins?.[executor]?.some(o => o.way === 'machine');
       const quickSignIn = machine.node.connected && auth === 'signed_out' && !managed;

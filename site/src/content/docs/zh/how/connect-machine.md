@@ -60,3 +60,13 @@ description: "在实际要接活的电脑上操作。它需要能够访问主机
 在「机器节点」查看已安装的 dsh 是否支持更新。Tycho 核实它是官方 npm 全局安装后，会在原目录使用 `@deepseek-ai/dsh@latest` 更新，再读取实际使用的 CLI 版本。上游也可以将候选版设为 `latest`。想跟随其他预览标签，可在节点上配置本机更新器。
 
 macOS 节点也会从系统或用户的 Applications 文件夹发现 DeepSeek Harness.app 内置的 dsh。这份 CLI 请在桌面应用里更新。Tycho 无法核实安装来源时，请用原安装方式更新，或配置本机更新器。[更新器配置](/tycho/zh/reference/extensions/#step-updater)
+
+## Windows 装了桌面应用，任务还在等
+
+在「账号与机器 → 机器节点」或受阻任务的「派发诊断」点「重新核对」。已联网的 Windows 常驻节点即使还跑不了任务，也能核对 Codex CLI 和 Antigravity CLI（agy）。只有确实缺少命令时才会提供安装。核对机器和工具名称，确认后由节点运行官方安装器。
+
+已有命令会直接复用。安装后回到原任务看登录状态和派发诊断。需要登录时另行授权。项目没有合适的账号时，先核对允许的登录和机器。任务、草稿和原有授权都会保留。
+
+节点使用当前 Windows 用户的 PowerShell，无需全局 npm。默认入口为 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 和 `%LOCALAPPDATA%\agy\bin\agy.exe`。安装器可能修改用户 PATH。节点重新读取环境并核对实际路径和版本。Gemini 使用 `agy`，请勿用 `gemini` 代替。
+
+确认前按 Esc 即可取消。显示旧报告时，先升级节点再核对。命令无法启动、超时或版本核对失败时，检查原安装和权限。禁用或没有受支持的安装路径时，请在原机核对设置。断线后等原节点回传结果，别在别处重复安装。若明确失败，检查网络和写入权限，再重新核对。

@@ -30,3 +30,7 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 Read [who owns the work](../explain/threads/), [why a machine was chosen](../explain/dispatch/), [what the receipt proves](../explain/evidence/) or [what reaches the next run](../explain/memory/).
 
 [Look up commands, settings and grants](/tycho/en/reference/) · [Open v1.3.0 downloads](/tycho/en/notes/releases/)
+
+## Windows has the desktop app but tasks still wait
+
+In **Accounts & Nodes → Machine Nodes** or a blocked task’s **Dispatch diagnostics**, select **Check again**. A connected permanent Windows node can check Codex CLI and Antigravity CLI (agy) before it can run any task. If a command is missing, verify the machine and tool, then confirm installation.

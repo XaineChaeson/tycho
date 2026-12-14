@@ -426,6 +426,7 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
 }
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'APPDATA', path: ['npm', 'codex.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['pnpm', 'codex.cmd'] },

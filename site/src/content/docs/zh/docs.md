@@ -30,3 +30,7 @@ description: "按要完成的事选择入口。这份文档跟随 v1.3.0 控制�
 了解[谁接着做](../explain/threads/)、[为什么派给这台机器](../explain/dispatch/)、[回执证明什么](../explain/evidence/)及[下一轮收到哪些记忆](../explain/memory/)。
 
 [查命令、设置和权限](/tycho/zh/reference/) · [打开 v1.3.0 下载](/tycho/zh/notes/releases/)
+
+## Windows 装了桌面应用，任务还在等
+
+在「账号与机器 → 机器节点」或受阻任务的「派发诊断」点「重新核对」。已联网的 Windows 常驻节点即使还跑不了任务，也能核对 Codex CLI 和 Antigravity CLI（agy）。只有确实缺少命令时才会提供安装。核对机器和工具名称，确认后由节点运行官方安装器。

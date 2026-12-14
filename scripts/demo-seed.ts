@@ -705,7 +705,7 @@ status: draft
                   { window: 'gateway_budget:demo-gateway:$75.00/$100', used: 0.25, resets_at: null },
                 ] } },
             ];
-      await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
+      await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: id === winMachine.id ? 'win32 10.0 x64' : 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
         executors: { at: new Date().toISOString(), executors: execs.map(status => status.executor === 'codex' && status.logged_in
           ? { ...status, identity: { quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test' } } : status) },

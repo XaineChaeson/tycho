@@ -124,3 +124,11 @@ node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"
 ```
 
 最后一行供主机提前撤销。验收器仅可接收 relay 输出的回环地址和两个公开短词。只允许一个只读工具 `mcp__tycho__get_project`。按 `fixture-standard`、`fixture-light` 的顺序各发初始化、短词、复述，使用流式聊天协议。没有经过审阅的验收器时停止。回退时撤销未完成授权、停止 relay、清理隔离环境，按正常流程退回相容发行版。无需修改登录、数据库结构或生产负责人设置。预留后未确认的步骤按结果未知处理。
+
+## Windows 常驻节点首次安装执行器
+
+在「账号与机器 → 机器节点」或受阻任务的「派发诊断」点「重新核对」。已联网的 Windows 常驻节点即使还跑不了任务，也能核对 Codex CLI 和 Antigravity CLI（agy）。只有确实缺少命令时才会提供安装。核对机器和工具名称，确认后由节点运行官方安装器。
+
+节点使用当前 Windows 用户的 PowerShell，无需全局 npm。默认入口为 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 和 `%LOCALAPPDATA%\agy\bin\agy.exe`。安装器可能修改用户 PATH。节点重新读取环境并核对实际路径和版本。Gemini 使用 `agy`，请勿用 `gemini` 代替。
+
+确认前按 Esc 即可取消。显示旧报告时，先升级节点再核对。命令无法启动、超时或版本核对失败时，检查原安装和权限。禁用或没有受支持的安装路径时，请在原机核对设置。断线后等原节点回传结果，别在别处重复安装。若明确失败，检查网络和写入权限，再重新核对。

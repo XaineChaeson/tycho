@@ -110,7 +110,7 @@ export type InstallPlace =
   // A path under the directory an environment variable names, on the systems listed. A `*`
   // segment is any one directory there; a `<version>` segment is any directory named as a
   // version, and of all the files the path matches the one in the newest version is taken.
-  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[] }
+  | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[]; firstInstall?: true }
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
   | { kind: 'absolute'; platforms: readonly NodeJS.Platform[]; path: string }

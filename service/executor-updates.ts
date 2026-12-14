@@ -1,11 +1,13 @@
 // Only upstream discovery and timers are ephemeral. The ledger owns approvals and
 // attempts, while the original node owns installer execution and completion evidence.
+import { stillAllowed } from './worker-install.ts';
 import { scrubSecrets } from './run-diagnostics.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 import {
   EXECUTOR_UPDATE_HISTORY_MAX,
   EXECUTOR_UPDATE_OUTPUT_MAX_CHARS,
+  workerInstallable,
   cliReference,
   inMaintenanceWindow,
   installationsOverlap,
@@ -55,7 +57,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'dispatchConditions' | 'getRestore'>;
+  ledger: Ledger;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -292,6 +294,7 @@ export function createExecutorUpdates({
       if (facts.admission.unverified_by_machine[machine.id]) return wait(job, 'unknown');
       if (!current) return wait(job, 'unknown');
       if (current.update_supported === false || current.update_plan?.key !== job.plan?.key) return changed();
+      if (job.worker_install && (!workerInstallable(current) || !stillAllowed(ledger, machine, job.executor, job.worker_install))) return changed();
       if (job.target_version) {
         if (!current.installed || current.update_supported !== true || !current.version || !versionOf(current.version)) return changed();
         if (!isVersionBehind(current.version, job.target_version)) {
@@ -319,6 +322,7 @@ export function createExecutorUpdates({
     try {
       raw = await nodes.send(machine.id, job.plan ? {
         kind: checking ? 'executor_update_status' : 'apply_executor_update',
+        ...(job.worker_install && { install: true as const }),
         executor: job.executor, node_id: machine.nodeId, attempt_id: running.attempt_id!,
         plan_key: job.plan.key, before_version: job.before_version, target_version: job.target_version, timeout_ms: timeoutMs,
       } : { kind: 'update_executor', executor: job.executor, timeout_ms: timeoutMs },
@@ -345,6 +349,11 @@ export function createExecutorUpdates({
     const after = typeof raw.after_version === 'string' ? raw.after_version : null;
     if (raw.ok && job.plan && (raw.method !== job.plan.method || !after || !versionOf(after) ||
         (job.target_version && isVersionBehind(after, job.target_version)))) return wait(running, 'receipt');
+    if (job.worker_install && raw.ok) {
+      const installed = raw.report?.executors?.find(item => item.executor === job.executor);
+      if (!raw.updated || !installed?.installed || !installed.path || installed.version !== after ||
+          !nodes.noteExecutors(machine.id, raw.report)) return wait(running, 'receipt');
+    }
     const unsupported = raw.method === 'unsupported' || raw.method === 'disabled';
     const done: Job = {
       ...running, state: raw.ok ? 'succeeded' : unsupported ? 'unsupported' : 'failed',
@@ -353,7 +362,7 @@ export function createExecutorUpdates({
       output: trimOutput(raw.output), finished_at: isoNow(),
     };
     recordJob(done);
-    if (raw.report) nodes.noteExecutors(machine.id, raw.report);
+    if (raw.report && !(job.worker_install && raw.ok)) nodes.noteExecutors(machine.id, raw.report);
     if (done.updated && job.trigger === 'auto') notify?.executorUpdated(machine.id, job.executor, done.before_version, after);
   }
 
@@ -407,6 +416,7 @@ export function createExecutorUpdates({
       nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor && item.installed)?.version,
     )).ref;
     if (input.expectedVersion !== undefined && input.expectedVersion !== reference) return [];
+    let consent: Job['worker_install'];
     const targetIds = allMachines.filter(machine => {
       if (selected && !selected.has(machine.id)) return false;
       if (!nodes.connected(machine.id) || facts.admission.unverified_by_machine[machine.id]) return false;
@@ -415,7 +425,17 @@ export function createExecutorUpdates({
         const approved = Array.isArray(input.approvals) && input.approvals[input.machineIds?.indexOf(machine.id) ?? -1];
         if (!Array.isArray(approved) || approved[0] !== machine.uid || approved[1] !== status?.version ||
             approved[2] !== (status?.update_plan?.key ?? null)) return false;
+        if (approved[3] === 'install') {
+          const [, , , , project, task, revision, report, access, scope] = approved;
+          if (trigger !== 'manual' || input.machineIds?.length !== 1 || outdatedOnly || input.expectedVersion !== undefined ||
+              typeof report !== 'string' || !report || report !== nodes.reportedExecutors(machine.id)?.at ||
+              !workerInstallable(status) || (project !== null && (typeof project !== 'string' || typeof task !== 'string' ||
+                !Number.isInteger(revision) || typeof access !== 'string' || typeof scope !== 'string'))) return false;
+          consent = { project, task, revision, report, ...(project !== null && { access, scope }) };
+          return stillAllowed(ledger, machine, executor, consent);
+        }
       }
+      if (!status?.installed) return false;
       if (outdatedOnly) {
         return status?.installed && status.update_supported === true
           && isVersionBehind(status.version, reference);
@@ -430,13 +450,16 @@ export function createExecutorUpdates({
     for (const machineId of targetIds) {
       const key = jobKey(machineId, executor);
       const existing = activeByKey.get(key);
+      const machine = allMachines.find(item => item.id === machineId)!;
+      if (consent && history.some(job => job.machine_uid === machine.uid && job.machine_id === machineId &&
+        job.executor === executor && job.worker_install?.report === consent?.report && job.finished_at)) continue;
       if (existing && !existing.finished_at) {
         queued.push(existing);
         continue;
       }
       const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
-      const machine = allMachines.find(item => item.id === machineId)!;
       const job: ExecutorUpdateJobView = {
+        ...(consent && { worker_install: consent }),
         machine_uid: machine.uid, node_id: machine.nodeId, plan: status?.update_plan,
         id: ulid(),
         machine_id: machineId,

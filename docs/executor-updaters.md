@@ -59,3 +59,11 @@ To use an internal mirror/registry, a private installer script, or disable remot
 - `env` (`Record<string, string>`, optional): extra environment variables merged on top of the node's lookup environment.
 - `timeoutMs` (`number`, optional): command timeout in milliseconds (clamped to `5000..600000`, default `180000`).
 - `disabled` (`boolean`, optional): when `true`, refuses remote updates for that executor on this machine.
+
+## First installation on Windows
+
+In **Accounts & Nodes → Machine Nodes** or a blocked task’s **Dispatch diagnostics**, select **Check again**. A connected permanent Windows node can check Codex CLI and Antigravity CLI (agy) before it can run any task. If a command is missing, verify the machine and tool, then confirm installation.
+
+The node uses PowerShell as the current Windows user. No global npm is required. The default launchers are `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`. The installer may change the user PATH. The node refreshes its environment and verifies the resolved command and version. Gemini uses `agy`, a separate tool from `gemini`.
+
+Press Esc to cancel before confirming. Update older nodes and check again. For launch errors, timeouts or invalid versions, check the existing installation and permissions. For disabled or unsupported installs, review local settings. On disconnect, wait for the original node’s receipt. After a confirmed failure, check network and write access before checking again.

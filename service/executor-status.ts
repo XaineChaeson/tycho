@@ -9,7 +9,10 @@ export type Reported = (machineId: string, executor: string) => ReportedStatus |
 // Only an uninstalled executor blocks dispatch. minVersion / status.unusable are advisory only.
 export function unusableHere(status: NodeExecutorStatus | null, _min?: MinVersion): string | undefined {
   if (status === null) return undefined;
-  if (!status.installed) return '没装';
+  if (status.probe_failure === 'timeout') return '命令核对超时';
+  if (status.probe_failure === 'launch') return '命令启动失败';
+  if (status.probe_failure === 'version') return '版本核对失败';
+  if (!status.installed) return status.desktop_present ? '只发现桌面应用，缺少命令行工具' : '没装';
   return undefined;
 }
 

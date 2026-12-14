@@ -381,6 +381,25 @@ export default function activateDemo(INITIAL, locale) {
     if (method === 'POST' && parsed.pathname === '/api/quota/refresh') {
       return jsonRes(deepClone(db['/api/quota'] || { logins: [], refreshed_at: new Date().toISOString() }));
     }
+    if (method === 'POST' && (parsed.pathname === '/api/machines/win-workstation/check' ||
+        parsed.pathname === '/api/executors/updates/run')) {
+      const desk = db['/api/machines']?.machines.find(m => m.id === 'win-workstation');
+      const report = desk?.node?.executors;
+      if (!report) return unsupported();
+      if (parsed.pathname.endsWith('/check')) {
+        report.at = new Date().toISOString();
+        return jsonRes({ reachable: true });
+      }
+      const item = report.executors.find(e => e.executor === 'gemini');
+      const approval = [desk.uid, null, item?.update_plan?.key, 'install', null, null, null, report.at, null, null];
+      if (!item?.command_missing || body.executor !== 'gemini' ||
+          JSON.stringify(body.machine_ids) !== JSON.stringify([desk.id]) ||
+          JSON.stringify(body.approvals) !== JSON.stringify([approval])) return unsupported();
+      report.executors[report.executors.indexOf(item)] = { executor: 'gemini', installed: true,
+        logged_in: false, version: '1.107.0' };
+      report.at = new Date().toISOString();
+      return jsonRes({ queued: [{ state: 'succeeded' }] });
+    }
     if (method === 'POST' && parsed.pathname === '/api/executors/updates/check') {
       const fleet = db['/api/executors/updates'];
       return fleet ? jsonRes(deepClone(fleet)) : unsupported();

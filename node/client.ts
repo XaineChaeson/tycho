@@ -304,9 +304,9 @@ export function createClient(options: ClientOptions) {
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
       for (const item of report.executors) {
-        const plan = item.installed && installation(item, read.env);
-        if (plan) item.update_plan = plan.descriptor;
+        const plan = installation(item, read.env);
         item.update_supported = Boolean(plan);
+        if (plan) item.update_plan = plan.descriptor;
       }
       executors = report;
       // Beside the report, never in front of it: what a read of a login's own quota learns

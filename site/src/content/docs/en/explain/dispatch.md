@@ -97,3 +97,7 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 ## What an isolated check can do
 
 Project permissions determine which login and node can participate. A maintainer approves one short echo check on the host for that registration, managed login, route revision and both tiers. The node sends step numbers. The host constructs synthetic messages and keeps credentials and raw gateway replies on the trusted side. No candidate prompt, tool or workspace content reaches the gateway. Worker credential access and lead eligibility stay unchanged. [Review and revoke a check](../../how/operate-host/#provider-probe)
+
+## Windows has the desktop app but tasks still wait
+
+Desktop presence, a runnable CLI, authentication and project permissions are separate facts. The node never opens a desktop UI or borrows desktop credentials. Absence from a project’s login list cannot establish a missing CLI. The node uses its control channel and waits for idle. The Host rechecks registration, task revision and project scope before sending. Tycho reuses an existing CLI. After installation, check login status and the original task’s dispatch diagnostics. Sign in separately if needed. If no login qualifies, check project permissions for accounts and machines. The task, draft and existing permissions stay in place.

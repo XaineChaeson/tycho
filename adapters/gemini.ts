@@ -21,7 +21,7 @@ const PERMISSION_MODES = ['dangerously-skip-permissions', 'accept-edits', 'auto'
 const TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const INSTALL_PLACES: readonly InstallPlace[] = [
-  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.exe'] },
+  { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', firstInstall: true, path: ['agy', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'LOCALAPPDATA', path: ['agy', 'bin', 'agy.cmd'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.exe'] },
   { kind: 'under', platforms: ['win32'], variable: 'USERPROFILE', path: ['.gemini', 'bin', 'agy.cmd'] },

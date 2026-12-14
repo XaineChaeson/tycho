@@ -1,3 +1,4 @@
+import { WorkerRepair, missingLabel } from './worker-repair';
 import { useId, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
@@ -108,6 +109,8 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
       })}><RefreshCw className="size-3" aria-hidden="true" />{t('v1b3.compute.fleetCheckBtn')}</V1Button>
     </div>
     {notice && <p id={noticeId} role="status" className="text-xs leading-normal text-[var(--fg-secondary)]">{t(notice)}</p>}
+    {machines.filter(m => /^win32\b/i.test(m.node.platform ?? '') && !m.node.scope).map(machine =>
+      <WorkerRepair key={machine.uid} machine={machine} accounts={accountsPage!} fleet={fleet} locked={locked || unverified} />)}
     {machines.length && columns.length ? <div tabIndex={0} role="region" aria-label={t('v1b3.compute.versionMatrix')} className="min-w-0 overflow-x-auto rounded-md border border-[var(--border-subtle)]">
       <table className="fleet-matrix w-full text-left text-xs">
         <caption className="sr-only">{t('v1b3.compute.versionMatrix')}</caption>
@@ -138,7 +141,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
             return <td key={executor}>
               <span className="tabular-nums">{cell?.installed
                 ? cell.version && versionOf(cell.version) || t('v1b3.compute.reportUnknown')
-                : cell ? t('mach.exec.notInstalled') : '—'}</span>
+                : cell ? missingLabel(cell, t) : '—'}</span>
               {cell?.installed && cell.update_supported !== true && <small className="block text-[var(--fg-secondary)]">
                 {t(cell.update_supported === false ? 'v1b3.compute.updateLocally' : 'v1b3.compute.updateUnknown')}</small>}
               {active && <JobStatus job={active} />}
@@ -158,7 +161,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
           onChange={e => void setAuto(e.target.checked)} />{t('v1b3.compute.fleetAutoPolicy')}</label>
         {columns.map(({ executor, cells }) => <label key={executor} className="inline-flex items-center gap-2">
           <input type="checkbox" checked={fleet.policy.executors?.[executor] === true}
-            disabled={!cells.some(cell => cell?.update_supported) && !fleet.policy.executors?.[executor]}
+            disabled={!cells.some(cell => cell?.installed && cell.update_supported) && !fleet.policy.executors?.[executor]}
             aria-label={t('v1b3.compute.autoExecutor', { executor: providerLabelOf(executor) })}
             onChange={e => void setAuto(e.target.checked, executor)} />{providerLabelOf(executor)}</label>)}
       </fieldset>

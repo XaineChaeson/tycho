@@ -135,7 +135,7 @@ export function workerMachines(ledger: Ledger, task: TaskRow, source: ReturnType
   const folder = source?.pinned.kind === 'folder' ? source.pinned : undefined;
   const labels = parseTaskLabels(task.target_labels_json);
   const failover = ledger.earlyFailoverPlacement(task);
-  return (machine: Machine, login: Login) => {
+  return (machine: Machine, login: Pick<Login, 'executor' | 'machine' | 'poolId'>) => {
     if ('conflict' in range || (folder && folder.machine_uid !== machine.uid) ||
       (task.machine_id && task.machine_id !== machine.id)) return false;
     if (machine.poolId !== undefined) {

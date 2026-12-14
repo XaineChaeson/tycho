@@ -1,6 +1,6 @@
 // Shared types and helpers for Multi-Machine CLI Fleet Updates (version matrix,
 // idle-safe remote executor CLI upgrades, and optional scheduled auto-update policy).
-import type { ExecutorInstallPlan } from './node-protocol.ts';
+import type { ExecutorInstallPlan, NodeExecutorStatus } from './node-protocol.ts';
 import { compareVersions, versionOf } from './version.ts';
 export { compareVersions, versionOf };
 
@@ -108,7 +108,29 @@ export function readInstallPlan(raw: unknown): ExecutorInstallPlan | undefined {
   return { key: plan.key, method: plan.method, resources: keys };
 }
 
+type ProbeFacts = Partial<Pick<NodeExecutorStatus, 'executor' | 'installed' | 'version' | 'path' | 'logged_in' |
+  'command_missing' | 'desktop_present' | 'probe_failure' | 'install_block' | 'update_supported' | 'update_plan'>> &
+  { identity?: unknown; credential?: unknown; quota?: unknown };
+
+export function probeEvidence(item: ProbeFacts): Partial<NodeExecutorStatus> {
+  if (item.installed || !item.probe_failure || !['launch','timeout','version','missing'].includes(item.probe_failure)) return {};
+  const probe_failure = item.probe_failure;
+  if (probe_failure !== 'missing' || item.command_missing !== true || item.path != null || item.version !== null ||
+      item.logged_in !== null || item.identity || item.credential || item.quota) return { probe_failure };
+  return { probe_failure, command_missing: true,
+    ...(item.desktop_present === true && { desktop_present: true }),
+    ...(item.install_block === 'disabled' || item.install_block === 'unsupported' ? { install_block: item.install_block } : {}) };
+}
+
+export function workerInstallable(item?: ProbeFacts) {
+  return !!item && item.installed === false && !!probeEvidence(item).command_missing && !item.install_block &&
+    item.update_supported === true && !!item.update_plan && item.update_plan.resources === null &&
+    ((item.executor === 'codex' && item.update_plan.method === 'codex-install') ||
+      (item.executor === 'gemini' && item.update_plan.method === 'agy-install'));
+}
+
 export interface ExecutorUpdateJobView {
+  worker_install?: { scope?: string; access?: string; report: string; project: string | null; task: string | null; revision: number | null };
   machine_uid?: string;
   node_id?: string;
   plan?: ExecutorInstallPlan;

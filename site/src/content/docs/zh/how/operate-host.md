@@ -129,3 +129,9 @@ macOS 上由本地看守直接启动的常驻客户端，核实两版程序兼�
 2. 经授权后运行 `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"`。使用上一步返回的版本。保留验收编号。
 3. 在指定节点的受信任安装目录运行 `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`。只把输出的回环地址和两个短词交给经审阅的隔离验收器。总控和分管各一次初始化、两轮短词，最多六次请求，三分钟到期。
 4. 提前停止时在主机运行 `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"`。停止节点命令并删除隔离环境。主机重启后授权失效。只有预留记录的请求结果未知，不要补发。回退无需改账号或迁移账本。
+
+## Windows 装了桌面应用，任务还在等
+
+节点使用当前 Windows 用户的 PowerShell，无需全局 npm。默认入口为 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 和 `%LOCALAPPDATA%\agy\bin\agy.exe`。安装器可能修改用户 PATH。节点重新读取环境并核对实际路径和版本。Gemini 使用 `agy`，请勿用 `gemini` 代替。
+
+确认前按 Esc 即可取消。显示旧报告时，先升级节点再核对。命令无法启动、超时或版本核对失败时，检查原安装和权限。禁用或没有受支持的安装路径时，请在原机核对设置。断线后等原节点回传结果，别在别处重复安装。若明确失败，检查网络和写入权限，再重新核对。

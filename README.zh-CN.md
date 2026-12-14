@@ -6,6 +6,8 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
+在「账号与机器 → 机器节点」或受阻任务的「派发诊断」点「重新核对」。已联网的 Windows 常驻节点即使还跑不了任务，也能核对 Codex CLI 和 Antigravity CLI（agy）。只有确实缺少命令时才会提供安装。核对机器和工具名称，确认后由节点运行官方安装器。 已有命令会直接复用。安装后回到原任务看登录状态和派发诊断。需要登录时另行授权。项目没有合适的账号时，先核对允许的登录和机器。任务、草稿和原有授权都会保留。
+
 [v1.6.5](https://xainechaeson.github.io/tycho/zh/notes/releases/#v165) 原机已退池，也能把旧任务的 ZIP 交给新任务。请负责人在主机清退原件前转存，再按项目文件编号派发。从 v1.6.4 升级无需迁移账本。
 
 从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。

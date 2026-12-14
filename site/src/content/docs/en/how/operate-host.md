@@ -128,3 +128,9 @@ Use trusted releases with the probe command on both the host and the registered 
 2. After approval run `node cli/provider-probe.ts approve "$HOST_DATA" "$PROJECT" "$LOGIN" "$MACHINE_UID" "$VERSION"` with the returned version. Keep the check ID.
 3. In the trusted installation on the designated node run `node cli/provider-probe.ts relay "$NODE_DATA" "$PROJECT" "$ID"`. Give the reviewed isolated checker only the returned loopback URL and two words. The project router and delegated lead each get one initialization and two echo turns. Approval expires after six requests or three minutes.
 4. To stop early run `node cli/provider-probe.ts cancel "$HOST_DATA" "$ID"` on the host. Stop the relay and remove the isolated environment. A host restart invalidates approval. A reservation without confirmation has an unknown outcome. Do not replay it. Rollback requires no login changes or ledger migration.
+
+## Windows has the desktop app but tasks still wait
+
+The node uses PowerShell as the current Windows user. No global npm is required. The default launchers are `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`. The installer may change the user PATH. The node refreshes its environment and verifies the resolved command and version. Gemini uses `agy`, a separate tool from `gemini`.
+
+Press Esc to cancel before confirming. Update older nodes and check again. For launch errors, timeouts or invalid versions, check the existing installation and permissions. For disabled or unsupported installs, review local settings. On disconnect, wait for the original node’s receipt. After a confirmed failure, check network and write access before checking again.

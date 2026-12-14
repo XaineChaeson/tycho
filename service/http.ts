@@ -1,3 +1,4 @@
+import { workerTargets } from './worker-install.ts';
 import { createProviderProbe } from './provider-probe.ts';
 import {chatChoiceHttp} from './chat-choice-http.ts';
 import { recordInterrupts } from './lead-stops.ts';
@@ -5927,9 +5928,7 @@ export function createHttp(options: HttpOptions) {
           !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
         const queued = options.executorUpdates.triggerUpdate({
           executor, expectedVersion: body.target_version, approvals: body.approvals,
-          machineIds: body.machine_ids as string[] | undefined,
-          outdatedOnly: body.outdated_only === true,
-          trigger: 'manual',
+          machineIds: body.machine_ids as string[] | undefined, outdatedOnly: body.outdated_only === true, trigger: 'manual',
         });
         sendJson(response, 200, { queued, status: options.executorUpdates.status() });
       },
@@ -6545,7 +6544,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/tasks/:id/dispatch-diagnostics', outside: true, handle: ({ response, params: [id] }) => {
       if (!ledger.hasTask(id!)) return sendJson(response, 404, { error: '任务不存在' });
       if (!options.dispatchDiagnostics) return sendJson(response, 503, { error: '派发诊断暂不可用' });
-      sendJson(response, 200, options.dispatchDiagnostics(ledger.getTask(id!)));
+      const task = ledger.getTask(id!);
+      sendJson(response, 200, { ...options.dispatchDiagnostics(task) as object, worker_targets: workerTargets(ledger, task) });
     } },
     { method: 'GET', path: '/api/tasks/:id/facts', outside: true, handle: taskFacts },
     { method: 'GET', path: '/api/tasks/:id/diff', outside: true, handle: async ({ response, params, url }) => {

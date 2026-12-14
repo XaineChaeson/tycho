@@ -59,7 +59,18 @@ export interface DispatchDiagnosticRegisteredRun {
   state: string;
 }
 
+export interface WorkerTarget {
+  scope: string;
+  uid: string;
+  project: string;
+  task: string;
+  revision: number;
+  executor: string;
+  access: 'managed' | 'local' | 'none';
+}
+
 export interface DispatchDiagnosticsResponse {
+  worker_targets?: WorkerTarget[];
   as_of: string;
   revision: number;
   tier: string | null;

@@ -112,3 +112,7 @@ In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota pr
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
+
+## Windows executor checks
+
+Older reports could not distinguish a missing command from a launch failure. First installation now requires an explicit lookup miss and a local plan. It uses the existing upgrade queue and receipt checks. Older nodes keep their existing upgrade support.

@@ -2,7 +2,7 @@ import {
   commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
 } from './node-delivery.ts';
 export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
-import { readInstallPlan } from '../shared/executor-updates.ts';
+import { probeEvidence, readInstallPlan } from '../shared/executor-updates.ts';
 import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
@@ -269,8 +269,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
     const config = held.config == null ? undefined : asConfig(held.config, executor, line, log);
     const identity = held.identity == null ? undefined : asIdentity(held.identity, executor);
     return {
-      executor,
-      installed: held.installed,
+      executor, installed: held.installed, ...probeEvidence(held),
       version: held.version == null ? null : line(held.version, '版本'),
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),

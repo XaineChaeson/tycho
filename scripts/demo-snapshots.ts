@@ -107,6 +107,16 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
     machPage.machines = machPage.machines.map((m) => {
       const id = String(m.id);
       const node = (m.node as Record<string, unknown> | null) ?? {};
+      // The offline action is confined to this one synthetic workstation.
+      if (id === 'win-workstation') {
+        const report = node.executors as { executors: { executor: string }[] };
+        node.executors = { at: now, executors: [
+          ...report.executors.filter(item => item.executor !== 'gemini'),
+          { executor: 'gemini', installed: false, version: null, logged_in: null, probe_failure: 'missing',
+            desktop_present: true, command_missing: true, update_supported: true,
+            update_plan: { key: 'a'.repeat(64), method: 'agy-install', resources: null } },
+        ] };
+      }
       return {
         ...m,
         online: true,
