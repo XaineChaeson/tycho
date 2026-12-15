@@ -80,6 +80,11 @@ test('a fleet catalog is display-only for a managed command login until the sour
     identity: { quotaOwner: id }, models: { list: [{ id: id + '-model' }] } }] });
   const fallback = accountMachineCatalog('codex', {}, machines, read, () => true)!;
   assert.equal(fallback.verified, false);
+  const tenant = { organizationId: 'billing-only' };
+  const shared = accountMachineCatalog('codex', tenant, machines, id => ({
+    at: AT2, executors: read(id).executors.map(item => ({ ...item, identity: tenant })),
+  }), () => true)!;
+  assert.equal(shared.verified, false);
   const mine = accountMachineCatalog('codex', { quotaOwner: 'mine' }, machines, read, () => true)!;
   assert.equal(mine.verified, true);
   assert.deepEqual(mine.models, [{ id: 'mine-model' }]);

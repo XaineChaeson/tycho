@@ -4,11 +4,12 @@ import { RefreshCw } from 'lucide-react';
 import { cliReference, isVersionBehind, jobKey, slotKey, versionOf, type ExecutorFleetStatus, type ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { post, put } from '@/lib/api';
 import { providerLabelOf } from '@/lib/logical-accounts';
+import { useComputeCopy } from './copy';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { V1Empty, V1Button, V1ConfirmDialog } from '../primitives';
-import { isLiveMachine, machineLabel } from './machine-status';
+import { focusMachine, isLiveMachine, machineLabel } from './machine-status';
 import { missingExecutorLabel } from './executor-repair-card';
 import type { MachineActions } from './machine-actions';
 
@@ -35,6 +36,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
   readsReady: boolean;
 }) {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const client = useQueryClient();
   const { busyKey, perform, refreshAll } = actions;
   const machines = (accountsPage?.machines ?? []).filter(m => !m.pool_id && !m.node.ephemeral && isLiveMachine(m));
@@ -127,8 +129,11 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified, readsRe
             </div>
           </th>)}
         </tr></thead>
-        <tbody>{machines.map((machine, i) => <tr key={machine.id}>
-          <th scope="row">{machineLabel(machine)}<small className="block font-normal text-[var(--fg-secondary)]">
+        <tbody>{machines.map((machine, i) => <tr key={machine.uid}>
+          <th scope="row"><button type="button" id={'versions-' + machine.uid}
+            className="min-h-8 cursor-pointer text-left text-[var(--accent)] wrap-anywhere underline-offset-4 hover:underline focus-visible:underline max-sm:min-h-11"
+            title={copy('compute.workspace.jump')} onClick={() => focusMachine(machine.uid, 'registration')}>
+            {machineLabel(machine)}</button><small className="block font-normal text-[var(--fg-secondary)]">
             {t(machine.node.connected ? 'w3b.compute.online' : 'w3b.compute.offline')}</small>
             {unknownCount(machine) > 0 && <small id={noticeId + '-' + i} className="block font-normal text-[var(--state-waiting)]">
               {t('v1b3.compute.fleetNodeUnverified', { count: unknownCount(machine) })}
