@@ -11,7 +11,7 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 [Read older conversations, organize sidebar groups or repair a saved login](../how/clients/).
 
-[Open a task from the Dispatch list](../how/trace-run/) to check its status and earlier rounds.
+[Open a task from the Dispatch list](../how/trace-run/) to check its status and earlier rounds, or press Esc in the acceptance dialog to return to the original button.
 
 <span id="step-start"></span>
 

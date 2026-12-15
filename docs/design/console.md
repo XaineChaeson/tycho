@@ -206,6 +206,8 @@
 
 草稿按智能体、分管和话题保存，主聊、侧问和任务分存阅读位置。「历史对话」的关联可撤回，不改归属。控制台类型检查同时检查未用变量和参数。
 
+派发列表打开快捷确认框时记住触发按钮，任务和动作共同决定按钮身份。初始焦点在「取消」，Esc 和取消都不提交。关闭后仅在焦点待接时回到仍可见的原按钮，滚动、筛选或实时更新让按钮消失时回到有名称的列表区。原按钮获焦后再被虚拟滚动卸载也由列表接焦。列表卸载、换范围或撤权则由本页的当前视图页签接焦。保留已有的新焦点，不滚动找旧行，不按行号或标题找替身。确认按当次弹窗同步防重，迟到结果不得更新新弹窗。列表区接焦后按 Tab 从吸顶栏下方可见的按钮继续。请求被拒且提交期间禁用按钮导致焦点丢失时，仍打开的确认框把焦点交还给「取消」。
+
 派发和智能体「线程」共用 `console/src/v1/work/execution-tasks.ts`（`buildTaskFactIndex`、`mergeHistoryFacts`、`summarizeTaskFacts`、`selectScopedTasks`、`orderTasksByGroup`、`useExecutionPipeline`）与 `useStableTasks`：每次任务快照只单次提取任务事实（分组含 v72 `hold_kind` 分类、序秩、最近时间、窗口时间、终态、复核关系、执行器与机器）并按项目分桶，不跨项目持久化缓存；切换项目、时间窗与筛选条件时直接在同份索引上单次筛选、同步计算 48 小时已完成数并按需融合历史页，只为当前激活视图派生对应数据（列表分组顺序或派发图/泳道因果祖先集）。
 
 三视图各自保留原有语义与视觉差异：派发图维持因果树/列布局、对称扇出与 ≥8 子任务批次折叠，泳道时间线维持按最早开始时刻排序的瀑布流、二分查找压缩时间轴（`active-axis.ts`）、`data-task-open` 焦点恢复与单层网格中断标尺（`.lane-grid-overlay`），派发列表与智能体线程列表维持四段分组及行内快捷动作（与详情共用 `execution-shared.tsx` 的快捷操作与确认框，详情续跑保留 WP1 `expected_model_version` 与 `409 MODEL_BATCH_CONFLICT` 决策按钮）；派发图与泳道共用 `task-presentation.ts` 的单点复核解析与有向谱系索引（`buildLineageIndex`/`collectLineage`）。派发列表、智能体线程列表与超 50 行泳道共用 `task-hierarchy.tsx` 的流式占位虚拟滚动（`VirtualFlowRows`），按稳定任务键（`getItemKey`）缓存动态行高并相对真实滚动容器动态同步偏移量（`ResizeObserver`/`MutationObserver`），在大项目与多分段共享滚动容器下保持固定 DOM 窗口、粘性表头、零空隙与可访问分区边界。
