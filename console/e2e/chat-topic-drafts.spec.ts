@@ -46,7 +46,7 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await expect(draft).toBeEditable();
     await expect(draft).toHaveValue('');
     await expect(attachment).toHaveCount(0);
-    await page.getByRole('button',{name:'历史话题'}).click();
+    await page.getByRole('button',{name:'历史对话'}).click();
     await page.getByRole('button',{name:/查看话题/}).first().click();
     await expect(page).toHaveURL(/segment=/);
     const old = new URLSearchParams(page.url().split('?')[1]).get('segment');

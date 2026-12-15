@@ -120,7 +120,7 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
       assert.equal(await page.locator('.triage-scroll').evaluate(el => el.scrollTop), 0);
       await page.getByRole('link', {name: en ? 'Daily companion' : '养生小天才', exact:true}).click();
-      const picker = page.getByRole('button', {name: en ? 'Topic history' : '历史话题'});
+      const picker = page.getByRole('button', {name: en ? 'Chat history' : '历史对话'});
       const previous = page.getByRole('button', {name: en ? /View topic/ : /查看话题/});
       const currentUrl = page.url();
       const composer = page.locator('[data-slot="v1-chat-composer"] textarea:enabled');

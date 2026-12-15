@@ -31,6 +31,12 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 <span id="step-companion"></span>
 
+## Answer pending decisions
+
+The count at the top of chat covers the current lead. Scroll the titles sideways and select one to jump to its card. Choose an answer and select **Submit reply**. If loading stops partway through, select **Retry** to check again.
+
+When other leads have pending decisions, a second count includes the main agent and all its leads. **Open Inbox** shows pending decisions for that agent. The global inbox also counts other agents, deliveries and exceptions.
+
 ## Check tasks and files in chat
 
 Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.
@@ -55,7 +61,7 @@ Scroll up in the same chat after a change of executor, login or native context. 
 
 During a handoff, the lead checks task progress and tool acknowledgments separately. A queued task with an unconfirmed acknowledgment is already on record. The previous lead may have missed the tool response. Open the original task to check its progress before submitting again.
 
-Open **Topic history** by mouse or with Tab and Enter. Browse by date or search for a message and jump to it. Independent topics open read-only. Use **Back to current chat** to resume your draft. Refresh, Back and Forward preserve history navigation. **Earlier records** contains messages without a known topic.
+Open **Chat history** by mouse or with Tab and Enter. Browse by date or search for a message and jump to it. Independent topics open read-only. Use **Back to current chat** to resume your draft. Refresh, Back and Forward preserve history navigation. **Earlier records** contains messages without a known topic.
 
 If you started another topic just to switch executors, preview the old topic and its message count. Choose **Link to current topic** to include it in chronological order and make recent exchanges available during recovery. **Unlink topic** in the same preview removes the association. The original records remain intact. To start independently, choose **New chat** and confirm.
 

@@ -12,7 +12,7 @@ import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, Sse
 import { api, ApiError, messageOf, operationKey, postMessage } from './api.ts';
 import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
-import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
+import { collectDomainQueryKeys, refreshLiveQueries, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
@@ -380,12 +380,7 @@ export function createLive({
   }
 
   function reread(predicate: (query: Query) => boolean): void {
-    // TanStack otherwise shares the pre-change request when the first snapshot has no data yet.
-    void client.cancelQueries({
-      queryKey: [PAGE, 'project-leads'], type: 'active', fetchStatus: 'fetching',
-      predicate: query => query.state.data === undefined && predicate(query),
-    });
-    void client.invalidateQueries({ predicate });
+    refreshLiveQueries(client, predicate);
   }
 
   async function refreshChanges(id: string): Promise<void> {
