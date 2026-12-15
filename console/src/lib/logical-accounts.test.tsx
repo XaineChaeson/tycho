@@ -11,7 +11,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, test } from 'vitest';
 import { collectQuotaLogins } from '@/components/account-quota-popover';
 import { ComputeSlotsTab } from '@/v1/compute/slots-tab';
-import { resolveLogicalAccounts, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, retainMemberSlots, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
 import type { AccountsAndMachines, Machine, MachineLogin, PoolLoginView } from '@/lib/types';
 import { IDLE_STATE, open, serve, type Call, type Handler } from '@/test/harness';
 
@@ -460,4 +460,68 @@ test('the account editor cannot undo a server separation just because masked lab
     makeMachineLogin(id,{id,executor:'codex',account_label:page.accounts[0]!.account_label}),
   ]));
   expect(resolveLogicalAccounts(page).map(a=>a.memberLoginIds)).toEqual([['acc-codex'],['one'],['two']]);
+});
+
+test('two verified managed logins share one row with both caps and remain independently selectable', () => {
+  const page = buildRealisticMultiPoolFixture();
+  const primary = page.accounts[0]!;
+  page.accounts.push({ ...primary, name: 'Alternate', id: 'second', max_runs: 4 });
+  page.login_groups![0]!.push('second');
+  const rows = resolveLogicalAccounts(page).filter(r => r.executor === 'codex');
+  expect(rows).toHaveLength(1);
+  expect(accountMembers(rows[0]!).map(m => [m.id, m.cap]).slice(0, 2)).toEqual([['acc-codex', null], ['second', 4]]);
+  const restricted = resolveLogicalAccounts(page, { allowedLoginIds: new Set(['second', 'pool:cluster:codex']) });
+  expect(restricted.map(r => r.memberLoginIds)).toEqual([['second', 'pool:cluster:codex']]);
+  const slots = { p1: ['acc-codex'], p2: [], off: ['second'] };
+  expect(retainMemberSlots(rows, slots, { p1: ['acc-codex'], p2: [], off: [] }, new Set(['another'])).off).toEqual(['second']);
+  page.login_groups = undefined;
+  expect(resolveLogicalAccounts(page).filter(a => a.executor === 'gemini')).toHaveLength(7);
+});
+
+test('an offline sibling cannot mask revoked managed access or supply role eligibility', () => {
+  const page = buildRealisticMultiPoolFixture(0);
+  page.accounts = [{ ...page.accounts[0]!, can_route: true, credential: 'rejected' }];
+  page.pool_logins = [];
+  const login = makeMachineLogin('office', { id: 'local', executor: 'codex', can_route: true });
+  page.machines = [makePermMachine('office', false, [login])];
+  page.login_groups = [['acc-codex', 'local']];
+  expect(resolveLogicalAccounts(page)[0]).toMatchObject({ canRoute: false, needsRelogin: true, onlineMachines: [] });
+  page.machines = [makePermMachine('office', true, [login])];
+  expect(resolveLogicalAccounts(page)[0]).toMatchObject({ canRoute: true, needsRelogin: false, onlineMachines: ['office'], refreshLoginId: 'local' });
+});
+
+test('logical_accounts takes precedence and a restricted selector cannot import another member’s quota or slot', () => {
+  const page = buildRealisticMultiPoolFixture(0);
+  const first = page.accounts[0]!;
+  const usage = [{ window: 'Current week (all models)', used: .78, resets_at: null, at: new Date().toISOString() }];
+  page.accounts = [{ ...first, id: 'a', status: { ...first.status!, usage: [] } }];
+  page.machines = ['b', 'c'].map(id => makePermMachine(id, true, [
+    makeMachineLogin(id, { id, executor: first.executor, route_label: 'office' }),
+  ]));
+  page.pool_logins = [];
+  page.login_groups = [['a','b','c']];
+  page.logical_accounts = ['a','b','c'].map(id => ({
+    key: id, slot_key: id, fallback_slot_keys: [], member_login_ids: [id], name: id,
+    executor: first.executor, account_label: null, plan_label: null, route: id === 'a' ? null : 'office',
+    identity_mixed: false, identity_verified: false, has_central_account: id === 'a',
+    covered_machines: id === 'a' ? [] : [id], covered_pools: [], standing: 'usable', can_route: true,
+    needs_relogin: false, resting: false, rest_until: null, primary_quota_window: null,
+    usage, telemetry: null, refresh_login_id: id,
+  }));
+  page.dispatch_slots = { standard: { p1: [], p2: [], off: ['a', 'c'] } };
+  const all = resolveLogicalAccounts(page);
+  const chip = collectQuotaLogins(page);
+  const allowed = resolveLogicalAccounts(page, { allowedLoginIds: new Set(['b']) });
+  for (const rows of [all, chip, allowed]) {
+    const slots = effectiveSlots(rows, page, 'standard');
+    expect(rows.map(row => [row.memberLoginIds, slotOf(slots, row.slotKey), row.usage[0]?.used]))
+      .toEqual(rows === allowed ? [[['b'], 'p2', .78]] : [[['a'], 'off', .78], [['b'], 'p2', .78], [['c'], 'off', .78]]);
+  }
+  expect(chip[1]?.sevenDay?.used).toBe(.78);
+  expect(allowed[0]?.identityVerified).toBe(false);
+  page.logical_accounts = [{ ...page.logical_accounts[0]!, member_login_ids: ['a', 'b'], identity_verified: true }];
+  const partial = resolveLogicalAccounts(page, {
+    allowedLoginIds: new Set(['b']), usageByAccount: new Map([['b', usage]]),
+  });
+  expect(partial[0]).toMatchObject({ memberLoginIds: ['b'], usage: [], refreshLoginId: 'b' });
 });

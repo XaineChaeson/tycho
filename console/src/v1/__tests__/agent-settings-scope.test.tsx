@@ -19,7 +19,7 @@ function openAgent(options: {priority?: string[]; stale?: string; offline?: numb
     if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', placement_mode:options.priority ? 'machine' : 'host', placement_machines:options.priority, router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
       sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
       category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
-    if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
+    if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), login_groups:[members.flatMap(m=>m.logins.map(l=>l.id))], dispatch_slots:slots};
     if (call.path === '/api/machines') return {machines:members.map((m,i)=>({...m,node:{...m.node, connected:i !== options.offline}})),pools:[],invites:[]};
     if (call.path.includes('/leads')) return {leads:[{id:'lead-a',name:'研究分管',charter:'研究',router_account:options.stale,state:'active',wiki_prefixes:['alpha/'],placement_mode:'host',placement_machines:[],offline_policy:'queue',grants_override:null,active_tasks:0}]};
     if (call.path.endsWith('/groups')) return {bindings:[],discovered:[],projects:[]};

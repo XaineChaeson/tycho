@@ -159,6 +159,10 @@ Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 
 
 - **桌面端设备身份与逐消息来源**（`service/ledger-desktop-store.ts`、`service/desktop-devices.ts`、`service/http-desktop-device.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。落账 v72 `desktop_client`（`desktop_no_rebind` 防复活）、`message/input.origin_json`（仅 `NULL` 只读回退旧 `change`）与 `task.machine_uid`。按「系统用户×Origin」持密（Win 用 DPAPI），重连与特权接口验 HMAC `proof`；撤销归 `manage_console_sessions` 安全卡，同事务吊销会话与节点令牌（`403 DEVICE_REVOKED`）且须重置重配，并暴露按 `machine_uid` 查/撤钩子；禁绑池节点与覆盖绑定。托管节点隔离在 `desktop-nodes/<hostHash>`，绝不误停独立 CLI/他机节点，仅 401/403 清自有令牌。`create_task(run_on_origin)` 在默认机前按受信任来源核实当前桌面权限与授权，拒未授权/混源/失效且不回退，不影响独立 CLI。
 
+## 账号与离线设备
+
+账号、额度和槽位按执行器、核实的所有者、订阅组织与规范线路匹配。仅已核实同源的网关指纹允许跨别名，官方钱包独立。邮箱、余额、重置时刻、线路名均不能单独作为证据。混登或未知身份单列。成员授权、并发和原机约束仍逐登录核对。 常驻机行与版本表按登记 UID 互通。接替和退役共用原预览、确认与幂等提交。登录撤销后同步刷新账号、额度和机器视图，不清除历史轮次。
+
 ## 升级空间预算
 
 账本 72、节点协议 7 不变。独立 CLI 按次临时读取，服务、轮询和安装器不触发。聚合读数缺少逐文件身份，不能拆分分配量或叠加进逐件样本。每次只接受一台机器的一份盘点，同一用途只落一个卷。按卷和文件号合并硬链接，归档成员只参与内容覆盖，摘要相同不证明恢复链齐全。输出仅有用途、时点、版本、原因和数值等白名单信息。未知不折为零。
