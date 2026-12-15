@@ -19,6 +19,8 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 **Team, dispatch and history.** In the foreground, the team view requests a refresh on the next frame after a change. Long dispatch lists and swimlanes render rows near the viewport. The host batches placement and report queries for past runs. Fewer queries may leave full page load time unchanged.
 
+**Find a task on your phone.** The dispatch list places status and quick actions below each title. The timeline ruler stays visible as you scroll through lanes. In a long history, swipe the selector below the status to choose a round.
+
 **Quick actions.** Losing access or changing scope closes pending confirmations. A submitted action may still take effect. Reopen the task and check the receipt before retrying.
 
 Upgrading from v1.7.1 requires no migration. [Keep new writes during an upgrade or rollback](/tycho/en/how/operate-host/#patch-172).

@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The team view refreshes sooner in the foreground. Long dispatch lists and swimlanes render nearby rows, and opening task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
+[v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The foreground team view requests updates sooner. On phones, dispatch titles sit above quick actions. Long round selectors scroll horizontally, and task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
 
 [v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
 

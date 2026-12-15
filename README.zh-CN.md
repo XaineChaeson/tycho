@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-[v1.7.2](https://xainechaeson.github.io/tycho/zh/notes/releases/#v172) 团队页在前台更早刷新。派发长列表和泳道按可见区域加载行，打开任务历史时主机减少重复查询。从 v1.7.1 升级无需迁移账本。
+[v1.7.2](https://xainechaeson.github.io/tycho/zh/notes/releases/#v172) 团队页在前台更早请求刷新。手机派发列表把标题和操作分行显示，长历史的轮次栏可以左右滑动。主机减少了读取历史时的重复查询。从 v1.7.1 升级无需迁移账本。
 
 [v1.7.1](https://xainechaeson.github.io/tycho/zh/notes/releases/#v171) 打开任务列表和长线程详情时，主机会减少重复查询。从 v1.7.0 升级无需迁移账本，桌面端继续使用 0.2.6。
 
