@@ -779,7 +779,7 @@ status: draft
       }, USER);
       ledger.queueTask(followup.id, USER);
       ledger.scheduleWake(followup.id, new Date(nowDate.getTime() + 60 * 60_000), USER,
-        s('等灰度部署积累一小时样本。', 'Collect one hour of canary traffic.'));
+        s('等灰度流量积累一小时后复查重试率', 'Recheck retries after an hour of canary traffic'));
     });
 
     // Give the quota popover a real cooldown without inventing a usage window.

@@ -1,3 +1,6 @@
+import { useNodeWaitRequest } from './node-wait-request';
+import { NodeWaitContext } from '../work/node-wait-options';
+import { nodeWaitTargets } from '../work/task-wait';
 import { ConversationTranscript } from './conversation-transcript';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -193,10 +196,10 @@ function AgentConversation() {
 
   useEffect(() => () => live.focusOn(null), [live]);
 
-  const { data: listing } = useQuery(tasksQuery);
+  const { data: listing, error: listError } = useQuery(tasksQuery);
   const { data: approvals } = useQuery(approvalsQuery);
   const { data: serviceState } = useQuery(stateQuery);
-  const { data: accountsPage } = useQuery({ ...accountsQuery, enabled: Boolean(selectedTaskId), retry: false });
+
 
   const liveTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -206,6 +209,11 @@ function AgentConversation() {
     return map;
   }, [listing?.tasks, listing?.children]);
 
+  const blocked = Array.from(liveTasks.values()).some(task => task.project_id === agentId
+    && (!activeLeadId || task.lead_id === activeLeadId) && nodeWaitTargets(task).length);
+  const accounts = useQuery({ ...accountsQuery, enabled: !!selectedTaskId || blocked,
+    refetchInterval: selectedTaskId ? accountsQuery.refetchInterval : false, retry: false });
+  const accountsPage = accounts.isSuccess ? accounts.data : undefined;
   const projectApprovals = useMemo(() => (approvals ?? [])
     .filter(card => card.project_id === undefined || card.project_id === agentId)
     .map(card => {
@@ -473,19 +481,27 @@ function AgentConversation() {
     if (!live.addAttachment(file, activeLeadId, shownSegment)) throw new Error(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
     const focus = live.getState().focus;
     if (focus?.project !== agentId || (focus.lead ?? null) !== activeLeadId || focus.segment !== shownSegment) return;
+    focusDraft();
+  }
+
+  function focusDraft() {
     if (companionSheetOpen) {
       focusAfterRail.current = true;
       setRailChoice(false);
-      return;
-    }
-    setFocusSignal(value => value + 1);
+    } else setFocusSignal(value => value + 1);
   }
 
+  const requestWritable = writable && focused && !archived && !meta.error && !listError && accounts.isSuccess && sending === null;
+  const request = useNodeWaitRequest(requestWritable, () => {
+    if (selectedTaskId) selectTask(null);
+    focusDraft();
+  });
   const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
     onClose={closeCompanion} />;
 
   return (
+    <NodeWaitContext.Provider value={{ page: accountsPage, denied: !!listError || accounts.isError, lead: activeLeadId, writable: requestWritable, request }}>
     <FileReferenceTarget project={agentId} attachments={attachments} focus={() => setFocusSignal(n => n + 1)} onAttach={focused && writable && !archived && sending === null ? attachFile : undefined} onError={live.showError}>
     <FileReferenceHandoff project={agentId} ready={focused && Boolean(meta.data)} />
     <div
@@ -832,5 +848,6 @@ function AgentConversation() {
       />
     </div>
     </FileReferenceTarget>
+    </NodeWaitContext.Provider>
   );
 }
