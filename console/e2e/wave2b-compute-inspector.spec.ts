@@ -116,7 +116,7 @@ test('node follow binds the confirmation to the linked machine on touch and desk
   try {
     const [line] = await once(createInterface({ input: service.stdout }), 'line');
     const stage = JSON.parse(line);
-    const context = await browser.newContext({ locale: 'zh-CN', reducedMotion: 'reduce' });
+    const context = await browser.newContext({ locale: 'zh-CN', reducedMotion: 'reduce', hasTouch: true });
     const login = await context.newPage();
     await authenticate(login, stage);
     await login.close();
@@ -159,6 +159,7 @@ test('node follow binds the confirmation to the linked machine on touch and desk
         const capture = async (name:string) => {
           if (process.env.TYCHO_SHOTS) await page.screenshot({path:join(process.env.TYCHO_SHOTS,`node-${theme}-${width}-${name}.png`),animations:'disabled'});
         };
+        expect(await action.evaluate(el=>el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
         await capture('list');
         await action.click();
         const dialog = page.getByRole('dialog',{name:/升级.*east/});

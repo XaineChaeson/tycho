@@ -771,10 +771,14 @@ try {
     }
     ledger.setProjectName(neighbour, '排期协作', USER);
     ledger.queueTask(wave2.cardId, USER);
-    const inspection = await launched(wave2.cardId);
-    remote.runOf(inspection.id).stdout = said('正在读取发布窗口内的请求采样，按切换前后分组。')
-      + toolCall('latency-1', 'Read', { file_path: 'observations/release-window.json' }) + toolDone('latency-1')
-      + toolCall('latency-2', 'Bash', { command: 'node scripts/summarize-latency.mjs --window release' });
+    const inspection = process.env.TYCHO_WAIT_STAGE === '1' ? null : await launched(wave2.cardId);
+    if (!inspection) {
+      ledger.scheduleWake(wave2.cardId, new Date('2032-01-01T16:30:00Z'), USER, '等低峰窗口复查请求延迟');
+    } else {
+      remote.runOf(inspection.id).stdout = said('正在读取发布窗口内的请求采样，按切换前后分组。')
+        + toolCall('latency-1', 'Read', { file_path: 'observations/release-window.json' }) + toolDone('latency-1')
+        + toolCall('latency-2', 'Bash', { command: 'node scripts/summarize-latency.mjs --window release' });
+    }
     // The fake Router holds this owner's turn. Send the same read-only tool call it normally
     // makes after the test browser has subscribed, through the real Host HTTP and SSE paths.
     createInterface({ input: process.stdin }).on('line', async (line) => {
@@ -800,7 +804,7 @@ try {
       if (!result.ok) throw new Error(`值班工具返回 ${result.status}`);
       const reply = await result.json() as { isError?: boolean; content: { text: string }[] };
       if (reply.isError) throw new Error('值班工具调用被拒绝');
-      if (wave2.traceLead && !leadId) {
+      if (inspection && wave2.traceLead && !leadId) {
         // Feed the same public result through the native Worker's event reader.
         remote.runOf(inspection.id).stdout += toolDone('latency-2') + said('开始做')
           + toolCall('trace-list', 'list_tasks')

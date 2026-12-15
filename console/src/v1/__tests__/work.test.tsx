@@ -630,3 +630,17 @@ test('Wave 2F anchors waiting_person exception branch beneath the blocked stage 
   expect(inspector.querySelector('[data-stage="running"]')).toHaveAttribute('data-stage-status', 'blocked');
   expect(inspector.querySelector('[data-stage="done"]')).toHaveAttribute('data-stage-status', 'upcoming');
 });
+
+test('a rejected detail read never enables actions from a cached appointment or renders the backend error', async () => {
+  const timer = makeWorkTask('denied', '在低峰复查', 'waiting_timer', { wake_at: '2032-01-01T19:00:00Z' });
+  const { calls } = open('#/agents/p1/work?task=denied', ({ path }) => {
+    if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [timer] };
+    if (path === '/api/tasks/denied') throw refusal('token=private /home/operator', 403);
+    return undefined;
+  });
+  expect(await screen.findByText('无权查看或操作此线程')).toBeVisible();
+  expect(screen.queryByText(/private/)).toBeNull();
+  expect(screen.queryByRole('textbox', { name: /补充指令/ })).toBeNull();
+  expect(calls.filter(call => call.method === 'POST' && call.path.includes('/denied'))).toHaveLength(0);
+});
