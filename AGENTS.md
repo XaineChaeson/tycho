@@ -29,11 +29,11 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 项目列表单次共读机器与登录，逐项目核授权，侧栏不读机器。负责人与工具共用 router-binding.ts 和 resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实零副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。[登录与交互](docs/design/maintenance-contracts.md#组合交付细则)
+- 项目列表单次共读机器与登录，逐项目核授权，侧栏不读机器。团队按人统计负载，路由授权现读，显式映射；项目更新含 leads，前台首帧直刷、在途回读合并。负责人与工具共用 router-binding.ts 和 resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实零副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。[登录与交互](docs/design/maintenance-contracts.md#组合交付细则)
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- 派发与线程共用图、泳道、列表，按父子与复核绑定连线。列表按首份正式数据定序，仍有旧行可读时才暂存新项。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
+- 派发与线程共用三视图、`execution-tasks.ts` 单次筛选定序与流式虚拟滚动，按父子复核连线，任务详情历史轮次批量投影放置与报告且零跨请求缓存，撤权清缓存并保留 WP1 续跑版本校验。列表按首份正式数据定序，仍有旧行可读时才暂存新项。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
 - **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
