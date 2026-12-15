@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test('node version waits, exact destinations, restrictions and recovery', async ({ browser }) => {
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
@@ -109,15 +109,20 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     const detail = page.locator('[data-slot=v1-work-inspector]');
     await expect(detail).toContainText('1.7.1 → 1.7.2');
     await shot('thread');
-    await detail.getByRole('link',{name:/edge-a/}).click();
+    async function readRegistration(link: Locator) {
+      const response = page.waitForResponse(r => r.url().endsWith('/api/machines'));
+      await link.click();
+      expect((await response).ok()).toBe(true);
+    }
+    await readRegistration(detail.getByRole('link',{name:/edge-a/}));
     await expect(page.locator('[data-link-target]')).toHaveAttribute('data-machine-id','edge-a');
     const destination = page.locator('[data-slot=node-version-destination]');
     await expect(destination).toContainText('edge-a');
-    await destination.getByRole('button',{name:'重新核实版本'}).click();
+    await readRegistration(destination.getByRole('button',{name:'重新核实版本'}));
     await expect(destination).toContainText('等 2 轮结束');
     await shot('machine');
     await page.goto(chat);
-    await rail.getByRole('link',{name:/edge-b/}).first().click();
+    await readRegistration(rail.getByRole('link',{name:/edge-b/}).first());
     await expect(page.locator('[data-link-target]')).toHaveAttribute('data-machine-id','edge-b');
     await expect(destination).toContainText('自动跟版已关');
     await expect(destination).not.toContainText('secret');
@@ -133,7 +138,7 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(input).toHaveValue('保留手写内容');
     await input.fill('');
     mode = 'replaced';
-    await receipt.getByRole('link',{name:/edge-a/}).click();
+    await readRegistration(receipt.getByRole('link',{name:/edge-a/}));
     await expect(page.getByText(/原机器登记已变化/)).toBeVisible();
     await expect(page.locator('[data-link-target]')).toHaveCount(0);
     await page.goto(chat);

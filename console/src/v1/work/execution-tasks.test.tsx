@@ -818,7 +818,7 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
           return { tasks: [task], children: [] };
         }
         if (call.path === '/api/tasks/t-det-sec') {
-          if (detailStatus === 403) throw refusal('该任务详情已撤销访问权限', 403);
+          if (detailStatus === 403) throw refusal('该任务详情已撤销访问权限 /private/token=secret', 403);
           return makeTaskPage(task, '仅授权可见的详情正文');
         }
         return undefined;
@@ -833,7 +833,8 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
       detailStatus = 403;
       await act(async () => shellStream().emit('changed', {}));
 
-      await screen.findByText('该任务详情已撤销访问权限');
+      await screen.findByText('无权查看或操作此线程');
+      expect(screen.queryByText(/token=secret/)).not.toBeInTheDocument();
       expect(screen.queryByText('仅授权可见的详情正文')).not.toBeInTheDocument();
       expect(screen.queryByPlaceholderText(/补充|追问|输入/)).not.toBeInTheDocument();
       expect(document.querySelector('[data-slot="v1-dispatch-inspector"]')).toBeNull();
@@ -1118,7 +1119,7 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
       expect(screen.queryByText('敏感任务摘要正文')).not.toBeInTheDocument();
       expect(screen.queryByText('排队中的私密补充')).not.toBeInTheDocument();
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent('访问权限已撤销');
+    expect(await screen.findByRole('alert')).toHaveTextContent('无权查看或操作此线程');
   });
 
   test('Agent Worklines archive confirmation clears old title/error on 403/401 SSE refresh, blocks stale POST, ignores re-auth, and clears on scope switch', async () => {
