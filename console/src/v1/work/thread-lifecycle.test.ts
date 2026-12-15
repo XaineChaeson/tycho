@@ -357,7 +357,7 @@ test('queued cards and the detail branch share the recorded reason and prefer co
   expect(deriveTaskMicroProjection(task, copy).owner).toBe(reason);
   expect(deriveThreadLifecycle(task, [], undefined, copy).branch?.reason).toBe(reason);
   const outdated = { ...task, waiting: { ...task.waiting!, outdated: ['XaineMBPM5.local'] } };
-  expect(deriveTaskMicroProjection(outdated, copy).owner).toContain('升级到与主机同一版');
+  expect(deriveTaskMicroProjection(outdated, copy)).toMatchObject({ stage: '等待节点升级', owner: 'XaineMBPM5.local' });
   const ordinary = makeTask({ state: 'queued', reason: ' ', waiting: { rest: null, full: [], no_machine: [] } });
   expect(deriveTaskMicroProjection(ordinary, copy).owner).toBe('等派发');
   expect(deriveThreadLifecycle(ordinary, [], undefined, copy).branch).toBeNull();
@@ -429,4 +429,18 @@ test('unrecognized task states and unsafe technical reasons cannot claim a resul
   const queued = makeTask({ state: 'queued', reason: 'TypeError: /private/settings' });
   expect(deriveTaskMicroProjection(queued, copy).owner).toBe('原因已隐藏');
   expect(deriveThreadLifecycle(queued, [], undefined, copy).branch?.openDiag).toBe(true);
+});
+
+test('only current admission evidence identifies a node version hold', () => {
+  const waiting = { rest: null, full: [], no_machine: [], outdated: ['lab-a', 'lab-a', 'lab-b'] };
+  const task = makeTask({ state: 'queued', waiting, reason: '等待机器换到主机版本' });
+  const micro = (patch: Partial<Task>) => deriveTaskMicroProjection({ ...task, ...patch }, copy);
+  expect(micro({}).stage).toBe('等待节点升级');
+  expect(micro({}).owner?.match(/lab-a/g)).toHaveLength(1);
+  expect(deriveThreadLifecycle(task, [], undefined, copy).branch?.title).toBe('等待节点升级');
+  expect(deriveBallOwner(task, null, undefined, copy).label).toBe('等待节点升级');
+  expect(micro({ waiting: null }).owner).not.toContain('换到主机版本');
+  expect(micro({ state: 'running' }).stage).toBe('执行中');
+  expect(micro({ waiting: { ...waiting, outdated: [] } }).stage).toBe('排队');
+  expect(micro({ waiting: { ...waiting, outdated: ['bad/token=secret'] } }).owner).not.toContain('secret');
 });

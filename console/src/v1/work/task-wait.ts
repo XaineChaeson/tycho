@@ -36,6 +36,12 @@ export function publicWaitText(value?: string | null): string | null {
   return text;
 }
 
+export function versionTargets(task: Task): string[] {
+  if (task.state !== 'queued' || wakeInstant(task.wake_at) !== null) return [];
+  const ids = task.waiting?.outdated;
+  return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string' && id.trim()))] : [];
+}
+
 export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroProjection | null {
   const wait = (stage: string, owner: string | null = null, tone: TaskMicroProjection['tone'] = 'waiting') => ({ stage, owner, tone });
   switch (task.state) {
@@ -58,14 +64,21 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
           at <= now ? copy('wait.pending') : copy('wait.retryAfter', { time: localTime(at) }));
       }
       const w = task.waiting;
+      const targets = versionTargets(task);
+      if (targets.length) {
+        const names = targets.map(publicWaitText).filter(Boolean);
+        return wait(copy('version.blocked'), names.length ? names.join(', ') : copy('version.unknown'));
+      }
       if (w?.source_offline) return wait(copy('wait.offline'), copy('wait.reconnect'));
       if (w?.rejected?.length || w?.missing_credentials?.length) return wait(copy('wait.login'), copy('wait.check'), 'failed');
       const waiting = w && { ...w, full: w.full ?? [], no_machine: w.no_machine ?? [] };
-      const reason = publicWaitText(queuedWaitReason({ waiting, reason: publicWaitText(task.reason) }, now));
+      // A previous admission attempt may remain in reason after the live block clears.
+      const recorded = task.reason === '等待机器换到主机版本' ? null : task.reason; // i18n-ignore
+      const reason = publicWaitText(queuedWaitReason({ waiting, reason: publicWaitText(recorded) }, now));
       if (w?.full?.length && !w.outdated?.length && !w.output_waiting?.length && !w.rest) {
         return wait(copy('stage.queued'), copy('wait.slot'));
       }
-      if (!reason && typeof task.reason === 'string' && task.reason.trim()) return wait(copy('stage.queued'), copy('wait.hidden'));
+      if (!reason && typeof recorded === 'string' && recorded.trim()) return wait(copy('stage.queued'), copy('wait.hidden'));
       return wait(copy('stage.queued'), reason ?? copy('micro.queued'), reason ? 'waiting' : 'ended');
     }
     case 'held':

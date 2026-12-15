@@ -32,6 +32,8 @@ import {
   V1ConfirmDialog,
   V1SectionLabel,
 } from './primitives.tsx';
+import { VersionOptions } from './work/version-options';
+import { versionTargets } from './work/task-wait';
 import { dispatchDiagnosticsQuery } from './queries.ts';
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
@@ -593,6 +595,11 @@ function Detail({
           }}
         />
 
+        {task && taskDetail.isSuccess && versionTargets(task).length > 0 && (
+          <div className="max-h-[25vh] overflow-y-auto border-b border-[var(--border-subtle)] px-3.5 py-1.5">
+            <VersionOptions task={task} page={accountsPage} />
+          </div>
+        )}
         {taskDetail.error && <p role="alert" className="p-3 text-xs">{copy(taskDetail.data ? 'wait.failed' : 'wait.unavailable')}</p>}
         {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
 

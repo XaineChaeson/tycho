@@ -1,0 +1,158 @@
+// Keep version-blocked tasks actionable without turning a stale machine name into authority.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+
+test('node version waits, exact destinations, restrictions and recovery', async ({ browser }) => {
+  const child = spawn(process.execPath, ['tests/console-stage.ts'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAIT_STAGE: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  try {
+    let stage: { url: string; login: string; wave2: { chatId: string; cardId: string } } | undefined;
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith('{')) { stage = JSON.parse(line); break; }
+    }
+    if (!stage) throw new Error('隔离服务未就绪');
+    const { chatId, cardId } = stage.wave2;
+    const page = await browser.newPage({ baseURL: stage.url, timezoneId: 'Asia/Shanghai',
+      viewport: { width: 1920, height: 1080 }, colorScheme: 'light', reducedMotion: 'reduce' });
+    let mode = 'blocked';
+    const reads = { list: 0, machines: 0, detail: 0, writes: 0 };
+    const shot = async (name: string) => {
+      if (process.env.TYCHO_VERSION_SHOTS) await page.screenshot({ path: join(process.env.TYCHO_VERSION_SHOTS, name + '.png'), animations: 'disabled' });
+    };
+    page.on('request', req => {
+      if (req.method() !== 'GET' && /\/api\/(tasks|machines|projects)\//.test(req.url())) reads.writes++;
+    });
+    const queued = (i: number) => ({
+      state: mode === 'recovered' ? 'running' : 'queued', reason: null, wake_at: null,
+      login_id: i === 2 ? 'locked' : null, source: i === 1 ? { pinned: {kind: 'folder'} } : null,
+      machine_id: i === 4 ? 'edge-b' : null, resumable: i === 3, latest_run: null,
+      waiting: mode === 'recovered' ? null : {full: [], rest: null, no_machine: [], outdated: [i < 3 ? 'edge-a' : 'edge-b']},
+    });
+    await page.route('**/api/machines', async route => {
+      reads.machines++;
+      if (mode === 'denied') return route.fulfill({status:403,json:{error:'token=secret'}});
+      const response = await route.fetch(), data = await response.json();
+      data.host_version = mode === 'legacy' ? undefined : '1.7.2';
+      data.machines = ['edge-a', 'edge-b'].map((id, i) => ({
+        id, host:id, uid: (mode === 'replaced' ? 'new-' : 'registered-') + id, note:null, logins:[], active_runs:0,
+        node:{ connected:true, ephemeral:false, auto_update:mode === 'legacy' ? undefined : !i, reported_runs:0, reported_unknown:0,
+          release:mode === 'legacy' ? null : {version: i ? '1.6.9' : '1.7.1', upgrade: i
+            ? {target:'1.7.2',state:'failed',detail:'Error: /private token=secret'}
+            : {target:'1.7.2',state:'waiting',detail:'等 2 轮跑完后换到 1.7.2'}}},
+      }));
+      await route.fulfill({response,json:data});
+    });
+    await page.route('**/api/tasks?top=1', async route => {
+      reads.list++;
+      const response = await route.fetch(), listing = await response.json();
+      const original = listing.tasks.find((t: {id:string}) => t.id === cardId);
+      Object.assign(original, queued(0), { summary:{leaf:true,dot:queued(0).state} });
+      for (const [i, title] of ['校验归档工作目录', '重算统计记录', '续核导入进度', '整理月度交接说明',
+        '汇总日报', '复核请求样本', '检查离线报表', '核对值班名单'].entries()) {
+        const props = i < 4 ? queued(i + 1) : {state:'running', waiting:null};
+        listing.tasks.push({...original, id:'demo-'+i, title, ...props, summary:{leaf:true,dot:props.state}});
+      }
+      await route.fulfill({response,json:listing});
+    });
+    await page.route('**/api/tasks/' + cardId, async route => {
+      reads.detail++;
+      if (mode === 'expired') return route.fulfill({status:403,json:{error:'token=secret'}});
+      const response = await route.fetch(), data = await response.json();
+      Object.assign(data.task, queued(0));
+      await route.fulfill({response,json:data});
+    });
+    await page.goto(stage.login);
+    await page.getByRole('button', {name:'进入'}).click();
+    await expect(page.getByRole('heading', {name:'派发态势',exact:true})).toBeVisible();
+    const chat = '/#/agents/' + chatId + '/chat';
+    await page.goto(chat);
+    const rail = page.locator('[data-slot=v1-chat-companion]');
+    const receipt = page.locator('[data-slot=v1-chat-receipt-cards]').filter({has:page.locator('[data-task-open="'+cardId+'"]')});
+    const item = rail.locator('[data-slot=v1-companion-work-item]').filter({has:page.locator('[data-task-open="'+cardId+'"]')});
+    await expect(rail.locator('[data-task-open]')).toHaveCount(9);
+    await expect(receipt).toBeVisible();
+    await page.evaluate(()=>document.fonts.ready);
+    await expect(item).toContainText('1.7.1 → 1.7.2');
+    await shot('nine');
+    await expect(rail.getByText('等待节点升级', {exact:true})).toHaveCount(5);
+    await expect(receipt).toContainText('等待节点升级');
+    await expect(rail.getByText(/执行中 ·/)).toHaveCount(4);
+    await expect(rail).not.toContainText('secret');
+    await expect(item).toContainText('1.7.1 → 1.7.2');
+    await expect(item).toContainText('等 2 轮结束');
+    await expect(rail.getByRole('link',{name:/edge-a/})).toHaveCount(3);
+    await expect(rail.getByRole('link',{name:/edge-b/})).toHaveCount(2);
+    await expect(rail).toContainText('固定目录');
+    await expect(rail).toContainText('指定登录');
+    await expect(rail).toContainText('原会话');
+    await expect(rail).toContainText('已固定机器');
+    await expect(rail.getByRole('button',{name:'拟改派请求'})).toHaveCount(1);
+    expect(reads.detail).toBe(0);
+    console.log('nine ready', reads);
+    await item.locator('[data-task-open]').press('Enter');
+    const detail = page.locator('[data-slot=v1-work-inspector]');
+    await expect(detail).toContainText('1.7.1 → 1.7.2');
+    await shot('thread');
+    await detail.getByRole('link',{name:/edge-a/}).click();
+    await expect(page.locator('[data-link-target]')).toHaveAttribute('data-machine-id','edge-a');
+    const destination = page.locator('[data-slot=node-version-destination]');
+    await expect(destination).toContainText('edge-a');
+    await destination.getByRole('button',{name:'重新核实版本'}).click();
+    await expect(destination).toContainText('等 2 轮结束');
+    await shot('machine');
+    await page.goto(chat);
+    await rail.getByRole('link',{name:/edge-b/}).first().click();
+    await expect(page.locator('[data-link-target]')).toHaveAttribute('data-machine-id','edge-b');
+    await expect(destination).toContainText('自动跟版已关');
+    await expect(destination).not.toContainText('secret');
+    await page.goto(chat);
+    await item.getByRole('button',{name:'拟改派请求'}).click();
+    const input = page.locator('[data-slot=v1-chat-composer] textarea');
+    await expect(input).toHaveValue(/请核实所附任务/);
+    await expect(input).toBeFocused();
+    await shot('request');
+    await input.fill('');
+    mode = 'replaced';
+    await receipt.getByRole('link',{name:/edge-a/}).click();
+    await expect(page.getByText(/原机器登记已变化/)).toBeVisible();
+    await expect(page.locator('[data-link-target]')).toHaveCount(0);
+    await page.goto(chat);
+    mode = 'expired';
+    await item.getByRole('button',{name:'拟改派请求'}).click();
+    await expect(item).toContainText('任务或权限已变');
+    await expect(input).toHaveValue('');
+    mode = 'legacy';
+    await page.reload();
+    await expect(item).toContainText('自动跟版未知');
+    await expect(item).toContainText('缺少版本报告');
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.setViewportSize({width:1024,height:768});
+    await shot('legacy');
+    mode = 'denied';
+    await page.reload();
+    await expect(item).toContainText('无权读取机器');
+    await expect(item.locator('a')).toHaveCount(0);
+    await expect(item).not.toContainText('secret');
+    await shot('denied');
+    mode = 'recovered';
+    await page.reload();
+    await expect(rail.getByText(/执行中 ·/)).toHaveCount(9);
+    await expect(receipt).toContainText('执行中');
+    await expect(page.locator('[data-slot=version-options]')).toHaveCount(0);
+    await shot('recovered');
+    expect(reads.writes).toBe(0);
+    console.log('version actions', reads);
+    await page.close();
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null) await once(child, 'exit');
+  }
+});
+
+

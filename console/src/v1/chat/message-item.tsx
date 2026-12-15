@@ -1,3 +1,6 @@
+import { VersionOptions } from '../work/version-options';
+import { versionTargets } from '../work/task-wait';
+import { useWorkCopy } from '../work/work-copy';
 import { RouterReceipt } from './router-receipt';
 import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
 import { attachmentReferenceId } from '@/lib/file-reference';
@@ -261,6 +264,7 @@ export function V1MessageItem({
   empty,
 }: V1MessageItemProps) {
   const { locale, t } = useI18n();
+  const copy = useWorkCopy();
 
   switch (item.kind) {
     case 'empty':
@@ -421,7 +425,8 @@ export function V1MessageItem({
             const state = live?.state ?? cap.state;
             const dotState = live?.summary?.dot ?? state;
             const title = live?.title || cap.title;
-            const rawSummary = live?.latest_run?.receipt?.summary;
+            const blocked = live && live.project_id === agentId && versionTargets(live).length > 0;
+            const rawSummary = blocked ? null : live?.latest_run?.receipt?.summary;
             const summaryText = rawSummary ? stripMarkdownToPreview(rawSummary) : '';
             const executor = live?.assignment?.executor ?? live?.latest_run?.executor ?? null;
             const machine = live?.assignment?.machine_name ?? null;
@@ -433,13 +438,13 @@ export function V1MessageItem({
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--fg-primary)]">
                     {humanizeDisplayPath(title)}
                   </span>
-                  {executor ? (
+                  {executor && !blocked ? (
                     <span className="hidden font-mono text-[10.5px] text-[var(--fg-tertiary)] sm:inline">
                       {executor}{machine ? ` · ${machine}` : ''}
                     </span>
                   ) : null}
-                  <V1Badge tone={state === 'running' ? 'running' : state === 'done' ? 'success' : state === 'held' || state === 'ready' || state === 'waiting_person' ? 'waiting' : 'neutral'}>
-                    {taskStateLabel(state, locale)}
+                  <V1Badge tone={blocked ? 'waiting' : state === 'running' ? 'running' : state === 'done' ? 'success' : state === 'held' || state === 'ready' || state === 'waiting_person' ? 'waiting' : 'neutral'}>
+                    {blocked ? copy('version.blocked') : taskStateLabel(state, locale)}
                   </V1Badge>
                 </div>
                 {summaryText ? (
@@ -450,6 +455,12 @@ export function V1MessageItem({
               </div>
             );
 
+            if (blocked) return <div key={cap.id}>
+              {onSelectTask ? <button type="button" data-task-open={cap.id} className="block w-full cursor-pointer hover:bg-[var(--bg-hover)]"
+                onClick={() => onSelectTask(cap.id)}>{inner}</button>
+                : <Link to={`/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(cap.id)}`}>{inner}</Link>}
+              <div className="px-4 pb-2.5 sm:pl-9"><VersionOptions task={live} /></div>
+            </div>;
             if (onSelectTask) {
               return (
                 <button

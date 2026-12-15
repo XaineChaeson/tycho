@@ -31,7 +31,8 @@ import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
 import { useWakeBoundary } from '../work/use-wake-boundary';
-import { publicWaitText } from '../work/task-wait';
+import { VersionOptions } from '../work/version-options';
+import { publicWaitText, versionTargets } from '../work/task-wait';
 import { useWorkCopy } from '../work/work-copy';
 
 const COMPANION_TONE: Record<CockpitTone, string> = {
@@ -143,6 +144,7 @@ export function V1ChatCompanionRail({
   function renderWorkItem(task: Task, snoozed: boolean) {
     const selected = selectedTaskId === task.id;
     const waiting = ['waiting_timer', 'held', 'needs_verification', 'waiting_person', 'queued'].includes(task.state);
+    const version = versionTargets(task).length > 0;
     const elapsed = taskElapsed(task, Date.now());
     const micro = deriveTaskMicroProjection(task, copy);
     const rawIdentity = waiting ? null : publicWaitText(taskExecutionLabel(task));
@@ -154,7 +156,7 @@ export function V1ChatCompanionRail({
         key={task.id}
         data-slot="v1-companion-work-item"
         className={cn(
-          'group/item relative flex items-start gap-2 rounded-[var(--radius-v1-sm)] px-2.5 py-2 transition-colors duration-[75ms]',
+          'group/item relative flex flex-wrap items-start gap-x-2 rounded-[var(--radius-v1-sm)] px-2.5 py-2 transition-colors duration-[75ms]',
           selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
         )}
       >
@@ -179,7 +181,7 @@ export function V1ChatCompanionRail({
               <span className={cn('min-w-0 max-w-full font-medium [overflow-wrap:anywhere]', COMPANION_TONE[micro.tone])}>
                 {micro.stage}{micro.appointment ? <> · {micro.appointment.time.split(' ').map((part, i) => (
                   <Fragment key={i}>{i > 0 && ' '}<span className="whitespace-nowrap">{part}</span></Fragment>
-                ))}</> : micro.owner ? ` · ${micro.owner}` : ''}
+                ))}</> : !version && micro.owner ? ` · ${micro.owner}` : ''}
               </span>
               {micro.appointment && (
                 <span className="basis-full text-[var(--fg-secondary)] [overflow-wrap:anywhere]">
@@ -207,6 +209,7 @@ export function V1ChatCompanionRail({
         >
           {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
         </V1Button>
+        {version && <div className="basis-full pl-5"><VersionOptions task={task} /></div>}
       </div>
     );
   }
