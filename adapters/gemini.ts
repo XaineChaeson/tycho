@@ -657,6 +657,7 @@ export const geminiAdapter: Adapter = {
   lead: bridgeLead({
     managedHomeTag: 'gemini', bridge: 'router-gemini.ts',
     locateCommand: () => [geminiAdapter.probe!.command],
+    replyMode: 'legacy',
     parseLine: parseLeadStreamJson,
   }, ({ env, token, baseUrl }) => {
     const clean = Object.fromEntries(Object.entries(env)

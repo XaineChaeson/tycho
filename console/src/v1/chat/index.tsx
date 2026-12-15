@@ -262,7 +262,7 @@ function AgentConversation() {
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
     replying: rows.some(row => row.direction === 'out' && row.external_id === 'reply:' + turnId && row.final === 0 && row.text),
-    count: changes.get(turnId)?.steps?.count ?? 0,
+    count: Math.max(changes.get(turnId)?.steps?.count ?? 0, changes.get(turnId)?.process?.tool_count ?? 0),
     processCount: changes.get(turnId)?.process?.count ?? 0,
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
