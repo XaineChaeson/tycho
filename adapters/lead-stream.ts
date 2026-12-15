@@ -3,6 +3,8 @@
 // adapter-based usage/quota/cause extraction, and stdin user/steer lines.
 import type { Usage, NormalizedEvent } from './types.ts';
 
+export const INCOMPLETE_REPLY = '未收到完整答复，结果待核实';
+
 export type LeadUserContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };

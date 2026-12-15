@@ -377,6 +377,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       if (!nodes.supportsLeadTurns?.(args.machineId)) {
         return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: 'ACCESS_MODE_UNSUPPORTED：节点未声明支持托管负责人' };
       }
+      const phased = lead.replyMode === 'phased';
+      const supportsReply = () => !phased || nodes.reportedCapabilities?.(args.machineId)?.phased_reply === 1;
+      if (!supportsReply()) {
+        return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: '请升级托管节点，当前版本无法区分进度和答复' };
+      }
       const executionRequest: ExecutionRequestSnapshot = snapshot
         ? parseExecutionRequestSnapshot({ ...snapshot, origin: resolvedOrigin })
         : resolvedOrigin === 'external'
@@ -474,7 +479,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const { projectId, leadId, machineId, machineUid, spec } = args;
       const valid = () => {
         try {
-          if (!nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
+          if (!supportsReply() || !nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
         } catch { return false; }
         const placement = shouldHandle(projectId, leadId);
         if (placement.mode !== 'machine' || placement.machineUid !== machineUid || placement.machineId !== machineId ||
@@ -593,6 +598,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         let runningReplies = 0;
         const seqTracker = createContiguousSeqTracker<NodeLeadTurnProcessEvent>({ maxPending: LEAD_PROCESS_LIMITS.maxEventsPerTurn });
         const deliverEvents = (update?: NodeLeadTurnStatusResult, flush = false): boolean => {
+          if (phased && update?.phased_reply !== 1 && !flush) return false;
           const events = flush ? [] : (update?.events ?? []);
           const hasBatch = events.length > 0;
           const hasWindowMeta = update?.events_first_seq !== undefined || (update?.events_dropped ?? 0) > 0;
@@ -626,6 +632,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         // execution polling or alters the settled outcome.
         const settleTerminal = async (terminal: NodeLeadTurnStatusResult) => {
           const toolsAdmitted = admittedCount();
+          if (phased && terminal.state === 'completed' && (terminal.phased_reply !== 1 || !terminal.final_text?.trim())) {
+            terminal = { ...terminal, state: 'failed', result_unknown: true, error: '节点未确认完整答复，结果待核实' };
+          }
           const outcome = terminal.state === 'completed'
             ? (() => {
               const finalText = terminal.final_text ?? lastDraft;
@@ -742,7 +751,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           }
 
           const sawNewEvents = deliverEvents(status);
-          if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
+          if ((!phased || status.phased_reply === 1) && typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;
             args.onDraft(lastDraft);
           }
