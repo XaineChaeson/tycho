@@ -19,6 +19,21 @@ Live updates carry summaries. Opening the steps fetches saved results with redac
 
 Expand individual calls in a task’s live stream too. Errors, file changes and retries reported by the executor stay with the run. Switching models keeps you in the same topic or task thread.
 
+## Read formulas in replies
+
+Use `\(x_t\)` or `$x_t$` for inline math. Start a long formula on a new line. You can scroll sideways within the formula on narrow screens. The delimiters can also span several lines.
+
+```text
+First calculate the average amplitude over the last 20 days.
+\[
+Amp20=\frac{1}{20}\sum_{t=1}^{20} \left(\frac{High_t}{Low_t}-1\right)
+\]
+```
+
+You can also write `\[x_t^2\]` on one line, put `$$` on separate lines above and below the formula, or use a `math` code fence. Plain `[x_t]` stays text. Use inline code or a plain code block to show the source. Escape dollar signs in prices such as `\$5` and `\$10` to avoid pairing them as math delimiters.
+
+In Chinese, a closing parenthesis immediately before `**` and a Han character immediately after it can leave the asterisks visible. Move the parentheses outside the bold text, as in `**条件排序**（Conditional Sort）应用`, or add a space, as in `**条件排序（Conditional Sort）** 应用`.
+
 ## Check the topic before sending
 
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.

@@ -48,6 +48,8 @@ On a managed `tycho/thread/…` branch, commit in place and use `git push origin
 
 Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. If executor permissions are unconfirmed, check the account settings and the permissions on the target machine. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
 
+In chat replies, use `\(x_t\)` for inline math and put `\[x_t^2\]` on its own line for display math. Plain `[x_t]` stays text.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:

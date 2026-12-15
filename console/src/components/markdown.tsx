@@ -29,10 +29,11 @@ import { wikiTextSegments, type WikiLink } from '@/lib/wiki-link';
 import { slugifyWikiHeading } from '@shared/wiki.ts';
 
 import { ProjectFilePreview } from './project-file-preview';
+import { remarkTexDelimiters } from './remark-tex-delimiters';
 
 type HastElement = NonNullable<ExtraProps['node']>;
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkTexDelimiters];
 const Formula = lazy(() => import('./katex-formula'));
 
 const SAME_ORIGIN_PROJECT_IMAGE = /^\/api\/projects\/[^/]+\/files\/[^/]+\/raw(?:\?|$)/;
@@ -442,9 +443,11 @@ function ContextualTaskLinkified({ children }: { children: ReactNode }) {
 
 function ContextualInlineCode({ children, ...props }: ComponentProps<'code'>) {
   const { taskMap } = useContext(MarkdownRenderContext);
-  if (props.className?.split(/\s+/).includes('math-inline')) {
+  const classes = props.className?.split(/\s+/);
+  const display = classes?.includes('math-display');
+  if (display || classes?.includes('math-inline')) {
     const source = extractText(children);
-    return <Suspense fallback={<code>{source}</code>}><Formula source={source} /></Suspense>;
+    return <Suspense fallback={<code>{source}</code>}><Formula source={source} display={display} /></Suspense>;
   }
   return <InlineCode taskMap={taskMap} {...props}>{children}</InlineCode>;
 }
