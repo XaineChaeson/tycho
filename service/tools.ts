@@ -259,7 +259,7 @@ interface ToolOptions {
   // what its project grants.
   release?: (runId: string, chosen: ReleaseFile, ctx: Ctx) => { started: boolean; version: string };
   // Whether a machine is connected now (and optional command delivery for retire_pool_node).
-  nodes?: Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'send' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'refusesProtocol'>>;
+  nodes?: Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'send' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'refusesProtocol' | 'reportedOutput'>>;
   // What a machine last said about the version it runs, and this host's own version, for
   // list_machines (docs/design/nodes.md §1.4). Absent in a test that does not ask about it.
   nodeRelease?: { host: string; reported: (machineId: string) => NodeReleaseHeld | null };
@@ -1051,7 +1051,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'list_machines',
       description:
-        '列出本项目可用的机器，含在线状态、环境备注及临时机器状态。需要核对机器自有技能时传 include_local_skills。',
+        '列出本项目可用的机器，含在线状态、磁盘与输出余量、处理建议、环境备注及临时机器状态。需要核对机器自有技能时传 include_local_skills。',
       inputSchema: object({ include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' } }),
       run: (args, _ctx, here) => fleet.listMachines(here, args.include_local_skills === true),
     },

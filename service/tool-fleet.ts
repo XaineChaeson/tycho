@@ -1,3 +1,6 @@
+import { spaceProblems } from './node-space.ts';
+import { t } from '../shared/i18n.ts';
+import type { OutputCapacity } from '../shared/node-output.ts';
 // The fleet's two read tools: the machines one project may use and the pools it may draw on, with
 // the live facts each of them stands for — its rounds, the work not yet finished, the node's own
 // report and, for a spawned node, how its registration ended. Kept out of the tool table because
@@ -18,6 +21,7 @@ export interface FleetPorts {
   machines: { list: () => MachineRecord[] };
   nodes?: {
     connected: (machineId: string) => boolean;
+    reportedOutput?: (id: string) => { capacity: OutputCapacity } | null;
     reportedCapabilities?: (machineId: string) => unknown;
     reportedAutoUpdate?: (machineId: string) => boolean | null;
     refusesProtocol?: (machineId: string) => boolean;
@@ -41,6 +45,9 @@ export function createFleetViews(ports: FleetPorts) {
       const ends = machine.ephemeral === true
         ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread, retainedMap?.get(machine.uid) ?? null)
         : undefined;
+      const connected = ports.nodes?.connected(machine.id) ?? null;
+      const c = connected ? ports.nodes?.reportedOutput?.(machine.id)?.capacity : undefined;
+      const problems = spaceProblems(!!connected, c, Date.now());
       const nodeLocalSkills = includeLocalSkills ? ports.localSkills?.(machine.id) : undefined;
       const unfinished = unfinishedMap ? (unfinishedMap.get(machine.id) ?? []) : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
       const lastActivity = lastActivityMap ? (lastActivityMap.get(machine.id) ?? null) : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
@@ -55,7 +62,14 @@ export function createFleetViews(ports: FleetPorts) {
           last_remote_confirmed_at: machine.lastRemoteConfirmedAt ?? null,
         }),
         ...(machine.transport ? { transport: machine.transport } : {}),
-        connected: ports.nodes?.connected(machine.id) ?? null,
+        connected,
+        storage: {
+          advice: problems.map(p => t('mach.space.' + p)),
+          ...(c && !problems.includes('stale') && {
+            sample: c.space,
+            ...(!c.issue && { output_free_bytes: c.free_bytes, output_reserved_bytes: c.reserved_bytes, available_runs: c.available_runs }),
+          }),
+        },
         active_runs: rounds.active,
         idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
         ...(unfinished.length > 0 ? { unfinished_tasks: unfinished } : {}),

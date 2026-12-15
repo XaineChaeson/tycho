@@ -11,7 +11,7 @@ export interface MachineNode {
   capabilities?: NodeCapabilities | null;
   service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;
   bounded_output?:1|null;
-  output?:{capacity:OutputCapacity;unknown_sources?:number}|null;
+  output?:{capacity:OutputCapacity;problems?:import('@shared/storage-space.ts').SpaceProblem[];unknown_sources?:number}|null;
   node_id: string;
   platform: string | null;
   joined_at: string | null;

@@ -1,3 +1,5 @@
+import { backupSpace } from './backup-space.ts';
+import { machineOutputView } from './node-space.ts';
 import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
 import { executorRepairRoutes } from './http-executor-repair.ts';
@@ -4034,21 +4036,7 @@ export function createHttp(options: HttpOptions) {
         auto_update: options.nodes.reportedAutoUpdate?.(machine.id) ?? null,
         service_manager: options.nodes.reportedServiceManager(machine.id),
         bounded_output:options.nodes.boundedOutput(machine.id)?1:null,
-        output: (() => {
-          const report = options.nodes.reportedOutput(machine.id);
-          if (!report) return null;
-          const unknown_sources = report.references.items.filter((ref) => {
-            try {
-              const runId = ref.run_dir.split('/')[3];
-              if (!runId) return true;
-              const run = ledger.runOutputCaptureMeta(runId);
-              return !run || run.source !== ref.source || run.node_id !== machine.nodeId || run.machine_id !== machine.id;
-            } catch {
-              return true;
-            }
-          }).length;
-          return { ...report, unknown_sources };
-        })(),
+        output: machineOutputView(ledger, machine, options.nodes.reportedOutput(machine.id), options.nodes.connected(machine.id)),
       },
     };
   };
@@ -5274,6 +5262,10 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { confirmed: true });
       },
     },
+    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response }) => {
+      const view = await backupSpace(options.releases.dataDir, options.settings.get('backup.dir'), options.releases.intent()?.handoff?.backup?.file);
+      sendJson(response, 200, view);
+    } },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },
     {
       method: 'GET', path: '/api/settings', outside: true,

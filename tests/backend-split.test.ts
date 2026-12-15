@@ -34,6 +34,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/backup/space', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/executors/assist/trust', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/executors/assist/trust', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/machines/replacement/preview', outside: true, auth: 'login' },

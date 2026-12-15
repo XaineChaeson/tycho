@@ -15,7 +15,9 @@ import type { NodeOutputReport, NodeStartResult, OutputRelease } from '../shared
 
 const SURVEY_INTERVAL_MS = 5_000;
 const IDLE_SURVEY_INTERVAL_MS = 30_000;
-const SURVEY_MAX_AGE_MS = 120_000;
+import { SURVEY_MAX_AGE_MS, type NodeRole } from '../shared/storage-space.ts';
+import { volumesOf } from '../service/volume-space.ts';
+import { cost } from './output-files.ts';
 const PAGE_SIZE = 32;
 
 async function statIfPresent(path: string) {
@@ -123,6 +125,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   nextSurveyAt = started + SURVEY_INTERVAL_MS;
   const scanRevision = revision;
   const scanPolicy = policy;
+  const at = Date.now();
   const scanAfter = after;
   let ok = false;
   let stage = 'tasks 旧输出清点';
@@ -142,6 +145,9 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     } catch { /* Unknown ownership remains charged. */ }
    }
    const capacity = await pool.capacity(scanPolicy, old.usage);
+   const roots: [NodeRole, string][] = [['data', dataDir], ['output', join(machine, 'output')]];
+   if (existsSync(join(dataDir, 'tasks'))) roots.push(['tasks', join(dataDir, 'tasks')]);
+   capacity.space = { at, per_run: cost(scanPolicy.raw_bytes, scanPolicy.result_bytes), volumes: await volumesOf(roots) };
    if (scanRevision !== revision || legacyStarts > 0) return;
    if (legacyAfter >= old.refs.length) legacyAfter = 0;
    latest = {
