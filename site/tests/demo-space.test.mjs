@@ -50,6 +50,30 @@ test('offline capacity is read-only and the backup estimate stays unknown', asyn
       else await summary.press('Enter');
       await disk.getByText(en ? /Each round reserves/ : /每轮预留/).waitFor();
       await capture(disk, 'machine');
+      if (touch) {
+        const pane = page.locator('[data-slot="v1-compute-machines"]');
+        const budget = pane.locator('[data-machine-id="macbook-pro"] [data-slot="machine-space"]');
+        const warning = budget.getByRole('status').locator('p');
+        assert.equal(await warning.innerText(), '输出预算不足一轮。请等结果回传，或核对待传输出预算。');
+        const before = await pane.evaluate(el => el.scrollTop);
+        await capture(budget, 'machine-budget');
+        assert.ok(await pane.evaluate(el => el.scrollTop) > before, 'The machine list must scroll to the second warning');
+        // A rendered paragraph can still be clipped by the pane or covered by the demo footer.
+        const visible = await warning.evaluate(el => {
+          const bounds = el.closest('[data-slot="v1-compute-machines"]').getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const lines = [...range.getClientRects()];
+          return el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight && lines.length > 0 &&
+            lines.every(({ left, right, top, bottom }) => {
+              if (left < Math.max(0, bounds.left) || right > Math.min(innerWidth, bounds.right) ||
+                  top < Math.max(0, bounds.top) || bottom > Math.min(innerHeight, bounds.bottom)) return false;
+              return [left + 1, (left + right) / 2, right - 1].every(x =>
+                [top + 1, (top + bottom) / 2, bottom - 1].every(y => el.contains(document.elementFromPoint(x, y))));
+            });
+        });
+        assert.ok(visible, 'Every line of the second warning must be in view and unobscured');
+      }
       await page.goto(demo + '/system/maintenance');
       const preview = page.locator('[data-slot="backup-space"]');
       const button = preview.getByRole('button');
