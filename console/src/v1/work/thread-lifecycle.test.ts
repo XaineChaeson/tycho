@@ -410,7 +410,16 @@ test('the deadline never implies execution, and queued backoff is distinct from 
   expect(show(NOW).stage).toBe('预约已到');
   expect(show(NOW + 1).appointment).toMatchObject({ actor: '待系统确认', reason: '未注明原因' });
   const queued = makeTask({ state: 'queued', wake_at, reason: '上轮等待', waiting: null });
-  expect(deriveTaskMicroProjection(queued, copy, NOW - 1).stage).toBe('系统重试');
+  expect(deriveTaskMicroProjection(queued, copy, NOW - 1).stage).toContain('系统重试');
   expect(deriveTaskMicroProjection({ ...queued, wake_at: null, waiting: { rest: null, full: ['slot'], no_machine: [] } }, copy).owner).toContain('等空位');
   expect(deriveTaskMicroProjection({ ...queued, wake_at: null, waiting: { rest: null, full: [], no_machine: [], source_offline: 'node' } }, copy).stage).toBe('来源机器离线');
+});
+
+test('unrecognized task states and unsafe technical reasons cannot claim a result', () => {
+  const unknown = makeTask({ state: 'future_state' });
+  expect(deriveTaskMicroProjection(unknown, copy).stage).toBe('状态待确认');
+  expect(deriveBallOwner(unknown, null, undefined, copy).label).toBe('状态待确认');
+  const queued = makeTask({ state: 'queued', reason: 'TypeError: /private/settings' });
+  expect(deriveTaskMicroProjection(queued, copy).owner).toBe('原因已隐藏');
+  expect(deriveThreadLifecycle(queued, [], undefined, copy).branch?.openDiag).toBe(true);
 });

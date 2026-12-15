@@ -10,6 +10,7 @@ import { pullRequestReading } from '@shared/pull-request.ts';
 import {
   isTaskDelegatedReady,
   isTaskInReview,
+  isTaskState,
   isTaskReadyForOwner,
   isTaskReviewHeld,
   isTerminalTaskState,
@@ -152,13 +153,6 @@ function hasLandingStage(task: Task, runs: readonly Run[], detail?: TaskPage): b
   });
 }
 
-function cleanReason(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return humanizeDisplayPath(trimmed);
-}
-
 export function deriveThreadLifecycle(
   task: Task,
   runs: readonly Run[],
@@ -251,7 +245,7 @@ export function deriveThreadLifecycle(
         kind: 'review_held',
         anchorStage: 'review',
         title: copy('branch.review_held'),
-        reason: cleanReason(gate?.review_reason ?? gate?.message ?? task.accept_blocked),
+        reason: publicWaitText(gate?.review_reason ?? gate?.message ?? task.accept_blocked),
         tone: 'waiting',
         openApprovalId: null,
         reviewTaskId: task.active_review ?? gate?.review_task_id ?? detail?.review?.reviews.at(-1)?.id ?? null,
@@ -325,6 +319,9 @@ export function deriveBallOwner(
   copy: WorkCopyFn,
   nowMs = Date.now(),
 ): BallOwnershipModel {
+  if (!isTaskState(task.state)) {
+    return { label: copy('wait.unknownState'), detail: null, elapsed: null, tone: 'ended', reviewTaskId: null };
+  }
   const actorDetail = compactActorDetail(task, activeRun);
   const runElapsed = activeRun
     ? (activeRun.state === 'ended' && !activeRun.ended_at
@@ -701,7 +698,7 @@ export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn, nowMs = 
     };
   }
   return {
-    stage: copy('branch.abandoned'),
+    stage: copy(task.state === 'abandoned' ? 'branch.abandoned' : 'wait.unknownState'),
     owner: null,
     tone: 'ended',
   };

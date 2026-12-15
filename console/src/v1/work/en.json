@@ -1,5 +1,6 @@
 {
   "wait.reconnect": "Waiting for it to reconnect",
+  "wait.unknownState": "State unconfirmed",
   "wait.scheduled": "Scheduled",
   "wait.wake": "System wake",
   "wait.due": "Wake time reached",
@@ -8,6 +9,7 @@
   "wait.noReason": "No reason given",
   "wait.hidden": "Reason hidden",
   "wait.retry": "System retry",
+  "wait.retryRejected": "Node did not accept the task. System retry",
   "wait.offline": "Source machine offline",
   "wait.paused": "Paused",
   "wait.manual": "Resume manually to allow dispatch",

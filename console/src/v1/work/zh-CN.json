@@ -1,5 +1,6 @@
 {
   "wait.reconnect": "系统等原机重连",
+  "wait.unknownState": "状态待确认",
   "wait.scheduled": "已预约",
   "wait.wake": "系统唤醒",
   "wait.due": "预约已到",
@@ -8,6 +9,7 @@
   "wait.noReason": "未注明原因",
   "wait.hidden": "原因已隐藏",
   "wait.retry": "系统重试",
+  "wait.retryRejected": "节点未接下，系统重试",
   "wait.offline": "来源机器离线",
   "wait.paused": "已暂停",
   "wait.manual": "手动恢复后再派发",
@@ -24,7 +26,7 @@
   "wait.restricted": "无权查看或操作此线程",
   "wait.failed": "线程更新失败，显示上次的状态",
   "wait.login": "登录受阻",
-  "wait.slot": "系统等空位再派发",
+  "wait.slot": "等空位再派发",
   "wait.reply": "等待答复",
   "wait.unknownOwner": "验收人待确认",
   "wait.verifying": "系统核实中",

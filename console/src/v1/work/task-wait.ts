@@ -52,7 +52,11 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
     }
     case 'queued': {
       const at = wakeInstant(task.wake_at);
-      if (at !== null) return wait(copy('wait.retry'), at <= now ? copy('wait.pending') : copy('wait.retryAfter', { time: localTime(at) }));
+      if (at !== null) {
+        const rejected = task.reason === '节点连续未接下任务，稍后自动重试'; // i18n-ignore
+        return wait(copy(rejected ? 'wait.retryRejected' : 'wait.retry'),
+          at <= now ? copy('wait.pending') : copy('wait.retryAfter', { time: localTime(at) }));
+      }
       const w = task.waiting;
       if (w?.source_offline) return wait(copy('wait.offline'), copy('wait.reconnect'));
       if (w?.rejected?.length || w?.missing_credentials?.length) return wait(copy('wait.login'), copy('wait.check'), 'failed');
@@ -61,6 +65,7 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
       if (w?.full?.length && !w.outdated?.length && !w.output_waiting?.length && !w.rest) {
         return wait(copy('stage.queued'), copy('wait.slot'));
       }
+      if (!reason && typeof task.reason === 'string' && task.reason.trim()) return wait(copy('stage.queued'), copy('wait.hidden'));
       return wait(copy('stage.queued'), reason ?? copy('micro.queued'), reason ? 'waiting' : 'ended');
     }
     case 'held':

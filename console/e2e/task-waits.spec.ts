@@ -47,6 +47,13 @@ test('companion separates a real wake from two running rows and opens its thread
     const branch = page.locator('[data-slot="v1-cockpit-branch"]');
     await expect(branch).toContainText('2032-01-02 00:30');
     await expect(branch).toContainText('等低峰窗口复查请求延迟');
+    if (process.env.TYCHO_WAIT_SHOTS) await page.screenshot({ path: join(process.env.TYCHO_WAIT_SHOTS, 'detail.png') });
+    await page.getByRole('textbox', { name: /补充指令/ }).fill('样本已到，现在复查');
+    const continued = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/' + cardId + '/continue'));
+    await page.getByRole('button', { name: '附说明并续跑' }).click();
+    expect((await continued).ok()).toBe(true);
+    await expect(page.locator('[data-slot="v1-cockpit-lifecycle"]')).not.toContainText('等低峰窗口');
+    await expect(page.locator('[data-slot="v1-run-identity"]')).toContainText(/等待派发|执行中/);
     await page.close();
   } finally {
     child.stdin.end();

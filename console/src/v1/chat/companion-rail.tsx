@@ -11,7 +11,7 @@ import {
   Pin,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
@@ -146,7 +146,8 @@ export function V1ChatCompanionRail({
     const elapsed = taskElapsed(task, Date.now());
     const micro = deriveTaskMicroProjection(task, copy);
     const rawIdentity = waiting ? null : publicWaitText(taskExecutionLabel(task));
-    const identity = rawIdentity?.startsWith(micro.owner + ' · ') ? rawIdentity.slice(micro.owner!.length + 3) : rawIdentity;
+    const identity = micro.owner && rawIdentity?.startsWith(micro.owner + ' · ')
+      ? rawIdentity.slice(micro.owner.length + 3) : rawIdentity;
     const action = t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze');
     return (
       <div
@@ -176,7 +177,9 @@ export function V1ChatCompanionRail({
             </span>
             <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-relaxed tabular-nums">
               <span className={cn('min-w-0 max-w-full font-medium [overflow-wrap:anywhere]', COMPANION_TONE[micro.tone])}>
-                {micro.stage}{micro.owner ? ` · ${micro.appointment?.time ?? micro.owner}` : ''}
+                {micro.stage}{micro.appointment ? <> · {micro.appointment.time.split(' ').map((part, i) => (
+                  <Fragment key={i}>{i > 0 && ' '}<span className="whitespace-nowrap">{part}</span></Fragment>
+                ))}</> : micro.owner ? ` · ${micro.owner}` : ''}
               </span>
               {micro.appointment && (
                 <span className="basis-full text-[var(--fg-secondary)] [overflow-wrap:anywhere]">
