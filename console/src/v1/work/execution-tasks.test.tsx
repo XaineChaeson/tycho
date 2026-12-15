@@ -27,6 +27,7 @@ import {
   purgeRevokedQueryData,
   selectScopedTasks,
   summarizeTaskFacts,
+  useExecutionPipeline,
 } from './execution-tasks';
 import { useTaskQuickAction } from './execution-shared';
 
@@ -148,6 +149,33 @@ function baselineGlobalPipeline(
 afterEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute('data-ui');
+});
+
+test('changing only the view or inspector reuses the scoped snapshot, changing the date or source does not', () => {
+  const client = new QueryClient();
+  const tasks = Array.from({ length: 1200 }, (_, i) => makeTask(String(i)));
+  const filterPredicate = vi.fn(() => true);
+  const { result, rerender } = renderHook(({ search, rows }) => useExecutionPipeline({
+    params: new URLSearchParams(search), setParams: vi.fn(), hasListing: true, hasBaseError: false,
+    baseSources: [rows], filterKeySuffix: '', filterPredicate, groupListTasks: true,
+    ended: { project: '', lead: '', allowEnded: false, hasNarrowFilter: false },
+  }), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    initialProps: { search: 'view=timeline', rows: tasks },
+  });
+  const visible = result.current.stable.visibleTasks;
+  expect(visible).toHaveLength(1200);
+  filterPredicate.mockClear();
+  rerender({ search: 'view=list', rows: tasks });
+  rerender({ search: 'view=list&task=1', rows: tasks });
+  expect(filterPredicate.mock.calls.length).toBe(0);
+  expect(result.current.stable.visibleTasks).toBe(visible);
+  expect(result.current.selectedTaskSummary).toBe(tasks[1]);
+  rerender({ search: 'view=list&to=2000-01-01', rows: tasks });
+  expect(result.current.listTasks).toHaveLength(0);
+  rerender({ search: 'view=list', rows: tasks });
+  rerender({ search: 'view=list', rows: tasks.slice(1) });
+  expect(result.current.listTasks).toHaveLength(1199);
 });
 
 describe('same-tree baseline vs candidate equivalence across all 3 dispatch views', () => {

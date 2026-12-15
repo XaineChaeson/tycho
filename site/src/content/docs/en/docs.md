@@ -11,6 +11,8 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 [Read older conversations, organize sidebar groups or repair a saved login](../how/clients/).
 
+[Open a task from the Dispatch list](../how/trace-run/) to check its status and earlier rounds.
+
 <span id="step-start"></span>
 
 A pinned task may wait after a machine rejoins. [Check its registration](../how/connect-machine/) and [verify backups before upgrading](../how/operate-host/).

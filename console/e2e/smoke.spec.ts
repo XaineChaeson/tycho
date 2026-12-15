@@ -1,4 +1,4 @@
-// Console v1.0.0 Real-Browser Smoke Suite (Chromium / Edge):
+// Console v1.0.0 Real-Browser Smoke Suite (Chromium):
 // Exercises the built production Console served by the real Node 24 service (`tests/console-stage.ts`):
 // - Auth gate + one-time link landing directly on default `/` (`#/dispatch`, `data-ui="v1"`),
 //   exact 48px horizontal baseline alignment, adaptive 1–2 level Agent sidebar tree, zero classic/preview switcher.
@@ -61,16 +61,7 @@ async function startStage(): Promise<Stage> {
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
-  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
-  if (preferEdge) {
-    try {
-      browser = await playwright.chromium.launch({ channel: 'msedge' });
-    } catch {
-      browser = await playwright.chromium.launch();
-    }
-  } else {
-    browser = await playwright.chromium.launch();
-  }
+  browser = await playwright.chromium.launch();
   stage = await startStage();
   page = await browser.newPage({ baseURL: stage.url, viewport: DESK });
   page.on('console', (message) => {

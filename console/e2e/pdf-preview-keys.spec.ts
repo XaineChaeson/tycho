@@ -9,7 +9,7 @@ test('PDF text stays selectable and its focused page handles attachment navigati
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const child = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: root,
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   try {
     let stage: { url: string; login: string; wave2: { chatId: string } } | undefined;
     for await (const line of createInterface({ input: child.stdout })) {

@@ -8,7 +8,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
 
 interface SearchPlaceholderContrast {
   placeholderRatio: number;
@@ -484,7 +483,6 @@ test('keyboard bulk selection keeps checkbox, focus ring and row visible without
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
   const browser = await playwright.chromium.launch({
-    channel: !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {

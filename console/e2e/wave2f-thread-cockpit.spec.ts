@@ -1,4 +1,4 @@
-// Real Microsoft Edge E2E and visual audit suite for Wave 2F:
+// Real Chromium E2E and visual audit suite for Wave 2F:
 // - Verifies explicit lifecycle state machine rail (`queued -> running -> [review] -> ready ->
 //   [landing] -> done`) with Occam's-razor optional stage omission and anchored exception branch
 //   callouts (`waiting_person`, `held`).
@@ -18,8 +18,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2F_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));
