@@ -388,6 +388,21 @@ Host 为每次投递登记 `delivery_id`，并沿跨项目回合传递 `thread_i
 
 DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实测中，ACP 可以顺序处理提示、续接会话和取消，却将注入的鉴权失败、硬额度耗尽和临时限流返回为同一个错误。SDK 能订阅会话事件，缺少单轮取消。按轮运行 headless 时，必需的 MCP 启动失败后仍可能请求模型并报告完成。总控和分管在主机、托管机器上共用适配器的资格判定。 [实测与复现](../spike/dsh-lead-protocol.md)
 
+[dsh 候选](../spike/dsh-lead-preview/README.md)复用注册表的 `LeadDriver`、`SideAskDriver`、主机会话和节点协议 7。生产的 `roles.lead`、`roles.sideAsk` 均关闭，预绑定线路为空。隔离测试进程在两端各自登记同一组回环线路，每个地址只对应一种协议和一份模型表。公共启动参数的地址不足以区分共用地址的不同线路，不能据此恢复任意托管配置。候选只使用公开占位值，拒绝官方线路、额外补丁和本机执行权。
+
+总控与分管各自续接。适配器把生效工具、模型与强度的 ACP 回读转给原处理器，工具调用的提交和收讫分别核对。忙时排队。侧问沿用所属分管的绑定，临时会话核对零工具。账本 v72 仍按受理时选择和尝试序号处理回放、迟到终稿及重启。真实验收只走[托管网关核对](native-login.md#provider-probe)，通过回环测试不授予生产资格。
+
+### 托管线路 v1 公共契约（冻结接口）
+
+为解决同地址托管线路在协议、模型表、图像能力或实际登录变化时的旧投影碰撞，主机、节点与适配器共用 `shared/lead-route.ts`（底层编解码归 `shared/lead-route-codec.ts`）定义的非密线路契约：
+
+- **标识与摘要。** `LeadRouteStamp = Readonly<{ v: 1, executor, login_id, revision }>` 与 `LeadRoute = Readonly<{ stamp, provider }>`；`revision = SHA256(UTF8(compactJSON([1, executor, login_id, P])))`（64 位小写十六进制），键名按 Unicode 码位/ASCII 升序、数组保序、字符串按 `JSON.stringify` 转义、不做额外 Unicode 归一化，且仅接受字符串、布尔、数组和固定非污染键普通对象（缺省字段省略，拒绝数字、`null`、`undefined`、孤立代理项、访问器、循环引用与超 256 KiB 载荷）。摘要只做相等核对，不纳入密钥、凭据引用、额度身份或项目范围，也不授予角色或安装信任。
+- **挂点与协议增量。** `ProviderDeclaration.leadRouteV1?(provider, tier)` 为可选声明挂点；`LeadLaunchContext` 与 `SideAskLaunchContext` 增加可选 `route?: LeadRoute`；节点协议保持 `NODE_PROTOCOL = 7`，在 `NodeCapabilities`、`NodeLeadTurnStart`、`NodeLeadTurnCredentialRequest`、`NodeLeadTurnCredentialAnswer` 上分别增补可选的 `lead_route_v1`、`lead_route`（标识/完整线路）与回显结构。
+- **解析边界与拒绝降级。** 传输边界的重复键只能在原始 JSON 解析前/解析中拒绝（`parseStrictJson` / `parseLeadRouteJson` / `parseLeadRouteStampJson` / `parseLeadRouteCredentialEcho`），已由 `JSON.parse` 折叠的对象无法事后检出重复键。声明了 `leadRouteV1` 的驱动强制走 v1，缺失 `route`/回显、节点未严格上报 `lead_route_v1: true` 或并传旧 `baseUrl`/`provider` 时一律失败关闭（节点缺能力则排队），绝不降级；未声明驱动沿用旧约定，遇到 v1 数据直接拒绝。所有固定错误码与文案均不回显线路地址、模型表、登录编号或凭据。主机、节点和适配器用合成登录与本地 ACP 联验，dsh 生产 `roles.lead` / `roles.sideAsk` 保持关闭。
+
+- **启动与撤权。** 总控、分管按实际成员和原登记核实授权。先验证原始档位，再从受控字段重建所选档位。主机在异步等待前冻结线路并独立保留预期标识。领取消息前核 `launchReady`，领取后按处理中消息、原尝试、暂停代次和 `launchAllowed` 继续核验。写入上下文的增量只有 `launch_json.lead_route` 四字段。登录版本和回调只在内存中。会话轮换先核实旧进程退出，旧答复不得写入新尝试。
+- **节点与侧问。** 节点只在原登记在线且同时报告两项能力时接 v1。发令带标识，领密回显标识和受控档位，答复携完整非密投影。节点重算并与发令标识比较，校验通过才构建进程。空正文、空对象或单键 `{"protocol":7}` 只匹配旧流程。轮询双向及凭据双向在原始 JSON 拒绝重复键。停止前保存已准入工具数并撤权，未收讫只向原登记查询。侧问只用主机独立临时目录，工具清单为空。正式入口、解释器、脚本及依赖必须在交付前共同核实，重查 PATH 或握手均不能授予资格。
+
 同一话题的消息流、已受理选择、旧话题预览和撤销按[对话连续性](chat-continuity.md)处理。
 
 ## 按订阅接续

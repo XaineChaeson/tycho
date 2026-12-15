@@ -26,7 +26,7 @@ import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
-import { globalTierChanged, driverModelKey, routerModelTier, type Binding } from './router-model.ts';
+import { routerLogins, legacyToken, globalTierChanged, bindingKey, projectBindingReader, managedLauncher, managedRoute, routerModelTier, type Binding } from './router-model.ts';
 import { routerTierProblem } from './router-quota-target.ts';
 import { isSubscription } from './router-subscriptions.ts';
 import { subscriptionPicker, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
@@ -1063,26 +1063,27 @@ export async function startService(options: ServiceOptions) {
     // longer holds is named by what it was called when it was removed (service/ledger.ts
     // deletedAccountName); only when even that cannot be read does the sentence say so, and
     // an internal id never reaches a page, a reason or a check.
-    const shownAccount = (id: string): string => logins.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
+    const routerStore = routerLogins(ledger, adapters, dataDir);
+    const shownAccount = (id: string): string => routerStore.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
     const routerNodes = {...nodes, reportedExecutors: options.reportedExecutors ?? nodes.reportedExecutors};
-    const readTarget = routerTargetReader(ledger, logins, routerNodes);
+    const readTarget = routerTargetReader(ledger, routerStore, routerNodes);
     const scopeChoice = (projectId?: string, leadId?: string | null) => routerScopeChoice(ledger, projectId, leadId);
     const scopeQuota = (id: string, leadId: string | null, choice = scopeChoice(id, leadId)) => {
       const target = readTarget(id, leadId, choice);
       return 'quotaBlocked' in target || 'grantBlocked' in target || target.model_view || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
-      const none: Binding = { account: '', executor: LEGACY_ROUTER_EXECUTOR, tier: null, token: '', credentialRef: null, problem: null };
+      const none: Binding = { account: '', executor: LEGACY_ROUTER_EXECUTOR, tier: null, credentialRef: null, problem: null };
       // The one place the lead/project/global chain is written: service/router-binding.ts. The
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
       const quota = projectId && scopeQuota(projectId, leadId ?? null, choice);
       if (quota && ('grantBlocked' in quota || quota.model_view || isSubscription(choice.account)) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
-      const globalMember = !projectId ? subscriptionPicker(ledger, logins, routerNodes, null, choice)?.at(ledger.hostMachine(), false).member : undefined;
+      const globalMember = !projectId ? subscriptionPicker(ledger, routerStore, routerNodes, null, choice)?.at(ledger.hostMachine(), false).member : undefined;
       const account = quota && !quota.problem && (quota.mode === 'host' || isSubscription(choice.account)) ? quota.account_id ?? choice.account : globalMember?.id ?? choice.account;
       const tier = choice.tier;
       if (account === '') return none;
-      const held = logins.get(account);
+      const held = routerStore.get(account);
       if (!held && isSubscription(account)) return { ...none, account, problem: '主机上没有这个订阅的可用登录' };
       if (!held) return { ...none, account, problem: ledger.accountFolded(account) ? foldedRouterText(account) : `负责人绑定的账号 ${shownAccount(account)} 已经删了` };
       if (!adapters[held.executor]?.canRoute) {
@@ -1094,8 +1095,8 @@ export async function startService(options: ServiceOptions) {
       const view = quota ? quota.model_view : undefined;
       const named = routerModelTier(held, tier, view?.selection ?? null, view?.models ?? []) ?? null;
       if (view?.selection && !named) return { ...none, account, problem: '所选模型或强度不可用' };
-      const token = accounts.credentialOf(account);
-      const bound: Binding = { account, ...(quota && !quota.problem && quota.mode === 'host' ? { target: quota } : {}), executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
+
+      const bound: Binding = { account, ...(quota && !quota.problem && quota.mode === 'host' ? { target: quota } : {}), executor: held.executor, tier: named, credentialRef: held.credential === 'missing' ? null : ledger.accountCredentialRef(account), problem: null };
       if (!held.machine && held.credential === 'missing') return { ...bound, problem: `账号 ${held.name} 的登录凭据缺失。请到账号页重新登录或更换密钥` };
       // A name the system no longer uses is not a missing tier of this account: it is said
       // as what it is, so the owner knows to pick one of the names in shared/tiers.ts.
@@ -1107,13 +1108,11 @@ export async function startService(options: ServiceOptions) {
       if (why) return { ...bound, problem: why };
       return bound;
     }
-    const bindingKey = ({ account, tier, credentialRef, problem }: Binding): string =>
-      JSON.stringify({ account, tier, credentialRef, problem });
     // Why the account a process that is already running holds can no longer be used. The
     // settings are not asked: what is bound now takes effect at the next start, and this
     // is about the process the service has. Null for a Router on this machine's own login.
     const runningProblem = (account: string, name?: string): string | null => {
-      const held = logins.get(account);
+      const held = routerStore.get(account);
       if (!held) return `负责人用的账号 ${name ?? shownAccount(account)} 已经不在了。改绑一个账号，然后点“重启负责人”`;
       if (!adapters[held.executor]?.canRoute) {
         return `账号 ${held.name} 的执行器是 ${held.executor}，不支持负责人。改绑另一个账号，然后点“重启负责人”`;
@@ -1122,9 +1121,9 @@ export async function startService(options: ServiceOptions) {
       return null;
     };
     // The environment a start would take now: what the saved settings and account say.
-    const routerEnvFor = ({ token }: Binding): NodeJS.ProcessEnv => routerEnv(undefined, token);
-    async function inspectBinding(selected: Binding): Promise<ClaudeInspection> {
-      const env = routerEnvFor(selected);
+    const routerEnvFor = (selected: Binding) =>
+      routerEnv(undefined, legacyToken(selected, accounts.credentialOf));
+    async function inspectBinding(selected: Binding, env = routerEnvFor(selected)): Promise<ClaudeInspection> {
       const { claude } = options;
       if (claude) return { path: claude.join(' '), command: claude, problem: null, login: await loginState(claude, env) };
       return inspectClaude(settings.get('router.cli'), env);
@@ -1195,9 +1194,18 @@ export async function startService(options: ServiceOptions) {
     // What a Router process is started with, from the settings and the account as they are
     // now; or why it cannot be started, which stops the Router and leaves the service
     // running.
-    async function routerLaunch(projectId?: string, leadId?: string | null): Promise<RouterLaunch> {
+    const launchManaged = managedLauncher({
+      ledger, logins: routerStore, nodes: routerNodes, choice: scopeChoice, target: readTarget, locate: routerCommand,
+      credential: (account, lease) => lease ? codexAuth.lease(account) : accounts.credentialOf(account),
+    });
+    async function routerLaunch(projectId?: string, leadId?: string | null, side = false): Promise<RouterLaunch> {
       const selected = binding(projectId, leadId);
-      const { account, executor, tier, token, credentialRef, problem } = selected;
+      const { account, executor, tier, credentialRef, problem } = selected;
+      if (managedRoute(executor) || managedRoute(routerStore.get(scopeChoice(projectId, leadId).account)?.executor)) {
+        // The unscoped startup probe has no authorized project or message.
+        if (!projectId) return { claude: [], executor };
+        return launchManaged(projectId, leadId ?? null, undefined, side);
+      }
       const leadOverride = projectId !== undefined && Boolean(leadId) && ledger.findLead(leadId!)?.router_account !== null;
       const projectOverride = leadOverride || (projectId !== undefined && ledger.getProject(projectId).router_account !== null);
       const identity = account ? { loginGeneration: ledger.quotaGeneration(account), target: selected.target } : {};
@@ -1209,8 +1217,8 @@ export async function startService(options: ServiceOptions) {
       if (!adapter?.lead || !isRouterExecutor(executor)) throw new RouterUnavailable('执行器不能担任负责人');
       if (!adapter.display?.usesRouterCliSetting) {
         const found = routerCommand(executor);
-        const baseUrl = account ? adapter.providerBaseUrl?.(accounts.get(account)?.provider) : undefined;
-        let leasedToken = token;
+        const baseUrl = account ? adapter.providerBaseUrl?.(routerStore.get(account)?.provider) : undefined;
+        let leasedToken = adapter.credentialLease ? undefined : legacyToken(selected, accounts.credentialOf);
         let leaseExpiresAt: number | undefined;
         if (adapter.credentialLease && account !== '' && credentialRef !== null) {
           const leased = await codexAuth.lease(account);
@@ -1223,11 +1231,12 @@ export async function startService(options: ServiceOptions) {
         }
         return { claude: [found.command, ...found.args], path: found.found, executor, ...(baseUrl ? { baseUrl } : {}),
           ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
-          account, accountName: logins.get(account)?.name,
+          account, accountName: routerStore.get(account)?.name,
           ...identity, ...(leasedToken ? { token: leasedToken } : {}), ...(credentialRef === null ? {} : { credentialRef }),
           ...(leaseExpiresAt === undefined ? {} : { leaseExpiresAt }), ...(tier === null ? {} : { tier }) };
       }
-      const found = await inspectBinding(selected);
+      const token = legacyToken(selected, accounts.credentialOf);
+      const found = await inspectBinding(selected, routerEnv(undefined, token));
       if (!found.command) throw new RouterUnavailable(`${found.problem}。装好 Claude Code 或填上它的路径：${ROUTER_FIX}`);
       if (found.login?.loggedIn === false) {
         throw new RouterUnavailable(account === ''
@@ -1235,12 +1244,10 @@ export async function startService(options: ServiceOptions) {
           : `账号 ${shownAccount(account)} 的 Claude 登录没有被接受。到账号页给这个账号点“重新登录”，或在“设置 › 负责人”里改绑另一个账号，然后点“重启负责人”`);
       }
       return {
-        claude: found.command,
-        executor,
+        claude: found.command, executor,
         ...(hostExecVersion ? { executorVersion: hostExecVersion } : {}),
         ...identity,
-        ...(found.path ? { path: found.path } : {}),
-        ...(account ? { account, accountName: accounts.get(account)?.name } : {}),
+        ...(found.path ? { path: found.path } : {}), ...(account ? { account, accountName: routerStore.get(account)?.name } : {}),
         ...(token ? { token } : {}),
         ...(credentialRef === null ? {} : { credentialRef }),
         ...(tier === null ? {} : { tier }),
@@ -1290,13 +1297,14 @@ export async function startService(options: ServiceOptions) {
         throw new RouterUnavailable(target.problem ?? '负责人运行位置或执行器已变化，请重新核实');
       }
       const executor = target.executor;
-      const held = target.account_id ? logins.get(target.account_id) : undefined;
+      if (managedRoute(executor) || managedRoute(routerStore.get(scopeChoice(projectId, leadId).account)?.executor)) return launchManaged(projectId, leadId, machineId);
+      const held = target.account_id ? routerStore.get(target.account_id) : undefined;
       const managed = held && !held.machine;
       const credential = managed ? (adapters[executor]?.credentialLease ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
       if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
       const tier = held && routerModelTier(held, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []);
       if (target.model_view?.selection && !tier) throw new RouterUnavailable('所选模型或强度不可用');
-      const baseUrl = managed ? adapters[executor]?.providerBaseUrl?.(accounts.get(held.id)?.provider) : undefined;
+      const baseUrl = managed ? adapters[executor]?.providerBaseUrl?.(routerStore.get(held.id)?.provider) : undefined;
       return {
         claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
         accountName: target.account_name ?? undefined, target, modelSelection: target.model_view?.selection ?? undefined,
@@ -1306,7 +1314,7 @@ export async function startService(options: ServiceOptions) {
     }
 
     const remoteLeadTurns = createRemoteLeadTurns({
-      ledger, logins,
+      ledger, logins: routerStore,
       nodes: routerNodes, leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       resolveLaunch: remoteLeadLaunch,
@@ -1319,14 +1327,8 @@ export async function startService(options: ServiceOptions) {
     const session = createSessionHost({
       ledger, dataDir, launchWith: routerLaunch, remoteLeadTurn: remoteLeadTurns.runner, leadProcess,
       reportedIsolation: nodes.reportedIsolation, isMachineConnected: nodes.connected, ...clock, quotaTarget: scopeQuota,
-      globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),
-      projectBinding: (id, leadId) => {
-        const target = scopeQuota(id,leadId ?? null);
-        if (target?.model_view) return driverModelKey(ledger, target.account_id ? logins.get(target.account_id) : undefined, target);
-        if (scopeChoice(id, leadId).source === 'global' && !target) return null;
-        const selected = binding(id, leadId);
-        return JSON.stringify([bindingKey(selected), selected.executor, ledger.quotaGeneration(selected.account)]);
-      },
+      globalTierChanged: launch => globalTierChanged(scopeChoice(),routerStore,launch),
+      projectBinding: projectBindingReader(ledger, routerStore, scopeChoice, scopeQuota, binding),
       bindingProblem: runningProblem,
       turnTimeoutMs: () => options.routerTurnTimeoutMs ?? settings.get('router.turnTimeoutMs'),
       initTimeoutMs: () => settings.get('router.startTimeoutMs'),
@@ -1777,7 +1779,7 @@ export async function startService(options: ServiceOptions) {
       hostUpdate,
       configProposals,
       actionCards,
-      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
+      sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId, input.leadId, true), context, input, { ledger }),
       quota: quotaReads,
       machines,
       nodes: {

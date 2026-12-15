@@ -1,3 +1,4 @@
+import { parseStrictJson, LeadRouteError } from '../shared/lead-route.ts';
 import type { NodeFacts, NodeIsolationCapabilitiesReport, NodeJoinAnswer, NodeJoinRequest, NodePoolJoin } from '../shared/node-protocol.ts';
 import { NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 
@@ -5,6 +6,27 @@ import { NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL } from '../shared/
 // machine and has no configuration of its own, and these are the client's own patience,
 // not behaviour the owner tunes. How long a poll is held is the host's (NODE_HOLD_HEADER).
 export const DEFAULT_REQUEST_MS = 60_000;
+
+// Count decoded response chunks before buffering. Content-Length may be absent or compressed.
+export async function boundedNodeText(response: Response, maxBytes: number) {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new LeadRouteError('payload_too_large');
+      }
+      chunks.push(value);
+    }
+  }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total)); }
+  catch { throw new LeadRouteError('invalid_unicode'); }
+}
 
 export class NodeHttpError extends Error {
   override name = 'NodeHttpError';
@@ -95,6 +117,13 @@ export function createClientTransport(options: { origin: string; token: string; 
       // A held poll waits as long as the host said it holds it, and the way between them.
       const hold = held ? holdOf(response) : undefined;
       if (hold !== undefined) clock.again(hold + NODE_POLL_MARGIN_MS);
+      if (path === '/api/node/poll' && response.ok) {
+        // A poll can also contain a Worker command with an embedded snapshot.
+        const maxBytes = 64 * 1024 * 1024;
+        const result = parseStrictJson(await boundedNodeText(response, maxBytes), { maxBytes, maxDepth: 128 });
+        if (!result.ok) throw new LeadRouteError(result.code);
+        return result.value as T;
+      }
       const text = await response.text();
       if (!response.ok) {
         let message = text;

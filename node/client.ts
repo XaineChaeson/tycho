@@ -32,7 +32,7 @@ import type {
   NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
-import { createLeadTurnManager, leadForCommand, type CustomLeadTurnRunner } from './lead-turn.ts';
+import { createLeadTurnManager, fetchLeadTurnCredential, leadForCommand, verifyLeadTurnCredentialRaw, type CustomLeadTurnRunner } from './lead-turn.ts';
 import { createNodeIsolationProbe, type IsolatedSandboxBackend, type IsolationBackendProbe } from './isolated-launch.ts';
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
@@ -956,7 +956,7 @@ export function createClient(options: ClientOptions) {
         return updates.execute(command);
       }
       case 'lead_turn_start': {
-        const refuse = (not_started_phase: 'launch' | 'executor', error: string) =>
+        const refuse = (not_started_phase: 'launch' | 'executor' | 'credential', error: string) =>
           ({ started: false, turn_id: command.turn_id, pid: null, not_started_phase, error });
         if (handingOver) return refuse('launch', '本机正在交回 systemd 托管，暂不启动分管回合');
         try { leadForCommand(command, options.backend === undefined); }
@@ -965,20 +965,20 @@ export function createClient(options: ClientOptions) {
           return refuse('executor', `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动分管回合`);
         }
         return updates.duringStart(command.executor, async () => {
-          const starting = new AbortController();
-          startingLeads.set(command.turn_id, starting);
+          if (startingLeads.has(command.turn_id)) return refuse('launch', '同一托管回合正在启动中');
+          const starting = new AbortController(); startingLeads.set(command.turn_id, starting);
           try {
-            const secrets = await post<NodeLeadTurnCredentialAnswer>(
-              `/api/node/lead-turns/${encodeURIComponent(command.turn_id)}/credential`, {}, DEFAULT_REQUEST_MS, starting.signal,
-            );
-            starting.signal.throwIfAborted();
-            if (typeof secrets.tools_token !== 'string' || secrets.tools_token === '') {
-              throw new Error('主机未返回分管回合的临时编排令牌');
-            }
-            return await leadTurns.start(command, secrets);
-          } finally {
-            startingLeads.delete(command.turn_id);
-          }
+            const prep = await leadTurns.prepareStart(command, options.backend === undefined, starting.signal);
+            if (prep.kind === 'refuse') return refuse(prep.phase, prep.error);
+            if (prep.kind === 'replay') return prep.result;
+            const fetched = await fetchLeadTurnCredential({ base, token: options.token, turnId: command.turn_id,
+              mode: prep.prepared.mode, timeoutMs: DEFAULT_REQUEST_MS, signal: starting.signal, fetch: options.fetch });
+            if (starting.signal.aborted) return refuse('credential', '托管回合已停止');
+            if (!fetched.ok) return refuse('credential', fetched.error);
+            const verified = verifyLeadTurnCredentialRaw(fetched.raw, command, prep.prepared);
+            if (!verified.ok) return refuse('credential', verified.error);
+            return await leadTurns.start(command, verified.secrets, prep.prepared);
+          } finally { startingLeads.delete(command.turn_id); }
         });
       }
       case 'lead_turn_status': return leadTurns.status(command.turn_id, command.event_after);
@@ -1192,7 +1192,7 @@ export function createClient(options: ClientOptions) {
               // A supervised single-turn manager is what a lead turn runs through here, so one can
               // carry a `local_access = 'controller'` command too. `false` with a backend: that path
               // is a bridge, and the host must fail closed rather than assume the grant travels.
-              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined, executor_repair: options.backend === undefined,
+              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined, executor_repair: options.backend === undefined, lead_route_v1: options.backend === undefined,
               // A read-only round's GitHub token serves its code fetch and is destroyed before the
               // Worker is started — by the watch process (node/watch.ts) for a round run here, and
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the

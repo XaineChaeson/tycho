@@ -132,7 +132,7 @@ interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
   // says it, and that machine's copies are left where they are.
   dropsTaskCode: boolean;
   // Additive Phase 2 capability: whether this client supports node-hosted Domain Lead turns.
-  leadTurns: boolean;
+  leadTurns: boolean; leadRouteV1: boolean; uid?: string;
   // Whether it also declared it can host a `local_access = 'controller'` turn. A client from
   // before the declaration never says so, and such a turn fails closed instead of running
   // read-only behind the owner's back.
@@ -1055,11 +1055,11 @@ export function createNodes(options: NodeOptions) {
   }
 
   function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq'>> & NodeCapabilities {
-    const client = online.get(machineId);
-    const version = releases.get(machineId)?.report.version;
+    const client = online.get(machineId), machine = ledger.getMachine(machineId), version = releases.get(machineId)?.report.version;
     return {
       lead_turns: client?.leadTurns === true, controller_turns: client?.controllerTurns === true,
       independent_review: client?.independentReview === true, task_cache_prune: client?.task_cache_prune === true,
+      lead_route_v1: connected(machineId) && client?.leadRouteV1 === true && (!client.uid || (machine?.uid === client.uid && !machine.leftAt)),
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
     };
   }
@@ -1432,7 +1432,7 @@ export function createNodes(options: NodeOptions) {
       const capabilities = typeof asked.capabilities === 'object' && asked.capabilities !== null
         ? asked.capabilities as Partial<Record<keyof NodeCapabilities, unknown>>
         : {};
-      const leadTurns = capabilities.lead_turns === true, controllerTurns = capabilities.controller_turns === true, independentReview = capabilities.independent_review === true;
+      const leadTurns = capabilities.lead_turns === true, controllerTurns = capabilities.controller_turns === true, independentReview = capabilities.independent_review === true, leadRouteV1 = capabilities.lead_route_v1 === true;
       const version = asked.facts?.tycho_version;
       const previousRelease = releases.get(machineId);
       if (version !== undefined) {
@@ -1472,7 +1472,7 @@ export function createNodes(options: NodeOptions) {
         lastIsolationBoot.delete(registration.uid);
       }
       online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
-        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, leadRouteV1, ...(registration ? { uid: registration.uid } : {}), controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1669,11 +1669,6 @@ export function createNodes(options: NodeOptions) {
     },
     supportsGitHubHttpsFetch: (machineId: string): boolean => reportedCapabilities(machineId).github_https_fetch,
     supportsLeadTurns: (machineId: string): boolean => connected(machineId) && online.get(machineId)?.leadTurns === true,
-    // Whether the client that last polled here said its watch destroys a read-only round's host
-    // GitHub token before starting the Worker (node/watch.ts). Read while answering that client:
-    // the credential request it makes for a round comes from the same client, and a client from
-    // before the capability said nothing, which is read as "no" — such a round simply gets no
-    // token, and so finds none of the host's in its Worker's environment (service/http.ts).
     supportsIndependentReview: (machineId: string): boolean => online.get(machineId)?.independentReview === true,
 
     // Make this machine look at its own executors now and answer (nodes.md §1.2, §11 step 5).

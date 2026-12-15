@@ -11,6 +11,7 @@ import type { ModelInfo, NormalizedEvent, QuotaWindow, ToolOutput, Usage } from 
 import { t } from './i18n.ts';
 import type { ConfigKind } from './machine-inputs.ts';
 import type { ExecutorIdentity } from './logins.ts';
+import type { LeadRoute, LeadRouteStamp } from './lead-route.ts';
 
 // 2: the credential answer may carry join materials with no credential (`value` null),
 // and the host may send `retire` (§1.3). A client of 1 would read that null as a token.
@@ -590,7 +591,7 @@ export interface NodeLeadTurnStart {
   // Null is the Project Router's own turn: since v1.4.0 Wave B4 a Router with
   // `placement_mode = 'machine'` runs through this same reverse channel.
   lead_id: string | null;
-  executor: 'claude' | 'codex' | 'gemini';
+  executor: 'claude' | 'codex' | 'gemini' | 'dsh';
   executor_version?: string | null;
   // Optional on the wire so an older Host's command still reads; a missing value means
   // `readonly`, which is the only safe reading of a command that did not ask for more.
@@ -609,6 +610,10 @@ export interface NodeLeadTurnStart {
   // `isolated_launch` and refuses to fall back to an unisolated native process.
   execution_decision?: 'standard_trusted' | 'host_typed_query_only' | 'isolated_native_readonly';
   isolated_launch?: NodeIsolatedLaunchSpec;
+  // Optional v1 managed route stamp (non-secret: v, executor, login_id, revision).
+  // Mandatory when the target executor declares `provider.leadRouteV1`; absent for
+  // legacy drivers and older Hosts.
+  lead_route?: LeadRouteStamp;
 }
 
 export interface NodeLeadTurnStop {
@@ -725,12 +730,23 @@ export interface NodeLeadTurnStatusResult {
   events_dropped?: number;
 }
 
+// POST /api/node/lead-turns/:turn_id/credential request body.
+// Legacy drivers send `{}` (or an empty body); v1-declared drivers echo the exact
+// `lead_route` stamp and controlled `tier_text` received in `NodeLeadTurnStart`.
+export interface NodeLeadTurnCredentialRequest {
+  lead_route?: LeadRouteStamp;
+  tier_text?: string;
+}
+
 export interface NodeLeadTurnCredentialAnswer {
   provider?: string;
   tools_token: string;
   credential_env?: string;
   credential_value?: string;
   base_url?: string;
+  // Validated non-secret v1 managed route payload matching `NodeLeadTurnStart.lead_route`.
+  // Mutually exclusive with legacy `base_url` / `provider` on v1-declared drivers.
+  lead_route?: LeadRoute;
 }
 
 // Optional v7 wire shapes for node execution isolation self-report and Host-authorized
@@ -819,6 +835,9 @@ export interface NodeCapabilities {
   // Recognizes task-kind.json, isolates review checkouts and strips hosted GitHub credentials
   // before starting the reviewer. A client must advertise this to take review work.
   independent_review?: boolean;
+  // The node implements v1 managed lead route command validation, credential echo,
+  // canonical revision recomputation, and fail-closed downgrade refusal.
+  lead_route_v1?: boolean;
 }
 
 export type NodeCommand =

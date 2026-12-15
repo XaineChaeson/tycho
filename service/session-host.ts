@@ -7,18 +7,18 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerMessageEvidence } from './router-model-store.ts';
-import { requestedModel, runtimeReceipt } from './router-model.ts';
+import { type LeadRoute, type LeadRouteStamp, LeadRouteError, leadRouteErrorMessage } from '../shared/lead-route.ts';
+import { requestedModel, runtimeReceipt, watchRoute, whilePreparing } from './router-model.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { routerTurnText } from './router-call-text.ts';
 import { ulid } from './ids.ts';
 import { once } from 'node:events';
-import { constants, mkdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { mkdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
+import { ADAPTERS, requireLeadAccess, routerSteerCapability, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
 import { leadHomePrefix, type LeadDriver } from '../adapters/lead-launch.ts';
 import {
   leadCauseOf as causeOf,
@@ -39,9 +39,8 @@ import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools
 import type { RouterMaterial } from './router-material.ts';
 import { renderMessageOriginSectionFor, renderSteeredMessageOrigins } from './message-origin.ts';
 import type { Ledger, RouterScope } from './ledger.ts';
-import { mergeOrigins, type ActionKind, type PauseEpochToken } from './execution-policy.ts';
+import { type ActionKind, type PauseEpochToken } from './execution-policy.ts';
 import {
-  parseExecutionRequestSnapshot,
   type ExecutionAuthorization,
   type ExecutionDecision,
   type ExecutionRequestSnapshot,
@@ -57,8 +56,6 @@ import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
 import { renderComposerReferenceSection } from './composer-refs.ts';
 import { parseMessageReferences } from '../shared/composer-references.ts';
-import { authorizeNodeExecution, instructionsOf } from '../runner/snapshot.ts';
-import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { restingUntil, scopeKey } from './ledger.ts';
 import {
   fromOwner,
@@ -77,14 +74,13 @@ import {
 } from './router-retries.ts';
 import { routerPromptForLocale } from './router-prompt.ts';
 import { localAccessForTurn, type AgentLocalAccess } from './agent-placement.ts';
-import { heldLaunch as heldDir } from './router-context-launch.ts';
+import { heldProcessLaunch as heldLaunch, routerInputs, routerSettingsText, managedInit, contextChecks, heldStamp, heldLaunch as heldDir, launchAllowed, sameLogin, localRegistrationChanged, ownsAttempt } from './router-context-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { createLeadProcessStore, type LeadProcessStore } from './lead-process-store.ts';
 import { hostname } from 'node:os';
 import type { RemoteLeadTurnRunner } from './remote-lead-contract.ts';
 export type { RemoteLeadPlacement, RemoteLeadTurnRunner } from './remote-lead-contract.ts';
 import type { CrossProjectTurn, Scope, ToolDefinition, Tools } from './tools.ts';
-import { resolveRouterCwd } from './router-binding.ts';
 import {
   isRasterImageMime,
   matchesRasterImageMagic,
@@ -140,6 +136,11 @@ export interface TurnObserver {
 
 // What one Router process is started with.
 export interface RouterLaunch {
+  route?: LeadRoute;
+  expectedStamp?: LeadRouteStamp;
+  launchReady?: () => boolean;
+  loginVersion?: string;
+  routeCurrent?: (spec?: RouterLaunch, stamp?: LeadRouteStamp, sideLead?: string | null) => boolean;
   modelSelection?: RouterModel;
   target?: import('./router-placement.ts').RouterTarget;
   // The CLI, plus any leading arguments.
@@ -170,21 +171,6 @@ export interface RouterLaunch {
   // The tier the settings name, as the account holds it: a place on the machine, or the
   // executor's own text. Absent means no --settings: the CLI's own default tier.
   tier?: Tier;
-}
-
-// The settings a Router's own settings file starts from: a content tier's text, nothing for no
-// tier, and none at all for a tier that is a file on this machine (or settings written inline),
-// which is handed to the CLI as it is.
-const routerSettingsText = (tier: Tier | undefined): string => tier?.text ?? '{}';
-
-function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs {
-  const exec = routerExecutorOf(executor);
-  const adapter = registeredAdapter(exec)!;
-  return {
-    instructions: instructionsOf(exec, routerSettingsText(tier), null),
-    memory: { scope: adapter.memory?.scope ?? 'unknown', ...(adapter.memory?.why ? { why: adapter.memory.why } : {}) },
-    knowledge_mcp: { may_use: '负责人保留原生 MCP 能力' },
-  };
 }
 
 // Why the Router cannot be started as things stand, in words for the owner: what is
@@ -309,6 +295,7 @@ interface Control {
 }
 
 interface RemoteTurnState {
+  routeCurrent?: () => boolean;
   message: MessageRow;
   attached: MessageRow[];
   segmentId: string;
@@ -378,6 +365,8 @@ interface LocalSteerEntry {
 }
 
 interface Proc {
+  unwatch?: () => void;
+  preparing?: () => boolean;
   lead: LeadDriver;
   prompt: string;
   driver: Driver;
@@ -507,7 +496,7 @@ export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
 }
 
 const TOO_LONG = '上下文超过设定的长度';
-const heldLaunch = ({ token: _token, ...rest }: RouterLaunch): RouterLaunch => rest;
+const staleRoute = leadRouteErrorMessage('stamp_mismatch');
 const REDACTED = '[令牌已隐去]';
 const redact = (text: string, secret: string | undefined): string => hider([secret], REDACTED)(text);
 
@@ -629,8 +618,7 @@ export function createSessionHost(options: SessionHostOptions) {
   const toolNamesOf = (d?: Driver): string[] =>
     d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-  const toolMount = (d: Driver) => {
-    const message = ledger.peekNextMessage(d.projectId, d.leadId);
+  const toolMount = (d: Driver, message = ledger.peekNextMessage(d.projectId, d.leadId)) => {
     const policy = message ? ledger.policy.resolveMessagePolicy(message) : undefined;
     const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, policy);
     const mountedNames = mountedTools?.map(tool => tool.name) ?? toolNamesOf(d);
@@ -734,119 +722,8 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  // Where a project's Router runs: the folder its default source names, when that folder is
-  // on this machine (docs/design/code-sources.md §3); else the empty directory. A repository
-  // source would mean cloning it here, which tycho does not do for the Router. `missing`: a
-  // folder that was set but is not there. Looked at on disk only when a process starts, never
-  // per message, and off the event loop: a drive that hangs holds up this project's start,
-  // not the service.
-  async function workDirOf(d: Driver): Promise<{ dir: string; codeDir: string | null; missing?: string }> {
-    const folder = routerSourceDir(d.projectId);
-    if (folder === null) return { dir: emptyDir, codeDir: null };
-    if (folder === d.unusableDir) return { dir: emptyDir, codeDir: folder, missing: folder };
-    try {
-      // Looked at and entered, because a process cannot be started in a directory it cannot
-      // enter: `stat` alone would let that fail at the spawn.
-      if ((await stat(folder)).isDirectory()) {
-        await access(folder, constants.R_OK | constants.X_OK);
-        return { dir: folder, codeDir: folder };
-      }
-    } catch {
-      // Gone or unenterable: the Router reads nothing rather than not starting.
-    }
-    return { dir: emptyDir, codeDir: folder, missing: folder };
-  }
-  // The project's default source, when it is a folder on this machine: the one place a
-  // project's code is read where it already is. A repository source, a folder on another
-  // machine, or no source at all reads nothing. The decision itself — including which machine
-  // is compared — lives in service/router-binding.ts, so it is written once; `hostMachine`
-  // names this host's registration row, and the comparison is against that machine's
-  // registration id (the same id a folder source is stored with), never against the row's name.
-  function routerSourceDir(projectId: string): string | null {
-    return resolveRouterCwd({ defaultSource: ledger.projectSources(projectId)[0], hostMachineUid: ledger.hostMachineUid() }).path;
-  }
-  const nextMessageDomain = (projectId: string, leadId: string | null): string | undefined => {
-    const next = ledger.peekNextMessage(projectId, leadId);
-    return next ? ledger.policy.resolveMessagePolicy(next).privilegeDomain : undefined;
-  };
-  const privilegeDomainChanged = (context: ContextRow, projectId: string, leadId: string | null): boolean => {
-    const nextDomain = nextMessageDomain(projectId, leadId);
-    if (nextDomain === undefined) return false;
-    const held = heldDir(context).privilege_domain;
-    const currentDomain = typeof held === 'string' && held.length > 0 ? held : 'trusted';
-    return currentDomain !== nextDomain;
-  };
-  // Per message: the project's setting against the one the context was started under.
-  // An external `host_typed_query_only` context deliberately pins `code_dir: null` (`emptyDir`)
-  // and must not rebuild against the project's local code directory while serving external reads.
-  const codeDirChanged = (context: ContextRow, projectId: string): boolean => {
-    const held = heldDir(context);
-    if (held.execution_decision === 'host_typed_query_only') return false;
-    return held.code_dir !== undefined && held.code_dir !== routerSourceDir(projectId);
-  };
-
-  // A frozen request can constrain a turn beyond the message's own privilege domain.
-  const executionDomainChanged = (context: ContextRow, origin: RequestOrigin) =>
-    (heldDir(context).execution_origin === 'external') !== (origin === 'external');
-  const heldLocalAccess = (context: ContextRow): AgentLocalAccess =>
-    heldDir(context).local_access === 'controller' ? 'controller' : 'readonly';
-
-  function sessionOriginOfContext(context: ContextRow | undefined, nextOrigin: RequestOrigin): RequestOrigin | null {
-    if (!context) return null;
-    const held = heldDir(context);
-    const prevDomain = typeof held.privilege_domain === 'string' && held.privilege_domain.length > 0
-      ? held.privilege_domain
-      : 'trusted';
-    const nextDomain = nextOrigin === 'external' ? 'external' : 'trusted';
-    if (prevDomain === nextDomain) return null;
-    if (prevDomain === 'external') return 'external';
-    return held.execution_origin === 'internal' ? 'internal' : 'owner';
-  }
-
-  function authorizeNextMessage(
-    d: Driver,
-    message: MessageRow,
-    target: { executor: string; machineId?: string | null; machineUid?: string | null; reusingContext?: ContextRow },
-  ): { request: ExecutionRequestSnapshot; auth: ExecutionAuthorization } {
-    const origin: RequestOrigin = ledger.policy.resolveMessagePolicy(message).origin;
-    const sessionOrigin = sessionOriginOfContext(target.reusingContext, origin);
-    const raw = options.executionRequestFor
-      ? options.executionRequestFor(message, { origin, sessionOrigin, machineId: target.machineId ?? null })
-      : origin === 'external'
-        ? {
-            origin: 'external' as const,
-            sessionOrigin,
-            requestedCapabilities: ['read_query'] as const,
-            nativeReadonlyTools: false,
-            hasTypedQueryFallback: true,
-          }
-        : {
-            origin,
-            sessionOrigin,
-            requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'] as const,
-            nativeReadonlyTools: false,
-            hasTypedQueryFallback: false,
-          };
-    const snapshot = parseExecutionRequestSnapshot(raw);
-    const request = snapshot.origin === origin ? snapshot : parseExecutionRequestSnapshot({
-      ...snapshot, origin: mergeOrigins([snapshot.origin, origin]),
-    });
-    const resolvedMachineId = target.machineId ?? ledger.hostMachine() ?? null;
-    const machine = resolvedMachineId ? ledger.getMachine(resolvedMachineId) : undefined;
-    const nodeId = machine?.nodeId ?? target.machineUid ?? resolvedMachineId ?? 'host';
-    const adapterIso = options.adapterIsolationFor
-      ? (options.adapterIsolationFor(target.executor) ?? null)
-      : executorIsolationCapability(target.executor);
-    const auth = authorizeNodeExecution({
-      request,
-      nodeId,
-      capabilities: resolvedMachineId ? (options.reportedIsolation?.(resolvedMachineId) ?? null) : null,
-      trust: machine?.externalIsolationTrust ?? null,
-      adapterIsolation: adapterIso,
-      now: options.now,
-    });
-    return { request, auth };
-  }
+  const { workDirOf, nextMessageDomain, privilegeDomainChanged, codeDirChanged, executionDomainChanged, heldLocalAccess,
+    authorizeNextMessage } = contextChecks(options, emptyDir);
 
   function settleDeniedMessage(d: Driver, auth: ExecutionAuthorization): void {
     const segment = ledger.ensureSegment(d.projectId, d.leadId);
@@ -997,6 +874,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const d = current.driver;
     if (d.proc === current) d.proc = undefined;
     clearTimeout(d.idleTimer);
+    current.unwatch?.();
     current.reaped ??= (async () => {
       try {
         if (rootRunning(current)) await processes.kill(current.child.pid!, current.context.marker);
@@ -1190,6 +1068,12 @@ export function createSessionHost(options: SessionHostOptions) {
     const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
     const parsed = current.lead.parseLine(line);
+    if (current.launch.routeCurrent && (!mine || !d.turn || !turnCurrent(current, d.turn))) {
+      const usage = turnUsage(parsed);
+      if (usage.length) quietly('记录负责人回合的用量', () => ledger.recordUsage({ context_id: current.context.id }, usage));
+      if (mine) giveUp(current, staleRoute);
+      return;
+    }
     mine?.onRawLine?.(parsed, event);
     const figures = quotaFigures(parsed);
     if (figures.length > 0) {
@@ -1227,7 +1111,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (used.length > 0) quietly('记录负责人回合的用量', () => ledger.recordUsage({ context_id: current.context.id }, used));
       // A bad --resume reports this on its own, with no turn to attach it to.
       if (mine) {
-        const said = String(event.result ?? '');
+        const said = current.launch.routeCurrent ? hider([current.secret, current.token])(String(event.result ?? '')) : String(event.result ?? '');
         const auth = causeOf(parsed, 'auth');
         const quota = !auth && hardQuotaResult(event);
         // The executor's bridge says in its own field whether the provider refused the request
@@ -1251,6 +1135,7 @@ export function createSessionHost(options: SessionHostOptions) {
   function onGone(current: Proc, code: number | null): void {
     const d = current.driver;
     if (current.gone) return;
+    current.unwatch?.();
     current.gone = true;
     current.exitCode = code;
     if (d.proc === current) d.proc = undefined;
@@ -1317,23 +1202,26 @@ export function createSessionHost(options: SessionHostOptions) {
         chmodSync(managedHome, 0o700);
       }
       const mount = toolMount(d);
+      if (spec.route && !launchCurrent(d, spec)) { await clearOrHalt(context); return bindingUnavailable(staleRoute, d); }
       const plan = lead.buildLaunch({
         argv: claude, env: routerEnv(context.marker), marker: context.marker, access: heldLocalAccess(context),
         settingsPath: settings, mcpConfigPath: mcpConfig, prompt: routerPrompt, tools: mount.mountedNames,
         cwd: cwd !== emptyDir ? cwd : null, resume: resume ? context.session_ref! : undefined,
-        managedHome, token: loginToken, baseUrl: spec.baseUrl, ...requestedModel(routerExecutorOf(spec.executor), tier),
+        managedHome, token: loginToken, ...(spec.route ? { route: spec.route, expectedStamp: heldStamp(context) } : { baseUrl: spec.baseUrl }), ...requestedModel(routerExecutorOf(spec.executor), tier),
         proxy: { command: process.execPath, args: [PROXY, '--marker', context.marker], env: { TYCHO_TOOLS_PORT: String(port), TYCHO_TOOLS_TOKEN: token } },
       });
+      if (spec.route && !launchCurrent(d, spec)) { await clearOrHalt(context); return bindingUnavailable(staleRoute, d); }
       if (plan.writeSettings) writeFileSync(settings, routerSettingsText(tier));
       const configFd = openSync(mcpConfig, 'w', 0o600);
       try { fchmodSync(configFd, 0o600); writeFileSync(configFd, JSON.stringify(plan.config)); } finally { closeSync(configFd); }
+      if (spec.route && !launchCurrent(d, spec)) { await clearOrHalt(context); return; }
       const child = spawn(plan.command, plan.args, {
         cwd, env: plan.env,
         ...rootSpawnOptions(process.platform),
       });
       const current: Proc = {
         ...mount, lead, driver: d, child, context, prompt: routerPrompt,
-        launch: heldLaunch(spec),
+        launch: heldLaunch(spec), preparing: spec.launchReady,
         executorVersion: typeof spec.executorVersion === 'string' ? spec.executorVersion.trim() || null : null,
         loginId, quotaGeneration,
         ...(loginToken === undefined || loginToken === '' ? {} : { secret: loginToken }),
@@ -1348,28 +1236,50 @@ export function createSessionHost(options: SessionHostOptions) {
         stderr: '',
       };
       d.proc = current;
+      if (spec.routeCurrent) current.unwatch = watchRoute(ledger, spec.routeCurrent, () => {
+        if (d.proc === current && !current.broken) giveUp(current, staleRoute);
+      });
       d.lastLoginId = loginId;
       child.stdin.on('error', (err) => inputFailed(current, err));
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
         // Taken out here, before anything of it is kept: what the process wrote about a
         // refused login is exactly where a token comes back.
+        if (current.launch.routeCurrent) return;
         current.stderr = redact((current.stderr + chunk).slice(-STDERR_TAIL), current.secret);
       });
-      createInterface({ input: child.stdout }).on('line', (line) => onLine(current, line));
+      const lines = createInterface({ input: child.stdout });
+      const ready = spec.route && managedInit(lines, options.initTimeoutMs(),
+        mount.mountedNames.map(name => `mcp__${MCP_SERVER}__${name}`), requestedModel(spec.executor!, tier));
+      lines.on('line', line => onLine(current, line));
       child.on('error', (err) => {
-        current.stderr += String(err);
+        if (!current.launch.routeCurrent) current.stderr += String(err);
         onGone(current, null);
       });
       child.on('close', (code) => onGone(current, code));
       // The marker is one to scan for from before the process can be running.
       quietly('写入负责人进程', () => ledger.setContextStarted(context.id, null));
       await once(child, 'spawn');
+      if (spec.route && !launchCurrent(d, spec)) return reap(current);
       quietly('写入负责人 pid', () => ledger.setContextPid(context.id, child.pid ?? null));
+      if (ready) {
+        const event = await ready;
+        if (!event || current.gone || current.broken || !launchCurrent(d, spec)) {
+          bindingUnavailable(staleRoute, d);
+          return reap(current);
+        }
+        current.preparing = undefined;
+        onInit(current, event);
+      }
     } catch (err) {
       // A code directory that went away or cannot be entered since workDirOf looked at it fails
       // this project's start only. No message was taken for it; the next start, in the empty
       // directory, opens a context of its own there (changedDir). Only the empty directory failing
       // means no later start could work either, and that stops the Host as before.
+      if (spec.route) {
+        if (d.proc) await reap(d.proc);
+        else await clearOrHalt(context);
+        return bindingUnavailable(staleRoute, d);
+      }
       if (cwd !== emptyDir) {
         d.unusableDir = cwd;
         log(`负责人在代码目录 ${cwd} 里起不来（${String(err)}）：下一次改在空目录里起`);
@@ -1389,15 +1299,6 @@ export function createSessionHost(options: SessionHostOptions) {
   // or during an inventory. Asked again after every wait on the way to a start: what
   // was true when the start was asked for may have changed during any of them.
   const mayStart = (): boolean => !stopped && barrier() === undefined;
-
-  // The CLI keeps a conversation inside the login it was held in. Under another login a resume
-  // would only find that out on the first message, and lose it.
-  const loginChanged = (context: ContextRow, spec: RouterLaunch): boolean =>
-    context.login_id !== loginOf(spec)
-    || (spec.loginGeneration !== undefined && (
-      context.credential_ref !== (spec.credentialRef ?? null)
-      || (heldDir(context).login_generation ?? null) !== spec.loginGeneration
-    ));
 
   function knowledgeOf(projectId: string, leadId: string | null = null): RouterMaterial | { failed: string } {
     try {
@@ -1423,9 +1324,10 @@ export function createSessionHost(options: SessionHostOptions) {
   // or the resident knowledge it was given no longer holds. Undefined while it can.
   function staleContext(current: Proc): string | undefined {
     const now = ledger.getContext(current.context.id);
+    if (current.launch.routeCurrent && (!now || !current.launch.routeCurrent(current.launch, heldStamp(now)))) return staleRoute;
     if (now?.state !== 'open') return now?.closed_reason ?? '上下文已关闭';
     if (now.segment_id !== ledger.currentSegment(current.driver.projectId, current.driver.leadId)?.id) return '这一段已经结束';
-    if (now.host_machine_uid !== null && now.host_machine_uid !== undefined) return '上下文所属运行位置变更';
+    if (localRegistrationChanged(ledger, now)) return '上下文所属运行位置变更';
     if (tooLong(now) && !startsLarge(now, current.opening)) return TOO_LONG;
     if (codeDirChanged(now, current.driver.projectId)) return WORKDIR_CHANGED;
     if (privilegeDomainChanged(now, current.driver.projectId, current.driver.leadId)) return '权限域切换，另建隔离上下文';
@@ -1492,9 +1394,8 @@ export function createSessionHost(options: SessionHostOptions) {
 
   const hostSelected = (d: Driver) => !options.remoteLeadTurn || options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId).mode === 'host';
 
-  // The selected member can lose its grant while credentials or context are loading.
   function launchCurrent(d: Driver, spec: RouterLaunch): boolean {
-    return mayStart() && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
+    return mayStart() && (!spec.route || spec.launchReady?.() === true) && launchAllowed(spec) && d.binding === bindingOf(d) && (!spec.account || spec.loginGeneration === undefined ||
       (ledger.quotaGeneration(spec.account) === spec.loginGeneration && ledger.loginPool({ project_id: d.projectId }, true).ids.includes(spec.account)));
   }
 
@@ -1510,7 +1411,7 @@ export function createSessionHost(options: SessionHostOptions) {
       await clearOrHalt(context);
       if (!mayStart()) return;
       // Never got an init, so there is nothing to resume and the id may be taken.
-      if (context.segment_id !== segment.id || context.host_machine_uid != null) {
+      if (context.segment_id !== segment.id || localRegistrationChanged(ledger, context)) {
         const reason = context.segment_id !== segment.id ? '这一段已经结束' : '候选机器离线，切回主机重建上下文';
         await runPreCompactBeforeRebuild(d, context, reason);
         if (!mayStart() || !hostSelected(d)) return;
@@ -1522,10 +1423,12 @@ export function createSessionHost(options: SessionHostOptions) {
       }
     }
     // Before a context is opened for it: a Router that cannot start leaves no row behind.
+    const queued = ledger.peekNextMessage(d.projectId, d.leadId);
     const spec = await launchSpec(d);
+    if (!spec || (spec.route && !launchCurrent(d, spec))) return;
     // Before the last look, being a wait of its own. A code directory set while it ran is the next
     // message's to find (codeDirChanged), as any setting changed after a start is.
-    const workDir = await workDirOf(d);
+    const workDir = await whilePreparing(ledger, spec, () => workDirOf(d));
     if (workDir.missing !== undefined) log(`项目的代码目录 ${workDir.missing} 不在了或读不了：负责人这次在空目录里起，读不到代码`);
     // The last look: from here to the spawn nothing waits. A new topic may have come while the
     // CLI was asked about: the segment and the context are read again, not taken from before.
@@ -1544,7 +1447,7 @@ export function createSessionHost(options: SessionHostOptions) {
         rebuildReason = '这一段已经结束';
       } else if ((heldDir(context).executor ?? LEGACY_ROUTER_EXECUTOR) !== executor) {
         rebuildReason = '换了执行器';
-      } else if (loginChanged(context, spec)) {
+      } else if (!sameLogin(now, spec, loginOf(spec))) {
         rebuildReason = '换了登录';
       } else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) {
         rebuildReason = '清除原生会话沿用的模型或推理强度';
@@ -1556,7 +1459,7 @@ export function createSessionHost(options: SessionHostOptions) {
         rebuildReason = '权限域切换，另建隔离上下文';
       }
       if (rebuildReason !== undefined) {
-        await runPreCompactBeforeRebuild(d, context, rebuildReason);
+        await whilePreparing(ledger, spec, () => runPreCompactBeforeRebuild(d, context!, rebuildReason!));
         closeContext(context, rebuildReason);
         context = undefined;
         if (!launchCurrent(d, spec)) return;
@@ -1613,7 +1516,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const domainChange = context && nextMsg && executionDomainChanged(context, executionOrigin);
     if (context && (domainChange || changedDir(ledger.getContext(context.id) ?? context, effectiveWorkDir.dir))) {
       const reason = domainChange ? '权限域切换，另建隔离上下文' : WORKDIR_CHANGED;
-      await runPreCompactBeforeRebuild(d, context, reason);
+      await whilePreparing(ledger, spec, () => runPreCompactBeforeRebuild(d, context!, reason));
       closeContext(context, reason);
       context = undefined;
       if (!launchCurrent(d, spec)) return;
@@ -1623,6 +1526,8 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     // A node may have reconnected during credential lookup or context preparation.
     if (!hostSelected(d)) return;
+    if (spec.route && (executionDecision !== 'standard_trusted' || !queued || queued.id !== nextMsg?.id
+      || queued.attempt_seq !== nextMsg.attempt_seq || !launchCurrent(d, spec))) return bindingUnavailable(staleRoute, d);
     if (!checkedExecutor(d, spec, localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin))) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
@@ -1634,6 +1539,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
     const opened = ledger.openContext({
       projectId: d.projectId, segmentId: segment.id, marker, leadId: d.leadId,
+      ...(spec.route ? { hostMachineUid: ledger.hostMachineUid() } : {}),
       loginId: loginOf(spec), loginName: spec.accountName ?? (spec.account ? undefined : `${hostname()}/${executor}`), ...(credentialRef ? { credentialRef } : {}),
       launch: {
         executor,
@@ -1643,6 +1549,7 @@ export function createSessionHost(options: SessionHostOptions) {
         cwd: effectiveWorkDir.dir,
         code_dir: effectiveWorkDir.codeDir,
         login_generation: spec.loginGeneration,
+        ...(spec.route ? { lead_route: spec.route.stamp } : {}),
         ...(spec.target?.substituted ? { substituted: spec.target.substituted } : {}),
         privilege_domain: privilegeDomain,
         local_access: localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin),
@@ -1664,7 +1571,20 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
 
-  function exchange(d: Driver, input: string | readonly UserContentBlock[], handlers: Pick<Exchange, 'onDelta' | 'onBlock' | 'onRawLine'> = {}): Promise<Outcome> {
+  function turnCurrent(proc: Proc, turn: Turn): boolean {
+    const { driver: d, launch } = proc;
+    if (!launch.routeCurrent) return true;
+    if (proc.broken || turn.interrupted || d.turn !== turn || !mayStart()) return false;
+    const context = ledger.getContext(proc.context.id);
+    if (context?.state !== 'open' || context.segment_id !== turn.message.segment_id ||
+      !launch.routeCurrent(launch, heldStamp(context)) ||
+      ![turn.message, ...turn.attached].every(row => ownsAttempt(ledger, row))) return false;
+    const batch = turnBatchPolicyOf(turn);
+    return batch.origin !== 'external' && ledger.policy.pauseEpochTokenFor(d.projectId, d.leadId) === turn.pauseEpoch
+      && toolMount(d, turn.message).toolset_hash === proc.toolset_hash;
+  }
+
+  function exchange(d: Driver, phase: 'material' | 'request', input: string | readonly UserContentBlock[], handlers: Pick<Exchange, 'onDelta' | 'onBlock' | 'onRawLine'> = {}): Promise<Outcome> {
     return new Promise((resolve) => {
       const current = d.proc;
       if (!current) {
@@ -1683,6 +1603,8 @@ export function createSessionHost(options: SessionHostOptions) {
       } else {
         startTurnClock(d, opened);
       }
+      if (d.turn && !turnCurrent(current, d.turn)) return giveUp(current, staleRoute);
+      if (d.turn && phase === 'request') { d.turn.sent = true; d.acceptingTools = true; }
       writeLine(current, userLine(input));
     });
   }
@@ -1720,6 +1642,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   function onDelta(current: Turn, text: string): void {
     current.draft += text;
+    if (current.proc?.launch.routeCurrent) current.draft = hider([current.proc.secret, current.proc.token])(current.draft);
     current.unflushed += text.length;
     if (current.unflushed >= FLUSH_CHARS || Date.now() - current.flushedAt >= FLUSH_MS) flushDraft(current);
   }
@@ -1850,9 +1773,10 @@ export function createSessionHost(options: SessionHostOptions) {
     if (late) log(`消息 ${current.message.id} 收尾时还有 ${current.calls.size} 个工具调用没结束`);
   }
 
-  async function recordedExchange(d: Driver, turn: Turn, phase: 'material' | 'request', input: string | readonly UserContentBlock[], handlers?: Parameters<typeof exchange>[2]): Promise<Outcome> {
+  async function recordedExchange(d: Driver, turn: Turn, phase: 'material' | 'request', input: string | readonly UserContentBlock[], handlers?: Parameters<typeof exchange>[3]): Promise<Outcome> {
     const proc = d.proc;
     if (!proc) return { kind: 'exit' };
+    if (!turnCurrent(proc, turn)) return { kind: 'broken' };
     const id = ulid();
     const hide = hider([proc.secret, proc.token], REDACTED);
     // Capture the same catalog the audit records before sending. A late CLI init can outlive the ledger.
@@ -1864,7 +1788,12 @@ export function createSessionHost(options: SessionHostOptions) {
       tools: turnTools === undefined ? undefined : JSON.parse(JSON.stringify(turnTools),
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
-    const result = await exchange(d, input, handlers);
+    const result = await exchange(d, phase, input, handlers);
+    if (!turnCurrent(proc, turn)) {
+      quietly('记录负责人回合结果', () => ledger.finishRouterExchange(id, 'interrupted', null));
+      turn.interrupted = true;
+      return { kind: 'broken' };
+    }
     if (phase === 'request' && result.kind === 'result') ledger.recordRouterModel(turn.message.id,d.projectId,runtimeReceipt(proc.launch,proc.runtime,proc.executorVersion));
     const outcome = turn.interrupted ? 'interrupted' : result.kind === 'result'
       ? result.isError ? 'failed' : 'completed'
@@ -1979,8 +1908,7 @@ export function createSessionHost(options: SessionHostOptions) {
       deliveredMaterial = material.text;
     }
     if (current.interrupted) return { kind: 'not_sent' };
-    current.sent = true;
-    d.acceptingTools = true;
+
     // Read at the moment of sending: a turn carries the catalog in force when it went out,
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
@@ -2078,9 +2006,25 @@ export function createSessionHost(options: SessionHostOptions) {
       const outcome = await converse(d, current);
       outcomeSeen = outcome;
       d.acceptingTools = false;
+      const settlePending = async () => {
+        if (running) await afterExchange(outcome, current, running);
+        await settleCalls(current);
+        if (d.steeringPromise) await d.steeringPromise;
+      };
+      // Recording a rejection or quota rest changes the target itself. Validate the completed attempt first.
+      if (running?.launch.routeCurrent) await settlePending();
+      if (running?.launch.routeCurrent && !turnCurrent(running, current)) {
+        current.interrupted = true;
+        await reap(running);
+        if (![message, ...attached].every(row => ownsAttempt(ledger, row))) return;
+        if (!current.sent && !current.admitted && !current.toolActivity && !stopped) {
+          requeueTurn(message, attached, staleRoute);
+          return;
+        }
+      }
       // Every message still waiting would be refused the same way, and none of them is
       // taken: they wait for the owner to sign in again and restart the Router.
-      if (outcome.kind === 'result' && outcome.auth) {
+      if (outcome.kind === 'result' && outcome.auth && !(running?.launch.routeCurrent && current.interrupted)) {
         const account = running?.launch.account;
         const ref = running?.launch.credentialRef;
         let confirmedRejected = true;
@@ -2100,16 +2044,16 @@ export function createSessionHost(options: SessionHostOptions) {
         if (confirmedRejected) {
           // The CLI's own words, with the token taken out before they sit in a status, a
           // log or the notice that is sent.
-          const said = redact(outcome.text.trim(), running?.secret).slice(0, REASON_CHARS);
+          const said = running?.launch.routeCurrent ? staleRoute : redact(outcome.text.trim(), running?.secret).slice(0, REASON_CHARS);
           const name = running?.launch.accountName ?? account;
           const exec = running?.launch.executor;
           bindingUnavailable(`${account ? `负责人用的账号 ${name} 的登录已失效` : `负责人用的 ${routerExecutorLabel(exec)} 登录已失效`}（${said}）。${account ? accountLoginFix(name!) : routerLoginFix(exec)}`, d);
         } else {
           log(`负责人用的账号 ${running?.launch.accountName ?? account} 租约令牌已到期，主机已核对凭据，下一回合将换新租约续接`);
         }
-      } else if (outcome.kind === 'result' && outcome.quota) {
+      } else if (outcome.kind === 'result' && outcome.quota && !(running?.launch.routeCurrent && current.interrupted)) {
         // Attribute the rest to the login that actually ran, before resolving a replacement.
-        const said = redact(outcome.text.trim(), running?.secret).slice(0, REASON_CHARS);
+        const said = running?.launch.routeCurrent ? quotaUnavailable : redact(outcome.text.trim(), running?.secret).slice(0, REASON_CHARS);
         const login = running?.loginId;
         if (login !== undefined && login !== null) {
           quietly('记录负责人的登录额度用完', () => ledger.restRouterLogin(
@@ -2118,11 +2062,9 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         const account = running?.launch.account;
         const exec = running?.launch.executor;
-        log(`负责人用的${account ? `账号 ${account}` : ` ${routerExecutorLabel(exec)} 登录`}额度用完了：${said}`);
+        if (!running?.launch.routeCurrent) log(`负责人用的${account ? `账号 ${account}` : ` ${routerExecutorLabel(exec)} 登录`}额度用完了：${said}`);
       }
-      if (running) await afterExchange(outcome, current, running);
-      await settleCalls(current);
-      if (d.steeringPromise) await d.steeringPromise;
+      if (!running?.launch.routeCurrent) await settlePending();
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
         current.settledAs = 'processed';
         replied = finishProcessed(current, outcome.text || current.draft);
@@ -2322,14 +2264,21 @@ export function createSessionHost(options: SessionHostOptions) {
             d.acceptingTools = false;
             await reap(d.proc);
           }
+          if (d.reaping) { await d.reaping; if (heldBack()) return; }
+          const queued = ledger.peekNextMessage(d.projectId, d.leadId);
           const spec = options.remoteLeadTurn.resolveLaunch
             ? await options.remoteLeadTurn.resolveLaunch(d.projectId, d.leadId, placement.machineId).catch((err) => {
+              if (err instanceof LeadRouteError && err.code === 'route_required') {
+                waitForPlacement(d, err.message);
+                return undefined;
+              }
               const reason = err instanceof RouterUnavailable ? err.message : `分管托管启动参数解析失败：${String(err)}`;
               bindingUnavailable(reason, d);
               return undefined;
             })
             : await launchSpec(d);
           if (!spec || heldBack() || !launchCurrent(d, spec)) return;
+          if (spec.route && (spec.target?.machineUid !== placement.machineUid || spec.target.machineId !== placement.machineId)) return;
 
           let segment = ledger.ensureSegment(d.projectId, d.leadId);
           let context = ledger.currentContext(d.projectId, d.leadId);
@@ -2340,13 +2289,6 @@ export function createSessionHost(options: SessionHostOptions) {
           if (!executor) return;
           if (context) {
             const held = heldDir(context);
-            const remoteLoginChanged = (
-              context.login_id !== (spec.account ?? null)
-              || (spec.loginGeneration !== undefined && (
-                context.credential_ref !== (spec.credentialRef ?? null)
-                || (held.login_generation ?? null) !== spec.loginGeneration
-              ))
-            );
             let closeReason: string | undefined;
             if (context.segment_id !== segment.id) closeReason = '这一段已经结束';
             else if (context.host_machine_uid !== placement.machineUid) closeReason = '托管机器变更，重建上下文';
@@ -2354,14 +2296,14 @@ export function createSessionHost(options: SessionHostOptions) {
               || JSON.stringify(held.router_cwd) !== JSON.stringify(spec.target.cwd))) closeReason = '负责人账号或工作目录变更';
             else if (!context.session_ref) closeReason = '上一次没有起来';
             else if ((held.executor ?? LEGACY_ROUTER_EXECUTOR) !== executor) closeReason = '换了执行器';
-            else if (remoteLoginChanged) closeReason = '换了登录';
+            else if (!sameLogin(context, spec, spec.account ?? null)) closeReason = '换了登录';
             else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) closeReason = '清除原生会话沿用的模型或推理强度';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
             else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
             if (closeReason) {
               if (closeReason !== '上一次没有起来') {
-                await runPreCompactBeforeRebuild(d, context, closeReason);
+                await whilePreparing(ledger, spec, () => runPreCompactBeforeRebuild(d, context!, closeReason!));
               }
               closeContext(context, closeReason);
               context = undefined;
@@ -2398,6 +2340,8 @@ export function createSessionHost(options: SessionHostOptions) {
             closeContext(context, '外部隔离回合禁止复用原生会话');
             context = undefined;
           }
+          if (spec.route && (remoteExecAuth.decision !== 'standard_trusted' || !queued || queued.id !== nextRemoteMsg.id
+            || queued.attempt_seq !== nextRemoteMsg.attempt_seq || !launchCurrent(d, spec))) return bindingUnavailable(staleRoute, d);
           const prompt = launchPrompt(d, remoteLocalAccess);
           if (!prompt) return;
           let needsMaterial = false;
@@ -2420,6 +2364,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 machine_id: placement.machineId,
                 local_access: remoteLocalAccess,
                 login_generation: spec.loginGeneration ?? null,
+                ...(spec.route ? { lead_route: spec.route.stamp } : {}),
                 privilege_domain: privilegeDomain,
                 execution_decision: remoteExecAuth.decision,
                 execution_origin: remoteExecAuth.origin,
@@ -2463,6 +2408,10 @@ export function createSessionHost(options: SessionHostOptions) {
             steerOutcomesSeen: new Map(),
             steerUnsupported: false,
           };
+          if (spec.route) remoteTurn.routeCurrent = () => mayStart() && launchAllowed(spec)
+            && ledger.getContext(remoteTurn.contextId)?.state === 'open'
+            && [taken.message, ...remoteTurn.attached].every(row => ownsAttempt(ledger, row))
+            && turnBatchPolicyOf(remoteTurn).origin !== 'external';
           d.remoteActive = true;
           d.remoteTurn = remoteTurn;
           const remoteScope = { messageId: taken.message.id, projectId: d.projectId, leadId: d.leadId, segmentId: taken.message.segment_id };
@@ -2488,11 +2437,15 @@ export function createSessionHost(options: SessionHostOptions) {
 
           let draftText = '';
           let replied = false;
-          let shouldRetryResume = false;
-
-          let shouldYieldRetry = false;
+          let shouldRetryResume = false, shouldYieldRetry = false;
+          const releaseRoute = spec.routeCurrent && watchRoute(ledger, spec.routeCurrent);
           let undelivered: string | undefined;
           try {
+            if (remoteTurn.routeCurrent?.() === false) {
+              if ([taken.message, ...remoteTurn.attached].every(row => ownsAttempt(ledger, row))) requeueTurn(taken.message, remoteTurn.attached, staleRoute);
+              ledger.finishRouterExchange(exchangeId, 'not_sent', null);
+              return;
+            }
             const res = await options.remoteLeadTurn.runTurn({
               projectId: d.projectId,
               leadId: d.leadId,
@@ -2522,6 +2475,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 }
               },
               onSteerOutcomes: (outcomes) => {
+                if (remoteTurn.routeCurrent?.() === false) return;
                 for (const item of outcomes) {
                   remoteTurn.steerOutcomesSeen.set(item.request_id, item);
                   const pending = remoteTurn.unknownSteers.get(item.request_id);
@@ -2535,12 +2489,12 @@ export function createSessionHost(options: SessionHostOptions) {
                 }
               },
               onProcessEvents: (batch) => {
-                if (d.remoteTurn !== remoteTurn || remoteTurn.ending) return;
+                if (d.remoteTurn !== remoteTurn || remoteTurn.ending || remoteTurn.routeCurrent?.() === false) return;
                 leadProcess.recordRemoteBatch(remoteScope, batch.turnId, batch.machineId, batch.events, { ...batch, attemptSeq });
               },
               onDraft: (chunk) => {
-                if (d.remoteTurn !== remoteTurn || remoteTurn.ending) return;
-                draftText = chunk;
+                if (d.remoteTurn !== remoteTurn || remoteTurn.ending || remoteTurn.routeCurrent?.() === false) return;
+                draftText = spec.route ? hide(chunk) : chunk;
                 if (draftText.trim() !== '') {
                   const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
                   publish('delta', {
@@ -2558,6 +2512,7 @@ export function createSessionHost(options: SessionHostOptions) {
             remoteTurn.ending = true;
             if (d.steeringPromise) await d.steeringPromise;
             recordRemoteUsage(remoteTurn, context.id, res);
+            if (remoteTurn.routeCurrent?.() === false) throw new Error(staleRoute);
             if (res.ok) ledger.recordRouterModel(taken.message.id,d.projectId,runtimeReceipt(spec,res.confirmed,res.version));
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
@@ -2567,7 +2522,7 @@ export function createSessionHost(options: SessionHostOptions) {
               contextOpening.set(context.id, res.contextTokens ?? null);
             }
             if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
-            const finalBody = (res.finalText ?? draftText).trim();
+            const finalBody = hide(res.finalText ?? draftText).trim();
             if (res.ok) {
               if (!('failed' in knowledge)) rememberCatalog(context, catalog);
               d.remoteNotice = undefined;
@@ -2580,7 +2535,7 @@ export function createSessionHost(options: SessionHostOptions) {
               for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
               publish('changed', {});
             } else {
-              const safeErr = hide(res.error ?? '分管托管回合执行失败');
+              const safeErr = spec.route ? staleRoute : hide(res.error ?? '分管托管回合执行失败');
               const isQuotaFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown && res.errorKind === 'quota';
               if (isQuotaFailure && spec.account) {
                 quietly('记录远程负责人登录额度用完', () => ledger.restRouterLogin(
@@ -2684,7 +2639,8 @@ export function createSessionHost(options: SessionHostOptions) {
               }
             }
           } catch (err) {
-            const safeErr = hide(err instanceof Error ? err.message : String(err));
+            if (spec.route && ![taken.message, ...remoteTurn.attached].every(row => ownsAttempt(ledger, row))) return;
+            const safeErr = spec.route ? staleRoute : hide(err instanceof Error ? err.message : String(err));
             log(`机器 ${placement.machineId} 托管 ${hostedScope} 回合失败：${safeErr}`);
             remoteTurn.settledAs = 'unverified';
             quietly('记录远程负责人回合异常', () => ledger.finishRouterExchange(exchangeId, 'exited', routerTurnText(safeErr, hide)));
@@ -2701,6 +2657,7 @@ export function createSessionHost(options: SessionHostOptions) {
             d.remoteNotice = { kind: 'failed', message: safeErr };
             publish('changed', {});
           } finally {
+            releaseRoute?.();
             remoteTurn.ending = true;
             if (d.steeringPromise) await d.steeringPromise;
             if (undelivered === undefined && remoteTurn.unknownSteers.size > 0) {
@@ -2796,6 +2753,10 @@ export function createSessionHost(options: SessionHostOptions) {
           executor,
           reusingContext: d.proc.context,
         });
+        if (d.proc.launch.routeCurrent && (localAuth.decision !== 'standard_trusted' || !d.proc.launch.routeCurrent())) {
+          await reap(d.proc);
+          return;
+        }
         if (localAuth.decision === 'denied') {
           settleDeniedMessage(d, localAuth);
           continue;
@@ -2846,7 +2807,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (!capability.supported) {
       return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'unsupported' }) };
     }
-    if (proc.gone || proc.broken) {
+    if (proc.gone || proc.broken || !turnCurrent(proc, turn)) {
       return { promise: Promise.resolve({ steered: false, outcome: 'rejected', reason: 'not_running' }) };
     }
     const id = `steer-${randomUUID()}`;
@@ -2956,6 +2917,7 @@ export function createSessionHost(options: SessionHostOptions) {
         let outcome: { steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string };
         let localEntry: LocalSteerEntry | undefined;
         if (activeRemote) {
+          if (activeRemote.routeCurrent?.() === false) return;
           outcome = await options.remoteLeadTurn!.steerTurn!(d.projectId, d.leadId!, steerText, ids);
         } else {
           const startedSteer = steerLocalTurn(d.proc!, localTurn!, segmentId, steerText, ids);
@@ -3183,15 +3145,25 @@ export function createSessionHost(options: SessionHostOptions) {
     return { origin: batch.origin };
   }
 
+  function authorizedProc(token: string | undefined) {
+    const proc = token === undefined ? undefined : procs().find(each => each.token === token);
+    if (!proc?.launch.routeCurrent) return proc;
+    const turn = proc.driver.turn;
+    if (!turn && !proc.initSeen && !proc.broken && proc.preparing?.() && proc.launch.routeCurrent() && mayStart()
+      && toolMount(proc.driver).toolset_hash === proc.toolset_hash) return proc;
+    if (!turn || turn.proc !== proc || (turn.sent && !proc.driver.acceptingTools)) return;
+    return turnCurrent(proc, turn) ? proc : undefined;
+  }
+
   function admitTool(token: string | undefined): ToolAdmission {
     const blocked = barrierRefusal();
     if (blocked !== undefined) return { refused: blocked };
-    const owner = token === undefined ? undefined : procs().find((proc) => proc.token === token);
+    const owner = authorizedProc(token);
     if (!owner) return { refused: '这个负责人进程已经不在了，工具不执行' };
     const d = owner.driver;
     const current = d.turn;
     if (!current?.sent || current.proc !== owner) return { refused: '当前没有在处理的消息，工具不执行' };
-    if (!d.acceptingTools) return { refused: '回合已中断，工具不执行' };
+    if (!d.acceptingTools || !turnCurrent(owner, current)) return { refused: '回合已中断，工具不执行' };
     const { promise, resolve } = Promise.withResolvers<void>();
     current.calls.add(promise);
     current.admitted += 1;
@@ -3214,7 +3186,7 @@ export function createSessionHost(options: SessionHostOptions) {
       redact: (text) => hider([owner.secret, owner.token], REDACTED)(text),
       // Asked again once the body is read, right before the call acts: the barrier may have come
       // up, or the turn been interrupted, while it was on its way.
-      recheck: () => barrierRefusal() ?? (d.acceptingTools && d.turn === current ? undefined : '回合已中断，工具不执行'),
+      recheck: () => barrierRefusal() ?? (d.acceptingTools && d.turn === current && turnCurrent(owner, current) ? undefined : '回合已中断，工具不执行'),
       done() {
         current.calls.delete(promise);
         resolve();
@@ -3332,7 +3304,7 @@ export function createSessionHost(options: SessionHostOptions) {
     // and what a turn working another project's message may do here (`crossProject`), and where
     // the turn really came from (`origin`, which the Wiki reads are scoped by).
     projectOfToken: (token: string | undefined): string | undefined =>
-      token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
+      authorizedProc(token)?.driver.projectId,
     scopeOfToken: (token: string | undefined): {
       mountedTools?: readonly ToolDefinition[];
       projectId: string;
@@ -3344,7 +3316,7 @@ export function createSessionHost(options: SessionHostOptions) {
       crossProject?: CrossProjectTurn;
     } | undefined => {
       if (token === undefined) return undefined;
-      const proc = procs().find((each) => each.token === token);
+      const proc = authorizedProc(token);
       if (!proc) return undefined;
       const turn = proc.driver.turn ?? proc.driver.remoteTurn;
       const batch = turn === undefined ? undefined : turnBatchPolicyOf(turn);

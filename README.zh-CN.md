@@ -72,7 +72,9 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 主机把来件、要求和结果记入 SQLite。项目负责人可以直接回答，也可以选可用的机器和登录派活，节点上的原生执行器负责执行。关闭浏览器后主机和节点继续工作。回来打开智能体的「线程」，可以核对某一轮的报告和独立复核结论。
 
-DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选择支持负责人会话的执行器。侧问也要有相应支持。添加账号时，若主机撤回所选登录方式，控制台会清掉尚未提交的密钥。授权负责人直接操作远端机器时，执行器和节点都得支持这项权限。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
+DeepSeek Harness（dsh）可接执行和复核任务。[隔离预览](docs/spike/dsh-lead-preview/README.md)通过回环验证总控和分管的 ACP 会话。安装预览后，生产负责人和侧问资格仍关闭。托管负责人线路现已冻结主机与节点共用的 `v1` 非密线路校验契约：未声明该契约的执行器保持原有行为，声明后缺项或混传旧地址一律拒绝降级。项目总控和分管聊天请选择支持负责人会话的执行器。侧问也要有相应支持。添加账号时，若主机撤回所选登录方式，控制台会清掉尚未提交的密钥。授权负责人直接操作远端机器时，执行器和节点都得支持这项权限。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
+
+托管线路 v1 在隔离测试中按实际登录、协议和完整模型表核对会话。同址改表或换订阅成员后，须先确认旧进程退出，再开新会话。正式安装与授权仍待核实，dsh 总控、分管和侧问继续关闭。
 
 维护者可从受信任主机[验收托管网关](https://xainechaeson.github.io/tycho/zh/how/operate-host/#provider-probe)。隔离程序只收到合成短词，授权三分钟内有效，最多六次请求。
 

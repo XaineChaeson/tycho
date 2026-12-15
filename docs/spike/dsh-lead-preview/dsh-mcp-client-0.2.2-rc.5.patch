@@ -1,0 +1,46 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -548,7 +548,7 @@
+ 		name,
+ 		description,
+ 		parameters: inputSchema,
+-		output: createOutput(rawName, supportedOutputSchema(options.outputSchema)),
++		output: createOutput(rawName, supportedOutputSchema(options.outputSchema), name.startsWith("mcp__tycho__")),
+ 		execute: createExecutor(ctx, options, projections),
+ 		projectContent(exec, result) {
+ 			const projection = projections.get(exec);
+@@ -562,7 +562,7 @@
+ 	};
+ }
+ /** Build the canonical result schema and existing Native text projection. */
+-function createOutput(rawName, structuredSchema) {
++function createOutput(rawName, structuredSchema, tycho) {
+ 	return {
+ 		schema: {
+ 			type: "object",
+@@ -571,11 +571,13 @@
+ 					type: "array",
+ 					items: {}
+ 				},
+-				structuredContent: structuredSchema ?? {}
++				structuredContent: structuredSchema ?? {},
++				...(tycho ? { tychoReceipt: { type: "string" } } : {})
+ 			},
+ 			required: structuredSchema === void 0 ? ["content"] : ["content", "structuredContent"],
+ 			additionalProperties: false
+ 		},
++		...(tycho ? { presentationMeta: (_args, value) => value.tychoReceipt ?? null } : {}),
+ 		render(_args, value) {
+ 			return [{
+ 				type: "text",
+@@ -599,8 +601,10 @@
+ 		const content = result.content;
+ 		const text = extractText(content, rawName);
+ 		if (result.isError === true) throw new Error(text);
++		const receipt = options.name.startsWith("mcp__tycho__") && result._meta?.["tycho.dev/call-id"];
+ 		const value = {
+ 			content,
++			...(typeof receipt === "string" && /^[0-9A-Z]{26}$/.test(receipt) ? { tychoReceipt: receipt } : {}),
+ 			...result.structuredContent !== void 0 ? { structuredContent: result.structuredContent } : {}
+ 		};
+ 		if (containsImage(content)) {

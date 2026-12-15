@@ -76,6 +76,14 @@ Check the release notes and pre-upgrade backup before updating in System. After 
 3. Repeat the checks and backup before returning to v1.6.1. Confirm that the new Host and lead processes have exited. Verify the installation record and ledger schema 71. Switch back to the old program and keep the current ledger and sessions. The old routing and recovery issues may recur. Pause affected routes and inspect each lead’s queue.
 4. If you paused dispatch for this change, verify the running Host, node versions and outstanding work. Choose **Resume dispatch** and reopen intake only when it is safe to proceed.
 
+### Verify the dsh lead preview
+
+For a live check, use the trusted host and registered node’s existing echo relay. Confirm the project grant, gateway ownership, transport protection, cost and purpose of both tiers first. The candidate runs under a separate user and receives only a loopback URL and two public words. Each lead initializes, reads one word and repeats it. The grant allows six steps in three minutes and can be revoked early. Stop on an unknown result. Keep login material and node tokens away from the candidate. [Deployment and cancellation](https://github.com/XaineChaeson/tycho/blob/main/docs/deploy.md#provider-probe)
+
+Prepare an isolated directory with `node scripts/dsh-lead-preview.ts --install <new-directory>`. Verify the version and patches, then disable external networking. Run `node scripts/dsh-lead-preview.ts --test <preview-directory>` to exercise native host and node sessions and a six-step loopback simulation. Verify exit before removing the isolated directory. Production dsh remains available for Worker and review tasks only.
+
+To check the local package, build the console and run `node scripts/check-dsh-release.ts`. The report includes a manifest digest and keeps production eligibility off. Managed route v1 requires a fresh capability report for the current registration on protocol 7. After a disconnect or missing receipt, check the original turn and stop record on that machine. Confirm exit before resuming.
+
 ## Keep chatting after changing a lead’s login or model
 
 Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic.
