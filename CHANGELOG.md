@@ -7,6 +7,12 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.2]
+
+- **Team and dispatch.** Team load refreshes on the next frame when the tab is active. Long dispatch lists and swimlanes render rows near the viewport. Losing access or changing scope closes pending quick confirmations. Check the task receipt before repeating a submitted action. [#240](https://github.com/XaineChaeson/tycho/pull/240)
+- **Task history.** The host reads placement and report data in batches within each request. Fewer queries may leave full page load time unchanged.
+- **From v1.7.1.** Ledger 72, node protocol 7 and Desktop 0.2.6 are unchanged. No migration is needed. To roll back, stop the host, reconcile receipts and keep the current ledger, snapshots and sessions with v1.7.1.
+
 ## [1.7.1]
 
 - **Task lists and details.** The host batches checks for held tasks and reuses lookups within each request. Each input retains its own origin. Dispatch still checks current permissions. [#236](https://github.com/XaineChaeson/tycho/pull/236)
