@@ -245,7 +245,7 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, output, c
         className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]', className)}>
         <div ref={content} className={cn('min-w-0', contentClassName)}><PreserveReading.Provider value={preserveReading}>{children}</PreserveReading.Provider></div>
       </div>
-      {prompt && <button type="button"
+      {prompt && <button type="button" data-scroll-jump=""
         className="absolute right-3 bottom-2 z-10 inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-raised px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
         onPointerUp={event => {
           // Chromium suppresses the compatibility click when a tap also stops a native fling.

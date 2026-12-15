@@ -17,7 +17,7 @@ Every action a card can offer is declared once in the configuration registry, so
 
 To delete an object, enter its displayed name exactly, including case and spaces. Start Claude, Codex, and machine sign-in from the card. WeChat and GitHub authorization opens in a new tab. Keep the card open and return to verify completion. If the server is still waiting, continue authorization and verify again before the ticket expires.
 
-To reuse a dsh gateway, tell the agent which managed account to use. Keep keys out of chat. Start the card to see the authorized gateway address, protocol, models and an editable name for the new account. Check the full address, protocol and models. Tick the confirmation box, enter a fresh key and choose **Create account**.
+To reuse a dsh gateway, tell the agent which managed account to use. Keep keys out of chat. Start the card to see the authorized gateway address, protocol, models and an editable name for the new account. Check the full address, protocol and models. Tick the confirmation box, enter a fresh key and choose **Create account**. If you scroll up in chat, **Back to bottom** appears below the messages. Check each line of a long address, including the last part of the path.
 
 To change the address, choose another account authorized for the project under **Custom gateway**. You can edit the protocol and models. Route changes clear the key and require a fresh confirmation. If the card expires, access is revoked or the original configuration changes, verify the source and request a new card. Routes with advanced settings cannot be prefilled. The card never falls back to the official route.
 

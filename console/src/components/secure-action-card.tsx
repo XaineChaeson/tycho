@@ -120,7 +120,7 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
     footer={active && !readOnly && !flow && actions(card.status === 'open' &&
       <V1Button variant="primary" disabled={busy} onClick={() => void act('begin')}>{copy('begin')}</V1Button>)}>
     {active ? <Markdown text={humanizeDisplayPath(card.reason)}/> : receipt}
-    {active && !readOnly && ticket && <fieldset disabled={busy} className="grid min-w-0 gap-3"
+    {active && !readOnly && ticket && <fieldset disabled={busy} data-account-card={createsAccount || undefined} className="grid min-w-0 gap-3"
       onChange={createsAccount && error ? () => setError('') : undefined}>
       <Renderer key={card.id} card={card} gateway={ticket.gateway} submit={body => void act('submit', body)} complete={body => void act('complete', body)} actions={actions}/>
     </fieldset>}

@@ -531,6 +531,20 @@ test('authorized gateway card resets the key on route edits and recovers after r
   await expect(model).toHaveValue('fixture-0');
   await expect(password).toBeDisabled();
   await expect(submit).toBeDisabled();
+  // A center hit alone misses the floating button hiding the end of a wrapped destination.
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scroll = page.locator('[data-scroll]').filter({ has: card });
+  const jump = page.getByRole('button', { name: /^(回到底部|有新输出)$/ });
+  await scroll.press('PageUp');
+  await expect(jump).toBeVisible();
+  await expect.poll(() => jump.evaluate(button =>
+    button.getBoundingClientRect().top >= button.previousElementSibling!.getBoundingClientRect().bottom,
+  )).toBe(true);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect(scroll).toBeFocused();
+  await page.setViewportSize(desktop);
   await confirm.focus();
   await confirm.press('Space');
   await password.fill(randomBytes(24).toString('hex'));
