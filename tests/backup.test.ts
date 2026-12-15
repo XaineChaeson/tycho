@@ -384,9 +384,14 @@ test('real logs are copied while they are still open for writing', async (t) => 
 });
 
 test('cleanup removes what expired and nothing else', async (t) => {
-  const { dir, backups } = setup(t, { config: { keepDays: 3 } });
-  const expired = oldBackup(dir, '2026-11-01');
-  const edge = oldBackup(dir, '2026-11-02');
+  const { dir, backups, time } = setup(t, { config: { keepDays: 3 } });
+  time.set(local(1));
+  ok(await backups.trigger());
+  time.set(local(2));
+  ok(await backups.trigger());
+  time.set(NOON);
+  const expired = join(dir, '2026-11-01');
+  const edge = join(dir, '2026-11-02');
   const invalidDate = join(dir, '2026-02-30');
   const noReport = join(dir, '2026-10-01');
   const foreign = join(dir, 'photos-2026');
@@ -395,19 +400,22 @@ test('cleanup removes what expired and nothing else', async (t) => {
   writeFileSync(join(dir, '2026-10-02'), '同名的文件');
 
   ok(await backups.trigger());
-  assert.equal(existsSync(expired), false, '超期的要删');
+  assert.equal(existsSync(expired), process.platform !== 'linux', '超期且能核实占用才清');
   assert.equal(existsSync(edge), true, '正好 keepDays 天的不算超期');
   for (const path of [invalidDate, noReport, foreign, join(dir, '2026-10-02')]) assert.equal(existsSync(path), true, path);
 });
 
 test('cleanup leaves the copy an upgrade kept in the data directory, however old', async (t) => {
   // The backup directory is inside the data directory here, the closest the two can be.
-  const { f, dir, backups } = setup(t, { config: { keepDays: 3 } });
+  const { f, dir, backups, time } = setup(t, { config: { keepDays: 3 } });
   const copy = join(f.dir, 'ledger.before-v5.db');
   writeFileSync(copy, '升级前的账本');
-  const expired = oldBackup(dir, '2026-10-01');
+  time.set(local(1));
   ok(await backups.trigger());
-  assert.equal(existsSync(expired), false, '清理确实跑过');
+  const expired = join(dir, '2026-11-01');
+  time.set(NOON);
+  ok(await backups.trigger());
+  assert.equal(existsSync(expired), process.platform !== 'linux');
   assert.equal(readFileSync(copy, 'utf8'), '升级前的账本');
   assert.deepEqual(readdirSync(join(dir, TODAY)).sort(), [MARK, 'backup.json', 'ledger.db'], '它也不进每日备份');
 });
@@ -434,20 +442,23 @@ test('the newest complete backup stays even when it has expired', async (t) => {
   const older = oldBackup(dir, '2026-10-01');
   const newest = oldBackup(dir, '2026-10-02');
   ok(await backups.trigger());
-  assert.equal(existsSync(older), false);
+  assert.equal(existsSync(older), true, '新清单损坏，旧副本缺证');
   assert.equal(existsSync(newest), true);
 });
 
 test('a cleanup that fails costs nothing but a log line', async (t) => {
-  const { dir, logs, backups } = setup(t, {
+  const { dir, logs, backups, time } = setup(t, {
     config: { keepDays: 3 },
     hooks: { removeExpired: async () => { throw new Error('被占用'); } },
   });
-  const expired = oldBackup(dir, '2026-11-01');
+  time.set(local(1));
+  ok(await backups.trigger());
+  time.set(NOON);
+  const expired = join(dir, '2026-11-01');
   ok(await backups.trigger());
   assert.equal(existsSync(expired), true);
   assert.equal(existsSync(join(dir, TODAY)), true);
-  assert.ok(logs.some((line) => line.includes('删不掉')));
+  assert.ok(logs.some((line) => line.includes(process.platform === 'linux' ? '删不掉' : '不参与轮换')));
 });
 
 test('the timer waits for the moment, runs, then aims at the next day by the calendar', async (t) => {
@@ -1189,14 +1200,18 @@ test('a new time moves the one timer and starts no backup', async (t) => {
 });
 
 test('keeping fewer days applies from the next backup', async (t) => {
-  const { dir, settings, backups } = setup(t);
-  oldBackup(dir, '2026-11-01');
+  const { dir, settings, time, make } = setup(t);
+  const backups = make();
+  time.set(local(1));
+  ok(await backups.trigger());
+  time.set(NOON);
   await backups.trigger();
   assert.ok(readdirSync(dir).includes('2026-11-01'));
   settings.set('backup.keepDays', 1, USER);
   backups.reconfigure();
   await backups.trigger();
-  assert.deepEqual(readdirSync(dir), [TODAY]);
+  assert.deepEqual(readdirSync(dir), ['2026-11-01', TODAY], '调短后旧账本独有的内容仍受保护');
+  if (process.platform === 'linux') assert.match(readFileSync(join(dir, '..', 'backup-rotation', 'audit.jsonl'), 'utf8'), /唯一内容/);
 });
 
 test('a backup under way finishes where it started, and the new directory takes over after', async (t) => {
