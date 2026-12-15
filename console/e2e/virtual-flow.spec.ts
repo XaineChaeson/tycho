@@ -96,8 +96,8 @@ try {
       }, USER);
       ledgerInit.markRunRunning(run.id);
       ledgerInit.settleRun(run.id, 0, {
-        status: 'needs_input',
-        question: \`请确认 A-\${label} 变更范围\`,
+        status: 'waiting',
+        ask: [{ question: \`请确认 A-\${label} 变更范围\` }],
         summary: \`A-\${label} 已准备就绪等待确认\`,
         artifacts: [],
       });
@@ -222,8 +222,8 @@ for await (const line of rl) {
     }, USER);
     service.ledger.markRunRunning(run.id);
     service.ledger.settleRun(run.id, 0, {
-      status: 'needs_input',
-      question: '请确认实时插入项',
+      status: 'waiting',
+      ask: [{ question: '请确认实时插入项' }],
       summary: '实时新增已完成准备',
       artifacts: [],
     });
