@@ -544,6 +544,43 @@ test('已存在的空、损坏、超限、不可读、非普通与身份未知�
   try { await claimLease(layout, key, makeLease(key), fastOpts); } catch (e) { err = e; }
   assertWorkspaceError(err, 'WORKSPACE_BUSY', 'corrupt_lock');
   assert.equal(readFileSync(leasePath, 'utf8'), '{broken');
+
+  // Slow fsync + poll sleep crossing waitMs before transientWaitMs elapses must still preserve
+  // `corrupt_lock` / `empty_lock` / `read_error` instead of falling through to uncategorized BUSY.
+  for (const tc of [
+    { name: 'corrupt across waitMs', body: '{broken', category: 'corrupt_lock', injectEio: false },
+    { name: 'empty across waitMs', body: '', category: 'empty_lock', injectEio: false },
+    { name: 'read_error across waitMs', body: '{broken', category: 'read_error', injectEio: true },
+  ] as const) {
+    writeFileSync(leasePath, tc.body);
+    let syntheticClock = 1_000_000;
+    let nowCalls = 0;
+    let boundaryErr: unknown;
+    try {
+      await claimLease(layout, key, makeLease(key), {
+        waitMs: 120,
+        transientWaitMs: 80,
+        pollMs: 10,
+        now() {
+          nowCalls += 1;
+          // 1: started=0, 2: while check=0, 3: currentNow=110 (<120, transient=0<80), 4: next while check=125 (>=120!)
+          if (nowCalls >= 4) syntheticClock = 1_000_125;
+          else if (nowCalls === 3) syntheticClock = 1_000_110;
+          return syntheticClock;
+        },
+        fs: tc.injectEio
+          ? {
+            openSync(p, flags, mode) {
+              if (p === leasePath) throw errno('EIO');
+              return defaultExclusiveFileFs.openSync(p, flags, mode);
+            },
+          }
+          : undefined,
+      });
+    } catch (e) { boundaryErr = e; }
+    const bErr = assertWorkspaceError(boundaryErr, 'WORKSPACE_BUSY', tc.category);
+    if (tc.injectEio) assert.equal(bErr.detail.errno, 'EIO', tc.name);
+  }
   unlinkSync(leasePath);
 
   writeFileSync(leasePath, JSON.stringify(makeLease('other-key')));

@@ -563,31 +563,37 @@ export async function claimLease(
   let attempts = 0;
   let transientStartedAt: number | null = null;
   let reclaimContendStartedAt: number | null = null;
+  let lastBlockedError: WorkspaceError | null = null;
 
   while (attempts < maxAttempts && now() - started < overallWaitMs) {
-    const created = await writeLeaseFile(path, record, { key, fs: fsOps });
-    if (created) {
-      const remainingMs = Math.max(1, overallWaitMs - (now() - started));
-      const verified = await verifyPublishedIdentity(path, matchesOwn, {
-        fsOps,
-        transientWaitMs: Math.min(transientWaitMs, remainingMs),
-        pollMs,
-        now,
-      });
-      if (verified.kind === 'confirmed') return;
-      if (verified.kind === 'unverified') {
-        throw unverifiedObsError('workspace_lease', verified.obs, now() - started, layout, key);
+    if (transientStartedAt === null) {
+      const created = await writeLeaseFile(path, record, { key, fs: fsOps });
+      if (created) {
+        const remainingMs = Math.max(1, overallWaitMs - (now() - started));
+        const verified = await verifyPublishedIdentity(path, matchesOwn, {
+          fsOps,
+          transientWaitMs: Math.min(transientWaitMs, remainingMs),
+          pollMs,
+          now,
+        });
+        if (verified.kind === 'confirmed') return;
+        if (verified.kind === 'unverified') {
+          throw unverifiedObsError('workspace_lease', verified.obs, now() - started, layout, key);
+        }
+        attempts += 1;
+        await sleep(pollMs);
+        continue;
       }
-      attempts += 1;
-      await sleep(pollMs);
-      continue;
     }
 
     const currentNow = now();
     const obs = inspectLockFile(path, fsOps);
     if (obs.kind === 'missing') {
+      const wasTransient = transientStartedAt !== null;
       transientStartedAt = null;
       reclaimContendStartedAt = null;
+      lastBlockedError = null;
+      if (wasTransient) continue;
       attempts += 1;
       await sleep(pollMs);
       continue;
@@ -601,17 +607,22 @@ export async function claimLease(
 
     const held = obs.kind === 'text' ? parseLease(obs.text) : null;
     if (obs.kind === 'empty' || obs.kind === 'read_error' || (obs.kind === 'text' && held === null)) {
+      const blocked = obs.kind === 'empty'
+        ? leaseBlockedError(layout, key, 'empty_lock', { bytes: 0 })
+        : obs.kind === 'read_error'
+          ? leaseBlockedError(layout, key, 'read_error', { errno: obs.errno })
+          : leaseBlockedError(layout, key, 'corrupt_lock', { bytes: obs.size });
+      lastBlockedError = blocked;
       if (transientStartedAt === null) transientStartedAt = currentNow;
       if (currentNow - transientStartedAt >= transientWaitMs || currentNow - started >= overallWaitMs) {
-        if (obs.kind === 'empty') throw leaseBlockedError(layout, key, 'empty_lock', { bytes: 0 });
-        if (obs.kind === 'read_error') throw leaseBlockedError(layout, key, 'read_error', { errno: obs.errno });
-        throw leaseBlockedError(layout, key, 'corrupt_lock', { bytes: obs.size });
+        throw blocked;
       }
       await sleep(pollMs);
       continue;
     }
 
     transientStartedAt = null;
+    lastBlockedError = null;
     const valid = held!;
     if (valid.workspace_key !== key) {
       throw leaseBlockedError(layout, key, 'key_mismatch', { bytes: (obs as { kind: 'text'; size: number }).size });
@@ -649,10 +660,13 @@ export async function claimLease(
         if (reclaimed.category === 'non_regular_lock') {
           throw leaseBlockedError(layout, key, 'non_regular_lock', { entryType: reclaimed.entryType });
         }
+        if (reclaimed.category === 'empty_lock' || reclaimed.category === 'corrupt_lock' || reclaimed.category === 'read_error') {
+          lastBlockedError = leaseBlockedError(layout, key, reclaimed.category, { bytes: reclaimed.bytes, errno: reclaimed.errno });
+        }
         if (reclaimContendStartedAt === null) reclaimContendStartedAt = currentNow;
         if (currentNow - reclaimContendStartedAt >= transientWaitMs) {
           if (reclaimed.category === 'empty_lock' || reclaimed.category === 'corrupt_lock' || reclaimed.category === 'read_error') {
-            throw leaseBlockedError(layout, key, reclaimed.category, { bytes: reclaimed.bytes, errno: reclaimed.errno });
+            throw lastBlockedError!;
           }
           attempts += 1;
           reclaimContendStartedAt = null;
@@ -683,6 +697,7 @@ export async function claimLease(
     );
   }
 
+  if (lastBlockedError !== null) throw lastBlockedError;
   throw new WorkspaceError(
     'WORKSPACE_BUSY',
     `工作区 ${key} 的执行租约一直被别人占着，没能取到：同一个工作区不会同时开两份`,
