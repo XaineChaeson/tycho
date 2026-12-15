@@ -101,45 +101,39 @@ export function routeQuotaOwner(executor: string, identity: SlotIdentityLike | u
   return identity?.quotaOwner?.trim() || null;
 }
 
-// Resolve every peer login id (centralized accounts first, then peer machine/pool logins)
-// that provably represents the exact same billing/subscription identity as `login`, so
-// dispatch slot priority follows Account identity regardless of machine or NodePool placement.
+// Only the gateway fingerprint already binds an origin and credential across local aliases.
+// An official wallet must never inherit a gateway's policy, even on a contradictory report.
+export function verifiedAccountKey(executor: string, identity: SlotIdentityLike | undefined, route?: string | null) {
+  const line = normalizeRouteKey(route ?? identity?.routeLabel);
+  const owner = routeQuotaOwner(executor, identity, line);
+  const tenant = identity?.organizationId?.trim() || null;
+  // An organization identifies a bill, not the member holding this login.
+  if (!owner) return null;
+  const gateway = isGatewayOwner(owner);
+  if (gateway && (line === 'official' || line === 'deepseek-official')) return null;
+  return JSON.stringify([executor, owner, tenant, gateway ? null : line]);
+}
+
 export function equivalentSlotKeys(
   login: SlotLoginLike,
   allLogins: readonly SlotLoginLike[],
   identityOf: (loginId: string) => SlotIdentityLike | undefined,
   tier?: TierId | null,
 ): string[] {
-  if (!login.machine && !login.poolId) return [];
-  const ownId = identityOf(login.id);
-  const ownOrg = ownId?.organizationId?.trim() || null;
-  const ownLabel = login.executor === 'dsh' ? null : ownId?.accountLabel?.trim().toLowerCase() || null;
-  const ownRoute = effectiveRouteOfLogin({ routeLabel: ownId?.routeLabel, tiers: login.tiers }, tier)?.toLowerCase() || null;
-  const ownOwner = routeQuotaOwner(login.executor, ownId, ownRoute);
-  if (!ownOrg && !ownOwner && !ownLabel) return [];
-  const centralKeys: string[] = [];
-  const peerKeys: string[] = [];
-  for (const candidate of allLogins) {
-    if (candidate.id === login.id || candidate.executor !== login.executor) continue;
-    const candId = identityOf(candidate.id);
-    if (!candId) continue;
-    const sameOrg = Boolean(ownOrg && candId.organizationId?.trim() === ownOrg);
-    const candRoute = effectiveRouteOfLogin({ routeLabel: candId.routeLabel, tiers: candidate.tiers }, tier)?.toLowerCase() || null;
-    const sameOwner = ownOwner && routeQuotaOwner(candidate.executor, candId, candRoute) === ownOwner
-      && (login.executor !== 'dsh' || isGatewayOwner(ownOwner) || ownRoute === candRoute || !ownId?.routeLabel);
-    const sameLabel = Boolean(
-      !(ownOwner && candId.quotaOwner) && !(ownOrg && candId.organizationId) && ownLabel
-      && candId.accountLabel?.trim().toLowerCase() === ownLabel
-      && ownRoute === candRoute,
-    );
-    if (!sameOrg && !sameOwner && !sameLabel) continue;
-    if (!candidate.machine && !candidate.poolId) {
-      centralKeys.push(candidate.id);
-    } else {
-      peerKeys.push(candidate.id);
-    }
+  const keyOf = (item: SlotLoginLike) => {
+    const identity = identityOf(item.id);
+    const route = effectiveRouteOfLogin({ ...item, routeLabel: identity?.routeLabel }, tier);
+    return verifiedAccountKey(item.executor, identity, route);
+  };
+  const key = keyOf(login);
+  if (!key) return [];
+  const central: string[] = [];
+  const scoped: string[] = [];
+  for (const peer of allLogins) {
+    if (peer.id === login.id || peer.executor !== login.executor || keyOf(peer) !== key) continue;
+    (peer.machine || peer.poolId ? scoped : central).push(peer.id);
   }
-  return [...centralKeys, ...peerKeys];
+  return [...central, ...scoped];
 }
 
 export function logicalAccountKey(login: SlotLoginLike, tier?: TierId | null): string {
@@ -297,7 +291,7 @@ export function dispatchSlotIdentity(login: SlotLoginLike, identity: SlotIdentit
 export function matchDispatchSlot(login: SlotLoginLike, slots: TierDispatchSlots | undefined, all: readonly SlotLoginLike[],
   identityOf: (id: string) => SlotIdentityLike | undefined, tier: TierId | null, tierValue?: { text?: string }) {
   const scoped = dispatchSlotIdentity(login, identityOf(login.id), tier, tierValue);
-  return slotMatch(scoped, slots, slots ? equivalentSlotKeys(login, all, identityOf, tier) : [], tier);
+  return slotMatch(scoped, slots, slots ? equivalentSlotKeys(scoped, all, identityOf, tier) : [], tier);
 }
 
 export function slotForLogin(login: SlotLoginLike, slots: TierDispatchSlots | undefined, extraKeys: readonly string[] = [], tier?: TierId | null) {

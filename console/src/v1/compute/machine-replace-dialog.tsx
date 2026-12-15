@@ -17,7 +17,8 @@ import { ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
 import { humanizeDisplayPath, V1Badge, V1Button } from '../primitives';
-import { MachineReplaceConfirmations, MachineReplaceHandoffs } from './machine-replace-handoffs';
+import { ImpactSummary, MachineReplaceConfirmations, MachineReplaceHandoffs } from './machine-replace-handoffs';
+import { useComputeCopy } from './copy';
 import { machineLabel } from './machine-status';
 import type { ReplacementTargetSpec } from './stale-registrations-section';
 
@@ -81,6 +82,8 @@ function MachineReplaceDialogBody({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const copy = useComputeCopy();
+  const opener = useRef(document.activeElement);
   const idPrefix = useId();
   const eligibleTargets = useMemo(
     () => candidates.filter((m) => m.uid !== target.oldUid),
@@ -132,7 +135,7 @@ function MachineReplaceDialogBody({
       old_uid: target.oldUid,
       mode,
       target_uid: mode === 'replace' && targetUid ? targetUid : null,
-      retire_old: target.oldKind === 'active' ? retireOld : false,
+      retire_old: target.oldKind === 'active' && (mode === 'retire' || retireOld),
       ...(source_decisions.length > 0 ? { source_decisions } : {}),
       ...(sole_machine_decisions.length > 0 ? { sole_machine_decisions } : {}),
     };
@@ -158,6 +161,10 @@ function MachineReplaceDialogBody({
     setConfirmWiden(false);
     setConfirmDefaultChange(false);
 
+    if (currentRequestPayload.mode === 'replace' && !currentRequestPayload.target_uid) {
+      setLoading(false);
+      return;
+    }
     void post<{ preview: MachineReplacementPreview }>('/api/machines/replacement/preview', currentRequestPayload)
       .then((res) => {
         if (seq !== reqSeq.current) return;
@@ -364,8 +371,14 @@ function MachineReplaceDialogBody({
       <Dialog open onOpenChange={(open) => { if (!open && !applying) onClose(); }}>
         <DialogContent
             title={title}
+            onCloseAutoFocus={event => {
+              event.preventDefault();
+              if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
+              if (opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus();
+              else document.querySelector<HTMLElement>('[data-slot="v1-permanent-machines"]')?.focus();
+            }}
             description={t('mach.replace.dialogDesc')}
-            className="max-w-[min(720px,calc(100vw-2rem))]"
+            className="machine-replacement max-w-[min(720px,calc(100vw-2rem))]"
             footer={
               <>
                 <V1Button
@@ -415,6 +428,8 @@ function MachineReplaceDialogBody({
                         disabled={applying}
                         onChange={() => {
                           setMode(option);
+                          setDraftPaths({});
+                          setSoleDecisions({});
                           setSourceDecisions({});
                           setConfirmWiden(false);
                           setConfirmDefaultChange(false);
@@ -456,6 +471,7 @@ function MachineReplaceDialogBody({
                       disabled={applying}
                       onChange={(e) => {
                         setTargetUid(e.target.value);
+                        setDraftPaths({});
                         setSourceDecisions({});
                       }}
                       className="min-h-[44px] sm:min-h-[36px] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]"
@@ -502,6 +518,8 @@ function MachineReplaceDialogBody({
               ) : null}
 
               {/* Loading / conflict / error feedback */}
+              {mode === 'replace' && !targetUid && <p>{copy('compute.workspace.noTarget')}</p>}
+              {readOnly && <p role="status">{copy('compute.workspace.check')}</p>}
               {loading ? (
                 <p role="status" aria-live="polite" className="text-[var(--fg-secondary)]">
                   {t('mach.replace.loadingPreview')}
@@ -525,6 +543,7 @@ function MachineReplaceDialogBody({
 
               {preview ? (
                 <div className="grid gap-4">
+                  <ImpactSummary preview={preview} />
                   {/* Blockers */}
                   {preview.blockers.length > 0 ? (
                     <div role="alert" className="grid gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--state-failed)] bg-[var(--state-failed-soft)] p-3">

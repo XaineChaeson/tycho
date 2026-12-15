@@ -3,6 +3,7 @@ import { executorOf } from './review.ts';
 import type { Executors, ModelInfo, Tier } from '../adapters/types.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { compareVersions, versionOf } from '../adapters/version.ts';
+import { verifiedAccountKey } from '../shared/dispatch-slots.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { ownLoginHere, type Reported } from './executor-status.ts';
@@ -127,14 +128,9 @@ export function taskPreference(
   return { ...(held?.route ? { route: held.route } : {}), login_ids: ids, reason, ...(executor === undefined ? {} : { executor }) };
 }
 
-function sameReportedIdentity(account: ExecutorIdentity | undefined, reported: ExecutorIdentity | undefined): boolean {
-  const fields = ['quotaOwner', 'organizationId'] as const;
-  const comparable = fields.filter(key => account?.[key] && reported?.[key]);
-  return comparable.length > 0 && comparable.every(key => account![key] === reported![key]);
-}
-
 export function accountMachineCatalog(executor: string, identity: ExecutorIdentity | undefined, machines: Machine[],
   read: (id: string) => NodeExecutorReport | null, connected: (id: string) => boolean) {
+  const owner = verifiedAccountKey(executor, identity);
   let best: {
     connected: boolean; verified: boolean;
     semver: string | undefined;
@@ -148,7 +144,7 @@ export function accountMachineCatalog(executor: string, identity: ExecutorIdenti
     if (!report || !status?.installed || !status.models || status.models.list.length === 0) continue;
     const candidate = {
       connected: connected(machine.id),
-      verified: sameReportedIdentity(identity, status.identity),
+      verified: owner !== null && owner === verifiedAccountKey(executor, status.identity),
       semver: status.version ? versionOf(status.version) : undefined,
       atMs: Number.isFinite(Date.parse(report.at)) ? Date.parse(report.at) : 0,
       at: report.at,

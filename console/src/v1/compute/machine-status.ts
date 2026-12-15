@@ -1,5 +1,5 @@
 import { isActiveMachine } from '@/lib/machines';
-import type { Machine } from '@/lib/types';
+import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { humanizeDisplayPath, isBareUlid } from '../primitives';
 
 export function machineLabel(machine: Machine): string {
@@ -57,4 +57,23 @@ export function blockingReasonsForMachine(machine: Machine) {
   const unfinishedTasks = machine.unfinished_tasks ?? [];
   const blocked = active > 0 || reserved || unknownSources > 0 || (machine.node.reported_unknown ?? 0) > 0 || unfinishedTasks.length > 0;
   return { blocked, active, reserved, unknownSources, unfinishedTasks };
+}
+
+export function fleetBreakdown(page?: AccountsAndMachines) {
+  const live = (page?.machines ?? []).filter(isLiveMachine);
+  const count = (items: Machine[]) => ({
+    total: items.length,
+    online: items.filter(m => m.node.connected && !m.node.ends?.drain_at && m.lifecycle !== 'draining').length,
+  });
+  return {
+    permanent: count(live.filter(m => !m.pool_id && !m.node.ephemeral)),
+    pool: count(live.filter(m => m.pool_id)),
+    temporary: count(live.filter(m => !m.pool_id && m.node.ephemeral)),
+  };
+}
+
+export function focusMachine(uid: string, destination: 'versions' | 'registration') {
+  const row = document.getElementById(destination + '-' + uid);
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
 }

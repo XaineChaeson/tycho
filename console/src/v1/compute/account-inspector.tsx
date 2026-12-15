@@ -23,6 +23,7 @@ import { humanizeDisplayPath, V1Button, V1ConfirmDialog } from '../primitives.ts
 import { AccountMembers } from './account-members';
 import { matchesSavedAccount, readSavedAccount, saveAccount, type AccountSaveBody } from './account-save';
 import { InlineSlot } from './inline-policy';
+import { useComputeCopy } from './copy';
 import { QuotaCell } from './quota-meter';
 
 function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigure | null {
@@ -35,7 +36,7 @@ function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigu
 }
 
 export function AccountDetailInspector({
-  detail,
+  detail, onSelectLogin,
   accountsPage,
   logicalAccounts,
   scopeText,
@@ -49,6 +50,7 @@ export function AccountDetailInspector({
   onOpenAdd,
 }: {
   detail: ResolvedLogicalAccount;
+  onSelectLogin: (id: string) => void;
   accountsPage: AccountsAndMachines;
   logicalAccounts: ResolvedLogicalAccount[];
   scopeText: (acc: ResolvedLogicalAccount) => string;
@@ -301,6 +303,7 @@ export function AccountDetailInspector({
     }
   }
 
+  const copy = useComputeCopy();
   const central = detail.centralAccount;
   const offers = central ? (accountsPage.account_logins?.[detail.executor] ?? []) : [];
   const signInOffer = offers.find((o) => o.way === 'page' || o.way === 'device') ?? null;
@@ -338,6 +341,14 @@ export function AccountDetailInspector({
           </section>
         ) : (
           <div className="grid min-w-0 gap-4 text-sm">
+            {detail.centralAccounts.length > 1 && central && (
+              <label className="grid gap-1 text-xs">{copy('compute.workspace.select')}
+                <select className="min-h-11 w-full rounded border bg-[var(--surface-primary)] px-2" value={central.id}
+                  disabled={editDirty || Boolean(busyKey)} onChange={e => onSelectLogin(e.target.value)}>
+                  {detail.centralAccounts.map(login => <option key={login.id} value={login.id}>{humanizeDisplayPath(login.name)}</option>)}
+                </select>
+              </label>
+            )}
             <p className="text-xs text-[var(--fg-secondary)]">{[detail.providerLabel, scopeText(detail), detail.planLabel].filter(Boolean).join(' · ')}</p>
             <div className="flex flex-wrap gap-5">
               {(['5h', '7d'] as const).map(w => (
