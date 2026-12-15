@@ -1210,3 +1210,53 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
     }
   }
 });
+
+test('organization-only members keep separate grants, slots and runs across account views', async ({ page }) => {
+  const host = spawn(process.execPath, ['console/e2e/organization-stage.mjs'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(host, 'close');
+  try {
+    const { value } = await createInterface({ input: host.stdout })[Symbol.asyncIterator]().next();
+    const stage = JSON.parse(value!);
+    await authenticate(page, stage);
+    const data = await (await page.request.get(stage.url + '/api/accounts')).json();
+    expect(data.logical_accounts.map((a: { member_login_ids: string[]; identity_verified: boolean }) =>
+      [a.member_login_ids, a.identity_verified])).toEqual([[['t1'], false], [[stage.local], false]]);
+    expect(data.router_subscriptions).toEqual([]);
+    await page.goto(stage.url + '/#/compute');
+    const rows = page.locator('[data-account-key]');
+    await expect(rows).toHaveCount(2);
+    const trigger = page.locator('[data-slot="account-quota-trigger"]:visible').first();
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '账号与额度' });
+    await expect(dialog).toContainText('2 个登录待确认');
+    const entries = dialog.locator('.quota-account');
+    await expect(entries).toHaveCount(2);
+    for (const [name, slot] of [[stage.name, '停用'], ['乙组 · 本机登录', 'P2']]) {
+      const row = rows.filter({ hasText: name });
+      const item = entries.filter({ hasText: name });
+      for (const surface of [row, item]) {
+        for (const text of ['身份待确认', slot, '63%', '22%']) await expect(surface).toContainText(text);
+      }
+      await expect(item.getByRole('link', { name, exact: true })).toBeVisible();
+    }
+    await expect(entries.filter({ hasText: '乙组' })).toContainText('在跑 1 轮');
+    await expect(entries.filter({ hasText: stage.name })).not.toContainText('在跑');
+    await dialog.getByRole('link', { name: '调槽位' }).click();
+    await expect(page).toHaveURL(/edit=slots/);
+    await expect(rows.filter({ hasText: stage.name }).locator('[type=radio]:checked')).toHaveAccessibleName('停用');
+    await expect(rows.filter({ hasText: '乙组' }).locator('[type=radio]:checked')).toHaveAccessibleName('后备');
+    await page.goto(stage.url + '/#/agents/' + stage.projectId + '/settings?section=dispatch');
+    for (const [name, checked] of [[stage.name, false], ['乙组 · 本机登录', true]] as const) {
+      const group = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: name }) });
+      await expect(group.locator('summary')).toContainText('身份待确认');
+      await group.locator('summary').click();
+      await expect(group.getByRole('checkbox')).toBeChecked({ checked });
+    }
+  } finally {
+    await page.close();
+    host.stdin.end();
+    await closed;
+  }
+});

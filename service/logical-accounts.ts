@@ -104,6 +104,7 @@ export function resolveBackendLogicalAccounts(input: {
     last_at: string | null;
   }>>;
   verified?: ReadonlySet<string>;
+  sharedUsage?: ReadonlyMap<string, QuotaWindowFigure[]>;
   nowMs?: number;
 }): LogicalAccountSummary[] {
   const nowMs = input.nowMs ?? Date.now();
@@ -232,7 +233,7 @@ export function resolveBackendLogicalAccounts(input: {
     // Canonical slot key mirrors `shared/dispatch-slots.ts` `logicalAccountKey`.
     const slotKey = c.central
       ? c.central.id
-      : c.identityMixed
+      : c.identityMixed || (input.verified && !input.verified.has(c.key))
         ? c.key
         : (c.machines.length + c.pools.length > 1 || c.route)
           ? logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: c.route })
@@ -240,11 +241,11 @@ export function resolveBackendLogicalAccounts(input: {
 
     const fallbackKeys = new Set<string>();
     const broadExecKey = logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: null });
-    if (broadExecKey !== slotKey) fallbackKeys.add(broadExecKey);
-    if (c.route) {
+    if (!c.central && c.route) {
       const routeKey = logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: c.route });
       if (routeKey !== slotKey) fallbackKeys.add(routeKey);
     }
+    if (!c.central && broadExecKey !== slotKey) fallbackKeys.add(broadExecKey);
     for (const mid of memberIds) {
       if (mid !== slotKey) fallbackKeys.add(mid);
     }
@@ -256,9 +257,9 @@ export function resolveBackendLogicalAccounts(input: {
       ...c.machines.map((m) => m.login.status?.usage ?? []),
       ...c.pools.map((p) => p.status?.usage ?? []),
     ].filter((u) => u.length > 0);
-    const usage = usageSources.length > 0
+    const usage = input.sharedUsage?.get(c.key) ?? (usageSources.length > 0
       ? latestQuota(usageSources, (u) => u)
-      : [];
+      : []);
 
     const primaryWindow = selectPrimaryQuotaWindow(usage, nowMs);
 

@@ -107,8 +107,9 @@ export function verifiedAccountKey(executor: string, identity: SlotIdentityLike 
   const line = normalizeRouteKey(route ?? identity?.routeLabel);
   const owner = routeQuotaOwner(executor, identity, line);
   const tenant = identity?.organizationId?.trim() || null;
-  if (!owner && (!tenant || executor === 'dsh')) return null;
-  const gateway = owner && isGatewayOwner(owner);
+  // An organization identifies a bill, not the member holding this login.
+  if (!owner) return null;
+  const gateway = isGatewayOwner(owner);
   if (gateway && (line === 'official' || line === 'deepseek-official')) return null;
   return JSON.stringify([executor, owner, tenant, gateway ? null : line]);
 }

@@ -121,7 +121,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { quotaGroupReader, quotaRouteOf } from './quota-group.ts';
+import { groupLogins, quotaGroupReader, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -1931,19 +1931,6 @@ export function createHttp(options: HttpOptions) {
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
   };
-  const groupLogins = <T extends { login_id: string; executor: string; identityMixed?: boolean; route?: string | null }>(rows: T[]) => {
-    const groups = new Map<string, T[]>();
-    const verified = new Set<string>();
-    for (const row of rows) {
-      const key = !row.identityMixed && verifiedAccountKey(row.executor, ledger.loginState(row.login_id).identity, row.route);
-      if (key) verified.add(row.login_id);
-      const bucket = key || JSON.stringify([row.login_id]);
-      const group = groups.get(bucket);
-      if (group) group.push(row);
-      else groups.set(bucket, [row]);
-    }
-    return { groups: [...groups.values()], verified };
-  };
   // Every login the page shows, already in its group. The rows are raw (one login each) so that
   // the page can merge them and a refresh can pick the one member to ask.
   const quotaGroups = (now: number): QuotaLogin[][] => {
@@ -2026,7 +2013,9 @@ export function createHttp(options: HttpOptions) {
       });
     }
     const stripMeta = ({ isPool: _p, identityMixed: _m, route: _r, ...clean }: QuotaGroupItem): QuotaLogin => clean;
-    return groupLogins(rows).groups.map((group) => {
+    const { groups, sharedUsage } = groupLogins(rows, id => ledger.loginState(id), now);
+    for (const row of rows) row.status.usage = sharedUsage.get(row.login_id) ?? row.status.usage;
+    return groups.map((group) => {
       // Order centralized accounts first, then permanent machine logins, then pool logins.
       const ordered = [...group].sort((a, b) => {
         const rank = (item: QuotaGroupItem) => (!item.isPool && item.machine === null ? 0 : !item.isPool ? 1 : 2);
@@ -2179,7 +2168,7 @@ export function createHttp(options: HttpOptions) {
     const accounts = allAccounts.map((account) => accountView(account, viewBatch));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
-    const { groups, verified } = groupLogins([
+    const { groups, verified, sharedUsage } = groupLogins([
       ...allAccounts.map((account) => ({
         login_id: account.id,
         executor: account.executor,
@@ -2203,7 +2192,7 @@ export function createHttp(options: HttpOptions) {
           route: quotaRouteOf(login, ledger.loginState(login.id)),
         };
       }),
-    ]);
+    ], id => ledger.loginState(id), now);
     const loginGroups = groups.map(group => group.map(row => row.login_id));
     // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
     // connection status, and configured machine-login status — zero per-machine `run` scans.
@@ -2252,7 +2241,7 @@ export function createHttp(options: HttpOptions) {
       accounts,
       machines: lightMachines,
       pool_logins: poolViews,
-      login_groups: loginGroups, verified,
+      login_groups: loginGroups, verified, sharedUsage,
       login_aliases: loginAliases,
       login_telemetry: loginTelemetry,
       nowMs: now,

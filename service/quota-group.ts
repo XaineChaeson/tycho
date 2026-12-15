@@ -3,7 +3,8 @@
 // how their reports of one window combine. The dispatcher's pick, the Router's tools and the
 // usage page all read the figures from here, so a stale report on one machine's login cannot
 // hide a fresh one on another login of the same subscription.
-import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute, routeQuotaOwner } from '../shared/dispatch-slots.ts';
+import { registeredAdapter } from '../adapters/access.ts';
+import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute, routeQuotaOwner, verifiedAccountKey } from '../shared/dispatch-slots.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
@@ -132,6 +133,30 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
       return { windows: [...windows.values()], ...(rest === undefined ? {} : { restUntil: rest }) };
     },
   };
+}
+
+// Organization-only logins can share window readings, never credentials, readers or policy.
+export function groupLogins<T extends { login_id: string; executor: string; identityMixed?: boolean; route?: string | null }>(
+  rows: T[], stateOf: (id: string) => LoginState, now: number,
+) {
+  const groups = new Map<string, T[]>();
+  const verified = new Set<string>();
+  const billing: (QuotaPeer & { id: string })[] = [];
+  for (const row of rows) {
+    const state = stateOf(row.login_id);
+    const key = !row.identityMixed && verifiedAccountKey(row.executor, state.identity, row.route);
+    if (key) verified.add(row.login_id);
+    else if (!row.identityMixed && state.identity.organizationId?.trim() && registeredAdapter(row.executor)?.identity?.groupingPolicy === 'account') {
+      billing.push({ id: row.login_id, executor: row.executor, state, route: row.route });
+    }
+    const bucket = key || JSON.stringify([row.login_id]);
+    const group = groups.get(bucket);
+    if (group) group.push(row);
+    else groups.set(bucket, [row]);
+  }
+  const peers = quotaPeersOf(billing, now);
+  const sharedUsage = new Map(billing.map(p => [p.id, peers.of(p.executor, p.state, p.route).windows]));
+  return { groups: [...groups.values()], verified, sharedUsage };
 }
 
 // The same source supplies the group's read status and both refresh actions.

@@ -19,7 +19,7 @@ import { Input } from '@/components/ui/input';
 import { accountBody, type AccountForm } from '@/lib/accounts';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, findWindow, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -45,15 +45,6 @@ function parseGatewayUnlimited(usage: readonly UsageFigure[]): { spent: string |
     const last = parts.at(-1)?.trim();
     const spent = last && last !== 'gateway_unlimited' ? last : null;
     return { spent };
-  }
-  return null;
-}
-
-function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigure | null {
-  for (const fig of usage) {
-    const w = fig.window.toLowerCase();
-    if (kind === '5h' && (w === '5h' || w.includes('5h') || w.includes('five_hour'))) return fig;
-    if (kind === '7d' && (w === '7d' || w.includes('7d') || w.includes('seven_day') || w.includes('week'))) return fig;
   }
   return null;
 }
@@ -372,7 +363,7 @@ export function ComputeAccountsTab({
                           <th scope="row" data-cell="account" className="font-normal">
                             <div className="flex flex-col gap-0.5">
                               <div className="flex items-center gap-2">
-                                <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>
+                                <button type="button" className="cursor-pointer text-left font-medium leading-[1.4] text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>
                                   {humanizeDisplayPath(acc.name)}
                                 </button>
                                 <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">

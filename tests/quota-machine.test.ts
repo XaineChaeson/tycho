@@ -17,6 +17,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { HttpOptions } from '../service/http.ts';
+import { matchDispatchSlot, verifiedAccountKey } from '../shared/dispatch-slots.ts';
+import type { LogicalAccountSummary } from '../shared/logical-accounts.ts';
 import { createNodes } from '../service/nodes.ts';
 import type { NodeExecutorReport, NodeQuotaStatus } from '../shared/node-protocol.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
@@ -154,11 +156,40 @@ test('a valid reading with no windows is said neutrally and keeps the last figur
   assert.match(login.read.limited!, /没有读到额度窗口/);
 });
 
+test('同组织同线路不能代替本人证据，只有甲停用，乙仍按自己的授权和槽位运行', async t => {
+  const p = await page(t, { report: said() });
+  const { ledger, projectId } = p.f;
+  const a = 't1', b = p.claudeLogin;
+  p.app.accounts.setCredential(a, 'fixture-only', USER);
+  ledger.noteIdentity(a, { organizationId: ORG, accountLabel: 'member-a' });
+  ledger.noteIdentity(b, { organizationId: ORG, accountLabel: 'member-b' });
+  ledger.noteQuota(b, [WEEKLY], AT);
+  ledger.setProjectLogins(projectId, [b], USER);
+  const logins = [ledger.getAccount(a)!, ledger.getMachineLogin('h1', 'claude')!];
+  const identity = (id: string) => ledger.loginState(id).identity;
+  const slots = { p1: [], p2: [], off: [a] };
+  assert.deepEqual(logins.map(login => matchDispatchSlot(login, slots, logins, identity, 'standard').slot), ['off', 2]);
+  assert.deepEqual(ledger.loginPool({ project_id: projectId }, true).ids, [b]);
+  assert.equal(verifiedAccountKey('claude', { organizationId: ORG, quotaOwner: '  ' }, 'official'), null);
+  const data = await (await p.app.get('/api/accounts')).json() as { login_groups: string[][]; logical_accounts: LogicalAccountSummary[] };
+  assert.deepEqual(data.login_groups, []);
+  const rows = data.logical_accounts.filter(r => r.executor === 'claude');
+  assert.deepEqual(rows.map(r => [r.member_login_ids, r.identity_verified, r.refresh_login_id, r.usage[0]?.used]),
+    [[[a], false, a, 0.78], [[b], false, b, 0.78]]);
+  const quota = (await p.quota()).filter(r => r.executor === 'claude');
+  assert.deepEqual(quota.map(r => [r.login_id, r.aliases, r.status.usage[0]?.at]), [[a, undefined, AT], [b, undefined, AT]]);
+  await p.refresh({ login_id: a });
+  assert.deepEqual(p.asked, [], '刷新甲不能借乙的登录');
+  ledger.noteMachineIdentity(b, { organizationId: OTHER_ORG });
+  assert.ok((await p.quota()).filter(r => r.executor === 'claude').every(r => !r.status.usage.length));
+});
+
 test('positively matched account and machine login are one row, named by the account', async (t) => {
   const p = await page(t, { report: said({ at: AT, windows: [{ window: WEEKLY.window, used: 0.78, resets_at: null }] }) });
   p.app.accounts.setCredential('t1', 'fixture-only', USER);
-  p.f.ledger.noteIdentity('t1', { organizationId: ORG });
-  p.f.ledger.noteIdentity(p.claudeLogin, { organizationId: ORG });
+  const identity = { organizationId: ORG, quotaOwner: 'v1:' + 'c'.repeat(64) };
+  p.f.ledger.noteIdentity('t1', identity);
+  p.f.ledger.noteIdentity(p.claudeLogin, identity);
   p.f.ledger.noteQuota(p.claudeLogin, [WEEKLY], AT);
   const machineView = async () => {
     const page = await (await p.app.get('/api/machines')).json() as { machines: {
@@ -227,8 +258,9 @@ test('an unknown identity never joins another row', async (t) => {
 
 test('a machine changing account drops the old reading and regroups', async (t) => {
   const p = await page(t, { report: said({ at: AT, windows: [] }) });
-  p.f.ledger.noteIdentity('t1', { organizationId: ORG });
-  p.f.ledger.noteIdentity(p.claudeLogin, { organizationId: ORG });
+  const identity = { organizationId: ORG, quotaOwner: 'v1:' + 'c'.repeat(64) };
+  p.f.ledger.noteIdentity('t1', identity);
+  p.f.ledger.noteIdentity(p.claudeLogin, identity);
   p.f.ledger.noteQuota(p.claudeLogin, [WEEKLY], AT);
   assert.equal((await p.quota()).filter((row) => row.executor === 'claude').length, 1);
   // The machine's own login now reports another organization: the old windows go with the old

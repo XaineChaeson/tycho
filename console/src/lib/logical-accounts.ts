@@ -112,6 +112,17 @@ export function accountMembers(account: ResolvedLogicalAccount) {
   ];
 }
 
+export function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigure | null {
+  const exact = usage.find(fig => fig.window === (kind === '5h' ? 'five_hour' : 'seven_day'));
+  if (exact) return exact;
+  for (const fig of usage) {
+    const w = fig.window.toLowerCase();
+    if (kind === '5h' && (w === '5h' || w.includes('5h') || w.includes('five_hour'))) return fig;
+    if (kind === '7d' && (w === '7d' || w.includes('7d') || w.includes('seven_day') || w.includes('week'))) return fig;
+  }
+  return null;
+}
+
 type SlotAccount = Pick<ResolvedLogicalAccount, 'slotKey' | 'memberLoginIds' | 'fallbackSlotKeys'>;
 
 export function slotOf(groups: TierDispatchSlots, key: string): DispatchSlotName {
@@ -331,6 +342,8 @@ export function resolveLogicalAccounts(
     const execKey = `executor:${c.executor}`;
     const sameExecRouteCount = scopedCountByExecRoute.get(`${c.executor}::${routeNorm}`) ?? 0;
 
+    const summary = c.serverGroup === undefined ? undefined : page.logical_accounts?.[c.serverGroup];
+    const complete = summary && summary.member_login_ids.length === memberLoginIds.length;
     let slotKey: string;
     const fallbackSlotKeys: string[] = [];
     if (c.centralAccount) {
@@ -338,7 +351,7 @@ export function resolveLogicalAccounts(
     } else if (c.identityMixed) {
       slotKey = primaryScopedId;
       if (slotKey !== execKey) fallbackSlotKeys.push(execKey);
-    } else if (sameExecRouteCount <= 1) {
+    } else if (sameExecRouteCount <= 1 && summary?.identity_verified !== false) {
       slotKey = broadKey;
       if (slotKey !== execKey) fallbackSlotKeys.push(execKey);
     } else {
@@ -400,17 +413,19 @@ export function resolveLogicalAccounts(
               : providerLabel);
 
     // Freshest quota usage across central + permanent machines + pools.
-    const usageSources: { usage: UsageFigure[] }[] = [];
+    // A partial selection cannot borrow the reading of an excluded member.
+    const usageSources: { usage: UsageFigure[] }[] = complete ? [{ usage: summary.usage }] : [];
+    const readings = summary && !complete ? undefined : options?.usageByAccount;
     for (const account of c.centralAccounts) {
-      const override = options?.usageByAccount?.get(account.id);
+      const override = readings?.get(account.id);
       usageSources.push({ usage: override ? [...override] : [...(account.status?.usage ?? [])] });
     }
     for (const m of c.machines) {
-      const override = m.login.id ? options?.usageByAccount?.get(m.login.id) : undefined;
+      const override = m.login.id ? readings?.get(m.login.id) : undefined;
       usageSources.push({ usage: override ? [...override] : [...(m.login.status?.usage ?? [])] });
     }
     for (const p of c.pools) {
-      const override = options?.usageByAccount?.get(p.id);
+      const override = readings?.get(p.id);
       usageSources.push({ usage: override ? [...override] : [...(p.status?.usage ?? [])] });
     }
     // The Host already scoped each verified gateway member to its own local alias.
