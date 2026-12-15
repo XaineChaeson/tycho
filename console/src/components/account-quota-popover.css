@@ -7,7 +7,7 @@
 }
 .quota-heading {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 4.5em auto auto;
+  grid-template-columns: auto minmax(0, 1fr) max-content auto auto;
   align-items: center;
   gap: .4rem;
 }
@@ -17,6 +17,7 @@
 .quota-account:has(.quota-name:is(:hover, :focus-visible)) {
   background: var(--bg-hover);
 }
+.quota-account > *, .quota-account .quota-name, .quota-actions :is(button, a) { line-height: 1.35; }
 @media (prefers-reduced-motion: no-preference) {
   .quota-account { transition: background-color 150ms; }
 }
@@ -36,8 +37,6 @@
     max-height: min(calc(100dvh - 16px), var(--radix-popover-content-available-height));
     line-height: 1.35;
   }
-  .quota-heading { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
-  .quota-account > *, .quota-account .quota-name, .quota-actions :is(button, a) { line-height: 1.35; }
   .quota-name, .quota-refresh, .quota-actions :is(button, a), [data-slot="account-quota-trigger"] {
     min-height: 40px;
     min-width: 40px;

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { compareVersions } from '../shared/version.ts';
-import { hashFile } from './release-state.ts';
+import { hashFile, writeRecord } from './release-state.ts';
 import type { Authorization, Candidate, PromotionPorts } from './promote-release.ts';
 
 const repo = 'XaineChaeson/tycho';
@@ -68,15 +68,33 @@ async function candidate(work: string, auth: Authorization): Promise<Candidate> 
   const current = api('releases/latest').tag_name;
   assert(/^v\d+\.\d+\.\d+$/.test(current) && compareVersions(auth.version, current.slice(1)) > 0, 'candidate must advance latest');
   await gates(auth);
-  const runs = () => (api('actions/workflows/' + workflow + '/runs?event=workflow_dispatch&branch=main&head_sha=' + auth.commit + '&per_page=100').workflow_runs as Run[]).filter(r => trusted(r, auth));
-  let found = runs();
+  const runs = () => {
+    const found: Run[] = [];
+    for (let page = 1; ; page++) {
+      const list = api('actions/workflows/' + workflow + '/runs?event=workflow_dispatch&branch=main&head_sha=' +
+        auth.commit + '&per_page=100&page=' + page).workflow_runs as Run[];
+      found.push(...list.filter(r => trusted(r, auth)));
+      if (list.length < 100) return found;
+    }
+  };
+  const dispatch = join(work, 'dispatch.json');
+  const checkpoint = existsSync(dispatch) ? JSON.parse(readFileSync(dispatch, 'utf8')) : null;
+  if (checkpoint) {
+    assert.equal(checkpoint.title, title(auth), 'candidate dispatch identity changed');
+    if (checkpoint.id !== undefined) assert(Number.isSafeInteger(checkpoint.id) && checkpoint.id > 0);
+  }
+  let found = checkpoint?.id ? [api('actions/runs/' + checkpoint.id) as Run] : runs();
   if (!found.length) {
+    assert(!existsSync(dispatch), 'candidate dispatch unconfirmed; check the original workflow before recovery');
     assert.equal(api('git/ref/heads/main').object.sha, auth.commit, 'main moved before candidate dispatch');
+    writeRecord(dispatch, { title: title(auth) });
     gh('workflow', 'run', workflow, '--ref', 'main', '-f', 'version=' + auth.version, '-f', 'commit=' + auth.commit);
     for (let i = 0; i < 30 && !found.length; i++) { await sleep(2000); found = runs(); }
   }
   assert(found.length, 'candidate dispatch has not appeared; repeat the same authorization');
   const run = found.sort((a, b) => a.id - b.id)[0]!;
+  assert(trusted(run, auth) && (!checkpoint?.id || (run.id === checkpoint.id && run.workflow_id === checkpoint.workflow_id)), 'candidate identity changed');
+  writeRecord(dispatch, { title: title(auth), id: run.id, workflow_id: run.workflow_id });
   const deadline = Date.now() + 3 * 60 * 60_000;
   let completed = api('actions/runs/' + run.id) as Run;
   while (completed.status !== 'completed') {
@@ -84,7 +102,7 @@ async function candidate(work: string, auth: Authorization): Promise<Candidate> 
     await sleep(15_000);
     completed = api('actions/runs/' + run.id) as Run;
   }
-  assert(trusted(completed, auth) && completed.workflow_id === run.workflow_id && completed.conclusion === 'success', 'candidate gates failed; inspect and re-run failed jobs on this run');
+  assert(completed.id === run.id && trusted(completed, auth) && completed.workflow_id === run.workflow_id && completed.conclusion === 'success', 'candidate gates failed; inspect and re-run failed jobs on this run');
   const dir = join(work, 'candidate');
   if (!existsSync(dir)) {
     const tmp = mkdtempSync(join(work, 'candidate-'));

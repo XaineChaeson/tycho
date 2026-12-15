@@ -19,7 +19,7 @@ import { Input } from '@/components/ui/input';
 import { accountBody, type AccountForm } from '@/lib/accounts';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, findWindow, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -34,7 +34,7 @@ import { AccountDetailInspector } from './account-inspector';
 import './accounts.css';
 import { useComputeCopy } from './copy';
 import { InlineCap, SEARCH_THRESHOLD } from './inline-policy';
-import { liveMachineCounts } from './machine-status';
+import { fleetBreakdown } from './machine-status';
 import { AccountMembersSubRow } from './member-subrow';
 import { QuotaCell, quotaTextClass } from './quota-meter';
 
@@ -49,15 +49,6 @@ function parseGatewayUnlimited(usage: readonly UsageFigure[]): { spent: string |
   return null;
 }
 
-function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigure | null {
-  for (const fig of usage) {
-    const w = fig.window.toLowerCase();
-    if (kind === '5h' && (w === '5h' || w.includes('5h') || w.includes('five_hour'))) return fig;
-    if (kind === '7d' && (w === '7d' || w.includes('7d') || w.includes('seven_day') || w.includes('week'))) return fig;
-  }
-  return null;
-}
-
 function shortSlotLabel(slot: DispatchSlotName, offLabel: string): string {
   if (slot === 'p1') return 'P1';
   if (slot === 'p2') return 'P2';
@@ -65,8 +56,9 @@ function shortSlotLabel(slot: DispatchSlotName, offLabel: string): string {
 }
 
 export function ComputeAccountsTab({
-  accountsPage, slotControl, capControl,
+  accountsPage, slotControl, capControl, readError,
 }: {
+  readError?: boolean;
   slotControl?: (account: ResolvedLogicalAccount) => ReactNode;
   capControl?: (account: ResolvedLogicalAccount) => ReactNode;
   accountsPage: AccountsAndMachines | undefined;
@@ -125,18 +117,19 @@ export function ComputeAccountsTab({
 
   const visibleAccounts = useMemo(
     () => logicalAccounts.filter(a => (!executorFilter || a.executor === executorFilter) &&
-      (!search || [a.name, ...a.machines.map(m => m.machine.host), ...a.pools.map(p => p.pool_name)].join(' ').toLowerCase().includes(search.toLowerCase()))),
+      (!search || [a.name, a.route, a.accountLabel, ...accountMembers(a).map(m => m.name), ...a.machines.map(m => m.machine.host)].join(' ').toLowerCase().includes(search.toLowerCase()))),
     [logicalAccounts, executorFilter, search],
   );
 
   const location = useLocation();
   const requestedLogin = location.state?.inspectQuotaAccount;
-  const requestedKey = requestedLogin && logicalAccounts.find(account => account.memberLoginIds.includes(requestedLogin))?.key;
   useEffect(() => {
-    if (requestedKey) setDetailKey(requestedKey);
-  }, [location.key, requestedKey]);
+    if (requestedLogin) setDetailKey(requestedLogin);
+  }, [location.key, requestedLogin]);
 
-  const detail = logicalAccounts.find(account => account.key === detailKey);
+  const selected = logicalAccounts.find(a => a.key === detailKey || a.memberLoginIds.includes(detailKey ?? ''));
+  const picked = selected?.centralAccounts.find(a => a.id === detailKey);
+  const detail = selected && picked ? { ...selected, centralAccount: picked, name: picked.name, aliasTarget: picked.id } : selected;
 
   async function refreshCaches(): Promise<void> {
     await Promise.all([
@@ -187,8 +180,8 @@ export function ComputeAccountsTab({
   }
 
   useEffect(() => {
-    if (detailKey && !detail) closeDetail();
-  }, [detailKey, detail]);
+    if (accountsPage && detailKey && !detail) closeDetail();
+  }, [accountsPage, detailKey, detail]);
 
   const remaining = logicalAccounts.flatMap(a => {
     const figure = findWindow(a.usage, '5h');
@@ -196,7 +189,9 @@ export function ComputeAccountsTab({
   });
   const min5h = remaining.length ? Math.min(...remaining) : null;
   const reloginCount = logicalAccounts.filter(a => a.needsRelogin).length;
-  const liveCounts = liveMachineCounts(accountsPage?.machines);
+  const counts = fleetBreakdown(accountsPage);
+  const pending = logicalAccounts.filter(a => !a.identityVerified).length;
+  const loginCount = logicalAccounts.reduce((n, a) => n + a.memberLoginIds.length, 0);
   const standardSlots = useMemo(() => effectiveSlots(logicalAccounts, accountsPage, 'standard'), [logicalAccounts, accountsPage]);
   const lightSlots = useMemo(() => effectiveSlots(logicalAccounts, accountsPage, 'light'), [logicalAccounts, accountsPage]);
   const anyReading = Boolean(quotaPage?.logins.some((l) => l.read?.reading));
@@ -205,11 +200,19 @@ export function ComputeAccountsTab({
     setExpandedMembers(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
+  if (!accountsPage) return (
+    <p className="p-6 text-sm" role={readError ? 'alert' : 'status'}>
+      {readError ? copy('compute.workspace.readError') : copy('compute.workspace.loading')}
+    </p>
+  );
+
   return (
     <div data-slot="v1-compute-accounts" className={slotControl ? "min-w-0" : "min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"}>
       <div className={slotControl ? "min-w-0" : "mx-auto w-full min-w-0 max-w-[var(--content-max)] px-4 pb-6 sm:px-6 wide:px-8"}>
         <div className="compute-summary">
-          <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length })}</strong>
+          <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length - pending })}</strong>
+          <span>{copy('compute.workspace.logins', { n: loginCount })}</span>
+          {pending > 0 && <span>{copy('compute.workspace.unknown', { n: pending })}</span>}
           <span className={cn(reloginCount > 0 && 'font-medium text-[var(--state-failed)]')}>
             {copy('compute.workspace.relogin', { n: reloginCount })}
           </span>
@@ -219,9 +222,9 @@ export function ComputeAccountsTab({
               {min5h !== null ? `${min5h}%` : '—'}
             </b>
           </span>
-          <span data-summary-online>
-            {t('w3b.compute.online')}{' '}
-            <b>{liveCounts ? `${liveCounts.online}/${liveCounts.total}` : '—'}</b>
+          <span data-summary-online className="flex flex-wrap gap-x-4 gap-y-1">
+            {(['permanent', 'pool', 'temporary'] as const).map(kind => kind !== 'temporary' || counts[kind].total > 0
+              ? <span key={kind}>{copy(`compute.workspace.${kind}`)}{' '}<b>{accountsPage ? counts[kind].online + '/' + counts[kind].total : '—'}</b></span> : null)}
           </span>
         </div>
 
@@ -283,9 +286,9 @@ export function ComputeAccountsTab({
           {visibleAccounts.length === 0 ? (
             <V1Empty
               icon={<KeyRound className="size-6" strokeWidth={1.4} />}
-              title={t('v1b3.compute.emptyAccountsTitle')}
-              description={t('v1b3.compute.emptyAccountsDesc')}
-              action={accountsPage ? (
+              title={logicalAccounts.length ? copy('compute.workspace.filtered') : t('v1b3.compute.emptyAccountsTitle')}
+              description={logicalAccounts.length ? undefined : t('v1b3.compute.emptyAccountsDesc')}
+              action={!logicalAccounts.length && accountsPage ? (
                 <V1Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
                   <Plus className="size-3.5" aria-hidden="true" />
                   <span>{t('v1b3.compute.addAccountBtn')}</span>
@@ -332,10 +335,11 @@ export function ComputeAccountsTab({
                     const unlimited = parseGatewayUnlimited(acc.usage);
                     const win5h = findWindow(acc.usage, '5h');
                     const win7d = findWindow(acc.usage, '7d');
-                    const isMissingCred = acc.centralAccount?.credential === 'missing';
-                    const is401 = (!isMissingCred && acc.needsRelogin) || acc.centralAccount?.credential === 'rejected';
+                    const isMissingCred = acc.needsRelogin && acc.centralAccounts.some(a => a.credential === 'missing');
+                    const is401 = !isMissingCred && acc.needsRelogin;
                     const retryTime = readInfo?.limited ? readInfo.retry_at : null;
-                    const offline = !acc.onlineMachines.length && !acc.centralAccount;
+                    const offline = !acc.centralAccount && !acc.machines.some(m => m.machine.node.connected) && !acc.pools.some(p => p.online_members);
+                    const unavailable = !acc.centralAccount && !acc.onlineMachines.length && !acc.pools.some(p => p.online_members && p.signed_in_members);
                     const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance|gateway_budget):/.test(w.window));
                     const members = accountMembers(acc);
                     const isMultiMember = members.length > 1;
@@ -359,7 +363,7 @@ export function ComputeAccountsTab({
                           <th scope="row" data-cell="account" className="font-normal">
                             <div className="flex flex-col gap-0.5">
                               <div className="flex items-center gap-2">
-                                <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>
+                                <button type="button" className="cursor-pointer text-left font-medium leading-[1.4] text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>
                                   {humanizeDisplayPath(acc.name)}
                                 </button>
                                 <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
@@ -369,6 +373,7 @@ export function ComputeAccountsTab({
                                   <span className="text-[11px] text-[var(--fg-tertiary)]">{acc.planLabel}</span>
                                 ) : null}
                               </div>
+                              {!acc.identityVerified && <span className="text-[var(--fg-secondary)]">{copy(acc.identityMixed ? 'compute.workspace.mixed' : 'compute.workspace.pending')}</span>}
                               {balance.map(w => (
                                 <span key={w.window} className="font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
                                   {formatSpecialQuotaWindow(w.window, w.used)}
@@ -383,6 +388,8 @@ export function ComputeAccountsTab({
                           <td data-cell="scope" data-label={t('v1b3.compute.colScope')} className="text-[var(--fg-secondary)]">
                             <div className="flex flex-col gap-0.5">
                               <span>{scopeText(acc)}</span>
+                              {acc.uiKind === 'machine' && <span>{humanizeDisplayPath(members[0]!.name)}</span>}
+                              {acc.uiKind === 'pool' && <span>{humanizeDisplayPath(members[0]!.name)}</span>}
                               {acc.route ? (
                                 <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)]">{acc.route}</span>
                               ) : null}
@@ -473,6 +480,8 @@ export function ComputeAccountsTab({
                                 <V1Badge tone="neutral" className="h-auto min-h-5 py-0.5 leading-normal">
                                   {t('v1b3.compute.status429NoWindow')}
                                 </V1Badge>
+                              ) : unavailable ? (
+                                <span>{copy('compute.workspace.unavailable')}</span>
                               ) : acc.resting ? (
                                 <V1Badge tone="waiting" className="h-auto min-h-5 py-0.5 leading-normal">{acc.restUntil
                                   ? t('acct.usage.restingUntil', { time: formatTime(acc.restUntil) })
@@ -517,6 +526,8 @@ export function ComputeAccountsTab({
         <>
           {detail ? (
             <AccountDetailInspector
+              key={detail.centralAccount?.id ?? detail.key}
+              onSelectLogin={setDetailKey}
               detail={detail}
               accountsPage={accountsPage}
               logicalAccounts={logicalAccounts}

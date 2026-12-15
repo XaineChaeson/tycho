@@ -139,7 +139,7 @@ export default function V1ComputePage() {
         : activeTab === 'accounts' ? (
         rawTab === 'slots' || params.get('edit') === 'slots'
           ? <ComputeSlotsTab accountsPage={accountsPage} />
-          : <ComputeAccountsTab accountsPage={accountsPage} />
+          : <ComputeAccountsTab accountsPage={accountsPage} readError={accounts.isError} />
       ) : activeTab === 'machines' ? (
         <ComputeMachinesTab accounts={accounts} />
       ) : activeTab === 'pools' ? (

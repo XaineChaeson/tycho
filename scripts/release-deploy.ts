@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, realpathSync, statSync } from 'node:fs';
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, realpathSync, statfsSync, statSync } from 'node:fs';
+import { createGunzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { autostartManages } from '../cli/install.ts';
 import { checkRelease } from '../cli/release.ts';
 import { launcherPath } from '../cli/launcher.ts';
-import { prefixOf, readCurrent } from '../cli/paths.ts';
+import { prefixOf, readCurrent, releaseVersion } from '../cli/paths.ts';
 import { consoleSession, releaseFacts, serviceSettings, serviceState, type Running } from '../cli/service-client.ts';
 import { realSystem } from '../cli/system.ts';
 import { upgradeRunning, upgradeStarter } from '../cli/upgrade.ts';
@@ -31,6 +33,25 @@ async function localApi(state: Running, path: string, method = 'GET') {
 }
 
 interface Attempt { auth: Authorization; digest: string; prefix: string; backup: string; before: string; id: string; launch?: string }
+
+// After staging and backup, leave room for the unpacked tar and a second ledger copy.
+// Free space can change after this check. It never justifies removing the old installation.
+async function checkRollbackSpace(attempt: Attempt, archive: string) {
+  const data = attempt.auth.target;
+  const versions = join(attempt.prefix, 'versions');
+  assert.equal(releaseVersion(join(versions, attempt.before)), attempt.before, '缺少回退程序');
+  let unpack = 0n;
+  await pipeline(createReadStream(archive), createGunzip(), async chunks => {
+    for await (const chunk of chunks) unpack += BigInt(chunk.length);
+  });
+  const ledger = statSync(attempt.backup, { bigint: true }).size;
+  const same = statSync(data).dev === statSync(versions).dev;
+  for (const [path, need] of [[data, ledger], [versions, unpack]] as const) {
+    const { bavail, bsize } = statfsSync(path, { bigint: true });
+    const required = same ? ledger + unpack : need;
+    assert(bavail * bsize >= required, `回退空间不足，${path} 需要 ${required} 字节，可用 ${bavail * bsize} 字节`);
+  }
+}
 
 function oldData(dataDir: string, backup: string) {
   const db = new DatabaseSync(join(dataDir, 'ledger.db'), { readOnly: true });
@@ -70,7 +91,7 @@ export async function observeHost(auth: Authorization) {
   return { version: state.version, nodes };
 }
 
-export async function deployHost(dir: string, auth: Authorization, archive: string, digest: string) {
+export async function deployHost(dir: string, auth: Authorization, archive: string, digest: string, system = realSystem()) {
   const file = join(dir, auth.version + '.attempt.json');
   const active = join(dir, 'active.json');
   if (existsSync(active)) {
@@ -95,7 +116,7 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
     assert(!upgradeRunning(prefix), 'another installer is active');
     const facts = await releaseFacts(state);
     assert(!facts.degraded && !facts.recovering && facts.ledger === 'ok', 'Host is not ready');
-    const manager = autostartManages(realSystem(), state.programDir, auth.target);
+    const manager = autostartManages(system, state.programDir, auth.target);
     assert(manager.managed, manager.why);
     const settings = await serviceSettings(state);
     const configured = settings.find(s => s.key === 'backup.dir');
@@ -107,7 +128,6 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
     assert(before > 0 && manifest.version === auth.version && manifest.basis && manifest.ledger !== null, 'missing schema declaration');
     assert(manifest.ledger === before || (manifest.ledger > before && auth.migrate), 'ledger migration outside authorization');
     attempt = { auth, prefix, before: state.version, backup, digest, id: randomUUID() };
-    writeRecord(file, attempt);
   }
   const taskRelease = { run_id: 'host-update', attempt_id: attempt.id };
   if (!attempt.launch) {
@@ -125,13 +145,14 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
       renameSync(temp, packageFile);
     }
     assert.equal(hashFile(packageFile), digest, 'Host already has different bytes for this version');
+    await checkRollbackSpace(attempt, packageFile);
+    writeRecord(file, attempt);
     approveRelease(auth.target, attempt.prefix, attempt.before, { at: new Date().toISOString(), ...taskRelease, version: auth.version,
       name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(packageFile).size, file: packageFile }, auth.migrate, attempt.backup);
     // From this point an interrupted launch is ambiguous. Never issue another install or rollback on replay.
     attempt.launch = new Date().toISOString();
     writeRecord(active, attempt);
     writeRecord(file, attempt);
-    const system = realSystem();
     // Prior launchers already check --expect-sha256 but don't pass the digest to install-self.
     const approved = { ...taskRelease, sha256: digest };
     const error = upgradeStarter(system, console.error)({ launcher: launcherPath(attempt.prefix, system.platform), dataDir: auth.target,

@@ -186,12 +186,12 @@ test('多条线程同时开工不撞 .git/worktrees 和 index.lock：建 worktre
   assert.equal(existsSync(lockPath), false, '元数据锁用完全部还回去了');
   assert.equal((await ok(repo.dir, ['status', '--porcelain'])), '', '主库工作树干净');
 
-  // A lock left behind by a process that is long gone is taken over, and taking it over is what
-  // shows the create path goes through the repository's one lock: a path that never looked at the
-  // lock would leave this foreign file sitting here. The moment is older than any hold this module
-  // can legitimately take (GIT_COMMANDS_PER_HOLD × GIT_TIMEOUT_MS), which is the point: while a
-  // holder could still be working, the clock alone is not a reason to take its lock.
-  writeFileSync(lockPath, `${JSON.stringify({ token: '一个已经不在的持有者留下的', pid: process.pid, at: Date.now() - 1_800_000 })}\n`);
+  // A legacy lock left behind by a process that is confirmed gone is taken over, and taking it
+  // over is what shows the create path goes through the repository's one lock: a path that never
+  // looked at the lock would leave this foreign file sitting here. A live legacy PID without birth
+  // identity is never preempted by age alone.
+  const goneChild = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  writeFileSync(lockPath, `${JSON.stringify({ token: '一个已经不在的持有者留下的', pid: goneChild.pid ?? 999_999_991, at: Date.now() - 1_800_000 })}\n`);
   const afterTakeover = await acquireWorkspace({ repoRoot: repo.dir, key: 'lock-after-stale' }, { owner: 'takeover' });
   assert.equal(afterTakeover.created, true);
   assert.equal(existsSync(lockPath), false, '接管过之后锁也还回去了');
