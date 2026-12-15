@@ -327,6 +327,10 @@ test('tier route and equivalent off key agree with dispatch', async t => {
   f.ledger.noteMachineIdentity(machine.id, { quotaOwner: 'same-owner' });
   f.ledger.setProjectDispatchSlots(f.projectId, { standard: { ...slots, off: [DSH.id] } }, USER);
   const task = make();
+  assert.equal(dispatcher.diagnostics(task).candidates.find(c => c.id === machine.id)?.matched_key, slots.p1[0],
+    'an unverified route cannot borrow a different route’s slot');
+  f.ledger.noteIdentity(DSH.id, { quotaOwner: 'same-owner', routeLabel: 'office' });
+  f.ledger.noteMachineIdentity(machine.id, { quotaOwner: 'same-owner', routeLabel: 'office' });
   const view = dispatcher.diagnostics(task);
   assert.equal(view.candidates.find(c => c.id === machine.id)?.blocked_by, 'off');
   assert.equal(view.candidates.find(c => c.id === machine.id)?.matched_key, DSH.id);

@@ -427,7 +427,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
   expect(within(screen.getByRole('row', {name:/限流 Gemini/})).getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
-  expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
+  expect(await screen.findByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & verify dispatch.presets UI is removed while slot controls stay editable:
   expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([
@@ -957,7 +957,7 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
       status: { active_runs: 0, rest: null, usage: [] } }],
   }));
   const { user, calls } = open('#/compute', call => {
-    if (call.path === '/api/accounts') return { ...accountsFixture(), accounts: [], dispatch_slots: { standard: { p1: [], p2: [], off: [] } } };
+    if (call.path === '/api/accounts') return { ...accountsFixture(), accounts: [], login_groups: [machines.flatMap(m => m.logins.map(l => l.id))], dispatch_slots: { standard: { p1: [], p2: [], off: [] } } };
     if (call.path === '/api/machines') return { machines, pools: [], invites: [] };
     if (call.path === '/api/quota') return { logins: [] };
     if (call.path === '/api/dispatch/slots' && call.method === 'PUT') return { ok: true };
@@ -1191,6 +1191,7 @@ test('multi-member account expands a full-width colSpan sub-row grid with unbrok
       return {
         ...accountsFixture(),
         accounts: [],
+        login_groups: [machines.flatMap(m => m.logins.map(login => login.id))],
         dispatch_slots: { standard: { p1: [], p2: [], off: [] }, light: { p1: [], p2: [], off: [] } },
       };
     }
@@ -1307,7 +1308,8 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
   await waitFor(() => {
     const onlineSummary = document.querySelector('[data-summary-online]');
     expect(onlineSummary).not.toBeNull();
-    expect(onlineSummary).toHaveTextContent('在线 2/3');
+    expect(onlineSummary).toHaveTextContent('常驻机在线 1/2');
+    expect(onlineSummary).toHaveTextContent('池节点在线 1/1');
   });
 
   await user.click(screen.getByRole('tab', { name: '算力池' }));
