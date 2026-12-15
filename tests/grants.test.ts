@@ -57,6 +57,7 @@ function setup(t: Parameters<typeof fixture>[0]) {
     machines: { list: () => [] },
     accept: accepting(f.ledger),
     release: (runId, chosen) => {
+      if (released.length) return { started: false, version: '1.2.3' };
       released.push({ runId, chosen });
       return { started: true, version: '1.2.3' };
     },
@@ -324,6 +325,10 @@ test('a release is of the package the current product registered, through the on
   assert.match((await call('release_task', { task_id: id, name: 'tycho-9.9.9.tar.gz' })).text, /没有 tycho-9\.9\.9\.tar\.gz/);
   const said = await call('release_task', { task_id: id });
   assert.equal(said.isError, false, said.text);
+  assert.match(said.text, /1\.2\.3.*可能中断当前回合/);
+  const duplicate = await call('release_task', { task_id: id });
+  assert.match(duplicate.text, /已有上线在进行/);
+  assert.doesNotMatch(duplicate.text, /1\.2\.3/, '本次请求的包不能证明正在安装哪个版本');
   assert.deepEqual(released, [{ runId: run.id, chosen: PACKAGE }]);
 });
 

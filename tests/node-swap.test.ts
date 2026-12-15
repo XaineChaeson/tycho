@@ -211,6 +211,36 @@ function answerWhen(signal: AbortSignal | null | undefined, answer: Promise<Node
   });
 }
 
+test('已就绪且零 Worker 时先收清最后的读回执，不用再等一次空 poll', async t => {
+  const layout = installed(t);
+  const first = Promise.withResolvers<Response>();
+  const ack = Promise.withResolvers<Response>();
+  const gate = Promise.withResolvers<void>();
+  let polls = 0;
+  const controller = new AbortController();
+  const client = clientOf(layout, async (input, init) => {
+    if (String(input).endsWith(NODE_RELEASE_PATH)) return Response.json({ version: NEXT });
+    if (String(input).endsWith('/report')) { gate.resolve(); return ack.promise; }
+    if (++polls === 1) return first.promise;
+    return held(init?.signal);
+  });
+  const running = client.run(controller.signal);
+  try {
+    await until(() => polls === 1 && readReleaseStatus(layout.identityDir)?.upgrade?.state === 'waiting');
+    first.resolve(Response.json({ protocol: NODE_PROTOCOL, command: { kind: 'list', id: 'list' } }));
+    await gate.promise;
+    assert.equal(client.swapRequested(), false);
+    assert.equal(polls, 1);
+    ack.resolve(Response.json({ accepted: true }));
+    await running;
+    assert.equal(client.swapRequested(), true);
+  } finally {
+    ack.resolve(Response.json({ accepted: true }));
+    controller.abort();
+    await running;
+  }
+});
+
 test('换版前的最后一次 poll 带回 start：报告发出之后进程才以 75 结束', async (t) => {
   const layout = installed(t);
   t.mock.timers.enable({ apis: ['setInterval'] });

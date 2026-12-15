@@ -162,7 +162,7 @@ export function ThreadCockpit({
     [activeRun, runs, detail],
   );
 
-  const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(task);
+  const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(detail ? task : undefined);
   const hasFactStrip = Boolean(livePulse || deliverables.hasAny);
   const reviewHref = (reviewId: string) =>
     task?.project_id
@@ -336,7 +336,7 @@ export function ThreadCockpit({
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold">{lifecycle.branch.title}</span>
                   {lifecycle.branch.reason ? (
-                    <span className="ml-1.5 break-words opacity-90">{lifecycle.branch.reason}</span>
+                    <span className="ml-1.5 [overflow-wrap:anywhere]">{lifecycle.branch.reason}</span>
                   ) : null}
                 </div>
               </div>
@@ -359,7 +359,7 @@ export function ThreadCockpit({
                     <ArrowUpRight className="size-3" aria-hidden="true" />
                   </Link>
                 ) : null}
-                {lifecycle.branch.canResume ? (
+                {detail && lifecycle.branch.canResume ? (
                   <V1Button size="xs" variant="primary" onClick={() => onAction('resume')}>
                     <Play className="size-2.5" aria-hidden="true" />
                     <span>{copy('branch.action.resume')}</span>
