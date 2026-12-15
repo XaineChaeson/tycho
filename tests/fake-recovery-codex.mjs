@@ -30,6 +30,6 @@ createInterface({ input: process.stdin }).on('line', line => {
   const answer = wantsContinuity ? (remembers ? '苍鹭-47。蓝桥、琥珀、纸鸢仍待验收。' : '缺少以前的聊天或要求。') : '已读。';
   history += input;
   send({ method: 'thread/tokenUsage/updated', params: { threadId: session, turnId, tokenUsage: { last: counts, total: counts } } });
-  send({ method: 'item/completed', params: { threadId: session, turnId, item: { type: 'agentMessage', text: answer } } });
+  send({ method: 'item/completed', params: { threadId: session, turnId, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: answer } } });
   send({ method: 'turn/completed', params: { threadId: session, turn: { id: turnId, status: 'completed' } } });
 });

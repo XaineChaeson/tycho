@@ -695,6 +695,8 @@ export const routerInterruptLine = (id: string): string =>
 export interface NodeLeadTurnStatusResult {
   turn_id: string;
   state: 'running' | 'completed' | 'failed' | 'interrupted' | 'missing';
+  // Older v7 nodes mixed commentary into drafts and reported the last item as final.
+  phased_reply?: 1;
   draft?: string;
   final_text?: string;
   session_ref?: string | null;

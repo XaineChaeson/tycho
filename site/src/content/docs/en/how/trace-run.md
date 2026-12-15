@@ -11,6 +11,12 @@ If the last task leaves the list, new arrivals appear immediately. You can keep 
 
 On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
 
+## Read a Codex lead reply
+
+Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **History** to read it again.
+
+If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request.
+
 ## Check a tool call
 
 In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.

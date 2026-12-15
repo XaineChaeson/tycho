@@ -151,10 +151,10 @@ export function RouterActivity({
         : t('v1.chat.activeRetrying', { attempt: retrying.attempt, max: retrying.maxRetries ?? '?' }))
       : currentTitle
         ? t('v1.chat.activeTitle', { title: currentTitle })
-        : activeProgress
-          ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
-          : replying
-            ? t('v1.chat.activeReply')
+        : replying
+          ? t('v1.chat.activeReply')
+          : activeProgress
+            ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
             : t('v1.chat.activeWait');
 
   const line = (

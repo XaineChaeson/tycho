@@ -845,3 +845,40 @@ test('composer carries seen model_selection_version, preserves draft on 409 MODE
     expected_model_version: 1,
   });
 });
+
+test.each(['processing', 'unverified', 'processed'])('only a confirmed answer can be quoted (%s)', async state => {
+  const scope = { channel: 'console', project_id: 'p-direct', segment_id: 'seg-1', created_at: NOW_ISO };
+  const agent = { id: 'p-direct', name: '值班助手', sources: [], logins: [], machines: [], leads: [], active_leads: 0 };
+  open('#/v1/agents/p-direct/chat', baseMocks(agent, [], [
+    { ...scope, id: 'question', direction: 'in', text: '核对进度', state, external_id: 'ext' },
+    { ...scope, id: 'answer', direction: 'out', text: '答复内容', state: null, external_id: 'reply:question', final: Number(state === 'processed') },
+  ]));
+  const body = await screen.findByText('答复内容');
+  expect(Boolean(body.closest('[data-quotable]'))).toBe(state === 'processed');
+  expect(screen.getAllByText('答复内容')).toHaveLength(1);
+});
+
+test('a reopened live answer keeps its tool count and draft when commentary is expanded', async () => {
+  const common = { project_id: 'p-live', channel: 'console', segment_id: 'seg-1', created_at: NOW_ISO };
+  const messages = [
+    { ...common, direction: 'in', id: 'm', external_id: 'request', text: '核对进度', state: 'processing' },
+    { ...common, direction: 'out', id: 'r', external_id: 'reply:m', text: '三份记录都已核对。', state: null, final: 0 },
+  ];
+  const { user } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], messages, call => {
+    if (call.path.startsWith('/api/messages?')) return { messages, changes: { m: {
+      tasks: [], changes: [], process: { count: 7, tool_count: 3, available: true },
+    } } };
+    if (call.path.startsWith('/api/messages/m/process')) return {
+      message_id: 'm', turn_message_id: 'm', available: true, first_seq: 1, next_seq: 2, dropped: 0, ended: false,
+      events: [{ seq: 1, event: { kind: 'tool.progress', text: '核对公开记录' } }],
+    };
+    if (call.path.startsWith('/api/messages/m/trajectory')) return { calls: [] };
+    return undefined;
+  }));
+  await screen.findByText('三份记录都已核对。');
+  const toggle = screen.getByRole('button', { name: /正在回复.*已 3 步/ });
+  await user.click(toggle);
+  await screen.findByText(/核对公开记录/, { selector: '[data-progress] span' });
+  expect(screen.getAllByText('三份记录都已核对。')).toHaveLength(1);
+  expect(toggle).toHaveTextContent('正在回复');
+});

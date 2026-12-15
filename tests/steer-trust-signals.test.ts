@@ -56,7 +56,7 @@ rl.on('line', (line) => {
     }
     steered.push(m.params.input[0].text);
     process.stdout.write(JSON.stringify({ id: m.id, result: { turnId: activeTurn } }) + '\\n');
-    process.stdout.write(JSON.stringify({ method: 'item/completed', params: { threadId: 'thr-1', turnId: activeTurn, item: { type: 'agentMessage', text: 'STEERED:' + steered.join('|') } } }) + '\\n');
+    process.stdout.write(JSON.stringify({ method: 'item/completed', params: { threadId: 'thr-1', turnId: activeTurn, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'STEERED:' + steered.join('|') } } }) + '\\n');
     process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: activeTurn, status: 'completed' } } }) + '\\n');
     activeTurn = null;
     return;

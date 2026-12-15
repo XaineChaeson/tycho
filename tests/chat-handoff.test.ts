@@ -71,6 +71,7 @@ test('Gemini to Codex after a restart: only 继续 is delivered, evidence is bou
             turn_id: cmd.turn_id,
             state: 'completed',
             confirmed: { model },
+            phased_reply: 1,
             final_text: reply,
             session_ref: 'fixture-session',
           });

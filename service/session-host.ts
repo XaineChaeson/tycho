@@ -1237,7 +1237,7 @@ export function createSessionHost(options: SessionHostOptions) {
         const requestRejected = event.is_error === true && event.error_kind === 'request_rejected';
         if (requestRejected) current.poisoned = true;
         endExchange(d, {
-          kind: 'result', text: said, isError: event.is_error === true,
+          kind: 'result', text: said, isError: event.is_error === true || (current.lead.replyMode === 'phased' && !said.trim()),
           auth, quota, requestRejected,
           // The result line is read with the registered lead driver, which classifies the wording
           // the same way every executor's output is classified; the executor's own sentence is
@@ -1695,27 +1695,20 @@ export function createSessionHost(options: SessionHostOptions) {
     }, opened.turnLimitMs);
   }
 
+  function writeDraft(message: MessageRow, text: string): void {
+    const row = ledger.writeOutbound({
+      channel: replyChannel(message), thread: message.thread, text, final: false, replyTo: message.id,
+    });
+    publish('delta', {
+      message_id: row.id, attempt_seq: message.attempt_seq, text: row.text, reply_to: message.id,
+      project_id: message.project_id, segment_id: message.segment_id, lead_id: message.lead_id ?? null,
+    });
+  }
+
   function flushDraft(current: Turn): void {
     current.unflushed = 0;
     current.flushedAt = Date.now();
-    quietly('写入流式中间稿', () => {
-      const row = ledger.writeOutbound({
-        channel: replyChannel(current.message),
-        thread: current.message.thread,
-        text: current.draft,
-        final: false,
-        replyTo: current.message.id,
-      });
-      // Which request, project, lead and segment it answers: several projects/leads stream at once.
-      publish('delta', {
-        message_id: row.id,
-        text: row.text,
-        reply_to: current.message.id,
-        project_id: current.message.project_id,
-        segment_id: current.message.segment_id,
-        lead_id: current.message.lead_id ?? null,
-      });
-    });
+    quietly('写入流式中间稿', () => writeDraft(current.message, current.draft));
     observe((observer) => observer.onDraft(current.message.id, current.draft));
   }
 
@@ -2452,7 +2445,6 @@ export function createSessionHost(options: SessionHostOptions) {
           // Lead, so no visual input is built — the file lines still name every one of them.
           const { text: inputText } = renderTurnBody(taken, { prefix: catalogPrefix, images: false });
           const wasResumed = Boolean(context.session_ref);
-          const outboundChannel = replyChannel(taken.message);
           const remoteTurn: RemoteTurnState = {
             message: taken.message,
             attached: taken.attached,
@@ -2544,15 +2536,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 if (d.remoteTurn !== remoteTurn || remoteTurn.ending) return;
                 draftText = chunk;
                 if (draftText.trim() !== '') {
-                  const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
-                  publish('delta', {
-                    message_id: row.id,
-                    text: row.text,
-                    reply_to: taken.message.id,
-                    project_id: taken.message.project_id,
-                    segment_id: taken.message.segment_id,
-                    lead_id: taken.message.lead_id ?? d.leadId ?? null,
-                  });
+                  writeDraft(taken.message, draftText);
                   observe((o) => o.onDraft(taken.message.id, draftText));
                 }
               },
@@ -2569,8 +2553,9 @@ export function createSessionHost(options: SessionHostOptions) {
               contextOpening.set(context.id, res.contextTokens ?? null);
             }
             if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
-            const finalBody = (res.finalText ?? draftText).trim();
-            if (res.ok) {
+            const phased = registeredAdapter(routerExecutorOf(spec.executor))?.lead?.replyMode === 'phased';
+            const finalBody = phased ? res.finalText ?? '' : (res.finalText ?? draftText).trim();
+            if (res.ok && (!phased || finalBody.trim())) {
               if (!('failed' in knowledge)) rememberCatalog(context, catalog);
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);

@@ -25,6 +25,7 @@ export interface AdapterCapabilities {
     locateCommand: string;
     buildLaunch(ctx: DriverContext): DriverLaunch;
     parseLine(line: string): readonly UnifiedLeadEvent[];
+    replyMode?: 'phased' | 'legacy';
     managedHomeTag: string;
     credentialEnvVar?: string;
   };

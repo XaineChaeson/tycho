@@ -69,6 +69,7 @@ export interface ProjectFileSummary {
 export type DraftAttachment = ProjectFileSummary & { catalogId?: string };
 
 export interface Message {
+  attempt_seq?: number;
   router_receipt?: import('@shared/router-model.ts').RouterModelReceipt;
   id: string;
   direction: 'in' | 'out';

@@ -898,3 +898,30 @@ test('revocation during remote credential lookup rejects the first tool call bef
   assert.equal(h.ledger.routerTurnTrace(h.projectId, h.defaults.message.id, null).calls.length, 0);
   assert.equal((await result.json() as { isError?: boolean }).isError, true);
 });
+
+for (const phased of [false, true]) {
+  test(`phased lead rejects ${phased ? 'missing final text' : 'unclassified legacy output'} without replay`, async (t) => {
+    const h = hostedLead(t);
+    const first = h.poll();
+    const drafts: string[] = [];
+    const frames: unknown[] = [];
+    const result = h.remote.runner.runTurn({
+      ...h.defaults, spec: { claude: ['codex'], executor: 'codex' },
+      onDraft: text => drafts.push(text), onProcessEvents: event => frames.push(event),
+    });
+    const start = await first;
+    assert.equal(start?.kind, 'lead_turn_start');
+    const { turn_id } = start;
+    h.report(start.id, { turn_id, started: true, pid: null });
+    const probe = await h.poll(start.id);
+    assert.equal(probe?.kind, 'lead_turn_status');
+    h.report(probe.id, { turn_id, state: 'completed', init_seen: true,
+      ...(phased ? { phased_reply: 1, draft: '半句' } : { draft: 'UNKNOWN', final_text: 'UNKNOWN',
+        events: [{ seq: 1, event: { kind: 'text', text: 'UNKNOWN' } }] }),
+    });
+    const terminal = await result;
+    assert.equal(terminal.ok, false);
+    assert.doesNotMatch(JSON.stringify({ terminal, drafts, frames }), /UNKNOWN/);
+    assert.equal(h.nodes.status().queued, 0);
+  });
+}

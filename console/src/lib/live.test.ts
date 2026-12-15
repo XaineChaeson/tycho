@@ -1270,3 +1270,21 @@ test('reconnect supersedes a team request begun before the disconnect', async ()
   team.reads[0]!.resolve(['accept']);
   await vi.waitFor(() => expect(team.data()).toEqual([]));
 });
+
+test('a retried reply replaces the previous attempt even when it receives a new outbound id', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const turn = (attempt_seq: number, state: string) => ({ ...inbound('01', '核对', state), attempt_seq });
+  const chunk = (attempt_seq: number) => ({ message_id: '02', reply_to: '01', text: '上一轮草稿', attempt_seq });
+  f.stream().emit('message', turn(1, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', turn(1, 'received'));
+  expect(f.texts()).not.toContain('上一轮草稿');
+  f.stream().emit('message', turn(2, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', reply('03', '01', '第一段\n第二段', 1));
+  f.stream().emit('message', turn(2, 'processed'));
+  f.stream().emit('delta', chunk(1));
+  expect(f.texts()).toEqual(['核对', '第一段\n第二段']);
+});

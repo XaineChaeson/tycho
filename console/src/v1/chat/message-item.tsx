@@ -357,6 +357,7 @@ export function V1MessageItem({
       );
 
     case 'reply': {
+      const quotable = !item.liveDraft && !item.incomplete && Boolean(item.text.trim());
       const cited = citedFileIds(item.text, agentId);
       return (
         <article
@@ -371,7 +372,7 @@ export function V1MessageItem({
 
           <AttachmentPreviewGroup projectId={agentId} files={item.attachments} cited={cited}>
             <div
-              data-quotable
+              data-quotable={quotable ? '' : undefined}
               data-message-id={item.id}
               data-quote-source={speakerName}
               data-quote-source-key="router"
@@ -402,7 +403,7 @@ export function V1MessageItem({
             <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
           ) : null}
 
-          {onQuote && item.text.trim() ? (
+          {onQuote && quotable ? (
             <QuoteMessage onClick={() => onQuote({ source: speakerName, sourceKey: 'router', excerpt: item.text })} />
           ) : null}
         </article>

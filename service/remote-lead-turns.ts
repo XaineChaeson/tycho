@@ -589,10 +589,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           }
         };
 
+        const phased = lead.replyMode === 'phased';
         let lastDraft = '';
         let runningReplies = 0;
         const seqTracker = createContiguousSeqTracker<NodeLeadTurnProcessEvent>({ maxPending: LEAD_PROCESS_LIMITS.maxEventsPerTurn });
         const deliverEvents = (update?: NodeLeadTurnStatusResult, flush = false): boolean => {
+          if (phased && update?.phased_reply !== 1 && !flush) return false;
           const events = flush ? [] : (update?.events ?? []);
           const hasBatch = events.length > 0;
           const hasWindowMeta = update?.events_first_seq !== undefined || (update?.events_dropped ?? 0) > 0;
@@ -626,6 +628,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         // execution polling or alters the settled outcome.
         const settleTerminal = async (terminal: NodeLeadTurnStatusResult) => {
           const toolsAdmitted = admittedCount();
+          if (phased && terminal.state === 'completed' && (terminal.phased_reply !== 1 || !terminal.final_text?.trim())) {
+            terminal = { ...terminal, state: 'failed', result_unknown: true, error: '节点未确认完整答复，结果待核实' };
+          }
           const outcome = terminal.state === 'completed'
             ? (() => {
               const finalText = terminal.final_text ?? lastDraft;
@@ -742,7 +747,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           }
 
           const sawNewEvents = deliverEvents(status);
-          if (typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
+          if ((!phased || status.phased_reply === 1) && typeof status.draft === 'string' && status.draft !== lastDraft && status.draft.length >= lastDraft.length) {
             lastDraft = status.draft;
             args.onDraft(lastDraft);
           }

@@ -91,6 +91,7 @@ interface ManagedTurn {
   executorVersion: string | null;
   state: 'running' | 'completed' | 'failed' | 'interrupted';
   draft: string;
+  phasedReply: boolean;
   finalText: string;
   sessionRef: string | null;
   contextTokens: number | null;
@@ -322,6 +323,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         : null,
       state: 'running',
       draft: '',
+      phasedReply: lead.replyMode === 'phased',
       finalText: '',
       sessionRef: command.session_ref ?? null,
       contextTokens: null,
@@ -395,7 +397,9 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         }
         if (outcome.session_ref !== undefined) turn.sessionRef = outcome.session_ref;
         if (outcome.context_tokens !== undefined) turn.contextTokens = outcome.context_tokens;
-        if (outcome.ok) {
+        if (outcome.ok && turn.phasedReply && !outcome.final_text?.trim()) {
+          finishTurn(turn, 'failed', { error: '未收到完整答复，结果待核实' });
+        } else if (outcome.ok) {
           finishTurn(turn, 'completed', { finalText: outcome.final_text ?? turn.draft });
         } else {
           finishTurn(turn, 'failed', { error: outcome.error ?? '分管托管回合执行失败' });
@@ -572,14 +576,14 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
           const used = turnUsage(parsed);
           if (used.length > 0) turn.usage = addUsage(turn.usage, used);
-          const resultText = typeof event.result === 'string' ? event.result : turn.draft;
+          const resultText = typeof event.result === 'string' ? event.result : turn.phasedReply ? '' : turn.draft;
           // What the bridge's own field says about the failure, kept as it stands: the Host reads
           // it back by that name, not out of the sentence (service/session-host.ts).
           if (hardQuotaResult(event)) turn.errorKind = 'quota';
           else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
             turn.errorKind = event.error_kind;
           }
-          terminal ??= event.is_error === true
+          terminal ??= event.is_error === true || (turn.phasedReply && !resultText.trim())
             ? { state: 'failed', text: resultText || stderrTail.trim() || '执行器返回错误' }
             : { state: 'completed', text: resultText };
           try { child.stdin.end(); } catch { /* ignore */ }
@@ -638,6 +642,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     return {
       turn_id: turn.turnId,
       state: turn.state,
+      ...(turn.phasedReply ? { phased_reply: 1 as const } : {}),
       ...(turn.draft ? { draft: turn.draft } : {}),
       ...(turn.finalText ? { final_text: turn.finalText } : {}),
       session_ref: turn.sessionRef,
