@@ -20,7 +20,7 @@
   "version.host": "Waiting for host on this installation",
   "version.manual": "Check upgrade on the node",
   "version.switch": "Switch reported, awaiting new version",
-  "version.failed": "Last upgrade failed",
+  "version.failed": "Upgrade failed",
   "version.missing": "Host package unavailable",
   "version.source": "Source checkout requires manual update",
   "version.offline": "Offline, awaiting reconnect",

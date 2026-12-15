@@ -20,7 +20,7 @@
   "version.host": "等待同一安装的主机升级",
   "version.manual": "需在节点核对升级",
   "version.switch": "已报告切换，待新版本报到",
-  "version.failed": "上次升级失败",
+  "version.failed": "升级失败",
   "version.missing": "主机没有可下发的发布包",
   "version.source": "源码运行，需手动更新",
   "version.offline": "节点离线，等重连核实",

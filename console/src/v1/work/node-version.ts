@@ -46,7 +46,7 @@ export function nodeVersion(machine: Machine, host: string | null | undefined, c
     : connected === false ? copy('version.offline')
     : !current || !target ? copy('version.legacy')
     : up?.target === target && (up.state === 'waiting' || up.state === 'failed') && typeof up.detail === 'string'
-      ? progress(up.detail, target, up.state === 'failed', copy)
+      ? [copy('version.last'), progress(up.detail, target, up.state === 'failed', copy)].join(' · ')
       : copy(auto === false ? 'version.manual' : 'version.check');
   return { name, pair, mode, reason, matched };
 }

@@ -24,7 +24,8 @@ export default function V1ComputePage() {
   const copy = useComputeCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
-  const accounts = useQuery({ ...accountsQuery, retry: false });
+  const accounts = useQuery({ ...accountsQuery, retry: false,
+    refetchOnMount: params.get('check') === 'version' ? 'always' : true });
   const accountsPage = accounts.data;
   const versionCopy = useWorkCopy();
   const versionUid = useLocation().state?.versionUid;

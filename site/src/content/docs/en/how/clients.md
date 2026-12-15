@@ -33,6 +33,8 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 ## Check tasks and files in chat
 
+For **Waiting for node upgrade**, choose **Review upgrade** beside the machine name to see versions, automatic updates and blockers. Open the title to inspect the thread. If **Draft reassignment request** appears, it prepares a draft with a task reference for you to review and send. It preserves existing drafts. Check for folder, login or session restrictions under the task.
+
 Look under each task title in **Live Threads**. **Scheduled** shows the browser’s local date and time with the UTC offset at that instant. The next line explains who wakes the task and why. **Wake time reached** means the system has yet to confirm progress. If the time is unconfirmed, open the thread to check before dispatching again.
 
 Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.

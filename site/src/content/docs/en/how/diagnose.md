@@ -29,6 +29,8 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
+For a node upgrade wait, compare each machine’s report with the host version. Check missing reports on the original node. Look for work in flight before updating. If automatic updates are off or failed, verify the installation and release package. Refreshing reads the report only. If registration or access changed, return to the task. Confirm dispatch separately after versions match.
+
 Check Live Threads in Chat and open the task title for details. A scheduled wake still depends on available machines and accounts. Resume a manual pause explicitly. If a machine goes offline, let the system verify the previous run. Check the original run before acting on an unverified receipt. Technical issues and recovery waits alone stay out of owner requests. Check Inbox for decisions, questions and acceptance. Each open decision appears once.
 
 The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.

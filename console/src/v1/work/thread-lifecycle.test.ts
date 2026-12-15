@@ -352,12 +352,12 @@ describe('ball ownership, pulse, round loop, deliverables, and micro-projection'
 });
 
 test('queued cards and the detail branch share the recorded reason and prefer concrete live evidence', () => {
-  const reason = '机器 XaineMBPM5.local 未检测到 dsh';
+  const reason = '机器 lab-a.local 未检测到 dsh';
   const task = makeTask({ state: 'queued', reason, waiting: { rest: null, full: [], no_machine: ['dsh 账号'] } });
   expect(deriveTaskMicroProjection(task, copy).owner).toBe(reason);
   expect(deriveThreadLifecycle(task, [], undefined, copy).branch?.reason).toBe(reason);
-  const outdated = { ...task, waiting: { ...task.waiting!, outdated: ['XaineMBPM5.local'] } };
-  expect(deriveTaskMicroProjection(outdated, copy)).toMatchObject({ stage: '等待节点升级', owner: 'XaineMBPM5.local' });
+  const outdated = { ...task, waiting: { ...task.waiting!, outdated: ['lab-a.local'] } };
+  expect(deriveTaskMicroProjection(outdated, copy)).toMatchObject({ stage: '等待节点升级', owner: 'lab-a.local' });
   const ordinary = makeTask({ state: 'queued', reason: ' ', waiting: { rest: null, full: [], no_machine: [] } });
   expect(deriveTaskMicroProjection(ordinary, copy).owner).toBe('等派发');
   expect(deriveThreadLifecycle(ordinary, [], undefined, copy).branch).toBeNull();

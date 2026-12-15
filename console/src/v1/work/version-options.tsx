@@ -25,13 +25,13 @@ export function VersionOptions({ task, page }: { task: Task; page?: AccountsAndM
   if (!targets.length) return null;
   const fleet = context ? context.page : page;
   const rows = targets.map(id => {
-    const candidates = fleet?.machines?.filter(m => m.id === id && m.uid && m.node && isLiveMachine(m));
+    const candidates = fleet?.machines?.filter(m => m.id === id && m.node && isLiveMachine(m));
     const machine = candidates?.length === 1 ? candidates[0] : undefined;
     return { id, machine, facts: machine && nodeVersion(machine, fleet?.host_version, copy) };
   });
   const limit = placementLimit(task, copy);
   const ask = context?.writable && (task.lead_id ?? null) === context.lead && !limit
-    && rows.every(row => row.facts?.name && !row.facts.matched);
+    && rows.every(row => row.machine?.uid && row.facts?.name && !row.facts.matched);
   async function request() {
     if (!context || busy) return;
     setBusy(true);
@@ -51,16 +51,17 @@ export function VersionOptions({ task, page }: { task: Task; page?: AccountsAndM
         <div key={id}>
           {machine && facts ? <>
             <div className="flex flex-wrap items-baseline gap-x-2">
-              {facts.name && !facts.matched ? destination(machine, facts.name) : facts.name}
+              {machine.uid && facts.name && !facts.matched ? destination(machine, facts.name) : facts.name}
               <span className="tabular-nums">{facts.pair}</span>
             </div>
             <span>{facts.mode} · {facts.reason}</span>
+            {!machine.uid && <div>{copy('version.unavailable')}</div>}
           </> : <span>{publicWaitText(id)} · {copy(fleet ? 'version.unavailable' : 'version.checking')}</span>}
         </div>
       ))}
-      {limit ? <span> · {limit}</span> : ask
-        ? <button type="button" className={action + ' ml-2 cursor-pointer'} disabled={busy} onClick={request}>{copy('version.request')}</button>
-        : context && !context.writable ? <span> · {copy('version.ro')}</span> : null}
+      {error === copy('version.changed') ? null : limit ? <span>{limit}</span> : ask
+        ? <button type="button" className={action + ' cursor-pointer'} disabled={busy} onClick={request}>{copy('version.request')}</button>
+        : context && !context.writable ? <span>{copy('version.ro')}</span> : null}
       {error && <p role="alert">{error}</p>}
     </>}
   </div>;

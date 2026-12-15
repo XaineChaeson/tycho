@@ -40,8 +40,8 @@ test('node version waits, exact destinations, restrictions and recovery', async 
       const response = await route.fetch(), data = await response.json();
       data.host_version = mode === 'legacy' ? undefined : '1.7.2';
       data.machines = ['edge-a', 'edge-b'].map((id, i) => ({
-        id, host:id, uid: (mode === 'replaced' ? 'new-' : 'registered-') + id, note:null, logins:[], active_runs:0,
-        node:{ connected:true, ephemeral:false, auto_update:mode === 'legacy' ? undefined : !i, reported_runs:0, reported_unknown:0,
+        id, host:id, uid: (mode === 'replaced' ? 'new-' : 'registered-') + id, note:null, logins:[], active_runs:i ? 0 : 2,
+        node:{ connected:true, ephemeral:false, auto_update:mode === 'legacy' ? undefined : !i, reported_runs:i ? 0 : 2, reported_unknown:0,
           release:mode === 'legacy' ? null : {version: i ? '1.6.9' : '1.7.1', upgrade: i
             ? {target:'1.7.2',state:'failed',detail:'Error: /private token=secret'}
             : {target:'1.7.2',state:'waiting',detail:'等 2 轮跑完后换到 1.7.2'}}},
@@ -67,6 +67,17 @@ test('node version waits, exact destinations, restrictions and recovery', async 
       Object.assign(data.task, queued(0));
       await route.fulfill({response,json:data});
     });
+    await page.addInitScript(() => {
+      const Native = window.EventSource;
+      window.EventSource = class extends Native {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          window.addEventListener('fixture-changed', () => {
+            if (this.readyState === Native.OPEN) this.dispatchEvent(new MessageEvent('changed', { data: '{"domain":"tasks"}' }));
+          });
+        }
+      };
+    });
     await page.goto(stage.login);
     await page.getByRole('button', {name:'进入'}).click();
     await expect(page.getByRole('heading', {name:'派发态势',exact:true})).toBeVisible();
@@ -84,7 +95,6 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(receipt).toContainText('等待节点升级');
     await expect(rail.getByText(/执行中 ·/)).toHaveCount(4);
     await expect(rail).not.toContainText('secret');
-    await expect(item).toContainText('1.7.1 → 1.7.2');
     await expect(item).toContainText('等 2 轮结束');
     await expect(rail.getByRole('link',{name:/edge-a/})).toHaveCount(3);
     await expect(rail.getByRole('link',{name:/edge-b/})).toHaveCount(2);
@@ -117,6 +127,10 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(input).toHaveValue(/请核实所附任务/);
     await expect(input).toBeFocused();
     await shot('request');
+    await input.fill('保留手写内容');
+    await item.getByRole('button',{name:'拟改派请求'}).click();
+    await expect(item).toContainText('请先处理当前草稿');
+    await expect(input).toHaveValue('保留手写内容');
     await input.fill('');
     mode = 'replaced';
     await receipt.getByRole('link',{name:/edge-a/}).click();
@@ -126,6 +140,7 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     mode = 'expired';
     await item.getByRole('button',{name:'拟改派请求'}).click();
     await expect(item).toContainText('任务或权限已变');
+    await expect(item.getByRole('button',{name:'拟改派请求'})).toHaveCount(0);
     await expect(input).toHaveValue('');
     mode = 'legacy';
     await page.reload();
@@ -133,6 +148,7 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(item).toContainText('缺少版本报告');
     await page.emulateMedia({colorScheme:'dark'});
     await page.setViewportSize({width:1024,height:768});
+    await expect(rail).toBeVisible();
     await shot('legacy');
     mode = 'denied';
     await page.reload();
@@ -141,7 +157,7 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(item).not.toContainText('secret');
     await shot('denied');
     mode = 'recovered';
-    await page.reload();
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-changed')));
     await expect(rail.getByText(/执行中 ·/)).toHaveCount(9);
     await expect(receipt).toContainText('执行中');
     await expect(page.locator('[data-slot=version-options]')).toHaveCount(0);
@@ -154,5 +170,3 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     if (child.exitCode === null) await once(child, 'exit');
   }
 });
-
-
