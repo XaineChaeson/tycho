@@ -243,7 +243,10 @@ export function ThreadCockpit({
         <section
           data-slot="v1-cockpit-lifecycle"
           aria-label={copy('cockpit.trackAria')}
-          className="flex flex-none flex-col gap-1 border-b border-[var(--border-subtle)] px-3.5 py-1"
+          className={cn(
+            'flex flex-none flex-col border-b border-[var(--border-subtle)] px-3.5',
+            livePulse ? 'gap-0.5 py-0.5' : 'gap-1 py-1',
+          )}
         >
           <ol role="list" data-slot="v1-cockpit-track" className="v1-lifecycle-track">
             {lifecycle.stages.map((stage, index) => (
