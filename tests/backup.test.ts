@@ -31,6 +31,7 @@ import { restoreBackup } from '../service/restore.ts';
 import type { Settings } from '../service/settings.ts';
 import { backupConfig, createSettings } from '../service/settings.ts';
 import { fixture, USER, freePort } from './helpers.ts';
+import { confirmExternal } from './backup-external.ts';
 import type { Fixture } from './helpers.ts';
 import { signIn, stage, until } from './stage.ts';
 
@@ -384,7 +385,7 @@ test('real logs are copied while they are still open for writing', async (t) => 
 });
 
 test('cleanup removes what expired and nothing else', async (t) => {
-  const { dir, backups, time } = setup(t, { config: { keepDays: 3 } });
+  const { f, dir, backups, time } = setup(t, { config: { keepDays: 3 } });
   time.set(local(1));
   ok(await backups.trigger());
   time.set(local(2));
@@ -392,6 +393,7 @@ test('cleanup removes what expired and nothing else', async (t) => {
   time.set(NOON);
   const expired = join(dir, '2026-11-01');
   const edge = join(dir, '2026-11-02');
+  if (process.platform === 'linux') confirmExternal(f.dir, expired);
   const invalidDate = join(dir, '2026-02-30');
   const noReport = join(dir, '2026-10-01');
   const foreign = join(dir, 'photos-2026');
@@ -413,6 +415,7 @@ test('cleanup leaves the copy an upgrade kept in the data directory, however old
   time.set(local(1));
   ok(await backups.trigger());
   const expired = join(dir, '2026-11-01');
+  if (process.platform === 'linux') confirmExternal(f.dir, expired);
   time.set(NOON);
   ok(await backups.trigger());
   assert.equal(existsSync(expired), process.platform !== 'linux');
@@ -447,7 +450,7 @@ test('the newest complete backup stays even when it has expired', async (t) => {
 });
 
 test('a cleanup that fails costs nothing but a log line', async (t) => {
-  const { dir, logs, backups, time } = setup(t, {
+  const { f, dir, logs, backups, time } = setup(t, {
     config: { keepDays: 3 },
     hooks: { removeExpired: async () => { throw new Error('被占用'); } },
   });
@@ -455,6 +458,7 @@ test('a cleanup that fails costs nothing but a log line', async (t) => {
   ok(await backups.trigger());
   time.set(NOON);
   const expired = join(dir, '2026-11-01');
+  if (process.platform === 'linux') confirmExternal(f.dir, expired);
   ok(await backups.trigger());
   assert.equal(existsSync(expired), true);
   assert.equal(existsSync(join(dir, TODAY)), true);

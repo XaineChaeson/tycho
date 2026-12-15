@@ -5,7 +5,7 @@ import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rename
   rmdirSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { check, hash, inventory, pending, requireIdle, scopeOf, validateEntry, type Entry, type Seal } from './backup-evidence.ts';
+import { check, externalProof, hash, inventory, pending, requireIdle, scopeOf, validateEntry, type Entry, type Seal } from './backup-evidence.ts';
 import { acquireLock } from './lock.ts';
 import { handoffReceipt, readReleaseIntent } from './releases.ts';
 
@@ -158,10 +158,12 @@ export async function rotatePublished(options: Options) {
     } catch (err) { reason = String(err); }
 
     const held = () => real(join(data, 'backup-rotation.hold'));
-    const preview = held();
+    const paused = held();
+    let planned = false;
+    let externalUnknown = 0;
     let estimated = 0;
     const guard = (planning = false) => {
-      check(allowed() && (planning || (!preview && !held())), '授权已变或服务暂停');
+      check(allowed() && (planning || (!paused && !held())), '授权已变或服务暂停');
       check(scopeOf(data, root) === scope && hash(list()) === hash(names), '目录清单或挂载已变');
       check(hash(handoff(data)) === intentDigest && hash(read(fresh.name)) === hash(published), '交接或保留凭据已变');
       using live = new DatabaseSync(join(data, 'ledger.db'), { readOnly: true });
@@ -210,12 +212,24 @@ export async function rotatePublished(options: Options) {
         const estimate = bytes(actual);
         guard(true);
         requireIdle(actual);
-        if (preview || held()) {
-          audit({ ...info, action: 'preview', reason: '暂停轮换', estimate });
+        let proof: string;
+        try { proof = externalProof(dir, digest); }
+        catch {
+          audit({ ...info, action: 'preview', digest, reason: '外部同步或交付未核实', estimate: null });
+          externalUnknown++;
+          continue;
+        }
+        const recheck = () => {
+          check(allowed() && !held(), '授权已变或服务暂停');
+          check(externalProof(dir, digest) === proof, '外部回执已变');
+        };
+        if (paused || held()) {
+          audit({ ...info, action: 'preview', digest, reason: '暂停轮换', estimate });
           estimated += estimate;
           continue;
         }
-        audit({ ...info, action: 'plan', digest, estimate, resume: parked });
+        audit({ ...info, action: 'plan', digest, proof, estimate, resume: parked });
+        planned = true;
         if (!parked) save(journal, { digest, batch });
         await options.beforeRemove?.(path);
         sameEntries(await inventory(root, fresh.name, daily), fresh, false);
@@ -226,6 +240,7 @@ export async function rotatePublished(options: Options) {
         requireIdle(actual);
         const before = available(root);
         check(before > 0 && Number.isSafeInteger(before), '盘上没有可确认的审计空间');
+        recheck();
         if (!parked) {
           renameSync(path, target);
           names = names.map(n => n === name ? name + staged : n).sort().reverse();
@@ -235,12 +250,13 @@ export async function rotatePublished(options: Options) {
         guard();
         verifyReceipt();
         requireIdle(actual);
+        recheck();
         audit({ ...info, action: 'commit', digest, estimate });
         // Never recurse through a name supplied by the filesystem after the last check.
         for (const entry of [...actual].reverse()) {
-          check(allowed() && !real(join(data, 'backup-rotation.hold')), '中断后须重新复核');
           inspect(root, name + staged, [entry]);
           const file = join(target, entry.path);
+          recheck();
           if (entry.digest === null) rmdirSync(file);
           else unlinkSync(file);
         }
@@ -266,7 +282,8 @@ export async function rotatePublished(options: Options) {
         allocated += bytes(entries);
       } catch { allocated = null; break; }
     }
-    const result = { action: 'rescan', remaining, next: policy.next, rule, preview,
+    const result = { action: 'rescan', remaining, next: policy.next, rule, externalUnknown,
+      preview: !planned && (paused || externalUnknown > 0 || estimated > 0),
       capacity: allocated === null ? null : rotationBudget(allocated, estimated, null) };
     audit(result);
     save(join(dir, policy.kind + '-latest.json'), { at: new Date().toISOString(), batch, ...result });

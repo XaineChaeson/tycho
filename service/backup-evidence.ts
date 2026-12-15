@@ -70,6 +70,30 @@ export function validateEntry(path: string, directory: boolean) {
   return { stamp, id, allocated: Number(st.blocks * 512n) };
 }
 
+// Only the external custodian can attest to both facts. Never infer either from local inactivity.
+export function externalProof(dir: string, digest: string) {
+  validateEntry(dir, true);
+  const file = join(dir, digest + '.external.json');
+  const { id, st } = identity(file);
+  check(st.isFile() && (st.mode & 0o777n) === 0o600n && st.size <= 1024n, '外部回执不合规');
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    check(opened.dev === st.dev && opened.ino === st.ino && opened.ctimeNs === st.ctimeNs, '外部回执变化');
+    const raw = readFileSync(fd, 'utf8').trim();
+    const { sync, delivery, confirmedAt, validUntil } = JSON.parse(raw);
+    const final = (value: unknown) => value === 'complete' || value === 'not_required';
+    const start = Date.parse(confirmedAt), until = Date.parse(validUntil);
+    const now = Date.now();
+    check(final(sync) && final(delivery) && start <= now && until > now && until - start <= 86_400_000 &&
+      new Date(start).toISOString() === confirmedAt && new Date(until).toISOString() === validUntil &&
+      raw === JSON.stringify({ version: 1, digest, sync, delivery, confirmedAt, validUntil }), '外部回执缺证或过期');
+    const after = identity(file).st;
+    check(after.dev === st.dev && after.ino === st.ino && after.ctimeNs === st.ctimeNs, '外部回执变化');
+    return hash([id, String(st.ctimeNs), raw]);
+  } finally { closeSync(fd); }
+}
+
 export async function inventory(root: string, name: string, daily: boolean) {
   const entries: Entry[] = [];
   const start = join(root, name);
@@ -108,6 +132,8 @@ export function pending(db: DatabaseSync): string | null {
   if (db.prepare("SELECT 1 FROM outbox WHERE state != 'sent'").get()) return '未交付或投递未知';
   if (db.prepare("SELECT 1 FROM message WHERE state IN ('processing','unverified')").get()) return '消息仍待核实';
   if (db.prepare(`SELECT 1 FROM run WHERE state != 'ended' OR exit_kind='lost'
+    OR (capture_result_json IS NULL AND (NOT json_valid(snapshot_json)
+      OR json_type(snapshot_json, '$.output_capture') IS NOT NULL))
     OR (capture_result_json IS NOT NULL AND (NOT json_valid(capture_result_json)
       OR coalesce(json_extract(capture_result_json, '$.disposition'),'') NOT IN ('adopted','not_adopted')))`).get()) {
     return '执行在途或输出未确认';

@@ -16,6 +16,7 @@ import { restoreBackup } from '../service/restore.ts';
 import { writeReleaseIntent } from '../service/releases.ts';
 import { createPreUpgradeLedgerBackup } from '../service/release-backup.ts';
 import { DONE, fixture } from './helpers.ts';
+import { confirmExternal } from './backup-external.ts';
 
 test('daily rotation rechecks permission even when reconfiguration waits for publication', async t => {
   const f = fixture(t);
@@ -30,6 +31,7 @@ test('daily rotation rechecks permission even when reconfiguration waits for pub
     hooks: { beforeInstall() { if (day === 3) enabled = false; } },
   });
   assert.ok((await backups.trigger()).ok);
+  if (process.platform === 'linux') confirmExternal(f.dir, '2026-11-01');
   day = 3;
   assert.ok((await backups.trigger()).ok);
   assert.ok(existsSync(join(dir, '2026-11-01', 'ledger.db')), '撤权后必须保留旧日备');
@@ -86,6 +88,11 @@ test('no hold and an empty outbox do not prove that a daily copy finished syncin
   await run(16);
   assert.ok(existsSync(file), '外部同步未知，日备必须原位保留');
   assert.equal(sha(file), before);
+  const events = audit(f.dir);
+  assert.ok(events.some(e => e.action === 'preview' && e.digest && e.estimate === null));
+  assert.equal(events.at(-1).externalUnknown, 1);
+  assert.equal(events.at(-1).preview, true);
+  assert.equal(events.at(-1).capacity.reclaimable, 0);
   assert.ok(!audit(f.dir).some(e => e.action === 'plan' || e.action === 'removed'));
 });
 
@@ -101,12 +108,39 @@ test('a successful installer handoff does not settle external delivery of an upg
   await publish();
   assert.ok(existsSync(first), '外部交付未知，升级副本必须原位保留');
   assert.equal(sha(first), before);
+  assert.ok(audit(dir).some(e => e.action === 'preview' && e.name === basename(first)));
   assert.ok(!audit(dir).some(e => e.action === 'plan' || e.action === 'removed'));
 });
+
+for (const scenario of ['sync', 'delivery', 'expired', 'digest', 'linked', 'withdrawn', 'replaced']) {
+  test('external receipt cannot clear an expired copy on ' + scenario, linux, async t => {
+    const { f, run, file, hooks, first } = daily(t);
+    await run(1);
+    const original = sha(file);
+    const changes: Record<string, unknown> = {};
+    if (scenario === 'expired') changes.validUntil = new Date(0).toISOString();
+    if (scenario === 'sync') changes.sync = 'in_progress';
+    if (scenario === 'delivery') changes.delivery = 'unknown';
+    if (scenario === 'digest') changes.digest = '0'.repeat(64);
+    const proof = confirmExternal(f.dir, first, changes);
+    if (scenario === 'linked') linkSync(proof, join(f.dir, 'alias'));
+    if (scenario === 'withdrawn') hooks.removeExpired = async () => fs.unlinkSync(proof);
+    if (scenario === 'replaced') hooks.removeExpired = async () => {
+      renameSync(proof, proof + '.previous');
+      confirmExternal(f.dir, first);
+    };
+    await run(16);
+    assert.equal(sha(file), original);
+    const events = audit(f.dir);
+    assert.equal(events.some(e => e.action === 'plan'), !!hooks.removeExpired);
+    assert.ok(!events.some(e => e.action === 'commit' || e.action === 'removed'));
+  });
+}
 
 test('the hold reports a byte estimate and the comparison command cannot apply it', linux, async t => {
   const { f, run, file } = daily(t);
   await run(1);
+  confirmExternal(f.dir, '2026-11-01');
   writeFileSync(join(f.dir, 'backup-rotation.hold'), '');
   await run(16);
   const report = join(f.dir, 'backup-rotation', 'daily-latest.json');
@@ -120,6 +154,7 @@ test('the hold reports a byte estimate and the comparison command cannot apply i
 test('no audit space after planning leaves the original in place', linux, async t => {
   const { f, hooks, run, file } = daily(t);
   await run(1);
+  confirmExternal(f.dir, '2026-11-01');
   const statfs = fs.statfsSync;
   hooks.removeExpired = async () => {
     fs.statfsSync = (() => ({ bsize: 4096n, bavail: 0n })) as unknown as typeof statfs;
@@ -129,6 +164,40 @@ test('no audit space after planning leaves the original in place', linux, async 
   finally { fs.statfsSync = statfs; syncBuiltinESMExports(); }
   assert.ok(existsSync(file));
   assert.ok(audit(f.dir).some(e => e.reason?.includes('审计空间')));
+});
+
+test('withdrawal after one unlink protects the remaining prefix until a fresh check', linux, async t => {
+  const { f, run, first, dir } = daily(t);
+  await run(1);
+  const proof = confirmExternal(f.dir, first);
+  const parked = first + '.retiring';
+  const unlink = fs.unlinkSync;
+  const removed: string[] = [];
+  fs.unlinkSync = path => {
+    unlink(path);
+    if (String(path).startsWith(parked + '/')) {
+      removed.push(String(path));
+      if (removed.length === 1) unlink(proof);
+    }
+  };
+  syncBuiltinESMExports();
+  try {
+    await run(16);
+    assert.equal(removed.length, 1);
+    const remaining = readdirSync(parked);
+    assert.ok(remaining.length);
+    await run(16);
+    assert.deepEqual(readdirSync(parked), remaining);
+    assert.ok(!audit(f.dir).some(e => e.action === 'removed'));
+    const out = join(f.dir, 'while-paused');
+    restoreBackup(out, join(dir, '2026-11-16'));
+    assert.ok(verifySnapshot(join(out, 'ledger.db')).has('restore'));
+    confirmExternal(f.dir, first);
+    await run(16);
+    assert.ok(!existsSync(parked));
+    assert.equal(removed.length, new Set(removed).size);
+    assert.equal(audit(f.dir).filter(e => e.action === 'removed').length, 1);
+  } finally { fs.unlinkSync = unlink; syncBuiltinESMExports(); }
 });
 
 test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and retries without a second unlink', linux, async t => {
@@ -145,12 +214,19 @@ test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and
   mkdirSync(join(f.dir, 'runs'), { recursive: true });
   writeFileSync(join(f.dir, 'runs', 'trace'), '日志');
   await run(1);
+  const proof = confirmExternal(f.dir, first);
   await run(15);
   assert.ok(existsSync(first));
-  hooks.afterExpiryPark = () => { throw new Error('断点'); };
+  hooks.afterExpiryPark = () => fs.unlinkSync(proof);
   await run(16);
   assert.ok(existsSync(first + '.retiring'), JSON.stringify(audit(f.dir)));
   delete hooks.afterExpiryPark;
+  const parked = join(first + '.retiring', 'ledger.db');
+  const original = sha(parked);
+  await run(16);
+  assert.equal(sha(parked), original);
+  assert.ok(!audit(f.dir).some(e => e.action === 'commit'));
+  confirmExternal(f.dir, first);
   await run(16);
   await run(16);
   assert.ok(!existsSync(first) && !existsSync(first + '.retiring'));
@@ -176,18 +252,21 @@ test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and
   }
 });
 
-for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manifest', 'revoke', 'permission', 'handoff', 'unconfirmed', 'in flight', 'pending output']) {
+for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manifest', 'revoke', 'permission', 'handoff', 'unconfirmed', 'in flight', 'pending output', 'missing output']) {
   test('protect on ' + scenario, linux, async t => {
     const { f, run, dir, hooks, file, first, config } = daily(t);
     if (scenario === 'unconfirmed') f.force("INSERT INTO outbox VALUES ('q','now','c','k','{}','given_up',0,'now','unknown',NULL)");
     if (scenario === 'in flight') f.runningRun();
-    if (scenario === 'pending output') {
+    if (scenario.endsWith('output')) {
       const { run: r } = f.runningRun();
       f.ledger.settleRun(r.id, 0, DONE);
       f.force("UPDATE outbox SET state='sent'");
-      f.force("UPDATE run SET capture_result_json = '{\"disposition\":\"held\"}'");
+      if (scenario === 'missing output') {
+        f.force("UPDATE run SET snapshot_json=json_set(snapshot_json,'$.output_capture',json('{}')), capture_result_json=NULL");
+      } else f.force("UPDATE run SET capture_result_json = '{\"disposition\":\"held\"}'");
     }
     await run(1);
+    confirmExternal(f.dir, first);
     const original = sha(file);
     if (scenario === 'same size') {
       const buf = readFileSync(file);
@@ -215,15 +294,15 @@ for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manife
     assert.equal(sha(file), before);
     assert.ok(!audit(f.dir).some(e => e.action === 'removed'));
     if (scenario === 'open') assert.ok(audit(f.dir).some(e => e.reason?.includes('正在使用')));
-    if (scenario === 'pending output') assert.ok(audit(f.dir).some(e => e.reason?.includes('输出未确认')));
+    if (scenario.endsWith('output')) assert.ok(audit(f.dir).some(e => e.reason?.includes('输出未确认')));
     if (scenario === 'manifest') assert.equal(readFileSync(join(first, 'owner'), 'utf8'), '独有资料');
   });
 }
 
-function settled(data: string, file: string, i: number) {
+function settled(data: string, file: string, i: number, from = '1.7.0') {
   const at = new Date().toISOString();
   const task_release = { attempt_id: 'attempt-' + i, run_id: 'host-update' };
-  const from = '1.7.0', to = '1.7.1';
+  const to = from === '1.7.0' ? '1.7.1' : '1.7.2';
   writeReleaseIntent(data, {
     at, ...task_release, version: to, name: 'archive.tar.gz', bytes: 7, file: join(data, 'archive.tar.gz'), sha256: '0'.repeat(64),
     handoff: { data_dir: data, prefix: data, from, phase: 'finished', changed_at: at, allow_migration: false,
@@ -232,12 +311,31 @@ function settled(data: string, file: string, i: number) {
   });
 }
 
+test('even with confirmed delivery and a new handoff, the only previous version stays restorable', linux, async t => {
+  const { dir } = fixture(t);
+  const first = await createPreUpgradeLedgerBackup(dir, '1.7.0', () => true);
+  const before = sha(first);
+  confirmExternal(dir, first);
+  settled(dir, first, 0);
+  const publish = () => createPreUpgradeLedgerBackup(dir, '1.7.1', () => true);
+  const next = await publish();
+  settled(dir, next, 1, '1.7.1');
+  await publish();
+  await publish();
+  assert.equal(sha(first), before);
+  assert.ok(audit(dir).some(e => e.name === basename(first) && e.reason?.includes('原版回退点')));
+  const out = join(dir, 'previous');
+  restoreBackup(out, first);
+  assert.equal(verifySnapshot(join(out, 'ledger.db')).get('schema_version'), '72');
+});
+
 test('serializes upgrade publication, keeps three and the pinned rollback, and checks the original restore program', linux, async t => {
   const { dir } = fixture(t);
   const publish = () => createPreUpgradeLedgerBackup(dir, '1.7.0', () => true);
   const pending = publish();
   await assert.rejects(publish(), /运行|锁/);
   const first = await pending;
+  confirmExternal(dir, first);
   settled(dir, first, 0);
   const second = await publish();
   await publish();
@@ -251,6 +349,8 @@ test('serializes upgrade publication, keeps three and the pinned rollback, and c
   await publish();
   assert.ok(existsSync(first) && audit(dir).some(e => e.reason?.includes('发布尝试仍引用')));
   writeFileSync(active, JSON.stringify({ auth: { target: dir }, backup: second }));
+  await createPreUpgradeLedgerBackup(dir, '1.7.0');
+  assert.ok(existsSync(first), '外部回执不能补足缺失的授权回调');
   const last = await publish();
   assert.ok(!existsSync(first) && existsSync(second), JSON.stringify(audit(dir)));
   const removed = audit(dir).filter(e => e.action === 'removed');

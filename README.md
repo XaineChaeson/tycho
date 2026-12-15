@@ -54,7 +54,7 @@ On a managed `tycho/thread/…` branch, commit in place and use `git push origin
 
 Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. If executor permissions are unconfirmed, check the account settings and the permissions on the target machine. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
 
-Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also requires a verified equivalent recovery point. Check [rotation records and restore steps](https://xainechaeson.github.io/tycho/en/how/operate-host/#backup-rotation) before budgeting space.
+Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also requires a verified equivalent recovery point and per-copy confirmation of external sync and delivery. Without that evidence the copy stays, even without a hold file. Check [rotation records and restore steps](https://xainechaeson.github.io/tycho/en/how/operate-host/#backup-rotation) before budgeting space.
 
 ## Quickstart
 
