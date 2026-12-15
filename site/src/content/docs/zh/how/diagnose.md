@@ -59,7 +59,7 @@ description: "先读任务显示的等待原因，再对照登录、机器和最
 任务受阻时，主机按固定分层给出诊断，不再把不同环节的问题混作一谈：
 
 1. **派发策略或暂停（`policy_or_dispatch_error`）**：项目暂停、权限未授予或无候选登录，不展示执行器修复卡片。
-2. **代码取源失败（`source_error`）**：仓库克隆或拉取失败时，节点按 `launch`（无法启动 `git`）、`timeout`（执行超时）、`exit`（非零退出）与 `unknown`（信号或其他异常）做脱敏分类；即使 `git` 没有输出任何报错，也绝不臆断为“缺少访问权限”，且不会误弹出执行器安装卡片。
+2. **代码取源失败（`source_error`）**：仓库克隆或拉取失败时，节点按 `launch`（无法启动 `git`）、`timeout`（执行超时）、`exit`（非零退出）与 `unknown`（信号或其他异常）做脱敏分类；即使 `git` 没有输出任何报错，也绝不臆断为“缺少访问权限”，且不会误弹出执行器安装卡片。受管工作树加锁、释放或租约接管受阻时，节点同样按脱敏分类有界收敛报告：`no_space`（磁盘空间或配额不足）、`file_size_limit`（文件大小限制）、`read_only_fs`（只读文件系统）、`hardlink_unsupported`（文件系统不支持硬链接建锁）、`permission_denied` / `io_error`（带真实系统错误码，绝不把 `EROFS`/`EIO`/`EBUSY`、磁盘满或未知进程猜成权限问题），以及 `empty_lock` / `corrupt_lock`（含非布尔 `managed` 与越界时间戳）/ `non_regular_lock` / `read_error` / `unknown_holder`（含缺少进程启动时刻的旧格式活锁，绝不凭年龄删除）；清理已有异常锁前请先在本机确认无活跃看管与 `git worktree` 进程。
 3. **执行器环境异常（`executor_env_error`）**：探测如实区分未安装、缺少运行库（如 Windows `0xc0000135`）、权限不足、探测超时、版本核对失败或仅检测到桌面应用（Windows 独立 `.exe` 会先校验 PE32+ 控制台子系统），不再笼统提示“未检测到”。
 4. **登录鉴权失败（`auth_error`）**：指向目标账号或本机登录重新授权。
 
