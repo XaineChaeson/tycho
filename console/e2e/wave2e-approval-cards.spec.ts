@@ -1,5 +1,5 @@
 // Mechanical & visual regression gates for Wave 2E: Approval Cards & Config Proposal Diff Cards.
-// Verifies on real Microsoft Edge:
+// Verifies on real Chromium:
 // - Single-question decluttering (no Q1/01 prefix) vs multi-question 01/02/03 sequence pills
 // - Tactile radio option rows + on-demand auto-growing "其他" input
 // - Terminal / settled history cards default to compact collapsible read-only summary cards
@@ -17,8 +17,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2E_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));

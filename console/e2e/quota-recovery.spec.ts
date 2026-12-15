@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 test('a cooldown keeps its unknown reading and a failed host state cannot confirm recovery', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(!process.env.CI && ['win32', 'darwin'].includes(process.platform) ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_QUOTA_COOLDOWN_STAGE: '1' },
@@ -46,9 +46,7 @@ test('a cooldown keeps its unknown reading and a failed host state cannot confir
 
 for (const width of [1920, 390]) {
   test(`machine output stays quiet until intervention or an attempted removal at ${width}px`, async ({ playwright }) => {
-    const browser = await playwright.chromium.launch(
-      !process.env.CI && ['win32', 'darwin'].includes(process.platform) ? { channel: 'msedge' } : {},
-    );
+    const browser = await playwright.chromium.launch();
     const child = spawn(process.execPath, ['tests/console-stage.ts'], {
       cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
     });

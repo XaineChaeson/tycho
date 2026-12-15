@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const tokens = readFileSync(new URL('../src/v1/tokens.css', import.meta.url), 'utf8');
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : 'chromium', viewport: { width: 100, height: 3600 }, deviceScaleFactor: 1 });
+test.use({ channel: 'chromium', viewport: { width: 100, height: 3600 }, deviceScaleFactor: 1 });
 
 interface Pair {
   surface: string;
@@ -91,7 +90,7 @@ for (const theme of ['light', 'dark'] as const) {
   test(`console text and graphical marks meet AA contrast in ${theme} mode`, async ({ page, browser }) => {
     await page.setContent(`<html data-ui="v1" data-theme="${theme}"><meta name="color-scheme" content="${theme}"><body style="margin:0"></body></html>`);
     await page.addStyleTag({ content: tokens });
-    // Edge resolves light-dark(), then composites each translucent surface in its normal paint pipeline.
+    // Chromium resolves light-dark(), then composites each translucent surface in its normal paint pipeline.
     await page.evaluate(pairs => {
       function layer(parent: HTMLElement, token?: string) {
         const node = parent.appendChild(document.createElement('div'));

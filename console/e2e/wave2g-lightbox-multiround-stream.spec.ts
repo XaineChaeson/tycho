@@ -1,4 +1,4 @@
-// Real Microsoft Edge E2E and visual audit suite for Wave 2G:
+// Real Chromium E2E and visual audit suite for Wave 2G:
 // - Verifies unified high-experience image zoom lightbox across 390px mobile touch & 1920px desktop:
 //   double-tap 1x<->2.5x, zoom +/-/reset/new-tab/download/close buttons (>=40px touch hit targets),
 //   two-finger pinch & bounded drag pan, `touch-action: none` with ZERO background page scroll bleed,
@@ -8,7 +8,7 @@
 //   collapsed summaries & lazy on-demand step loading, ThreadCockpit round capsule linkage, and
 //   `待下一轮接棒` queued handoff block at stream tail.
 // - Enforces ZERO raw Q&A JSON, ZERO literal `\n`, ZERO bare 26-char ULIDs, WCAG AA >= 4.5:1
-//   contrast in light & dark mode, 0px horizontal overflow, and captures 5+ real Edge PNGs.
+//   contrast in light & dark mode, 0px horizontal overflow, and captures 5+ real Chromium PNGs.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync } from 'node:fs';
@@ -17,8 +17,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2G_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));
@@ -126,7 +124,7 @@ async function assertRoundStreamContrast(page: Page, label: string): Promise<voi
   }
 }
 
-// Render a crisp 1920x1080 real UI screenshot in Edge so mobile 2.5x zoom reveals sharp typography.
+// Render a crisp 1920x1080 real UI screenshot in Chromium so mobile 2.5x zoom reveals sharp typography.
 async function renderCrispWidescreenPng(browser: Browser, title: string, accentHex: string): Promise<Buffer> {
   const shotPage = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   try {

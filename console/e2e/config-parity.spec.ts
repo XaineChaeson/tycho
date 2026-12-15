@@ -41,7 +41,6 @@ const test = base.extend<{stage:Stage}>({
 // mandatory Chromium arguments without replacing this suite's setting.
 test.use({browser: async ({playwright}, use) => {
   const browser = await playwright.chromium.launch({
-    channel: !process.env.CI && ['win32', 'darwin'].includes(process.platform) ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try { await use(browser); } finally { await browser.close(); }

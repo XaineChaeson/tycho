@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
 
 test('refresh restores attachments, new topics isolate drafts, and the mobile header keeps quota and threads in reach', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(!process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3B_STAGE: '1', TYCHO_EXECUTION_STAGE: '1' },
