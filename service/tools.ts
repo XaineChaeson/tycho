@@ -2115,7 +2115,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const effectiveRouterOf = (here: Scope, leadId: string | null): EffectiveRuntime => createEffectiveRouterReader({
     target: routerTargetReader(ledger, logins, nodes),
     project: (projectId) => ledger.getProject(projectId),
-    lead: (id) => ledger.findLead(id),
+    lead: ledger.findLeadRouting,
     globalRouter: (projectId) => dispatchPolicy?.(projectId)?.global_router ?? { account: '', tier: '' },
     toolCount: (projectId, scopeLeadId) => visibleTools((here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId }).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
   })(here.projectId, leadId);

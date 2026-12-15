@@ -13,6 +13,8 @@ const DOMAIN_RULES: readonly (readonly [RegExp, readonly string[]])[] = [
   // project's moving/waiting counts and the decision board read it too.
   [/^message\./, ['projects', 'overview']],
   [/^router\./, ['state', 'tasks']],
+  // Project updates include inherited grants and routing. Commit news carries no field diff.
+  [/^project\.update$/, ['projects', 'tasks', 'state', 'leads']],
   [/^project\./, ['projects', 'tasks', 'state']],
   [/^approval\./, ['approvals', 'tasks']],
   [/^(?:login|account)\./, ['accounts', 'quota', 'state']],
