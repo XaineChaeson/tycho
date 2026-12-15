@@ -2,7 +2,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './cli-helpers.ts';
 import { promote, type Authorization, type PromotionPorts } from '../scripts/promote-release.ts';
@@ -93,4 +93,103 @@ test('a legacy journal cannot supply a missing deployment authorization', async 
   await assert.rejects(promote(state, auth, {
     candidate: unexpected, download: unexpected, publish: unexpected, deploy: unexpected, observe: unexpected,
   }), /no completed authorization/);
+});
+
+test('legacy and publish-only checkpoints require matching, well-formed evidence before any port runs', async t => {
+  const state = tempDir(t);
+  const auth = { version: '1.7.3', commit: 'e'.repeat(40), scope: 'publish-deploy', target: tempDir(t), migrate: false };
+  const published = { ...auth, scope: 'publish', target: 'github' };
+  const work = join(state, auth.version);
+  mkdirSync(work);
+  const journal = join(work, 'release.json');
+  const last = join(work, 'last-result.json');
+  const calls: string[] = [];
+  const stop = (name: string) => async (): Promise<never> => { calls.push(name); throw Error(name); };
+  const ports = { candidate: stop('candidate'), publish: stop('publish'), download: stop('download'),
+    deploy: stop('deploy'), observe: stop('observe') };
+  const digest = 'f'.repeat(64);
+  const candidate = (id: unknown, hash: unknown) => ({ id, hashes: { 'tycho.tar.gz': hash } });
+  const valid = candidate(42, digest);
+  const proof = { candidate: 42, sha256: digest };
+  const invalid: [unknown, object][] = [
+    [undefined, {}], [null, {}], [{}, {}], [{ id: 42 }, { candidate: 42 }],
+    [valid, { ...proof, commit: 'b'.repeat(40) }], [valid, { ...proof, version: '1.7.2' }],
+    [undefined, proof], [valid, {}], [valid, { candidate: 42 }], [valid, { sha256: digest }],
+    [valid, { ...proof, candidate: 43 }], [valid, { ...proof, sha256: 'a'.repeat(64) }],
+  ];
+  for (const id of [undefined, null, '', '42', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    invalid.push([candidate(id, digest), { candidate: id, sha256: digest }]);
+  }
+  for (const hash of [undefined, null, '', 42, [digest], digest.slice(1), digest + 'f', 'x'.repeat(64)]) {
+    invalid.push([candidate(42, hash), { candidate: 42, sha256: hash }]);
+  }
+  for (const original of [undefined, published, auth]) {
+    for (const [held, result] of invalid) {
+      const before = JSON.stringify({ commit: auth.commit, stages: [], auth: original, candidate: held });
+      writeFileSync(journal, before);
+      writeFileSync(last, JSON.stringify({ ...published, ...result }));
+      await assert.rejects(promote(state, auth, ports), /differs from frozen candidate/);
+      assert.deepEqual(calls, []);
+      assert.equal(readFileSync(journal, 'utf8'), before);
+    }
+  }
+  const complete = JSON.stringify({ ...published, ...proof });
+  const legacy = JSON.stringify({ commit: auth.commit, stages: [], candidate: valid });
+  for (const broken of ['', '{', 'null']) {
+    for (const [source, result] of [[broken, complete], [legacy, broken]]) {
+      writeFileSync(journal, source);
+      writeFileSync(last, result);
+      await assert.rejects(promote(state, auth, ports));
+      assert.deepEqual(calls, []);
+    }
+  }
+  writeFileSync(last, complete);
+  unlinkSync(journal);
+  await assert.rejects(promote(state, auth, ports), /missing journal/);
+  for (const record of [
+    { auth: published, candidate: valid, stages: [] },
+    { auth: null, candidate: valid, stages: [] },
+    { candidate: valid },
+    { auth, candidate: { id: 42 }, stages: [] },
+  ]) {
+    writeFileSync(journal, JSON.stringify({ commit: auth.commit, ...record }));
+    writeFileSync(last, JSON.stringify({ ...auth, ...proof }));
+    await assert.rejects(promote(state, auth, ports));
+    assert.deepEqual(calls, []);
+  }
+  writeFileSync(last, complete);
+  for (const change of [{ target: auth.target }, { migrate: true }, { version: '1.7.2' }]) {
+    writeFileSync(journal, JSON.stringify({ commit: auth.commit, stages: [], candidate: valid,
+      auth: { ...published, ...change } }));
+    await assert.rejects(promote(state, auth, ports), /invalid publication authorization/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('a proven legacy release resumes only its authorized Host and reuses its installation receipt', async t => {
+  const state = tempDir(t);
+  const auth = { version: '1.7.3', commit: 'f'.repeat(40), scope: 'publish-deploy', target: tempDir(t), migrate: false };
+  const work = join(state, auth.version);
+  mkdirSync(work);
+  const archive = join(work, 'archive');
+  writeFileSync(archive, 'official bytes');
+  const digest = hashFile(archive);
+  writeFileSync(join(work, 'release.json'), JSON.stringify({ commit: auth.commit, stages: [],
+    candidate: { id: 42, hashes: { 'tycho.tar.gz': digest } } }));
+  writeFileSync(join(work, 'last-result.json'), JSON.stringify({ ...auth, candidate: 42, sha256: digest }));
+  const calls: string[] = [];
+  const ports: PromotionPorts = {
+    async candidate() { assert.fail('must reuse the original candidate'); },
+    async publish(_work, _auth, frozen) { assert.equal(frozen.id, 42); calls.push('verify'); },
+    async download() { calls.push('download'); return archive; },
+    async deploy() { calls.push('deploy'); return { attempt: 'original' }; },
+    async observe() { calls.push('observe'); if (calls.length === 4) throw Error('observation lost'); return {}; },
+  };
+  await assert.rejects(promote(state, { ...auth, migrate: true }, ports), /bound/);
+  await assert.rejects(promote(state, { ...auth, target: tempDir(t) }, ports), /bound/);
+  writeFileSync(join(work, 'last-result.json'), JSON.stringify({ ...auth, scope: 'publish', target: 'github',
+    candidate: 42, sha256: digest }));
+  await assert.rejects(promote(state, auth, ports), /observation lost/);
+  assert.deepEqual((await promote(state, auth, ports)).host, { attempt: 'original' });
+  assert.deepEqual(calls, ['verify', 'download', 'deploy', 'observe', 'verify', 'download', 'observe']);
 });
