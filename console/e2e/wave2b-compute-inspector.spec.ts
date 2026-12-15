@@ -19,8 +19,6 @@ import { chromium, expect, test, type Locator, type Page } from '@playwright/tes
 const widths = [[2560, 1440], [1920, 1080], [1440, 900], [390, 844]] as const;
 const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
 const bareId = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 async function authenticate(page: Page, stage: { url: string; login: string }) {
   const link = new URL(stage.login, stage.url);
@@ -45,7 +43,7 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
   const exited = once(service, 'exit');
-  const browser = await chromium.launch({ channel: preferEdge ? 'msedge' : undefined, args: ['--blink-settings=minimumFontSize=20'] });
+  const browser = await chromium.launch({ args: ['--blink-settings=minimumFontSize=20'] });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' });
     const [line] = await once(createInterface({ input: service.stdout }), 'line');
@@ -105,6 +103,84 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     });
   } finally {
     await browser.close();
+    service.stdin.end();
+    await exited;
+  }
+});
+
+test('node follow binds the confirmation to the linked machine on touch and desktop', async ({ browser }) => {
+  const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(service, 'exit');
+  try {
+    const [line] = await once(createInterface({ input: service.stdout }), 'line');
+    const stage = JSON.parse(line);
+    const context = await browser.newContext({ locale: 'zh-CN', reducedMotion: 'reduce', hasTouch: true });
+    const login = await context.newPage();
+    await authenticate(login, stage);
+    await login.close();
+    for (const theme of ['light','dark'] as const) {
+      const page = await context.newPage();
+      const sent: unknown[] = [];
+      let done = false;
+      await page.addInitScript(mode => localStorage.setItem('tycho.theme', mode), theme);
+      await page.route('**/api/executors/updates', route => route.fulfill({json:{
+        admission:{host_block:null,unverified_by_machine:{}}, policy:{enabled:false}, upstream:{}, jobs:[], active_by_key:{},
+      }}));
+      await page.route('**/api/machines', async route => {
+        const data = await (await route.fetch()).json();
+        const base = data.machines[0];
+        const machines = ['east','west'].map((id,i) => ({
+          ...base, id, uid:'uid-'+id, host:id, note:null, active_runs:i, pool_id:null, lifecycle:'active', logins:[],
+          node:{...base.node, connected:true, reported_runs:i, reported_unknown:0, ephemeral:false, auto_update:true,
+            release_check:'ticket-'+id, release:{ version:done && !i ? '1.7.1' : '1.7.0', at:new Date().toISOString(),
+              upgrade:i ? {state:'waiting', target:'1.7.1', detail:'', sample:{workers:1,worker_gate:'local',commands:1,command_kinds:['state']}}
+                : done ? null : {state:'failed',target:'1.7.1',detail:'磁盘空间不足'} } },
+        }));
+        await route.fulfill({json:{ ...data, host_version:'1.7.1', machines, pools:[] }});
+      });
+      await page.route('**/api/machines/*/follow-release', async route => {
+        sent.push(route.request().postDataJSON());
+        done = true;
+        await route.fulfill({status:202,json:{state:'waiting',target:'1.7.1'}});
+      });
+      await page.goto(stage.url+'/#/compute?tab=machines&machine=east');
+      const east = page.locator('[data-machine-id="east"]');
+      const west = page.locator('[data-machine-id="west"]');
+      await expect(east).toHaveAttribute('data-link-target','');
+      await expect(west.getByText(/state/)).toBeVisible();
+      for (const [width,height] of [[1440,900],[1920,1080],[390,844]] as const) {
+        await page.setViewportSize({width,height});
+        const action = east.getByRole('button',{name:'重试升级'});
+        await action.scrollIntoViewIfNeeded();
+        await page.evaluate(()=>document.fonts.ready);
+        expect(await east.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+        const capture = async (name:string) => {
+          if (process.env.TYCHO_SHOTS) await page.screenshot({path:join(process.env.TYCHO_SHOTS,`node-${theme}-${width}-${name}.png`),animations:'disabled'});
+        };
+        expect(await action.evaluate(el=>el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        await capture('list');
+        await action.click();
+        const dialog = page.getByRole('dialog',{name:/升级.*east/});
+        await expect(dialog.getByRole('button',{name:'取消'})).toBeFocused();
+        await expect(dialog).toContainText('1.7.0 → 1.7.1');
+        expect(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+        if (width === 390) expect(await dialog.getByRole('button',{name:'取消'}).evaluate(el=>el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        await capture('confirm');
+        if(width!==390) await page.keyboard.press('Escape');
+        else await dialog.getByRole('button',{name:'重试升级'}).click();
+        await expect(dialog).toBeHidden();
+      }
+      await expect(east.getByText('已与主机同版')).toBeVisible();
+      await west.getByRole('button',{name:'立即升级'}).click();
+      await expect(page.getByRole('dialog')).toContainText('等待原轮结束');
+      await page.keyboard.press('Escape');
+      expect(sent).toEqual([{confirm:true,uid:'uid-east',ticket:'ticket-east',version:'1.7.0',target:'1.7.1'}]);
+      await page.close();
+    }
+    await context.close();
+  } finally {
     service.stdin.end();
     await exited;
   }
@@ -1062,7 +1138,6 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const browser = await chromium.launch({
-    channel: preferEdge ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {

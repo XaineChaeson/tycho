@@ -1,4 +1,4 @@
-// Real Microsoft Edge E2E and visual audit suite for Wave 2F:
+// Real Chromium E2E and visual audit suite for Wave 2F:
 // - Verifies explicit lifecycle state machine rail (`queued -> running -> [review] -> ready ->
 //   [landing] -> done`) with Occam's-razor optional stage omission and anchored exception branch
 //   callouts (`waiting_person`, `held`).
@@ -18,8 +18,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2F_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));
@@ -265,7 +263,8 @@ test('Wave 2F thread cockpit, Q&A input rendering, exception branches, dark mode
     await expect(inspector).toContainText('核查 srv47-210 夜间快照同步熔断告警');
     const heldBranch = cockpit.locator('[data-slot="v1-cockpit-branch"]');
     await expect(heldBranch).toHaveAttribute('data-branch-kind', 'held');
-    await expect(heldBranch).toContainText('已停住');
+    await expect(heldBranch).toContainText('已暂停');
+    await expect(heldBranch).toContainText('手动恢复后再派发');
     await expect(heldBranch).toContainText('连续 3 次节点心跳超时');
     await expect(heldBranch.getByRole('button', { name: '恢复执行' })).toBeVisible();
     await capture(desktop, '1920-cockpit-held-branch-after.png');

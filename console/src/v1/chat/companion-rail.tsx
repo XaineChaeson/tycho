@@ -11,7 +11,7 @@ import {
   Pin,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
@@ -30,6 +30,9 @@ import { projectFileCatalogQuery } from '../queries.ts';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
+import { useWakeBoundary } from '../work/use-wake-boundary';
+import { NodeWaitOptions } from '../work/node-wait-options';
+import { publicWaitText, nodeWaitTargets } from '../work/task-wait';
 import { useWorkCopy } from '../work/work-copy';
 
 const COMPANION_TONE: Record<CockpitTone, string> = {
@@ -81,7 +84,7 @@ function SingleLineLiveStep({ task }: { task: Task }) {
   }, [site, t]);
 
   const text = latestStep
-    ? t('v1.chat.companionLiveStep', { step: latestStep })
+    ? publicWaitText(t('v1.chat.companionLiveStep', { step: latestStep }))
     : null;
 
   if (!text) return null;
@@ -119,7 +122,7 @@ export function V1ChatCompanionRail({
   const history = useEndedTasks(agentId, leadId ?? '', filter, historyOpen);
   const hasMoreHistory = (listing?.ended_counts?.[agentId] ?? 0) > 0;
   const scopedTasks = useMemo(() => {
-    const rows = [...listing?.tasks ?? [], ...listing?.children ?? [], ...history.tasks];
+    const rows = [...history.tasks, ...listing?.children ?? [], ...listing?.tasks ?? []];
     const raw = [...new Map(rows.map(task => [task.id, task])).values()].filter((task) => {
       if (task.project_id !== agentId) return false;
       if (leadId !== null) return task.lead_id === leadId;
@@ -128,6 +131,7 @@ export function V1ChatCompanionRail({
     return raw.sort((a, b) => taskRecencyMs(b) - taskRecencyMs(a));
   }, [listing, history.tasks, agentId, leadId]);
 
+  useWakeBoundary(scopedTasks);
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(scopedTasks);
   const groups = { attention: [], active: [], pinned: [], history: [] } as Record<ReturnType<typeof taskGroup>, Task[]>;
   const snoozedTasks: Task[] = [];
@@ -139,16 +143,20 @@ export function V1ChatCompanionRail({
   const labels = { attention: 'v1.chat.attention', active: 'v1.work.groupActive', pinned: 'v1.work.groupPinned', history: 'v1.chat.history' } as const;
   function renderWorkItem(task: Task, snoozed: boolean) {
     const selected = selectedTaskId === task.id;
-    const identity = taskExecutionLabel(task);
+    const waiting = ['waiting_timer', 'held', 'needs_verification', 'waiting_person', 'queued'].includes(task.state);
+    const nodeWait = nodeWaitTargets(task).length > 0;
     const elapsed = taskElapsed(task, Date.now());
     const micro = deriveTaskMicroProjection(task, copy);
+    const rawIdentity = waiting ? null : publicWaitText(taskExecutionLabel(task));
+    const identity = micro.owner && rawIdentity?.startsWith(micro.owner + ' · ')
+      ? rawIdentity.slice(micro.owner.length + 3) : rawIdentity;
     const action = t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze');
     return (
       <div
         key={task.id}
         data-slot="v1-companion-work-item"
         className={cn(
-          'group/item relative flex items-start gap-2 rounded-[var(--radius-v1-sm)] px-2.5 py-2 transition-colors duration-[75ms]',
+          'group/item relative flex flex-wrap items-start gap-x-2 rounded-[var(--radius-v1-sm)] px-2.5 py-2 transition-colors duration-[75ms]',
           selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
         )}
       >
@@ -158,22 +166,29 @@ export function V1ChatCompanionRail({
           onClick={() => onSelectTask(task.id)}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
         >
-          <V1StatusGlyph state={task.summary?.dot ?? task.state} className="mt-0.5" />
+          <V1StatusGlyph state={task.summary?.leaf === false ? task.summary.dot : task.state} className="mt-0.5" />
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
               {task.thread_pinned ? <Pin className="size-3 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" /> : null}
               <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--fg-primary)]" title={task.title}>
                 {task.title}
               </span>
-              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-faint)] tabular-nums">
-                {elapsed}
-              </span>
+              {!waiting && elapsed !== '—' && (
+                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-secondary)] tabular-nums">{elapsed}</span>
+              )}
             </span>
-            <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11px]">
+            <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-relaxed tabular-nums">
               <span className={cn('min-w-0 max-w-full font-medium [overflow-wrap:anywhere]', COMPANION_TONE[micro.tone])}>
-                {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
+                {micro.stage}{micro.appointment ? <> · {micro.appointment.time.split(' ').map((part, i) => (
+                  <Fragment key={i}>{i > 0 && ' '}<span className="whitespace-nowrap">{part}</span></Fragment>
+                ))}</> : !nodeWait && micro.owner ? ` · ${micro.owner}` : ''}
               </span>
-              {identity ? <span className="min-w-0 truncate text-[var(--fg-tertiary)]" title={identity}>· {identity}</span> : null}
+              {micro.appointment && (
+                <span className="basis-full text-[var(--fg-secondary)] [overflow-wrap:anywhere]">
+                  {micro.appointment.actor} · {micro.appointment.reason}
+                </span>
+              )}
+              {identity ? <span className="min-w-0 truncate text-[var(--fg-tertiary)]" title={identity}>{identity}</span> : null}
             </span>
             {task.state === 'running' ? (
               <SingleLineLiveStep task={task} />
@@ -194,6 +209,7 @@ export function V1ChatCompanionRail({
         >
           {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
         </V1Button>
+        {nodeWait && <div className="basis-full pl-5"><NodeWaitOptions task={task} /></div>}
       </div>
     );
   }
@@ -242,7 +258,7 @@ export function V1ChatCompanionRail({
 
       <div id="companion-panel" role="tabpanel" aria-labelledby={`companion-${tab}`}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-py-1 [scrollbar-gutter:stable] p-2.5">
-        {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{listing ? t('v1.w2.stale', { reason: tasksError.message }) : tasksError.message}</p>}
+        {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{copy(listing ? 'wait.failed' : 'wait.unavailable')}</p>}
         {tab === 'work' ? (
           loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 && !hasMoreHistory ? (
             tasksError ? null : <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">{t('v1.chat.companionWorkEmpty')}</p>

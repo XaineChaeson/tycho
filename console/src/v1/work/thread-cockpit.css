@@ -13,6 +13,7 @@
 /* Explicit horizontal lifecycle state machine rail */
 .v1-lifecycle-track {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   list-style: none;
   margin: 0;
@@ -24,8 +25,7 @@
 .v1-lifecycle-step {
   display: flex;
   align-items: center;
-  min-width: 0;
-  flex: 1 1 0;
+  flex: 1 0 max-content;
 }
 
 .v1-lifecycle-step:last-child {
@@ -40,7 +40,7 @@
   flex: none;
   white-space: nowrap;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1.4;
   color: var(--fg-tertiary);
 }
 
@@ -78,7 +78,7 @@
   color: var(--state-running);
 }
 
-.v1-lifecycle-node[data-stage-status="active"][data-tone="review"] .v1-lifecycle-dot {
+.v1-lifecycle-node[data-tone="review"] .v1-lifecycle-dot {
   border-color: var(--state-review-mark);
   background: var(--state-review-soft);
   color: var(--state-review);
@@ -147,6 +147,12 @@
   padding: 5px 8px;
   font-size: 11.5px;
   line-height: 16px;
+}
+
+.v1-lifecycle-branch[data-tone="review"] {
+  border-color: var(--state-review-border);
+  background: var(--state-review-soft);
+  color: var(--state-review);
 }
 
 .v1-lifecycle-branch[data-tone="failed"] {
@@ -262,10 +268,26 @@
   }
 }
 
-@media (pointer: coarse) {
-  .v1-round-pill {
-    min-block-size: 28px;
-    padding-inline: 8px;
+.v1-round-pill,
+.v1-round-header :is(span, button) {
+  min-block-size: 1.4em;
+}
+
+@media (pointer: coarse), (max-width: 540px) {
+  .v1-cockpit :is(button, a),
+  .v1-round-row button {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+
+  .v1-cockpit [data-slot="v1-inspector-topbar"],
+  .v1-cockpit [data-slot="task-detail-close"] {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+
+  .v1-cockpit [data-slot="v1-inspector-topbar"] a {
+    align-content: center;
   }
 }
 
@@ -332,8 +354,9 @@
   z-index: 1;
   margin-top: 9px;
   display: inline-flex;
-  width: 22px;
-  height: 22px;
+  min-width: 22px;
+  height: max(22px, 1.4em);
+  padding-inline: 2px;
   flex: none;
   align-items: center;
   justify-content: center;

@@ -29,9 +29,7 @@ test('registered offers reach the built Console and lose access on revocation', 
     assert.equal(registry.supports('fake-worker-only', 'lead'), false);
     const offer = registry.get(id);
     const original = offer.accountLogin;
-    const browser = await chromium.launch({
-      channel: !process.env.CI && ['win32', 'darwin'].includes(process.platform) ? 'msedge' : undefined,
-    });
+    const browser = await chromium.launch();
     try {
       for (const [width, height] of sizes) for (const theme of shots ? ['light', 'dark'] : ['light']) {
         const context = await browser.newContext({

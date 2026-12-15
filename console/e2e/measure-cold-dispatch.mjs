@@ -1,4 +1,4 @@
-// Measure a real cold dispatch navigation with Brotli and report resource body sizes from Edge.
+// Measure a real cold dispatch navigation with Brotli and report resource body sizes from Chromium.
 // Run from repository root after build:console. Pass a different built worktree to compare revisions.
 import './browser-policy.ts';
 import { spawn } from 'node:child_process';
@@ -17,7 +17,7 @@ try {
   const lines = createInterface({ input: stage.stdout });
   const [line] = await once(lines, 'line');
   const seed = JSON.parse(line);
-  browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge' } : {});
+  browser = await chromium.launch();
   const login = await browser.newPage();
   await login.goto(seed.url + seed.login);
   await login.getByRole('button', { name: '进入', exact: true }).click();

@@ -4,7 +4,7 @@
 // writes the pictures the task's evidence needs — light Chinese at a desk's width, and dark
 // English at a phone's — to TYCHO_COMPOSER_SHOTS when that is set.
 //
-// Run it with `npm run e2e -- composer-refs` from `console/` (the build comes first).
+// Run in the isolated browser job after building the console.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync } from 'node:fs';
@@ -67,16 +67,7 @@ async function shot(name: string): Promise<void> {
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
-  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
-  if (preferEdge) {
-    try {
-      browser = await playwright.chromium.launch({ channel: 'msedge' });
-    } catch {
-      browser = await playwright.chromium.launch();
-    }
-  } else {
-    browser = await playwright.chromium.launch();
-  }
+  browser = await playwright.chromium.launch();
   stage = await startStage();
   page = await browser.newPage({ baseURL: stage.url, viewport: DESK });
   page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });

@@ -5,6 +5,7 @@ import { AlertTriangle, GitPullRequest, Pause, ShieldAlert, ShieldCheck, Zap } f
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
+import { useWakeBoundary } from '../work/use-wake-boundary';
 import { ProjectMark } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
@@ -45,6 +46,7 @@ export function DispatchTaskList({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const quickAction = useTaskQuickAction(undefined, undefined, undefined, { revoked, scopeKey });
 
+  useWakeBoundary(tasks);
   const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
   useEffect(() => {
     if (!hasRunning) return undefined;
@@ -118,7 +120,7 @@ export function DispatchTaskList({
             ) : null}
             {/* i18n-ignore */}
             {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
-              <V1Badge tone="failed" title={task.reason}>
+              <V1Badge tone="failed">
                 <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.dispatch.breakerBadge')}</span>
               </V1Badge>
