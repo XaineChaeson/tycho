@@ -6,11 +6,13 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
+[v1.7.3](https://xainechaeson.github.io/tycho/zh/notes/releases/#v173) 受管升级无需等全站空闲即可交接在途工作，机器行支持「立即升级」和「重试升级」，实时线程清楚说明预约、节点版本和待传输出容量受限，并直达核实后的机器或仅拟草稿。从 v1.7.2 升级沿用账本 72、节点协议 7 和桌面端 0.2.6。
+
 [v1.7.2](https://xainechaeson.github.io/tycho/zh/notes/releases/#v172) 团队页在前台更早请求刷新。手机派发列表把标题和操作分行显示，长历史的轮次栏可以左右滑动。主机减少了读取历史时的重复查询。从 v1.7.1 升级无需迁移账本。
 
 [v1.7.1](https://xainechaeson.github.io/tycho/zh/notes/releases/#v171) 打开任务列表和长线程详情时，主机会减少重复查询。从 v1.7.0 升级无需迁移账本，桌面端继续使用 0.2.6。
 
-[受管升级](https://xainechaeson.github.io/tycho/zh/how/operate-host/#patch-171)无需等所有项目空闲。主机重启时，独立看管的任务继续执行，节点分别跟版。请在原话题核对中断的输入和已提交操作。
+[受管升级](https://xainechaeson.github.io/tycho/zh/how/operate-host/#patch-173)无需等所有项目空闲。主机重启时，独立看管的任务继续执行，节点分别跟版。请在原话题核对中断的输入和已提交操作。
 
 [v1.7.0](https://xainechaeson.github.io/tycho/zh/notes/releases/#v170) 聊天和任务会记住发送时的选择。桌面端 0.2.6 可单独授权本机执行。旧主机打不开新账本，从 v1.6.5 升级前请先[演练账本 71 → 72 迁移](https://xainechaeson.github.io/tycho/zh/how/operate-host/#step-system)。
 
