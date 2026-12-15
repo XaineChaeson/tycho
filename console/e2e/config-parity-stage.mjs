@@ -1,5 +1,7 @@
 // Exercise production HTTP, ticket verification, ledger writes and token generation. Only
 // provider observations and the remote machine are fixtures, controlled through stdin.
+import '../../tests/guard.ts';
+import { dshCustomStarterTier } from '../../adapters/dsh-provider.ts';
 import { ACTION_CARD_KINDS } from '../../shared/config-parity.ts';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -82,10 +84,23 @@ try {
       output({ ok: true }); continue;
     }
     if (accountCard) {
+      const target = { executor: 'dsh' };
+      if (accountCard === 'gateway') {
+        const names = ['构建网关', '内网备用线路'];
+        const ids = names.map((name, index) => {
+          const provider = { line: 'custom', api: 'openai-responses',
+            baseURL: 'http://127.0.0.1:31459/' + (index ? 'backup' : 'NightlyIntegrationGateway'.repeat(3)) + '/v1',
+            models: [{ id: 'fixture-' + index }] };
+          return app.accounts.put({ name, executor: 'dsh', provider, credential: randomUUID(),
+            tiers: { standard: dshCustomStarterTier(provider) } }, USER).account.id;
+        });
+        ledger.setProjectLogins(projectId, ids, USER);
+        target.source_account = names[0];
+      }
       app.state.current = ledger.takeNextTurn(projectId, segmentId)?.message.id;
       const response = await app.post('/tools/call', {
         name: 'request_action_card',
-        arguments: { card_kind: 'account_create_api_key', reason: '请在安全卡里填写线路和 API 密钥。', target: { executor: 'dsh' } },
+        arguments: { card_kind: 'account_create_api_key', reason: '请在安全卡里填写线路和 API 密钥。', target },
       }, { Authorization: `Bearer ${TOOL_TOKEN}` });
       const tool = await response.json();
       if (tool.isError) throw Error('Could not request the account card');

@@ -175,15 +175,15 @@ test('chat account card saves a custom dsh gateway and reopens the saved configu
   expect((await invalid.text()).includes(key)).toBe(false);
   await expect(form.getByRole('alert')).toContainText('线路地址请去掉查询参数和片段');
   await address.fill('http://127.0.0.1:31459/v1');
+  await expect(form.getByLabel('API Key')).toHaveValue('');
   if (shots) {
-    await form.getByLabel('API Key').clear();
     await form.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await capture(page, 'dsh-custom-1440x900');
     await page.setViewportSize({ width: 1920, height: 1080 });
     await address.press('Tab');
     await capture(page, 'dsh-custom-1920x1080');
-    await form.getByLabel('API Key').fill(key);
   }
+  await form.getByLabel('API Key').fill(key);
   const saved = page.waitForResponse((response) => response.url().endsWith(`/${id}/submit`));
   await submit.click();
   const result = await saved;
@@ -506,4 +506,60 @@ test('old proposals stay in history while new receipts scroll with the conversat
   await expect(log).not.toContainText('今天的交接清单已核对完毕。');
   await expect(proposal).toHaveCount(0);
   await expect(action).toHaveCount(0);
+});
+
+// A host-selected gateway stays editable, but a different destination must
+// destroy the key input and require a new owner confirmation before submission.
+test('authorized gateway card resets the key on route edits and recovers after refusal', async ({ page, stage }) => {
+  await stage.command({ denseChat: true });
+  await page.goto(stage.url + '/#/agents/' + stage.projectId + '/chat');
+  const composer = page.locator('[data-slot="v1-chat-composer"] textarea');
+  await composer.fill('使用构建网关另建一个账号');
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/messages') && r.request().method() === 'POST');
+  await composer.press('Enter');
+  expect((await sent).ok()).toBe(true);
+  const { id } = await stage.command({ accountCard: 'gateway' });
+  const card = page.locator('[data-slot="secure-action-card"]');
+  await card.getByRole('button', { name: '开始办理' }).click();
+  const route = card.getByRole('combobox', { name: '自定义网关', exact: true });
+  const model = card.getByRole('textbox', { name: '第 1 个模型的名字' });
+  const confirm = card.getByRole('checkbox', { name: /已核对/ });
+  const password = card.getByLabel('API Key');
+  const submit = card.getByRole('button', { name: '创建账号' });
+  await expect(route).toHaveValue('0');
+  await expect(card.getByLabel('账号名称')).not.toHaveValue('');
+  await expect(card.getByRole('combobox', { name: '协议', exact: true })).toHaveValue('openai-responses');
+  await expect(model).toHaveValue('fixture-0');
+  await expect(password).toBeDisabled();
+  await expect(submit).toBeDisabled();
+  await confirm.focus();
+  await confirm.press('Space');
+  await password.fill(randomBytes(24).toString('hex'));
+  await route.selectOption('1');
+  await expect(confirm).not.toBeChecked();
+  await expect(password).toHaveValue('');
+  await expect(password).toBeDisabled();
+  await expect(model).toHaveValue('fixture-1');
+  await expect(card.getByText('http://127.0.0.1:31459/backup/v1', { exact: true })).toBeVisible();
+  await model.fill('invalid model');
+  await confirm.check();
+  await password.fill(randomBytes(24).toString('hex'));
+  const response = () => page.waitForResponse(r => r.url().endsWith('/' + id + '/submit'));
+  const refused = response();
+  await submit.click();
+  expect((await refused).status()).toBe(400);
+  await expect(card.getByRole('alert')).toBeFocused();
+  await expect(password).toHaveValue('');
+  await model.fill('edited');
+  await confirm.check();
+  await password.fill(randomBytes(24).toString('hex'));
+  const saved = response();
+  await submit.click();
+  expect((await saved).status()).toBe(200);
+  await expect(card).toHaveAttribute('data-state', 'completed');
+  const accounts = (await (await page.request.get(stage.url + '/api/accounts')).json()).accounts;
+  expect(accounts.filter((a: {executor:string}) => a.executor === 'dsh')).toHaveLength(3);
+  expect(accounts).toContainEqual(expect.objectContaining({ provider: {
+    line: 'custom', api: 'openai-responses', baseURL: 'http://127.0.0.1:31459/backup/v1', models: [{ id: 'edited' }],
+  } }));
 });

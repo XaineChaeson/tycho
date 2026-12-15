@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { GatewayCardDraft } from '@shared/provider-form.ts';
 import { ACTION_CARD_TICKET_HEADER, type ActionCardRecord } from '@shared/config-parity.ts';
 import { useI18n } from '@/lib/i18n';
 import { api, ApiError } from '@/lib/api';
@@ -39,14 +40,15 @@ export function OneTimeSecretReveal({secret, onClose}: {secret: string; onClose?
 }
 
 type Verb = 'begin' | 'submit' | 'complete' | 'cancel';
-type CardResponse = {card: ActionCardRecord; ticket?: string; ticket_expires_at?: string; one_time_secret?: string};
+type CardResponse = {gateway?: GatewayCardDraft; card: ActionCardRecord; ticket?: string; ticket_expires_at?: string; one_time_secret?: string};
 
 export function SecureActionCard({card, readOnly = false, variant = 'card', onReveal, reveal}: {
   card: ActionCardRecord; variant?: 'card' | 'inspector'; readOnly?: boolean; onReveal?: (secret: string, card: ActionCardRecord) => void; reveal?: ReactNode;
 }) {
   const copy = useActionCardCopy();
   const client = useQueryClient();
-  const [ticket, setTicket] = useState<{value: string; expires: string} | null>(null);
+  const [started, setTicket] = useState<{id: string; value: string; expires: string; gateway?: GatewayCardDraft} | null>(null);
+  const ticket = started?.id === card.id ? started : null;
   const [secret, setSecret] = useOneTimeSecret();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -78,7 +80,7 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
         method:'POST', cache:'no-store', headers:{'Content-Type':'application/json', ...(ticket ? {[ACTION_CARD_TICKET_HEADER]:ticket.value} : {})},
         body:JSON.stringify(payload),
       });
-      setTicket(response.ticket && response.ticket_expires_at ? {value:response.ticket, expires:response.ticket_expires_at} : null);
+      setTicket(response.ticket && response.ticket_expires_at ? {id:card.id, value:response.ticket, expires:response.ticket_expires_at, gateway:response.gateway} : null);
       if (response.one_time_secret) {
         if (onReveal) onReveal(response.one_time_secret, response.card);
         else setSecret(response.one_time_secret);
@@ -86,7 +88,7 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
       client.setQueriesData<{cards: ActionCardRecord[]}>({queryKey:[PAGE,'action-cards']}, data =>
         data && {...data, cards:data.cards.map(row => row.id === card.id ? response.card : row)});
     } catch (refused) {
-      const accountValidation = createsAccount && verb === 'submit' && refused instanceof ApiError && refused.status === 400;
+      const accountValidation = createsAccount && (verb === 'submit' || verb === 'begin') && refused instanceof ApiError && refused.status === 400;
       setError(accountValidation ? refused.message : copy(verb === 'complete' ? 'verifyFailed' : 'actionFailed'));
     }
     finally {
@@ -120,7 +122,7 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
     {active ? <Markdown text={humanizeDisplayPath(card.reason)}/> : receipt}
     {active && !readOnly && ticket && <fieldset disabled={busy} className="grid min-w-0 gap-3"
       onChange={createsAccount && error ? () => setError('') : undefined}>
-      <Renderer card={card} submit={body => void act('submit', body)} complete={body => void act('complete', body)} actions={actions}/>
+      <Renderer key={card.id} card={card} gateway={ticket.gateway} submit={body => void act('submit', body)} complete={body => void act('complete', body)} actions={actions}/>
     </fieldset>}
     {active && !readOnly && card.status === 'in_progress' && !ticket && <p>{copy('otherWindow')}</p>}
     {error && <p ref={validation} tabIndex={createsAccount ? -1 : undefined} role="alert" className="action-card-error">{error}</p>}

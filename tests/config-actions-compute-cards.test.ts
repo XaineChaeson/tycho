@@ -179,7 +179,7 @@ async function submitCard(
   target?: Record<string, unknown>,
 ) {
   const requested = cards.request({
-    cardKind: kind, reason: `测试 ${kind}`, projectId, target: { ...(target ?? {}), probe: `p${++cardSeq}` }, actor: 'router',
+    cardKind: kind, reason: `测试 ${kind}`, projectId, target: kind === 'account_create_api_key' ? {} : { ...(target ?? {}), probe: `p${++cardSeq}` }, actor: 'router',
   });
   const begun = cards.begin(requested.card_id, { sessionId: 'session-1', actor: 'console:session-1' });
   return cards.submit(requested.card_id, { ticket: begun.ticket, sessionId: 'session-1', actor: 'console:session-1', payload });
