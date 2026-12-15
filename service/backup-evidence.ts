@@ -6,7 +6,7 @@ import { accessSync, closeSync, constants, createReadStream, fstatSync, lstatSyn
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { machineId } from './lock.ts';
+import { isAlive, machineId } from './lock.ts';
 import { SCHEMA_VERSION } from './db.ts';
 
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -146,13 +146,14 @@ export function requireIdle(entries: Entry[]) {
   for (const pid of readdirSync('/proc').filter(n => /^\d+$/.test(n))) {
     const dir = join('/proc', pid, 'fd');
     try {
-      if (statSync(join('/proc', pid)).uid !== process.getuid!()) continue;
+      if (statSync(join('/proc', pid)).uid !== process.getuid!() || !isAlive(Number(pid))) continue;
       for (const fd of readdirSync(dir)) {
         const st = statSync(join(dir, fd), { bigint: true, throwIfNoEntry: false });
         if (st) check(!ids.has(st.dev + ':' + st.ino), '副本正在使用');
       }
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      // A zombie may still have an entry in /proc but has already released every fd.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && isAlive(Number(pid))) throw err;
     }
   }
 }
