@@ -1,4 +1,4 @@
-import { isTaskInReview, isTerminalTaskState, taskBucketOf, taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
+import { isTaskInReview, isTerminalTaskState, taskBucketOf } from '@shared/task-semantics.ts';
 import type { Run, Task } from '@/lib/types';
 import { parseLoginName } from '@shared/logins.ts';
 import { t } from '@shared/i18n.ts';
@@ -58,7 +58,7 @@ export function collectLineage(index: LineageIndex, targetId: string): Set<strin
 
 export function taskGroup(task: Task): typeof taskGroupOrder[number] {
   const bucket = taskBucketOf(task);
-  if (taskNeedsOwnerAttention(task)) return 'attention';
+  if (bucket === 'attention_owner') return 'attention';
   if (bucket !== 'ended') return 'active';
   return task.thread_pinned ? 'pinned' : 'history';
 }
