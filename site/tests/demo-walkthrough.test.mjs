@@ -105,7 +105,14 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Recheck retries after an hour of canary traffic' : '等灰度流量积累一小时后复查重试率', {exact:true}).first().waitFor();
-      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const chat = demo + '/agents/' + scene.projectId + '/chat';
+      const rollout = scene.seedMap['/api/approvals'].approvals.find(card =>
+        card.project_id === scene.projectId && card.task_id && card.state === 'open');
+      assert.ok(rollout?.lead_id);
+      await page.goto(chat + '?lead=' + encodeURIComponent(rollout.lead_id));
+      await page.locator('[data-slot="v1-chat-pinned-decisions"] button').filter({ hasText: rollout.task_title }).click();
+      await page.locator('#approval-' + rollout.id + ':focus').waitFor();
+      await page.goto(chat);
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
       await attachment.click();
       await page.getByRole('dialog').getByText(/P99.*42 ms/).waitFor();
@@ -132,7 +139,7 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
       assert.equal(await page.locator('.triage-scroll').evaluate(el => el.scrollTop), 0);
       await page.getByRole('link', {name: en ? 'Daily companion' : '养生小天才', exact:true}).click();
-      const picker = page.getByRole('button', {name: en ? 'Topic history' : '历史话题'});
+      const picker = page.getByRole('button', {name: en ? 'Chat history' : '历史对话'});
       const previous = page.getByRole('button', {name: en ? /View topic/ : /查看话题/});
       const currentUrl = page.url();
       const composer = page.locator('[data-slot="v1-chat-composer"] textarea:enabled');
