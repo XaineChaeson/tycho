@@ -34,7 +34,7 @@ function MemberCaps({ account, draft, onEdit, disabled }: {
   const [checked, setChecked] = useState<string[]>([]);
   const caps = new Set(members.map(m => m.id in draft ? draft[m.id] : m.cap));
   const cap = [...caps][0];
-  const targets = members.length === 1 ? [members[0]!.id] : checked;
+  const targets = members.length === 1 ? [members[0]!.id] : checked.filter(id => members.some(m => m.id === id));
   const select = (
     <div className="relative w-full">
       <select
@@ -211,7 +211,7 @@ export function ComputeSlotsTab({
     try {
       for (const tier of ['standard', 'light'] as const) {
         if (!resets[tier] && !Object.keys(changes[tier] ?? {}).length) continue;
-        const groups = writableSlots(logicalAccounts, accountsPage, tier);
+        const groups = writableSlots(logicalAccounts, accountsPage, tier, new Set(Object.keys(changes[tier] ?? {})));
         for (const [key, slot] of Object.entries(changes[tier] ?? {})) {
           moveSlot(groups, key, slot);
         }

@@ -12,7 +12,7 @@ test('editing two of seven logins changes only their light model and verifies ea
       timeout_ms:5001+i, config_version:'v'+i, status:{active_runs:0,usage:[]}}],
   }));
   const {user,calls} = open('#/compute',call=>{
-    if(call.path==='/api/accounts') return {accounts:[],tier_forms:{claude:{format:'settings-json',fields:['model','effort'],efforts:['low','high']}}, permission_modes:{claude:['plan']}};
+    if(call.path==='/api/accounts') return {accounts:[],login_groups:[machines.flatMap(m=>m.logins.map(l=>l.id))],tier_forms:{claude:{format:'settings-json',fields:['model','effort'],efforts:['low','high']}}, permission_modes:{claude:['plan']}};
     if(call.path==='/api/machines') return {machines,pools:[],invites:[]};
     if(call.method==='PUT' && call.path.startsWith('/api/logins/')) {
       const id = call.path.split('/').at(-1);
