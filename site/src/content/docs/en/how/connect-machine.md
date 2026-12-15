@@ -13,7 +13,7 @@ Check the machine, project permissions and folder binding. A task with only a na
 
 ## Join from the machine
 
-On Windows, you can also install Tycho Desktop and choose **Enable local execution** inside the app after sign-in to prepare a private Node 24 and Tycho runtime, approve the 6-digit code in place, or reuse an existing local node without opening a terminal. The CLI flow continues to work unchanged.
+Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
 
 Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In **Accounts & Nodes → Machine Nodes** verify the machine is online and reports its executors.
 

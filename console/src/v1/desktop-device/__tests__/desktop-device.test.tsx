@@ -133,10 +133,11 @@ test('desktop auto-binds as console-only, runs in-place opt-in/approval/disable,
   await user.click(trigger);
   const dialog = document.querySelector('dialog[data-slot="desktop-execution-dialog"][open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
-  const reuseBtn = within(dialog!).getByRole('button', { name: '复用本机已有节点并启用' });
+  expect(within(dialog!).queryByRole('button', { name: /作为新节点加入|将这台电脑接入为节点/ })).toBeNull();
+  const reuseBtn = within(dialog!).getByRole('button', { name: '用这个节点指代「本机」' });
   await user.click(reuseBtn);
   await waitFor(() =>
-    expect(triggered).toContainEqual({ fn: 'enable', args: [TICKET_ENABLE, 'reuse', TICKET_BOOT] }),
+    expect(triggered).toContainEqual({ fn: 'enable', args: [TICKET_ENABLE, 'reuse', undefined] }),
   );
 
   // Simulate awaiting 6-digit confirmation -> approve in-place via existing /api/admissions/approve.
@@ -198,12 +199,12 @@ test('desktop auto-binds as console-only, runs in-place opt-in/approval/disable,
       },
     }));
   });
-  await user.click(await within(dialog!).findByRole('button', { name: '停用本机执行' }));
+  await user.click(await within(dialog!).findByRole('button', { name: '解除本机关联' }));
   const confirmDialogs = Array.from(document.querySelectorAll('dialog.v1-dialog[open]')) as HTMLDialogElement[];
   const confirmDialog = confirmDialogs.find((el) => el !== dialog)!;
   expect(confirmDialog).toBeDefined();
   expect(document.activeElement).toBe(within(confirmDialog).getByRole('button', { name: '取消' }));
-  await user.click(within(confirmDialog).getByRole('button', { name: '确认停用' }));
+  await user.click(within(confirmDialog).getByRole('button', { name: '确认解除' }));
   await waitFor(() =>
     expect(calls).toContainEqual({ path: '/api/desktop/device/disable', method: 'POST', body: {} }),
   );

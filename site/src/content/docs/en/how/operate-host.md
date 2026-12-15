@@ -81,6 +81,8 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema. Desktop device binding, in-app local execution, and per-message origin records live in ledger schema 72 (upgrading from v71 saves `ledger.before-v72.db`); older Host binaries refuse to open a v72 ledger, while a newer Desktop client degrades cleanly to console-only mode against an older Host.
 
+Use Desktop 0.2.7 with a Host that verifies node proofs. Update the Host first. Ledger v72 and node protocol 7 stay unchanged. The CLI defaults to `~/.tycho/host`. If the service uses `--data-dir` or a custom `TYCHO_DATA`, give the desktop process the same `TYCHO_DATA`. A graphical launcher may not inherit terminal settings. Match scheme, hostname and port. Verify aliases or migrated addresses before reconnecting. Choose **Check again** before attempting another join.
+
 **Switching between v1.6.2 and v1.6.3**
 
 1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.

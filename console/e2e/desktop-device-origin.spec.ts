@@ -246,7 +246,20 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
   await triggerA.click();
   const dialog = sessionA.page.locator('dialog[data-slot="desktop-execution-dialog"][open]');
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '允许本机执行' }).click();
+  // Browser-only visual evidence, distinct from the installed WebView gate.
+  for (const [width, height] of [[390, 844], [1440, 900], [1920, 1080]] as const) {
+    await sessionA.page.setViewportSize({ width, height });
+    for (const theme of ['light', 'dark']) {
+      await sessionA.page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      const join = dialog.getByRole('button', { name: '将这台电脑接入为节点' });
+      await join.focus();
+      await expect(join).toBeFocused();
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+      await sessionA.page.screenshot({ path: `desktop-frames/${width}-${theme}.png`, animations: 'disabled' });
+    }
+  }
+  await sessionA.page.setViewportSize(DESK);
+  await dialog.getByRole('button', { name: '将这台电脑接入为节点' }).click();
   const codeBox = dialog.locator('[data-slot="desktop-join-code"]');
   await expect(codeBox).toBeVisible();
   const displayedCode = (await codeBox.innerText()).trim();
@@ -416,9 +429,9 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
   // 7. Disable local execution on Desktop A via V1ConfirmDialog.
   await sessionA.page.locator('[data-slot="desktop-device-trigger"]').first().click();
   const dlgA = sessionA.page.locator('dialog[data-slot="desktop-execution-dialog"][open]');
-  await dlgA.getByRole('button', { name: '停用本机执行' }).click();
+  await dlgA.getByRole('button', { name: '解除本机关联' }).click();
   const confirmDisable = sessionA.page.locator('dialog.v1-dialog[open]').last();
-  await confirmDisable.getByRole('button', { name: '确认停用' }).click();
+  await confirmDisable.getByRole('button', { name: '确认解除' }).click();
   await expect(sessionA.page.locator('[data-slot="desktop-device-trigger"]').first()).toHaveAttribute('data-desktop-stage', 'console_only');
 
   expect(sessionA.problems).toEqual([]);

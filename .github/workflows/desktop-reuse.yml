@@ -1,0 +1,86 @@
+name: Desktop node acceptance
+on:
+  pull_request:
+    paths:
+      - 'desktop/src-tauri/**'
+      - 'tests/desktop-installed.mjs'
+      - 'tests/desktop-cli-round*'
+      - '.github/workflows/desktop-reuse.yml'
+permissions:
+  contents: read
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+      - name: Record checkout and build console
+        shell: bash
+        run: |
+          git show -s --format='HEAD=%H TREE=%T PARENTS=%P'
+          npm ci
+          npm --prefix console ci
+          npm run build:console
+      - name: Test native contracts
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+      - name: Build and install NSIS
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npx --yes @tauri-apps/cli@2.5.0 build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          $dest = Join-Path $env:RUNNER_TEMP 'Tycho-test'
+          $proc = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          $exe = (Get-ChildItem $dest -Filter tycho-desktop.exe -Recurse | Select-Object -First 1).FullName
+          if (!$exe) { throw "No installed desktop executable" }
+          "DESKTOP_APP=$exe" >> $env:GITHUB_ENV
+          Get-FileHash $installer.FullName,$exe | Format-List
+      - name: Build and install DMG
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          npx --yes @tauri-apps/cli@2.5.0 build --bundles dmg
+          mount="$RUNNER_TEMP/tycho-image"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" src-tauri/target/release/bundle/dmg/*.dmg
+          ditto "$mount/Tycho.app" "$RUNNER_TEMP/Tycho.app"
+          hdiutil detach "$mount"
+          exe="$RUNNER_TEMP/Tycho.app/Contents/MacOS/tycho-desktop"
+          test -x "$exe"
+          echo "DESKTOP_APP=$exe" >> "$GITHUB_ENV"
+          shasum -a 256 src-tauri/target/release/bundle/dmg/*.dmg "$exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+      - name: Verify installed WebView and original CLI
+        shell: bash
+        env:
+          TYCHO_DISABLE_UPDATE_CHECK: '1'
+        run: |
+          export TYCHO_DATA="$RUNNER_TEMP/host" TYCHO_PREFIX="$RUNNER_TEMP/prefix"
+          node tests/desktop-installed.mjs "$DESKTOP_APP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ runner.os }}
+          path: desktop-evidence/

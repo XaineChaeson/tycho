@@ -741,15 +741,13 @@ where
                 return Ok(NodeJoinOutcome::Rejected);
             }
             Some("missing") => {
-                secret = None;
-                reported_code = None;
                 let _ = fs::remove_file(identity_dir.join("join.json"));
-                continue;
+                return Err("放行请求已过期，请重新核对后再接入。".to_string());
             }
             Some("pending") => {
                 if secret.is_none() {
                     if let (Some(sec), Some(code)) = (answer.secret.clone(), answer.code.clone()) {
-                        let _ = write_pending_join(&identity_dir, &sec, &code, &origin);
+                        write_pending_join(&identity_dir, &sec, &code, &origin)?;
                         secret = Some(sec);
                         reported_code = Some(code.clone());
                         on_pending(code, machine_name.clone(), answer.expires_at.clone());
@@ -1029,6 +1027,20 @@ mod tests {
             }
             other => panic!("expected Approved, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn expired_claim_never_creates_another_request() {
+        let data = tempfile::tempdir().unwrap();
+        let (origin, server) = spawn_sequence_server(vec![
+            ("200 OK".into(), br#"{"state":"missing"}"#.to_vec()),
+        ]);
+        let (_, dir, _) = ensure_managed_node_identity(data.path(), &origin).unwrap();
+        write_pending_join(&dir, &"8".repeat(64), "111222", &origin).unwrap();
+        let outcome = perform_node_join(&origin, data.path(), "test", "0.2.7",
+            &AtomicBool::new(false), Duration::ZERO, |_, _, _| {});
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(outcome.unwrap_err().contains("过期"));
     }
 
     #[test]

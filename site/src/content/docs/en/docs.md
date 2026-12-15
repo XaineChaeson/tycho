@@ -5,6 +5,8 @@ description: "Choose a starting point by the result you need. These guides follo
 
 Choose a starting point by the result you need. These guides follow the v1.3.0 console and the same persistent agent from its first message to delivery.
 
+Desktop checks this computer for a node at sign-in and reconnect. An authorized link to the original node works immediately. For the first link or after unlinking, choose **Use this node for “this computer”** once. You can dismiss the dialog and continue chatting and managing tasks.
+
 In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Host fallback requires all candidates to be confirmed offline. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
 
 [Choose an account, check execution placement, select machines by keyboard or touch and verify installation and sign-in before saving](../how/connect-machine/). With an inherited standalone managed account, install a missing harness in place without signing in on each machine. If the failure message is off screen, choose **View failed installation** to return to it. If the controls disappear, check the result by priority number. Choose **View this result** to return to a message outside the visible area. Recheck the target after a new registration.

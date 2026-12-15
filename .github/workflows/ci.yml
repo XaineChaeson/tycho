@@ -87,6 +87,12 @@ jobs:
         working-directory: console
         run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts e2e/executor-repair.spec.ts e2e/chat-cas-conflict.spec.ts
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-browser-frames
+          path: console/desktop-frames/
+
   windows-worker:
     name: Windows Node Diagnostics & Recovery (Node 24)
     runs-on: windows-latest

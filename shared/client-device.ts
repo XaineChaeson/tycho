@@ -29,6 +29,8 @@ export type VerifiedMessageOrigin =
 export type ForwardedOrigin = VerifiedMessageOrigin | { readonly kind: 'mixed' | 'revoked_or_superseded' } | null;
 
 export const DESKTOP_EXECUTION_STAGES = [
+  'candidate', 'candidate_offline', 'other_host', 'ambiguous', 'invalid_node', 'pending_cli', 'unsupported',
+  'checking_runtime', 'preparing_node', 'preparing_runtime', 'joining', 'linking',
   'console_only',
   'checking_deps',
   'downloading_runtime',
@@ -118,6 +120,8 @@ export interface DesktopClientView {
   machine_id: string | null;
   machine_connected: boolean;
   execution_state: OriginExecutionState;
+  // Returned only to the native caller that supplied a one-use proof during binding.
+  candidate_state?: 'online' | 'offline' | 'invalid' | 'conflict';
   project_state?: OriginExecutionState;
   project_authorized?: boolean;
   created_at: string;
