@@ -22,6 +22,7 @@ export function declareCapabilities(id: string, adapter: Adapter): Adapter & { c
       if (!driver || !adapter.canRoute || typeof driver.locateCommand !== 'function' ||
         typeof driver.buildLaunch !== 'function' || typeof driver.parseLine !== 'function') return;
       return {
+        replyMode: driver.replyMode,
         locateCommand: driver.locateCommand()[0], managedHomeTag: driver.managedHomeTag ?? id,
         credentialEnvVar: driver.credentialEnvVar?.(),
         buildLaunch(ctx: DriverContext & { native?: LeadLaunchContext }) {
@@ -66,6 +67,7 @@ function leadBridge(adapter: Adapter, lead: AdapterCapabilities['lead']): LeadDr
   const held = leadBridges.get(adapter);
   if (held?.source === lead) return held.driver;
   const driver: LeadDriver = {
+    replyMode: lead.replyMode ?? 'legacy',
     locateCommand: () => [lead.locateCommand],
     managedHomeTag: lead.managedHomeTag,
     credentialEnvVar: lead.credentialEnvVar ? () => lead.credentialEnvVar! : undefined,

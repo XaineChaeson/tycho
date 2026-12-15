@@ -23,8 +23,8 @@ if(m.method==='account/login/start') { if (m.params.type!=='apiKey' || m.params.
 if(m.method==='config/read') result={config:{mcp_servers:JSON.parse('{"other":{"command":"x","tool_timeout_sec":null},"__proto__":{"url":"https://example.invalid"}}')}};
 if(m.method==='thread/start'||m.method==='thread/resume') { if(m.params.config.shell_environment_policy.inherit!=='core' || JSON.stringify(m.params.config.shell_environment_policy.exclude)!==JSON.stringify(['CODEX_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN']) || (process.env.CODEX_HOME && m.params.config.model_provider!=='openai') || m.params.config.mcp_servers.tycho.required!==true || m.params.config.mcp_servers.tycho.default_tools_approval_mode!=='approve' || m.params.sandbox!=='danger-full-access') process.exit(3); result={thread:{id:'t'},approvalPolicy:'never',sandbox:{type:'dangerFullAccess'},model:'test'}; }
 if(m.method==='mcpServerStatus/list') result={data:[{name:'tycho',runtimeStatus:'connected',tools:{hello:{}},toolsError:null},{name:'other',runtimeStatus:'disabled',tools:{}},{name:'__proto__',runtimeStatus:'disabled',tools:{}}],nextCursor:null};
-if(m.method==='turn/start') { if(m.params.input[0].text!=='question') process.exit(5); result={turn:{id:'a'}}; send({method:'turn/started',params:{threadId:'t',turn:{id:'old'}}}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'old',delta:'wrong'}}); send({id:m.id,result}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'a',delta:'hi'}}); send({method:'item/started',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',server:'tycho',tool:'hello',arguments:{}}}}); return; }
-if(m.method==='turn/interrupt') { send({id:m.id,result:{}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',result:{}}}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'agentMessage',text:'done'}}}); send({method:'turn/completed',params:{threadId:'t',turn:{id:'a',status:'completed'}}}); return; }
+if(m.method==='turn/start') { if(m.params.input[0].text!=='question') process.exit(5); result={turn:{id:'a'}}; send({method:'turn/started',params:{threadId:'t',turn:{id:'old'}}}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'old',delta:'wrong'}}); send({id:m.id,result}); send({method:'item/started',params:{threadId:'t',turnId:'a',item:{type:'agentMessage',id:'a',text:'',phase:'final_answer'}}}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'a',itemId:'a',delta:'hi'}}); send({method:'item/started',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',server:'tycho',tool:'hello',arguments:{}}}}); return; }
+if(m.method==='turn/interrupt') { send({id:m.id,result:{}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',result:{}}}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'agentMessage',id:'a',phase:'final_answer',text:'hi done'}}}); send({method:'turn/completed',params:{threadId:'t',turn:{id:'a',status:'completed'}}}); return; }
 send({id:m.id,result}); });`;
 
 // A failed turn whose `codexErrorInfo` names an outage, a quota or an auth problem, and a
@@ -92,7 +92,7 @@ test('bridge verifies and translates a resumed turn and interrupt', async () => 
     const received = [await read(), await read(), await read()];
     assert(received.some(x => x.type === 'control_response' && x.response.subtype === 'success'));
     assert(received.some(x => x.type === 'user' && x.message.content[0].tool_use_id === 'i'));
-    assert(received.some(x => x.type === 'result' && x.result === 'done'));
+    assert(received.some(x => x.type === 'result' && x.is_error === true && !x.result.includes('done')));
     child.stdin.end(); await once(child, 'close');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -196,7 +196,7 @@ rl.on('line', (line) => {
   if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'turn-1' } } });
     send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'r_1', type: 'reasoning', text: 'HIDDEN_REASONING_MUST_NOT_LEAK' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 't-native', turnId: 'turn-1', delta: '公开片段 A' } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 't-native', turnId: 'turn-1', itemId: 'msg_1', delta: '单一' } });
     send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
     send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: 'SYNTHETIC_CODEX_READ_BODY', exitCode: 0, status: 'completed' } } });
     send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'cmd_fail', type: 'commandExecution', command: 'git diff --stat', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
@@ -210,7 +210,7 @@ rl.on('line', (line) => {
     send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_tycho', type: 'mcpToolCall', server: 'tycho', tool: 'hello', result: { content: [{ type: 'text', text: 'ok' }], _meta: { tycho_receipt: '01M9QWTD8P91DRQMB8EPJBSN5P' } }, error: null, status: 'completed' } } });
     send({ method: 'item/started', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_docs', type: 'mcpToolCall', server: 'docs', tool: 'search', arguments: { q: 'x' } } } });
     send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'mcp_docs', type: 'mcpToolCall', server: 'docs', tool: 'search', arguments: { q: 'x' }, result: { content: [{ type: 'text', text: 'EPERM: denied' }] }, error: null, status: 'failed' } } });
-    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'msg_1', type: 'agentMessage', text: '单一终稿 F' } } });
+    send({ method: 'item/completed', params: { threadId: 't-native', turnId: 'turn-1', item: { id: 'msg_1', phase: 'final_answer', type: 'agentMessage', text: '单一终稿 F' } } });
     send({ method: 'turn/completed', params: { threadId: 't-native', turn: { id: 'turn-1', status: 'completed' } } });
     return;
   }

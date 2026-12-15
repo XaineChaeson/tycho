@@ -211,6 +211,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
         text: s('昨天散步了半小时。', 'Yesterday I walked for half an hour.'),
       });
       ledger.takeNextTurn(p3);
+      // Reopening the old topic must show one confirmed answer under the same reply key.
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。', 'You walked for half an hour yesterday.') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。已记入', 'You walked for half an hour yesterday. I added it') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: true,
+        text: s('昨天散步了半小时。已记入本周的活动记录。', 'You walked for half an hour yesterday. I added it to your weekly activity log.') });
       ledger.finishMessage(yesterday.id, 'processed');
       ledger.newTopic(p3, USER);
       const wellnessMsg = ledger.receiveMessage({
