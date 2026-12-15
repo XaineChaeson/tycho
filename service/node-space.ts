@@ -2,7 +2,7 @@
 import type { NodeRole, NodeSpace, Volume } from '../shared/storage-space.ts';
 import type { Ledger, MachineRecord } from './ledger.ts';
 import type { NodeOutputReport } from '../shared/node-protocol.ts';
-import { SURVEY_MAX_AGE_MS, type SpaceProblem } from '../shared/storage-space.ts';
+import { corruptOutputFile, SURVEY_MAX_AGE_MS, type SpaceProblem } from '../shared/storage-space.ts';
 import type { OutputCapacity } from '../shared/node-output.ts';
 
 const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
@@ -31,6 +31,7 @@ function outputProblem(issue: string): SpaceProblem {
   if (/\bENOSPC\b/.test(issue)) return 'full';
   if (/\bEDQUOT\b/.test(issue)) return 'quota';
   if (/writer\.lock|输出启动fence|锁|租约/.test(issue)) return 'lock';
+  if (corruptOutputFile(issue)) return 'json';
   if (issue.includes('清点待完成')) return 'pending';
   return 'inventory';
 }
@@ -73,5 +74,6 @@ export function machineOutputView(ledger: Pick<Ledger, 'runOutputCaptureMeta'>, 
   const problems = spaceProblems(connected, report.capacity, Date.now());
   const capacity = { ...report.capacity };
   if (capacity.issue) capacity.issue = problems[0];
-  return { capacity, unknown_sources, problems };
+  const invalidFile = problems.includes('json') ? corruptOutputFile(report.capacity.issue) : undefined;
+  return { capacity, unknown_sources, problems, ...(invalidFile && { invalidFile }) };
 }

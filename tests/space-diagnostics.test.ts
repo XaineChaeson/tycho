@@ -8,7 +8,7 @@ import { inventoryIssue } from '../node/output-inventory.ts';
 import { readFence, cost } from '../node/output-files.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { tempDir } from './cli-helpers.ts';
-import { spaceProblems } from '../service/node-space.ts';
+import { machineOutputView, spaceProblems } from '../service/node-space.ts';
 import { volumeNumbers, volumeFault, volumesOf } from '../service/volume-space.ts';
 import { workspaceProblem } from '../node/workspace-problem.ts';
 import { backupSpace } from '../service/backup-space.ts';
@@ -132,4 +132,17 @@ test('a separate output mount uses its own available space and unfilled reservat
   assert.deepEqual(spaceProblems(true, result, space.at), ['committed']);
   assert.deepEqual(spaceProblems(true, { ...result, reserved_bytes: 10 }, space.at), []);
   assert.deepEqual(spaceProblems(true, { ...result, reserved_bytes: 10, available_runs: 1 }, space.at), ['last']);
+});
+
+test('inventory JSON diagnostics keep only known program labels for old and new reports', () => {
+  const issue = '输出存储无法核实（output 预留回收 · JSON 格式损坏 · output/aaaaaaaaaa…/lease.json）';
+  const classify = (issue: string) => spaceProblems(true, { ...capacity, issue }, Date.now());
+  assert.deepEqual(classify(issue), ['json']);
+  const view = machineOutputView({ runOutputCaptureMeta: () => { throw new Error(); } }, { id: 'm', nodeId: 'n' },
+    outputReport({ capacity: { ...capacity, issue }, references: { items: [] }, legacy: { items: [] } })!, true);
+  assert.equal(view?.invalidFile, 'lease.json');
+  assert.doesNotMatch(JSON.stringify(view), /aaaaaaaaaa|output\//);
+  assert.deepEqual(classify(issue.replace('lease.json', 'secret.json')), ['inventory']);
+  assert.deepEqual(classify(issue.replace('aaaaaaaaaa…', 'private')), ['inventory']);
+  assert.deepEqual(classify(issue.replace('lease.json', 'writer.lock')), ['lock']);
 });

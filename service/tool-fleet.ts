@@ -3,6 +3,7 @@
 // report and, for a spawned node, how its registration ended. Kept out of the tool table because
 // both answers read the same body of facts, and the table is a dispatch surface rather than a place
 // for a second view of a machine.
+import { corruptOutputFile } from '../shared/storage-space.ts';
 import { spaceProblems } from './node-space.ts';
 import { t } from '../shared/i18n.ts';
 import type { OutputCapacity } from '../shared/node-output.ts';
@@ -64,7 +65,7 @@ export function createFleetViews(ports: FleetPorts) {
         ...(machine.transport ? { transport: machine.transport } : {}),
         connected,
         storage: {
-          advice: problems.map(p => t('mach.space.' + p)),
+          advice: problems.map(p => t('mach.space.' + p, { file: corruptOutputFile(c?.issue) ?? '' })),
           ...(c && !problems.includes('stale') && {
             sample: c.space,
             ...(!c.issue && { output_free_bytes: c.free_bytes, output_reserved_bytes: c.reserved_bytes, available_runs: c.available_runs }),

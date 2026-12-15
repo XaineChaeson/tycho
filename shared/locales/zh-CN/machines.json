@@ -574,6 +574,7 @@
   "mach.space.budget": "输出预算不足一轮。请等结果回传，或核对待传输出预算。",
   "mach.space.last": "输出预算只够再接一轮。请关注结果回传。",
   "mach.space.lock": "输出锁归属未知。请保留锁，核对原进程和轮次。",
+  "mach.space.json": "{file} 的 JSON 格式损坏。请保留原文件，查看节点的清点日志。",
   "mach.space.inventory": "输出占用无法核实。请保留原文件，核对节点清点日志。",
   "mach.space.stale": "余量报告已过期或时钟不一致。请核对时间并等节点重报。",
   "mach.space.offline": "机器离线，重连后再核对余量。",

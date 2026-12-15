@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { BackupSpace, Volume, SpaceProblem } from '@shared/storage-space.ts';
+import { corruptOutputFile, type BackupSpace, type Volume, type SpaceProblem } from '@shared/storage-space.ts';
 import { fullTime } from '@shared/time.ts';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -35,8 +35,9 @@ export function MachineSpace({ node }: { node: MachineNode }) {
   const size = useSize();
   const c = node.output?.capacity;
   const s = c?.space;
+  const invalidFile = node.output?.invalidFile ?? corruptOutputFile(c?.issue);
   const problems: SpaceProblem[] = !node.connected ? ['offline'] : node.output?.problems
-    ?? (!c ? ['pending'] : c.issue ? ['inventory'] : !c.available_runs ? ['budget'] : ['legacy']);
+    ?? (!c ? ['pending'] : invalidFile ? ['json'] : c.issue ? ['inventory'] : !c.available_runs ? ['budget'] : ['legacy']);
   const disk = s?.volumes.find(v => v.roles.includes('output'));
   const current = node.connected && !problems.includes('stale');
   const mib = (n: number) => (n / 1048576).toLocaleString(locale, { maximumFractionDigits: 2 });
@@ -58,7 +59,7 @@ export function MachineSpace({ node }: { node: MachineNode }) {
       </div>
     </details>}
     <div role="status">{problems.map(p => <p key={p} className={['legacy', 'pending', 'offline'].includes(p) ? undefined : 'text-[var(--state-waiting)]'}>
-      {t('mach.space.' + p)}
+      {t('mach.space.' + p, { file: invalidFile ?? '' })}
     </p>)}</div>
   </div>;
 }

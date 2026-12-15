@@ -1,4 +1,4 @@
-// Diagnostic facts only. No device numbers, file names or node-supplied error text on the wire.
+// Diagnostic facts only. No device numbers, private paths or node-supplied error text in the view.
 
 export const SURVEY_MAX_AGE_MS = 120_000;
 export type NodeRole = 'data' | 'output' | 'tasks';
@@ -17,7 +17,12 @@ export interface NodeSpace {
   volumes: Volume<NodeRole>[];
 }
 export type SpaceProblem = VolumeFault | 'inode' | 'low' | 'budget' | 'last' | 'lock' | 'inventory'
-  | 'stale' | 'offline' | 'pending' | 'legacy' | 'committed';
+  | 'stale' | 'offline' | 'pending' | 'legacy' | 'committed' | 'json';
+
+// Older hosts pass the inventory message. Never display its directory, source or free text.
+export function corruptOutputFile(issue?: string) {
+  return issue?.match(/JSON [^·]{1,12} · output\/(?:[a-f0-9]{10}…\/)?((?:owner|lease|capture|release|released)\.json)）$/u)?.[1];
+}
 
 export type BackupKind = 'daily' | 'upgrade' | 'migration' | 'rollback';
 export interface BackupSpace {

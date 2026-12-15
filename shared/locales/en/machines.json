@@ -574,6 +574,7 @@
   "mach.space.budget": "Insufficient output budget for one round. Wait for results to upload or check the output budget.",
   "mach.space.last": "Only one round of output budget left. Monitor result uploads.",
   "mach.space.lock": "Output lock owner unknown. Keep the lock and check the original process and run.",
+  "mach.space.json": "Invalid JSON in {file}. Keep the file and check the node inventory log.",
   "mach.space.inventory": "Unverified output usage. Keep the files and check the node inventory log.",
   "mach.space.stale": "Stale report or clock mismatch. Check the time and wait for a fresh report.",
   "mach.space.offline": "Offline. Recheck capacity after reconnection.",
