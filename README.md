@@ -40,7 +40,7 @@ If model selection is unavailable in chat, open the picker to see why. Refresh t
 
 If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
 
-Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
+On the target Host, maintainers can authorize publication and upgrade of one exact main commit with `publish-deploy`. Compatible same-schema upgrades can proceed with work in flight. Resume with the same command on that Host. An unconfirmed dispatch or install is never resent. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
 

@@ -29,9 +29,25 @@ export async function promote(state: string, auth: Authorization, ports: Promoti
     const work = join(state, auth.version);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     const journal = join(work, 'release.json');
-    const held: { commit: string; candidate?: Candidate; stages: { stage: string; ms: number; ok: boolean }[] } =
-      existsSync(journal) ? JSON.parse(readFileSync(journal, 'utf8')) : { commit: auth.commit, stages: [] };
+    const held: { commit: string; auth?: Authorization; candidate?: Candidate; stages: { stage: string; ms: number; ok: boolean }[] } =
+      existsSync(journal) ? JSON.parse(readFileSync(journal, 'utf8')) : { commit: auth.commit, auth, stages: [] };
     assert.equal(held.commit, auth.commit, 'version already bound to another commit');
+    const last = join(work, 'last-result.json');
+    // Old journals only bound the commit. Require a completed result to recover their scope.
+    if (!held.auth || (held.auth.scope === 'publish' && auth.scope === 'publish-deploy')) {
+      assert(existsSync(last), 'no completed authorization with a bound target; reconcile the original operation');
+      const prior = JSON.parse(readFileSync(last, 'utf8'));
+      assert(prior.commit === auth.commit && prior.version === auth.version &&
+        prior.candidate === held.candidate?.id && prior.sha256 === held.candidate?.hashes['tycho.tar.gz'],
+        'last result differs from frozen candidate');
+      if (prior.scope === 'publish' && prior.target === 'github' && prior.migrate === false) {
+        assert(!held.stages.some(s => s.stage === 'deploy'), 'legacy deployment requires reconciliation');
+        held.auth = auth;
+      } else {
+        held.auth = { commit: prior.commit, version: prior.version, scope: prior.scope, target: prior.target, migrate: prior.migrate };
+      }
+    }
+    assert.deepEqual(held.auth, auth, 'version already bound to another authorization');
     writeRecord(journal, held);
     async function stage<T>(name: string, fn: () => Promise<T>) {
       const start = performance.now();
@@ -47,9 +63,12 @@ export async function promote(state: string, auth: Authorization, ports: Promoti
     const frozen = held.candidate;
     // The remote release (including every asset) is reconciled on every invocation.
     await stage('publish', () => ports.publish(work, auth, frozen));
-    const archive = await stage('download', () => ports.download(work, auth, frozen));
     const digest = frozen.hashes['tycho.tar.gz'];
-    assert.equal(hashFile(archive), digest, 'official download SHA-256 mismatch');
+    const archive = await stage('download', async () => {
+      const file = await ports.download(work, auth, frozen);
+      assert.equal(hashFile(file), digest, 'official download SHA-256 mismatch');
+      return file;
+    });
     let host: object | undefined;
     if (auth.scope === 'publish-deploy') {
       const dir = join(auth.target, 'host-updates', 'promotion');
@@ -66,9 +85,9 @@ export async function promote(state: string, auth: Authorization, ports: Promoti
         return result;
       });
     }
-    const observed = host ? await ports.observe(auth) : undefined;
+    const observed = host ? await stage('observe', () => ports.observe(auth)) : undefined;
     const result = { ...auth, observed, candidate: frozen.id, sha256: digest, host, stages: held.stages };
-    writeRecord(join(work, 'last-result.json'), result);
+    writeRecord(last, result);
     return result;
   });
 }
