@@ -18,7 +18,7 @@ import { ProjectMark } from '@/components/bits';
 import { messageOf, post, put } from '@/lib/api';
 import { savedPreferenceDraft } from '@/lib/assistant-preferences';
 import { useI18n } from '@/lib/i18n';
-import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts } from '@/lib/logical-accounts';
+import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts, retainMemberSlots, slotOf } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import type { Placement, Project } from '@/lib/types';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
@@ -139,6 +139,14 @@ function AgentSettings({ agent }: { agent: Project }) {
   const slotChanges = Object.fromEntries(Object.entries(draft.slots ?? {}).filter(
     ([tier, value]) => !sameTierSlots(value, effectiveSlots?.[tier as TierId]),
   ));
+  for (const tier of ['standard', 'light'] as const) {
+    const next = slotChanges[tier];
+    const before = effectiveSlots?.[tier];
+    if (!next || !before) continue;
+    const changed = new Set(logicalAccounts.filter(a => slotOf(before, a.slotKey) !== slotOf(next, a.slotKey)).map(a => a.slotKey));
+    slotChanges[tier] = retainMemberSlots(logicalAccounts, agent.dispatch_slots?.[tier] ?? accountsPage?.dispatch_slots?.[tier],
+      { p1: [...next.p1], p2: [...next.p2], off: [...next.off] }, changed);
+  }
   const slotsDirty = draft.slots === null ? hasOverride : Object.keys(slotChanges).length > 0;
   const patchBody = projectBody(agent, shown);
   const activePatchKeys = Object.keys(patchBody).filter(

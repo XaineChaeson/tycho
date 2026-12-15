@@ -5,7 +5,7 @@ import type { TierId } from '@shared/tiers.ts';
 import { put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useInlineMutation } from '@/lib/inline-edit';
-import { accountMembers, effectiveSlots, slotOf, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, retainMemberSlots, slotOf, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { accountsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
@@ -13,14 +13,14 @@ import { humanizeDisplayPath } from '../primitives';
 export const SEARCH_THRESHOLD = 5;
 const positions = ['p1', 'p2', 'off'] as const;
 
-export function writableSlots(accounts: ResolvedLogicalAccount[], page: AccountsAndMachines, tier: TierId) {
+export function writableSlots(accounts: ResolvedLogicalAccount[], page: AccountsAndMachines, tier: TierId, changed: ReadonlySet<string>) {
   const groups = effectiveSlots(accounts, page, tier);
   const represented = new Set(accounts.flatMap(account => [account.slotKey, ...account.scrubSlotKeys]));
   // Hidden or temporarily absent registrations retain their explicit policy.
   for (const position of positions) {
     groups[position].push(...(page.dispatch_slots?.[tier]?.[position] ?? []).filter(key => !represented.has(key)));
   }
-  return groups;
+  return retainMemberSlots(accounts, page.dispatch_slots?.[tier], groups, changed);
 }
 
 export function moveSlot(groups: TierDispatchSlots, key: string, next: DispatchSlotName) {
@@ -35,7 +35,7 @@ export function InlineSlot({ account, accounts, page, tier }: PolicyProps & { ti
   const { t } = useI18n();
   const client = useQueryClient();
   const groupName = useId();
-  const groups = writableSlots(accounts, page, tier);
+  const groups = writableSlots(accounts, page, tier, new Set([account.slotKey]));
   const edit = useInlineMutation({
     queryKey: accountsQuery.queryKey, value: page,
     save: async next => {

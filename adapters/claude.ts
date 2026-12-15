@@ -821,9 +821,6 @@ export const claudeAdapter: Adapter = {
   get canRoute() { return this.roles.lead && this.lead != null; },
   tierFileName: 'tier.json',
   workerInject: claudeWorkerMcp,
-  // A managed token may report an organization header shared by many users.
-  subscriptionIdentity: ({ quotaOwner, organizationId, planLabel }) =>
-    !!quotaOwner || (!!organizationId && /^(pro|max)$/i.test(planLabel ?? '')),
   // Measured on `claude 2.1.332` (`claude -p --input-format stream-json --output-format stream-json`):
   // sending `control_request` `{ subtype: "steer" }` is explicitly rejected with
   // `error_code: "unsupported_request"` ("Unsupported control request subtype: steer").
