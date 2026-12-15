@@ -9938,7 +9938,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         | 'task.integrate'
         | 'release.launch'
         | 'config.proposal' | 'config.proposal.approve' | 'config.proposal.reject' | 'config.proposal.revert' | 'action_card.open' | 'action_card.begin' | 'action_card.complete' | 'action_card.cancel'
-        | 'machine.handover_service'
+        | 'machine.handover_service' | 'machine.release_check'
         | 'task.execution_denied'
         | 'task.execution_routed'
         | 'task.execution_suspended'

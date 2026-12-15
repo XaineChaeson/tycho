@@ -2,7 +2,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -161,7 +161,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
       projectHome: 1,
     }),
     runBackup: async () => {
-      if (backupBroken) throw new Error('backup unavailable');
+      if (backupBroken) throw Object.assign(new Error('ENOSPC: backup unavailable'), { code: 'ENOSPC' });
       backupCalls += 1;
       return join(dataDir, 'mock-backup.db');
     },
@@ -193,7 +193,10 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
 
   // Second apply with allowLedgerMigration: true triggers pre-upgrade backup, writes intent, and launches upgrade.
   const confirmed = { version: '0.2.24', allowLedgerMigration: true, actor: 'console' };
-  await assert.rejects(service.applyUpdate(confirmed), /backup unavailable/);
+  await assert.rejects(service.applyUpdate(confirmed), /ENOSPC/);
+  assert.equal(readReleaseIntent(dataDir), null);
+  assert.equal(launched.length, 0);
+  assert.equal(readFileSync(layout.current, 'utf8'), '0.2.23');
   assert.equal(service.status().upgrading, false);
   backupBroken = false;
   await assert.rejects(service.applyUpdate(confirmed), /launcher unavailable/);

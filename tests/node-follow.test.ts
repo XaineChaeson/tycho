@@ -11,7 +11,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -214,6 +214,62 @@ test('主机没有可下发的发布包：报换版没成功，用主机给的�
   assert.equal(follow.status().upgrade?.detail, '主机从源码目录运行，没有可下发的发布包');
 });
 
+test('立即跟版合并自动检查，明确失败后才用新确认跳过本次退避，不重放旧确认', async t => {
+  const layout = installed(t, '0.1.100');
+  const target = '0.1.200';
+  const host = fakeHost({ version: target }, Buffer.from('archive'));
+  const gate = Promise.withResolvers<void>();
+  let attempts = 0;
+  const { follow } = followOf(layout, host, undefined, async () => {
+    if (++attempts === 1) { await gate.promise; return { code: 1, tail: '磁盘不足' }; }
+    writeFileSync(join(layout.prefix, 'current'), target);
+    return { code: 0, tail: '' };
+  });
+  t.after(() => follow.stop());
+  const nonce = follow.nonce();
+  const auto = follow.start();
+  const manual = follow.request(nonce, target, Date.now() + 60000);
+  gate.resolve();
+  await auto;
+  assert.equal((await manual).state, 'failed');
+  assert.equal(attempts, 1);
+  await follow.start();
+  assert.equal(attempts, 1);
+  await assert.rejects(follow.request(nonce, target, Date.now() + 60000));
+  await assert.rejects(follow.request(follow.nonce(), target, Date.now() - 1));
+  await assert.rejects(follow.request(follow.nonce(), '0.1.201', Date.now() + 60000));
+  assert.equal(host.calls.package, 1);
+  assert.equal((await follow.request(follow.nonce(), target, Date.now() + 60000)).state, 'waiting');
+  assert.equal(attempts, 2);
+  assert.equal(follow.swapTarget(), target);
+});
+
+test('手动取包后撤权、确认过期或目标变化，绝不启动安装器或改 current', async t => {
+  for (const reason of ['revoked', 'expired', 'changed']) {
+    const layout = installed(t, '0.1.100');
+    const host = fakeHost({ version:'0.1.200' }, Buffer.from('package'));
+    let now = 100;
+    let installs = 0;
+    const follow = createReleaseFollow({
+      appRoot:layout.appRoot, identityDir:layout.identityDir, origin:'http://host.invalid', token:'stub',
+      now:()=>now, log:()=>{}, busy:async()=>IDLE, stopPolling:()=>{},
+      update:async()=>{ installs++; return {code:0,tail:''}; },
+      fetch:async(input,init)=>{
+        if (host.calls.package && reason==='revoked') return new Response('',{status:401});
+        if (host.calls.package && reason==='expired') now=201;
+        if (host.calls.package && reason==='changed') return Response.json({version:'0.1.201'});
+        return host.fetch(input,init);
+      },
+    });
+    t.after(()=>follow.stop());
+    const result = await follow.request(follow.nonce(), '0.1.200', 200).catch(()=>null);
+    assert.notEqual(result?.state, 'waiting');
+    assert.equal(host.calls.package,1);
+    assert.equal(installs,0);
+    assert.equal(readFileSync(join(layout.prefix,'current'),'utf8').trim(),'0.1.100');
+  }
+});
+
 test('取包、核字节数和 sha256、用 current 那一版自己 update：成功后等空闲', async (t) => {
   const layout = installed(t, '0.1.100');
   const pkg = Buffer.from('the package bytes');
@@ -278,6 +334,32 @@ test('更新失败：报最后一行，下载的包删掉，同一个目标不�
   assert.equal(existsSync(join(layout.identityDir, 'release', '0.1.200.tar.gz')), false);
   await follow.start();
   assert.equal(attempts, 1, '同一个目标失败后等下一次检查');
+});
+
+test('慢安装失败从失败时起退避一轮，期间重连不把自动重试推到下个周期', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_800_000_000_000 });
+  const layout = installed(t);
+  const host = fakeHost({ version: '0.1.200', check_every_ms: 60_000 }, Buffer.from('package'));
+  let attempts = 0;
+  const { follow } = followOf(layout, host, undefined, async () => {
+    if (++attempts === 1) {
+      t.mock.timers.tick(5_000);
+      return { code: 1, tail: '安装锁被占用' };
+    }
+    writeFileSync(join(layout.prefix, 'current'), '0.1.200');
+    return { code: 0, tail: '' };
+  });
+  t.after(() => follow.stop());
+  await follow.start();
+  t.mock.timers.tick(55_000);
+  await follow.start();
+  assert.equal(attempts, 1);
+  const checks = host.calls.release;
+  t.mock.timers.tick(5_000);
+  assert.equal(host.calls.release, checks + 1, '退避期满应自主检查');
+  await follow.start();
+  assert.equal(attempts, 2);
+  assert.equal(follow.swapTarget(), '0.1.200');
 });
 
 test('更新退出 0 但 current 没变：也算没换成', async (t) => {
