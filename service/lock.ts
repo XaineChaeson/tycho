@@ -37,7 +37,7 @@ function ended(pid: number): boolean {
   }
 }
 
-function pidAlive(pid: number): boolean | undefined {
+export function pidAlive(pid: number): boolean | undefined {
   try {
     process.kill(pid, 0);
   } catch (err) {
