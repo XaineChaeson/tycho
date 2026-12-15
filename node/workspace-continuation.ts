@@ -28,8 +28,10 @@ export type WorkspaceErrorCode =
   | 'WORKSPACE_IDENTITY_MISMATCH'
   // The existing workspace was cut from another base commit than the one this binding names.
   | 'WORKSPACE_BASE_MISMATCH'
-  // The repository's metadata lock was not free in time.
+  // The repository's metadata lock was not free in time, or an existing lock could not be verified.
   | 'WORKSPACE_LOCK_TIMEOUT'
+  // Creating a worktree metadata lock or execution lease failed safely without leaving an empty lock.
+  | 'WORKSPACE_LOCK_FAILED'
   // Git refused, could not be run, or did not answer in time.
   | 'GIT_FAILED';
 
@@ -38,8 +40,8 @@ export class WorkspaceError extends Error {
   readonly code: WorkspaceErrorCode;
   readonly detail: Record<string, unknown>;
 
-  constructor(code: WorkspaceErrorCode, message: string, detail: Record<string, unknown> = {}) {
-    super(message);
+  constructor(code: WorkspaceErrorCode, message: string, detail: Record<string, unknown> = {}, options?: ErrorOptions) {
+    super(message, options);
     this.code = code;
     this.detail = detail;
   }
