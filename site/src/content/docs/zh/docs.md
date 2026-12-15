@@ -11,6 +11,8 @@ description: "按要完成的事选择入口。这份文档跟随 v1.3.0 控制�
 
 [回看历史对话、整理侧栏分组或修复已失效的对话登录](../how/clients/)。
 
+[从派发列表打开任务](../how/trace-run/)，查看当前状态和历史轮次。
+
 <span id="step-start"></span>
 
 机器重新接入后，固定任务可能仍在等待。先[核对登记](../how/connect-machine/)，升级前请[检查备份](../how/operate-host/)。

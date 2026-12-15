@@ -107,6 +107,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'PUT /api/executors/assist/trust': { kind: 'registered', actionIds: ['executor.assist.trust'], note: 'L2: explicit owner-approved pinned Ed25519 helper trust grant or revoke; zero secrets' },
   'DELETE /api/invites/:id': { kind: 'registered', actionIds: ['machine.invite.revoke'] },
   'POST /api/machines/:id/check': { kind: 'registered', actionIds: ['machine.check'] },
+  'POST /api/machines/:id/follow-release': { kind: 'exempt', reason: 'Owner-only confirmation to run the already enabled node follower now, without changing configuration' },
   'POST /api/machines/:id/handover-service': { kind: 'registered', actionIds: ['machine.handover_service'] },
   'PUT /api/machines/:id': { kind: 'registered', actionIds: ['machine.note.set'], actionCardKind: 'machine_isolation_trust', note: 'The note is L0; `external_isolation_trust` is refused and redirected to the card' },
   'POST /api/machines/:uid/dirs': { kind: 'registered', actionIds: ['machine.create_dir'] },

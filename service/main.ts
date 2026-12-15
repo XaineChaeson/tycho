@@ -1732,22 +1732,19 @@ export async function startService(options: ServiceOptions) {
         }
         return { ledger: reads, degraded: ledger.dispatchConditions().degraded, recovering, health_window_ms: settings.get('release.healthWindowMs'), recovery_wait_ms: settings.get('release.recoveryWaitMs') };
       },
-      // §3: an upgrade waits for the turn being handled, up to what the owner allows,
-      // and goes ahead without it after that.
       drain: async () => {
+        const turns = session.localTurnEnds();
+        const limit = settings.get('release.drainTimeoutMs');
         // A login cannot outlive the service: from this moment no new one starts (one still being
         // prepared starts nothing when its preparation returns), and those under way are cancelled
         // and their processes reclaimed. The service is about to stop, so this is not undone.
         await claudeLogin.stopAll({ close: 'upgrading' });
         await codexLogin.stopAll({ close: 'upgrading' });
         signIns.stopAll();
-        const limit = settings.get('release.drainTimeoutMs');
-        const from = Date.now();
-        // Every project's turn (project-sessions §3), not one of them.
-        while (limit > 0 && session.status().turns.length > 0 && Date.now() - from < limit) {
-          await sleep(Math.min(500, Math.max(1, limit - (Date.now() - from))));
-        }
-        return { drained: session.status().turns.length === 0, waited_ms: Date.now() - from };
+        if (!limit || !turns.length) return { drained: !turns.length, waited_ms: 0 };
+        const from = performance.now();
+        const drained = await Promise.race([Promise.all(turns).then(() => true), sleep(limit, false, { ref: false })]);
+        return { drained, waited_ms: Math.round(performance.now() - from) };
       },
       // The packages the Runs brought back, and putting one in place: only an installed
       // copy has a version to switch to, and the launcher is the version-independent way

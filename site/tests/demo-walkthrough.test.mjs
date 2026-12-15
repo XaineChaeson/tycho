@@ -73,6 +73,10 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));
+      await page.setViewportSize(viewport);
       assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
       assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();
@@ -92,8 +96,11 @@ test('The browser opens the independent review, original run report and schedule
       const wake = en ? 'Recheck retries after the canary' : '复查灰度部署的重试率';
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
-      await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.getByText(en ? 'Recheck retries after an hour of canary traffic' : '等灰度流量积累一小时后复查重试率', {exact:true}).first().waitFor();
       await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const pending = page.locator('[data-slot="v1-chat-pinned-decisions"] button');
+      await pending.filter({ hasText: en ? 'Approve the staging rollout' : '灰度上线与 #eng-ops 群播报确认' }).click();
+      await page.locator('[data-slot="approval-card"]:focus').waitFor();
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
       await attachment.click();
       await page.getByRole('dialog').getByText(/P99.*42 ms/).waitFor();

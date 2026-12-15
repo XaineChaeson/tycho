@@ -52,3 +52,12 @@ export function useChatApprovals(project: string, lead: string | null, tasks: Ma
     },
   };
 }
+
+export function jumpToDecision(id: string, readTranscript: (() => void) | null) {
+  const target = document.getElementById('approval-' + id);
+  if (!target) return;
+  readTranscript?.();
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start' });
+}

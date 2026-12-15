@@ -64,6 +64,34 @@ test('two earlier foreign cards and 40 answers cannot hide the last four decisio
 const isOpenRead = (path: string) => path.startsWith('/api/approvals?') && path.includes('state=open');
 const many = () => Array.from({ length: DEFAULT_HISTORY_LIMIT * 2 + 1 }, (_, i) => card(i + 100));
 
+test('queued machine actions and paged decisions keep separate permissions in the same chat', async () => {
+  const rows = Array.from({ length: DEFAULT_HISTORY_LIMIT + 1 }, (_, i) => card(i + 1));
+  const task = { id: 'queued', project_id: 'reader', state: 'queued', title: '核对校样', source: null,
+    waiting: { full: [], no_machine: [], outdated: ['press'] } };
+  let denied = false;
+  const { reads, calls } = open(chat, serve(rows, ({ path }) => {
+    if (path === '/api/tasks?top=1') return { tasks: [task] };
+    if (path === '/api/accounts') return { accounts: [], logical_accounts: [] };
+    if (path === '/api/machines') return { host_version: '1.7.2', machines: [
+      { id: 'press', uid: 'registered', node: { connected: true, release: { version: '1.7.1' } } },
+    ] };
+    if (denied && isOpenRead(path)) throw refusal('拒绝', 403);
+  }));
+  await waitFor(() => expect(pinned()).toHaveTextContent('51 项待拍板'));
+  const request = await screen.findByRole('button', { name: '拟改派请求' });
+  expect(screen.getByRole('link', { name: /press/ })).toHaveAttribute('href', '#/compute?tab=machines&machine=press&check=version');
+  expect(reads.filter(isOpenRead)).toHaveLength(2);
+  fireEvent.click(pinned()!.querySelectorAll('button')[50]!);
+  expect(document.activeElement).toHaveAttribute('id', 'approval-' + rows[50]!.id);
+  denied = true;
+  act(() => shellStream().emit('changed', { domain: 'approvals' }));
+  await screen.findByText('无权查看拍板事项');
+  expect(pinned()).toBeNull();
+  expect(request).toBeVisible();
+  expect(request).toBeEnabled();
+  expect(calls.filter(c => c.method === 'POST')).toHaveLength(0);
+});
+
 test('reads just three open pages, once each, and rejects a repeated cursor', async () => {
   const rows = many();
   const { reads } = serveApi(serve(rows));

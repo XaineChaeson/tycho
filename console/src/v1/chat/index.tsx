@@ -1,3 +1,6 @@
+import { useNodeWaitRequest } from './node-wait-request';
+import { NodeWaitContext } from '../work/node-wait-options';
+import { nodeWaitTargets } from '../work/task-wait';
 import { ConversationTranscript } from './conversation-transcript';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,7 +18,7 @@ import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { isAccessDenied } from '@/lib/chat-approvals';
-import { useChatApprovals } from './use-chat-approvals';
+import { jumpToDecision, useChatApprovals } from './use-chat-approvals';
 import { accountsOnlyQuery, settingsQuery, accountsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import { FileReferenceTarget } from '@/components/file-reference-action';
@@ -194,9 +197,9 @@ function AgentConversation() {
 
   useEffect(() => () => live.focusOn(null), [live]);
 
-  const { data: listing } = useQuery(tasksQuery);
+  const { data: listing, error: listError } = useQuery(tasksQuery);
   const { data: serviceState } = useQuery(stateQuery);
-  const { data: accountsPage } = useQuery({ ...accountsQuery, enabled: Boolean(selectedTaskId), retry: false });
+
 
   const liveTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -205,6 +208,12 @@ function AgentConversation() {
     }
     return map;
   }, [listing?.tasks, listing?.children]);
+
+  const blocked = Array.from(liveTasks.values()).some(task => task.project_id === agentId
+    && (!activeLeadId || task.lead_id === activeLeadId) && nodeWaitTargets(task).length);
+  const accounts = useQuery({ ...accountsQuery, enabled: !!selectedTaskId || blocked,
+    refetchInterval: selectedTaskId ? accountsQuery.refetchInterval : false, retry: false });
+  const accountsPage = accounts.isSuccess ? accounts.data : undefined;
 
   const { draft, references, attachments, quotes, messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;
@@ -222,14 +231,6 @@ function AgentConversation() {
   const { scopedApprovals, pendingByLead, pending: openApprovals } = decisions;
   const decisionInbox = '/inbox?' + new URLSearchParams({ agent: agentId, type: 'decision' });
   const readTranscript = useRef<() => void>(null);
-  function jumpToDecision(id: string) {
-    const target = document.getElementById('approval-' + id);
-    if (!target) return;
-    readTranscript.current?.();
-    target.tabIndex = -1;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'start' });
-  }
 
   const conversation = useMemo(
     () => ({
@@ -469,19 +470,27 @@ function AgentConversation() {
     if (!live.addAttachment(file, activeLeadId, shownSegment)) throw new Error(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
     const focus = live.getState().focus;
     if (focus?.project !== agentId || (focus.lead ?? null) !== activeLeadId || focus.segment !== shownSegment) return;
+    focusDraft();
+  }
+
+  function focusDraft() {
     if (companionSheetOpen) {
       focusAfterRail.current = true;
       setRailChoice(false);
-      return;
-    }
-    setFocusSignal(value => value + 1);
+    } else setFocusSignal(value => value + 1);
   }
 
+  const requestWritable = writable && focused && !archived && !meta.error && !listError && accounts.isSuccess && sending === null;
+  const request = useNodeWaitRequest(requestWritable, () => {
+    if (selectedTaskId) selectTask(null);
+    focusDraft();
+  });
   const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
     onClose={closeCompanion} />;
 
   return (
+    <NodeWaitContext.Provider value={{ page: accountsPage, denied: !!listError || accounts.isError, lead: activeLeadId, writable: requestWritable, request }}>
     <FileReferenceTarget project={agentId} attachments={attachments} focus={() => setFocusSignal(n => n + 1)} onAttach={focused && writable && !archived && sending === null ? attachFile : undefined} onError={live.showError}>
     <FileReferenceHandoff project={agentId} ready={focused && Boolean(meta.data)} />
     <div
@@ -553,7 +562,7 @@ function AgentConversation() {
                   <button
                     key={card.id}
                     type="button"
-                    onClick={() => jumpToDecision(card.id)}
+                    onClick={() => jumpToDecision(card.id, readTranscript.current)}
                     className="inline-flex max-w-[min(240px,100%)] min-w-10 flex-none cursor-pointer max-sm:min-h-10 pointer-coarse:min-h-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg-primary)] transition-[background-color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                   >
                     <span className="truncate">{humanizeDisplayPath(card.task_title || speakerName)}</span>
@@ -838,5 +847,6 @@ function AgentConversation() {
       />
     </div>
     </FileReferenceTarget>
+    </NodeWaitContext.Provider>
   );
 }

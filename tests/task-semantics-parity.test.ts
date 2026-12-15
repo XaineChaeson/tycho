@@ -201,3 +201,25 @@ test('abandoned tasks emit abandoned summary dot (never done) and review_held de
   assert.ok(heldIds.includes(implTask.id), 'parent task with review_held surfaced in overview.held');
   assert.ok(!heldIds.includes(reviewTaskId), 'standalone held review task deduplicated when parent is shown');
 });
+
+test('continuing early clears the reservation from list and detail, and the old deadline cannot requeue a live attempt', async t => {
+  const { f, get } = await consoleApp(t);
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '复查报表', goal: '对账' }, USER);
+  f.ledger.queueTask(task.id, USER);
+  const at = new Date(Date.now() + 60_000);
+  f.ledger.scheduleWake(task.id, at, USER, '等报表生成');
+  const listing = async () => (await json(await get('/api/tasks?top=1'))).tasks.find((row: { id: string }) => row.id === task.id);
+  assert.equal((await listing()).wake_at, at.toISOString());
+  assert.equal(f.ledger.continueTask(task.id, '报表已到，现在复查', task.revision, USER).queued, true);
+  assert.equal((await listing()).state, 'queued');
+  const run = f.ledger.createRun(task.id, f.login, USER);
+  f.ledger.markRunRunning(run.id);
+  f.ledger.fireDueWakes(new Date(at.getTime() + 1000));
+  for (const row of [await listing(), (await json(await get('/api/tasks/' + task.id))).task]) {
+    assert.equal(row.state, 'running');
+    assert.equal(row.wake_at, null);
+    assert.equal(row.reason, null);
+    assert.equal(row.attention_owner, 'none');
+  }
+  assert.equal((await json(await get('/api/overview'))).counts.scheduled, 0);
+});
