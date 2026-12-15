@@ -202,6 +202,29 @@ export default function activateDemo(INITIAL, locale) {
     appendMessage(projectId, inMsg);
 
     const outId = uid('msg_out');
+    function draft(text) {
+      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, lead_id: leadId, segment_id: segId, text });
+    }
+    function finish(text) {
+      inMsg.state = 'processed';
+      if (receipt) inMsg.router_receipt = receipt;
+      appendMessage(projectId, inMsg);
+      appendMessage(projectId, {
+        id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
+        external_id: 'reply:' + inId, actor: 'router', text, state: 'processed', final: 1,
+        project_id: projectId, lead_id: leadId, segment_id: segId,
+      });
+    }
+    if (!body.task_intent && text === (english ? 'Retry formula' : '重试公式')) {
+      db['/api/messages/' + inId + '/changes'] = { changes: [], tasks: [] };
+      const start = (english ? 'Total delay over six retries' : '六次重试的总等待时间') + '\\n\\\\[T_6=';
+      const end = '\\\\sum_{i=1}^{6}2^{i-1}d_1=d_1+2d_1+4d_1+8d_1+16d_1+32d_1=63d_1\\\\]\\n\\n'
+        + (english ? 'An incomplete fraction stays readable as source' : '分式缺少参数时保留源码') + ' \\\\(\\\\frac{\\\\)';
+      setTimeout(() => draft(start), 260);
+      setTimeout(() => finish(start + end), 2000);
+      return jsonRes({ id: inId }, 201);
+    }
+
     const newTaskId = uid('task_demo');
     const shortTitle = text.length > 26 ? text.slice(0, 26) + '…' : text;
     const replySteps = english ? [
@@ -212,15 +235,7 @@ export default function activateDemo(INITIAL, locale) {
       '已创建示例任务「' + shortTitle + '」。在项目任务列表查看进展和交付。需要独立复核时，可在任务中指定关注点。',
     ];
 
-    const retryExample = text === (english ? 'Retry formula' : '重试公式');
-    if (retryExample) {
-      replySteps[0] = (english ? 'Total delay over six retries' : '六次重试的总等待时间') + '\\n\\\\[T_6=';
-      replySteps[1] = replySteps[0] + '\\\\sum_{i=1}^{6}2^{i-1}d_1=d_1+2d_1+4d_1+8d_1+16d_1+32d_1=63d_1\\\\]\\n\\n'
-        + (english ? 'An incomplete fraction stays readable as source' : '分式缺少参数时保留源码') + ' \\\\(\\\\frac{\\\\)\\n\\n' + replySteps[1];
-    }
-    setTimeout(() => {
-      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, lead_id: leadId, segment_id: segId, text: replySteps[0] });
-    }, 260);
+    setTimeout(() => draft(replySteps[0]), 260);
 
     setTimeout(() => {
       const listing = db['/api/tasks?top=1'] || { tasks: [], children: [] };
@@ -259,18 +274,10 @@ export default function activateDemo(INITIAL, locale) {
         changes: [{ id: uid('chg'), kind: 'create_task', title: shortTitle }],
         tasks: [{ id: newTaskId, title: shortTitle, state: 'running', tier: newTask.tier }],
       };
-      const outMsg = {
-        id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
-        external_id: 'reply:' + inId, actor: 'router', text: replySteps[1], state: 'processed', final: 1,
-        project_id: projectId, lead_id: leadId, segment_id: segId,
-      };
-      inMsg.state = 'processed';
-      if(receipt)inMsg.router_receipt=receipt;
-      appendMessage(projectId, inMsg);
-      appendMessage(projectId, outMsg);
+      finish(replySteps[1]);
       emitSSE('task', { id: newTaskId, state: 'running' });
       emitSSE('changed', { at: Date.now() });
-    }, retryExample ? 2000 : 900);
+    }, 900);
 
     // Settle the task after 3.2s. Knowledge lives in the Git Wiki served by the /api/wiki
     // snapshots, so nothing is proposed into a ledger library here.

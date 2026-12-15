@@ -159,20 +159,33 @@ test('The browser opens the independent review, original run report and schedule
         await old.waitFor({state: link ? 'visible' : 'detached'});
         assert.equal(await composer.inputValue(), draft);
       }
-      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      await page.goto(url + 'demo/?lang=' + lang + '&go=project');
       await example.locator('.katex-display').waitFor();
-      await composer.fill(en ? 'Retry formula' : '重试公式');
+      const prompt = en ? 'Retry formula' : '重试公式';
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
       await page.evaluate(() => {
         const stream = new EventSource('/api/stream');
-        stream.addEventListener('delta', event => {
+        window.retryEvents = [];
+        stream.addEventListener('delta', event => window.retryEvents.push(JSON.parse(event.data)));
+        stream.addEventListener('message', event => {
+          const row = JSON.parse(event.data);
+          if (row.direction !== 'out' || !row.final) return;
+          window.retryEvents.push(row);
           stream.close();
-          window.retryDraft = JSON.parse(event.data).text;
         });
       });
-      await composer.press('Enter');
-      const answer = page.getByRole('log').locator('[data-slot="v1-msg-agent"]').filter({hasText: en ? 'Total delay' : '总等待时间'});
+      await composer.fill(prompt);
+      await page.locator('[data-slot="v1-chat-composer"] button[type=submit]').click();
+      await page.waitForFunction(() => window.retryEvents.some(row => row.final));
+      const [draftReply, finalReply] = await page.evaluate(() => window.retryEvents);
+      assert.ok(draftReply.text.endsWith('\\[T_6='));
+      assert.equal(finalReply.id, draftReply.message_id);
+      assert.ok(finalReply.text.startsWith(draftReply.text));
+      assert.ok(finalReply.text.includes('\\(\\frac{\\)'));
+      assert.deepEqual(errors, []);
+      const answer = page.getByRole('log').locator('[data-message-id="' + finalReply.id + '"]');
       await answer.locator('.katex-error').waitFor();
-      assert.ok((await page.evaluate(() => window.retryDraft)).endsWith('\\[T_6='));
       assert.equal(await answer.locator('.katex-error').textContent(), '\\frac{');
       const formula = answer.locator('.katex-display');
       await formula.waitFor();
