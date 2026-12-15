@@ -8,6 +8,7 @@ import { formatTime } from '@shared/time.ts';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { del, post } from '@/lib/api';
+import { useComputeCopy } from './copy';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
@@ -16,7 +17,7 @@ import { V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { MachineActionButton } from './machine-action-button';
 import { MachineManagement } from './machine-management';
 import { MachineReplaceDialog } from './machine-replace-dialog';
-import { blockingReasonsForMachine, isDestroyedMachine, machineLabel } from './machine-status';
+import { blockingReasonsForMachine, focusMachine, isDestroyedMachine, machineLabel } from './machine-status';
 import type { MachineActions } from './machine-actions';
 import { StaleRegistrationsSection, type ReplacementTargetSpec } from './stale-registrations-section';
 
@@ -38,6 +39,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
   onIsolation: (machine: Machine) => void;
 }) {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const client = useQueryClient();
   const { busyKey, clearError, perform, refreshAll } = actions;
   const permanentMachines = accountsPage.machines.filter(machine => !machine.pool_id && !isDestroyedMachine(machine));
@@ -55,7 +57,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
   async function handleReplacementDone(result: MachineReplacementApplyResult): Promise<void> {
     setReplaceTarget(null);
     setReplaceNotice(result.summary);
-    await invalidateDomains(client, ['machines', 'accounts', 'projects', 'tasks', 'state', 'overview']);
+    await invalidateDomains(client, ['machines', 'accounts', 'quota', 'projects', 'tasks', 'state', 'overview']);
   }
 
   async function handleCheckMachine(id: string): Promise<void> {
@@ -89,7 +91,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
         onOpen={(spec) => { clearError(); setReplaceNotice(null); setReplaceTarget(spec); }}
       />
 
-      <section data-slot="v1-permanent-machines" className="flex flex-col gap-3 py-5">
+      <section tabIndex={-1} data-slot="v1-permanent-machines" className="flex flex-col gap-3 py-5">
         {permanentMachines.length === 0 ? (
           <V1Empty className="py-8" title={t('v1b3.compute.machinesEmpty')} />
         ) : (
@@ -103,7 +105,9 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                 <div
                   key={machine.uid}
                   data-machine-id={machine.id}
-                  className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 px-4 py-3.5 text-xs transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
+                  id={'registration-' + machine.uid}
+                  tabIndex={-1}
+                  className="grid min-w-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-focus)] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 px-4 py-3.5 text-xs transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
                 >
                   <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                     <div className="flex min-w-0 items-center gap-2">
@@ -140,29 +144,28 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                           : ''}
                       </V1Badge>
                     ) : null}
+                    {!machine.node.ephemeral && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {(['replace', 'retire'] as const).map(mode => (
+                          <V1Button key={mode} size="xs" variant={mode === 'replace' && !machine.node.connected ? 'secondary' : 'ghost'}
+                            className="max-sm:min-h-11" disabled={Boolean(busyKey) || unverified}
+                            title={unverified ? copy('compute.workspace.check') : undefined}
+                            onClick={() => {
+                              clearError();
+                              setReplaceNotice(null);
+                              setReplaceTarget({ oldUid: machine.uid, oldName: machineLabel(machine), oldKind: 'active', initialMode: mode });
+                            }}>
+                            {mode === 'replace' && <ArrowRightLeft className="size-3" aria-hidden="true" />}
+                            {mode === 'replace' ? t('mach.replace.entryBtn') : copy('compute.workspace.retire')}
+                          </V1Button>
+                        ))}
+                        {accountsPage.executors?.length > 0 && <V1Button size="xs" variant="ghost" className="max-sm:min-h-11"
+                          onClick={() => focusMachine(machine.uid, 'versions')}>{copy('compute.workspace.versions')}</V1Button>}
+                      </div>
+                    )}
                   </div>
                   <MachineManagement executors={expanded => <MachineExecutors {...executorProps} manage={expanded} />} machine={machine} fleet={fleet} refresh={refreshAll}>
                     <div className="flex flex-wrap items-center gap-2">
-                      {!machine.node.ephemeral ? (
-                        <V1Button
-                          size="xs"
-                          variant="secondary"
-                          disabled={Boolean(busyKey) || unverified}
-                          onClick={() => {
-                            clearError();
-                            setReplaceNotice(null);
-                            setReplaceTarget({
-                              oldUid: machine.uid,
-                              oldName: machineLabel(machine),
-                              oldKind: 'active',
-                              initialMode: 'replace',
-                            });
-                          }}
-                        >
-                          <ArrowRightLeft className="size-3" aria-hidden="true" />
-                          <span>{t('mach.replace.entryBtn')}</span>
-                        </V1Button>
-                      ) : null}
                       <V1Button
                         size="xs"
                         variant="ghost"
@@ -189,7 +192,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                         label={t('v1b3.compute.machineRemoveBtn')}
                         disabled={Boolean(busyKey)}
                         onClick={() => {
-                          if (!machine.node.ephemeral && hasMachineReferences(machine)) {
+                          if (!machine.node.ephemeral && (!machine.node.connected || hasMachineReferences(machine))) {
                             clearError();
                             setReplaceNotice(null);
                             setReplaceTarget({

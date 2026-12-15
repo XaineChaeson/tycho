@@ -11,7 +11,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, test } from 'vitest';
 import { collectQuotaLogins } from '@/components/account-quota-popover';
 import { ComputeSlotsTab } from '@/v1/compute/slots-tab';
-import { resolveLogicalAccounts, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
+import { accountMembers, resolveLogicalAccounts, retainMemberSlots, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
 import type { AccountsAndMachines, Machine, MachineLogin, PoolLoginView } from '@/lib/types';
 import { IDLE_STATE, open, serve, type Call, type Handler } from '@/test/harness';
 
@@ -460,4 +460,20 @@ test('the account editor cannot undo a server separation just because masked lab
     makeMachineLogin(id,{id,executor:'codex',account_label:page.accounts[0]!.account_label}),
   ]));
   expect(resolveLogicalAccounts(page).map(a=>a.memberLoginIds)).toEqual([['acc-codex'],['one'],['two']]);
+});
+
+test('two verified managed logins share one row with both caps and remain independently selectable', () => {
+  const page = buildRealisticMultiPoolFixture();
+  const primary = page.accounts[0]!;
+  page.accounts.push({ ...primary, name: 'Alternate', id: 'second', max_runs: 4 });
+  page.login_groups![0]!.push('second');
+  const rows = resolveLogicalAccounts(page).filter(r => r.executor === 'codex');
+  expect(rows).toHaveLength(1);
+  expect(accountMembers(rows[0]!).map(m => [m.id, m.cap]).slice(0, 2)).toEqual([['acc-codex', null], ['second', 4]]);
+  const restricted = resolveLogicalAccounts(page, { allowedLoginIds: new Set(['second', 'pool:cluster:codex']) });
+  expect(restricted.map(r => r.memberLoginIds)).toEqual([['second', 'pool:cluster:codex']]);
+  const slots = { p1: ['acc-codex'], p2: [], off: ['second'] };
+  expect(retainMemberSlots(rows, slots, { p1: ['acc-codex'], p2: [], off: [] }, new Set(['another'])).off).toEqual(['second']);
+  page.login_groups = undefined;
+  expect(resolveLogicalAccounts(page).filter(a => a.executor === 'gemini')).toHaveLength(7);
 });

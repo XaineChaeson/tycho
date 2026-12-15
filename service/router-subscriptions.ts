@@ -1,4 +1,4 @@
-// Display clusters may include quota-window or masked-label matches. Execution requires
+// Execution independently requires
 // an identity from the probe and a project grant for the individual login on every read.
 import { createHash } from 'node:crypto';
 import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';

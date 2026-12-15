@@ -326,7 +326,7 @@ test('额度归属变化后，旧代次的读数和休息不能落到新登录',
   assert.equal(f.ledger.loginState(id).usage[0]?.window, FABLE.window);
 });
 
-test('同账号多台 Gemini 机器（含 Windows 无明文邮箱和离线节点）按相同重置周期自动聚合成 1 个账号，不同账号严格隔离', async (t) => {
+test('同一重置秒与套餐不能证明身份，只有核实所有者后才聚合', async (t) => {
   const f = fixture(t);
   const now = Date.now();
   const resetA = new Date(now + 4 * 24 * HOUR).toISOString();
@@ -360,6 +360,11 @@ test('同账号多台 Gemini 机器（含 Windows 无明文邮箱和离线节点
   const nodes = createNodes({ ledger: f.ledger, now: () => now, log: () => {}, ...NODES_TUNED });
   const app = await consoleApp(t, { f, nodes, now: () => now });
 
+  const before = await (await app.get('/api/accounts')).json() as { login_groups: string[][] };
+  assert.deepEqual(before.login_groups, []);
+  const quotaBefore = await (await app.get('/api/quota')).json() as { logins: QuotaLogin[] };
+  assert.equal(quotaBefore.logins.filter(l => l.executor === 'gemini').length, 5);
+  for (const id of [winId, offId]) f.ledger.noteMachineIdentity(id, { quotaOwner: 'v1:' + '1'.repeat(64), planLabel: 'Google AI Ultra' });
   const quota = ((await (await app.get('/api/quota')).json()) as { logins: QuotaLogin[] }).logins.filter((l) => l.executor === 'gemini');
   assert.equal(quota.length, 3, '同账号 3 台机器合并为 1 条，另 2 个不同账号各自保持独立');
 

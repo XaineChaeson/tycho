@@ -29,11 +29,11 @@ export function AccountMembersSubRow({
   const items: MemberDisplay[] = rawMembers.map((member) => {
     const displayName = humanizeDisplayPath(member.name);
     if (member.kind === 'central') {
-      const activeRuns = account.centralAccount?.status?.active_runs ?? 0;
+      const activeRuns = member.login.status?.active_runs ?? 0;
       return {
         member,
         displayName,
-        online: true,
+        online: !member.login.status?.rejected && member.login.credential !== 'missing' && member.login.credential !== 'rejected',
         activeRuns,
         meta: `${t('v1b3.compute.memberKindCentral')} · ${t('v1b3.compute.machineConcurrency', { active: activeRuns })}`,
       };
@@ -101,6 +101,12 @@ export function AccountMembersSubRow({
                   </div>
                   <div className="compute-member-meta truncate whitespace-nowrap font-mono text-[10.5px] leading-snug text-[var(--fg-tertiary)] tabular-nums">
                     {meta}
+                  </div>
+                  <div className="text-[11px] text-[var(--fg-secondary)]">
+                    {member.login.status?.rejected || (member.kind === 'machine' && (member.login.refused || member.login.signed_in === false))
+                      ? t('v1b3.compute.statusRelogin') : member.kind === 'central' && member.login.credential === 'missing'
+                        ? t('v1b3.compute.statusMissingCred') : member.login.status?.rest ? t('acct.status.resting')
+                        : copy(member.login.can_route ? 'compute.workspace.role' : 'compute.workspace.worker')}
                   </div>
                 </div>
               </div>

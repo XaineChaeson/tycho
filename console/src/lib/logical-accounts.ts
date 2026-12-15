@@ -20,7 +20,7 @@ import { quotaUsedUp, type LoginStatus } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
 import { tierValueFrom, type TierId } from '@shared/tiers.ts';
 import { latestQuota } from '@shared/usage.ts';
-import { isActiveMachine } from '@/lib/machines';
+import { isActiveMachine, isPermanentActiveMachine } from '@/lib/machines';
 import type { Account, AccountsAndMachines, LoginTelemetry, Machine, MachineLogin, PoolLoginView } from '@/lib/types';
 
 export type UsageFigure = LoginStatus['usage'][number];
@@ -75,6 +75,8 @@ export interface ResolvedLogicalAccount {
 
   /** Orthogonal Compute Coverage surfaces: */
   centralAccount: Account | null;
+  centralAccounts: Account[];
+  identityVerified: boolean;
   machines: LogicalAccountMachineMember[];
   pools: PoolLoginView[];
 
@@ -101,9 +103,8 @@ export interface ResolvedLogicalAccount {
 
 // The same concrete registrations back both the global concurrency editor and agent allowances.
 export function accountMembers(account: ResolvedLogicalAccount) {
-  const central = account.centralAccount;
   return [
-    ...(central ? [{ kind: 'central' as const, id: central.id, name: central.name, cap: central.max_runs ?? null, login: central }] : []),
+    ...account.centralAccounts.map(login => ({ kind: 'central' as const, id: login.id, name: login.name, cap: login.max_runs ?? null, login })),
     ...account.machines.flatMap(({ login, machine }) => login.id ? [{
       kind: 'machine' as const, id: login.id, name: machine.note || machine.host || machine.id, cap: login.max_runs ?? null, login,
     }] : []),
@@ -130,6 +131,20 @@ export function effectiveSlots(accounts: readonly SlotAccount[], page: AccountsA
   const order = [...(overrideLegacyOrder?.[tier] ?? []), ...(page?.dispatch_order?.[tier] ?? [])];
   return deriveEffectiveTierSlots(accounts.map(account=>account.slotKey), configured,
     order.flatMap(id=>idToKey.has(id) ? [idToKey.get(id)!] : []), fallbacks);
+}
+
+// Editing another row must not clear an explicit member override (especially off).
+export function retainMemberSlots(accounts: readonly SlotAccount[], prior: TierDispatchSlots | undefined,
+  next: TierDispatchSlots, changed: ReadonlySet<string>): TierDispatchSlots {
+  if (!prior) return next;
+  const untouched = new Set(accounts.filter(a => !changed.has(a.slotKey)).flatMap(a => a.memberLoginIds));
+  const placed = new Set([...next.p1, ...next.p2, ...next.off]);
+  for (const position of ['p1', 'p2', 'off'] as const) {
+    for (const key of prior[position]) {
+      if (untouched.has(key) && !placed.has(key)) next[position].push(key);
+    }
+  }
+  return next;
 }
 
 export interface ResolveLogicalAccountsOptions {
@@ -183,22 +198,9 @@ function centralRoute(account: Account): string | null {
   return effectiveRouteOfLogin(account) ?? account.provider?.line ?? null;
 }
 
-// Map machine-local (and pool-local) login IDs that represent the exact same subscription account
-// as a centralized account -> that centralized account's id.
-export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<string, string> {
-  const map = new Map<string, string>();
-  const accountById = new Map((page.accounts ?? []).map((a) => [a.id, a]));
-  for (const group of page.login_groups ?? []) {
-    const central = group.find((id) => accountById.has(id));
-    if (!central) continue;
-    for (const id of group) {
-      if (id !== central && !accountById.has(id)) map.set(id, central);
-    }
-  }
-  return map;
-}
-
 interface RawCluster {
+  centralAccounts: Account[];
+  identityVerified: boolean;
   clusterId: string;
   executor: string;
   centralAccount: Account | null;
@@ -231,160 +233,50 @@ export function resolveLogicalAccounts(
     else onlinePoolMachinesByPool.set(m.pool_id, [m.id]);
   }
 
-  const serverGroupOf = new Map<string, number>();
-  (page.login_groups ?? []).forEach((group, gi) => {
-    for (const id of group) serverGroupOf.set(id, gi);
-  });
-
-  const covered = coveredLoginsByCentralAccount(page);
-  const clusters: RawCluster[] = [];
-  const centralClusterById = new Map<string, RawCluster>();
-
-  // 1. Seed one cluster per centralized account.
+  // Prefer the Host's partition. Filter members before choosing a representative so
+  // restricted views never acquire a sibling's grant, status or telemetry.
+  const groups = page.logical_accounts?.map(a => a.member_login_ids) ?? page.login_groups ?? [];
+  const byId = new Map<string, number>();
+  groups.forEach((ids, i) => ids.forEach(id => byId.set(id, i)));
+  const byKey = new Map<string, RawCluster>();
+  function cluster(id: string, executor: string, route: string | null, label?: string | null, plan?: string | null, mixed = false) {
+    const group = mixed ? undefined : byId.get(id);
+    const key = group === undefined ? 'single:' + id : 'group:' + executor + ':' + group;
+    let row = byKey.get(key);
+    if (!row) {
+      row = {
+        clusterId: id, executor, centralAccount: null, centralAccounts: [], machines: [], pools: [],
+        accountLabel: null, planLabel: null, route: null, identityMixed: mixed, serverGroup: group,
+        identityVerified: group !== undefined && (page?.logical_accounts?.[group]?.identity_verified ?? groups[group]!.length > 1),
+      };
+      byKey.set(key, row);
+    }
+    row.route ??= route;
+    if (!mixed) {
+      row.accountLabel ??= label ?? null;
+      row.planLabel ??= plan ?? null;
+    }
+    return row;
+  }
   for (const account of page.accounts ?? []) {
-    if (allowed !== null && !allowed.has(account.id)) continue;
-    const cluster: RawCluster = {
-      clusterId: `acc:${account.id}`,
-      executor: account.executor,
-      centralAccount: account,
-      machines: [],
-      pools: [],
-      route: centralRoute(account),
-      accountLabel: account.account_label ?? null,
-      planLabel: account.plan_label ?? null,
-      identityMixed: false,
-      serverGroup: serverGroupOf.get(account.id),
-    };
-    clusters.push(cluster);
-    centralClusterById.set(account.id, cluster);
+    if (allowed && !allowed.has(account.id)) continue;
+    const row = cluster(account.id, account.executor, centralRoute(account), account.account_label, account.plan_label);
+    row.centralAccount ??= account;
+    row.centralAccounts.push(account);
   }
-
-  // 2. Collect permanent machine logins & signed-in pool logins, absorbing matches into centralized accounts first.
-  const remainingMachines: { member: LogicalAccountMachineMember; route: string | null }[] = [];
-  for (const machine of activeMachines) {
-    // Pool members are represented by pool_logins (never double-counted as permanent machines).
-    if (machine.pool_id) continue;
+  for (const machine of activeMachines.filter(isPermanentActiveMachine)) {
     for (const login of machine.logins ?? []) {
-      if (!login.configured || !login.id) continue;
-      if (allowed !== null && !allowed.has(login.id)) continue;
-      const member: LogicalAccountMachineMember = {
-        key: `/own/${machine.id}/${login.executor}`,
-        machine,
-        login,
-      };
-      const parentCentralId = covered.get(login.id);
-      const parentCluster = parentCentralId ? centralClusterById.get(parentCentralId) : undefined;
-      if (parentCluster) {
-        parentCluster.machines.push(member);
-        if (!parentCluster.accountLabel && login.account_label) parentCluster.accountLabel = login.account_label;
-        if (!parentCluster.planLabel && login.plan_label) parentCluster.planLabel = login.plan_label;
-        continue;
-      }
-      const route = effectiveRouteOfLogin({ routeLabel: login.route_label, tiers: login.tiers });
-      remainingMachines.push({ member, route });
+      if (!login.configured || !login.id || (allowed && !allowed.has(login.id))) continue;
+      const row = cluster(login.id, login.executor, effectiveRouteOfLogin(login), login.account_label, login.plan_label);
+      row.machines.push({ key: '/own/' + machine.uid + '/' + login.id, machine, login });
     }
   }
-
-  const remainingPools: { poolLogin: PoolLoginView; route: string | null }[] = [];
-  for (const poolLogin of page.pool_logins ?? []) {
-    if (projectId !== null && poolLogin.project_ids !== null && !poolLogin.project_ids.includes(projectId)) continue;
-    if (allowed !== null && !allowed.has(poolLogin.id)) continue;
-    if (!poolLoginHasAccountEvidence(poolLogin)) continue;
-    const parentCentralId = covered.get(poolLogin.id);
-    const parentCluster = parentCentralId ? centralClusterById.get(parentCentralId) : undefined;
-    if (parentCluster) {
-      parentCluster.pools.push(poolLogin);
-      if (!parentCluster.accountLabel && poolLogin.account_label) parentCluster.accountLabel = poolLogin.account_label;
-      if (!parentCluster.planLabel && poolLogin.plan_label) parentCluster.planLabel = poolLogin.plan_label;
-      continue;
-    }
-    const route = effectiveRouteOfLogin({ routeLabel: poolLogin.route_label, tiers: poolLogin.tiers });
-    remainingPools.push({ poolLogin, route });
+  for (const pool of page.pool_logins ?? []) {
+    if (projectId && pool.project_ids && !pool.project_ids.includes(projectId)) continue;
+    if ((allowed && !allowed.has(pool.id)) || !poolLoginHasAccountEvidence(pool)) continue;
+    cluster(pool.id, pool.executor, effectiveRouteOfLogin(pool), pool.account_label, pool.plan_label, pool.identity_mixed).pools.push(pool);
   }
-
-  // 3. Cluster remaining scoped surfaces (permanent machines + signed-in pools) by canonical identity/route.
-  const scopedByKey = new Map<string, RawCluster>();
-  const scopedClusterKeyFor = (input: {
-    id: string;
-    executor: string;
-    accountLabel: string | null | undefined;
-    route: string | null;
-    identityMixed?: boolean;
-  }): string => {
-    if (input.identityMixed) return `mixed:${input.id}`;
-    const gIdx = serverGroupOf.get(input.id);
-    if (gIdx !== undefined) return `grp:${input.executor}:${gIdx}`;
-    if (page.login_groups || input.executor === 'dsh') return `single:${input.id}`;
-    const labelNorm = normalizeLabel(input.accountLabel);
-    const routeNorm = normalizeRouteKey(input.route) ?? '';
-    if (labelNorm) return `lbl:${input.executor}:${labelNorm}:${routeNorm}`;
-    if (routeNorm) return `rte:${input.executor}:${routeNorm}`;
-    return `single:${input.id}`;
-  };
-
-  for (const { member, route } of remainingMachines) {
-    const id = member.login.id!;
-    const cKey = scopedClusterKeyFor({
-      id,
-      executor: member.login.executor,
-      accountLabel: member.login.account_label,
-      route,
-    });
-    let bucket = scopedByKey.get(cKey);
-    if (!bucket) {
-      bucket = {
-        clusterId: cKey,
-        executor: member.login.executor,
-        centralAccount: null,
-        machines: [],
-        pools: [],
-        route,
-        accountLabel: member.login.account_label ?? null,
-        planLabel: member.login.plan_label ?? null,
-        identityMixed: false,
-        serverGroup: serverGroupOf.get(id),
-      };
-      scopedByKey.set(cKey, bucket);
-      clusters.push(bucket);
-    }
-    bucket.machines.push(member);
-    if (!bucket.route && route) bucket.route = route;
-    if (!bucket.accountLabel && member.login.account_label) bucket.accountLabel = member.login.account_label;
-    if (!bucket.planLabel && member.login.plan_label) bucket.planLabel = member.login.plan_label;
-  }
-
-  for (const { poolLogin, route } of remainingPools) {
-    const cKey = scopedClusterKeyFor({
-      id: poolLogin.id,
-      executor: poolLogin.executor,
-      accountLabel: poolLogin.account_label,
-      route,
-      identityMixed: poolLogin.identity_mixed,
-    });
-    let bucket = scopedByKey.get(cKey);
-    if (!bucket) {
-      bucket = {
-        clusterId: cKey,
-        executor: poolLogin.executor,
-        centralAccount: null,
-        machines: [],
-        pools: [],
-        route,
-        accountLabel: poolLogin.identity_mixed ? null : (poolLogin.account_label ?? null),
-        planLabel: poolLogin.identity_mixed ? null : (poolLogin.plan_label ?? null),
-        identityMixed: poolLogin.identity_mixed,
-        serverGroup: poolLogin.identity_mixed ? undefined : serverGroupOf.get(poolLogin.id),
-      };
-      scopedByKey.set(cKey, bucket);
-      clusters.push(bucket);
-    }
-    bucket.pools.push(poolLogin);
-    if (!bucket.route && route) bucket.route = route;
-    if (!poolLogin.identity_mixed) {
-      if (!bucket.accountLabel && poolLogin.account_label) bucket.accountLabel = poolLogin.account_label;
-      if (!bucket.planLabel && poolLogin.plan_label) bucket.planLabel = poolLogin.plan_label;
-    }
-  }
+  const clusters = [...byKey.values()];
 
   // Count how many non-central clusters share each `(executor, routeNorm)` so a single unique cluster
   // keeps its clean broad key (`executor:<exec>` or `executor:<exec>:<route>`), while genuinely
@@ -402,7 +294,7 @@ export function resolveLogicalAccounts(
     const routeNorm = normalizeRouteKey(c.route) ?? '';
     const idNorm = normalizeLabel(c.accountLabel);
     const memberLoginIds = [
-      ...(c.centralAccount ? [c.centralAccount.id] : []),
+      ...c.centralAccounts.map(a => a.id),
       ...c.machines.map((m) => m.login.id!).filter(Boolean),
       ...c.pools.map((p) => p.id),
     ];
@@ -468,7 +360,7 @@ export function resolveLogicalAccounts(
         ? c.machines[0]!.login.id!
         : uiKind === 'pool' && c.pools.length === 1
           ? c.pools[0]!.id
-          : canonicalGroupAliasKey;
+          : primaryScopedId;
 
     const customAlias = uiKind === 'central'
       ? c.centralAccount!.name
@@ -476,7 +368,7 @@ export function resolveLogicalAccounts(
         ? (c.machines[0]!.login.display_name || (c.machines[0]!.login.id ? aliases[c.machines[0]!.login.id] : undefined))
         : uiKind === 'pool' && c.pools.length === 1
           ? aliases[c.pools[0]!.id]
-          : (aliases[canonicalGroupAliasKey]
+          : (aliases[primaryScopedId] ?? aliases[canonicalGroupAliasKey]
             ?? aliases[routeOnlyAliasKey]
             ?? (routeNorm ? aliases[`group:${c.executor}:${routeNorm}`] : undefined)
             ?? (!routeNorm ? (aliases[`/group/${c.executor}`] ?? aliases[`group:${c.executor}`]) : undefined));
@@ -509,9 +401,9 @@ export function resolveLogicalAccounts(
 
     // Freshest quota usage across central + permanent machines + pools.
     const usageSources: { usage: UsageFigure[] }[] = [];
-    if (c.centralAccount) {
-      const override = options?.usageByAccount?.get(c.centralAccount.id);
-      usageSources.push({ usage: override ? [...override] : [...(c.centralAccount.status?.usage ?? [])] });
+    for (const account of c.centralAccounts) {
+      const override = options?.usageByAccount?.get(account.id);
+      usageSources.push({ usage: override ? [...override] : [...(account.status?.usage ?? [])] });
     }
     for (const m of c.machines) {
       const override = m.login.id ? options?.usageByAccount?.get(m.login.id) : undefined;
@@ -530,8 +422,8 @@ export function resolveLogicalAccounts(
     const telemetry = mergeAccountTelemetry(memberLoginIds.map((id) => telemetryMap[id]));
 
     // Combined online machines (permanent + pool members).
-    const poolOnlineIds = c.pools.flatMap((p) => onlinePoolMachinesByPool.get(p.pool_id) ?? []);
-    const permOnlineIds = c.machines.filter((m) => Boolean(m.machine.node?.connected)).map((m) => m.machine.id);
+    const poolOnlineIds = c.pools.filter(p => p.signed_in_members > 0 && !p.status?.rejected).flatMap((p) => onlinePoolMachinesByPool.get(p.pool_id) ?? []);
+    const permOnlineIds = c.machines.filter((m) => Boolean(m.machine.node?.connected) && !m.login.refused && m.login.signed_in !== false && !m.login.status?.rejected && m.login.usable_here !== false).map((m) => m.machine.id);
     const onlineMachines = c.centralAccount
       ? [...new Set([...onlineAllMachines, ...poolOnlineIds])]
       : [...new Set([...permOnlineIds, ...poolOnlineIds])];
@@ -543,15 +435,9 @@ export function resolveLogicalAccounts(
       ?? c.pools[0]?.status;
 
     const surfaceStates: { needsRelogin: boolean; resting: boolean; restUntil: string | null }[] = [];
-    if (c.centralAccount) {
-      const nr = c.centralAccount.credential === 'missing'
-        || c.centralAccount.credential === 'rejected'
-        || c.centralAccount.status?.rejected === true;
-      surfaceStates.push({
-        needsRelogin: nr,
-        resting: !nr && Boolean(c.centralAccount.status?.rest),
-        restUntil: c.centralAccount.status?.rest?.until ?? null,
-      });
+    for (const account of c.centralAccounts) {
+      const nr = account.credential === 'missing' || account.credential === 'rejected' || account.status?.rejected === true;
+      surfaceStates.push({ needsRelogin: nr, resting: !nr && Boolean(account.status?.rest), restUntil: account.status?.rest?.until ?? null });
     }
     for (const m of c.machines) {
       const nr = Boolean(m.login.refused) || m.login.status?.rejected === true || m.login.signed_in === false;
@@ -569,16 +455,14 @@ export function resolveLogicalAccounts(
         restUntil: p.status?.rest?.until ?? null,
       });
     }
-    const needsRelogin = c.centralAccount
-      ? surfaceStates[0]!.needsRelogin
-      : surfaceStates.length > 0 && surfaceStates.every((s) => s.needsRelogin);
+    const needsRelogin = surfaceStates.length > 0 && surfaceStates.every(s => s.needsRelogin);
     const resting = !needsRelogin && (surfaceStates.some((s) => s.resting) || quotaUsedUp(usage));
     const restUntil = resting
-      ? (surfaceStates.map((s) => s.restUntil).filter((v): v is string => Boolean(v)).sort()[0] ?? null)
+      ? (surfaceStates.map((s) => s.restUntil).filter((v): v is string => Boolean(v)).sort().at(-1) ?? null)
       : null;
 
-    // Best refresh target: prefer an online permanent machine login (direct local probe), else central account, else online pool login.
-    const refreshLoginId = c.machines.find((m) => Boolean(m.machine.node?.connected) && m.login.id)?.login.id
+    const refreshLoginId = c.centralAccounts.find(a => !a.status?.rejected && a.credential === 'set')?.id
+      ?? c.machines.find(m => permOnlineIds.includes(m.machine.id))?.login.id
       ?? c.centralAccount?.id
       ?? c.pools.find((p) => p.online_members > 0)?.id
       ?? primaryScopedId;
@@ -615,7 +499,7 @@ export function resolveLogicalAccounts(
               : translate('acct.scope.poolsCount', { count: poolCount });
 
     const supportedTiers = supportedTiersOf([
-      ...(c.centralAccount ? [c.centralAccount.tiers] : []),
+      ...c.centralAccounts.map(a => a.tiers),
       ...c.machines.map((m) => m.login.tiers),
       ...c.pools.map((p) => p.tiers),
     ]);
@@ -637,12 +521,14 @@ export function resolveLogicalAccounts(
       route: c.route,
       identityMixed: c.identityMixed,
       centralAccount: c.centralAccount,
+      centralAccounts: c.centralAccounts,
+      identityVerified: c.identityVerified,
       machines: c.machines,
       pools: c.pools,
       usage,
       telemetry,
       status,
-      canRoute: Boolean(c.centralAccount?.can_route || c.machines.some((m) => m.login.can_route)),
+      canRoute: c.centralAccounts.some(a => a.can_route && !a.status?.rejected && a.credential !== 'missing' && a.credential !== 'rejected') || c.machines.some(m => m.login.can_route && permOnlineIds.includes(m.machine.id)),
       needsRelogin,
       resting,
       restUntil,

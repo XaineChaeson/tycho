@@ -323,6 +323,7 @@ async function denseDirtyData(page: Page) {
     json: {
       accounts,
       pool_logins: poolLogins,
+      login_groups: [[...gemMemberIds, ...poolLogins.map(login => login.id)]],
       dispatch_config_version: 'v-132',
       executors: ['claude', 'codex', 'gemini', 'dsh'],
       permission_modes: {},
@@ -692,7 +693,8 @@ for (const [width, height] of widths) {
         const rows = page.locator('tr[data-account-key]');
         await expect(rows).toHaveCount(6);
         // 5 permanent (4 online) + 1 active pool (online) + 2 draining pool (offline) = 5/8; all 28 destroyed tombstones + 1 retained excluded.
-        await expect(page.locator('[data-summary-online]')).toContainText('在线 5/8');
+        await expect(page.locator('[data-summary-online]')).toContainText('常驻机在线 4/5');
+        await expect(page.locator('[data-summary-online]')).toContainText('池节点在线 1/3');
         await expect(page.locator('body')).not.toContainText(bareId);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 

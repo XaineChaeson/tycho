@@ -30,9 +30,7 @@ export function AccountMembers({ account, page, refresh }: {
   const tasks = useQuery(tasksQuery);
   const active = [...(tasks.data?.tasks ?? []), ...(tasks.data?.children ?? [])].filter(task =>
     task.state === 'running' && task.assignment?.login_id && account.memberLoginIds.includes(task.assignment.login_id));
-  const activeCount = (account.centralAccount?.status?.active_runs ?? 0) +
-    account.machines.reduce((n, m) => n + (m.login.status?.active_runs ?? 0), 0) +
-    account.pools.reduce((n, p) => n + (p.status?.active_runs ?? 0), 0);
+  const activeCount = accountMembers(account).reduce((n, member) => n + (member.login.status?.active_runs ?? 0), 0);
   async function write(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -42,7 +40,6 @@ export function AccountMembers({ account, page, refresh }: {
     finally { setBusy(false); }
   }
   const tierEditor = tierEditorOf(page.tier_forms, account.executor);
-  const central = account.centralAccount;
   return <section className="grid gap-3">
     <details><summary className="cursor-pointer">{t('w3b.compute.tasks')} · {activeCount}</summary>
       {tasks.error && <p role="alert">{messageOf(tasks.error)}</p>}
@@ -51,10 +48,10 @@ export function AccountMembers({ account, page, refresh }: {
     <MemberOverrides account={account} page={page}/>
     <h3 className="font-semibold">{t('w3b.compute.members')} · {account.memberLoginIds.length}</h3>
     {account.memberLoginIds.length > SEARCH_THRESHOLD && <input type="search" className="rounded border px-2 py-1" aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} value={search} onChange={e => setSearch(e.target.value)} />}
-    {central && <details><summary>{t('w3b.compute.host')} · {humanizeDisplayPath(central.name)}</summary>
+    {account.centralAccounts.filter(a => a.name.toLowerCase().includes(search.toLowerCase())).map(central => <details key={central.id}><summary>{t('w3b.compute.host')} · {humanizeDisplayPath(central.name)}</summary>
       <LoginTierRows login={central} editor={tierEditor} busy={busy}
         onReset={tier => void write(async () => { await put('/api/accounts/' + encodeURIComponent(central.id), loginTierReset(central, tier)); })} />
-    </details>}
+    </details>)}
     {account.machines.filter(m => [m.machine.host, m.machine.note, m.machine.id, m.login.name].join(' ').toLowerCase().includes(search.toLowerCase())).map(({ machine, login }) => {
       const id = login.id!;
       const online = Boolean(machine.node?.connected);

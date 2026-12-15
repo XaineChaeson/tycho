@@ -110,7 +110,11 @@ export default function V1ComputePage() {
         </div>
       </header>
 
-      {activeTab === 'accounts' ? (
+      {activeTab === 'accounts' && !accountsPage ? (
+        <p className="p-6 text-sm" role={accounts.isError ? 'alert' : 'status'}>
+          {accounts.isError ? copy('compute.workspace.readError') : copy('compute.workspace.loading')}
+        </p>
+      ) : activeTab === 'accounts' ? (
         rawTab === 'slots' || params.get('edit') === 'slots'
           ? <ComputeSlotsTab accountsPage={accountsPage} />
           : <ComputeAccountsTab accountsPage={accountsPage} />
