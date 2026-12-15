@@ -1,8 +1,4 @@
-// The Wiki workspace's wide-screen pass, for looking at the cleaned Knowledge page on the browser
-// this machine actually has. Not an assertion suite: with `TYCHO_WIKI_SHOTS=<directory>` set it
-// opens the real console on the real stage service in the installed Edge (none is downloaded, and
-// without Edge the run says so) and writes the wiki workspace at the sizes the design brief asks
-// for. Every other page's picture is `smoke.spec.ts`'s `TYCHO_E2E_SHOTS`.
+// In isolated CI, TYCHO_WIKI_SHOTS selects the output directory for wide-screen Wiki captures.
 //
 // One answer is the spec's own: the stage's Wiki vault is a single hand-made commit
 // (tests/composer-seed.ts) and the ledger's commit index is written by the write path rather than
@@ -68,16 +64,7 @@ async function shoot(name: string, size: { width: number; height: number }): Pro
 test.beforeAll(async ({ playwright }) => {
   if (SHOTS === null) return;
   mkdirSync(SHOTS, { recursive: true });
-  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
-  if (preferEdge) {
-    try {
-      browser = await playwright.chromium.launch({ channel: 'msedge' });
-    } catch {
-      browser = await playwright.chromium.launch();
-    }
-  } else {
-    browser = await playwright.chromium.launch();
-  }
+  browser = await playwright.chromium.launch();
   stage = await startStage();
   page = await browser.newPage({ baseURL: stage.url, viewport: DESKTOP });
   page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });

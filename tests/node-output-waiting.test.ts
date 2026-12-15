@@ -31,9 +31,41 @@ test('normal service task GET shows the pinned output wait while connected',asyn
  const machine=service.ledger.getMachine('h1')!,controller=new AbortController();const poll=service.nodes.poll('h1',{facts:{node_id:machine.nodeId!,name:'h1',hostname:'h1',platform:'test'},runs:[]},controller.signal);
  try{
   assert.equal(service.nodes.connected('h1'),true);const project=s.project(service);service.ledger.setProjectSources(project,[{kind:'folder',machine_uid:machine.uid,path:'/qa/pinned'}],USER);const task=s.queued(service);const c=await signIn(service),response=await c.get('/api/tasks/'+task.id),body=await response.json() as any;
-  assert.equal(response.status,200);assert.equal(body.task.state,'queued');assert.deepEqual(service.ledger.listRuns(task.id),[]);t.diagnostic(JSON.stringify({waiting:body.task.waiting}));assert.deepEqual(body.task.waiting?.output_waiting,['h1']);assert.match(waitLine(body.task.waiting)??'',/输出/);
+  assert.equal(response.status,200);assert.equal(body.task.state,'queued');assert.deepEqual(service.ledger.listRuns(task.id),[]);t.diagnostic(JSON.stringify({waiting:body.task.waiting}));assert.deepEqual(body.task.waiting?.output_waiting,['h1']);
+  assert.equal(body.task.output_target,'folder');
+  const listing=await (await c.get('/api/tasks?top=1')).json() as any;
+  assert.equal(listing.tasks.find((row:any)=>row.id===task.id)?.output_target,'folder');assert.match(waitLine(body.task.waiting)??'',/输出/);
   ready=true;const launched=await s.launched(service,task);const after=await (await c.get('/api/tasks/'+task.id)).json() as any;assert.equal(after.task.state,'running');t.diagnostic(JSON.stringify({pinned_http_task_id:task.id,capacity_restored:true,created_run_id:launched.id,machine_id:launched.machine_id,task_state:after.task.state}));
  }finally{controller.abort();await poll;}
+});
+
+test('repository pin and automatic choice stay distinct even with one eligible node', async t => {
+  const s = stage(t, {t1:{...account}}, ['h1']);
+  const service = await s.start({reportedOutput:()=>({...OUTPUT_AVAILABLE, capacity:{...OUTPUT_AVAILABLE.capacity, available_runs:0}})});
+  const {ledger, nodes} = service;
+  const machine = ledger.getMachine('h1')!, controller = new AbortController();
+  const poll = nodes.poll('h1', {facts:{node_id:machine.nodeId!, name:'h1', hostname:'h1', platform:'test'}, runs:[]}, controller.signal);
+  try {
+    const projectId = s.project(service);
+    ledger.setProjectSources(projectId, [{kind:'repo', url:'https://example.com/repo.git'}], USER);
+    const task = ledger.createTask({projectId, title:'归档', goal:'目标', acceptance:'验收', machineId:'h1', machineUid:machine.uid}, USER);
+    ledger.queueTask(task.id, USER);
+    const c = await signIn(service);
+    for (const target of ['fixed', 'auto']) {
+      const listing = await (await c.get('/api/tasks?top=1')).json() as any;
+      const detail = await (await c.get('/api/tasks/'+task.id)).json() as any;
+      for (const row of [listing.tasks.find((item:any)=>item.id === task.id), detail.task]) {
+        assert.deepEqual(row.waiting.output_waiting, ['h1']);
+        assert.equal(row.machine_id, target === 'fixed' ? 'h1' : null);
+        assert.equal(row.output_target, target);
+        assert.equal(row.output_restricted, false);
+        assert.equal(row.source_state, 'current');
+        assert.equal(row.machine_uid, undefined);
+      }
+      if (target === 'fixed') ledger.updateTask(task.id, {machineId:null, machineUid:null}, USER);
+    }
+    assert.equal(ledger.listRuns(task.id).length, 0);
+  } finally { controller.abort(); await poll; }
 });
 
 test('normal service connection check succeeds with executor facts even when output capacity is zero',async t=>{
@@ -63,10 +95,11 @@ test('rehost admission remains independent of executor capability and does not e
 });
 
 
-function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pinned?:boolean;installed?:boolean;connected?:boolean;draining?:(id:string)=>boolean;ready?:(id:string)=>boolean}={}){
+function alternatives(t:TestContext,options:{repo?:boolean;own?:boolean;fullSecond?:boolean;pinned?:boolean;installed?:boolean;connected?:boolean;draining?:(id:string)=>boolean;ready?:(id:string)=>boolean}={}){
  const f=fixture(t),machines=memoryMachines({h1:testMachine('h1'),h2:testMachine('h2')},f.ledger),launched:string[]=[];
  const records:Record<string,Login>=options.own?{a:{...account,id:'a',name:'a',machine:'h1'},b:{...account,id:'b',name:'b',machine:'h2',maxRuns:1}}:{t1:{...account}};
  const logins=memoryLogins(records,f.ledger),project=f.ledger.createProject({name:'候选路径',logins:logins.list().map(login=>login.id)},USER);
+ if(options.repo)f.ledger.setProjectSources(project,[{kind:'repo',url:'https://example.com/repo.git'}],USER);
  if(options.pinned)f.ledger.setProjectSources(project,[{kind:'folder',machine_uid:f.ledger.getMachine('h1')!.uid,path:'/qa/h1'}],USER);
  if(options.fullSecond){
   const login=logins.list().find(login=>login.machine==='h2')!,busy=f.ledger.createTask({projectId:project,title:'占用第二登录',goal:'目标',acceptance:'验收',loginId:login.id},USER);f.ledger.queueTask(busy.id,USER);
@@ -76,8 +109,25 @@ function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pi
  const dispatcher=createDispatcher({...DISPATCH_TUNED,runTimeoutMs:tuned('run.timeoutMs'),ledger:f.ledger,logins,machines,executors:{claude:claudeAdapter},
   releaseDraining:options.draining,connected:()=>options.connected!==false,outputReady:options.ready??(id=>id==='h1'),reported:()=>({...status,installed:options.installed!==false,asked_at:report.at}),
   runner:{findMachine:async(_login,candidates)=>options.connected===false?undefined:candidates[0],lostCandidates:()=>[],presume:async()=> 'unknown',sweep:async()=>{},launch:async run=>{launched.push(run.id);},watch:async()=>{}},log:()=>{}});
- t.after(()=>dispatcher.stop());const task=f.ledger.createTask({projectId:project,title:'候选任务',goal:'目标',acceptance:'验收'},USER);f.ledger.queueTask(task.id,USER);return {f,dispatcher,task,launched};
+ t.after(()=>dispatcher.stop());const task=f.ledger.createTask({projectId:project,...(options.repo?{machineId:'h1',machineUid:f.ledger.getMachine('h1')!.uid}:{}),title:'候选任务',goal:'目标',acceptance:'验收'},USER);f.ledger.queueTask(task.id,USER);return {f,dispatcher,task,launched};
 }
+
+test('clearing a repository machine pin admits the same queued task once on the eligible node', async t => {
+  const {f, dispatcher, task, launched} = alternatives(t, {repo:true, ready:id=>id==='h2'});
+  await dispatcher.tick();
+  await dispatcher.tick();
+  assert.deepEqual(dispatcher.waitOf(f.task(task.id))?.output_waiting, ['h1']);
+  assert.equal(f.ledger.listRuns(task.id).length, 0);
+  assert.ok(task.source_json);
+  f.ledger.updateTask(task.id, {machineId:null, machineUid:null}, USER);
+  await dispatcher.tick();
+  await dispatcher.tick();
+  assert.equal(launched.length, 1);
+  assert.equal(f.ledger.listRuns(task.id).length, 1);
+  assert.equal(f.run(launched[0]!).machine_id, 'h2');
+  assert.equal(f.task(task.id).source_json, task.source_json);
+  assert.equal(f.task(task.id).state, 'running');
+});
 
 for(const options of [{},{pinned:true},{own:true,fullSecond:true}])test(`a usable output path is not polluted by an unusable alternative ${JSON.stringify(options)}`,async t=>{
  const w=alternatives(t,options),wait=w.dispatcher.waitOf(w.f.task(w.task.id));t.diagnostic(JSON.stringify({reverse_options:options,wait}));assert.equal(wait,null);

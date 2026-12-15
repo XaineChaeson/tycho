@@ -18,9 +18,6 @@ import { chromium, expect, test, type BrowserContext, type Page } from '@playwri
 
 import { signedPage } from './signed-page.ts';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-const channel = preferEdge ? 'msedge' : undefined;
-test.use({ channel });
 
 const shotsDir = process.env.TYCHO_WAVE2A_SHOTS;
 const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -1228,7 +1225,6 @@ test('P0-1: 派发图与泳道图悬停及焦点追踪态下非关联文字 >= 4
 
 test('G9: 2560×1440 minimumFontSize=20 极端大字号下派发图零溢出、零压叠、零穿卡', async () => {
   const edge = await chromium.launch({
-    channel,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {
@@ -1245,7 +1241,7 @@ test('G9: 2560×1440 minimumFontSize=20 极端大字号下派发图零溢出、�
 
     // Confirm browser actually applied minimumFontSize=20!
     const computedFont = await graph.locator('.graph-node-meta').first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-    expect(computedFont, 'Edge 必须实际启用 minimumFontSize=20').toBeGreaterThanOrEqual(20);
+    expect(computedFont, '浏览器必须实际启用 minimumFontSize=20').toBeGreaterThanOrEqual(20);
 
     await assertGraphGeometryG9G10(page, {
       width: 2560,

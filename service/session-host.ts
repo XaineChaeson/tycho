@@ -456,6 +456,7 @@ interface Exchange {
 }
 
 interface Turn {
+  releaseEnd?: PromiseWithResolvers<void>;
   message: MessageRow;
   // The internal events taken with the first one (see takeNextTurn): the same turn's input, and
   // finished, requeued or left unverified with it. Empty for an owner's or trigger message.
@@ -2156,6 +2157,7 @@ export function createSessionHost(options: SessionHostOptions) {
     } finally {
       if (!current.settledAs) current.settledAs = 'unverified';
       d.turn = undefined;
+      current.releaseEnd?.resolve();
       for (const entry of current.pendingSteers) {
         clearTimeout(entry.timer);
         entry.timer = undefined;
@@ -3362,14 +3364,13 @@ export function createSessionHost(options: SessionHostOptions) {
 
     isScopeBusy,
 
+    // Capture the turn itself. A driver can take more input before its drain loop returns.
+    localTurnEnds: () => everyDriver().flatMap(({ turn }) =>
+      turn ? [(turn.releaseEnd ??= Promise.withResolvers<void>()).promise] : []),
+
     status() {
       const running = procs();
       const first = running.at(0);
-      const turns = everyDriver().flatMap((d) => {
-        const id = d.turn?.message.id ?? d.remoteTurn?.message.id;
-        return id ? [id] : [];
-      });
-      const turn = restarting ? everyDriver().find((d) => d.turn)?.turn?.message.id : turns.at(0);
       const projects = everyDriver().map((d) => ({
         project_id: d.projectId,
         lead_id: d.leadId,
@@ -3393,13 +3394,14 @@ export function createSessionHost(options: SessionHostOptions) {
           hostLoginId = null;
         }
       }
+      const turns = projects.flatMap(p => p.turn ? [p.turn] : []);
       const resting_until = projects.find((project) => project.resting_until !== null)?.resting_until
         ?? restingIso(first?.loginId ?? hostLoginId);
       return {
         alive: running.length > 0 || everyDriver().some((d) => d.remoteActive === true),
         pid: first?.child.pid ?? null,
         // A turn under way, when there is one; `turns` has every project's.
-        turn: turn ?? null,
+        turn: (restarting ? everyDriver().find(d => d.turn)?.turn?.message.id : turns.at(0)) ?? null,
         turns,
         error: halted ?? defaultError ?? cleanup.failed() ?? null,
         error_detail: halted ? null : (defaultErrorDetail ?? null),

@@ -7,7 +7,7 @@ import { expect, test, type Response } from '@playwright/test';
 import { BUILTIN_EN_MESSAGES, BUILTIN_ZH_CN_MESSAGES } from '../../shared/locales/index.ts';
 
 test('dispatch downloads its selected dictionary, then renders math and diagrams on demand', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
