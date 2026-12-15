@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright';
 import { once } from 'node:events';
-const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined });
+const browser = await chromium.launch();
 const stage = spawn(process.execPath, ['tests/console-stage.ts'], {
   stdio: ['pipe', 'pipe', 'inherit'],
   env: { ...process.env, TYCHO_WAVE2_STAGE: '1' },
