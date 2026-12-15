@@ -6,8 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 const viewports = [{ width: 360, height: 800 }, { width: 390, height: 844 }];
 const testStage = test.extend<{ parent: 'release' | 'desktop'; dispatchURL: string }>({
   parent: ['release', { option: true }],

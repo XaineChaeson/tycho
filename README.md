@@ -129,6 +129,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 
 ## Documentation
 
+For repository work, use Ego Lite for local web checks. Isolated CI runs the Console and documentation browser suites. [If a browser check stops locally](https://xainechaeson.github.io/tycho/en/how/diagnose/#browser-tests)
+
 When you say “continue” after a lead change, the lead can look up the proposal behind a short reply, later corrections and attachment references in the same topic, even before a task exists. The lead checks committed actions and tool acknowledgements separately. [How the lead recovers context](https://xainechaeson.github.io/tycho/en/explain/memory/)
 
 [Follow a dispatch](https://xainechaeson.github.io/tycho/en/how/trace-run/) · [Connect accounts and nodes](https://xainechaeson.github.io/tycho/en/how/connect-machine/) · [Back up and restore](https://xainechaeson.github.io/tycho/en/how/operate-host/) · [Command and settings reference](https://xainechaeson.github.io/tycho/en/reference/)

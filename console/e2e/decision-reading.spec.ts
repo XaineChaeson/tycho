@@ -6,7 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
 
 test('chat, inbox and task show the recorded Markdown with a responsive six-line preview', async ({ browser }) => {
   const root = fileURLToPath(new URL('../..', import.meta.url));

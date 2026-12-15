@@ -1,4 +1,4 @@
-// Real-Edge verification for VirtualFlowRows across Agent Worklines (shared multi-section scroll),
+// Real-Chromium verification for VirtualFlowRows across Agent Worklines (shared multi-section scroll),
 // Global Dispatch List, and Swimlanes: off-screen spacer discipline, getItemKey height isolation under
 // SSE prepend/reorder, dynamic scrollMargin tracking across preceding-section expansion/collapse,
 // history pagination, keyboard crossing mount boundaries, Esc focus return, real back/forward, and 390px mobile.
@@ -11,8 +11,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const shotsDir = process.env.TYCHO_VFLOW_SHOTS;
@@ -310,7 +308,7 @@ async function probeViewportGeometry(
   }, { scrollSelector, rowSelector });
 }
 
-test('real-Edge VirtualFlowRows audit: multi-section shared scroll, dynamic heights, SSE prepend, pagination, keyboard, back/forward, and 390px', async ({ browser }) => {
+test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic heights, SSE prepend, pagination, keyboard, back/forward, and 390px', async ({ browser }) => {
   const server = spawn(process.execPath, ['--input-type=module', '-e', STAGE_SCRIPT], {
     cwd: repoRoot,
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -580,7 +578,7 @@ test('real-Edge VirtualFlowRows audit: multi-section shared scroll, dynamic heig
   }
 });
 
-test('real-Edge loopback revocation clears open quick-action dialogs across Worklines, Detail, and Dispatch without resurfacing or stale POST', async ({ browser }) => {
+test('real-browser loopback revocation clears open quick-action dialogs across Worklines, Detail, and Dispatch without resurfacing or stale POST', async ({ browser }) => {
   const distDir = join(repoRoot, 'console/dist');
   const mime: Record<string, string> = {
     '.html': 'text/html; charset=utf-8',

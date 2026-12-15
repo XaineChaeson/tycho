@@ -6,7 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
-test.use({channel: (process.platform === 'darwin' || process.platform === 'win32') && !process.env.CI ? 'msedge' : undefined});
 
 const sizes = [{width:1920,height:1080}, {width:1440,height:900}, {width:390,height:844}, {width:360,height:800}];
 const sections = [

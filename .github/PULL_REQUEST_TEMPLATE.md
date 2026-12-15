@@ -12,6 +12,7 @@
 - [ ] `npm test`
 - [ ] `npm run build:console && npm run test:console`
 - [ ] `npm run docs:check && npm run check:hygiene`
+- [ ] For browser changes, record local Ego Lite checks, isolated CI results and any gaps separately. Use CUA Driver only for native or web-inaccessible steps.
 - [ ] `cargo test` in `desktop/src-tauri` (if `desktop/` changed)
 
 ## Ledger / Breaking Changes
