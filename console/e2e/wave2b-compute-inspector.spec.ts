@@ -38,6 +38,18 @@ const MEMBER_HOSTS = [
 
 const POOL_NAMES = ['研究集群算力池', '生产工作空间算力池'] as const;
 
+// Capture only synthetic views. CI keeps browser access inside the loopback namespace.
+async function captureComputeView(page: Page, view: 'accounts' | 'machines', theme: string) {
+  const size = page.viewportSize()!;
+  if (![1440, 1920, 390].includes(size.width)) return;
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('body')).not.toContainText(bareId);
+  const name = ['compute', view, theme, size.width, size.height].join('-') + '.png';
+  const png = await page.screenshot({ path: test.info().outputPath(name), animations: 'disabled', scale: 'css' });
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([size.width, size.height]);
+  console.log('Compute capture', name, png.length, 'bytes');
+}
+
 test('mobile Codex upgrades show the node hold and submit only eligible machines', async () => {
   const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
@@ -160,6 +172,9 @@ test('node follow binds the confirmation to the linked machine on touch and desk
           if (process.env.TYCHO_SHOTS) await page.screenshot({path:join(process.env.TYCHO_SHOTS,`node-${theme}-${width}-${name}.png`),animations:'disabled'});
         };
         expect(await action.evaluate(el=>el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        await expect(east.getByRole('button', { name: '接替旧设备' })).toBeVisible();
+        await expect(east.getByRole('button', { name: '单独退役' })).toBeVisible();
+        await captureComputeView(page, 'machines', theme);
         await capture('list');
         await action.click();
         const dialog = page.getByRole('dialog',{name:/升级.*east/});
@@ -399,6 +414,7 @@ async function denseDirtyData(page: Page) {
     json: {
       accounts,
       pool_logins: poolLogins,
+      login_groups: [[...gemMemberIds, ...poolLogins.map(login => login.id)]],
       dispatch_config_version: 'v-132',
       executors: ['claude', 'codex', 'gemini', 'dsh'],
       permission_modes: {},
@@ -489,6 +505,7 @@ async function denseDirtyData(page: Page) {
       note: null,
       pool_id: null,
       lifecycle: 'active',
+      references: { project_count: 3, folder_source_count: 5, sole_machine_project_count: 0 },
       active_runs: i === 0 ? 2 : i === 1 ? 1 : 0,
       unfinished_tasks: [],
       logins: i === 3
@@ -768,9 +785,12 @@ for (const [width, height] of widths) {
         const rows = page.locator('tr[data-account-key]');
         await expect(rows).toHaveCount(6);
         // 5 permanent (4 online) + 1 active pool (online) + 2 draining pool (offline) = 5/8; all 28 destroyed tombstones + 1 retained excluded.
-        await expect(page.locator('[data-summary-online]')).toContainText('在线 5/8');
+        await expect(page.locator('[data-summary-online]')).toContainText('常驻机在线 4/5');
+        await expect(page.locator('[data-summary-online]')).toContainText('池节点在线 1/3');
         await expect(page.locator('body')).not.toContainText(bareId);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+        await captureComputeView(page, 'accounts', theme);
 
         // Full-width table occupies >= 90% of its single-column content container at desktop sizes (zero 50/50 split).
         if (width >= 1440) {
@@ -1109,7 +1129,7 @@ for (const width of [1060, 1100] as const) {
         await page.evaluate((vw) => {
           const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
           if (vw === 1060) {
-            const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+            const merged = document.querySelector<HTMLElement>('tr[data-account-key]:has([data-members-toggle][aria-expanded="true"])');
             merged?.scrollIntoView({ block: 'center' });
           } else {
             scroller?.scrollTo(0, 0);
@@ -1254,7 +1274,7 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
     if (process.env.TYCHO_COMPUTE_SHOTS) {
       // Frame operator@example.com controls + expanded 7-member cards (showing P1-1, P1-2, P1-3 together).
       await page.evaluate(() => {
-        const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+        const merged = document.querySelector<HTMLElement>('tr[data-account-key]:has([data-members-toggle][aria-expanded="true"])');
         const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
         if (merged && scroller) {
           const offset = merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
@@ -1267,6 +1287,12 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
         animations: 'disabled',
       });
     }
+
+    await page.getByRole('tab', { name: '机器节点' }).click();
+    const offline = page.locator('[data-machine-id]').filter({ hasText: MEMBER_HOSTS[3] });
+    await expect(offline.getByRole('button', { name: '单独退役' })).toBeVisible();
+    const heading = offline.locator(':scope > div').first();
+    expect(await heading.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   } finally {
     await browser.close();
     if (service.exitCode === null) {
@@ -1274,5 +1300,60 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
       service.stdin.end();
       await ended;
     }
+  }
+});
+
+test('organization-only members keep separate grants, slots and runs across account views', async () => {
+  const browser = await chromium.launch({ args: ['--blink-settings=minimumFontSize=20'] });
+  const host = spawn(process.execPath, ['console/e2e/organization-stage.mjs'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(host, 'close');
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
+    const { value } = await createInterface({ input: host.stdout })[Symbol.asyncIterator]().next();
+    const stage = JSON.parse(value!);
+    await authenticate(page, stage);
+    const data = await (await page.request.get(stage.url + '/api/accounts')).json();
+    expect(data.logical_accounts.map((a: { member_login_ids: string[]; identity_verified: boolean }) =>
+      [a.member_login_ids, a.identity_verified])).toEqual([[['t1'], false], [[stage.local], false]]);
+    expect(data.router_subscriptions).toEqual([]);
+    await page.goto(stage.url + '/#/compute');
+    const rows = page.locator('[data-account-key]');
+    await expect(rows).toHaveCount(2);
+    const trigger = page.locator('[data-slot="account-quota-trigger"]:visible').first();
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '账号与额度' });
+    await expect(dialog).toContainText('2 个登录待确认');
+    const entries = dialog.locator('.quota-account');
+    await expect(entries).toHaveCount(2);
+    for (const [name, slot] of [[stage.name, '停用'], ['乙组 · 本机登录', 'P2']]) {
+      const row = rows.filter({ hasText: name });
+      const item = entries.filter({ hasText: name });
+      for (const surface of [row, item]) {
+        for (const text of ['身份待确认', slot, '63%', '22%']) await expect(surface).toContainText(text);
+      }
+      await expect(item.getByRole('link', { name, exact: true })).toBeVisible();
+      const gap = await item.locator('[data-slot="quota-provider"]').evaluate(el =>
+        el.nextElementSibling!.getBoundingClientRect().left - el.getBoundingClientRect().right);
+      expect(gap).toBeGreaterThan(0);
+    }
+    await expect(entries.filter({ hasText: '乙组' })).toContainText('在跑 1 轮');
+    await expect(entries.filter({ hasText: stage.name })).not.toContainText('在跑');
+    await dialog.getByRole('link', { name: '调槽位' }).click();
+    await expect(page).toHaveURL(/edit=slots/);
+    await expect(rows.filter({ hasText: stage.name }).locator('[type=radio]:checked')).toHaveAccessibleName('停用');
+    await expect(rows.filter({ hasText: '乙组' }).locator('[type=radio]:checked')).toHaveAccessibleName('后备');
+    await page.goto(stage.url + '/#/agents/' + stage.projectId + '/settings?section=dispatch');
+    for (const [name, checked] of [[stage.name, false], ['乙组 · 本机登录', true]] as const) {
+      const group = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: name }) });
+      await expect(group.locator('summary')).toContainText('身份待确认');
+      await group.locator('summary').click();
+      await expect(group.getByRole('checkbox')).toBeChecked({ checked });
+    }
+  } finally {
+    await browser.close();
+    host.stdin.end();
+    await closed;
   }
 });

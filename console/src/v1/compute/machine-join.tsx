@@ -9,7 +9,7 @@ import { settingDestination } from '@/lib/setting-destination';
 import { nodeJoinsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { humanizeDisplayPath, V1Empty, V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
-import { isLiveMachine } from './machine-status';
+import { fleetBreakdown } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 export function MachineJoin({ accountsPage, actions, unverified }: {
@@ -34,16 +34,14 @@ export function MachineJoin({ accountsPage, actions, unverified }: {
     });
   }
 
-  const livePermanent = (accountsPage?.machines ?? []).filter(m => !m.pool_id && isLiveMachine(m));
-  const onlinePermanent = livePermanent.filter(m => m.node.connected).length;
-
+  const { permanent } = fleetBreakdown(accountsPage);
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
         <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-secondary)] tabular-nums">
           <strong className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.machinesTitle')}</strong>
           <span data-machines-summary className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-primary)]">
-            {t('v1b3.compute.machinesCountSummary', { online: onlinePermanent, total: livePermanent.length })}
+            {t('v1b3.compute.machinesCountSummary', { online: permanent.online, total: permanent.total })}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">

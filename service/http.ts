@@ -85,7 +85,7 @@ import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
-import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
+import { verifiedAccountKey, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, routerCallReceipt, type RouterCallTrace } from '../shared/trajectory.ts';
 import { debuglog } from 'node:util';
@@ -122,7 +122,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { dshGroupKey, quotaGroupReader, ownerKeysOf, quotaRouteOf } from './quota-group.ts';
+import { groupLogins, quotaGroupReader, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -137,7 +137,7 @@ import type {
 } from './compute-pool.ts';
 import { presentComputeInstance, presentComputeOperation, presentProviderDiagnostic } from './compute-pool-present.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
-import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, decisionInboxLane, type AttentionOwner } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -1844,8 +1844,7 @@ export function createHttp(options: HttpOptions) {
       if (st && reportedAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
-        const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
-        if (owner) ownerKeys.add(owner);
+        ownerKeys.add(verifiedAccountKey(executor, st.identity) ?? JSON.stringify([member.uid]));
       }
     }
     if (!probeMachineId && online[0]) probeMachineId = online[0].id;
@@ -1853,7 +1852,9 @@ export function createHttp(options: HttpOptions) {
       member_count: members.length,
       online_members: online.length,
       signed_in_members: signedIn,
-      identity_mixed: ownerKeys.size > 1,
+      identity_mixed: ownerKeys.size > 1 || (signedIn > 0 && !ownerKeys.has(
+        verifiedAccountKey(executor, ledger.loginState(poolLoginId(poolId, executor)).identity) ?? '',
+      )),
       probeMachineId,
     };
   }
@@ -1922,166 +1923,6 @@ export function createHttp(options: HttpOptions) {
       reading: machineQuotaReads.has(key), tried_at: quota?.at ?? null, failure: quota?.error ? `${machine}：${quota.error}` : null,
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
-  };
-  const normalizeResetSecond = (raw: string | null | undefined, now: number): string | null => {
-    if (typeof raw !== 'string' || raw.trim() === '') return null;
-    const ms = Date.parse(raw);
-    if (!Number.isFinite(ms) || ms <= 86_400_000 || ms <= now) return null;
-    return new Date(Math.floor(ms / 1000) * 1000).toISOString();
-  };
-  const isBalanceQuotaWindow = (win: string): boolean =>
-    win.startsWith('balance:')
-    || win.startsWith('bonus_balance:')
-    || win.startsWith('api_balance:')
-    || win.startsWith('gateway_');
-  const quotaCycleFingerprint = (
-    row: { login_id: string; executor: string },
-    now: number,
-    route: string,
-  ): { key: string; plan: string | null } | undefined => {
-    const state = ledger.loginState(row.login_id);
-    const usage = state.usage ?? [];
-    const sevenDay = usage.find((w) => w.window === 'seven_day' && !isBalanceQuotaWindow(w.window));
-    const fiveHour = usage.find((w) => w.window === 'five_hour' && !isBalanceQuotaWindow(w.window));
-    const reset7 = normalizeResetSecond(sevenDay?.resets_at, now);
-    const reset5 = normalizeResetSecond(fiveHour?.resets_at, now);
-    const anchor = reset7 ? `7d:${reset7}` : reset5 ? `5h:${reset5}` : null;
-    if (!anchor) return undefined;
-    const plan = state.identity.planLabel?.trim().toLowerCase() || null;
-    return { key: JSON.stringify([row.executor.toLowerCase(), route, anchor]), plan };
-  };
-  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
-    // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
-    // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
-    //   Keep owner and tenant together. A masked label is never an identity.
-    // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
-    //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
-    //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
-    // Pass 2 (rolling quota-cycle fingerprint bridge for OSes where local credentials are OS-keyring locked,
-    //   e.g. Windows agy DPAPI or offline nodes):
-    //   An unlabeled scoped login whose active rolling window (`seven_day` / `five_hour`) has the exact same
-    //   non-expired reset second + route + non-conflicting plan bridges into the uniquely matching account group.
-    //   Mixed-identity pools (`identityMixed: true`), unlabeled logins with `resets_at: null`, wallet-only balances,
-    //   or differing reset timestamps stay strictly separate.
-    const isScoped = (row: T): boolean => row.machine !== null || row.isPool === true;
-    const routeOfRow = (row: T): string => (row.route ?? ledger.loginState(row.login_id).identity.routeLabel)?.trim().toLowerCase() ?? '';
-    const explicitKey = (row: T): string | undefined => {
-      if (row.identityMixed) return undefined;
-      const identity = ledger.loginState(row.login_id).identity;
-      const route = routeOfRow(row);
-      const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
-      if (gateway !== undefined) return gateway;
-      const keys = ownerKeysOf(row.executor, identity, route);
-      return keys.length ? JSON.stringify(keys) : undefined;
-    };
-    const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
-    const routeOnlyScoped: T[] = [];
-    const unlabeledMachines: T[] = [];
-    const order: string[] = [];
-
-    const registerRow = (groupKey: string, row: T, isExplicit: boolean) => {
-      let bucket = explicitGroups.get(groupKey);
-      if (!bucket) {
-        bucket = { rows: [], isExplicit, plans: new Set(), fps: new Set(), routes: new Set() };
-        explicitGroups.set(groupKey, bucket);
-        order.push(groupKey);
-      }
-      bucket.rows.push(row);
-      const route = routeOfRow(row);
-      if (route) bucket.routes.add(`${row.executor.toLowerCase()}::${route}`);
-      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
-      if (fp) {
-        bucket.fps.add(fp.key);
-        if (fp.plan) bucket.plans.add(fp.plan);
-      } else {
-        const plan = ledger.loginState(row.login_id).identity.planLabel?.trim().toLowerCase();
-        if (plan) bucket.plans.add(plan);
-      }
-    };
-
-    for (const row of rows) {
-      const match = explicitKey(row);
-      if (match !== undefined) {
-        registerRow(match, row, true);
-      } else if (!isScoped(row) || row.identityMixed) {
-        registerRow(row.login_id, row, false);
-      } else if (routeOfRow(row)) {
-        routeOnlyScoped.push(row);
-      } else {
-        unlabeledMachines.push(row);
-      }
-    }
-
-    // Pass 2A (unique-route bridge for keyless/partial-quotaOwner gateway logins):
-    // If a scoped login carries an explicit route (e.g. `lan-gw`) without a quotaOwner/accountLabel,
-    // bridge it into the uniquely matching explicit (executor, route) group; if 2+ distinct explicit
-    // owners share that route (ambiguous), fail closed; if 0 explicit owners exist, group route peers together.
-    const routeOnlyByKey = new Map<string, string>();
-    for (const row of routeOnlyScoped) {
-      const routeKey = `${row.executor.toLowerCase()}::${routeOfRow(row)}`;
-      const matchingExplicit: string[] = [];
-      for (const [key, bucket] of explicitGroups) {
-        if (!bucket.isExplicit) continue;
-        if (bucket.routes.has(routeKey)) matchingExplicit.push(key);
-      }
-      if (matchingExplicit.length === 1) {
-        registerRow(matchingExplicit[0]!, row, true);
-        continue;
-      }
-      if (matchingExplicit.length > 1) {
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      const existingKey = routeOnlyByKey.get(routeKey);
-      if (existingKey) {
-        registerRow(existingKey, row, false);
-      } else {
-        routeOnlyByKey.set(routeKey, row.login_id);
-        registerRow(row.login_id, row, false);
-      }
-    }
-
-    const plansCompatible = (groupPlans: ReadonlySet<string>, candidatePlan: string | null): boolean => {
-      if (!candidatePlan || groupPlans.size === 0) return true;
-      return groupPlans.has(candidatePlan);
-    };
-
-    const unlabeledByFp = new Map<string, string>();
-    for (const row of unlabeledMachines) {
-      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
-      if (!fp) {
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      // Try bridging into a uniquely matching explicit account group first.
-      const matchingExplicit: string[] = [];
-      for (const [key, bucket] of explicitGroups) {
-        if (!bucket.isExplicit) continue;
-        if (bucket.fps.has(fp.key) && plansCompatible(bucket.plans, fp.plan)) {
-          matchingExplicit.push(key);
-        }
-      }
-      if (matchingExplicit.length === 1) {
-        registerRow(matchingExplicit[0]!, row, true);
-        continue;
-      }
-      if (matchingExplicit.length > 1) {
-        // Ambiguous: fail closed and keep independent.
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      // No explicit group matches: group unlabeled machine logins sharing the exact same (fp.key, plan).
-      const fpBucketKey = `${fp.key}::${fp.plan ?? ''}`;
-      const existingKey = unlabeledByFp.get(fpBucketKey);
-      if (existingKey) {
-        registerRow(existingKey, row, false);
-      } else {
-        unlabeledByFp.set(fpBucketKey, row.login_id);
-        registerRow(row.login_id, row, false);
-      }
-    }
-
-    return order.map((key) => explicitGroups.get(key)!.rows);
   };
   // Every login the page shows, already in its group. The rows are raw (one login each) so that
   // the page can merge them and a refresh can pick the one member to ask.
@@ -2165,7 +2006,9 @@ export function createHttp(options: HttpOptions) {
       });
     }
     const stripMeta = ({ isPool: _p, identityMixed: _m, route: _r, ...clean }: QuotaGroupItem): QuotaLogin => clean;
-    return groupLogins(rows, now).map((group) => {
+    const { groups, sharedUsage } = groupLogins(rows, id => ledger.loginState(id), now);
+    for (const row of rows) row.status.usage = sharedUsage.get(row.login_id) ?? row.status.usage;
+    return groups.map((group) => {
       // Order centralized accounts first, then permanent machine logins, then pool logins.
       const ordered = [...group].sort((a, b) => {
         const rank = (item: QuotaGroupItem) => (!item.isPool && item.machine === null ? 0 : !item.isPool ? 1 : 2);
@@ -2318,7 +2161,7 @@ export function createHttp(options: HttpOptions) {
     const accounts = allAccounts.map((account) => accountView(account, viewBatch));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
-    const loginGroups = groupLogins([
+    const { groups, verified, sharedUsage } = groupLogins([
       ...allAccounts.map((account) => ({
         login_id: account.id,
         executor: account.executor,
@@ -2342,7 +2185,8 @@ export function createHttp(options: HttpOptions) {
           route: quotaRouteOf(login, ledger.loginState(login.id)),
         };
       }),
-    ], now).map((group) => group.map((row) => row.login_id));
+    ], id => ledger.loginState(id), now);
+    const loginGroups = groups.map(group => group.map(row => row.login_id));
     // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
     // connection status, and configured machine-login status — zero per-machine `run` scans.
     const machineLoginsByMachine = new Map<string, Login[]>();
@@ -2390,7 +2234,7 @@ export function createHttp(options: HttpOptions) {
       accounts,
       machines: lightMachines,
       pool_logins: poolViews,
-      login_groups: loginGroups,
+      login_groups: loginGroups, verified, sharedUsage,
       login_aliases: loginAliases,
       login_telemetry: loginTelemetry,
       nowMs: now,
