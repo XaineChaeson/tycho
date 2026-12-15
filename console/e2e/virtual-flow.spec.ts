@@ -86,7 +86,8 @@ try {
     ledgerInit.queueTask(id, USER);
     if (i === 0) firstAttnId = id;
     const t = now - (i + 2) * MIN;
-    if (i < 4) {
+    // Keep more than 50 lanes inside the one-hour zoom, even before the SSE insertion.
+    if (i < 52) {
       const run = ledgerInit.createRun(id, {
         login,
         machine,
@@ -425,7 +426,7 @@ test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic h
     await expect(pendingBtn).toBeVisible({ timeout: 5000 });
     await pendingBtn.click();
     await expect(page.getByText('SSE实时置顶待确认项 NEW-00')).toBeVisible();
-    await page.waitForTimeout(100);
+    await expect(page.locator('[data-slot="v1-work-attention"] [data-index="1"] [data-slot="v1-inline-stream"]')).toBeVisible();
     const heightsAfterSse = await page.evaluate(() => {
       const sec = document.querySelector<HTMLElement>('[data-slot="v1-work-attention"]')!;
       const idx0 = sec.querySelector<HTMLElement>('[data-index="0"]');
@@ -475,7 +476,6 @@ test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic h
     await loadMoreBtn.click();
     await expect(loadMoreBtn).toHaveCount(0);
     await page.locator(workScrollSel).evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    await page.waitForTimeout(100);
     await expect(page.getByText('冷历史 H-64')).toBeVisible();
     const histProbe = await probeViewportGeometry(page, workScrollSel, '[data-slot="v1-work-row"]');
     expect(histProbe.ok).toBe(true);
@@ -516,7 +516,7 @@ test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic h
     expect(activeAfterEsc).toBe(activeBeforeOpen);
 
     // -------------------------------------------------------------------------
-    // 6. Swimlanes (>140 rows) virtualization + real page.goBack() / page.goForward() + filter & focus restore
+    // 6. Swimlanes virtualization + real page.goBack() / page.goForward() + filter & focus restore
     // -------------------------------------------------------------------------
     await page.goto(`${stage.url}/#/dispatch?view=timeline&agent=${stage.projectId}&window=48h`);
     const laneScrollSel = '[data-slot="v1-timeline-panel"] .overflow-auto';
@@ -526,14 +526,26 @@ test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic h
     expect(initialMountedLanes).toBeLessThan(45);
 
     const laneMaxScroll = await page.locator(laneScrollSel).evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(laneMaxScroll).toBeGreaterThan(1000);
     for (const frac of [0.5, 1, 0]) {
       await page.locator(laneScrollSel).evaluate((el, y) => { el.scrollTop = y; }, Math.round(laneMaxScroll * frac));
-      await page.waitForTimeout(60);
+      if (frac === 1) await expect(page.locator('.execution-lane-row').last()).toBeInViewport({ ratio: 0.95 });
+      if (frac === 0) await expect(page.locator('.execution-lane-row').first()).toBeInViewport({ ratio: 0.95 });
+      await expect.poll(async () => (await probeViewportGeometry(page, laneScrollSel, '.execution-lane-row')).ok).toBe(true);
       const lp = await probeViewportGeometry(page, laneScrollSel, '.execution-lane-row');
       expect(lp.overlaps).toEqual([]);
       expect(lp.gapPx).toBeLessThanOrEqual(44);
       expect(lp.visibleCount).toBeGreaterThan(0);
     }
+
+    // The time ruler must not cover the first row after keyboard or anchor navigation.
+    const laneLabel = page.locator('.execution-lane-row .lane-label').first();
+    await laneLabel.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    await expect.poll(() => laneLabel.evaluate(el => {
+      const ruler = document.querySelector('.execution-ruler')!.getBoundingClientRect();
+      const row = el.getBoundingClientRect();
+      return row.top >= ruler.bottom - 1 && el.contains(document.elementFromPoint(row.left + row.width / 2, row.top + 3));
+    })).toBe(true);
 
     // Real browser Back / Forward from Swimlanes run bar click:
     const liveRunBar = page.locator('.execution-round-btn').first();
@@ -561,6 +573,25 @@ test('real-browser VirtualFlowRows audit: multi-section shared scroll, dynamic h
     // 7. 390px mobile viewport: zero horizontal overflow & virtual scroll health
     // -------------------------------------------------------------------------
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${stage.url}/#/dispatch?view=timeline&agent=${stage.projectId}`);
+    const zoom = page.locator('[data-slot="v1-timeline-panel"] header button');
+    await expect(zoom.first()).toBeVisible();
+    expect(await zoom.evaluateAll(buttons => buttons.every(b => b.clientHeight >= 40 && b.clientWidth >= 40))).toBe(true);
+
+    await page.goto(`${stage.url}/#/dispatch?view=list&agent=${stage.projectId}`);
+    const row = page.locator('[data-slot="v1-dispatch-row"]').first();
+    await expect(row).toBeVisible();
+    expect(await row.locator('[data-task-open] span[title]').first().evaluate(title => title.clientWidth)).toBeGreaterThan(200);
+    expect(await row.locator('button').evaluateAll(buttons => buttons.every(b => {
+      const r = b.getBoundingClientRect();
+      return r.width >= 40 && r.height >= 40;
+    }))).toBe(true);
+    await row.locator('[data-task-open]').click();
+    await expect(inspector).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(inspector).toHaveCount(0);
+    await expect(row.locator('[data-task-open]')).toBeFocused();
+
     await page.goto(`${stage.url}/#/agents/${stage.projectId}/work?view=list`);
     await expect(page.locator('[data-slot="v1-work-attention"] [data-slot="v1-work-row"]').first()).toBeVisible();
     await snap(page, 'vflow-work-mobile-390.png');
@@ -814,6 +845,31 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     await expect(page.getByText('端到端已完成机密归档任务')).toBeVisible();
     await expect(dlg).toHaveCount(0);
 
+    // Long histories must never squeeze the current status underneath the round strip.
+    await page.route('**/api/tasks/t-held-e2e', async route => {
+      const response = await route.fetch();
+      const runs = Array.from({ length: 100 }, (_, i) => ({
+        id: 'history-' + i, state: 'ended', executor: 'codex', task_id: heldTask.id,
+        created_at: nowIso, started_at: nowIso, ended_at: nowIso, exit_kind: 'completed',
+      }));
+      await route.fulfill({ response, json: { ...await response.json(), runs } });
+    }, { times: 1 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${baseUrl}/#/dispatch?view=list&task=t-held-e2e`);
+    const rounds = page.locator('[data-slot="v1-cockpit-rounds"]');
+    await expect(rounds.locator('[data-round-index]')).toHaveCount(100);
+    const enlarged = await page.addStyleTag({ content: '[data-slot=v1-thread-cockpit] * { font-size: 20px !important }' });
+    for (const font of [20, 0]) {
+      if (!font) await enlarged.evaluate(el => el.parentNode?.removeChild(el));
+      expect(await rounds.evaluate(el => {
+        const nav = el.getBoundingClientRect();
+        const identity = document.querySelector('[data-slot="v1-run-identity"]')!;
+        return [...identity.children].every(child => child.getBoundingClientRect().bottom <= nav.top + 1)
+          && el.scrollWidth > el.clientWidth;
+      })).toBe(true);
+    }
+    await page.reload();
+
     // 2. TaskDetailPane: open resume confirm -> 403 -> 200 re-auth stays closed; in-flight POST revoked + late 409 ignored; fresh WP1 409 CAS works.
     await page.goto(`${baseUrl}/#/dispatch?view=list&task=t-held-e2e`);
     const inspector = page.locator('[data-slot="v1-dispatch-inspector"]');
@@ -843,9 +899,10 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     const alertText = (await page.getByRole('alert').allTextContents()).join(' ');
     expect(alertText).not.toMatch(/取消|Abort/i);
 
+    const late = page.waitForResponse(r => r.url().endsWith('/t-held-e2e/resume') && r.status() === 409);
     releaseResumePost!(409, { error: '迟到冲突', code: 'MODEL_BATCH_CONFLICT' });
     releaseResumePost = null;
-    await page.waitForTimeout(100);
+    expect(await (await late).finished()).toBeNull();
 
     detailStatus = 200;
     emitSse({ domains: ['tasks'], project_id: 'p1' });

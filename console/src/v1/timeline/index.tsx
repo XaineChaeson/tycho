@@ -417,9 +417,9 @@ export function V1TimelinePanel({
         </div>
       </header>
       {!lanes.length ? complete && <V1Empty title={t(model.hasSpans ? 'v1.w2.noMatches' : 'w3b.work.empty')} /> : (
-        <div ref={scrollRef} className="execution-lanes-scroll min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
-          <div className="execution-lanes-body">
-            <div className="execution-lane execution-ruler sticky top-0 z-10 min-h-[var(--table-head-h)] border-b border-[var(--border-section)] bg-[var(--surface-subtle)] text-[11px] font-medium text-[var(--fg-secondary)]">
+        <div className="min-h-0 flex-1 overflow-x-auto">
+          <div className="execution-lanes-body flex h-full flex-col">
+            <div className="execution-lane execution-ruler shrink-0 overflow-hidden [scrollbar-gutter:stable] min-h-[var(--table-head-h)] border-b border-[var(--border-section)] bg-[var(--surface-subtle)] text-[11px] font-medium text-[var(--fg-secondary)]">
               <span className="lane-label lane-label-head pl-3">{t('proj.graph.ganttColWork')}</span>
               <div
                 ref={ruler}
@@ -468,40 +468,41 @@ export function V1TimelinePanel({
               <span className="pr-3 text-right">{t('proj.graph.traceRuntime')}</span>
             </div>
 
-            <div className="execution-lanes-rows relative" onPointerLeave={() => setHoveredId(null)}>
-              {/* Shared idle breaks, vertical dashed gridlines, and live NOW cursor aligned to the ruler column */}
-              <div aria-hidden="true" className="lane-grid-overlay execution-lane pointer-events-none absolute inset-0 z-0">
-                <span />
-                <div className="track relative h-full">
-                  {breaks}
-                  {tickFractions.map((fraction, i) => (
-                    <span
-                      key={i}
-                      className="lane-gridline"
-                      style={{ left: `${fraction * 100}%` }}
-                    />
-                  ))}
-                  {nowPct !== null && (
-                    <span
-                      data-slot="timeline-now-line"
-                      className="lane-now-line"
-                      style={{ left: `${nowPct}%` }}
-                    />
-                  )}
+            <div ref={scrollRef} className="execution-lanes-scroll min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
+              <div className="execution-lanes-rows relative" onPointerLeave={() => setHoveredId(null)}>
+                {/* Shared idle breaks, vertical dashed gridlines, and live NOW cursor aligned to the ruler column */}
+                <div aria-hidden="true" className="lane-grid-overlay execution-lane pointer-events-none absolute inset-0 z-0">
+                  <span />
+                  <div className="track relative h-full">
+                    {breaks}
+                    {tickFractions.map((fraction, i) => (
+                      <span
+                        key={i}
+                        className="lane-gridline"
+                        style={{ left: `${fraction * 100}%` }}
+                      />
+                    ))}
+                    {nowPct !== null && (
+                      <span
+                        data-slot="timeline-now-line"
+                        className="lane-now-line"
+                        style={{ left: `${nowPct}%` }}
+                      />
+                    )}
+                  </div>
+                  <span />
                 </div>
-                <span />
-              </div>
 
-              <VirtualFlowRows
-                items={lanes}
-                itemKey={(lane) => lane.task.id}
-                scrollRef={scrollRef}
-                estimateSize={() => 53}
-                scrollMargin={32}
-                initialWidth={1200}
-                unwrap
-                renderItem={renderLaneRow}
-              />
+                <VirtualFlowRows
+                  items={lanes}
+                  itemKey={(lane) => lane.task.id}
+                  scrollRef={scrollRef}
+                  estimateSize={() => 53}
+                  initialWidth={1200}
+                  unwrap
+                  renderItem={renderLaneRow}
+                />
+              </div>
             </div>
           </div>
         </div>
