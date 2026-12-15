@@ -45,7 +45,9 @@ Select a segment in Swimlanes or use R1 and R2 in the task header. Choose **Show
 
 **Dispatch brief and run inputs** shows the current revision first. Open the selected run’s frozen inputs for the original text if a summary is shortened or unavailable. Changing the model for a new follow-up leaves previous records intact.
 
-In **Dispatch Diagnostics**, check the selected run’s executor preference, actual executor and selection rule. A switch with no recorded reason is labeled accordingly. The next prediction and candidate list reflect current conditions. They cannot establish which accounts lacked permission or quota at the time.
+In **Diagnostics**, check the selected run’s executor preference, actual executor and selection rule. A switch with no recorded reason is labeled accordingly. The next prediction and candidate list reflect current conditions. They cannot establish which accounts lacked permission or quota at the time.
+
+Try **Recheck retries after the canary** in the [offline demo](/tycho/demo/?lang=en). The scheduled check in the header applies to the next run. Open R1 and choose **Show prompt** to see `retry-baseline.csv`. In **Diagnostics**, R1 preferred Codex and ran on Claude in dispatch order. The record does not say why the preference was bypassed. R2 has no instruction summary or selection rule. Its missing details stay unknown even when the current task has a goal.
 
 <span id="follow-up"></span>
 

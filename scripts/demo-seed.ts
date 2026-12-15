@@ -11,6 +11,7 @@ import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
+import { seedCanary } from './demo-history.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
 import { routerSubscriptions } from '../service/router-subscriptions.ts';
@@ -385,6 +386,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     await until(() => ledger.getTask(doneTask.id).state === 'ready', 'doneTask ready');
     ledger.acceptTask(doneTask.id, s('压测指标达标', "Load test met the latency target"), USER);
+    const canaryId = seedCanary(ledger, p1, work.id, primaryLogin, lang);
 
     // Child 3: RUNNING (cross-model independent review)
     // Review admission reads the capability from the node's latest poll.
@@ -765,18 +767,6 @@ status: draft
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 
-    ledger.transaction(() => {
-      const followup = ledger.createTask({
-        projectId: p1, parentId: work.id, loginId: primaryLogin.id,
-        title: s('复查灰度部署的重试率', 'Recheck retries after the canary'),
-        goal: s('比较灰度部署前后 30 分钟窗口的重试率。', 'Compare retry rates before and after the canary.'),
-        acceptance: s('提交两个窗口的测量结果。', 'Report the two measured windows.'),
-      }, USER);
-      ledger.queueTask(followup.id, USER);
-      ledger.scheduleWake(followup.id, new Date(nowDate.getTime() + 60 * 60_000), USER,
-        s('等灰度流量积累一小时后复查重试率', 'Recheck retries after an hour of canary traffic'));
-    });
-
     // Give the quota popover a real cooldown without inventing a usage window.
     ledger.restRouterLogin(secondaryLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
     const seedMap: Record<string, unknown> = { [`/api/projects/${p1}/files/${file.id}/raw`]: result };
@@ -803,7 +793,7 @@ status: draft
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;
     const allTaskIds = new Set<string>([
-      work.id, readyTask.id, doneTask.id, runTask.id, askTask.id,
+      work.id, readyTask.id, doneTask.id, runTask.id, askTask.id, canaryId,
       ...(tasksListing?.tasks ?? []).map((t) => t.id),
       ...(tasksListing?.children ?? []).map((t) => t.id),
     ]);
