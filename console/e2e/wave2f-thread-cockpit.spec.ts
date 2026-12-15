@@ -265,7 +265,8 @@ test('Wave 2F thread cockpit, Q&A input rendering, exception branches, dark mode
     await expect(inspector).toContainText('核查 srv47-210 夜间快照同步熔断告警');
     const heldBranch = cockpit.locator('[data-slot="v1-cockpit-branch"]');
     await expect(heldBranch).toHaveAttribute('data-branch-kind', 'held');
-    await expect(heldBranch).toContainText('已停住');
+    await expect(heldBranch).toContainText('已暂停');
+    await expect(heldBranch).toContainText('手动恢复后再派发');
     await expect(heldBranch).toContainText('连续 3 次节点心跳超时');
     await expect(heldBranch.getByRole('button', { name: '恢复执行' })).toBeVisible();
     await capture(desktop, '1920-cockpit-held-branch-after.png');

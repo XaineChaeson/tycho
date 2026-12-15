@@ -402,6 +402,13 @@ test('holds, verification and approval do not inherit a previous worker or expos
   expect(deriveTaskMicroProjection(makeTask({ state: 'needs_verification' }), copy).stage).toContain('核实');
 });
 
+test('a manual pause keeps a safe explanation without exposing process diagnostics', () => {
+  const paused = makeTask({ state: 'held', hold_kind: 'owner_paused', reason: '等夜间备份结束' });
+  const branch = (reason: string) => deriveThreadLifecycle({ ...paused, reason }, [], undefined, copy).branch;
+  expect(branch('等夜间备份结束')?.reason).toContain('等夜间备份结束');
+  expect(branch('Error: /private/key token=secret')?.reason).toBe('手动恢复后再派发');
+});
+
 test('the deadline never implies execution, and queued backoff is distinct from a reservation', () => {
   const wake_at = new Date(NOW).toISOString();
   const task = makeTask({ state: 'waiting_timer', wake_at });

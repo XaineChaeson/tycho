@@ -221,6 +221,7 @@ export function deriveThreadLifecycle(
       openDiag: false,
     };
   } else if (task.state === 'held' && wait) {
+    const pauseReason = task.hold_kind === 'owner_paused' ? publicWaitText(task.reason) : null;
     activeStageId = hasRuns ? 'running' : 'queued';
     activeTone = wait.tone;
     blocked = true;
@@ -228,7 +229,7 @@ export function deriveThreadLifecycle(
       kind: 'held',
       anchorStage: activeStageId,
       title: wait.stage,
-      reason: wait.owner,
+      reason: pauseReason ? [wait.owner, pauseReason].join(' · ') : wait.owner,
       tone: activeTone,
       openApprovalId: openApproval?.id ?? null,
       reviewTaskId: null,
