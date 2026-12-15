@@ -5,6 +5,14 @@ description: "Start with the waiting reason on the affected task. Compare its se
 
 Start with the waiting reason on the affected task. Compare its selected login, machine and last run before changing anything.
 
+<span id="browser-tests"></span>
+
+## A repository browser check stops locally
+
+Revisions with `scripts/browser-preflight.ts` stop Console E2E and site browser checks by default on local machines. Run `npm run docs:check` for source consistency and check the PR’s isolated CI for Playwright Chromium results. Inspect scripts in older checkouts first, as they may start Edge automatically.
+
+Use Ego Lite in a separate task space for local web checks. Close only pages you opened. Use CUA Driver only for native controls or steps the web interface cannot complete. Stop on keychain, credential or permission prompts. Report missing tools and untested steps. Avoid downloads and personal profiles. Test a specific browser only when the user explicitly requests it for this run.
+
 <span id="step-host"></span>
 
 ## The host or its lead stopped

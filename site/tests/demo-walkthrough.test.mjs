@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright';
+import { launchBrowser } from '../scripts/browser.mjs';
 import { serve } from '../scripts/serve.mjs';
 
 test('The browser opens the independent review, original run report and scheduled wake in both languages', async t => {
+  const browser = await launchBrowser();
   const { url, close } = await serve(resolve(process.env.TYCHO_DOCS_CHECK_DIST ?? fileURLToPath(new URL('../dist', import.meta.url))));
-  const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
   try {
     for (const lang of ['en', 'zh']) {
       const page = await browser.newPage({viewport:{width:1440,height:900}});
@@ -73,6 +73,10 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));
+      await page.setViewportSize(viewport);
       assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
       assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();

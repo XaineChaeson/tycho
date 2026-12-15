@@ -2561,7 +2561,7 @@ export function createHttp(options: HttpOptions) {
     return createEffectiveRouterReader({
       target: (project, lead, choice) => readRouter(project, lead, choice, true),
       project: ledger.getProject,
-      lead: ledger.findLead,
+      lead: ledger.findLeadRouting,
       globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
       toolCount: (projectId, leadId) => tools.namesFor?.({ projectId, leadId }, inventory).length ?? tools.names.length,
       placement: ledger.agentPlacement,

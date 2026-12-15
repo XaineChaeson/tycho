@@ -126,6 +126,12 @@ CREATE INDEX IF NOT EXISTS project_lead_by_project ON project_lead(project_id, s
 
 ---
 
+### 3.3 团队列表如何读账本
+
+`GET /api/projects/:id/leads` 默认列出活跃和休眠分管，`include_retired=1` 加上退役分管。每次响应为总控和每位列出的分管各统计一次任务状态、最近两个运行标题、开放审批和收到的消息。任务和消息同时匹配项目与负责人，总控绑定 SQL 空值。审批优先取自身归属，缺失时从任务补齐。总控要求项目匹配且没有分管，分管按全局唯一编号匹配，保留无项目和任务的审批。HTTP 单独调整待验收、待处理和项目暂停时的消息数。分管视图逐项选取公开字段。
+
+读取绑定、机器约束和默认来源时用 `findLeadRouting`。放置仍核项目归属。工具可见性和最终响应分别重读授权，不能沿用列表中的旧值。`effectiveProjectGrants` 在同项目使用显式覆盖（包括空数组），空值继承项目。动作策略另核项目和分管的交集，团队列表不授予执行权。
+
 ## 4. 分管负责人的完整生命周期
 
 ```mermaid
@@ -244,7 +250,7 @@ sequenceDiagram
 | 创建与退役分管 | 主人在项目页创建；总控可用 `propose_lead_retire` 提议退役 | ❌ | 退役需拍板 |
 | 派发与管理叶子任务 (`create_task` / `continue_task` / `conclude_thread` 等) | ✅（本项目全范围） | ✅（仅限自身 `lead_id` 名下） | 写操作自动打 `lead_id`，不可越界改其他分管任务 |
 | 独立决策自治 (`ask_user` 三档 + `answer_approval`) | ✅ | ✅（本方向 Worker 提问） | 统一进决策看板；审阅二次打回升级仍硬锁仅限主人 |
-| 项目动作授权 (`accept` / `integrate` / `release`) | 按项目 `grants` | 与项目 `grants` 取交集（`effectiveAgentGrants`），`internal` 回合再与冻结事件约束取交集 | 分管级只能收窄不能越过项目授权，例如 `告警值守` 可关闭 `release` |
+| 动作策略（合入与发布） | 按项目 `grants` | 与项目动作授权取交集（`effectiveActionGrants`），`internal` 回合再与冻结事件约束取交集 | 分管级只能收窄不能越过项目授权，例如 `告警值守` 可关闭 `release` |
 | 分管暂停与代次 (`paused_at` / `pause_epoch`) | 项目暂停覆盖全部分管 | `setLeadPaused` 在同事务写入 `paused_at` 并单调递增 `pause_epoch` | 已暂停分管自动从取活、插话与派发排除，旧暂停代次令牌在 `createRun` / `rehostRun` / `Runner.launch` 前失效 |
 | 权限域隔离与插话 | 同权限域内可插话 | 整批来源按 `external > owner > internal` 合并，跨权限域插话拒绝并另建隔离上下文 | 避免外部来件污染主人或内部活跃上下文 |
 | Wiki 与文件读写 (`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`) | 全项目范围 | 与本项目同一个 Wiki 授权；`wiki_prefixes_json` 的路径前缀只把这些页面排在前面，不缩小可读范围 | 让本方向的页面先排、先占预算，避免无关条线撑爆上下文 |

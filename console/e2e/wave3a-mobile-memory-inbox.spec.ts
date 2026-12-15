@@ -12,7 +12,7 @@ import './wiki-link-title-cases';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
 test('mobile Wiki dedicates the reading surface to the page and keeps directory state, inbox agent filter is reachable', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3A_STAGE: '0' }, stdio: ['pipe', 'pipe', 'inherit'],
   });

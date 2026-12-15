@@ -243,7 +243,10 @@ export function ThreadCockpit({
         <section
           data-slot="v1-cockpit-lifecycle"
           aria-label={copy('cockpit.trackAria')}
-          className="flex flex-none flex-col gap-1 border-b border-[var(--border-subtle)] px-3.5 py-1"
+          className={cn(
+            'flex flex-none flex-col border-b border-[var(--border-subtle)] px-3.5',
+            livePulse ? 'gap-0.5 py-0.5' : 'gap-1 py-1',
+          )}
         >
           <ol role="list" data-slot="v1-cockpit-track" className="v1-lifecycle-track">
             {lifecycle.stages.map((stage, index) => (
@@ -270,10 +273,10 @@ export function ThreadCockpit({
           </ol>
 
           {/* Live Ball Ownership line (preserves `data-slot="v1-run-identity"` with executor/machine info) */}
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[11px] leading-4 @min-[430px]/inspector:flex-nowrap">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[11px] leading-[1.4]">
             <div
               data-slot="v1-run-identity"
-              className="flex min-w-0 items-center gap-1.5 tabular-nums @min-[430px]/inspector:flex-1"
+              className="flex min-w-0 flex-auto flex-wrap items-center gap-x-1.5 tabular-nums"
             >
               <span
                 className={cn('size-1.5 flex-none rounded-full', BALL_DOT_CLASS[ballOwner.tone])}
@@ -303,7 +306,7 @@ export function ThreadCockpit({
               ) : null}
             </div>
 
-            {/* Round & Rework Loop capsules sit cleanly right-aligned on the Band 1 ownership row */}
+            {/* Wrap the whole strip before shrinking the status to make room for a long history. */}
             {roundLoop.length > 0 ? (
               <RoundLoopBar
                 entries={roundLoop}
@@ -575,7 +578,7 @@ function RoundLoopBar({
       role="group"
       data-slot="v1-cockpit-rounds"
       aria-label={copy('round.groupAria')}
-      className="flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto @min-[430px]/inspector:shrink-0"
+      className="flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto"
     >
       {entries.map((entry, idx) => (
         <div key={entry.kind === 'run' ? entry.run.id : `rev:${entry.id}`} className="flex flex-none items-center gap-0.5">

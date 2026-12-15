@@ -184,6 +184,13 @@ test('hot SQL queries use covering/targeted indexes and never full-scan run, cha
       forbiddenScan: /\bSCAN change\b/,
     },
     {
+      name: 'reportsOfRuns(runIds)',
+      sql: `SELECT * FROM change WHERE action = ? AND run_id IN (?, ?) ORDER BY seq`,
+      params: ['run.report', ...runIds.slice(0, 2)],
+      expectedIndex: 'change_by_run_action_seq',
+      forbiddenScan: /\bSCAN change\b/,
+    },
+    {
       name: 'router_call by project',
       sql: `SELECT * FROM router_call WHERE project_id = ? ORDER BY id DESC LIMIT 10`,
       params: [projectId],
@@ -544,10 +551,28 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
   resetCounters();
   const overviewRes = await get('/api/overview');
   assert.equal(overviewRes.status, 200);
-  const overviewBody = await overviewRes.json() as { moving: { latest_run: { executor: string | null } | null }[] };
+  const overviewBody = await overviewRes.json() as { moving: { id: string; latest_run: { executor: string | null } | null }[] };
   assert.equal(overviewBody.moving.length, 15);
   assert.ok(overviewBody.moving.every((work) => work.latest_run?.executor === 'claude'));
   assert.equal(listRunsCalls, 0, '/api/overview must not call listRuns (SELECT * FROM run)');
+
+  // 5. GET /api/tasks/:id: zero per-run placementOf or runReport calls (batched via placementsOf/reportsOfRuns).
+  let placementOfCalls = 0;
+  let runReportCalls = 0;
+  const origPlacementOf = ledger.placementOf;
+  const origRunReport = ledger.runReport;
+  ledger.placementOf = ((...args: Parameters<typeof origPlacementOf>) => {
+    placementOfCalls += 1;
+    return origPlacementOf(...args);
+  }) as typeof origPlacementOf;
+  ledger.runReport = ((...args: Parameters<typeof origRunReport>) => {
+    runReportCalls += 1;
+    return origRunReport(...args);
+  }) as typeof origRunReport;
+  const taskPageRes = await get(`/api/tasks/${overviewBody.moving[0]!.id}`);
+  assert.equal(taskPageRes.status, 200);
+  assert.equal(placementOfCalls, 0, '/api/tasks/:id must batch placements via placementsOf');
+  assert.equal(runReportCalls, 0, '/api/tasks/:id must batch reports via reportsOfRuns');
 });
 
 test('createStream coalesces bursts of changed signals into one frame without delaying live events', async (t) => {

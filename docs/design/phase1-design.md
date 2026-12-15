@@ -32,7 +32,7 @@ v4 相对 v3 的取舍原则：前两轮把很多“必须如实报告的不确�
 | Console 前端 | `console/` 下独立的 React + TypeScript + Vite 工程，使用 shadcn/ui（Tailwind、Radix）和 TanStack Query；有自己的 `package.json` 和构建步骤。服务提供 `console/dist/`；共用的文字与纯函数只放 `shared/`，服务端不 import `console/` |
 | 分发与安装 | 发布包加一行安装脚本，不走 npm；程序目录和数据目录分开（§2.1） |
 | 进程守护 | 开机自启，装在当前用户下、登录后启动、失败后重启：Windows 计划任务，Linux systemd 用户服务，macOS LaunchAgent（§2.1） |
-| 测试 | 服务端用 `node --test`；前端用 Vitest、Testing Library，浏览器冒烟用 Playwright 和本机 Edge；适配器契约测试用录制输出，崩溃注入覆盖 §11 |
+| 测试 | 服务端用 `node --test`；前端用 Vitest、Testing Library，浏览器冒烟由隔离 CI 用 Playwright Chromium 跑，本机视觉验收用 Ego Lite；适配器契约测试用录制输出，崩溃注入覆盖 §11 |
 | 仓库 | 单仓库：`service/ console/ shared/ adapters/ runner/ channels/ cli/ install/ scripts/ tests/ docs/` |
 
 部署：
