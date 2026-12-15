@@ -27,7 +27,10 @@ test('F53 isolated combination of read-only previews, rotation and rollback spac
   execFileSync('tar', ['-xf', archive, '-C', dir]);
   const run = (...args: string[]) => {
     try {
-      const result = execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8', stdio: ['ignore','pipe','pipe'], maxBuffer: 10_000_000 });
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const result = execFileSync(process.execPath, args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore','pipe','pipe'], maxBuffer: 10_000_000 });
+      if (!result.includes(args[0] === '--test' ? 'pass ' : 'scenarios 648')) throw new Error('没有测试结果 ' + result.slice(-500));
       t.diagnostic('F53 combined ' + result.slice(-420));
     } catch (e) {
       const err = e as { stdout: string; stderr: string };

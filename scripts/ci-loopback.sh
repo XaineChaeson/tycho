@@ -10,7 +10,13 @@ trap 'rm -rf -- "$sandbox"' EXIT
 mkdir -p "$sandbox"/{home,tmp,data,prefix}
 # Only fixed system commands run as root. The workspace command and its environment
 # are separate arguments passed through to env after dropping privileges.
-sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+# Server tests inspect the service user's open descriptors. Never inspect unrelated
+# runner processes or require access to their descriptors.
+isolation=(--net)
+if [[ ${1:-} == npm && ${2:-} == test ]]; then
+  isolation+=(--pid --fork --mount-proc)
+fi
+sudo -n /usr/bin/unshare "${isolation[@]}" -- /bin/sh -ec '
   /usr/sbin/ip link set dev lo up
   test "$(/usr/sbin/ip -o link show | /usr/bin/cut -d: -f2)" = " lo"
   uid=$1 gid=$2
