@@ -8,6 +8,8 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 [v1.7.1](https://xainechaeson.github.io/tycho/zh/notes/releases/#v171) 打开任务列表和长线程详情时，主机会减少重复查询。从 v1.7.0 升级无需迁移账本，桌面端继续使用 0.2.6。
 
+[受管升级](https://xainechaeson.github.io/tycho/zh/how/operate-host/#patch-171)无需等所有项目空闲。主机重启时，独立看管的任务继续执行，节点分别跟版。请在原话题核对中断的输入和已提交操作。
+
 [v1.7.0](https://xainechaeson.github.io/tycho/zh/notes/releases/#v170) 聊天和任务会记住发送时的选择。桌面端 0.2.6 可单独授权本机执行。旧主机打不开新账本，从 v1.6.5 升级前请先[演练账本 71 → 72 迁移](https://xainechaeson.github.io/tycho/zh/how/operate-host/#step-system)。
 
 从 v1.5.0 升级前，请先看 [v1.6.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v160)，了解原聊天选模、账号切换和升级注意事项。
