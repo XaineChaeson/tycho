@@ -40,7 +40,7 @@
 - 进程锁归 `service/lock.ts`，保留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。见[进程锁](docs/design/phase1-design.md)。
 
 - **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。根版本只写主次，正式工作流用 `--build` 传补丁号。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。v1.7.0 从正式 v71 升至 v72，先验离线副本，部署须显式授权迁移。回退先保全新库，差异不明只对账。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
-- **主线只合 PR。** 受管树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
+- **主线只合 PR。** 受管树原分支提交，`git push origin HEAD:refs/heads/<远端分支>` 开 PR，回执报远端分支与全提交；跨分支续跑认同源绑定、双向登记、租约与新分支证，只快进改 HEAD，缺证留现场。目录原地交付。PR 形状/仓配归 `shared/pull-request.ts`。全 PR/MR+全 SHA 且仓配/无源 `landing_json` 纯远端合入空目录免检出免锁，保源标识、删改/错仓/撤权拒、单次结算与 GitHub 令牌隔离，无源不借默认源。旧 bundle 不建扫。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - shared/tiers.ts 定义轻量 light、标准 standard（任务默认）。逐档继承，缺轻量取标准。话题与任务选模按版本提交，冲突留草稿与附件，受理冻结输入、建轮核批次。过程按尝试隔离，先收尾再发终稿。[会话](docs/design/ledger-v72.md)

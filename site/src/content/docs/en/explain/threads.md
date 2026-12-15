@@ -27,6 +27,15 @@ If a Worker switched branches, the node checks the task, authorization, worktree
 
 For a pre-existing branch, divergent history, uncommitted work, missing evidence from an older node or Git without `symref-update`, check the source preparation message. Preserve both tips and files, wait for the old process to exit and verify ownership before manual recovery. Legacy checkouts and project folders keep their original paths.
 
+### Pure-remote PR and MR merges
+
+When an accepted task is merged through `integrate_task` or the Console merge action, Tycho checks whether the landing child task is structurally provable as a pure-remote merge: an immutable `landing_json` record with a full GitHub PR or GitLab MR URL, a full 40- or 64-character commit SHA, and either no pinned source or a pinned repository matching that PR/MR URL.
+
+- **No local checkout or worktree lock.** Eligible pure-remote merge runs omit local repository checkout and run in the task’s empty directory using `gh pr merge … --match-head-commit <sha>` or `glab mr merge … --sha <sha>`, so an active worktree or clone lock on another task does not block merging.
+- **Identity, source, and grant checks stay enforced.** The child task keeps its parent’s repository identity (and never falls back to the project’s default source when the parent had none). Tycho rejects mismatched repositories, removed or modified pinned sources, and revoked integration grants both at creation and before launch, and scopes host-managed GitHub tokens strictly to matching `github.com` PRs so they never leak to GitLab runs.
+- **Tasks needing a local tree stay unchanged.** Ordinary tasks, independent reviews, folder-source landings (which stay on their pinned machine and directory), abbreviated SHAs, and unverifiable SSH host aliases keep their existing checkout and worktree behavior—Tycho never guesses from natural language.
+- **Single verified settlement.** Head-mismatch refusals, missing or non-hex commit receipts, and unknown outcomes hold the landing task without marking the parent merged. Only a verified merge commit records parent integration and fires the merged event and owner push once.
+
 <span id="step-ledger"></span>
 
 ## Return to the recorded run

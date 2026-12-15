@@ -48,7 +48,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 Host 升级中断后，先按同一次尝试核对安装进度。兼容的 macOS 本地看守可以在 Worker 运行时切换客户端，其他环境等任务结束再换版。
 
-在 Tycho 托管的 `tycho/thread/…` 分支上直接提交，用 `git push origin HEAD:refs/heads/<远端分支>` 交付 PR。回执写远端分支和完整提交号，后续轮次沿用原工作树。[了解线程续跑](https://xainechaeson.github.io/tycho/zh/explain/threads/)
+在 Tycho 托管的 `tycho/thread/…` 分支上直接提交，用 `git push origin HEAD:refs/heads/<远端分支>` 交付 PR。回执写远端分支和完整提交号，后续轮次沿用原工作树。已验收任务的纯远端 GitHub PR / GitLab MR 合入子任务在具备完整 PR/MR 网址、完整提交号且与绑定仓库一致（或父任务无来源）时，直接在空任务目录运行，免去本地检出和工作树锁等待，同时保留项目仓库身份、来源与错仓校验、原机/登录/算力池约束以及派发前撤权复核；目录来源和需要本地树的任务仍走原有工作树。[了解线程续跑](https://xainechaeson.github.io/tycho/zh/explain/threads/)
 
 任务固定到具体的机器登记。同名新机需要重新核实。执行器权限未确认时，请核对账号设置和目标机器的实际权限。已经排队的输入保留受理时的选择。升级前先按[运维手册](docs/guide/operations.md)演练离线副本，保留升级后的新增记录。
 

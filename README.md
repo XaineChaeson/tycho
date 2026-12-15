@@ -46,7 +46,7 @@ Release maintainers can authorize one exact main commit for publication or publi
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
 
-On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
+On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. When a landing task merges an accepted GitHub PR or GitLab MR with a full PR/MR URL, a full commit SHA, and a matching bound repository (or no source), Tycho runs it in an empty task directory without checking out a local worktree or waiting on worktree locks, while keeping repository identity, source validation, placement constraints, and grant rechecks. Folder sources and tasks needing a local tree keep their original checkouts. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 
 Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. If executor permissions are unconfirmed, check the account settings and the permissions on the target machine. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
 
