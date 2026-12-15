@@ -27,6 +27,7 @@ import {
   purgeRevokedQueryData,
   selectScopedTasks,
   summarizeTaskFacts,
+  useExecutionPipeline,
 } from './execution-tasks';
 import { useTaskQuickAction } from './execution-shared';
 
@@ -148,6 +149,33 @@ function baselineGlobalPipeline(
 afterEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute('data-ui');
+});
+
+test('changing only the view or inspector reuses the scoped snapshot, changing the date or source does not', () => {
+  const client = new QueryClient();
+  const tasks = Array.from({ length: 1200 }, (_, i) => makeTask(String(i)));
+  const filterPredicate = vi.fn(() => true);
+  const { result, rerender } = renderHook(({ search, rows }) => useExecutionPipeline({
+    params: new URLSearchParams(search), setParams: vi.fn(), hasListing: true, hasBaseError: false,
+    baseSources: [rows], filterKeySuffix: '', filterPredicate, groupListTasks: true,
+    ended: { project: '', lead: '', allowEnded: false, hasNarrowFilter: false },
+  }), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    initialProps: { search: 'view=timeline', rows: tasks },
+  });
+  const visible = result.current.stable.visibleTasks;
+  expect(visible).toHaveLength(1200);
+  filterPredicate.mockClear();
+  rerender({ search: 'view=list', rows: tasks });
+  rerender({ search: 'view=list&task=1', rows: tasks });
+  expect(filterPredicate.mock.calls.length).toBe(0);
+  expect(result.current.stable.visibleTasks).toBe(visible);
+  expect(result.current.selectedTaskSummary).toBe(tasks[1]);
+  rerender({ search: 'view=list&to=2000-01-01', rows: tasks });
+  expect(result.current.listTasks).toHaveLength(0);
+  rerender({ search: 'view=list', rows: tasks });
+  rerender({ search: 'view=list', rows: tasks.slice(1) });
+  expect(result.current.listTasks).toHaveLength(1199);
 });
 
 describe('same-tree baseline vs candidate equivalence across all 3 dispatch views', () => {
@@ -818,7 +846,7 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
           return { tasks: [task], children: [] };
         }
         if (call.path === '/api/tasks/t-det-sec') {
-          if (detailStatus === 403) throw refusal('该任务详情已撤销访问权限', 403);
+          if (detailStatus === 403) throw refusal('该任务详情已撤销访问权限 /private/token=secret', 403);
           return makeTaskPage(task, '仅授权可见的详情正文');
         }
         return undefined;
@@ -833,7 +861,8 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
       detailStatus = 403;
       await act(async () => shellStream().emit('changed', {}));
 
-      await screen.findByText('该任务详情已撤销访问权限');
+      await screen.findByText('无权查看或操作此线程');
+      expect(screen.queryByText(/token=secret/)).not.toBeInTheDocument();
       expect(screen.queryByText('仅授权可见的详情正文')).not.toBeInTheDocument();
       expect(screen.queryByPlaceholderText(/补充|追问|输入/)).not.toBeInTheDocument();
       expect(document.querySelector('[data-slot="v1-dispatch-inspector"]')).toBeNull();
@@ -1118,7 +1147,7 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
       expect(screen.queryByText('敏感任务摘要正文')).not.toBeInTheDocument();
       expect(screen.queryByText('排队中的私密补充')).not.toBeInTheDocument();
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent('访问权限已撤销');
+    expect(await screen.findByRole('alert')).toHaveTextContent('无权查看或操作此线程');
   });
 
   test('Agent Worklines archive confirmation clears old title/error on 403/401 SSE refresh, blocks stale POST, ignores re-auth, and clears on scope switch', async () => {

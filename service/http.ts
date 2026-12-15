@@ -12,6 +12,7 @@ import { routerPreferences, validateProjectRouter, parseRouterForm, subscription
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
+import { createFollowRelease } from './http-follow-release.ts';
 import { HttpError, parseObject, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
@@ -433,7 +434,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'> & Partial<Pick<Machines, 'getIsolationTrust' | 'setIsolationTrust'>>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'followFacts' | 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -599,6 +600,7 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 }
 
 export function createHttp(options: HttpOptions) {
+  const followRelease = createFollowRelease(options);
   const library = createLibrary(options.ledger);
   const probe = createProviderProbe(options);
   // What the chat box may offer for a project, and the server's own reading of a posted
@@ -4018,7 +4020,7 @@ export function createHttp(options: HttpOptions) {
         skill_projection: nativeSkillCounts(options.nodes.reportedSkills?.(machine.id)?.native),
         // What version it runs and what it is doing about being behind this host (§1.4).
         // Null: a client too old to report it.
-        release: options.nodes.reportedRelease(machine.id),
+        release: options.nodes.reportedRelease(machine.id), release_check: followRelease.ticket(machine),
         capabilities: options.nodes.reportedCapabilities?.(machine.id) ?? null,
         isolation: options.nodes.reportedIsolation?.(machine.id) ?? null,
         isolation_trust: machine.externalIsolationTrust ?? null,
@@ -4623,17 +4625,10 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.get(id);
     if (!machine) throw new HttpError(404, `机器不存在：${id}`);
     if (!options.nodes.send) throw new HttpError(503, '这个服务不支持远程移交 systemd 托管');
-    if (!options.nodes.connected(machine.id)) {
-      throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法移交 systemd 托管`);
-    }
-    if (machine.ephemeral) {
-      throw new HttpError(409, `机器 ${machine.id} 是临时节点，不支持移交常驻 systemd 托管`);
-    }
-    if (machine.transport === 'ssh_bridge') {
-      throw new HttpError(409, `机器 ${machine.id} 是 SSH 桥接节点，不支持移交本地 systemd 托管`);
-    }
-    const sm = options.nodes.reportedServiceManager(machine.id);
-    const nodeService = sm?.services.find((service) => service.role === 'node');
+    if (!options.nodes.connected(machine.id)) throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法移交 systemd 托管`);
+    if (machine.ephemeral) throw new HttpError(409, `机器 ${machine.id} 是临时节点，不支持移交常驻 systemd 托管`);
+    if (machine.transport === 'ssh_bridge') throw new HttpError(409, `机器 ${machine.id} 是 SSH 桥接节点，不支持移交本地 systemd 托管`);
+    const nodeService = options.nodes.reportedServiceManager(machine.id)?.services.find((service) => service.role === 'node');
     if (!nodeService) {
       throw new HttpError(409, `机器 ${machine.id} 尚未上报节点系统服务状态，暂无法移交 systemd 托管`);
     }
@@ -5682,6 +5677,11 @@ export function createHttp(options: HttpOptions) {
     ...executorRepairRoutes(options, repairs, readJson),
     { method: 'DELETE', path: '/api/invites/:id', outside: true, handle: revokeInvite },
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
+    { method: 'POST', path: '/api/machines/:id/follow-release', outside: true, handle: async ({ request, response, params }) => {
+      const body = await readJson(request);
+      requireSteady('立即跟版');
+      sendJson(response, 202, await followRelease.request(accountId(params[0]!), body));
+    } },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
     ...machineReplacementRoutes({ auth, deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings, desktopDevices: options.desktopDevices, onDeviceRevoked }),

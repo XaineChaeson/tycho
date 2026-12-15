@@ -5,11 +5,12 @@
 //   `waiting_timer` / `needs_verification`) beneath the blocked stage without overwriting the rail.
 // - Live ball ownership, real-time execution pulse, round/rework loop capsules, deliverable anchors,
 //   and compact overview micro-projections shared across Agent Work, Companion Rail, and Dispatch List.
-import { lostLine, queuedWaitReason, taskLine } from '@shared/labels.ts';
+import { taskWait, publicWaitText, nodeWaitTargets } from './task-wait';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import {
   isTaskDelegatedReady,
   isTaskInReview,
+  isTaskState,
   isTaskReadyForOwner,
   isTaskReviewHeld,
   isTerminalTaskState,
@@ -110,6 +111,7 @@ export interface DeliverableAnchorModel {
 
 export interface TaskMicroProjection {
   stage: string;
+  appointment?: { time: string; actor: string; reason: string };
   owner: string | null;
   tone: CockpitTone;
 }
@@ -151,13 +153,6 @@ function hasLandingStage(task: Task, runs: readonly Run[], detail?: TaskPage): b
   });
 }
 
-function cleanReason(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return humanizeDisplayPath(trimmed);
-}
-
 export function deriveThreadLifecycle(
   task: Task,
   runs: readonly Run[],
@@ -178,6 +173,7 @@ export function deriveThreadLifecycle(
   const reviewHeld = isTaskReviewHeld(task);
   const land = detail?.landable ?? null;
   const hasRuns = runs.length > 0 || Boolean(task.latest_run || task.run_spans?.length);
+  const wait = taskWait(task, copy, nowMs);
   const openApproval = detail?.approvals?.find((card) => card.state === 'open') ?? null;
 
   let activeStageId: LifecycleStageId = 'queued';
@@ -201,7 +197,7 @@ export function deriveThreadLifecycle(
       kind: 'abandoned',
       anchorStage: activeStageId,
       title: copy('branch.abandoned'),
-      reason: cleanReason(task.reason) ?? cleanReason(taskLine(task, nowMs)),
+      reason: publicWaitText(task.reason),
       tone: 'ended',
       openApprovalId: null,
       reviewTaskId: null,
@@ -217,27 +213,27 @@ export function deriveThreadLifecycle(
       kind: 'waiting_person',
       anchorStage: activeStageId,
       title: copy('branch.waiting_person'),
-      reason: cleanReason(firstQuestion ?? task.reason ?? taskLine(task, nowMs)),
+      reason: publicWaitText(firstQuestion ?? task.reason),
       tone: 'waiting',
       openApprovalId: openApproval?.id ?? null,
       reviewTaskId: null,
-      canResume: !openApproval,
+      canResume: !openApproval && !!detail,
       openDiag: false,
     };
-  } else if (task.state === 'held') {
+  } else if (task.state === 'held' && wait) {
+    const pauseReason = task.hold_kind === 'owner_paused' ? publicWaitText(task.reason) : null;
     activeStageId = hasRuns ? 'running' : 'queued';
-    const isBreaker = Boolean(task.reason && /breaker_open|BREAKER_OPEN|auth|熔断/i.test(task.reason)); // i18n-ignore
-    activeTone = isBreaker ? 'failed' : 'waiting';
+    activeTone = wait.tone;
     blocked = true;
     branch = {
       kind: 'held',
       anchorStage: activeStageId,
-      title: copy('branch.held'),
-      reason: cleanReason(task.reason) ?? cleanReason(taskLine(task, nowMs)),
+      title: wait.stage,
+      reason: pauseReason ? [wait.owner, pauseReason].join(' · ') : wait.owner,
       tone: activeTone,
-      openApprovalId: null,
+      openApprovalId: openApproval?.id ?? null,
       reviewTaskId: null,
-      canResume: true,
+      canResume: !openApproval,
       openDiag: false,
     };
   } else if (task.state === 'ready') {
@@ -250,7 +246,7 @@ export function deriveThreadLifecycle(
         kind: 'review_held',
         anchorStage: 'review',
         title: copy('branch.review_held'),
-        reason: cleanReason(gate?.review_reason ?? gate?.message ?? task.accept_blocked),
+        reason: publicWaitText(gate?.review_reason ?? gate?.message ?? task.accept_blocked),
         tone: 'waiting',
         openApprovalId: null,
         reviewTaskId: task.active_review ?? gate?.review_task_id ?? detail?.review?.reviews.at(-1)?.id ?? null,
@@ -267,56 +263,23 @@ export function deriveThreadLifecycle(
   } else if (task.state === 'running' || task.state === 'stopping') {
     activeStageId = 'running';
     activeTone = 'running';
-  } else if (task.state === 'needs_verification') {
-    activeStageId = 'running';
-    activeTone = 'waiting';
+  } else if (wait && (task.state === 'needs_verification' || task.state === 'waiting_timer'
+    || (task.state === 'queued' && wait.tone !== 'ended'))) {
+    const queued = task.state === 'queued';
+    activeStageId = queued || (!hasRuns && task.state === 'waiting_timer') ? 'queued' : 'running';
+    activeTone = wait.tone;
     blocked = true;
     branch = {
-      kind: 'needs_verification',
-      anchorStage: 'running',
-      title: copy('branch.needs_verification'),
-      reason: cleanReason(lostLine(task.lost, nowMs) ?? task.reason),
-      tone: 'waiting',
-      openApprovalId: null,
-      reviewTaskId: null,
-      canResume: false,
-      openDiag: false,
-    };
-  } else if (task.state === 'waiting_timer') {
-    activeStageId = hasRuns ? 'running' : 'queued';
-    activeTone = 'waiting';
-    blocked = true;
-    branch = {
-      kind: 'waiting_timer',
+      kind: queued ? 'queued_blocked' : task.state === 'waiting_timer' ? 'waiting_timer' : 'needs_verification',
       anchorStage: activeStageId,
-      title: copy('branch.waiting_timer'),
-      reason: cleanReason(taskLine(task, nowMs)),
-      tone: 'waiting',
+      title: wait.stage,
+      reason: wait.appointment ? [wait.appointment.time, wait.appointment.reason].join(' · ') : wait.owner,
+      tone: activeTone,
       openApprovalId: null,
       reviewTaskId: null,
       canResume: false,
-      openDiag: false,
+      openDiag: queued,
     };
-  } else {
-    // draft / queued
-    activeStageId = 'queued';
-    activeTone = 'running';
-    const waitReason = task.state === 'queued' ? cleanReason(queuedWaitReason(task, nowMs)) : null;
-    if (waitReason) {
-      blocked = true;
-      activeTone = 'waiting';
-      branch = {
-        kind: 'queued_blocked',
-        anchorStage: 'queued',
-        title: copy('branch.queued_blocked'),
-        reason: waitReason,
-        tone: 'waiting',
-        openApprovalId: null,
-        reviewTaskId: null,
-        canResume: false,
-        openDiag: true,
-      };
-    }
   }
 
   const activeIdx = Math.max(0, stageIds.indexOf(activeStageId));
@@ -328,7 +291,7 @@ export function deriveThreadLifecycle(
       const terminalDone = id === 'done' && task.state === 'done';
       return {
         id,
-        label: copy(STAGE_KEY[id]),
+        label: wait?.appointment ? wait.stage : copy(STAGE_KEY[id]),
         status: terminalDone ? 'completed' : blocked ? 'blocked' : 'active',
         tone: terminalDone ? 'success' : activeTone,
       };
@@ -357,6 +320,9 @@ export function deriveBallOwner(
   copy: WorkCopyFn,
   nowMs = Date.now(),
 ): BallOwnershipModel {
+  if (!isTaskState(task.state)) {
+    return { label: copy('wait.unknownState'), detail: null, elapsed: null, tone: 'ended', reviewTaskId: null };
+  }
   const actorDetail = compactActorDetail(task, activeRun);
   const runElapsed = activeRun
     ? (activeRun.state === 'ended' && !activeRun.ended_at
@@ -375,55 +341,13 @@ export function deriveBallOwner(
     };
   }
 
-  if (task.state === 'queued' || task.state === 'draft') {
-    const preferExec = task.prefer?.executor;
-    return {
-      label: preferExec ? copy('ball.queuedPrefer', { executor: preferExec }) : copy('ball.queued'),
-      detail: actorDetail,
-      elapsed: null,
-      tone: task.waiting ? 'waiting' : 'running',
-      reviewTaskId: null,
-    };
-  }
-
-  if (task.state === 'waiting_person') {
-    return {
-      label: copy('ball.waitingPerson'),
-      detail: actorDetail,
-      elapsed,
-      tone: 'waiting',
-      reviewTaskId: null,
-    };
-  }
-
-  if (task.state === 'held') {
-    return {
-      label: copy('ball.held'),
-      detail: actorDetail,
-      elapsed,
-      tone: 'waiting',
-      reviewTaskId: null,
-    };
-  }
-
-  if (task.state === 'waiting_timer') {
-    return {
-      label: copy('ball.waitingTimer'),
-      detail: actorDetail,
-      elapsed: null,
-      tone: 'waiting',
-      reviewTaskId: null,
-    };
-  }
-
-  if (task.state === 'needs_verification') {
-    return {
-      label: copy('ball.verifying'),
-      detail: actorDetail,
-      elapsed,
-      tone: 'waiting',
-      reviewTaskId: null,
-    };
+  const wait = taskWait(task, copy, nowMs);
+  if (wait) {
+    const label = wait.appointment ? wait.appointment.actor
+      : task.state === 'waiting_person' ? copy('ball.waitingPerson')
+      : task.state === 'queued' && !nodeWaitTargets(task).length ? copy('ball.queued')
+      : wait.stage;
+    return { label, detail: null, elapsed: null, tone: wait.tone, reviewTaskId: null };
   }
 
   if (task.state === 'ready') {
@@ -458,7 +382,7 @@ export function deriveBallOwner(
       };
     }
     return {
-      label: copy('ball.ownerAccept'),
+      label: copy(isTaskReadyForOwner(task) ? 'ball.ownerAccept' : 'wait.unknownOwner'),
       detail: actorDetail,
       elapsed,
       tone: 'waiting',
@@ -726,30 +650,18 @@ export function deriveDeliverableAnchors(
   };
 }
 
-export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn): TaskMicroProjection {
+export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn, nowMs = Date.now()): TaskMicroProjection {
   const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
 
   if (task.state === 'running' || task.state === 'stopping') {
     return {
-      stage: copy('stage.running'),
+      stage: copy(task.state === 'stopping' ? 'wait.stopping' : 'stage.running'),
       owner: executor ?? copy('micro.worker'),
       tone: 'running',
     };
   }
-  if (task.state === 'waiting_person') {
-    return {
-      stage: copy('stage.running'),
-      owner: copy('micro.waitingPerson'),
-      tone: 'waiting',
-    };
-  }
-  if (task.state === 'held') {
-    return {
-      stage: copy('branch.held'),
-      owner: copy('micro.held'),
-      tone: 'waiting',
-    };
-  }
+  const wait = taskWait(task, copy, nowMs);
+  if (wait) return wait;
   if (task.state === 'ready') {
     if (isTaskReviewHeld(task)) {
       return {
@@ -775,29 +687,7 @@ export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn): TaskMic
     }
     return {
       stage: copy('stage.ready'),
-      owner: copy('micro.ownerAccept'),
-      tone: 'waiting',
-    };
-  }
-  if (task.state === 'queued' || task.state === 'draft') {
-    const reason = task.state === 'queued' ? cleanReason(queuedWaitReason(task)) : null;
-    return {
-      stage: copy('stage.queued'),
-      owner: reason ?? copy('micro.queued'),
-      tone: reason ? 'waiting' : 'ended',
-    };
-  }
-  if (task.state === 'waiting_timer') {
-    return {
-      stage: copy('stage.queued'),
-      owner: copy('micro.timer'),
-      tone: 'waiting',
-    };
-  }
-  if (task.state === 'needs_verification') {
-    return {
-      stage: copy('stage.running'),
-      owner: copy('micro.verifying'),
+      owner: copy(isTaskReadyForOwner(task) ? 'micro.ownerAccept' : 'wait.unknownOwner'),
       tone: 'waiting',
     };
   }
@@ -809,7 +699,7 @@ export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn): TaskMic
     };
   }
   return {
-    stage: copy('branch.abandoned'),
+    stage: copy(task.state === 'abandoned' ? 'branch.abandoned' : 'wait.unknownState'),
     owner: null,
     tone: 'ended',
   };
