@@ -34,7 +34,12 @@ test('desktop proof over HTTP dispatches to a separate CLI and unlink leaves it 
   await post('/api/desktop/device/link-existing', proof(action.ticket));
   assert.equal((await bind()).execution_state, 'ready');
   await post('/api/messages', { project_id: b.project, text: '在本机写入临时标记' });
-  await b.dispatch();
+  const delivery = await b.dispatch();
+  assert.deepEqual(delivery, b.preflight);
+  assert.equal(delivery.markers, 1);
+  assert.equal(delivery.runs, 1);
+  assert.equal(delivery.summary, '节点上这一轮跑完了');
+  assert.equal(JSON.stringify(delivery).includes(b.identity.id), false);
   await post('/api/desktop/device/disable');
   assert.equal((await bind()).execution_state, 'console_only');
   b.verify();

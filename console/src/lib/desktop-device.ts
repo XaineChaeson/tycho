@@ -329,6 +329,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
   };
 }
 
+const privateLabel = /[\\/]|[0-9a-hjkmnp-tv-z]{26}|[a-f0-9]{24,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i;
 export function safeName(value: string | null | undefined): string {
-  return value && !/[\\/]|[0-9a-hjkmnp-tv-z]{26}|[a-f0-9]{24,}/i.test(value) ? value : '';
+  return value && !privateLabel.test(value) ? value : '';
 }

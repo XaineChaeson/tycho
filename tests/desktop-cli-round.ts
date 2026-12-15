@@ -3,6 +3,7 @@
 import { nodeTestPath } from './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -83,19 +84,25 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
       const run = await until(() => ledger.listRuns(taskId).find(r => r.state === 'ended'), '回执落账', MACHINE_TABLE_MS);
       assert.equal(run.machine_id, machine.id);
       assert.equal(run.node_id, identity.id);
-      assert.equal(ledger.listRuns(taskId).length, 1);
+      const runs = ledger.listRuns(taskId).length;
+      assert.equal(runs, 1);
       assert.equal(run.exit_kind, 'completed');
-      assert.equal(JSON.parse(run.receipt_json!).summary, '节点上这一轮跑完了');
-      assert.equal(readExit(boxOf(nodeDir, `.tycho/tasks/${taskId}/runs/${run.id}`)), 0);
+      const summary: string = JSON.parse(run.receipt_json!).summary;
+      assert.equal(summary, '节点上这一轮跑完了');
+      const exit = readExit(boxOf(nodeDir, `.tycho/tasks/${taskId}/runs/${run.id}`));
+      assert.equal(exit, 0);
       assert.equal(existsSync(trace), true);
-      assert.equal(readFileSync(trace, 'utf8'), 'launch\n');
+      const marker = readFileSync(trace, 'utf8');
+      assert.equal(marker, 'launch\n');
       verify();
+      const target = createHash('sha256').update(run.node_id).digest('hex').slice(0, 12);
+      return { target, runs, markers: marker.trim().split('\n').length, exit, summary };
     };
     const preflight = ledger.createTask({ projectId: project, title: '独立节点预检', goal: '临时文件', loginId: 't1' }, USER);
     ledger.queueTask(preflight.id, USER);
-    await settle(preflight.id);
+    const first = await settle(preflight.id);
     writeFileSync(trace, '');
-    return { host, home, origin, project, identity, token, verify, stop, async dispatch() {
+    return { host, home, origin, project, identity, token, verify, stop, preflight: first, async dispatch() {
       const message = await until(() => ledger.listMessages({ limit: 10 }).find(m => m.text === '在本机写入临时标记'), '原设备消息', MACHINE_TABLE_MS);
       const result = await host.tools.call('create_task', { title: '本机核验', goal: message.text, run_on_origin: true },
         { actor: 'router', messageId: message.id }, { projectId: project });
@@ -103,7 +110,7 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
       const id = result.content[0]!.text.match(/任务已创建并排队：([0-9A-Z]+)/)![1]!;
       assert.equal(ledger.getTask(id).machine_uid, uid);
       assert.equal(ledger.getTask(id).origin_message_id, message.id);
-      await settle(id);
+      return settle(id);
     } };
   } catch (e) {
     await stop();

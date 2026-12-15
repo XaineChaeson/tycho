@@ -25,8 +25,8 @@ const counts = { downloads: 0, links: 0, joins: 0 };
 let app, target, login, project, settled = false;
 const path = '/' + randomBytes(16).toString('hex');
 const start = performance.now();
-function record(step) {
-  events.push({ step, ms: Math.round(performance.now() - start), ...counts });
+function record(step, evidence) {
+  events.push({ step, ms: Math.round(performance.now() - start), ...counts, evidence });
   writeFileSync(join(dest, 'native.json'), JSON.stringify(events, null, 2));
 }
 function capture(step) {
@@ -51,10 +51,10 @@ const proxy = createServer((req, res) => {
     return;
   }
   if (req.url === '/settled') return res.end(String(settled));
-  if (/^\/step\/(candidate|online|reconnected|sent|revoked|error)$/.test(req.url)) {
+  if (/^\/step\/(candidate|management|online|reconnected|chat|writable|submitting|sent|revoked|error)$/.test(req.url)) {
     const step = req.url.split('/').pop();
     record(step);
-    if (step === 'candidate' || step === 'sent') capture(step);
+    if (['candidate', 'management', 'sent', 'error'].includes(step)) capture(step);
     return res.end('ok');
   }
   if (req.url.startsWith('/api/desktop/runtime/')) {
@@ -80,7 +80,7 @@ let b;
 try {
   b = await desktopRound(dist, port => { target = port; return origin; });
   project = b.project;
-  record('cli-preflight-completed');
+  record('cli-preflight-completed', b.preflight);
   const before = counts.joins;
   login = b.host.auth.createLink().credential;
   writeFileSync(join(dist, 'probe.js'), `(async () => {
@@ -101,9 +101,17 @@ try {
       if (!window.__TYCHO_DESKTOP_SCAN__) throw Error('not installed');
       if (!sessionStorage.getItem('linked')) {
         (await wait(() => trigger('candidate'))).click();
-        const consent = await wait(() => el('dialog[open] [data-slot="link-existing"]:not(:disabled)'));
+        const consent = () => el('dialog[open] [data-slot="link-existing"]:not(:disabled)');
+        await wait(consent);
         await step('candidate');
-        consent.click();
+        (await wait(() => [...document.querySelectorAll('dialog[open] button')]
+          .find(b => /^(只聊天和管理|Chat and manage only)$/i.test(b.innerText.trim())))).click();
+        await wait(() => !el('dialog[open]') && trigger('candidate'));
+        const initial = (await (await fetch('/api/desktop/device')).json()).device;
+        if (initial.execution_opt_in || initial.machine_uid || initial.execution_state !== 'console_only') throw Error('management');
+        await step('management');
+        trigger('candidate').click();
+        (await wait(consent)).click();
         await wait(() => trigger('ready'));
         await step('online');
         sessionStorage.setItem('linked','1');
@@ -113,12 +121,21 @@ try {
       await wait(() => trigger('ready') && window.__TYCHO_DESKTOP_DEVICE_STATE__?.stage === 'ready');
       await step('reconnected');
       location.hash = '/agents/${project}/chat';
-      const box = await wait(() => el('[data-slot="v1-chat-composer"] textarea'));
+      const form = '[data-slot="v1-chat-composer"]';
+      await wait(() => el(form));
+      await step('chat');
+      // Chat renders before topic metadata and the live draft are attached. Input sent
+      // to the disabled field is discarded when the live draft takes over.
+      await wait(() => el('[data-slot="composer-origin-hint"][data-origin-state="ready"]'));
+      const box = await wait(() => el(form + ' [role="combobox"] textarea:enabled:not([readonly])'));
+      await step('writable');
+      box.focus();
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(box,'在本机写入临时标记');
       box.dispatchEvent(new Event('input',{bubbles:true}));
-      (await wait(() => [...el('[data-slot="v1-chat-composer"]').querySelectorAll('button:not(:disabled)')]
-        .find(b => /^(发送|Send)$/i.test(b.getAttribute('aria-label') || b.innerText.trim())))).click();
-      await wait(() => el('[data-slot="message-origin-badge"]'));
+      const send = await wait(() => el(form + ' button[type="submit"]:enabled'));
+      await step('submitting');
+      send.click();
+      await wait(() => el('[data-slot="message-origin-badge"][data-origin-state="ready"]'));
       await step('sent');
       while (await (await fetch('/settled',{cache:'no-store'})).text() !== 'true') await new Promise(r => setTimeout(r,200));
       const device = (await (await fetch('/api/desktop/device')).json()).device;
@@ -130,7 +147,8 @@ try {
     } catch { await step('error'); }
   })();`);
   const profile = join(b.home, '.tycho');
-  writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ server_url: origin + path }));
+  // Both hosted desktops can have a 1024x768 screen, including system bars.
+  writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ server_url: origin + path, width: 970, height: 620 }));
   const env = { ...process.env, HOME: b.home, USERPROFILE: b.home, TYCHO_DESKTOP_HOME: profile,
     LOCALAPPDATA: join(b.home, 'AppData/Local'), APPDATA: join(b.home, 'AppData/Roaming'),
     TYCHO_PREFIX: join(b.home, 'empty'), TYCHO_DESKTOP_IGNORE_PATH_NODE: '1',
@@ -144,9 +162,13 @@ try {
     if (app.exitCode !== null || events.some(e => e.step === 'error')) throw Error('WebView check failed');
     return events.some(e => e.step === step);
   }, step, 120000);
+  await observed('management');
+  assert.equal(events.find(e => e.step === 'management').links, 0);
+  b.verify();
   await observed('sent');
-  await b.dispatch();
-  record('receipt-and-marker');
+  const delivery = await b.dispatch();
+  assert.deepEqual(delivery, b.preflight);
+  record('receipt-and-marker', delivery);
   settled = true;
   await observed('revoked');
   b.verify();

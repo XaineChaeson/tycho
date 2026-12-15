@@ -4,7 +4,14 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open, refusal } from '@/test/harness';
-import { DESKTOP_DEVICE_EVENT, resetDesktopBindAttemptForTests } from '@/lib/desktop-device';
+import { DESKTOP_DEVICE_EVENT, resetDesktopBindAttemptForTests, safeName } from '@/lib/desktop-device';
+
+test('hide host labels containing a UUID, internal ID or local path', () => {
+  expect(safeName('ci-12345678-1234-4321-8abc-0123456789ab.local')).toBe('');
+  expect(safeName('01M99MACH11111111111111111')).toBe('');
+  expect(safeName('/home/example')).toBe('');
+  expect(safeName('工作机-02')).toBe('工作机-02');
+});
 
 const AGENT_ID = '01M99AGENT1111111111111111';
 const INSTALL_ID = '0123456789abcdef0123456789abcdef';
