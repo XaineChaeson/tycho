@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import type { UsageReport, TaskUsage } from '@shared/usage.ts';
 import { V1Empty, humanizeDisplayPath } from '../primitives';
 import { Note, Problem, Rows, SectionTitle } from '@/components/bits';
@@ -18,16 +18,23 @@ import {
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 
+const UsageTasks = lazy(() => import('./usage-tasks'));
+
+function scopedPath(days: Range, project: string, logins: readonly string[]) {
+  const range = rangeOf(days);
+  const scope = new URLSearchParams();
+  if (project) scope.set('project', project);
+  for (const id of logins) scope.append('login', id);
+  return { range, path: usagePath(range) + (scope.size ? '&' + scope : '') };
+}
+
 const usageQuery = (days: Range, project: string, logins: readonly string[]) => ({
   queryKey: [PAGE, 'usage', days, project, logins],
-  queryFn: async () => {
-    const range = rangeOf(days);
-    const scope = new URLSearchParams();
-    if (project) scope.set('project', project);
-    for (const id of logins) scope.append('login', id);
-    return { range, report: await api<UsageReport>(usagePath(range) + (scope.size ? '&' + scope : '')) };
+  gcTime: 0,
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    const { range, path } = scopedPath(days, project, logins);
+    return { range, report: await api<UsageReport>(path, { signal }) };
   },
-
 });
 
 const SERIES = ['bg-series-1', 'bg-series-2', 'bg-series-3', 'bg-series-4', 'bg-series-5', 'bg-series-6'] as const;
@@ -38,15 +45,29 @@ const showMetric = (value: number, metric: Metric): string => (metric === 'token
 export default function UsageTab() {
   const { t } = useI18n();
   const [view, setView] = useState<'spend' | 'performance' | 'competence'>('spend');
-  const [days, setDays] = useState<Range>(7);
-  const [dimension, setDimension] = useState<Dimension>('project');
-  const [metric, setMetric] = useState<Metric>('tokens');
+  const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
+  const days = RANGES.find(n => String(n) === params.get('days')) ?? 7;
+  const project = params.get('project') ?? '';
+  const selectedLogins = params.getAll('login');
+  const dimension = DIMENSIONS.find(item => item.value === params.get('group'))?.value ?? 'project';
+  const metric = params.get('metric') === 'cost' ? 'cost' : 'tokens';
+  const detail = params.has('tasks');
+  function change(name: string, values: string[]) {
+    const next = new URLSearchParams(params);
+    next.delete(name);
+    for (const value of values) if (value) next.append(name, value);
+    if (detail) next.set('tasks', '1');
+    setParams(next, { replace: true });
+  }
+  const setDays = (n: Range) => change('days', [String(n)]);
   const accounts = useQuery(accountsQuery);
-  const [project, setProject] = useState('');
-  const [selectedLogins, setSelectedLogins] = useState<string[]>([]);
   const projects = useQuery({ ...projectsQuery, enabled: view === 'spend' });
   const logical = useMemo(() => resolveLogicalAccounts(accounts.data), [accounts.data]);
-  const usage = useQuery({ ...usageQuery(days, project, selectedLogins), enabled: view === 'spend' });
+  const loginSelection = JSON.stringify(selectedLogins);
+  const spending = view === 'spend' && !detail;
+  const overview = usageQuery(days, project, selectedLogins);
+  const usage = useQuery({ ...overview, queryKey: spending ? overview.queryKey : [PAGE, 'usage', 'inactive'], enabled: spending });
   const aliases = useMemo(() => {
     const map = new Map<string, string>();
     for (const account of logical) {
@@ -54,46 +75,56 @@ export default function UsageTab() {
     }
     return map;
   }, [logical]);
-  const period = <Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)}
+  const period = <Segmented className="[&_label]:pointer-coarse:min-h-10" label={t('acct.usage.timeRangeLabel')} value={String(days)}
     options={RANGES.map(n => ({ value: String(n), label: t('acct.usage.daysOption', { days: n }) }))}
     onChange={v => setDays(Number(v) as Range)} />;
   return <div data-slot="v1-compute-usage" className="@container/usage mx-auto w-full max-w-[var(--content-max)] min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-8">
-    <Segmented label={t('w3b.compute.usage')} value={view} options={[
+    <Segmented className="[&_label]:pointer-coarse:min-h-10" label={t('w3b.compute.usage')} value={view} options={[
       { value: 'spend', label: t('acct.usage.tabSpend') }, { value: 'performance', label: t('acct.usage.tabPerformance') },
       { value: 'competence', label: t('acct.usage.tabCompetence') }]} onChange={setView} />
     {view === 'performance' ? <PerformancePanel days={days} onDays={setDays} />
       : view === 'competence' ? <CompetencePanel days={days} action={period} /> : <>
-      <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
+      <SectionTitle className="flex-wrap" action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <label className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)]">
-          <span>{t('w3b.compute.agent')}</span>
+        <label className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[var(--fg-secondary)]">
+          <span className="shrink-0">{t('w3b.compute.agent')}</span>
           <select
-            className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+            className="h-7 min-w-0 max-sm:h-10 pointer-coarse:h-10 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
             value={project}
-            onChange={e => setProject(e.target.value)}
+            onChange={e => change('project', [e.target.value])}
           >
-            <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}
+            <option value="">{t('w3b.compute.allAgents')}</option>
+            {project && !projects.data?.some(p => p.id === project) && <option value={project}>{t('acct.usage.originalAgent')}</option>}
+            {projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}
           </select>
         </label>
-        <label className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)]">
-          <span>{t('acct.usage.dim.account')}</span>
+        <label className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[var(--fg-secondary)]">
+          <span className="shrink-0">{t('acct.usage.dim.account')}</span>
           <select
-            className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-            value={JSON.stringify(selectedLogins)}
-            onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}
+            className="h-7 min-w-0 max-sm:h-10 pointer-coarse:h-10 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+            value={loginSelection}
+            onChange={e => change('login', JSON.parse(e.target.value) as string[])}
           >
-            <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}
+            <option value="[]">{t('w3b.compute.allAccounts')}</option>
+            {selectedLogins.length > 0 && !logical.some(a => JSON.stringify(a.memberLoginIds) === loginSelection)
+              && <option value={loginSelection}>{t('acct.usage.originalLogins')}</option>}
+            {logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}
           </select>
         </label>
       </div>
-      {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
+      {detail ? <Suspense fallback={<p role="status">{t('acct.usage.loadingSpend')}</p>}>
+        <UsageTasks key={params.toString()} path={scopedPath(days, project, selectedLogins).path} projects={projects.data ?? []} />
+      </Suspense> : usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
         <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
-          aliasToPrimary={aliases} onDimension={setDimension} onMetric={setMetric} /> : <p role="status">{t('acct.usage.loadingSpend')}</p>}
+          aliasToPrimary={aliases} onDimension={d => change('group', [d])} onMetric={m => change('metric', [m])}
+          onAll={() => change('tasks', ['1'])} returning={state?.usageReturn === true} /> : <p role="status">{t('acct.usage.loadingSpend')}</p>}
     </>}
   </div>;
 }
 
-function Spend({ report, days, dimension, metric, fetching = false, aliasToPrimary, onDimension, onMetric }: {
+function Spend({ onAll, returning, report, days, dimension, metric, fetching = false, aliasToPrimary, onDimension, onMetric }: {
+  onAll: () => void;
+  returning: boolean;
   report: UsageReport;
   days: readonly string[];
   dimension: Dimension;
@@ -174,7 +205,7 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
               {summary.groups.some((group) => group.unpriced > 0 && pricedGroups.has(group.key)) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
               {totals.without_usage > 0 ? <Note className="text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
             </div>
-            {topTasks.length > 0 && <TopTasks tasks={topTasks} names={report.names.projects} />}
+            {report.top_tasks.length > 0 && <TopTasks onAll={onAll} returning={returning} tasks={topTasks} names={report.names.projects} />}
           </div>
         </>
       )}
@@ -397,12 +428,14 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
   );
 }
 
-function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, string> }) {
+function TopTasks({ onAll, returning, tasks, names }: { onAll: () => void; returning: boolean; tasks: TaskUsage[]; names: Record<string, string> }) {
   const { t } = useI18n();
   return (
     <section aria-labelledby="top-tasks">
-      <SectionTitle id="top-tasks">{t('acct.usage.topTasksHeading')}</SectionTitle>
-      <Rows>
+      <SectionTitle id="top-tasks" className="flex-wrap" action={
+        <Button className="min-h-10" autoFocus={returning} onClick={onAll}>{t('acct.usage.allTasks')}</Button>
+      }>{t('acct.usage.topTasksHeading')}</SectionTitle>
+      {!tasks.length ? <Note>{t('acct.usage.noPositive')}</Note> : <Rows>
         {tasks.map((task) => (
           <Link key={task.task_id} to={`/task/${task.task_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 no-underline transition-colors duration-100 hover:bg-muted">
             <span className="min-w-0">
@@ -415,7 +448,7 @@ function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, 
             </span>
           </Link>
         ))}
-      </Rows>
+      </Rows>}
     </section>
   );
 }

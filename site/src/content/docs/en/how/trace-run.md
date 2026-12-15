@@ -33,6 +33,12 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 <span id="step-timeline"></span>
 
+## Find a task from usage
+
+In **Accounts & Machines → Usage & Performance → Spend**, select the period, agent and account. Choose **View all tasks** beside the top ten. Each page lists 20 tasks by reported tokens, with more runs first for ties. Changing filters starts a new list. If the ranking changes between pages, a notice explains why the list restarted. Select a task to open its details. Use browser Back to find that task again, or **Back to ranking** to return to the filtered overview.
+
+“1 of 2 runs reported” means only one run contributed to the total. Add input, output, cache reads and cache writes for that run. Even a failed run can report usage. “Not reported” is distinct from a reported zero. Partial list prices cover only entries with prices. They cannot establish actual charges or quota percentages. Lead turns, quota reads and usage retained after project deletion have no task to open here.
+
 ## Compare wait and execution
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.

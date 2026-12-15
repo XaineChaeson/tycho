@@ -155,7 +155,7 @@ import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
-import type { UsageQuery } from './usage.ts';
+import { usageQuery, taskPageQuery } from './usage-tasks.ts';
 import type { Machines } from './machines.ts';
 import { consoleTaskIntent } from './dispatch-intent.ts';
 import { executorOf, taskCreationIntent } from './review.ts';
@@ -575,26 +575,6 @@ async function readText(request: IncomingMessage): Promise<string> {
   }
 }
 
-const USAGE_RANGE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
-
-// The range the usage page asks for: two instants and the reader's offset from UTC in minutes,
-// so that its days are the reader's (docs/design/usage.md §4).
-function usageQuery(url: URL): UsageQuery {
-  const from = url.searchParams.get('from') ?? '';
-  const to = url.searchParams.get('to') ?? '';
-  const tz = Number(url.searchParams.get('tz') ?? '0');
-  for (const [name, value] of [['from', from], ['to', to]] as const) {
-    if (Number.isNaN(Date.parse(value))) throw new InputError(`${name} 应为一个时刻`);
-  }
-  if (!Number.isInteger(tz) || Math.abs(tz) > 14 * 60) throw new InputError('tz 应为与 UTC 相差的分钟数');
-  // The page asks for 90 days at most; a year bounds what one read of the ledger sums.
-  if (Date.parse(to) - Date.parse(from) > USAGE_RANGE_MAX_MS || Date.parse(to) < Date.parse(from)) throw new InputError('时间范围应在一年以内，且开始早于结束');
-  const projectId = url.searchParams.get('project');
-  const loginIds = [...new Set(url.searchParams.getAll('login').filter(Boolean))].sort();
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz,
-    ...(projectId ? { projectId } : {}), ...(loginIds.length ? { loginIds } : {}) };
-}
-
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
   return parseObject(await readText(request));
 }
@@ -998,6 +978,17 @@ export function createHttp(options: HttpOptions) {
     }
     const path = join(options.dataDir, 'ledger.db');
     await replyWithReport(response, (signal) => reports.readUsage(path, query, signal));
+  }
+
+  async function usageTasks({ response, url, request, outside, visitor }: Asked & { visitor: Visitor }) {
+    const query = taskPageQuery(url);
+    if (query.projectId) ledger.getProject(query.projectId);
+    await replyWithReport(response, async signal => {
+      const page = await reports.readTasks(join(requireDataDir(), 'ledger.db'), query, signal);
+      const current = auth.authenticate(request.headers.cookie, outside);
+      if (!current || current.fromMemory || current.id !== visitor.id) throw new HttpError(401, '请重新登录');
+      return page;
+    });
   }
 
   async function usagePerformance(response: ServerResponse, url: URL): Promise<void> {
@@ -5967,6 +5958,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => usage(response, url) },
+    { method: 'GET', path: '/api/usage/tasks', outside: true, handle: usageTasks },
     { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);

@@ -560,7 +560,7 @@
     min-block-size: 40px;
     min-inline-size: 40px;
   }
-  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule) {
+  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule, [data-slot="v1-compute-usage"] a.grid) {
     display: inline-flex;
     align-items: center;
   }
