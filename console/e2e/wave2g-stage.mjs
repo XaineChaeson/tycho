@@ -1,4 +1,4 @@
-// Isolated real-Host stage for Wave 2G Edge Playwright E2E and visual audit:
+// Isolated real-Host stage for Wave 2G Chromium Playwright E2E and visual audit:
 // Seeds realistic production-density scenarios across both Wave 2G features:
 //   1. `multiRound`: 3-round pinned Worker thread (`R1 初始派发` -> `R2 拍板答复` with real
 //      `answerApproval` JSON Q&A -> `R3 续跑指令` currently running live) + real persisted tool

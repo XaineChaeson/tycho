@@ -173,16 +173,7 @@ async function openSignedInContext(
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
-  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
-  if (preferEdge) {
-    try {
-      browser = await playwright.chromium.launch({ channel: 'msedge' });
-    } catch {
-      browser = await playwright.chromium.launch();
-    }
-  } else {
-    browser = await playwright.chromium.launch();
-  }
+  browser = await playwright.chromium.launch();
   stage = await startStage();
 });
 

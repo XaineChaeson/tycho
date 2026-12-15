@@ -15,6 +15,12 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
 
+## v1.7.1
+
+**Reading task lists and long threads.** The host checks why tasks are on hold in batches and reuses lookups within a single request. Each follow-up keeps its original device details. After you revoke access, reopening the task checks permissions again. Dispatch also rechecks access.
+
+**From v1.7.0.** Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same. [Preserve new writes during upgrade and rollback](/tycho/en/how/operate-host/#patch-171).
+
 ## v1.7.0
 
 **Changes apply to future inputs.** Chat and task inputs keep the selection accepted with each request. If another window changes it, review the new choice before sending again. Your draft and attachments stay in place. Late replies from an earlier attempt cannot replace the final answer.

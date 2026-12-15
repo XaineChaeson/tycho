@@ -28,7 +28,7 @@ let stage: { login: string; url: string; wave2: { chatId: string } };
 let storageState: Awaited<ReturnType<BrowserContext['storageState']>>;
 
 test.beforeAll(async ({ playwright }) => {
-  browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  browser = await playwright.chromium.launch();
   host = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_MOBILE_SCROLL_STAGE: '1' },
@@ -67,7 +67,7 @@ test('touch selection floats beside its excerpt, restores the quote and draft, a
   await input.fill(draft);
   await message.scrollIntoViewIfNeeded();
   await message.tap();
-  // Edge touch emulation has no mobile OS selection handles. Set the browser's
+  // Chromium touch emulation has no mobile OS selection handles. Set the browser's
   // actual selection without firing any synthetic mouse or selection events.
   await selectExcerpt(message, '复核线程');
   const bar = page.getByRole('toolbar', { name: '引用所选片段' });

@@ -5,6 +5,14 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-171"></span>
+
+## Upgrade from v1.7.0 to v1.7.1
+
+Ledger 72 needs no migration. Pause intake, drain active work, verify installation receipts and back up the program and full data directory. Check the official archive’s SHA-256 before upgrading. Compare `tycho version` with `tycho status`, then check an existing session, task details and a new follow-up.
+
+To return to v1.7.0, stop the host, confirm it exited and save a copy of the current data directory. Reconcile run and installation receipts. Switch the program back to v1.7.0 and start it once with the current ledger, snapshots and sessions. Never overwrite later writes with an older backup. If anything is unclear, preserve the data and reconcile it first.
+
 <span id="step-system"></span>
 
 ## Rehearse a host upgrade

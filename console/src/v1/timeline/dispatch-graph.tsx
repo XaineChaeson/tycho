@@ -5,8 +5,16 @@ import { toneOf } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { V1Empty, V1StatusGlyph } from '../primitives';
-import { taskElapsed, taskExecutionLabel } from '../task-presentation';
-import { dispatchForest, relatedNodes, routeOrthogonalEdge, type ForestEdge, type ForestNode, type NodeBox } from './dispatch-forest';
+import { collectLineage, taskElapsed, taskExecutionLabel } from '../task-presentation';
+import { useToggleSet } from '../work/task-hierarchy';
+import {
+  buildEdgeAdjacency,
+  dispatchForest,
+  routeOrthogonalEdge,
+  type ForestEdge,
+  type ForestNode,
+  type NodeBox,
+} from './dispatch-forest';
 import { useTimelineCopy } from './timeline-copy';
 import './dispatch-graph.css';
 
@@ -59,24 +67,49 @@ function cardBorderToken(tone: string): string {
   return 'var(--border-section)';
 }
 
+function sameMeasuredEdges(
+  prev: { width: number; height: number; edges: MeasuredEdge[] },
+  nextWidth: number,
+  nextHeight: number,
+  nextEdges: MeasuredEdge[],
+): boolean {
+  if (prev.width !== nextWidth || prev.height !== nextHeight || prev.edges.length !== nextEdges.length) return false;
+  return nextEdges.every((b, i) => {
+    const a = prev.edges[i]!;
+    return a.d === b.d && a.tone === b.tone && a.running === b.running && a.settled === b.settled
+      && a.edge.from === b.edge.from && a.edge.to === b.edge.to && a.edge.review === b.edge.review;
+  });
+}
+
 export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelectTask, complete }: ExecutionPanelProps) {
   const { t, locale } = useI18n();
   const copy = useTimelineCopy();
-  const [expandedBatches, setExpandedBatches] = useState<Set<string>>(() => new Set());
+  const [expandedBatches, toggleBatch] = useToggleSet();
+  const baseGraph = useMemo(
+    () => dispatchForest(tasks, { expandedBatches }),
+    [tasks, expandedBatches],
+  );
+  // Only re-run forest layout on selection if the selected task is currently hidden inside a collapsed batch.
+  const selectedHiddenInBatch = Boolean(
+    selectedTaskId && !baseGraph.byId.has(selectedTaskId) && tasks.some(task => task.id === selectedTaskId),
+  );
   const graph = useMemo(
-    () => dispatchForest(tasks, { expandedBatches, selectedTaskId }),
-    [tasks, expandedBatches, selectedTaskId],
+    () => (selectedHiddenInBatch ? dispatchForest(tasks, { expandedBatches, selectedTaskId }) : baseGraph),
+    [selectedHiddenInBatch, tasks, expandedBatches, selectedTaskId, baseGraph],
   );
   const [hover, setHover] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [ownerSelection, setOwnerSelection] = useState<string | null>(null);
   const selected = ownerSelection ?? selectedTaskId;
   const active = hover ?? focus ?? selected;
-  const related = useMemo(() => active && graph.byId.has(active) ? relatedNodes(graph.edges, active) : null, [active, graph]);
+  const edgeAdjacency = useMemo(() => buildEdgeAdjacency(graph.edges), [graph]);
+  const related = useMemo(
+    () => (active && graph.byId.has(active) ? collectLineage(edgeAdjacency, active) : null),
+    [active, graph, edgeAdjacency],
+  );
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const nodeElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [width, setWidth] = useState(0);
   const [now, setNow] = useState(Date.now);
   const [measured, setMeasured] = useState<{ width: number; height: number; edges: MeasuredEdge[] }>({
@@ -85,25 +118,20 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     edges: [],
   });
 
-  const live = tasks.some(task => task.state === 'running');
+  const live = useMemo(() => tasks.some(task => task.state === 'running'), [tasks]);
   useEffect(() => {
     if (!live) return;
     const timer = window.setInterval(() => setNow(Date.now()), 10_000);
     return () => window.clearInterval(timer);
   }, [live]);
 
-  const hasOwner = graph.nodes.some(node => !node.task && !node.batch);
+  const hasOwner = useMemo(() => graph.nodes.some(node => !node.task && !node.batch), [graph]);
   const taskCols = hasOwner ? Math.max(0, graph.columns - 1) : graph.columns;
   const minNeededWidth = 48 + (hasOwner ? 200 : 0) + taskCols * 220 + Math.max(0, graph.columns - 1) * 48;
   const compact = width > 0 && (width < 560 || (width < 1000 && minNeededWidth > width));
 
   const ownerStats = useMemo(() => {
-    const outgoing = new Map<string, string[]>();
-    for (const edge of graph.edges) {
-      const targets = outgoing.get(edge.from);
-      if (targets) targets.push(edge.to);
-      else outgoing.set(edge.from, [edge.to]);
-    }
+    const outgoing = edgeAdjacency.downstream;
     const stats = new Map<string, { count: number; tone: string }>();
     for (const node of graph.nodes) {
       if (node.task || node.batch) continue;
@@ -113,47 +141,43 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
       let hasRunning = false;
       let hasFailed = false;
       let hasWaiting = false;
+      const record = (item: Task) => {
+        taskIds.add(item.id);
+        const tTone = graphTone(item, !!item.review_of_json);
+        if (item.state === 'running' || item.state === 'stopping') hasRunning = true;
+        else if (tTone === 'failed') hasFailed = true;
+        else if (tTone === 'waiting') hasWaiting = true;
+      };
       while (stack.length > 0) {
         const curId = stack.pop()!;
         if (visited.has(curId)) continue;
         visited.add(curId);
         const cur = graph.byId.get(curId);
-        if (cur?.task) {
-          taskIds.add(cur.task.id);
-          const tTone = graphTone(cur.task, !!cur.task.review_of_json);
-          if (cur.task.state === 'running' || cur.task.state === 'stopping') hasRunning = true;
-          else if (tTone === 'failed') hasFailed = true;
-          else if (tTone === 'waiting') hasWaiting = true;
-        } else if (cur?.batch) {
-          for (const bt of cur.batch.tasks) {
-            taskIds.add(bt.id);
-            const bTone = graphTone(bt, !!bt.review_of_json);
-            if (bt.state === 'running' || bt.state === 'stopping') hasRunning = true;
-            else if (bTone === 'failed') hasFailed = true;
-            else if (bTone === 'waiting') hasWaiting = true;
-          }
-        }
+        if (cur?.task) record(cur.task);
+        else if (cur?.batch) cur.batch.tasks.forEach(record);
         for (const nextId of outgoing.get(curId) ?? []) stack.push(nextId);
       }
       const tone = hasRunning ? 'running' : hasFailed ? 'failed' : hasWaiting ? 'waiting' : 'accent';
       stats.set(node.id, { count: taskIds.size, tone });
     }
     return stats;
-  }, [graph]);
+  }, [graph, edgeAdjacency]);
 
-  const setNodeRef = useCallback((id: string) => (el: HTMLButtonElement | null) => {
-    if (el) nodeElsRef.current.set(id, el);
-    else nodeElsRef.current.delete(id);
-  }, []);
-
-  const toggleBatch = useCallback((parentId: string) => {
-    setExpandedBatches(prev => {
-      const next = new Set(prev);
-      if (next.has(parentId)) next.delete(parentId);
-      else next.add(parentId);
-      return next;
-    });
-  }, []);
+  const nodeDisplayById = useMemo(() => {
+    const pendingLabel = t('proj.graph.actorPending');
+    const map = new Map<string, { execution: string; tone: string; parentTitle: string | undefined; reviewedTitle: string | undefined }>();
+    for (const node of graph.nodes) {
+      if (!node.task) continue;
+      const { task } = node;
+      map.set(node.id, {
+        execution: taskExecutionLabel(task) || (task.latest_run || task.run_spans?.length ? '—' : pendingLabel),
+        tone: graphTone(task, !!task.review_of_json),
+        parentTitle: task.parent_id ? graph.byId.get(task.parent_id)?.task?.title : undefined,
+        reviewedTitle: node.reviewedId ? graph.byId.get(node.reviewedId)?.task?.title : undefined,
+      });
+    }
+    return map;
+  }, [graph, t]);
 
   const measureEdges = useCallback(() => {
     const canvas = canvasRef.current;
@@ -163,11 +187,14 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     }
     const canvasRect = canvas.getBoundingClientRect();
     const boxes = new Map<string, NodeBox>();
+    const boxesByDepth = new Map<number, NodeBox[]>();
     const colBounds = new Map<number, { left: number; right: number }>();
 
-    for (const node of graph.nodes) {
-      const el = nodeElsRef.current.get(node.id);
-      if (!el) continue;
+    for (const el of canvas.querySelectorAll<HTMLElement>('[data-node-id]')) {
+      const id = el.dataset.nodeId;
+      if (!id) continue;
+      const node = graph.byId.get(id);
+      if (!node) continue;
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
       const left = r.left - canvasRect.left;
@@ -176,6 +203,9 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
       const bottom = r.bottom - canvasRect.top;
       const box: NodeBox = { id: node.id, depth: node.depth, left, right, top, bottom, cy: (top + bottom) / 2 };
       boxes.set(node.id, box);
+      const depthBucket = boxesByDepth.get(node.depth);
+      if (depthBucket) depthBucket.push(box);
+      else boxesByDepth.set(node.depth, [box]);
       const col = colBounds.get(node.depth);
       if (col) {
         col.left = Math.min(col.left, left);
@@ -200,7 +230,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
       const running = targetNode?.task?.state === 'running'
         || Boolean(targetNode?.batch?.tasks.some(item => item.state === 'running'));
       const settled = !running && !edge.review && (tone === 'success' || tone === 'ended');
-      const path = routeOrthogonalEdge(fromBox, toBox, allBoxes, colBounds);
+      const path = routeOrthogonalEdge(fromBox, toBox, allBoxes, colBounds, boxesByDepth);
       routed.push({
         edge,
         d: path.d,
@@ -215,7 +245,11 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     }
     const nextWidth = Math.max(canvas.scrollWidth, Math.ceil(canvasRect.width));
     const nextHeight = Math.max(canvas.scrollHeight, Math.ceil(canvasRect.height));
-    setMeasured({ width: nextWidth, height: nextHeight, edges: routed });
+    setMeasured(prev => (
+      sameMeasuredEdges(prev, nextWidth, nextHeight, routed)
+        ? prev
+        : { width: nextWidth, height: nextHeight, edges: routed }
+    ));
   }, [compact, graph]);
 
   useLayoutEffect(() => {
@@ -224,7 +258,10 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     setWidth(el.clientWidth);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWidth(entry.contentRect.width);
+      if (entry) {
+        const next = Math.round(entry.contentRect.width);
+        setWidth(prev => (prev === next ? prev : next));
+      }
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -234,16 +271,28 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     measureEdges();
     const canvas = canvasRef.current;
     if (!canvas || compact || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => measureEdges());
+    let frame = 0;
+    const scheduleMeasure = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measureEdges();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(canvas);
-    for (const el of nodeElsRef.current.values()) observer.observe(el);
+    // Avoid attaching hundreds of per-card observers on large graphs; canvas resize covers grid reflows.
+    if (graph.nodes.length <= 120) {
+      for (const el of canvas.querySelectorAll<HTMLElement>('[data-node-id]')) observer.observe(el);
+    }
     let activeFonts = true;
     document.fonts?.ready.then(() => { if (activeFonts) measureEdges(); });
     return () => {
       activeFonts = false;
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [compact, measureEdges]);
+  }, [compact, graph.nodes.length, measureEdges]);
 
   const mergePrefix = copy('graph.mergePrefix');
   const isMergeBatch = (batchTasks: readonly Task[]) =>
@@ -372,7 +421,6 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
               const meta = batchSummaryMeta(batchTasks);
               return (
                 <button
-                  ref={setNodeRef(node.id)}
                   type="button"
                   key={node.id}
                   data-batch-toggle={parentId}
@@ -413,7 +461,6 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
               const ownerBorder = ownerTone === 'accent' ? 'var(--accent-border)' : cardBorderToken(ownerTone);
               return (
                 <button
-                  ref={setNodeRef(node.id)}
                   type="button"
                   key={node.id}
                   data-tone={ownerTone}
@@ -438,15 +485,12 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
               );
             }
 
-            const execution = taskExecutionLabel(task) || (task.latest_run || task.run_spans?.length ? '—' : t('proj.graph.actorPending'));
+            const display = nodeDisplayById.get(node.id)!;
+            const { execution, tone, parentTitle, reviewedTitle } = display;
             const elapsed = taskElapsed(task, now);
-            const tone = graphTone(task, !!task.review_of_json);
-            const parentTitle = task.parent_id && graph.byId.get(task.parent_id)?.task?.title;
-            const reviewedTitle = node.reviewedId && graph.byId.get(node.reviewedId)?.task?.title;
 
             return (
               <button
-                ref={setNodeRef(node.id)}
                 type="button"
                 key={task.id}
                 data-task-open={task.id}

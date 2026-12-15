@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { launchBrowser, browserTarget } from './browser.mjs';
 import { serve } from './serve.mjs';
 import { checkDemoVersion } from './contracts.mjs';
 
@@ -11,8 +11,8 @@ if (!['illustrations', 'matrix'].includes(mode) || !source || !destination) {
   throw Error('Usage: node site/scripts/capture.mjs illustrations|matrix DIST OUTPUT');
 }
 const out = resolve(destination);
+const browser = await launchBrowser();
 const { url, close } = await serve(resolve(source));
-const browser = await chromium.launch({ channel: 'msedge' });
 const matrix = [];
 const viewports = { desktop: [1440, 900], wide: [1920, 1080], mobile: [390, 844] };
 
@@ -97,7 +97,7 @@ try {
       }
     }
   }
-  if (mode === 'matrix') await writeFile(join(out, 'matrix.json'), JSON.stringify({browser:'Microsoft Edge', version: browser.version(), captures: matrix}, null, 2));
+  if (mode === 'matrix') await writeFile(join(out, 'matrix.json'), JSON.stringify({browser:browserTarget, version: browser.version(), captures: matrix}, null, 2));
 } finally {
   await browser.close();
   await close();

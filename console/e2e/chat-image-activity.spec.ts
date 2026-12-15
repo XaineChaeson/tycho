@@ -42,8 +42,7 @@ test.beforeAll(async ({ playwright }) => {
     if (line.startsWith('{')) { stage = JSON.parse(line); break; }
   }
   if (!stage) throw new Error('隔离服务未就绪');
-  const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-  browser = await playwright.chromium.launch(preferEdge ? { channel: 'msedge' } : {});
+  browser = await playwright.chromium.launch();
   const login = await browser.newPage({ baseURL: stage.url });
   await login.goto(stage.login);
   await login.getByRole('button', { name: '进入' }).click();
