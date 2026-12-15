@@ -7,6 +7,11 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.1]
+
+- **Task lists and details.** The host batches checks for held tasks and reuses lookups within each request. Each input retains its own origin. Dispatch still checks current permissions. [#236](https://github.com/XaineChaeson/tycho/pull/236)
+- **From v1.7.0.** Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same. No migration is needed. To roll back, stop the host, reconcile outstanding receipts and run v1.7.0 against the preserved current data.
+
 ## [1.7.0]
 
 - **Sessions and dispatch.** Chat and task inputs retain the selection accepted with each request. A conflicting change keeps the draft and attachments for review. A late reply from a previous attempt cannot replace the final answer. [#233](https://github.com/XaineChaeson/tycho/pull/233)
