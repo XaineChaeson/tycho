@@ -3,6 +3,8 @@
 # rebuilt from scratch. Enter a fresh CI network namespace before running any test code.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && $EUID != 0 ]] || exit 1
+browser=
+if [[ ${1:-} == --browser ]]; then browser=chromium; shift; fi
 sandbox=$(mktemp -d /tmp/ty-ci.XXXXXXXX)
 trap 'rm -rf -- "$sandbox"' EXIT
 mkdir -p "$sandbox"/{home,tmp,data,prefix}
@@ -15,7 +17,7 @@ sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
   shift 2
   exec /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- /usr/bin/env -i "$@"
 ' ci-loopback "$(id -u)" "$(id -g)" \
-  PATH="$PATH" HOME="$sandbox/home" TMPDIR="$sandbox/tmp" LANG=C.UTF-8 CI=true \
+  PATH="$PATH" HOME="$sandbox/home" TMPDIR="$sandbox/tmp" LANG=C.UTF-8 CI=true TYCHO_CI_BROWSER="$browser" \
   TYCHO_DATA="$sandbox/data" TYCHO_PREFIX="$sandbox/prefix" TYCHO_DISABLE_UPDATE_CHECK=1 \
   GIT_TERMINAL_PROMPT=0 npm_config_offline=true npm_config_update_notifier=false \
   PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \

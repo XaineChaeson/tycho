@@ -33,7 +33,7 @@ async function capture(page: Page, name: string): Promise<void> {
 
 test('real workspaces keep every task, file, conversation and action reachable across seven viewport widths', async ({ playwright }) => {
   test.setTimeout(180_000);
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: repo, env: { ...process.env, TYCHO_WAVE2_STAGE: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
   });

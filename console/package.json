@@ -12,7 +12,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "vite build && playwright test"
+    "e2e": "node ../scripts/browser-preflight.ts && vite build && playwright test"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.2.8",

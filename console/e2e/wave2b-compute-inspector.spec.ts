@@ -19,8 +19,6 @@ import { chromium, expect, test, type Locator, type Page } from '@playwright/tes
 const widths = [[2560, 1440], [1920, 1080], [1440, 900], [390, 844]] as const;
 const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
 const bareId = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 async function authenticate(page: Page, stage: { url: string; login: string }) {
   const link = new URL(stage.login, stage.url);
@@ -45,7 +43,7 @@ test('mobile Codex upgrades show the node hold and submit only eligible machines
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
   const exited = once(service, 'exit');
-  const browser = await chromium.launch({ channel: preferEdge ? 'msedge' : undefined, args: ['--blink-settings=minimumFontSize=20'] });
+  const browser = await chromium.launch({ args: ['--blink-settings=minimumFontSize=20'] });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' });
     const [line] = await once(createInterface({ input: service.stdout }), 'line');
@@ -1062,7 +1060,6 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const browser = await chromium.launch({
-    channel: preferEdge ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {

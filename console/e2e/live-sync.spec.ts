@@ -1,4 +1,4 @@
-// Console v1.0.0 Real-Browser Live-Sync E2E Gate (Chromium / Edge):
+// Console v1.0.0 Real-Browser Live-Sync E2E Gate (Chromium):
 // Boots the real Node 24 Tycho service (`tests/console-stage.ts`) serving the production
 // `console/dist` bundle, signs in through the real one-time link, verifies default `/` lands
 // directly in `V1Shell` (`#/dispatch`, permanent `data-ui="v1"`, zero classic/preview switcher),
@@ -55,16 +55,7 @@ async function startStage(): Promise<Stage> {
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
-  const preferEdge = process.env.CI !== 'true' && process.platform !== 'linux';
-  if (preferEdge) {
-    try {
-      browser = await playwright.chromium.launch({ channel: 'msedge' });
-    } catch {
-      browser = await playwright.chromium.launch();
-    }
-  } else {
-    browser = await playwright.chromium.launch();
-  }
+  browser = await playwright.chromium.launch();
   stage = await startStage();
   page = await browser.newPage({ baseURL: stage.url, viewport: DESK });
   page.on('console', (message) => {

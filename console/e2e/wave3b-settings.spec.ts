@@ -6,8 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 test('a second browser requests admission again after rejection and receives its own session', async ({browser}) => {
   const service = spawn(process.execPath, ['tests/console-stage.ts'], {
