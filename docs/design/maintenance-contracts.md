@@ -158,3 +158,9 @@ Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 
 - **负责人调用与公开过程。** HTTP 入口记项目、回合与脱敏参数返回；变更随调用号、重试建单幂等摘要同事务提交；合批共享回合，提交与收讫分证。总控、托管分管与 Worker 共用 `NormalizedEvent`（含 `tool.progress` 与 Codex 桥 `codexItemEvents`）和 `projectSite` 顺序；Host 有界 `LeadProcessStore`（零新表、不落盘）连续游标补齐、显式记驱逐空洞并封顶辅助集合，`/api/messages/:id/process` 授权补齐与按需读原生结果（含 `lead_turn_output`），缺史报 `history_missing`，禁广播思维链或结果正文。Tycho 工具按回合与调用号补读，拒绝即隐藏；迟到只补缺，两处状态共享，收起只记单步终态。[终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
 
 - **桌面端设备身份与逐消息来源**（`service/ledger-desktop-store.ts`、`service/desktop-devices.ts`、`service/http-desktop-device.ts`、`service/message-origin.ts`、`desktop/src-tauri/src/{device,node_runtime}.rs`）。落账 v72 `desktop_client`（`desktop_no_rebind` 防复活）、`message/input.origin_json`（仅 `NULL` 只读回退旧 `change`）与 `task.machine_uid`。按「系统用户×Origin」持密（Win 用 DPAPI），重连与特权接口验 HMAC `proof`；撤销归 `manage_console_sessions` 安全卡，同事务吊销会话与节点令牌（`403 DEVICE_REVOKED`）且须重置重配，并暴露按 `machine_uid` 查/撤钩子；禁绑池节点与覆盖绑定。托管节点隔离在 `desktop-nodes/<hostHash>`，绝不误停独立 CLI/他机节点，仅 401/403 清自有令牌。`create_task(run_on_origin)` 在默认机前按受信任来源核实当前桌面权限与授权，拒未授权/混源/失效且不回退，不影响独立 CLI。
+
+## 升级空间预算
+
+账本 72、节点协议 7 不变。独立 CLI 按次临时读取，服务、轮询和安装器不触发。聚合读数缺少逐文件身份，不能拆分分配量或叠加进逐件样本。每次只接受一台机器的一份盘点，同一用途只落一个卷。按卷和文件号合并硬链接，归档成员只参与内容覆盖，摘要相同不证明恢复链齐全。输出仅有用途、时点、版本、原因和数值等白名单信息。未知不折为零。
+
+每卷新增常驻预算包括新包、解包、日备、升级副本、迁移保护库和预计并发写入。校验和回退分别在这些文件仍存在时估算，取较高峰。若校验临时文件会保留到回退，要把这部分也计入回退增量。重试只填本次新增量，绝不冲抵预计释放。超过 120 秒、未来时间、盘点截断、文件变化、缺权限或缺目标时不报对应缺口。只读预览不授予处置权。[使用和字段](../guide/operations.md#预估升级空间)。
