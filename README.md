@@ -10,6 +10,8 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 [v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
 
+[Managed upgrades](https://xainechaeson.github.io/tycho/en/how/operate-host/#patch-171) can start while projects are busy. Independently supervised Workers continue through a host restart. Nodes update separately. Check interrupted inputs and committed actions in the original topic.
+
 [v1.7.0](https://xainechaeson.github.io/tycho/en/notes/releases/#v170) Chat and task inputs keep the selection you sent. Desktop 0.2.6 lets you authorize local execution separately from sign-in. Before upgrading from v1.6.5, [rehearse the ledger migration from 71 to 72](https://xainechaeson.github.io/tycho/en/how/operate-host/#step-system). Older hosts cannot open the new ledger.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
@@ -44,7 +46,9 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
-After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
+Compare the client and target versions in Accounts & Machines → Machine Nodes. Supported managed clients with automatic updates enabled offer **Update now**. After a failed install, the next automatic attempt is due one check interval after the failure. Resolve any errors before using **Retry update**. The original queue resumes when the target client checks in.
+
+After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
 
 On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 
