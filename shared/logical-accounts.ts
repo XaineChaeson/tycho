@@ -136,6 +136,7 @@ export interface LogicalAccountSummary {
   plan_label: string | null;
   route: string | null;
   identity_mixed: boolean;
+  identity_verified?: boolean;
   has_central_account: boolean;
   covered_machines: string[];
   covered_pools: string[];
