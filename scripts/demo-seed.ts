@@ -386,7 +386,7 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     });
     await until(() => ledger.getTask(doneTask.id).state === 'ready', 'doneTask ready');
     ledger.acceptTask(doneTask.id, s('压测指标达标', "Load test met the latency target"), USER);
-    const canaryId = seedCanary(ledger, p1, work.id, primaryLogin, lang);
+    seedCanary(ledger, p1, work.id, primaryLogin, lang);
 
     // Child 3: RUNNING (cross-model independent review)
     // Review admission reads the capability from the node's latest poll.
@@ -793,7 +793,7 @@ status: draft
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;
     const allTaskIds = new Set<string>([
-      work.id, readyTask.id, doneTask.id, runTask.id, askTask.id, canaryId,
+      work.id, readyTask.id, doneTask.id, runTask.id, askTask.id,
       ...(tasksListing?.tasks ?? []).map((t) => t.id),
       ...(tasksListing?.children ?? []).map((t) => t.id),
     ]);
