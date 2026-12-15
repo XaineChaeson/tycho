@@ -15,7 +15,7 @@ After sign-in, Tycho Desktop automatically creates a per-OS-user, per-Host insta
 
 Desktop checks this computer for a node at sign-in and reconnect. An authorized link to the original node works immediately. For the first link or after unlinking, choose **Use this node for “this computer”** once. You can dismiss the dialog and continue chatting and managing tasks.
 
-Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
+Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. If you sent a request for “this computer” before linking the node, send it again after confirming the link. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
 
 **Unlink this computer** keeps Desktop signed in. Revoking a device in System ends linked sessions and invalidates Desktop-managed node credentials. Verified independent CLI nodes keep running. Recheck older links in the updated app or unlink first if ownership is uncertain. A revoked installation must be explicitly reset and paired again.
 

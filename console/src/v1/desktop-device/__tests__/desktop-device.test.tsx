@@ -38,6 +38,7 @@ function clearDesktopGlobals() {
   delete w.__TYCHO_DESKTOP_VERSION__;
   delete w.__TYCHO_DESKTOP_DEVICE_STATE__;
   delete w.__TYCHO_DESKTOP_BIND__;
+  delete w.__TYCHO_DESKTOP_SCAN__;
   delete w.__TYCHO_DESKTOP_RESET_IDENTITY__;
   delete w.__TYCHO_DESKTOP_ENABLE_EXECUTION__;
   delete w.__TYCHO_DESKTOP_RETRY_EXECUTION__;
@@ -218,6 +219,38 @@ test('desktop auto-binds as console-only, runs in-place opt-in/approval/disable,
   expect(triggered).toContainEqual({ fn: 'disable', args: [] });
 });
 
+test('late local discovery requests a fresh proof, never a join or implicit consent', async () => {
+  const w = window as unknown as Record<string, unknown>;
+  const bound: string[] = [];
+  w.__TYCHO_DESKTOP__ = true;
+  w.__TYCHO_DESKTOP_SCAN__ = () => {};
+  w.__TYCHO_DESKTOP_BIND__ = (ticket: string) => bound.push(ticket);
+  const { user, calls } = open('#/inbox', (call) => {
+    if (call.path === '/api/desktop/device') {
+      return { device: { device_label: 'Office', execution_state: 'console_only', execution_opt_in: false } };
+    }
+    if (call.path === '/api/desktop/bind/challenge') return { ticket: bound.length ? TICKET_ENABLE : TICKET_BIND };
+  });
+  await waitFor(() => expect(bound).toEqual([TICKET_BIND]));
+  const publish = (stage: string) => act(() => {
+    window.dispatchEvent(new CustomEvent(DESKTOP_DEVICE_EVENT, { detail: {
+      stage, bound: true, existing_node_detected: stage === 'candidate',
+    } }));
+  });
+  publish('console_only');
+  act(() => { window.dispatchEvent(new Event('tycho-desktop-rescan')); });
+  await waitFor(() => expect(bound).toEqual([TICKET_BIND, TICKET_ENABLE]));
+  publish('ambiguous');
+  await user.click(await screen.findByRole('button', { name: /Office/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('button', { name: '重新检测' })).toBeEnabled();
+  expect(dialog.queryByRole('button', { name: /接入为节点|用这个节点/ })).toBeNull();
+  publish('candidate');
+  expect(await dialog.findByRole('button', { name: /用这个节点/ })).toBeEnabled();
+  await user.click(dialog.getByRole('button', { name: '只聊天和管理' }));
+  expect(calls.filter(c => c.method === 'POST' && c.path.startsWith('/api/desktop/device/'))).toEqual([]);
+});
+
 test('browser session shows zero desktop chrome noise, warns calmly on "本机", and renders distinct per-message desktop badges', async () => {
   const { user } = open(`#/agents/${AGENT_ID}/chat`, (call) => {
     if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: [makeAgent()] };
@@ -319,7 +352,7 @@ test('older Host returning 404 degrades gracefully without alerts, and Security 
       throw refusal('not found', 404);
     }
     if (call.path === '/api/desktop/devices' && call.method === 'GET') {
-      return { devices };
+      return { devices: devices.map(d => ({ ...d, execution_state: 'offline', machine_id: MACHINE_UID })) };
     }
     if (call.path === `/api/desktop/devices/${INSTALL_ID}/revoke` && call.method === 'POST') {
       devices = [];
@@ -333,6 +366,7 @@ test('older Host returning 404 degrades gracefully without alerts, and Security 
 
   // Security tab lists bound desktop installation and revokes behind native V1ConfirmDialog.
   expect(await screen.findByText('WIN-LAPTOP')).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain(MACHINE_UID);
   await user.click(screen.getByRole('button', { name: '撤销绑定' }));
   const confirm = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(confirm).not.toBeNull();
@@ -443,7 +477,7 @@ test('manage_console_sessions action card lists bound desktop installations and 
             app_version: '0.2.6',
             execution_opt_in: true,
             machine_uid: MACHINE_UID,
-            machine_id: 'win-lost-pc',
+            machine_id: '/private/example',
             machine_connected: false,
             execution_state: 'offline',
             created_at: '2026-12-14T10:00:00Z',
@@ -463,6 +497,9 @@ test('manage_console_sessions action card lists bound desktop installations and 
   expect(select).toHaveTextContent(/桌面端 · WIN-LOST-PC · Windows/);
   expect(select.textContent).not.toContain(INSTALL_ID);
   expect(screen.getByRole('note')).toHaveTextContent(/单向生效/);
+  expect(screen.getByRole('note')).toHaveTextContent(/已核实的独立命令行节点/);
+  expect(screen.getByText(/已关联本机节点/)).toBeVisible();
+  expect(document.body.textContent).not.toContain('/private/example');
 
   await user.click(screen.getByRole('button', { name: '撤销桌面端绑定' }));
   await waitFor(() =>

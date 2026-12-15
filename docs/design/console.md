@@ -261,6 +261,7 @@
 
 - **零密文 WebView 边界**：桌面端（`desktop/src-tauri`）继续拒绝远端页面调用任意 Tauri IPC，仅向已配置同源主机开放白名单 `tycho-desktop://` 意图（`scan`、`bind`、`reset-identity`、`enable-execution`、`retry-execution`、`disable-execution`、`check-update`、`install-update`）。`install_secret`（Windows 下由 DPAPI 保护，重连与特权接口仅发 HMAC `proof`）、`join_secret` 与 `node_token` 只由原生进程持有并直连 Host，绝不进入 WebView JS、DOM 或日志。
 - **这台电脑**。侧栏和输入框共用一个设备弹窗。桌面端登录或重连时会核对这台电脑的节点。已关联的原节点可直接复用。首次使用或曾解除关联时，点「用这个节点指代『本机』」确认一次。只聊天和管理任务可以直接关闭提示。可见窗口按期检查本地登记变化，重连重新取绑定挑战。离线、待放行、多个候选、其他主机、失效和检测失败各自提示原因。检测失败只能重新检测，不能直接入网。桌面端只复用同一系统用户、同一主机地址下核实过的唯一节点。独立命令行节点无需下载运行时、重复放行或启动第二个进程。没有节点时才选「将这台电脑接入为节点」，按需准备运行环境，核对六位码后放行。拒绝不影响聊天。节点在线仍需项目、目录、登录和额度允许才能接单。
+- 项目授权变化后刷新对应项目的设备提示。机器变更后刷新本机状态和撤销列表。撤销卡区分节点关联与项目执行权限，说明已核实的独立命令行节点继续运行。未关联时收到的“本机”指令须在关联后重新发送。
 - **输入框与逐消息来源标识**：`console/src/v1/desktop-device/origin-hint.tsx` 在桌面端输入框展示当前智能体视角下的本机执行状态（含已撤销提示）与核对节点、项目授权、重试与重置入口；在普通浏览器会话中仅当草稿提及「本机」且未选 `@机器/@池` 时展示非阻塞提示。主人消息气泡与 Worker 排队输入卡片仅对已验证的桌面端来源展示友好设备/节点名称徽章（右对齐于气泡底部，绝不暴露 26 位 ULID、`install_id`、`machine_uid` 或本地路径）。「系统 → 设备与安全」（`bound-devices-section.tsx`）与收件箱/对话内的 `manage_console_sessions` 安全卡（`console/src/components/action-card-direct.tsx` `SessionForm`，`op: 'revoke_desktop'` + `desktop_install_id`）共享同一单向远程撤销机制与主人口令/CSRF/票据/CAS 门禁，同步吊销关联会话（含自撤销 Cookie 清理与 SSE 断连）与桌面托管节点令牌，绝不展示原始 `install_id`。
 
 ## 常驻机器接替与清理

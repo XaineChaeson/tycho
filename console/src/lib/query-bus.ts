@@ -1,6 +1,7 @@
 // Centralized cross-domain TanStack Query invalidation bus (`QueryBus`).
 // Mutations declare which domain facts they changed instead of hand-coding scattered
 // `client.invalidateQueries(...)` lists that forget Overview, Sidebar, Decisions, or Accounts.
+import { desktopDeviceKey, desktopDevicesListQuery } from './desktop-device';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import {
   accountsOnlyQuery,
@@ -82,7 +83,11 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'overview':
       return [overviewQuery.queryKey, UNASSIGNED_QUERY_KEY];
     case 'projects':
-      return [projectsQuery.queryKey, ...keysForDomain('projectRuntime', scope)];
+      return [
+        projectsQuery.queryKey,
+        scope.projectId ? [...desktopDeviceKey, scope.projectId] : desktopDeviceKey,
+        ...keysForDomain('projectRuntime', scope),
+      ];
     case 'projectRuntime':
       return [conversationKey(scope), ...keysForDomain('files', scope)];
     case 'approvals':
@@ -96,7 +101,8 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'accounts':
       return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':
-      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines']];
+      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines'],
+        desktopDeviceKey, desktopDevicesListQuery.queryKey];
     case 'quota':
       return [QUOTA_QUERY_KEY, accountsQuery.queryKey, accountsOnlyQuery.queryKey, overviewQuery.queryKey];
     case 'leads':

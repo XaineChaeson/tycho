@@ -245,9 +245,17 @@ pub fn probe_node_version(node_bin: &Path) -> Option<(u64, u64, u64)> {
 }
 
 pub fn resolve_existing_node(prefix: &Path, min_node: (u64, u64, u64)) -> Option<PathBuf> {
-    let private = prefix.join("node").join(node_binary_name());
-    if private.is_file() && probe_node_version(&private).is_some_and(|v| v >= min_node) {
-        return Some(private);
+    let root = prefix.join("node");
+    // The Unix installer keeps Node under bin, while existing Desktop installs use the root.
+    let candidates = [
+        #[cfg(unix)]
+        root.join("bin").join(node_binary_name()),
+        root.join(node_binary_name()),
+    ];
+    for private in candidates {
+        if private.is_file() && probe_node_version(&private).is_some_and(|v| v >= min_node) {
+            return Some(private);
+        }
     }
     if std::env::var("TYCHO_DESKTOP_IGNORE_PATH_NODE").ok().as_deref() == Some("1") {
         return None;
@@ -532,7 +540,7 @@ where
 
     let ticket = bootstrap_ticket
         .filter(|t| is_valid_hex(t, 64))
-        .ok_or_else(|| HostApiError::local("缺少运行时下载凭证，请重新点击启用本机执行"))?;
+        .ok_or_else(|| HostApiError::local("缺少运行时下载凭证，请重新检测本机节点"))?;
     let info = fetch_runtime_info(raw_origin, ticket, identity, app_version)?;
     let min_node = parse_semver_triplet(&info.min_node)
         .ok_or_else(|| HostApiError::local(format!("主机声明的最低 Node 版本无效：{}", info.min_node)))?;
@@ -867,6 +875,25 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_installer_node_is_found_before_path_and_legacy_layout_still_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("node");
+        let installed = root.join("bin/node");
+        let legacy = root.join("node");
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        for file in [&installed, &legacy] {
+            fs::write(file, "#!/bin/sh\necho 24.12.0\n").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let resolve = || resolve_existing_node(tmp.path(), (24, 3, 0));
+        assert_eq!(resolve(), Some(installed.clone()));
+        fs::write(installed, "#!/bin/sh\necho 18.0.0\n").unwrap();
+        assert_eq!(resolve(), Some(legacy));
+    }
 
     #[test]
     fn parse_required_node_reads_engines_node_single_source() {

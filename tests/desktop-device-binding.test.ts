@@ -631,7 +631,9 @@ test('CLI proof is read-only until consent, cannot switch a linked machine, and 
   assert.equal(found.device.execution_opt_in, false);
   assert.equal((await app.post('/api/desktop/device/link-existing',
     { ticket: await mint(), install_id, install_secret, ...a.proof(randHex(32)) })).status, 403);
-  assert.equal((await link(await mint())).status, 200);
+  const consent = await mint();
+  assert.equal((await link(consent)).status, 200);
+  assert.equal((await link(consent)).status, 401);
   assert.equal((await link(await mint(), b)).status, 409);
   assert.equal((await bind()).device.execution_opt_in, true);
   assert.equal(f.ledger.getDesktopClient(install_id)?.machine_uid, a.machine.uid);
@@ -640,6 +642,8 @@ test('CLI proof is read-only until consent, cannot switch a linked machine, and 
   assert.equal((await conflict.json() as { device: {candidate_state: string} }).device.candidate_state, 'conflict');
   const blocked = await app.get('/api/desktop/device');
   assert.equal((await blocked.json() as { device: {execution_state: string} }).device.execution_state, 'revoked_or_superseded');
+  assert.equal((await link(await mint(), b)).status, 409);
+  assert.equal((await app.post('/api/desktop/bind/complete', { ticket: changed, install_id, install_secret, ...a.proof(changed) })).status, 401);
   assert.equal((await bind()).device.execution_opt_in, true);
   const late = await mint();
   assert.equal((await app.post('/api/desktop/device/disable')).status, 200);

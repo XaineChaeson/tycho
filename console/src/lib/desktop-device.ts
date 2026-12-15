@@ -98,9 +98,11 @@ export function openDesktopExecutionDialog(): void {
   window.dispatchEvent(new CustomEvent(OPEN_DESKTOP_DIALOG_EVENT));
 }
 
+export const desktopDeviceKey = ['desktop-device'] as const;
+
 export function desktopDeviceQuery(projectId?: string) {
   return queryOptions<DesktopDeviceQueryResult>({
-    queryKey: ['desktop-device', projectId ?? null] as const,
+    queryKey: [...desktopDeviceKey, projectId ?? null] as const,
     queryFn: async ({ signal }) => {
       const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
       try {
@@ -178,7 +180,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
       setFailed(false);
       setBridge(detail);
       if (detail && !inProgress.has(detail.stage)) {
-        void client.invalidateQueries({ queryKey: ['desktop-device'] });
+        void client.invalidateQueries({ queryKey: desktopDeviceKey });
         void client.invalidateQueries({ queryKey: ['desktop-devices'] });
       }
     };
@@ -253,7 +255,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
     setActionError(null);
     try {
       await privatePost('/api/admissions/approve', { kind: 'machine', code });
-      void client.invalidateQueries({ queryKey: ['desktop-device'] });
+      void client.invalidateQueries({ queryKey: desktopDeviceKey });
       void client.invalidateQueries({ queryKey: ['desktop-devices'] });
     } catch (err) {
       setActionError(messageOf(err));
@@ -267,7 +269,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
     setActionError(null);
     try {
       await privatePost('/api/admissions/reject', { kind: 'machine', code });
-      void client.invalidateQueries({ queryKey: ['desktop-device'] });
+      void client.invalidateQueries({ queryKey: desktopDeviceKey });
     } catch (err) {
       setActionError(messageOf(err));
     } finally {
@@ -297,7 +299,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
       await privatePost('/api/desktop/device/disable', {});
       triggerDesktopDisableExecution();
       await Promise.all([
-        client.invalidateQueries({ queryKey: ['desktop-device'] }),
+        client.invalidateQueries({ queryKey: desktopDeviceKey }),
         client.invalidateQueries({ queryKey: ['desktop-devices'] }),
       ]);
       return true;
