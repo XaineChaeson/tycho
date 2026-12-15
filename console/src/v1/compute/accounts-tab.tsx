@@ -65,8 +65,9 @@ function shortSlotLabel(slot: DispatchSlotName, offLabel: string): string {
 }
 
 export function ComputeAccountsTab({
-  accountsPage, slotControl, capControl,
+  accountsPage, slotControl, capControl, readError,
 }: {
+  readError?: boolean;
   slotControl?: (account: ResolvedLogicalAccount) => ReactNode;
   capControl?: (account: ResolvedLogicalAccount) => ReactNode;
   accountsPage: AccountsAndMachines | undefined;
@@ -207,6 +208,12 @@ export function ComputeAccountsTab({
   function toggleMembers(key: string) {
     setExpandedMembers(prev => ({ ...prev, [key]: !prev[key] }));
   }
+
+  if (!accountsPage) return (
+    <p className="p-6 text-sm" role={readError ? 'alert' : 'status'}>
+      {readError ? copy('compute.workspace.readError') : copy('compute.workspace.loading')}
+    </p>
+  );
 
   return (
     <div data-slot="v1-compute-accounts" className={slotControl ? "min-w-0" : "min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"}>

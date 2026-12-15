@@ -103,10 +103,11 @@ export function AccountMembersSubRow({
                     {meta}
                   </div>
                   <div className="text-[11px] text-[var(--fg-secondary)]">
-                    {member.login.status?.rejected || (member.kind === 'machine' && (member.login.refused || member.login.signed_in === false))
+                    {member.login.status?.rejected || (member.kind === 'central' && member.login.credential === 'rejected') || (member.kind === 'machine' && (member.login.refused || member.login.signed_in === false))
                       ? t('v1b3.compute.statusRelogin') : member.kind === 'central' && member.login.credential === 'missing'
                         ? t('v1b3.compute.statusMissingCred') : member.login.status?.rest ? t('acct.status.resting')
-                        : copy(member.login.can_route ? 'compute.workspace.role' : 'compute.workspace.worker')}
+                        : !online || (member.kind === 'machine' && member.login.usable_here === false) || (member.kind === 'pool' && !member.login.signed_in_members)
+                          ? copy('compute.workspace.unavailable') : copy(member.login.can_route ? 'compute.workspace.role' : 'compute.workspace.worker')}
                   </div>
                 </div>
               </div>

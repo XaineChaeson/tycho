@@ -270,8 +270,10 @@ export function resolveBackendLogicalAccounts(input: {
 
     for (const account of [...(c.central ? [c.central] : []), ...c.additionalCentral]) {
       if (account.status?.rejected || account.credential === 'missing' || account.credential === 'rejected') needsRelogin = true;
-      else anyUsable = true;
-      if (account.can_route) canRoute = true;
+      else {
+        anyUsable = true;
+        if (account.can_route) canRoute = true;
+      }
       if (account.status?.rest?.until) restCandidates.push(account.status.rest.until);
     }
     for (const { machine, login } of c.machines) {

@@ -477,3 +477,15 @@ test('two verified managed logins share one row with both caps and remain indepe
   page.login_groups = undefined;
   expect(resolveLogicalAccounts(page).filter(a => a.executor === 'gemini')).toHaveLength(7);
 });
+
+test('an offline sibling cannot mask revoked managed access or supply role eligibility', () => {
+  const page = buildRealisticMultiPoolFixture(0);
+  page.accounts = [{ ...page.accounts[0]!, can_route: true, credential: 'rejected' }];
+  page.pool_logins = [];
+  const login = makeMachineLogin('office', { id: 'local', executor: 'codex', can_route: true });
+  page.machines = [makePermMachine('office', false, [login])];
+  page.login_groups = [['acc-codex', 'local']];
+  expect(resolveLogicalAccounts(page)[0]).toMatchObject({ canRoute: false, needsRelogin: true, onlineMachines: [] });
+  page.machines = [makePermMachine('office', true, [login])];
+  expect(resolveLogicalAccounts(page)[0]).toMatchObject({ canRoute: true, needsRelogin: false, onlineMachines: ['office'], refreshLoginId: 'local' });
+});

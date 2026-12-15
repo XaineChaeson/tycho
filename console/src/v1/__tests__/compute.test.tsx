@@ -427,7 +427,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
   expect(within(screen.getByRole('row', {name:/限流 Gemini/})).getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
-  expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
+  expect(await screen.findByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & verify dispatch.presets UI is removed while slot controls stay editable:
   expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([

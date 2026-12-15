@@ -424,7 +424,9 @@ export function resolveLogicalAccounts(
     // Combined online machines (permanent + pool members).
     const poolOnlineIds = c.pools.filter(p => p.signed_in_members > 0 && !p.status?.rejected).flatMap((p) => onlinePoolMachinesByPool.get(p.pool_id) ?? []);
     const permOnlineIds = c.machines.filter((m) => Boolean(m.machine.node?.connected) && !m.login.refused && m.login.signed_in !== false && !m.login.status?.rejected && m.login.usable_here !== false).map((m) => m.machine.id);
-    const onlineMachines = c.centralAccount
+    const usableManaged = c.centralAccounts.filter(a => !a.status?.rejected && a.credential !== 'missing' && a.credential !== 'rejected');
+    const usablePool = c.pools.find(p => p.online_members && p.signed_in_members && !p.status?.rejected);
+    const onlineMachines = usableManaged.length
       ? [...new Set([...onlineAllMachines, ...poolOnlineIds])]
       : [...new Set([...permOnlineIds, ...poolOnlineIds])];
 
@@ -455,16 +457,16 @@ export function resolveLogicalAccounts(
         restUntil: p.status?.rest?.until ?? null,
       });
     }
-    const needsRelogin = surfaceStates.length > 0 && surfaceStates.every(s => s.needsRelogin);
+    const needsRelogin = !usableManaged.length && !permOnlineIds.length && !usablePool && surfaceStates.some(s => s.needsRelogin);
     const resting = !needsRelogin && (surfaceStates.some((s) => s.resting) || quotaUsedUp(usage));
     const restUntil = resting
       ? (surfaceStates.map((s) => s.restUntil).filter((v): v is string => Boolean(v)).sort().at(-1) ?? null)
       : null;
 
-    const refreshLoginId = c.centralAccounts.find(a => !a.status?.rejected && a.credential === 'set')?.id
+    const refreshLoginId = usableManaged[0]?.id
       ?? c.machines.find(m => permOnlineIds.includes(m.machine.id))?.login.id
+      ?? usablePool?.id
       ?? c.centralAccount?.id
-      ?? c.pools.find((p) => p.online_members > 0)?.id
       ?? primaryScopedId;
 
     const maxRuns = c.centralAccount
@@ -528,7 +530,7 @@ export function resolveLogicalAccounts(
       usage,
       telemetry,
       status,
-      canRoute: c.centralAccounts.some(a => a.can_route && !a.status?.rejected && a.credential !== 'missing' && a.credential !== 'rejected') || c.machines.some(m => m.login.can_route && permOnlineIds.includes(m.machine.id)),
+      canRoute: usableManaged.some(a => a.can_route) || c.machines.some(m => m.login.can_route && permOnlineIds.includes(m.machine.id)),
       needsRelogin,
       resting,
       restUntil,
