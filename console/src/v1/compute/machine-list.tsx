@@ -121,7 +121,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                       <Server className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
                       <span className="font-semibold text-[var(--fg-primary)] wrap-anywhere">{machineLabel(machine)}</span>
                     </div>
-                    <V1Badge tone={machine.node.connected ? 'success' : 'ended'}>
+                    <V1Badge wrap tone={machine.node.connected ? 'success' : 'ended'}>
                       {machine.node.connected
                         ? t('v1b3.compute.machineOnline')
                         : machine.node.last_seen_at
@@ -137,7 +137,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                       {t('v1b3.compute.machineConcurrency', { active })}
                     </span>
                     {!machine.node.ephemeral && machine.references && machine.references.project_count > 0 ? (
-                      <V1Badge tone={machine.references.sole_machine_project_count > 0 && !machine.node.connected ? 'waiting' : 'neutral'}>
+                      <V1Badge wrap tone={machine.references.sole_machine_project_count > 0 && !machine.node.connected ? 'waiting' : 'neutral'}>
                         {t('mach.replace.refProjects', { count: machine.references.project_count })}
                         {machine.references.folder_source_count > 0
                           ? ` · ${t('mach.replace.refFolders', { count: machine.references.folder_source_count })}`

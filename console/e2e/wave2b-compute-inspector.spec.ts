@@ -414,6 +414,7 @@ async function denseDirtyData(page: Page) {
       note: null,
       pool_id: null,
       lifecycle: 'active',
+      references: { project_count: 3, folder_source_count: 5, sole_machine_project_count: 0 },
       active_runs: i === 0 ? 2 : i === 1 ? 1 : 0,
       unfinished_tasks: [],
       logins: i === 3
@@ -1035,7 +1036,7 @@ for (const width of [1060, 1100] as const) {
         await page.evaluate((vw) => {
           const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
           if (vw === 1060) {
-            const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+            const merged = document.querySelector<HTMLElement>('tr[data-account-key]:has([data-members-toggle][aria-expanded="true"])');
             merged?.scrollIntoView({ block: 'center' });
           } else {
             scroller?.scrollTo(0, 0);
@@ -1181,7 +1182,7 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
     if (process.env.TYCHO_COMPUTE_SHOTS) {
       // Frame operator@example.com controls + expanded 7-member cards (showing P1-1, P1-2, P1-3 together).
       await page.evaluate(() => {
-        const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+        const merged = document.querySelector<HTMLElement>('tr[data-account-key]:has([data-members-toggle][aria-expanded="true"])');
         const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
         if (merged && scroller) {
           const offset = merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
@@ -1194,6 +1195,12 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
         animations: 'disabled',
       });
     }
+
+    await page.getByRole('tab', { name: '机器节点' }).click();
+    const offline = page.locator('[data-machine-id]').filter({ hasText: MEMBER_HOSTS[3] });
+    await expect(offline.getByRole('button', { name: '单独退役' })).toBeVisible();
+    const heading = offline.locator(':scope > div').first();
+    expect(await heading.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   } finally {
     await browser.close();
     if (service.exitCode === null) {
