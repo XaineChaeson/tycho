@@ -49,10 +49,11 @@ import {
   leasePathOf,
   leaseStaleReason,
   parseLease,
+  pruneStaleLeaseFile,
   readLeaseFile,
   RECORD_SUFFIX,
+  releaseLeaseFile,
   REMOVE_RETRY_DELAYS_MS,
-  removeClaimIfUnchanged,
   removeFileQuietly,
   TRANSIENT_REMOVE_CODES,
   withRepoLock,
@@ -777,9 +778,9 @@ export async function acquireWorkspace(binding: WorkspaceBinding, lease: Workspa
       reused: ensured.reused,
     };
   } catch (error) {
-    // The claim was taken and the workspace was not: the claim goes back, so the next attempt is
-    // not refused for a workspace this one never got.
-    if (holdsLease(layout, key, leaseId)) await removeFileQuietly(leaseFileOf(layout.worktreesRoot, key));
+    // The claim was taken and the workspace was not: release strictly under the shared guard and
+    // re-verify lease identity on every retry so a concurrent takeover is never deleted.
+    await releaseLeaseFile(leaseFileOf(layout.worktreesRoot, key), key, leaseId);
     throw error;
   }
 }
@@ -835,8 +836,7 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
       }
       await removeFileQuietly(metaFileOf(layout.worktreesRoot, key));
     } finally {
-      if (leaseText === null) await removeFileQuietly(leasePath);
-      else await removeClaimIfUnchanged(leasePath, leaseText);
+      await releaseLeaseFile(leasePath, key, lease.leaseId);
     }
     return { key, repoRoot: layout.repoRoot, dir, branch, leaseId: lease.leaseId, released: true, mode, worktree: exists ? 'removed' : 'absent', dirty, head };
   }
@@ -853,8 +853,7 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
       writeMeta(layout, key, { ...meta, switched, head: identity.head, updated_at: Date.now() });
     });
   }
-  if (leaseText === null) await removeFileQuietly(leasePath);
-  else await removeClaimIfUnchanged(leasePath, leaseText);
+  await releaseLeaseFile(leasePath, key, lease.leaseId);
   return { key, repoRoot: layout.repoRoot, dir, branch, leaseId: lease.leaseId, released: true, mode, worktree: exists ? 'kept' : 'absent', dirty, head };
 }
 
@@ -931,35 +930,23 @@ export async function pruneStaleLeases(repoRoot: string, options: PruneOptions =
   for (const name of names) {
     const path = join(leasesDir, name);
     const key = name.slice(0, -RECORD_SUFFIX.length);
-    const obs = inspectLockFile(path);
-    if (obs.kind === 'missing') continue;
-    if (obs.kind !== 'text') {
+    const result = await pruneStaleLeaseFile(path, key, now);
+    if (result.outcome === 'missing') continue;
+    if (result.outcome === 'unreadable') {
       unreadable.push(key);
       kept += 1;
       continue;
     }
-    const record = parseLease(obs.text);
-    if (record === null || record.workspace_key !== key) {
-      unreadable.push(key);
-      kept += 1;
-      continue;
-    }
-    const reason = leaseStaleReason(record, now);
-    if (reason === null) {
-      kept += 1;
-      continue;
-    }
-    const removed = await removeClaimIfUnchanged(path, obs.text);
-    if (!removed) {
+    if (result.outcome === 'kept') {
       kept += 1;
       continue;
     }
     pruned.push({
       key,
-      leaseId: record.lease_id,
-      pid: record.pid,
-      expiresAt: record.expires_at,
-      reason,
+      leaseId: result.record.lease_id,
+      pid: result.record.pid,
+      expiresAt: result.record.expires_at,
+      reason: result.reason,
     });
   }
   return { root, scanned: names.length, kept, pruned, unreadable };

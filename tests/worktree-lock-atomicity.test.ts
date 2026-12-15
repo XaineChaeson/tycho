@@ -39,10 +39,18 @@ import {
   cleanupDeadTempFiles,
   createExclusiveFile,
   defaultExclusiveFileFs,
+  evaluateLeaseRecord,
   evaluateLockRecord,
+  formatSafeTimestamp,
   inspectLockFile,
   leasePathOf,
+  parseLease,
   parseLock,
+  pruneStaleLeaseFile,
+  releaseLeaseFile,
+  releaseLockFile,
+  removeClaimIfUnchanged,
+  sanitizeDiagnosticLabel,
   withRepoLock,
   writeLeaseFile,
   type ExclusiveFileFs,
@@ -386,7 +394,15 @@ test('POSIX 真实内核中断（ulimit -f 0）：withRepoLock 与 writeLeaseFil
   assert.equal(r2.status, 43, `expected classified WORKSPACE_LOCK_FAILED: ${r2.stderr}`);
   const lockPath = join(repo.dir, '.git', 'tycho-worktrees.lock');
   assert.equal(existsSync(lockPath), false, '不留下 0 字节正式元数据锁');
-  assert.deepEqual(readdirSync(join(repo.dir, '.git')).filter((n) => n.startsWith('tycho-worktrees.lock')), []);
+  const lockEntries = readdirSync(join(repo.dir, '.git')).filter((n) => n.startsWith('tycho-worktrees.lock'));
+  assert.deepEqual(
+    lockEntries.filter((n) => n !== 'tycho-worktrees.lock.guard'),
+    [],
+    `除稳定 inode 的 0 字节 .guard 外不得留下正式锁或 .tmp：${JSON.stringify(lockEntries)}`,
+  );
+  if (lockEntries.includes('tycho-worktrees.lock.guard')) {
+    assert.equal(statSync(join(repo.dir, '.git', 'tycho-worktrees.lock.guard')).size, 0);
+  }
 
   // Retry succeeds cleanly.
   const rel = await releaseWorkspace(space, { mode: 'keep' });
@@ -555,15 +571,18 @@ test('已存在的空、损坏、超限、不可读、非普通与身份未知�
 test('新旧格式判定与短暂写入兼容：旧节点 wx 正在写入 0 字节时有界等待并平滑过渡，活跃/失效/重用 PID 准确区分', async (t) => {
   const layout = scratchLayout(t, 'formats-transient');
 
-  // 1. Pure unit checks of new & legacy lock evaluation.
+  // 1. Pure unit checks of new & legacy lock evaluation:
+  //    legacy metadata locks without `start` are NEVER evicted by age while PID is alive;
+  //    they are reclaimed ONLY when the recorded PID is confirmed dead.
   const now = 10_000_000;
   const liveProbe = { pidAlive: () => true, processStart: () => 'start-A' };
   const deadProbe = { pidAlive: () => false, processStart: () => undefined };
-  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, at: now - 1000 }, now, liveProbe, 5000), { kind: 'active' });
-  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, at: now - 6000 }, now, liveProbe, 5000), { kind: 'stale', reason: 'legacy-timeout' });
-  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-A', at: now - 999_999 }, now, liveProbe, 5000), { kind: 'active' });
-  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-OLD', at: now - 10 }, now, liveProbe, 5000), { kind: 'stale', reason: 'reused-pid' });
-  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-A', at: now - 10 }, now, deadProbe, 5000), { kind: 'stale', reason: 'dead-process' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, at: now - 1000 }, liveProbe), { kind: 'unknown_holder', reason: 'missing_start_identity' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, at: now - 86_400_000 }, liveProbe), { kind: 'unknown_holder', reason: 'missing_start_identity' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, at: now - 1000 }, deadProbe), { kind: 'stale', reason: 'dead-process' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-A', at: now - 999_999 }, liveProbe), { kind: 'active' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-OLD', at: now - 10 }, liveProbe), { kind: 'stale', reason: 'reused-pid' });
+  assert.deepEqual(evaluateLockRecord({ token: 't', pid: 100, start: 'start-A', at: now - 10 }, deadProbe), { kind: 'stale', reason: 'dead-process' });
 
   // 2. Legacy `wx` writer creates 0-byte lock, completes write 80ms later, then releases 60ms later.
   writeFileSync(layout.lockPath, '');
@@ -815,5 +834,612 @@ test('接管守卫 .reclaim：死进程遗留的 .reclaim 可安全清理，损�
   assert.equal(existsSync(layout.lockPath), true);
   unlinkSync(reclaimPath);
   unlinkSync(layout.lockPath);
+});
+
+test('每次删除重试前重校验身份且共用 .guard 互斥：prune/release/rollback/reclaim 退避替换绝不误删新锁，无双重活跃持有者', async (t) => {
+  const layout = scratchLayout(t, 'retry-verify-guard');
+  const gone = deadPid();
+
+  // 1. prune sees stale lease -> first unlinkSync throws EBUSY while another holder takes over and
+  //    publishes a fresh live lease -> waking prune MUST re-verify and MUST NOT delete the new lease.
+  const pruneKey = 'prune-ebusy-race';
+  const prunePath = leasePathOf(layout.worktreesRoot, pruneKey);
+  const staleLease = makeLease(pruneKey, { pid: gone, lease_id: 'stale-before-ebusy', owner: 'dead' });
+  const freshLease = makeLease(pruneKey, { pid: process.pid, lease_id: 'replacement-live-lease', owner: 'new-holder' });
+  writeFileSync(prunePath, `${JSON.stringify(staleLease, null, 2)}\n`);
+  let pruneUnlinkCalls = 0;
+  const pruneResult = await pruneStaleLeaseFile(prunePath, pruneKey, Date.now(), {
+    removeDelaysMs: [10, 20],
+    fs: {
+      unlinkSync(p) {
+        pruneUnlinkCalls += 1;
+        if (p === prunePath && pruneUnlinkCalls === 1) {
+          defaultExclusiveFileFs.unlinkSync(p);
+          writeFileSync(p, `${JSON.stringify(freshLease, null, 2)}\n`);
+          throw errno('EBUSY');
+        }
+        defaultExclusiveFileFs.unlinkSync(p);
+      },
+    },
+  });
+  assert.equal(pruneResult.outcome, 'kept', '被新租约替换后 prune 不得报告已清理');
+  assert.equal(pruneUnlinkCalls, 1, '二次重试前重读已发现身份变化，绝不发起第二次 unlink');
+  assert.equal(parseLease(readFileSync(prunePath, 'utf8'))?.lease_id, 'replacement-live-lease', '新租约完整保留');
+  unlinkSync(prunePath);
+
+  // 2. removeClaimIfUnchanged / releaseLeaseFile (release + rollback) / releaseLockFile:
+  //    EBUSY on first unlink + replacement during backoff -> NEVER delete successor.
+  const rawPath = join(layout.commonDir, 'raw-claim.lock');
+  writeFileSync(rawPath, '{"v":"old"}\n');
+  let rawUnlinks = 0;
+  const rawRemoved = await removeClaimIfUnchanged(rawPath, '{"v":"old"}\n', {
+    ...defaultExclusiveFileFs,
+    unlinkSync(p) {
+      rawUnlinks += 1;
+      if (rawUnlinks === 1) {
+        defaultExclusiveFileFs.unlinkSync(p);
+        writeFileSync(p, '{"v":"successor"}\n');
+        throw errno('EBUSY');
+      }
+      defaultExclusiveFileFs.unlinkSync(p);
+    },
+  });
+  assert.equal(rawRemoved, false);
+  assert.equal(rawUnlinks, 1);
+  assert.equal(readFileSync(rawPath, 'utf8'), '{"v":"successor"}\n');
+  unlinkSync(rawPath);
+
+  const relLeaseKey = 'release-ebusy-race';
+  const relLeasePath = leasePathOf(layout.worktreesRoot, relLeaseKey);
+  const origLease = makeLease(relLeaseKey, { lease_id: 'orig-lease' });
+  const succLease = makeLease(relLeaseKey, { lease_id: 'succ-lease' });
+  writeFileSync(relLeasePath, `${JSON.stringify(origLease, null, 2)}\n`);
+  let relLeaseUnlinks = 0;
+  const relLeaseRes = await releaseLeaseFile(relLeasePath, relLeaseKey, 'orig-lease', {
+    removeDelaysMs: [10, 20],
+    fs: {
+      unlinkSync(p) {
+        relLeaseUnlinks += 1;
+        if (relLeaseUnlinks === 1) {
+          defaultExclusiveFileFs.unlinkSync(p);
+          writeFileSync(p, `${JSON.stringify(succLease, null, 2)}\n`);
+          throw errno('EBUSY');
+        }
+        defaultExclusiveFileFs.unlinkSync(p);
+      },
+    },
+  });
+  assert.equal(relLeaseRes.outcome, 'changed');
+  assert.equal(relLeaseUnlinks, 1);
+  assert.equal(parseLease(readFileSync(relLeasePath, 'utf8'))?.lease_id, 'succ-lease');
+  unlinkSync(relLeasePath);
+
+  const origLock = `${JSON.stringify({ token: 'orig-tok', pid: process.pid, start: 's', at: Date.now() })}\n`;
+  const succLock = `${JSON.stringify({ token: 'succ-tok', pid: process.pid, start: 's', at: Date.now() })}\n`;
+  writeFileSync(layout.lockPath, origLock);
+  let relLockUnlinks = 0;
+  const relLockRes = await releaseLockFile(layout.lockPath, 'orig-tok', {
+    removeDelaysMs: [10, 20],
+    fs: {
+      unlinkSync(p) {
+        relLockUnlinks += 1;
+        if (relLockUnlinks === 1) {
+          defaultExclusiveFileFs.unlinkSync(p);
+          writeFileSync(p, succLock);
+          throw errno('EBUSY');
+        }
+        defaultExclusiveFileFs.unlinkSync(p);
+      },
+    },
+  });
+  assert.equal(relLockRes.outcome, 'changed');
+  assert.equal(relLockUnlinks, 1);
+  assert.equal(readFileSync(layout.lockPath, 'utf8'), succLock);
+  unlinkSync(layout.lockPath);
+
+  // 3. Two+ independent processes concurrently cleaning the SAME dead `.reclaim` + dead lock.
+  const reclaimPath = `${layout.lockPath}.reclaim`;
+  writeFileSync(layout.lockPath, `${JSON.stringify({ token: 'dead-lock-r', pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+  writeFileSync(reclaimPath, `${JSON.stringify({ token: 'dead-reclaim-r', pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+  const modUrl = pathToFileURL(join(import.meta.dirname, '..', 'node', 'worktree-lock.ts')).href;
+  const activeMarker = join(layout.repoRoot, 'reclaim-critical-marker');
+  const reclaimLog = join(layout.repoRoot, 'reclaim-transcript.log');
+  const reclaimChild = `
+    import { appendFileSync, unlinkSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const { withRepoLock } = await import(${JSON.stringify(modUrl)});
+    await withRepoLock(${JSON.stringify(layout)}, async () => {
+      writeFileSync(${JSON.stringify(activeMarker)}, String(process.pid), { flag: 'wx' });
+      appendFileSync(${JSON.stringify(reclaimLog)}, 'ENTER:' + process.pid + '\\n');
+      await sleep(20);
+      appendFileSync(${JSON.stringify(reclaimLog)}, 'EXIT:' + process.pid + '\\n');
+      unlinkSync(${JSON.stringify(activeMarker)});
+    }, { pollMs: 10 });
+  `;
+  const reclaimKids = await Promise.all(Array.from({ length: 4 }, () => new Promise<{ code: number | null; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', reclaimChild], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (c) => { stderr += String(c); });
+    child.on('close', (code) => resolve({ code, stderr }));
+  })));
+  for (const r of reclaimKids) {
+    assert.equal(r.code, 0, `并发清理同一死 .reclaim 不得失败或双进入：${r.stderr}`);
+  }
+  const rLines = readFileSync(reclaimLog, 'utf8').trim().split('\n');
+  assert.equal(rLines.length, 8);
+  for (let i = 0; i < rLines.length; i += 2) {
+    assert.equal(rLines[i]!.replace(/^ENTER:/, ''), rLines[i + 1]!.replace(/^EXIT:/, ''));
+  }
+  assert.equal(existsSync(reclaimPath), false);
+  assert.equal(existsSync(layout.lockPath), false);
+
+  // 4. Multi-process interleaved `pruneStaleLeaseFile` + `claimLease` on the SAME stale lease:
+  //    EXACTLY 1 claimLease wins and its fresh lease remains intact (never deleted by prune).
+  const interleaveKey = 'prune-claim-interleave';
+  const interleavePath = leasePathOf(layout.worktreesRoot, interleaveKey);
+  writeFileSync(interleavePath, `${JSON.stringify(makeLease(interleaveKey, { pid: gone, lease_id: 'stale-interleave' }), null, 2)}\n`);
+  const claimScript = `
+    import { processStart } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'service', 'lock.ts')).href)};
+    const { claimLease } = await import(${JSON.stringify(modUrl)});
+    const id = 'winner-' + process.pid + '-' + process.env.IDX;
+    try {
+      await claimLease(${JSON.stringify(layout)}, ${JSON.stringify(interleaveKey)}, {
+        managed: true,
+        workspace_key: ${JSON.stringify(interleaveKey)},
+        lease_id: id,
+        owner: 'claim-' + process.env.IDX,
+        pid: process.pid,
+        pid_start: processStart(process.pid) ?? 's',
+        generation: 0,
+        acquired_at: Date.now(),
+        expires_at: Date.now() + 60_000,
+      }, { pollMs: 10 });
+      process.stdout.write('WON:' + id);
+      // Keep process alive briefly so concurrent pruners see a live holder.
+      await new Promise((r) => setTimeout(r, 250));
+    } catch (e) {
+      if (e?.code === 'WORKSPACE_BUSY') { process.stdout.write('BUSY'); process.exit(0); }
+      console.error(e);
+      process.exit(2);
+    }
+  `;
+  const pruneScript = `
+    const { pruneStaleLeaseFile } = await import(${JSON.stringify(modUrl)});
+    const res = await pruneStaleLeaseFile(${JSON.stringify(interleavePath)}, ${JSON.stringify(interleaveKey)}, Date.now(), { pollMs: 10 });
+    process.stdout.write('PRUNE:' + res.outcome);
+  `;
+  const runChild = (script: string, extraEnv: Record<string, string> = {}) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...extraEnv },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => { stdout += String(c); });
+      child.stderr.on('data', (c) => { stderr += String(c); });
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  const [c0, c1, c2, c3, p0, p1] = await Promise.all([
+    runChild(claimScript, { IDX: '0' }),
+    runChild(claimScript, { IDX: '1' }),
+    runChild(claimScript, { IDX: '2' }),
+    runChild(claimScript, { IDX: '3' }),
+    runChild(pruneScript),
+    runChild(pruneScript),
+  ]);
+  for (const r of [c0, c1, c2, c3, p0, p1]) {
+    assert.equal(r.code, 0, `prune/claim 并发子进程异常：${r.stderr}`);
+  }
+  const winners = [c0, c1, c2, c3].filter((r) => r.stdout.startsWith('WON:'));
+  assert.equal(winners.length, 1, `prune 与 claimLease 交错竞争只能有 1 个胜出：${JSON.stringify([c0, c1, c2, c3, p0, p1])}`);
+  const winnerId = winners[0]!.stdout.slice(4);
+  const survivor = parseLease(readFileSync(interleavePath, 'utf8'));
+  assert.equal(survivor?.lease_id, winnerId, '胜出者租约必须完好留在盘上，绝不被交错 prune 误删');
+  unlinkSync(interleavePath);
+
+  // 5. Corrupt or non-regular `.guard` file is never overwritten or deleted.
+  const corruptGuardLayout = scratchLayout(t, 'corrupt-guard');
+  writeFileSync(corruptGuardLayout.lockPath, `${JSON.stringify({ token: 'dead-g', pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+  const guardFile = `${corruptGuardLayout.lockPath}.guard`;
+  writeFileSync(guardFile, 'not-a-sqlite-guard');
+  let guardErr: unknown;
+  try {
+    await withRepoLock(corruptGuardLayout, async () => {}, { waitMs: 200, transientWaitMs: 80, pollMs: 10 });
+  } catch (e) { guardErr = e; }
+  assertWorkspaceError(guardErr, 'WORKSPACE_LOCK_TIMEOUT', 'corrupt_lock');
+  assert.equal(readFileSync(guardFile, 'utf8'), 'not-a-sqlite-guard', '损坏 .guard 原样保留不覆写');
+  unlinkSync(guardFile);
+  mkdirSync(guardFile);
+  try {
+    await withRepoLock(corruptGuardLayout, async () => {}, { waitMs: 200, transientWaitMs: 80, pollMs: 10 });
+  } catch (e) { guardErr = e; }
+  assertWorkspaceError(guardErr, 'WORKSPACE_LOCK_TIMEOUT', 'non_regular_lock');
+  assert.equal(lstatSync(guardFile).isDirectory(), true, '非普通 .guard 目录原样保留不删除');
+  rmdirSync(guardFile);
+  unlinkSync(corruptGuardLayout.lockPath);
+});
+
+test('发布后回读短暂 EACCES/EBUSY 有限重试恢复，不自锁不孤立锁；持久失败不误入不误删', async (t) => {
+  const layout = scratchLayout(t, 'post-publish-transient');
+  const gone = deadPid();
+
+  for (const transientCode of ['EACCES', 'EBUSY'] as const) {
+    // 1. withRepoLock normal publish + single transient readback error -> recovers cleanly.
+    let readFaults = 0;
+    let entered = false;
+    await withRepoLock(layout, async () => { entered = true; }, {
+      waitMs: 500,
+      transientWaitMs: 300,
+      pollMs: 10,
+      fs: {
+        openSync(p, flags, mode) {
+          if (p === layout.lockPath && (flags & 3) === 0 && readFaults === 0) {
+            readFaults += 1;
+            throw errno(transientCode);
+          }
+          return defaultExclusiveFileFs.openSync(p, flags, mode);
+        },
+      },
+    });
+    assert.equal(entered, true, `normal withRepoLock ${transientCode} 应正常进入`);
+    assert.equal(readFaults, 1);
+    assert.equal(existsSync(layout.lockPath), false, `normal withRepoLock ${transientCode} 退出后不得留孤立锁`);
+
+    // 2. withRepoLock reclaim publish (dead lock takeover) + single transient readback error -> recovers cleanly.
+    writeFileSync(layout.lockPath, `${JSON.stringify({ token: 'dead-rec', pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+    let linked = false;
+    let reclaimReadFaults = 0;
+    let reclaimEntered = false;
+    await withRepoLock(layout, async () => { reclaimEntered = true; }, {
+      waitMs: 500,
+      transientWaitMs: 300,
+      pollMs: 10,
+      fs: {
+        linkSync(from, to) {
+          defaultExclusiveFileFs.linkSync(from, to);
+          if (to === layout.lockPath) linked = true;
+        },
+        openSync(p, flags, mode) {
+          if (linked && p === layout.lockPath && (flags & 3) === 0 && reclaimReadFaults === 0) {
+            reclaimReadFaults += 1;
+            throw errno(transientCode);
+          }
+          return defaultExclusiveFileFs.openSync(p, flags, mode);
+        },
+      },
+    });
+    assert.equal(reclaimEntered, true, `reclaim withRepoLock ${transientCode} 应正常进入`);
+    assert.equal(reclaimReadFaults, 1);
+    assert.equal(existsSync(layout.lockPath), false);
+
+    // 3. claimLease normal publish + single transient readback error -> succeeds cleanly.
+    const key = `pub-norm-${transientCode.toLowerCase()}`;
+    const leasePath = leasePathOf(layout.worktreesRoot, key);
+    let leaseFaults = 0;
+    const lease = makeLease(key, { lease_id: `norm-${transientCode}` });
+    await claimLease(layout, key, lease, {
+      transientWaitMs: 300,
+      pollMs: 10,
+      fs: {
+        openSync(p, flags, mode) {
+          if (p === leasePath && (flags & 3) === 0 && leaseFaults === 0) {
+            leaseFaults += 1;
+            throw errno(transientCode);
+          }
+          return defaultExclusiveFileFs.openSync(p, flags, mode);
+        },
+      },
+    });
+    assert.equal(leaseFaults, 1);
+    assert.equal(parseLease(readFileSync(leasePath, 'utf8'))?.lease_id, `norm-${transientCode}`);
+    unlinkSync(leasePath);
+
+    // 4. claimLease reclaim publish + single transient readback error -> succeeds cleanly.
+    const recKey = `pub-rec-${transientCode.toLowerCase()}`;
+    const recLeasePath = leasePathOf(layout.worktreesRoot, recKey);
+    writeFileSync(recLeasePath, `${JSON.stringify(makeLease(recKey, { pid: gone, lease_id: 'dead-rec-lease' }), null, 2)}\n`);
+    let leaseLinked = false;
+    let leaseRecFaults = 0;
+    await claimLease(layout, recKey, makeLease(recKey, { lease_id: `reclaimed-${transientCode}` }), {
+      transientWaitMs: 300,
+      pollMs: 10,
+      fs: {
+        linkSync(from, to) {
+          defaultExclusiveFileFs.linkSync(from, to);
+          if (to === recLeasePath) leaseLinked = true;
+        },
+        openSync(p, flags, mode) {
+          if (leaseLinked && p === recLeasePath && (flags & 3) === 0 && leaseRecFaults === 0) {
+            leaseRecFaults += 1;
+            throw errno(transientCode);
+          }
+          return defaultExclusiveFileFs.openSync(p, flags, mode);
+        },
+      },
+    });
+    assert.equal(leaseRecFaults, 1);
+    assert.equal(parseLease(readFileSync(recLeasePath, 'utf8'))?.lease_id, `reclaimed-${transientCode}`);
+    unlinkSync(recLeasePath);
+  }
+
+  // 5. Persistent post-publish EACCES never enters critical section and never blindly deletes unverified lock.
+  let enteredOnPersistent = false;
+  let persistentErr: unknown;
+  try {
+    await withRepoLock(layout, async () => { enteredOnPersistent = true; }, {
+      waitMs: 500,
+      transientWaitMs: 80,
+      pollMs: 10,
+      fs: {
+        openSync(p, flags, mode) {
+          if (p === layout.lockPath && (flags & 3) === 0) throw errno('EACCES');
+          return defaultExclusiveFileFs.openSync(p, flags, mode);
+        },
+      },
+    });
+  } catch (e) { persistentErr = e; }
+  assert.equal(enteredOnPersistent, false, '无法确认归属时绝不得误入临界区');
+  const perr = assertWorkspaceError(persistentErr, 'WORKSPACE_LOCK_TIMEOUT', 'read_error');
+  assert.equal(perr.detail.errno, 'EACCES');
+  assert.equal(existsSync(layout.lockPath), true, '未核实的锁不得被盲删');
+  unlinkSync(layout.lockPath);
+});
+
+test('死锁删除持久失败（EROFS/EACCES/EIO/EBUSY）均有限退避收敛并保留真实原因，故障恢复后可重试成功', async (t) => {
+  const layout = scratchLayout(t, 'bounded-unlink-failures');
+  const gone = deadPid();
+
+  const cases: Array<{
+    code: 'EROFS' | 'EACCES' | 'EIO' | 'EBUSY';
+    expectedCategory: string;
+    maxUnlinkAttempts: number;
+    forbidPermissionGuess: boolean;
+  }> = [
+    { code: 'EROFS', expectedCategory: 'read_only_fs', maxUnlinkAttempts: 1, forbidPermissionGuess: true },
+    { code: 'EIO', expectedCategory: 'io_error', maxUnlinkAttempts: 1, forbidPermissionGuess: true },
+    { code: 'EBUSY', expectedCategory: 'io_error', maxUnlinkAttempts: 4, forbidPermissionGuess: true },
+    { code: 'EACCES', expectedCategory: 'permission_denied', maxUnlinkAttempts: 4, forbidPermissionGuess: false },
+  ];
+
+  for (const tc of cases) {
+    // A. withRepoLock against dead lock with persistent unlink failure.
+    writeFileSync(layout.lockPath, `${JSON.stringify({ token: `dead-${tc.code}`, pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+    let lockUnlinks = 0;
+    const t0 = Date.now();
+    let lockErr: unknown;
+    try {
+      await withRepoLock(layout, async () => {}, {
+        waitMs: 500,
+        transientWaitMs: 150,
+        pollMs: 10,
+        removeDelaysMs: [10, 20, 30],
+        fs: {
+          unlinkSync(p) {
+            if (p === layout.lockPath) {
+              lockUnlinks += 1;
+              throw errno(tc.code);
+            }
+            defaultExclusiveFileFs.unlinkSync(p);
+          },
+        },
+      });
+    } catch (e) { lockErr = e; }
+    const elapsedLock = Date.now() - t0;
+    const err = assertWorkspaceError(lockErr, 'WORKSPACE_LOCK_FAILED', tc.expectedCategory);
+    assert.equal(err.detail.stage, 'unlink', `withRepoLock ${tc.code}`);
+    assert.equal(err.detail.errno, tc.code, `withRepoLock ${tc.code}`);
+    assert.ok(lockUnlinks >= 1 && lockUnlinks <= tc.maxUnlinkAttempts, `withRepoLock ${tc.code} unlink 次数必须有界（实测 ${lockUnlinks}）`);
+    assert.ok(elapsedLock < 2_000, `withRepoLock ${tc.code} 必须有界返回（实测 ${elapsedLock}ms）`);
+    if (tc.forbidPermissionGuess) assert.doesNotMatch(err.message, /缺少.*权限|检查.*目录权限/);
+
+    // Once fault clears, follow-up retry succeeds cleanly.
+    let recoveredLock = false;
+    await withRepoLock(layout, async () => { recoveredLock = true; }, { pollMs: 10 });
+    assert.equal(recoveredLock, true, `withRepoLock ${tc.code} 恢复后应可重试成功`);
+    assert.equal(existsSync(layout.lockPath), false);
+
+    // B. claimLease against dead lease with persistent unlink failure.
+    const key = `unlink-fail-${tc.code.toLowerCase()}`;
+    const leasePath = leasePathOf(layout.worktreesRoot, key);
+    writeFileSync(leasePath, `${JSON.stringify(makeLease(key, { pid: gone, lease_id: `dead-${tc.code}` }), null, 2)}\n`);
+    let leaseUnlinks = 0;
+    const t1 = Date.now();
+    let leaseErr: unknown;
+    try {
+      await claimLease(layout, key, makeLease(key, { lease_id: `new-${tc.code}` }), {
+        waitMs: 500,
+        transientWaitMs: 150,
+        pollMs: 10,
+        removeDelaysMs: [10, 20, 30],
+        fs: {
+          unlinkSync(p) {
+            if (p === leasePath) {
+              leaseUnlinks += 1;
+              throw errno(tc.code);
+            }
+            defaultExclusiveFileFs.unlinkSync(p);
+          },
+        },
+      });
+    } catch (e) { leaseErr = e; }
+    const elapsedLease = Date.now() - t1;
+    const lerr = assertWorkspaceError(leaseErr, 'WORKSPACE_LOCK_FAILED', tc.expectedCategory);
+    assert.equal(lerr.detail.stage, 'unlink', `claimLease ${tc.code}`);
+    assert.equal(lerr.detail.errno, tc.code, `claimLease ${tc.code}`);
+    assert.ok(leaseUnlinks >= 1 && leaseUnlinks <= tc.maxUnlinkAttempts, `claimLease ${tc.code} unlink 次数必须有界（实测 ${leaseUnlinks}）`);
+    assert.ok(elapsedLease < 2_000, `claimLease ${tc.code} 必须有界返回（实测 ${elapsedLease}ms）`);
+    if (tc.forbidPermissionGuess) assert.doesNotMatch(lerr.message, /缺少.*权限|检查.*目录权限/);
+
+    // Once fault clears, follow-up claim succeeds cleanly.
+    await claimLease(layout, key, makeLease(key, { lease_id: `recovered-${tc.code}` }), { pollMs: 10 });
+    assert.equal(parseLease(readFileSync(leasePath, 'utf8'))?.lease_id, `recovered-${tc.code}`);
+    unlinkSync(leasePath);
+  }
+
+  // C. Isolated child process with default options + external hard timeout proves zero infinite spin on EROFS.
+  writeFileSync(layout.lockPath, `${JSON.stringify({ token: 'dead-child-erofs', pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
+  const modUrl = pathToFileURL(join(import.meta.dirname, '..', 'node', 'worktree-lock.ts')).href;
+  const erofsScript = `
+    const { withRepoLock, defaultExclusiveFileFs } = await import(${JSON.stringify(modUrl)});
+    const layout = ${JSON.stringify(layout)};
+    let calls = 0;
+    try {
+      await withRepoLock(layout, async () => {}, {
+        waitMs: 5_000,
+        fs: {
+          unlinkSync(p) {
+            if (p === layout.lockPath) {
+              calls += 1;
+              const e = new Error('EROFS'); e.code = 'EROFS'; throw e;
+            }
+            defaultExclusiveFileFs.unlinkSync(p);
+          },
+        },
+      });
+      process.exit(1);
+    } catch (e) {
+      if (e?.code === 'WORKSPACE_LOCK_FAILED' && e?.detail?.category === 'read_only_fs' && e?.detail?.errno === 'EROFS' && calls === 1) {
+        process.exit(44);
+      }
+      console.error({ code: e?.code, detail: e?.detail, calls });
+      process.exit(2);
+    }
+  `;
+  const childRes = spawnSync(process.execPath, ['--input-type=module', '-e', erofsScript], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    killSignal: 'SIGKILL',
+  });
+  assert.equal(childRes.error, undefined, `子进程不得超时自旋：${String(childRes.error)}`);
+  assert.equal(childRes.status, 44, `默认配置 EROFS 应立即收敛退出 44：${childRes.stderr}`);
+  unlinkSync(layout.lockPath);
+});
+
+test('旧格式无 start 元数据锁绝不凭年龄接管、非布尔 managed 判损坏、越界时间戳无 RangeError 且诊断脱敏', async (t) => {
+  const layout = scratchLayout(t, 'legacy-managed-ts-sanitize');
+  const gone = deadPid();
+  const ancientAt = Date.now() - 24 * 60 * 60_000;
+
+  // 1. Legacy metadata lock `{ token, pid, at }` without `start`:
+  //    - alive PID with 24h-old timestamp -> NEVER reclaimed by age!
+  writeFileSync(layout.lockPath, `${JSON.stringify({ token: 'legacy-alive', pid: process.pid, at: ancientAt })}\n`);
+  let liveLegacyErr: unknown;
+  try {
+    await withRepoLock(layout, async () => {}, { waitMs: 120, transientWaitMs: 60, pollMs: 10 });
+  } catch (e) { liveLegacyErr = e; }
+  const legacyBlock = assertWorkspaceError(liveLegacyErr, 'WORKSPACE_LOCK_TIMEOUT', 'unknown_holder');
+  assert.equal(legacyBlock.detail.identityReason, 'missing_start_identity');
+  assert.equal(existsSync(layout.lockPath), true, '活 PID 的旧格式元数据锁绝不能仅凭时间差删除');
+  unlinkSync(layout.lockPath);
+
+  //    - confirmed dead PID without `start` -> cleanly reclaimed!
+  writeFileSync(layout.lockPath, `${JSON.stringify({ token: 'legacy-dead', pid: gone, at: Date.now() })}\n`);
+  let deadLegacyRan = false;
+  await withRepoLock(layout, async () => { deadLegacyRan = true; }, { pollMs: 10 });
+  assert.equal(deadLegacyRan, true, '已确认死亡的旧格式无 start 元数据锁可安全回收');
+  assert.equal(existsSync(layout.lockPath), false);
+
+  // 2. Distinguish legitimate non-managed time-limited lease (explicit TTL `expires_at`) vs malformed `managed`:
+  //    - historical lease omitting `managed` parses validly and still expires by `expires_at`.
+  const historicalRaw = JSON.stringify({
+    workspace_key: 'hist-unmanaged',
+    lease_id: 'hist-1',
+    pid: process.pid,
+    acquired_at: Date.now() - 10_000,
+    expires_at: Date.now() - 1_000,
+  });
+  const historicalParsed = parseLease(historicalRaw);
+  assert.ok(historicalParsed !== null);
+  assert.equal(historicalParsed.managed, false);
+  assert.equal(historicalParsed.generation, 0);
+  assert.equal(historicalParsed.owner, null);
+  assert.deepEqual(evaluateLeaseRecord(historicalParsed, Date.now()), { kind: 'stale', reason: 'expired' });
+  const histPath = leasePathOf(layout.worktreesRoot, 'hist-unmanaged');
+  writeFileSync(histPath, historicalRaw);
+  const histPruned = await pruneStaleLeaseFile(histPath, 'hist-unmanaged', Date.now());
+  assert.equal(histPruned.outcome, 'pruned');
+  if (histPruned.outcome === 'pruned') assert.equal(histPruned.reason, 'expired');
+  assert.equal(existsSync(histPath), false, '合法省略 managed 的过期非托管限时租约仍按显式 expires_at 清理');
+
+  //    - non-boolean `managed` ("true", "false", 1, 0, null, {}) MUST be rejected as corrupt_lock
+  //      and NEVER downgraded to `managed: false` or auto-pruned as expired.
+  for (const badManaged of ['true', 'false', 1, 0, null, {}, []] as const) {
+    const key = `bad-managed-${String(badManaged).replace(/[^a-z0-9]/gi, 'x')}`;
+    const leasePath = leasePathOf(layout.worktreesRoot, key);
+    const badText = JSON.stringify({
+      managed: badManaged,
+      workspace_key: key,
+      lease_id: 'bad-managed-lease',
+      owner: 'owner',
+      pid: process.pid,
+      pid_start: processStart(process.pid) ?? 's',
+      generation: 0,
+      acquired_at: Date.now() - 100_000,
+      expires_at: Date.now() - 50_000,
+    });
+    assert.equal(parseLease(badText), null, `managed=${JSON.stringify(badManaged)} 必须判为损坏`);
+    writeFileSync(leasePath, badText);
+    const pruned = await pruneStaleLeaseFile(leasePath, key, Date.now());
+    assert.equal(pruned.outcome, 'unreadable', `managed=${JSON.stringify(badManaged)} 绝不能被 prune 当过期自动清理`);
+    assert.equal(existsSync(leasePath), true);
+    let claimErr: unknown;
+    try {
+      await claimLease(layout, key, makeLease(key), { transientWaitMs: 60, waitMs: 120, pollMs: 10 });
+    } catch (e) { claimErr = e; }
+    assertWorkspaceError(claimErr, 'WORKSPACE_BUSY', 'corrupt_lock');
+    assert.equal(existsSync(leasePath), true);
+    unlinkSync(leasePath);
+  }
+
+  // 3. Abnormal / out-of-range timestamps never throw RangeError in parsing or diagnostics.
+  assert.equal(formatSafeTimestamp(1e20), '时间无效');
+  assert.equal(formatSafeTimestamp(-1e20), '时间无效');
+  assert.equal(formatSafeTimestamp(Number.NaN), '时间无效');
+  assert.equal(formatSafeTimestamp(Number.POSITIVE_INFINITY), '时间无效');
+  assert.equal(parseLock(JSON.stringify({ token: 't', pid: process.pid, at: 1e20 })), null);
+  assert.equal(parseLock(JSON.stringify({ token: 't', pid: process.pid, at: -1e20 })), null);
+
+  const extremeKey = 'extreme-ts';
+  const extremePath = leasePathOf(layout.worktreesRoot, extremeKey);
+  writeFileSync(extremePath, JSON.stringify({
+    managed: true,
+    workspace_key: extremeKey,
+    lease_id: 'extreme-ts-lease',
+    owner: 'owner',
+    pid: process.pid,
+    pid_start: processStart(process.pid) ?? 's',
+    generation: 0,
+    acquired_at: Date.now(),
+    expires_at: 1e20,
+  }));
+  let extremeErr: unknown;
+  try {
+    await claimLease(layout, extremeKey, makeLease(extremeKey), { transientWaitMs: 60, waitMs: 120, pollMs: 10 });
+  } catch (e) { extremeErr = e; }
+  assertWorkspaceError(extremeErr, 'WORKSPACE_BUSY', 'corrupt_lock');
+  assert.equal(existsSync(extremePath), true);
+  unlinkSync(extremePath);
+
+  // 4. Diagnostic sanitization: credentials, tokens, URLs with userinfo, control chars, and long labels.
+  assert.doesNotMatch(sanitizeDiagnosticLabel('ghp_1234567890abcdefSECRET'), /1234567890abcdefSECRET/);
+  assert.doesNotMatch(sanitizeDiagnosticLabel('Bearer mySuperSecretToken999'), /mySuperSecretToken999/);
+  assert.doesNotMatch(sanitizeDiagnosticLabel('https://alice:topSecretPass@git.example.com/repo'), /topSecretPass/);
+  assert.doesNotMatch(sanitizeDiagnosticLabel('line1\r\n\x1b[31mred'), /[\x00-\x1f]/);
+  assert.ok(sanitizeDiagnosticLabel('a'.repeat(120)).length <= 65);
+
+  const secretKey = 'secret-lease-id';
+  const secretPath = leasePathOf(layout.worktreesRoot, secretKey);
+  writeFileSync(secretPath, JSON.stringify(makeLease(secretKey, {
+    lease_id: 'ghp_1234567890abcdefSECRET',
+  })));
+  let secretErr: unknown;
+  try {
+    await claimLease(layout, secretKey, makeLease(secretKey), { transientWaitMs: 60, waitMs: 120, pollMs: 10 });
+  } catch (e) { secretErr = e; }
+  const sErr = assertWorkspaceError(secretErr, 'WORKSPACE_BUSY', 'active_holder');
+  assert.doesNotMatch(sErr.message, /1234567890abcdefSECRET/, '错误消息必须脱敏凭据');
+  assert.doesNotMatch(String(sErr.detail.leaseId ?? ''), /1234567890abcdefSECRET/, 'detail.leaseId 必须脱敏凭据');
+  unlinkSync(secretPath);
 });
 

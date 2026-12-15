@@ -1,18 +1,21 @@
-// Minimal atomic exclusive file publication & safe lock-file inspection primitive.
+// Minimal atomic exclusive file publication, OS-enforced mutation guard, verified-retry removal,
+// and safe lock-file inspection primitive.
 //
-// Shared by `withRepoLock` (`<commonDir>/tycho-worktrees.lock`) and `writeLeaseFile` / `claimLease`
-// (`<worktreesRoot>/.leases/<key>.json`), which suffered from the exact same `writeFileSync(wx)`
-// interruption / write-failure bug leaving 0-byte canonical files on disk.
+// Shared by `withRepoLock` (`<commonDir>/tycho-worktrees.lock`), `writeLeaseFile` / `claimLease`
+// (`<worktreesRoot>/.leases/<key>.json`), `releaseWorkspace`, rollback, and `pruneStaleLeases`.
 //
 // Contract:
 //   1. Write complete UTF-8 bytes to a unique same-directory `.tmp` file (`O_CREAT|O_EXCL`, 0600),
 //      handling partial `writeSync` returns in a loop, `fsyncSync`, then `closeSync`.
 //   2. Publish atomically and strictly exclusively via `linkSync(tempPath, targetPath)`.
 //      Never fall back to `renameSync`, which overwrites contenders.
-//   3. Always clean up the temp file in `finally`; on unsupported hardlink filesystems, fail safely
-//      with actionable guidance and zero leftover canonical lock file.
-//   4. Inspect existing files without following symlinks, with bounded reads (`MAX_LOCK_BYTES`),
-//      preserving exact OS `errno` codes rather than collapsing failures into `null`.
+//   3. Cooperating mutations (stale takeover, release, rollback, prune, dead `.reclaim` cleanup)
+//      serialize through one stable-inode OS guard (`<target>.guard` via SQLite `BEGIN IMMEDIATE`
+//      + in-process exclusion, never unlinked, auto-released by the OS kernel on process death).
+//   4. Every deletion retry (`removeVerifiedClaim`) re-verifies file type and expected identity
+//      BEFORE every `unlinkSync` attempt so a replacement published during backoff is never deleted.
+//   5. Post-publish verification (`verifyPublishedIdentity`) retries transient `EACCES`/`EBUSY`
+//      boundedly without self-contending, mis-entering, or deleting an unverified lock.
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -28,7 +31,7 @@ import {
   writeSync,
   type Stats,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pidAlive, processStart } from '../service/lock.ts';
 import { WorkspaceError } from './workspace-continuation.ts';
@@ -36,14 +39,13 @@ import { WorkspaceError } from './workspace-continuation.ts';
 export const MAX_LOCK_BYTES = 16 * 1024;
 export const REMOVE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800] as const;
 const TEMP_UNLINK_RETRY_DELAYS_MS = [10, 25, 50, 100] as const;
-const RELEASE_READ_RETRY_DELAYS_MS = [10, 25, 50] as const;
 
 export const TRANSIENT_REMOVE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EMFILE']);
-const TRANSIENT_READ_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+export const TRANSIENT_READ_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const HARDLINK_UNSUPPORTED_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL', 'EPERM']);
 
 export type LockKind = 'repo_metadata' | 'workspace_lease';
-export type ExclusiveWriteStage = 'open' | 'write' | 'fsync' | 'link';
+export type ExclusiveWriteStage = 'open' | 'write' | 'fsync' | 'link' | 'unlink' | 'guard';
 export type ExclusiveWriteCategory =
   | 'hardlink_unsupported'
   | 'no_space'
@@ -98,6 +100,24 @@ export interface ExclusiveWriteResult {
   created: boolean;
   tempPath: string;
 }
+
+export type RemoveVerifiedResult =
+  | { outcome: 'removed' }
+  | { outcome: 'gone' }
+  | { outcome: 'changed'; obs: FileReadObservation }
+  | { outcome: 'failed'; errno: string | null };
+
+export type VerifyPublishedResult =
+  | { kind: 'confirmed' }
+  | { kind: 'replaced'; obs: FileReadObservation }
+  | { kind: 'unverified'; obs: FileReadObservation };
+
+export type TargetGuardResult<T> =
+  | { acquired: true; value: T }
+  | { acquired: false; category: 'guard_busy' }
+  | { acquired: false; category: 'missing_parent' }
+  | { acquired: false; category: 'non_regular_lock'; entryType: NonRegularEntryType }
+  | { acquired: false; category: 'corrupt_lock' | 'read_error' | 'read_only_fs' | 'no_space' | 'permission_denied' | 'io_error'; errno: string | null };
 
 export const resolveFs = (partial?: Partial<ExclusiveFileFs>): ExclusiveFileFs =>
   partial ? { ...defaultExclusiveFileFs, ...partial } : defaultExclusiveFileFs;
@@ -159,6 +179,7 @@ async function unlinkWithDelays(path: string, delays: readonly number[], fsOps: 
   return false;
 }
 
+// Plain file removal for non-claim paths (e.g. metadata or private staging files).
 export const removeFileQuietly = (path: string, fsOps: ExclusiveFileFs = defaultExclusiveFileFs): Promise<boolean> =>
   unlinkWithDelays(path, REMOVE_RETRY_DELAYS_MS, fsOps);
 
@@ -243,6 +264,36 @@ export function classifyWriteFailure(
     `创建${label}失败（${meta}）：${explanation}`,
     { lockKind, category, stage, errno, tempCleaned, ...(key !== undefined ? { key } : {}) },
     { cause: error },
+  );
+}
+
+export function classifyRemoveFailure(
+  errno: string | null,
+  lockKind: LockKind,
+  stage: 'unlink' | 'guard' = 'unlink',
+  key?: string,
+): WorkspaceError {
+  const label = lockTargetLabel(lockKind, key);
+  let category: ExclusiveWriteCategory;
+  let explanation: string;
+  if (errno === 'EROFS') {
+    category = 'read_only_fs';
+    explanation = '目标文件系统处于只读状态，无法清理已失效锁或使用接管守卫；请检查挂载状态后重试';
+  } else if (errno === 'ENOSPC' || errno === 'EDQUOT') {
+    category = 'no_space';
+    explanation = '磁盘空间或配额不足，无法完成失效锁接管；请释放磁盘空间后重试';
+  } else if (errno === 'EACCES') {
+    category = 'permission_denied';
+    explanation = '运行用户缺少删除已失效锁或访问守卫文件的权限；请检查受管仓库目录权限后重试';
+  } else {
+    category = 'io_error';
+    explanation = '清理已失效锁或获取守卫未能完成（不能推断为权限问题），未破坏未知现场；请按系统错误码核查本机磁盘、挂载或文件占用后重试';
+  }
+  const meta = [`分类 ${category}`, `阶段 ${stage}`, ...(errno ? [`错误码 ${errno}`] : [])].join('，');
+  return new WorkspaceError(
+    'WORKSPACE_LOCK_FAILED',
+    `清理已失效${label}失败（${meta}）：${explanation}`,
+    { lockKind, category, stage, errno, ...(key !== undefined ? { key } : {}) },
   );
 }
 
@@ -355,13 +406,43 @@ export function inspectLockFile(path: string, fsOps: ExclusiveFileFs = defaultEx
   }
 }
 
-export async function inspectLockFileForRelease(path: string, fsOps: ExclusiveFileFs): Promise<FileReadObservation> {
-  for (const delay of [0, ...RELEASE_READ_RETRY_DELAYS_MS]) {
-    if (delay > 0) await sleep(delay);
+// Re-verifies file type and expected identity BEFORE every single unlink attempt (including retries
+// after transient EBUSY/EPERM/EACCES), so a replacement written during backoff is never deleted.
+export async function removeVerifiedClaim(
+  path: string,
+  matches: (obs: FileReadObservation) => boolean,
+  options: { fsOps?: ExclusiveFileFs; delays?: readonly number[]; maxMs?: number; now?: () => number } = {},
+): Promise<RemoveVerifiedResult> {
+  const fsOps = options.fsOps ?? defaultExclusiveFileFs;
+  const delays = options.delays ?? REMOVE_RETRY_DELAYS_MS;
+  const now = options.now ?? Date.now;
+  const started = now();
+  let lastErrno: string | null = null;
+  for (let i = 0; i <= delays.length; i += 1) {
+    if (i > 0) {
+      const elapsed = now() - started;
+      if (options.maxMs !== undefined && elapsed >= options.maxMs) break;
+      const wait = delays[i - 1]!;
+      await sleep(options.maxMs === undefined ? wait : Math.min(wait, Math.max(1, options.maxMs - elapsed)));
+    }
     const obs = inspectLockFile(path, fsOps);
-    if (obs.kind !== 'read_error' || !TRANSIENT_READ_CODES.has(obs.errno ?? '')) return obs;
+    if (obs.kind === 'missing') return { outcome: 'gone' };
+    if (obs.kind === 'read_error' && TRANSIENT_READ_CODES.has(obs.errno ?? '')) {
+      lastErrno = obs.errno;
+      continue;
+    }
+    if (!matches(obs)) return { outcome: 'changed', obs };
+    try {
+      fsOps.unlinkSync(path);
+      return { outcome: 'removed' };
+    } catch (error) {
+      const code = safeErrno(error);
+      if (code === 'ENOENT') return { outcome: 'gone' };
+      lastErrno = code;
+      if (!TRANSIENT_REMOVE_CODES.has(code ?? '')) return { outcome: 'failed', errno: code };
+    }
   }
-  return inspectLockFile(path, fsOps);
+  return { outcome: 'failed', errno: lastErrno };
 }
 
 export async function removeClaimIfUnchanged(
@@ -369,7 +450,124 @@ export async function removeClaimIfUnchanged(
   expectedText: string,
   fsOps: ExclusiveFileFs = defaultExclusiveFileFs,
 ): Promise<boolean> {
-  const obs = inspectLockFile(path, fsOps);
-  if (obs.kind !== 'text' || obs.text !== expectedText) return false;
-  return removeFileQuietly(path, fsOps);
+  const result = await removeVerifiedClaim(
+    path,
+    (obs) => obs.kind === 'text' && obs.text === expectedText,
+    { fsOps },
+  );
+  return result.outcome === 'removed';
+}
+
+// Bounded readback verification after publishing our own lock/lease. Retries transient EACCES/EBUSY
+// so the publisher confirms its own identity instead of re-contending against itself, while never
+// confirming entry or deleting an unknown file if verification never succeeds.
+export async function verifyPublishedIdentity(
+  path: string,
+  matches: (text: string) => boolean,
+  options: { fsOps?: ExclusiveFileFs; transientWaitMs?: number; pollMs?: number; now?: () => number } = {},
+): Promise<VerifyPublishedResult> {
+  const fsOps = options.fsOps ?? defaultExclusiveFileFs;
+  const transientWaitMs = options.transientWaitMs ?? 1_000;
+  const pollMs = options.pollMs ?? 25;
+  const now = options.now ?? Date.now;
+  const started = now();
+  for (;;) {
+    const obs = inspectLockFile(path, fsOps);
+    if (obs.kind === 'text') {
+      return matches(obs.text) ? { kind: 'confirmed' } : { kind: 'replaced', obs };
+    }
+    if (obs.kind === 'missing') return { kind: 'replaced', obs };
+    if (obs.kind === 'read_error' && TRANSIENT_READ_CODES.has(obs.errno ?? '')) {
+      if (now() - started >= transientWaitMs) return { kind: 'unverified', obs };
+      await sleep(pollMs);
+      continue;
+    }
+    return { kind: 'unverified', obs };
+  }
+}
+
+const inProcessGuards = new Set<string>();
+
+function guardKeyOf(path: string): string {
+  const abs = resolve(path);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function classifySqliteGuardError(error: unknown): Exclude<TargetGuardResult<never>, { acquired: true } | { acquired: false; category: 'guard_busy' } | { acquired: false; category: 'missing_parent' } | { acquired: false; category: 'non_regular_lock' }> {
+  const errcode = (error as { errcode?: number } | null)?.errcode;
+  const rawCode = safeErrno(error);
+  const errno = rawCode === 'ERR_SQLITE_ERROR' ? null : rawCode;
+  if (errcode === 26 || errcode === 11) return { acquired: false, category: 'corrupt_lock', errno: 'SQLITE_CORRUPT' };
+  if (errcode === 8) return { acquired: false, category: 'read_only_fs', errno: 'EROFS' };
+  if (errcode === 13) return { acquired: false, category: 'no_space', errno: 'ENOSPC' };
+  if (errcode === 3) return { acquired: false, category: 'permission_denied', errno: 'EACCES' };
+  return { acquired: false, category: 'io_error', errno: errno ?? (typeof errcode === 'number' ? `SQLITE_${errcode}` : null) };
+}
+
+// Stable-inode OS guard (`<target>.guard` via SQLite `BEGIN IMMEDIATE`) combined with in-process
+// mutual exclusion. Never unlinks the guard inode, writes zero bytes, and the OS kernel drops the
+// lock automatically on process crash/death.
+export async function withTargetGuard<T>(
+  targetPath: string,
+  work: () => Promise<T>,
+  options: { fsOps?: ExclusiveFileFs; guardWaitMs?: number; pollMs?: number; now?: () => number } = {},
+): Promise<TargetGuardResult<T>> {
+  const fsOps = options.fsOps ?? defaultExclusiveFileFs;
+  const guardWaitMs = options.guardWaitMs ?? 1_000;
+  const pollMs = options.pollMs ?? 25;
+  const now = options.now ?? Date.now;
+  const guardPath = `${targetPath}.guard`;
+  const guardKey = guardKeyOf(guardPath);
+
+  const parent = lstatSafe(dirname(guardPath), fsOps);
+  if (parent.stat === undefined) {
+    return parent.errno === 'ENOENT'
+      ? { acquired: false, category: 'missing_parent' }
+      : { acquired: false, category: 'read_error', errno: parent.errno };
+  }
+  if (parent.stat.isSymbolicLink() || !parent.stat.isDirectory()) {
+    return { acquired: false, category: 'non_regular_lock', entryType: classifyEntryType(parent.stat) };
+  }
+
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+  const started = now();
+  for (;;) {
+    const existing = lstatSafe(guardPath, fsOps);
+    if (existing.stat !== undefined && (existing.stat.isSymbolicLink() || !existing.stat.isFile())) {
+      return { acquired: false, category: 'non_regular_lock', entryType: classifyEntryType(existing.stat) };
+    }
+    if (existing.stat === undefined && existing.errno !== 'ENOENT') {
+      return { acquired: false, category: 'read_error', errno: existing.errno };
+    }
+
+    if (inProcessGuards.has(guardKey)) {
+      if (now() - started >= guardWaitMs) return { acquired: false, category: 'guard_busy' };
+      await sleep(pollMs);
+      continue;
+    }
+
+    inProcessGuards.add(guardKey);
+    let db: InstanceType<typeof DatabaseSync> | undefined;
+    try {
+      db = new DatabaseSync(guardPath);
+      db.exec('BEGIN IMMEDIATE');
+    } catch (error) {
+      try { db?.close(); } catch { /* ignore */ }
+      inProcessGuards.delete(guardKey);
+      const errcode = (error as { errcode?: number } | null)?.errcode;
+      if (errcode === 5 || errcode === 6) {
+        if (now() - started >= guardWaitMs) return { acquired: false, category: 'guard_busy' };
+        await sleep(pollMs);
+        continue;
+      }
+      return classifySqliteGuardError(error);
+    }
+
+    try {
+      return { acquired: true, value: await work() };
+    } finally {
+      try { db.close(); } catch { /* ignore */ }
+      inProcessGuards.delete(guardKey);
+    }
+  }
 }
