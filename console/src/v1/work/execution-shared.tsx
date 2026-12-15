@@ -258,7 +258,7 @@ export function ExecutionTaskRow(props: {
         {props.menu}
 
         {props.showQuickActions !== false ? (
-          <div className={cn('flex flex-none items-center opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100', isDispatch ? 'w-14 justify-end' : 'gap-1')}>
+          <div data-slot="task-quick-actions" className={cn('flex flex-none items-center opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100', isDispatch ? 'w-14 justify-end' : 'gap-1')}>
             {isRunning ? (
               <V1Button size="xs" variant="danger" onClick={() => onRequestAction(task, 'interrupt')}>
                 <Square className="size-2.5" aria-hidden="true" />

@@ -109,10 +109,20 @@ async function visual(label,host){
     await turn(list);await ready(list);
     if(width===1920){await page.locator(list).first().hover();await page.locator(list).first().focus()}
     await probe('list-'+key);
-    if(width===390){await page.locator('[data-slot=v1-dispatch-row] button[aria-expanded]').first().click();await ready('[data-slot=v1-dispatch-row] button[aria-expanded=true]');await shot('expanded')}
+    if(width===390){await page.locator('[data-slot=v1-dispatch-row] button[aria-expanded]').first().click();await ready('[data-slot=v1-dispatch-row] button[aria-expanded=true]');await page.waitForFunction(()=>!document.querySelector('[data-slot=v1-inline-stream]')?.textContent.includes('正在读取'));await shot('expanded')}
     await page.goto(host.base+'/#/dispatch?view=list&agent='+host.dispatch+'&task='+host.historyIds[2]);
     await ready('[data-slot=v1-cockpit-rounds] [data-round-index="100"]');
-    await probe('history-'+key);
+    await ready('[data-slot=round-turn-card]');await probe('history-'+key);
+    if(width===1440&&!font){
+      await page.goto(host.base+'/#/agents/'+host.team+'/settings?section=team');
+      const edit='[data-slot=v1-agent-leads-section] button[aria-label*="交付组"]';
+      await ready(edit);
+      await shot('team');
+      await page.locator(edit).first().click();
+      await ready('[role=dialog],dialog[open]');
+      await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations===1).map(a=>a.finished.catch(()=>{}))));
+      await shot('team-open');
+    }
   }
 }
 try {
@@ -148,6 +158,22 @@ try {
     writeFileSync(out+'/raw.json',JSON.stringify({browser:browser.version(),samples},null,2));
   }
   for(const key of ['B','C'])await visual(key,hosts[key]);
+  const h=hosts.C;
+  await visit(h);await turn(list);
+  const target=page.locator('[data-slot=v1-dispatch-row]').first();
+  const id=await target.locator('[data-task-open]').getAttribute('data-task-open');
+  const path='/api/tasks/'+id+'/accept';
+  let posts=0;
+  page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith(path))posts++});
+  const action=target.locator('[data-slot=task-quick-actions] button');
+  const dlg=page.locator('dialog[open]');
+  await action.click();await dlg.waitFor();await page.keyboard.press('Escape');await dlg.waitFor({state:'hidden'});
+  const state=()=>page.evaluate(async id=>(await (await fetch('/api/tasks/'+id)).json()).task.state,id);
+  console.log('cancel',posts,await state());
+  await action.click();
+  const response=page.waitForResponse(r=>r.url().endsWith(path));
+  await dlg.locator('button').last().click();
+  console.log('confirmed',(await response).status(),posts,await state());
 }catch(e){console.error(e);throw e;}finally{
   await browser.close();
   for(const child of children)if(child.connected)child.send('stop');

@@ -74,7 +74,7 @@ jobs:
 
       - name: Verify system settings and personal assistant preferences
         working-directory: console
-        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts e2e/virtual-flow.spec.ts
 
       - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console
@@ -224,6 +224,8 @@ jobs:
           (cd console && node_modules/.bin/vite build > /dev/null)
       - working-directory: console
         run: bash ../scripts/ci-loopback.sh node e2e/dense-measure.mjs
+      - working-directory: console
+        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/virtual-flow.spec.ts
       - if: always()
         uses: actions/upload-artifact@v4
         with:
