@@ -19,7 +19,7 @@ test('F53 isolated combination of read-only previews, rotation and rollback spac
     current = git('commit-tree', tree, '-p', current, '-p', p, '-m', 'temporary combination');
   }
   if (git('rev-parse', current + '^{tree}') !== base) throw new Error('组合树变化');
-  const target = 'a1ce239ce6381e96cb1d1346b8f4843299444575';
+  const target = git('rev-parse', 'HEAD');
   const merged = git('merge-tree', '--write-tree', target, current);
   t.diagnostic('F53 combined ' + base + ' + ' + target + ' = ' + merged);
   const archive = join(dir, 'combination.tar');
@@ -53,7 +53,7 @@ test('F53 isolated combination of read-only previews, rotation and rollback spac
       fs.writeFileSync('ledger',Buffer.alloc(restore));
       fs.writeFileSync('archive',gzipSync(Buffer.alloc(unpack)));
       fs.statSync = (file,opts) => file === data || file === versions ? {dev: file === data || !split ? 1 : 2} : stat(file,opts);
-      fs.statfsSync = file => file === data || file === versions ? {bavail:BigInt(file === data ? d : v),bsize:1n} : statfs(file);
+      fs.statfsSync = file => file === data || file === versions ? {bavail:BigInt(file === data || !split ? d : v),bsize:1n} : statfs(file);
       syncBuiltinESMExports();
       const result = checkRollbackSpace({auth:{target:data},prefix,before:'1.7.0',backup:'ledger'},'archive');
       if (split ? d >= restore && v >= unpack : d >= restore + unpack) await result;

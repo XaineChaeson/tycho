@@ -143,13 +143,23 @@ export async function sealCopy(data: string, root: string, name: string, version
 // An uninspectable process owned by this user prevents removal.
 export function requireIdle(entries: Entry[]) {
   const ids = new Set(entries.map(e => e.id));
+  const inodes = new Set(entries.map(e => e.id.split(':')[1]));
   for (const pid of readdirSync('/proc').filter(n => /^\d+$/.test(n))) {
     const dir = join('/proc', pid, 'fd');
     try {
       if (statSync(join('/proc', pid)).uid !== process.getuid!()) continue;
       for (const fd of readdirSync(dir)) {
-        const st = statSync(join(dir, fd), { bigint: true, throwIfNoEntry: false });
-        if (st) check(!ids.has(st.dev + ':' + st.ino), '副本正在使用');
+        try {
+          const st = statSync(join(dir, fd), { bigint: true, throwIfNoEntry: false });
+          if (st) check(!ids.has(st.dev + ':' + st.ino), '副本正在使用');
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EACCES') throw err;
+          // A descriptor can point at a device the caller may not follow.
+          // Only a different kernel inode rules out this file without following it.
+          const info = readFileSync(join('/proc', pid, 'fdinfo', fd), 'utf8');
+          const ino = info.match(/^ino:\s*(\d+)$/m)?.[1];
+          check(ino && !inodes.has(ino), '文件占用无法核实');
+        }
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;

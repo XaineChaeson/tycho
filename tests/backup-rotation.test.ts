@@ -88,6 +88,7 @@ test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and
   writeFileSync(join(f.dir, 'snapshot-objects', object), text);
   f.setRunSnapshot(r.id, { ...JSON.parse(r.snapshot_json), project_files });
   f.ledger.settleRun(r.id, 0, DONE);
+  f.force("UPDATE outbox SET state='sent'");
   mkdirSync(join(f.dir, 'runs'), { recursive: true });
   writeFileSync(join(f.dir, 'runs', 'trace'), '日志');
   await run(1);
@@ -130,6 +131,7 @@ for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manife
     if (scenario === 'pending output') {
       const { run: r } = f.runningRun();
       f.ledger.settleRun(r.id, 0, DONE);
+      f.force("UPDATE outbox SET state='sent'");
       f.force("UPDATE run SET capture_result_json = '{\"disposition\":\"held\"}'");
     }
     await run(1);
