@@ -39,6 +39,8 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 In **Accounts & Machines → Usage & Performance → Spend**, select the period, agent and account. Choose **View all tasks** beside the top ten. Each page lists 20 tasks by reported tokens, with more runs first for ties. Changing filters starts a new list. If the ranking changes between pages, a notice explains why the list restarted. Select a task to open its details. Use browser Back to find that task again, or **Back to ranking** to return to the filtered overview.
 
+In the [offline demo](/tycho/demo/?lang=en#/compute?tab=usage), select **View all tasks → Next**. Open task 21 and use browser Back. Focus returns to that task. The demo reads packaged samples only. Filter combinations without a sample are unavailable.
+
 “1 of 2 runs reported” means only one run contributed to the total. Add input, output, cache reads and cache writes for that run. Even a failed run can report usage. “Not reported” is distinct from a reported zero. Partial list prices cover only entries with prices. They cannot establish actual charges or quota percentages. Lead turns, quota reads and usage retained after project deletion have no task to open here.
 
 ## Compare wait and execution
