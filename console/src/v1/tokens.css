@@ -407,7 +407,7 @@ dialog.v1-drawer-dialog::backdrop {
   }
 }
 
-@container dispatch-list (inline-size < 540px) {
+@container dispatch-list (inline-size < max(540px, 34rem)) {
   [data-dispatch-col="agent"] {
     display: none;
   }
@@ -449,6 +449,10 @@ dialog.v1-drawer-dialog::backdrop {
     justify-content: start;
   }
 
+  [data-slot="v1-dispatch-row"] [data-slot="v1-micro-projection"] > :last-child {
+    width: auto;
+  }
+
   [data-slot="v1-dispatch-row"] [data-slot="task-quick-actions"] {
     grid-column: 5;
     width: auto;
@@ -462,6 +466,7 @@ dialog.v1-drawer-dialog::backdrop {
   }
 
   [data-slot="v1-quota-heatmap"] button,
+  [data-slot="v1-dispatch-page"] .v1-dialog button,
   [data-slot="v1-list-footer"] button,
   [data-slot="v1-dispatch-row"] button {
     min-inline-size: 40px;

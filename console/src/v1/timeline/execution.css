@@ -5,6 +5,8 @@
 
 .execution-lanes-scroll {
   overscroll-behavior: contain;
+  /* Only mounted lanes can snap. Mandatory snapping would trap long virtual scrolls. */
+  scroll-snap-type: y proximity;
 }
 
 @media (pointer: coarse), (max-width: 540px) {
@@ -53,6 +55,7 @@
 }
 
 .execution-lane-row {
+  scroll-snap-align: start;
   min-height: max(var(--lane-h), 52px);
 }
 

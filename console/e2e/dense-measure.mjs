@@ -25,6 +25,7 @@ async function visit(host){
   await page.goto('about:blank');
   await page.context().addCookies([{name:cookie.slice(0,i),value:cookie.slice(i+1),url:base}]);
   await page.goto(base+'/#/dispatch?view=timeline&agent='+dispatch);
+  await page.waitForFunction(()=>document.querySelector('[data-slot=v1-dispatch-center]')?.textContent.includes('恢复全站派发'));
   await ready(lane);
   await page.waitForFunction(()=>document.querySelector('[data-slot=v1-timeline-panel] header').textContent.includes('367'));
 }
@@ -84,9 +85,12 @@ async function visual(label,host){
       const r=el=>{const {x,y,width,height}=el.getBoundingClientRect();return [x,y,width,height,el.scrollWidth,el.clientWidth]};
       const one=s=>{const el=document.querySelector(s);return el?r(el):null};
       const buttons=[...document.querySelectorAll('[data-slot=v1-dispatch-row]:first-child button,[data-slot=v1-timeline-panel] header button')].slice(0,5);
+      const scroll=document.querySelector('.execution-lanes-scroll');
+      const sy=scroll?.getBoundingClientRect().top;
+      const top=scroll?[...scroll.querySelectorAll('.execution-lane-row')].find(el=>el.getBoundingClientRect().bottom>sy+1):null;
       const ident=document.querySelector('[data-slot=v1-run-identity]');
       const nav=one('[data-slot=v1-cockpit-rounds]');
-      return {overflow:document.documentElement.scrollWidth-innerWidth,buttons:buttons.map(r),title:one('[data-task-open] span[title]'),
+      return {sy,firstVisible:top?r(top):null,scroll:scroll?[scroll.scrollTop,scroll.clientHeight,scroll.scrollHeight]:null,overflow:document.documentElement.scrollWidth-innerWidth,buttons:buttons.map(r),title:one('[data-task-open] span[title]'),
         ruler:one('.execution-ruler'),first:one('.execution-lane-row'),nav,status:ident?[...ident.children].map(r):null,
         round:one('.v1-round-pill'),theme:document.documentElement.getAttribute('class')};
     });
@@ -110,9 +114,9 @@ async function visual(label,host){
     if(width===1920){await page.locator(list).first().hover();await page.locator(list).first().focus()}
     await probe('list-'+key);
     if(width===390){await page.locator('[data-slot=v1-dispatch-row] button[aria-expanded]').first().click();await ready('[data-slot=v1-dispatch-row] button[aria-expanded=true]');await page.waitForFunction(()=>!document.querySelector('[data-slot=v1-inline-stream]')?.textContent.includes('正在读取'));await shot('expanded')}
-    await page.goto(host.base+'/#/dispatch?view=list&agent='+host.dispatch+'&task='+host.historyIds[2]);
+    const start=Date.now();await page.goto(host.base+'/#/dispatch?view=list&agent='+host.dispatch+'&task='+host.historyIds[2]);
     await ready('[data-slot=v1-cockpit-rounds] [data-round-index="100"]');
-    await ready('[data-slot=round-turn-card]');await probe('history-'+key);
+    await ready('[data-slot=round-turn-card]');console.log('100round',key,label,Date.now()-start);await probe('history-'+key);
     if(width===1440&&!font){
       await page.goto(host.base+'/#/agents/'+host.team+'/settings?section=team');
       const edit='[data-slot=v1-agent-leads-section] button[aria-label*="交付组"]';
@@ -122,6 +126,7 @@ async function visual(label,host){
       await ready('[role=dialog],dialog[open]');
       await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations===1).map(a=>a.finished.catch(()=>{}))));
       await shot('team-open');
+      console.log('team',label,await page.locator(edit).count(),await page.evaluate(()=>document.activeElement.tagName));
     }
   }
 }
