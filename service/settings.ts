@@ -289,7 +289,7 @@ export const SETTINGS = {
   },
   'node.releaseCheckMs': {
     group: MACHINES, title: '节点版本检查间隔', type: 'duration', unit: 'minutes',
-    help: '机器上的客户端隔这么久问一次主机：主机跑的是哪一版、有没有这个版本的发布包。发现自己不是那一版时，它会在机器空闲、没有正在跑的轮次和登录时把自己换成那一版，再重新连回来。除这个间隔之外，客户端在启动、被主机以版本不符拒绝、断线重连之后也会马上问一次。调小更快跟上主机的版本，调大少打扰机器。',
+    help: '节点定期向主机核对版本和发布包。开启自动跟版后，各节点分别核实本机进程、命令和登录，再安全切换。启动、协议不符或断线重连时也会立即检查。',
     default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'node.skillsManifestRefreshMs': {
@@ -687,8 +687,8 @@ export const SETTINGS = {
   },
   'release.drainTimeoutMs': {
     group: RELEASE, title: '上线前负责人收尾超时', type: 'duration', unit: 'minutes',
-    help: '升级重启服务前等待负责人完成当前回合的最大时长；超时后直接停止，未完工作留待重启后核对恢复。设为 0 表示不等待。',
-    default: 5 * MINUTE_MS, min: 0, max: 30 * MINUTE_MS,
+    help: '默认 0，直接交接。设为正数时，只给交接开始时正在本机处理的负责人回合留出这段时间。新消息和远程回合不会延长等待。中断的输入留在原话题待核实。',
+    default: 0, min: 0, max: 30 * MINUTE_MS,
   },
   'host.updateCheckIntervalMs': {
     group: RELEASE, title: '主机更新检查间隔', type: 'duration', unit: 'hours',
