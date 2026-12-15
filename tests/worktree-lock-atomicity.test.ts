@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { processStart } from '../service/lock.ts';
+import { pidAlive, processStart } from '../service/lock.ts';
 import {
   claimLease,
   cleanupDeadTempFiles,
@@ -973,15 +973,50 @@ test('每次删除重试前重校验身份且共用 .guard 互斥：prune/releas
   assert.equal(existsSync(reclaimPath), false);
   assert.equal(existsSync(layout.lockPath), false);
 
-  // 4. Multi-process interleaved `pruneStaleLeaseFile` + `claimLease` on the SAME stale lease:
-  //    EXACTLY 1 claimLease wins and its fresh lease remains intact (never deleted by prune).
+  // 4. Multi-process interleaved `pruneStaleLeaseFile` + `claimLease` on the SAME stale lease,
+  //    coordinated by a parent-controlled deterministic barrier (zero fixed-sleep assumptions):
+  //    (a) All 6 children synchronize at READY -> GO, and the winner stays genuinely alive until
+  //        parent verifies single-holder exclusivity, live PID, intact lease, and live prune = kept;
+  //    (b) After explicit release -> clean sequential claim by a new live process;
+  //    (c) After real owner exit without release (dead PID) -> legal sequential takeover strictly
+  //        after owner death, distinguishing sequential recovery from concurrent double-holding.
   const interleaveKey = 'prune-claim-interleave';
   const interleavePath = leasePathOf(layout.worktreesRoot, interleaveKey);
   writeFileSync(interleavePath, `${JSON.stringify(makeLease(interleaveKey, { pid: gone, lease_id: 'stale-interleave' }), null, 2)}\n`);
+  const lockModUrl = pathToFileURL(join(import.meta.dirname, '..', 'service', 'lock.ts')).href;
   const claimScript = `
-    import { processStart } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'service', 'lock.ts')).href)};
-    const { claimLease } = await import(${JSON.stringify(modUrl)});
+    const { processStart } = await import(${JSON.stringify(lockModUrl)});
+    const { claimLease, releaseLeaseFile } = await import(${JSON.stringify(modUrl)});
     const id = 'winner-' + process.pid + '-' + process.env.IDX;
+    const myStart = processStart(process.pid) ?? null;
+    const linesQueue = [];
+    let pending = '';
+    let ended = false;
+    let notify = null;
+    process.stdin.on('data', (chunk) => {
+      pending += String(chunk);
+      const parts = pending.split(/\\r?\\n/);
+      pending = parts.pop() ?? '';
+      for (const p of parts) linesQueue.push(p);
+      if (notify) { const fn = notify; notify = null; fn(); }
+    });
+    process.stdin.on('end', () => {
+      if (pending) { linesQueue.push(pending); pending = ''; }
+      ended = true;
+      if (notify) { const fn = notify; notify = null; fn(); }
+    });
+    const waitCmd = async (expected) => {
+      for (;;) {
+        while (linesQueue.length > 0) {
+          const line = linesQueue.shift();
+          if (expected.includes(line)) return line;
+        }
+        if (ended) return 'EOF';
+        await new Promise((r) => { notify = r; });
+      }
+    };
+    process.stdout.write('READY\\n');
+    if (await waitCmd(['GO']) !== 'GO') process.exit(3);
     try {
       await claimLease(${JSON.stringify(layout)}, ${JSON.stringify(interleaveKey)}, {
         managed: true,
@@ -989,54 +1024,174 @@ test('每次删除重试前重校验身份且共用 .guard 互斥：prune/releas
         lease_id: id,
         owner: 'claim-' + process.env.IDX,
         pid: process.pid,
-        pid_start: processStart(process.pid) ?? 's',
+        pid_start: myStart,
         generation: 0,
         acquired_at: Date.now(),
         expires_at: Date.now() + 60_000,
       }, { pollMs: 10 });
-      process.stdout.write('WON:' + id);
-      // Keep process alive briefly so concurrent pruners see a live holder.
-      await new Promise((r) => setTimeout(r, 250));
+      process.stdout.write('OUTCOME:' + JSON.stringify({ kind: 'WON', id, pid: process.pid, at: Date.now() }) + '\\n');
+      const cmd = await waitCmd(['RELEASE_AND_EXIT', 'EXIT_NO_RELEASE']);
+      if (cmd === 'RELEASE_AND_EXIT') {
+        await releaseLeaseFile(${JSON.stringify(interleavePath)}, ${JSON.stringify(interleaveKey)}, id, { pollMs: 10 });
+      }
+      process.exit(0);
     } catch (e) {
-      if (e?.code === 'WORKSPACE_BUSY') { process.stdout.write('BUSY'); process.exit(0); }
+      if (e?.code === 'WORKSPACE_BUSY') {
+        process.stdout.write('OUTCOME:' + JSON.stringify({ kind: 'BUSY', holderPid: e?.detail?.pid ?? null, at: Date.now() }) + '\\n');
+        process.exit(0);
+      }
       console.error(e);
       process.exit(2);
     }
   `;
   const pruneScript = `
     const { pruneStaleLeaseFile } = await import(${JSON.stringify(modUrl)});
-    const res = await pruneStaleLeaseFile(${JSON.stringify(interleavePath)}, ${JSON.stringify(interleaveKey)}, Date.now(), { pollMs: 10 });
-    process.stdout.write('PRUNE:' + res.outcome);
-  `;
-  const runChild = (script: string, extraEnv: Record<string, string> = {}) =>
-    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, ...extraEnv },
-      });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (c) => { stdout += String(c); });
-      child.stderr.on('data', (c) => { stderr += String(c); });
-      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    let buf = '';
+    const goReady = new Promise((resolve) => {
+      process.stdin.on('data', (c) => { buf += String(c); if (buf.includes('GO')) resolve(); });
+      process.stdin.on('end', resolve);
     });
-  const [c0, c1, c2, c3, p0, p1] = await Promise.all([
-    runChild(claimScript, { IDX: '0' }),
-    runChild(claimScript, { IDX: '1' }),
-    runChild(claimScript, { IDX: '2' }),
-    runChild(claimScript, { IDX: '3' }),
-    runChild(pruneScript),
-    runChild(pruneScript),
-  ]);
-  for (const r of [c0, c1, c2, c3, p0, p1]) {
-    assert.equal(r.code, 0, `prune/claim 并发子进程异常：${r.stderr}`);
+    process.stdout.write('READY\\n');
+    await goReady;
+    const res = await pruneStaleLeaseFile(${JSON.stringify(interleavePath)}, ${JSON.stringify(interleaveKey)}, Date.now(), { pollMs: 10 });
+    process.stdout.write('OUTCOME:' + JSON.stringify({
+      kind: 'PRUNE',
+      outcome: res.outcome,
+      prunedLeaseId: res.outcome === 'pruned' ? res.record.lease_id : null,
+      reason: res.outcome === 'pruned' ? res.reason : null,
+      at: Date.now(),
+    }) + '\\n');
+    process.exit(0);
+  `;
+  type BarrierOutcome =
+    | { kind: 'WON'; id: string; pid: number; at: number }
+    | { kind: 'BUSY'; holderPid: number | null; at: number }
+    | { kind: 'PRUNE'; outcome: string; prunedLeaseId: string | null; reason: string | null; at: number };
+  const liveBarrierKids: Array<ReturnType<typeof spawn>> = [];
+  t.after(() => {
+    for (const child of liveBarrierKids) {
+      if (child.exitCode === null && !child.killed) {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }
+    }
+  });
+  const spawnBarrierChild = (script: string, extraEnv: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...extraEnv },
+    });
+    liveBarrierKids.push(child);
+    let resolveReady!: () => void;
+    let resolveOutcome!: (o: BarrierOutcome | null) => void;
+    const ready = new Promise<void>((r) => { resolveReady = r; });
+    const outcomeReady = new Promise<BarrierOutcome | null>((r) => { resolveOutcome = r; });
+    let buf = '';
+    let stderr = '';
+    let parsedOutcome: BarrierOutcome | null = null;
+    child.stdout.on('data', (chunk) => {
+      buf += String(chunk);
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line === 'READY') resolveReady();
+        else if (line.startsWith('OUTCOME:')) {
+          parsedOutcome = JSON.parse(line.slice('OUTCOME:'.length)) as BarrierOutcome;
+          resolveOutcome(parsedOutcome);
+        }
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    const closed = new Promise<{ code: number | null; stderr: string; closedAt: number; outcome: BarrierOutcome | null }>((resolve) => {
+      child.on('close', (code) => {
+        resolveReady();
+        resolveOutcome(parsedOutcome);
+        resolve({ code, stderr, closedAt: Date.now(), outcome: parsedOutcome });
+      });
+    });
+    return { child, ready, outcomeReady, closed, getStderr: () => stderr };
+  };
+
+  // Phase 4a: 4 claimants + 2 pruners released simultaneously at READY -> GO while winner stays alive.
+  const claimants = [0, 1, 2, 3].map((i) => spawnBarrierChild(claimScript, { IDX: String(i) }));
+  const pruners = [0, 1].map((i) => spawnBarrierChild(pruneScript, { IDX: String(i) }));
+  const phaseA = [...claimants, ...pruners];
+  await Promise.all(phaseA.map((p) => p.ready));
+  for (const p of phaseA) p.child.stdin.write('GO\n');
+  const outcomes = await Promise.all(phaseA.map((p) => p.outcomeReady));
+  const claimOutcomes = outcomes.slice(0, 4);
+  const pruneOutcomes = outcomes.slice(4);
+
+  const winnerPairs = claimants
+    .map((proc, i) => ({ proc, outcome: claimOutcomes[i] }))
+    .filter((entry): entry is { proc: (typeof claimants)[number]; outcome: Extract<BarrierOutcome, { kind: 'WON' }> } =>
+      entry.outcome?.kind === 'WON');
+  assert.equal(
+    winnerPairs.length,
+    1,
+    `活跃持有者在世时 prune 与 claimLease 交错竞争只能有 1 个胜出：${JSON.stringify(outcomes)} stderr=${phaseA.map((p) => p.getStderr()).join('|')}`,
+  );
+  const busyOutcomes = claimOutcomes.filter((o) => o?.kind === 'BUSY');
+  assert.equal(busyOutcomes.length, 3, `其余 3 个并发申请必须收到 WORKSPACE_BUSY：${JSON.stringify(claimOutcomes)}`);
+
+  const firstWinner = winnerPairs[0]!;
+  assert.equal(pidAlive(firstWinner.outcome.pid), true, '胜出进程在核验期间必须真实存活');
+  const liveSurvivor = parseLease(readFileSync(interleavePath, 'utf8'));
+  assert.equal(liveSurvivor?.lease_id, firstWinner.outcome.id, '活跃胜出者租约必须完好留在盘上');
+  assert.equal(liveSurvivor?.pid, firstWinner.outcome.pid);
+  for (const po of pruneOutcomes) {
+    assert.equal(po?.kind, 'PRUNE', `prune 子进程异常：${JSON.stringify(po)}`);
+    if (po.outcome === 'pruned') {
+      assert.equal(po.prunedLeaseId, 'stale-interleave', 'prune 只能清理初始死租约，绝不能误删在世胜出者的新租约');
+    }
   }
-  const winners = [c0, c1, c2, c3].filter((r) => r.stdout.startsWith('WON:'));
-  assert.equal(winners.length, 1, `prune 与 claimLease 交错竞争只能有 1 个胜出：${JSON.stringify([c0, c1, c2, c3, p0, p1])}`);
-  const winnerId = winners[0]!.stdout.slice(4);
-  const survivor = parseLease(readFileSync(interleavePath, 'utf8'));
-  assert.equal(survivor?.lease_id, winnerId, '胜出者租约必须完好留在盘上，绝不被交错 prune 误删');
-  unlinkSync(interleavePath);
+  const extraLivePrune = await pruneStaleLeaseFile(interleavePath, interleaveKey, Date.now(), { pollMs: 10 });
+  assert.equal(extraLivePrune.outcome, 'kept', '胜出进程存活期间再次 prune 必须保留其租约');
+  assert.equal(parseLease(readFileSync(interleavePath, 'utf8'))?.lease_id, firstWinner.outcome.id);
+
+  // Wait for non-winners + pruners to exit cleanly while winner still holds lease.
+  const nonWinnersClosed = await Promise.all([
+    ...claimants.filter((p) => p !== firstWinner.proc).map((p) => p.closed),
+    ...pruners.map((p) => p.closed),
+  ]);
+  for (const r of nonWinnersClosed) {
+    assert.equal(r.code, 0, `非胜出或 prune 子进程异常退出：${r.stderr}`);
+  }
+
+  // Phase 4b: Winner performs legal release and exits -> next live claimant cleanly acquires.
+  firstWinner.proc.child.stdin.end('RELEASE_AND_EXIT\n');
+  const firstClosed = await firstWinner.proc.closed;
+  assert.equal(firstClosed.code, 0, `首任胜出者合法释放失败：${firstClosed.stderr}`);
+  assert.equal(existsSync(interleavePath), false, '首任胜出者合法释放后租约已清理');
+
+  const secondClaimant = spawnBarrierChild(claimScript, { IDX: 'after-release' });
+  await secondClaimant.ready;
+  secondClaimant.child.stdin.write('GO\n');
+  const secondOutcome = await secondClaimant.outcomeReady;
+  assert.equal(secondOutcome?.kind, 'WON', `合法释放后继任者应成功拿租约：${JSON.stringify(secondOutcome)}`);
+  if (secondOutcome?.kind !== 'WON') throw new Error('unreachable');
+  assert.equal(pidAlive(secondOutcome.pid), true);
+  assert.equal((await pruneStaleLeaseFile(interleavePath, interleaveKey, Date.now(), { pollMs: 10 })).outcome, 'kept');
+
+  // Phase 4c: Second live owner exits WITHOUT releasing (simulated crash / real process death) ->
+  //           strictly AFTER owner death is confirmed, a third claimant legally takes over.
+  secondClaimant.child.stdin.end('EXIT_NO_RELEASE\n');
+  const secondClosed = await secondClaimant.closed;
+  assert.equal(secondClosed.code, 0, `模拟持有者未释放退出失败：${secondClosed.stderr}`);
+  assert.equal(pidAlive(secondOutcome.pid), false, '第二任持有者必须已真实退出');
+  assert.equal(parseLease(readFileSync(interleavePath, 'utf8'))?.lease_id, secondOutcome.id, '崩溃未释放时遗留租约仍在盘上');
+
+  const thirdClaimant = spawnBarrierChild(claimScript, { IDX: 'after-death' });
+  await thirdClaimant.ready;
+  thirdClaimant.child.stdin.write('GO\n');
+  const thirdOutcome = await thirdClaimant.outcomeReady;
+  assert.equal(thirdOutcome?.kind, 'WON', `持有者真实死亡后继任者应合法接管：${JSON.stringify(thirdOutcome)}`);
+  if (thirdOutcome?.kind !== 'WON') throw new Error('unreachable');
+  assert.ok(thirdOutcome.at >= secondClosed.closedAt - 5, '合法接管仅发生在前任真实退出之后，绝非并发双持');
+  assert.equal(parseLease(readFileSync(interleavePath, 'utf8'))?.lease_id, thirdOutcome.id);
+  thirdClaimant.child.stdin.end('RELEASE_AND_EXIT\n');
+  const thirdClosed = await thirdClaimant.closed;
+  assert.equal(thirdClosed.code, 0, `第三任释放失败：${thirdClosed.stderr}`);
+  assert.equal(existsSync(interleavePath), false);
 
   // 5. Corrupt or non-regular `.guard` file is never overwritten or deleted.
   const corruptGuardLayout = scratchLayout(t, 'corrupt-guard');

@@ -495,12 +495,13 @@ function guardKeyOf(path: string): string {
 
 function classifySqliteGuardError(error: unknown): Exclude<TargetGuardResult<never>, { acquired: true } | { acquired: false; category: 'guard_busy' } | { acquired: false; category: 'missing_parent' } | { acquired: false; category: 'non_regular_lock' }> {
   const errcode = (error as { errcode?: number } | null)?.errcode;
+  const primary = typeof errcode === 'number' ? (errcode & 0xff) : undefined;
   const rawCode = safeErrno(error);
   const errno = rawCode === 'ERR_SQLITE_ERROR' ? null : rawCode;
-  if (errcode === 26 || errcode === 11) return { acquired: false, category: 'corrupt_lock', errno: 'SQLITE_CORRUPT' };
-  if (errcode === 8) return { acquired: false, category: 'read_only_fs', errno: 'EROFS' };
-  if (errcode === 13) return { acquired: false, category: 'no_space', errno: 'ENOSPC' };
-  if (errcode === 3) return { acquired: false, category: 'permission_denied', errno: 'EACCES' };
+  if (primary === 26 || primary === 11) return { acquired: false, category: 'corrupt_lock', errno: 'SQLITE_CORRUPT' };
+  if (primary === 8) return { acquired: false, category: 'read_only_fs', errno: 'EROFS' };
+  if (primary === 13) return { acquired: false, category: 'no_space', errno: 'ENOSPC' };
+  if (primary === 3) return { acquired: false, category: 'permission_denied', errno: 'EACCES' };
   return { acquired: false, category: 'io_error', errno: errno ?? (typeof errcode === 'number' ? `SQLITE_${errcode}` : null) };
 }
 
@@ -555,7 +556,8 @@ export async function withTargetGuard<T>(
       try { db?.close(); } catch { /* ignore */ }
       inProcessGuards.delete(guardKey);
       const errcode = (error as { errcode?: number } | null)?.errcode;
-      if (errcode === 5 || errcode === 6) {
+      const primary = typeof errcode === 'number' ? (errcode & 0xff) : undefined;
+      if (primary === 5 || primary === 6) {
         if (now() - started >= guardWaitMs) return { acquired: false, category: 'guard_busy' };
         await sleep(pollMs);
         continue;
