@@ -1,6 +1,6 @@
 import type { SseDeltaPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf } from './api';
-import { buildTurnChangesMap } from './conversation';
+import { buildTurnChangesMap, pruneReplyDrafts } from './conversation';
 import type { Message, TurnChanges } from './types';
 
 export const MAX_LIVE_MESSAGES = 200;
@@ -51,6 +51,7 @@ export function messagePages() {
       turnIds.add(row.id);
       if (row.turn_message_id) turnIds.add(row.turn_message_id);
     }
+    pruneReplyDrafts(rows);
     return { messages: rows, changes: turns, hasEarlier: Boolean(cursor) };
   }
 
@@ -86,6 +87,7 @@ export function withBoundedMessage(
       if (reply.direction === 'out' && reply.final === 0 && reply.external_id === 'reply:' + row.id) next.delete(id);
     }
   }
+  if (row.direction === 'out' && !existing) pruneReplyDrafts(next);
   const limit = MAX_LIVE_MESSAGES + (protectedIds?.size ?? 0);
   if (next.size <= limit) return next;
 

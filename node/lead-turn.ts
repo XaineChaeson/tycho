@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, registeredAdapter } from '../adapters/access.ts';
 import { leadHomePrefix } from '../adapters/lead-launch.ts';
-import { leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
+import { INCOMPLETE_REPLY, leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
@@ -398,7 +398,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         if (outcome.session_ref !== undefined) turn.sessionRef = outcome.session_ref;
         if (outcome.context_tokens !== undefined) turn.contextTokens = outcome.context_tokens;
         if (outcome.ok && turn.phasedReply && !outcome.final_text?.trim()) {
-          finishTurn(turn, 'failed', { error: '未收到完整答复，结果待核实' });
+          turn.resultUnknown = true;
+          finishTurn(turn, 'failed', { error: INCOMPLETE_REPLY });
         } else if (outcome.ok) {
           finishTurn(turn, 'completed', { finalText: outcome.final_text ?? turn.draft });
         } else {
@@ -577,14 +578,16 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           const used = turnUsage(parsed);
           if (used.length > 0) turn.usage = addUsage(turn.usage, used);
           const resultText = typeof event.result === 'string' ? event.result : turn.phasedReply ? '' : turn.draft;
+          const incomplete = turn.phasedReply && (event.error_kind === 'incomplete_reply' || (!event.is_error && !resultText.trim()));
+          if (incomplete) turn.resultUnknown = true;
           // What the bridge's own field says about the failure, kept as it stands: the Host reads
           // it back by that name, not out of the sentence (service/session-host.ts).
           if (hardQuotaResult(event)) turn.errorKind = 'quota';
           else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
             turn.errorKind = event.error_kind;
           }
-          terminal ??= event.is_error === true || (turn.phasedReply && !resultText.trim())
-            ? { state: 'failed', text: resultText || stderrTail.trim() || '执行器返回错误' }
+          terminal ??= event.is_error === true || incomplete
+            ? { state: 'failed', text: resultText || (incomplete ? INCOMPLETE_REPLY : stderrTail.trim() || '执行器返回错误') }
             : { state: 'completed', text: resultText };
           try { child.stdin.end(); } catch { /* ignore */ }
         }

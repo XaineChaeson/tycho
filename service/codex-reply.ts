@@ -1,6 +1,6 @@
 // One instance per accepted turn. The caller has already checked thread and turn identity.
 type Phase = 'commentary' | 'partial_answer' | 'final_answer';
-type Part = { phase?: Phase; delta: string; complete?: string; published: number };
+type Part = { excluded?: boolean; phase?: Phase; delta: string; complete?: string; published: number };
 type Wire = Record<string, any>;
 
 export function codexReply(draft: (text: string) => void, progress: (text: string) => void) {
@@ -24,6 +24,7 @@ export function codexReply(draft: (text: string) => void, progress: (text: strin
   function publish() {
     if (invalid) return;
     for (const p of parts.values()) {
+      if (p.excluded) continue;
       if (!p.phase) return;
       if (p.phase === 'commentary') continue;
       const text = p.complete ?? p.delta;
@@ -40,7 +41,15 @@ export function codexReply(draft: (text: string) => void, progress: (text: strin
     if (!p || invalid) return;
     const phase = raw.phase;
     const display = raw.moderation?.display;
-    if (raw.delivery != null || (display != null && display.mode !== 'show')
+    // Async prompts have their own delivery path. Never turn their text into chat or progress.
+    if (raw.delivery === 'async' || (Array.isArray(raw.questions) && raw.questions.length)) {
+      if (p.published || p.complete !== undefined) invalid = true;
+      p.excluded = true;
+      p.delta = '';
+      return;
+    }
+    if (p.excluded) return;
+    if (raw.delivery != null || (raw.questions != null && !Array.isArray(raw.questions)) || (display != null && display.mode !== 'show')
       || (raw.moderation?.moderated && display?.mode !== 'show')
       || (phase != null && phase !== 'partial_answer' && phase !== 'final_answer' && phase !== 'commentary')
       || (phase != null && p.phase && phase !== p.phase)) {
@@ -65,7 +74,7 @@ export function codexReply(draft: (text: string) => void, progress: (text: strin
     item,
     delta(id: unknown, text: unknown) {
       const p = part(id);
-      if (!p || invalid || p.complete !== undefined || p.phase === 'commentary') return;
+      if (!p || invalid || p.excluded || p.complete !== undefined || p.phase === 'commentary') return;
       if (typeof text !== 'string') { invalid = true; return; }
       p.delta += text;
       publish();
@@ -85,11 +94,16 @@ export function codexReply(draft: (text: string) => void, progress: (text: strin
         if (invalid || order.some(id => !ids.has(id))) return;
         order = [...ids];
       }
+      // A full view can fill gaps but cannot reorder or prepend to an already visible answer.
+      const streamed = [...parts.values()].filter(p => p.published);
+      let index = 0;
       const answer: string[] = [];
       let last: Phase | undefined;
       for (const id of order) {
         const p = parts.get(id)!;
-        if (p.phase === 'commentary') continue;
+        if (p.excluded || p.phase === 'commentary') continue;
+        if (index < streamed.length && streamed[index] !== p) return;
+        index++;
         if (!p.phase || !p.complete) return;
         last = p.phase;
         answer.push(p.complete);

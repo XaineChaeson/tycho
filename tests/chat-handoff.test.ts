@@ -53,7 +53,7 @@ test('Gemini to Codex after a restart: only 继续 is delivered, evidence is bou
       while (!abort.signal.aborted) {
         const cmd = await host.nodes.poll(
           machine,
-          { facts, runs: [], cursor, capabilities: { lead_turns: true }, executors: report },
+          { facts, runs: [], cursor, capabilities: { lead_turns: true, phased_reply: 1 }, executors: report },
           abort.signal,
         );
         if (!cmd) continue;

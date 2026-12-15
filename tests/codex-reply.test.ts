@@ -170,6 +170,7 @@ for (const mode of ['disconnect', 'timeout', 'progress', 'complete'] as const) {
     `);
     const settled = Promise.withResolvers<string>();
     const drafts: string[] = [], finals: string[] = [];
+    const reasons: (string | undefined)[] = [];
     const messages: unknown[] = [];
     const host = createSessionHost({
       ...ROUTER_TUNED, ledger: f.ledger, dataDir: f.dir, toolNames: [], turnTimeoutMs: () => mode === 'timeout' ? 1000 : 8000,
@@ -178,7 +179,7 @@ for (const mode of ['disconnect', 'timeout', 'progress', 'complete'] as const) {
         onQueued() {}, onTurnStart() {}, onTool() {}, onDraft: (_, text) => drafts.push(text),
         onTurnEnd: (_, state) => settled.resolve(state),
       },
-      notify: { finalReply: (_, reply) => finals.push(reply?.text ?? ''), unverified() {} },
+      notify: { finalReply: (_, reply) => finals.push(reply?.text ?? ''), unverified(_, info) { reasons.push(info?.reason); } },
       publish(event, data) { if (event === 'message' || event === 'delta') messages.push(data); },
     });
     stop = () => host.stop();
@@ -191,6 +192,54 @@ for (const mode of ['disconnect', 'timeout', 'progress', 'complete'] as const) {
     assert.deepEqual(finals, mode === 'complete' ? ['甲乙'] : []);
     assert.deepEqual(rows.filter(r => r.final).map(r => r.text), finals);
     assert.doesNotMatch(JSON.stringify({ drafts, finals, rows, messages }), /PROGRESS|MATERIAL|PRIVATE/);
-    if (mode !== 'progress') assert.ok(drafts.includes('甲'));
+    const scope = { projectId: f.projectId, segmentId: f.ledger.currentSegment(f.projectId, null)!.id, leadId: null };
+    const recovered = f.ledger.recoveryChatRows(scope.projectId, scope.segmentId, null, 20, 64_000);
+    assert.equal(recovered.find(row => row.id === msg.id)?.reply_text, finals[0]);
+    assert.doesNotMatch(JSON.stringify([recovered, f.ledger.requestEvidence(scope, 20)]), /PROGRESS|MATERIAL|PRIVATE/);
+    if (mode === 'progress') {
+      assert.deepEqual(reasons, ['未收到完整答复，结果待核实']);
+    } else {
+      assert.ok(drafts.includes('甲'));
+      assert.equal(rows.length, 1);
+      assert.equal(f.ledger.evidenceText(scope, rows[0]!.id), finals[0]);
+      assert.equal(rows[0]!.final, Number(mode === 'complete'));
+    }
   });
 }
+
+test('new and resumed turns preserve two finals around tools, and reject terminal rewrites of streamed text', async () => {
+  const tool: Frame = ['item/completed', { item: { type: 'commandExecution', id: 'c', command: 'true', status: 'completed' } }];
+  const a = agent('a', 'final_answer', '甲 \n');
+  const b = agent('b', 'final_answer', '乙。');
+  const events = [end('a', a.phase, a.text), tool, progress, delta('b', '乙'), final];
+  for (const resume of [false, true]) {
+    const [ok, reordered, unphased, legacy] = await replay([
+      { events },
+      { events, terminal: { itemsView: 'full', items: [b, agent('p', 'commentary', '公开进度'), a] } },
+      { events: [tool, end('legacy', null, 'UNKNOWN')] },
+      { events: [tool, ['item/completed', { item: { type: 'agentMessage', id: 'old', text: 'UNKNOWN' } }]] },
+    ], resume);
+    assert.equal(ok!.drafts.join(''), '甲 \n乙。');
+    assert.equal(ok!.result.result, '甲 \n乙。');
+    assert.equal(reordered!.result.is_error, true);
+    for (const turn of [unphased, legacy]) {
+      assert.equal(turn!.result.is_error, true);
+      assert.doesNotMatch(JSON.stringify(turn), /UNKNOWN/);
+    }
+  }
+});
+
+test('async and question items stay private without swallowing an independent public answer', async () => {
+  const replies = await replay([{ events: [
+    ['item/completed', { item: { ...agent('q', 'final_answer', 'PRIVATE'), questions: [{ id: 'choice' }] } }],
+  ] }, { events: [
+    delta('x', 'PRIVATE'),
+    ['item/completed', { item: { ...agent('x', 'final_answer', 'PRIVATE'), delivery: 'async' } }],
+    ['item/completed', { item: { ...agent('q', 'commentary', 'PRIVATE'), questions: [{ id: 'choice' }] } }],
+    final,
+  ] }]);
+  assert.doesNotMatch(JSON.stringify(replies), /PRIVATE/);
+  assert.equal(replies[0]!.result.is_error, true);
+  assert.equal(replies[1]!.result.result, '乙。');
+  assert.deepEqual(replies[1]!.drafts, ['乙。']);
+});

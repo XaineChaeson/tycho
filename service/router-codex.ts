@@ -1,3 +1,4 @@
+import { INCOMPLETE_REPLY } from '../adapters/lead-stream.ts';
 import { codexReply } from './codex-reply.ts';
 import { hardQuotaError } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
@@ -251,7 +252,10 @@ async function main(): Promise<void> {
       const cause = !interrupting && p.turn.status === 'failed' ? codexErrorKind(p.turn.error?.codexErrorInfo, p.turn.error?.message) : undefined;
       // Native tool activity may have changed external state without any Host MCP receipt.
       const kind = toolActivity && cause === 'transient_network' ? undefined : cause;
-      emit({ type: 'result', is_error: failed, ...(toolActivity ? { tool_activity: true } : {}), ...(kind === 'transient_network' || kind === 'quota' ? { error_kind: kind } : {}), result: failed ? errorText(kind) : finalText, ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
+      const incomplete = failed && !interrupting && p.turn.status === 'completed';
+      const errorKind = incomplete ? 'incomplete_reply' : kind === 'transient_network' || kind === 'quota' ? kind : undefined;
+      emit({ type: 'result', is_error: failed, ...(toolActivity ? { tool_activity: true } : {}), error_kind: errorKind,
+        result: finalText ?? (incomplete ? INCOMPLETE_REPLY : errorText(kind)), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
       baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; reply = newReply();
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });

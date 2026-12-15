@@ -816,6 +816,7 @@ export interface NodeCapabilities {
   task_cache_prune?: boolean;
   github_https_fetch?: boolean;
   lead_turns?: boolean;
+  phased_reply?: 1;
   // The node can host a turn the owner granted direct local access to (`local_access =
   // 'controller'`), for a Project Router or a Domain Lead alike. A Host that needs one must see
   // this declared and otherwise fail closed rather than quietly run the turn read-only.

@@ -52,7 +52,7 @@
 
 ## 回复与恢复
 
-负责人驱动在 `LeadDriver.replyMode` 声明分阶段或沿用原有结果约定。Codex 负责人只在 `service/codex-reply.ts` 归并同轮条目。不要从末项、关键词、等待时长或草稿推断完成。原生工具可能已有副作用，缺终稿不自动重放。节点与主机均需支持分阶段答复，旧节点的混合输出无法事后还原。见[项目会话](project-sessions.md#答复的阶段与完成)和 `tests/codex-reply.test.ts`。
+负责人驱动在 `LeadDriver.replyMode` 声明分阶段或沿用原有结果约定。Codex 负责人只在 `service/codex-reply.ts` 归并同轮条目。不要从末项、关键词、等待时长或草稿推断完成。原生工具可能已有副作用，缺终稿不自动重放。托管前核节点的 `phased_reply` 能力，托管后按每次状态核实标记。旧节点的混合输出无法事后还原。企微重试开始时清空上一尝试的正文缓存。见[项目会话](project-sessions.md#答复的阶段与完成)和 `tests/codex-reply.test.ts`。
 
 ## 项目与渠道
 

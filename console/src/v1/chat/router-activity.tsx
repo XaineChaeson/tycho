@@ -188,7 +188,7 @@ export function RouterActivity({
                   )}
                   <ToolOutputLoaderContext.Provider value={outputLoader}>
                     <ToolSupplement.Provider value={trace.supplement}>
-                      <SiteRows site={effectiveSite} id={messageId} />
+                      <SiteRows ended={false} site={effectiveSite} id={messageId} />
                     </ToolSupplement.Provider>
                   </ToolOutputLoaderContext.Provider>
                   {query.isSuccess && !trace.denied && !effectiveSite.rows.length && !processError && (

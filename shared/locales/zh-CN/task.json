@@ -128,6 +128,7 @@
   "tsk.site.retrying": "受阻重试中",
   "tsk.site.retryingAttempt": "受阻重试中（第 {attempt}/{max} 次）",
   "tsk.site.progressLabel": "进度",
+  "tsk.site.progressSettled": "进度：{text}",
   "tsk.site.progressStandalone": "进行中：{text}",
   "tsk.site.progressElapsed": "已运行 {seconds} 秒",
   "tsk.site.progressFallback": "正在执行中…",

@@ -82,7 +82,7 @@ async function serve() {
   let cursor, reply, sign = [], report = status(false);
   while (!abort.signal.aborted) {
     const cmd = await host.nodes.poll(machine, {
-      facts: facts(machine), runs: [], cursor, capabilities: { lead_turns: true }, executors: report, sign_ins: sign,
+      facts: facts(machine), runs: [], cursor, capabilities: { lead_turns: true, phased_reply: 1 }, executors: report, sign_ins: sign,
     }, abort.signal);
     if (!cmd) continue;
     cursor = cmd.id;

@@ -855,6 +855,7 @@ test.each(['processing', 'unverified', 'processed'])('only a confirmed answer ca
   ]));
   const body = await screen.findByText('答复内容');
   expect(Boolean(body.closest('[data-quotable]'))).toBe(state === 'processed');
+  if (state === 'unverified') expect(screen.getByText('回复没有写完')).toHaveAttribute('role', 'status');
   expect(screen.getAllByText('答复内容')).toHaveLength(1);
 });
 

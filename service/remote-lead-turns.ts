@@ -377,6 +377,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       if (!nodes.supportsLeadTurns?.(args.machineId)) {
         return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: 'ACCESS_MODE_UNSUPPORTED：节点未声明支持托管负责人' };
       }
+      const phased = lead.replyMode === 'phased';
+      const supportsReply = () => !phased || nodes.reportedCapabilities?.(args.machineId)?.phased_reply === 1;
+      if (!supportsReply()) {
+        return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: '请升级托管节点，当前版本无法区分进度和答复' };
+      }
       const executionRequest: ExecutionRequestSnapshot = snapshot
         ? parseExecutionRequestSnapshot({ ...snapshot, origin: resolvedOrigin })
         : resolvedOrigin === 'external'
@@ -474,7 +479,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const { projectId, leadId, machineId, machineUid, spec } = args;
       const valid = () => {
         try {
-          if (!nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
+          if (!supportsReply() || !nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
         } catch { return false; }
         const placement = shouldHandle(projectId, leadId);
         if (placement.mode !== 'machine' || placement.machineUid !== machineUid || placement.machineId !== machineId ||
@@ -589,7 +594,6 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           }
         };
 
-        const phased = lead.replyMode === 'phased';
         let lastDraft = '';
         let runningReplies = 0;
         const seqTracker = createContiguousSeqTracker<NodeLeadTurnProcessEvent>({ maxPending: LEAD_PROCESS_LIMITS.maxEventsPerTurn });

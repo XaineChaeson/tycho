@@ -15,7 +15,7 @@ On a phone, tap a task title in the Dispatch list to open its details. Status an
 
 Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **History** to read it again.
 
-If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request.
+If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request. You cannot quote an unfinished reply. If Tycho reports before dispatch that the hosting node cannot distinguish progress from an answer, upgrade that node first.
 
 ## Check a tool call
 

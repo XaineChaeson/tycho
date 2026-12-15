@@ -18,7 +18,7 @@ import { fixture, NODES_TUNED, ROUTER_TUNED, USER } from './helpers.ts';
 const FACTS = { node_id: 'a1b2c3d4e5f60708', name: 'remote-lead', hostname: 'remote-lead', platform: 'test' };
 const remoteOnly = { find: async () => [], kill: async () => assert.fail('unexpected local process') };
 
-function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { commandTimeoutMs = 120, pollIntervalMs = 50, root = false } = {}) {
+function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { commandTimeoutMs = 120, pollIntervalMs = 50, root = false, phasedReply = true } = {}) {
   const cut = new AbortController();
   const f = fixture(t, root ? { testHooks: { afterCommit(actions) {
     if (actions.includes('task.create')) cut.abort();
@@ -56,7 +56,7 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false, { co
     onStatusUnknown: (value) => { changed.push(value); if (value) unknown.resolve(); },
   };
   const poll = (cursor?: string, signal?: AbortSignal, controller = false) => nodes.poll(machine.id, {
-    facts: FACTS, runs: [], cursor, capabilities: { lead_turns: true, controller_turns: controller },
+    facts: FACTS, runs: [], cursor, capabilities: { lead_turns: true, controller_turns: controller, ...(phasedReply && { phased_reply: 1 as const }) },
   }, signal);
   const report = (id: string, result: unknown) => nodes.report(machine.id, id, true, result);
   return {
@@ -921,7 +921,21 @@ for (const phased of [false, true]) {
     });
     const terminal = await result;
     assert.equal(terminal.ok, false);
+    assert.equal(terminal.outcomeUnknown, true);
     assert.doesNotMatch(JSON.stringify({ terminal, drafts, frames }), /UNKNOWN/);
     assert.equal(h.nodes.status().queued, 0);
   });
 }
+
+test('a legacy node cannot start phased work or receive credentials before upgrading', async t => {
+  const h = hostedLead(t, 4000, () => false, { phasedReply: false });
+  const abort = new AbortController();
+  const poll = h.poll(undefined, abort.signal);
+  const result = await h.remote.runner.runTurn({ ...h.defaults, spec: { claude: ['codex'], executor: 'codex' } });
+  abort.abort();
+  assert.equal(await poll, null);
+  assert.equal(result.notDelivered, true);
+  assert.match(result.error!, /升级/);
+  assert.equal(h.auth.activeCount(), 0);
+  assert.equal(h.nodes.status().queued, 0);
+});

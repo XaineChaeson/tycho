@@ -12,7 +12,7 @@
 
 - 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
-- 负责人答复遵循驱动的 `replyMode`。分阶段的回合只用已确认正文结算，进度走过程，草稿不能补终稿。重连、重新排队按尝试隔离。[答复契约](docs/design/project-sessions.md#答复的阶段与完成)
+- 负责人答复遵循驱动的 `replyMode`。分阶段的回合只用已确认正文结算，进度走过程，草稿不能补终稿。重连、重新排队按尝试隔离。托管前核节点能力，收取时再核每轮的阶段标记。[答复契约](docs/design/project-sessions.md#答复的阶段与完成)
 
 - 内置项归 ADAPTERS，能力经 adapters/registry.ts 读取。权限摘要仅供展示，未核实的执行器或模式不回显、不标全权。按注册项核角色、只读、controller、steer、ambient、isolation，缺项拒绝。侧问和负责人各用声明的驱动。替身只进测试。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 

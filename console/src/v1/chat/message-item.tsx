@@ -400,11 +400,11 @@ export function V1MessageItem({
               messageId={item.turnMessageId}
               steps={item.steps}
               process={item.process}
-              finalReplyText={item.text}
+              finalReplyText={quotable ? item.text : undefined}
             />
           )}
           {item.incomplete ? (
-            <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
+            <p role="status" className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
           ) : null}
 
           {onQuote && quotable ? (

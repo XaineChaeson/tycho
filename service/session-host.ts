@@ -23,7 +23,7 @@ import { leadHomePrefix, type LeadDriver } from '../adapters/lead-launch.ts';
 import {
   leadCauseOf as causeOf,
   leadContextSize as contextSize,
-  leadExchangeAuditText as exchangeAuditText,
+  INCOMPLETE_REPLY, leadExchangeAuditText as exchangeAuditText,
   leadQuotaFigures as quotaFigures,
   leadSteerLine as steerLine,
   leadTurnUsage as turnUsage,
@@ -434,7 +434,7 @@ type Outcome =
   // never mistaken for something worth retrying (shared/transient-error.ts).
   // `requestRejected`: the CLI's own result line says the provider refused the request itself.
   // The request would be refused again, but the session it was asked in need not be resumed.
-  | { kind: 'result'; text: string; isError: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
+  | { kind: 'result'; text: string; isError: boolean; incomplete?: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
   | { kind: 'not_sent' }
   | { kind: 'exit' }
   | { kind: 'no_init' }
@@ -1228,7 +1228,9 @@ export function createSessionHost(options: SessionHostOptions) {
       if (used.length > 0) quietly('记录负责人回合的用量', () => ledger.recordUsage({ context_id: current.context.id }, used));
       // A bad --resume reports this on its own, with no turn to attach it to.
       if (mine) {
-        const said = String(event.result ?? '');
+        const phased = current.lead.replyMode === 'phased';
+        const said = phased && typeof event.result !== 'string' ? '' : String(event.result ?? '');
+        const incomplete = phased && (event.error_kind === 'incomplete_reply' || (!event.is_error && !said.trim()));
         const auth = causeOf(parsed, 'auth');
         const quota = !auth && hardQuotaResult(event);
         // The executor's bridge says in its own field whether the provider refused the request
@@ -1237,12 +1239,12 @@ export function createSessionHost(options: SessionHostOptions) {
         const requestRejected = event.is_error === true && event.error_kind === 'request_rejected';
         if (requestRejected) current.poisoned = true;
         endExchange(d, {
-          kind: 'result', text: said, isError: event.is_error === true || (current.lead.replyMode === 'phased' && !said.trim()),
+          kind: 'result', text: said, isError: event.is_error === true || incomplete, incomplete,
           auth, quota, requestRejected,
           // The result line is read with the registered lead driver, which classifies the wording
           // the same way every executor's output is classified; the executor's own sentence is
           // read too, for a bridge that reports the outage in words the category no longer names.
-          transientNetwork: event.is_error === true && !auth && !quota && !requestRejected
+          transientNetwork: event.is_error === true && !incomplete && !auth && !quota && !requestRejected
             && (causeOf(parsed, 'network') || isTransientNetworkError(said)),
         });
       }
@@ -1863,7 +1865,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const outcome = turn.interrupted ? 'interrupted' : result.kind === 'result'
       ? result.isError ? 'failed' : 'completed'
       : result.kind === 'not_sent' ? 'not_sent' : 'exited';
-    const reply = result.kind === 'result' && !result.isError ? routerTurnText(result.text || turn.draft, hide) : null;
+    const reply = outcome === 'completed' && result.kind === 'result' ? routerTurnText(proc.lead.replyMode === 'phased' ? result.text : result.text || turn.draft, hide) : null;
     quietly('记录负责人回合结果', () => ledger.finishRouterExchange(id, outcome, reply));
     return result;
   }
@@ -2119,7 +2121,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (d.steeringPromise) await d.steeringPromise;
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
         current.settledAs = 'processed';
-        replied = finishProcessed(current, outcome.text || current.draft);
+        replied = finishProcessed(current, running?.lead.replyMode === 'phased' ? outcome.text : outcome.text || current.draft);
         d.remoteNotice = undefined;
         finished = true;
         retries.forget(current);
@@ -2209,7 +2211,8 @@ export function createSessionHost(options: SessionHostOptions) {
       const rejectedReason = requestRejectedOutcome(outcomeSeen, current)
         ? (current.admitted > 0 || unknownSteers ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
         : undefined;
-      const reason = outcomeSeen?.kind === 'result' && outcomeSeen.quota ? quotaReason ?? quotaUnsafe : transientReason ?? rejectedReason;
+      const reason = outcomeSeen?.kind === 'result' && outcomeSeen.quota ? quotaReason ?? quotaUnsafe
+        : outcomeSeen?.kind === 'result' && outcomeSeen.incomplete && !current.interrupted ? INCOMPLETE_REPLY : transientReason ?? rejectedReason;
       if (reason && outcomeSeen?.kind === 'result' && outcomeSeen.quota) d.remoteNotice = { kind: 'failed', message: reason };
       ledger.transaction(() => {
         ledger.finishMessage(message.id, 'unverified');
@@ -2225,8 +2228,9 @@ export function createSessionHost(options: SessionHostOptions) {
       });
       retries.forget(current);
     }
-    if (!finished) publishSettled(current, undefined, askReply, current.interrupted
-      ? { interrupted: true } : outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : undefined);
+    if (!finished) publishSettled(current, undefined, askReply, current.interrupted ? { interrupted: true }
+      : outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' }
+      : outcomeSeen?.kind === 'result' && outcomeSeen.incomplete ? { abnormalError: INCOMPLETE_REPLY } : undefined);
     observe((observer) => observer.onTurnEnd(message.id, finished ? 'processed' : 'unverified', replied));
     for (const each of attached) observe((observer) => observer.onTurnEnd(each.id, finished ? 'processed' : 'unverified', false));
     armIdle(d);
@@ -2549,9 +2553,7 @@ export function createSessionHost(options: SessionHostOptions) {
               ledger.setContextRef(context.id, res.sessionRef);
               context.session_ref = res.sessionRef;
             }
-            if (!wasResumed && !contextOpening.has(context.id) && res.ok) {
-              contextOpening.set(context.id, res.contextTokens ?? null);
-            }
+            if (!wasResumed && !contextOpening.has(context.id) && res.ok) contextOpening.set(context.id, res.contextTokens ?? null);
             if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
             const phased = registeredAdapter(routerExecutorOf(spec.executor))?.lead?.replyMode === 'phased';
             const finalBody = phased ? res.finalText ?? '' : (res.finalText ?? draftText).trim();
@@ -2574,11 +2576,8 @@ export function createSessionHost(options: SessionHostOptions) {
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
-              const canRetryResume = !isQuotaFailure && !res.interrupted
-                && res.notDelivered !== true
-                && !res.outcomeUnknown
-                && wasResumed
-                && res.initSeen === false
+              const canRetryResume = !res.ok && !isQuotaFailure && !res.interrupted && res.notDelivered !== true
+                && !res.outcomeUnknown && wasResumed && res.initSeen === false
                 && (res.toolsAdmitted ?? 0) === 0
                 && !remoteResumeRetried.has(taken.message.id);
               const target = isQuotaFailure ? options.quotaTarget?.(d.projectId, d.leadId) : undefined;
