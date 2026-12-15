@@ -190,6 +190,8 @@ export interface NodeDrainSample {
   rescan: number;
   commands: number;
   sign_ins: number;
+  command_kinds?: string[];
+  worker_gate?: 'local' | 'receipt' | 'evidence';
 }
 
 export interface NodeReleaseReport {
@@ -838,6 +840,7 @@ export type NodeCommand =
   | NodeProbe
   | NodeRetire
   | NodeHandoverService
+  | { id: string; kind: 'check_release'; nonce: string; target: string; expires_at: number }
   | NodeSignInCommand
   | NodeSignInCancel
   | NodeSignInCode
@@ -1136,6 +1139,8 @@ export const isEntryPublisherId = (value: unknown): value is string => typeof va
 export interface NodeFacts {
   tycho_version?: string;
   auto_update?: boolean;
+  // Single-use check on an installed, supervised follower. Absent on older clients.
+  release_check?: string;
   // Only a successful protocol poll may grant a bounded window before another download.
   release_retry?: { target: string; reason: 'missing' | 'download'; remaining_ms: number };
   node_id: string;

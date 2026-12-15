@@ -132,6 +132,12 @@ Run `tycho status`. Keep `release-intent.json` and `release.json` in the data di
 
 The Host checks the handoff on startup and during maintenance. It can close an unclaimed attempt after the original Host exits, or record an installer that died before making changes. Once confirmed, you can request a new upgrade. A running candidate that reached the health check can verify its installation record, package, backup and health again to complete the receipt. If switching or rollback stopped partway or ownership is unclear, preserve the files and inspect the manager logs, live service and ledger version. After a schema migration, follow the backup restoration procedure for rollback.
 
+## Update one node now
+
+In Accounts & Machines → Machine Nodes, compare the node client version with the Host target. For a supported resident client with automatic updates enabled, select **Update now** and confirm the machine and versions. This runs the existing check early. It shares a check already in progress and only verifies handoff conditions if the target is ready. If confirmation expires, the registration changes or the node disconnects, refresh the row and verify the original attempt before proceeding.
+
+After a failure, resolve the reported disk, package or installation issue and select **Retry update**. For an older client without this control, check the local supervisor, automatic updates and installation record. Keep the previous release and run directories while local work finishes. Outstanding commands include reads and their reports. Heartbeats and background version checks do not count. Wait for the target client to report its version. Queued tasks keep their original machine binding.
+
 ## When nodes accept new work
 
 Managed nodes pause new work while switching. Existing runs and delivered commands can still report. Compatible nodes can accept work during the current retry interval if a package is missing or a download fails. Integrity failures, installation failures, incompatible protocols and missing compatibility evidence keep the pause in place. Normal dispatch resumes when the target version checks in.
