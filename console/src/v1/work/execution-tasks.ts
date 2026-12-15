@@ -288,9 +288,11 @@ export function useExecutionPipeline(cfg: {
     for (const fact of allExtras) map.set(fact.task.id, fact);
     return map;
   }, [baseIndex.byId, allExtras]);
+  // View and inspector navigation replace URLSearchParams even when the time bounds are unchanged.
+  const { scope, dateStart, explicitStart, explicitEnd, recentCutoffMs } = win;
   const { filteredTasks, recentEnded48hCount } = useMemo(
-    () => selectScopedTasks(scopedFacts, win, cfg.filterPredicate),
-    [scopedFacts, win, cfg.filterPredicate],
+    () => selectScopedTasks(scopedFacts, { scope, dateStart, explicitStart, explicitEnd, recentCutoffMs }, cfg.filterPredicate),
+    [scopedFacts, scope, dateStart, explicitStart, explicitEnd, recentCutoffMs, cfg.filterPredicate],
   );
   const filterKey = `${win.scope}|${win.from}|${win.to}|${cfg.filterKeySuffix}|${searchText.trim().toLowerCase()}`;
   const stable = useStableTasks(

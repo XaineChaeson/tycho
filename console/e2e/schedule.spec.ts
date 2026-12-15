@@ -1,5 +1,5 @@
 // Exercise the same ledger-backed rule form from global and scoped entry points, including local-day
-// markers, history filters and real mutation persistence, at narrow and wide Edge viewports.
+// markers, history filters and real mutation persistence, at narrow and wide Chromium viewports.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -37,7 +37,6 @@ const test = base.extend<{ scheduleStage: { page: Page; project: string; url: st
     }
   },
 });
-test.use({ channel: (process.platform === 'darwin' || process.platform === 'win32') && !process.env.CI ? 'msedge' : undefined });
 
 test('schedule overview opens the right rule and the chosen agent owns new rules',
   async ({scheduleStage}) => {

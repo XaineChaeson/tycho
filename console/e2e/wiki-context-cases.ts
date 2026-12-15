@@ -65,7 +65,7 @@ async function inspectLayout(page: Page, panel: Locator, surface: string) {
 
 test('inspect the assembled prompt and persist shared-directory grants on an isolated Host', async ({ playwright }) => {
   test.setTimeout(240_000);
-  const browser = await playwright.chromium.launch(!process.env.CI && ['win32', 'darwin'].includes(process.platform) ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const service = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: repo, stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3A_STAGE: '1', TYCHO_WIDE_STAGE: '1' } });
   try {
