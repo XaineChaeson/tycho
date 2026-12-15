@@ -619,7 +619,7 @@ test('a changed frame the commit narrowed says its domains and scope; anything u
   );
   assert.deepEqual(
     changedPayloadOf({ actions: ['task.queue', 'project.update'], scopes: [] }),
-    { domains: ['tasks', 'overview', 'projects', 'state'], domain: 'tasks,overview,projects,state' },
+    { domains: ['tasks', 'overview', 'projects', 'state', 'leads'], domain: 'tasks,overview,projects,state,leads' },
     '一个窗口里两个域取并集',
   );
 

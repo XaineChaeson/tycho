@@ -1,4 +1,5 @@
 import type { Task } from '@/lib/types';
+import { buildLineageIndex, collectLineage, parseReviewedTaskId, type LineageIndex } from '../task-presentation';
 import { runSegments, type Interval, type Segment } from './active-axis';
 
 export interface TraceLane {
@@ -21,16 +22,6 @@ export interface OrderedTraceLane extends TraceLane {
 
 function cover(a: Interval | null, b: Interval): Interval {
   return a ? { start: Math.min(a.start, b.start), end: Math.max(a.end, b.end) } : { start: b.start, end: b.end };
-}
-
-function parseReviewedTaskId(task: Task): string | null {
-  if (!task.review_of_json) return null;
-  try {
-    const id = JSON.parse(task.review_of_json)?.task_id;
-    return typeof id === 'string' && id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
 }
 
 export function traceLanes(tasks: readonly Task[], now: number): TraceLane[] {
@@ -104,8 +95,10 @@ export function traceLanes(tasks: readonly Task[], now: number): TraceLane[] {
     return d;
   }
 
+  const trail = new Set<string>();
   for (const row of rows) {
-    row.depth = resolveDepth(row, new Set());
+    trail.clear();
+    row.depth = resolveDepth(row, trail);
     if (row.parentId) {
       const parent = byId.get(row.parentId);
       row.parentStartMs = parent?.extent?.start ?? parent?.bracket?.start ?? null;
@@ -163,42 +156,26 @@ export function orderTraceLanes(visibleLanes: readonly TraceLane[]): OrderedTrac
   return ordered;
 }
 
+export interface TraceLineageIndex {
+  ids: ReadonlySet<string>;
+  graph: LineageIndex;
+}
+
+export function buildTraceLineageIndex(lanes: readonly TraceLane[]): TraceLineageIndex {
+  const ids = new Set(lanes.map(lane => lane.task.id));
+  const pairs: [string, string][] = [];
+  for (const lane of lanes) {
+    if (lane.parentId && ids.has(lane.parentId)) pairs.push([lane.parentId, lane.task.id]);
+    if (lane.reviewedId && ids.has(lane.reviewedId)) pairs.push([lane.reviewedId, lane.task.id]);
+  }
+  return { ids, graph: buildLineageIndex(pairs) };
+}
+
+export function traceLineageFromIndex(index: TraceLineageIndex, targetId: string | null): Set<string> | null {
+  return targetId && index.ids.has(targetId) ? collectLineage(index.graph, targetId) : null;
+}
+
 // Collect the full upstream + downstream causal lineage (parent chains + review links) for hover highlight.
 export function traceLineage(lanes: readonly TraceLane[], targetId: string | null): Set<string> | null {
-  if (!targetId) return null;
-  const byId = new Map(lanes.map(lane => [lane.task.id, lane]));
-  if (!byId.has(targetId)) return null;
-
-  const upstream = new Map<string, string[]>();
-  const downstream = new Map<string, string[]>();
-  const link = (from: string, to: string) => {
-    if (!byId.has(from) || !byId.has(to) || from === to) return;
-    const d = downstream.get(from);
-    if (d) d.push(to);
-    else downstream.set(from, [to]);
-    const u = upstream.get(to);
-    if (u) u.push(from);
-    else upstream.set(to, [from]);
-  };
-
-  for (const lane of lanes) {
-    if (lane.parentId) link(lane.parentId, lane.task.id);
-    if (lane.reviewedId) link(lane.reviewedId, lane.task.id);
-  }
-
-  const keep = new Set<string>([targetId]);
-  for (const adj of [upstream, downstream]) {
-    const seen = new Set<string>([targetId]);
-    const stack = [targetId];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      for (const next of adj.get(cur) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        keep.add(next);
-        stack.push(next);
-      }
-    }
-  }
-  return keep;
+  return targetId ? traceLineageFromIndex(buildTraceLineageIndex(lanes), targetId) : null;
 }
