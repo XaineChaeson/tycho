@@ -23,6 +23,10 @@ Expand individual calls in a task’s live stream too. Errors, file changes and 
 
 ## Read formulas in replies
 
+In the offline demo, find the chat with the **load test results** attachment and send `Retry formula`. The reply shows text until the closing delimiter arrives. The sum then shows the total delay for six retries. The next fraction deliberately omits an argument so you can see its source. Reloading resets the demo.
+
+In a regular chat, reload to read the final reply again. To copy the formula source from a short reply, choose **Quote** under the whole reply, expand the excerpt and copy the text. Check the end first because long excerpts are truncated.
+
 Use `\(x_t\)` or `$x_t$` for inline math. Start a long formula on a new line. You can scroll sideways within the formula on narrow screens. The delimiters can also span several lines.
 
 ```text
