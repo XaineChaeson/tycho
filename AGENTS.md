@@ -39,7 +39,7 @@
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
 - 进程锁归 `service/lock.ts`，保留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。见[进程锁](docs/design/phase1-design.md)。
 
-- **安装与升级。** 维护者用 `scripts/promote-release.ts` 授权发布。根版本只写主次，正式工作流用 `--build` 传补丁号。同账本升级授权后即交接，不等全站空闲，不停独立 Worker。默认不等回合，显式收尾只限交接时本机负责人；收讫未知核原话题，不重放。按安装与尝试号核实交接，停服后切换，回退仍核进程、账本和安装记录。缺包退避按 poll 限时接活，仅核实的 macOS 独立 watch 可跨版，保留运行时。桌面树变化须按三段数字递增壳号。v1.7.0 从正式 v71 升至 v72，先验离线副本，部署须显式授权迁移。回退先保全新库，差异不明只对账。 [完整约束](docs/design/maintenance-contracts.md#安装与升级)
+- **安装与升级。** 目标机维护者用 `publish-deploy` 绑定授权，续接核候选号与包摘要，缺证即停。同账本不等全站空闲，不停独立 Worker。默认立即交接，显式收尾限原本机负责人。收讫未知查原话题，不重放。核原安装和尝试，停服后切换。迁移须明示授权，回退保全新写入。[完整约束](docs/design/maintenance-contracts.md#安装与升级)
 - **主线只合 PR。** 受管树在登记分支提交，用 `git push origin HEAD:refs/heads/<远端分支>` 普通推送后开 PR，回执报远端分支与完整提交。跨分支续跑只认同一授权绑定、双向登记、独占租约和上轮新建分支的结算证据，只快进登记引用并改回 HEAD，缺证保留现场。工作目录来源原地交付。PR 网址与唯一性只由 `shared/pull-request.ts` 判定，结算共用。历史 bundle 仅作文件保留，不新建、不扫描。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
@@ -119,7 +119,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 | `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
 | `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
 | `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
-| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。保留旧检出，复核独立克隆销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与 workspace.json 备源，thread-worktree.ts 与 exclusive-file.ts/worktree-lock*.ts 临时文件落盘加硬链接建锁持租约、共用 `<target>.guard` 互斥并按次重验身份（禁 rename、禁按年龄删空/坏/非普通/无 start 活锁，非布尔 managed 与越界时间判坏）。保留旧检出，复核独立克隆清凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
 | `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
 | `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
 | `shared/` | 两端共享纯数据和纯函数 |
