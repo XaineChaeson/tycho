@@ -26,7 +26,8 @@ test('usage pages stay offline, scoped and read-only', async () => {
     for (const [width, height] of [[1440, 900], [1920, 1080], [390, 844]]) {
       await page.setViewportSize({ width, height });
       for (const colorScheme of ['light', 'dark']) {
-        await page.emulateMedia({ colorScheme });
+        await page.evaluate(theme => window.postMessage({ type: 'tycho-demo-theme', theme }, location.origin), colorScheme);
+        await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
         await page.evaluate(() => document.fonts.ready);
         const geometry = await rows.first().evaluate(el => ({
           grid: getComputedStyle(el).display,

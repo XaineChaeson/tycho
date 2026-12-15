@@ -289,14 +289,14 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
       throw new Error(`Demo task "${task.title}" did not launch (state=${task.state}, reason=${task.reason})`, { cause: error });
     });
 
-    // Settle sample history before the live walkthrough so paging never needs real workers.
+    // Keep settlement notices out of the walkthrough project’s owner queue.
     const history: string[] = [];
     ledger.transaction(() => {
       for (let i = 1; i <= USAGE_TASK_PAGE_SIZE + 1; i++) {
         const title = s('核对回调延迟 · 第 ' + i + ' 批', 'Check callback latency · batch ' + i);
         const goal = s('核对本批回调的耗时分布。', 'Check latency across this batch of callbacks.');
         const summary = s('已核对本批回调，未发现超时。', 'No timeouts in this batch.');
-        const task = ledger.createTask({ projectId: p1, title, goal, acceptance: summary, loginId: primaryLogin.id }, USER);
+        const task = ledger.createTask({ projectId: p2, title, goal, acceptance: summary, loginId: primaryLogin.id }, USER);
         ledger.queueTask(task.id, USER);
         const run = ledger.createRun(task.id, {
           machine: ledger.getMachine(gpuMachine.id)!, login: primaryLogin, expectedRevision: task.revision,
