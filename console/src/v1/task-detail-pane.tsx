@@ -19,6 +19,8 @@ import { DraftTextarea } from '@/components/draft-textarea';
 import { api, ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
+import { useWorkCopy } from './work/work-copy';
+import { useWakeBoundary } from './work/use-wake-boundary';
 import { taskQuery } from '@/lib/queries';
 import { projectSite } from '@/lib/timeline';
 import type { AccountsAndMachines, Project, ReportContent, Run, Task } from '@/lib/types';
@@ -29,6 +31,8 @@ import {
   V1Button,
   V1SectionLabel,
 } from './primitives.tsx';
+import { NodeWaitOptions } from './work/node-wait-options';
+import { nodeWaitTargets } from './work/task-wait';
 import { dispatchDiagnosticsQuery } from './queries.ts';
 import { readStorage, TaskQuickActionDialog, useTaskQuickAction, writeStorage } from './work/execution-shared';
 import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-tasks';
@@ -225,18 +229,20 @@ function Detail({
     ...taskQuery(taskId),
     enabled: Boolean(taskId),
   });
-  const detailRevoked = isAccessRevokedError(taskDetail.error);
+  const detailRevoked = isAccessRevokedError(taskDetail.error) || (taskDetail.error instanceof ApiError && taskDetail.error.status === 404);
   useEffect(() => {
     if (detailRevoked) {
       purgeRevokedQueryData(client, [taskQuery(taskId).queryKey, dispatchDiagnosticsQuery(taskId).queryKey]);
     }
   }, [detailRevoked, client, taskId]);
 
+  const copy = useWorkCopy();
   const safeDetail = detailRevoked ? undefined : taskDetail.data;
   const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
   const task = outsideScope ? undefined : candidate;
+  useWakeBoundary(useMemo(() => task ? [task] : [], [task]));
   const urlTab = params.get('tab');
   const activeTab = tab ?? (urlTab === 'diff' || urlTab === 'live' || urlTab === 'diag' ? urlTab : null) ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
   const selectTab = onTabChange ?? ((value: WorkInspectorTab) => {
@@ -483,7 +489,7 @@ function Detail({
 
   if (outsideScope || detailRevoked || (taskDetail.error && !task)) return (
     <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
-      <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : messageOf(taskDetail.error)}</p>
+      <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : copy(detailRevoked ? 'wait.restricted' : 'wait.unavailable')}</p>
       <V1Button onClick={onClose}>{t('common.close')}</V1Button>
     </aside>
   );
@@ -503,7 +509,7 @@ function Detail({
           activeRun={activeRun}
           site={site}
           heartbeatMs={heartbeatMs}
-          nowMs={nowMs}
+          nowMs={isRunning ? nowMs : Date.now()}
           agent={agent}
           sheet={sheet}
           maximized={maximized}
@@ -536,7 +542,12 @@ function Detail({
           }}
         />
 
-        {taskDetail.error && <p role="alert" className="p-3 text-xs">{safeDetail ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
+        {task && taskDetail.isSuccess && nodeWaitTargets(task).length > 0 && (
+          <div className="max-h-[25vh] overflow-y-auto border-b border-[var(--border-subtle)] px-3.5 py-1.5">
+            <NodeWaitOptions task={task} page={accountsPage} hasRuns={runs.length > 0} />
+          </div>
+        )}
+        {taskDetail.error && <p role="alert" className="p-3 text-xs">{copy(safeDetail ? 'wait.failed' : 'wait.unavailable')}</p>}
         {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
 
         {/* Tab Body */}
@@ -674,7 +685,7 @@ function Detail({
             </PageScroll>
 
             {/* Follow-up / rework note footer */}
-            {task ? (
+            {task && taskDetail.data ? (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();

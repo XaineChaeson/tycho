@@ -77,7 +77,7 @@ jobs:
 
       - name: Verify system settings and personal assistant preferences
         working-directory: console
-        run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts
+        run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts e2e/virtual-flow.spec.ts
 
       - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console

@@ -512,7 +512,16 @@ export function createTaskViews(options: TaskViewOptions) {
       ...(withPrefer ? { prefer } : {}),
     };
     if (task.state !== 'queued' && task.state !== 'needs_verification') return shown;
-    const waiting = options.taskWait?.(ledger.getTask(task.id)) ?? null;
+    const current = options.taskWait && ledger.getTask(task.id);
+    const waiting = current && options.taskWait ? options.taskWait(current) : null;
+    // A single eligible machine can also be an automatic choice. Summaries omit the
+    // pin and origin so derive both from the same row used for admission.
+    if (task.state === 'queued' && current && waiting?.output_waiting?.length) {
+      const output_target = current.origin_message_id ? 'origin' : shown.source?.pinned.kind === 'folder'
+        ? 'folder' : current.machine_id ? 'fixed' : 'auto';
+      return { ...shown, waiting, output_target, machine_id: current.machine_id, revision: current.revision,
+        output_restricted: !!(current.pool_id || current.target_labels_json || current.review_of_json || current.landing_json) };
+    }
     if (task.state === 'queued') return waiting ? { ...shown, waiting } : shown;
     const run = batch?.activeRuns ? batch.activeRuns.get(task.id) : ledger.listActiveRunsMeta().find((active) => active.task_id === task.id);
     const since = run && (unreachableSince(run) ?? unconfirmedSince(run));

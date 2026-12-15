@@ -9,6 +9,8 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
+On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
+
 ## Check a tool call
 
 In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.

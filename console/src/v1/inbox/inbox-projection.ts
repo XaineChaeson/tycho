@@ -1,4 +1,4 @@
-import { AI_SPOT_CHECK_MS, decisionInboxLane, isTaskReadyForOwner, isTaskReviewHeld, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { AI_SPOT_CHECK_MS, decisionInboxLane, heldNeedsOwner, isTaskReadyForOwner, isTaskReviewHeld, isTerminalTaskState } from '@shared/task-semantics.ts';
 import type { Approval, ConfigProposalRecord, InboxIncident, OutboxFailure, PendingDevice, PendingJoin, Task } from '@/lib/types';
 import { parseOutboxPayload, selectionParamKey, type InboxSelection } from './inbox-model';
 
@@ -35,24 +35,20 @@ export function projectInbox(data: InboxSources, marks: Marks, now: number) {
   }
 
   const tasks = new Map(data.tasks.map(task => [task.id, task]));
+  const decisions = new Set<string>();
   for (const card of data.approvals) {
     const task = card.task_id ? tasks.get(card.task_id) : null;
     const lane = decisionInboxLane({ ...card, task_state: task?.state ?? card.task_state }, now);
+    if (lane === 'pending' && card.task_id) decisions.add(card.task_id);
     if (lane === 'ai') watch(Date.parse(card.decided_at ?? card.created_at ?? '') + AI_SPOT_CHECK_MS);
     add({ kind: 'decision', id: card.id, card }, lane, card.project_id, card.decided_at ?? card.created_at);
   }
 
   const heldReviews = new Set(data.tasks.map(task => task.review_gate?.kind === 'review_held' && task.review_gate.review_task_id));
   for (const task of tasks.values()) {
-    if (task.summary?.leaf === false || heldReviews.has(task.id)) continue;
+    if (task.summary?.leaf === false || heldReviews.has(task.id) || decisions.has(task.id)) continue;
     const ownerDelivery = task.owner_accept_required === 1 && isTaskReadyForOwner(task);
-    // Only held tasks that genuinely need owner approval enter the owner attention lane;
-    // owner_paused, env_waiting, and technical_blocked stay out of "待主人处理".
-    const ownerHeld = task.state === 'held'
-      && (task.attention_owner === 'owner'
-        || task.hold_kind === 'needs_owner_approval'
-        || (task.attention_owner === undefined && task.hold_kind === undefined));
-    if (ownerDelivery || ownerHeld || isTaskReviewHeld(task)) {
+    if (ownerDelivery || heldNeedsOwner(task) || isTaskReviewHeld(task)) {
       add({ kind: 'delivery', id: task.id, task }, 'pending', task.project_id, task.updated_at ?? task.created_at);
     }
   }

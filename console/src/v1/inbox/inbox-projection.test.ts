@@ -46,3 +46,17 @@ test('held tasks enter pending owner inbox only when hold_kind is needs_owner_ap
   const projection = projectInbox(data, {}, now);
   expect(projection.pending.map((item) => item.id)).toEqual(['held-needs-owner']);
 });
+
+test('ambiguous holds stay out and one open approval does not create a duplicate delivery', () => {
+  const result = projectInbox({
+    approvals: [{ id: 'card', state: 'open', task_id: 'confirm' }] as Approval[],
+    tasks: [
+      { id: 'legacy', state: 'held' },
+      { id: 'paused', state: 'held', attention_owner: 'owner', hold_kind: 'owner_paused' },
+      { id: 'confirm', state: 'held', hold_kind: 'needs_owner_approval', attention_owner: 'owner' },
+      { id: 'timer', state: 'waiting_timer', attention_owner: 'none' },
+    ] as Task[],
+    proposals: [], joins: [], failures: [], resolved: [], devices: [], incidents: [], archived: new Set(),
+  }, {}, Date.now());
+  expect(result.pending.map(item => item.id)).toEqual(['card']);
+});
