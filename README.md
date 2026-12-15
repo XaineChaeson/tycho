@@ -6,11 +6,13 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
+[v1.7.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v173) Managed upgrades hand off in-flight work without waiting for the whole site to go idle, machines support **Update now** and **Retry update**, and live threads explain scheduled wakes, node version waits and output-buffer limits with verified machine links and draft-only requests. Upgrading from v1.7.2 keeps ledger 72, node protocol 7 and Desktop 0.2.6.
+
 [v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The foreground team view requests updates sooner. On phones, dispatch titles sit above quick actions. Long round selectors scroll horizontally, and task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
 
 [v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
 
-[Managed upgrades](https://xainechaeson.github.io/tycho/en/how/operate-host/#patch-171) can start while projects are busy. Independently supervised Workers continue through a host restart. Nodes update separately. Check interrupted inputs and committed actions in the original topic.
+[Managed upgrades](https://xainechaeson.github.io/tycho/en/how/operate-host/#patch-173) can start while projects are busy. Independently supervised Workers continue through a host restart. Nodes update separately. Check interrupted inputs and committed actions in the original topic.
 
 [v1.7.0](https://xainechaeson.github.io/tycho/en/notes/releases/#v170) Chat and task inputs keep the selection you sent. Desktop 0.2.6 lets you authorize local execution separately from sign-in. Before upgrading from v1.6.5, [rehearse the ledger migration from 71 to 72](https://xainechaeson.github.io/tycho/en/how/operate-host/#step-system). Older hosts cannot open the new ledger.
 
