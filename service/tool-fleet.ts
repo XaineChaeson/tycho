@@ -1,11 +1,11 @@
-import { spaceProblems } from './node-space.ts';
-import { t } from '../shared/i18n.ts';
-import type { OutputCapacity } from '../shared/node-output.ts';
 // The fleet's two read tools: the machines one project may use and the pools it may draw on, with
 // the live facts each of them stands for — its rounds, the work not yet finished, the node's own
 // report and, for a spawned node, how its registration ended. Kept out of the tool table because
 // both answers read the same body of facts, and the table is a dispatch surface rather than a place
 // for a second view of a machine.
+import { spaceProblems } from './node-space.ts';
+import { t } from '../shared/i18n.ts';
+import type { OutputCapacity } from '../shared/node-output.ts';
 import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import type { NodeLocalSkillSummary, NodeReleaseHeld } from '../shared/node-protocol.ts';

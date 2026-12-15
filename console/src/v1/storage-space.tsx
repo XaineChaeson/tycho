@@ -8,7 +8,7 @@ import { V1Button } from './primitives';
 
 function useSize() {
   const { t, locale } = useI18n();
-  const number = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   return (bytes: number | null | undefined) => {
     if (bytes == null) return t('mach.space.na');
     const power = bytes ? Math.min(4, Math.floor(Math.log2(bytes) / 10)) : 0;
@@ -39,10 +39,10 @@ export function MachineSpace({ node }: { node: MachineNode }) {
     ?? (!c ? ['pending'] : c.issue ? ['inventory'] : !c.available_runs ? ['budget'] : ['legacy']);
   const disk = s?.volumes.find(v => v.roles.includes('output'));
   const current = node.connected && !problems.includes('stale');
-  const mib = (n: number) => (n / 1048576).toLocaleString(locale, { maximumSignificantDigits: 3 });
-  return <div data-slot="machine-space" className="col-span-full min-w-0 wrap-anywhere text-xs leading-relaxed text-[var(--fg-secondary)]">
+  const mib = (n: number) => (n / 1048576).toLocaleString(locale, { maximumFractionDigits: 2 });
+  return <div data-slot="machine-space" tabIndex={-1} className="col-span-full min-w-0 wrap-anywhere text-xs leading-relaxed text-[var(--fg-secondary)]">
     {current && c && <details>
-      <summary className="min-h-10 cursor-pointer content-center rounded-sm font-medium text-[var(--fg-primary)] tabular-nums hover:underline focus-visible:ring-2">
+      <summary className="min-h-10 w-fit max-w-full cursor-pointer content-center rounded-sm font-medium text-[var(--fg-primary)] tabular-nums hover:underline focus-visible:outline-offset-2">
         {c.issue ? t('mach.space.details') : t('mach.space.summary', {
           disk: size(disk?.available), free: size(c.free_bytes), runs: c.available_runs,
         })}

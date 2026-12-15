@@ -1,5 +1,10 @@
 // Reject the optional sample independently of the admission report on protocol 7.
 import type { NodeRole, NodeSpace, Volume } from '../shared/storage-space.ts';
+import type { Ledger, MachineRecord } from './ledger.ts';
+import type { NodeOutputReport } from '../shared/node-protocol.ts';
+import { SURVEY_MAX_AGE_MS, type SpaceProblem } from '../shared/storage-space.ts';
+import type { OutputCapacity } from '../shared/node-output.ts';
+
 const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 export function parseNodeSpace(value?: NodeSpace): NodeSpace | undefined {
   if (!value || !count(value.at) || !count(value.per_run) || !value.per_run
@@ -20,12 +25,7 @@ export function parseNodeSpace(value?: NodeSpace): NodeSpace | undefined {
   return { at: value.at, per_run: value.per_run, volumes };
 }
 
-import type { Ledger, MachineRecord } from './ledger.ts';
-import type { NodeOutputReport } from '../shared/node-protocol.ts';
-import { SURVEY_MAX_AGE_MS, type SpaceProblem } from '../shared/storage-space.ts';
-import type { OutputCapacity } from '../shared/node-output.ts';
-
-export function outputProblem(issue: string): SpaceProblem {
+function outputProblem(issue: string): SpaceProblem {
   if (/\b(EACCES|EPERM)\b/.test(issue)) return 'permission';
   if (/\bEROFS\b/.test(issue)) return 'readonly';
   if (/\bENOSPC\b/.test(issue)) return 'full';
@@ -44,14 +44,14 @@ export function spaceProblems(connected: boolean, c: OutputCapacity | undefined,
   if (c.issue) reasons.add(outputProblem(c.issue));
   else if (!c.available_runs) reasons.add('budget');
   else if (c.available_runs === 1) reasons.add('last');
-  if (!s) reasons.add('legacy');
-  else for (const v of s.volumes) {
+  if (!s && !c.issue) reasons.add('legacy');
+  for (const v of s?.volumes ?? []) {
     if (v.fault) reasons.add(v.fault);
     if (v.inodes === 0) reasons.add('inode');
     if (v.available === null) {
       if (!v.fault) reasons.add('unknown');
     } else if (!v.available) reasons.add('full');
-    else if (v.roles.includes('output')) {
+    else if (s && v.roles.includes('output')) {
       if (v.available < s.per_run) reasons.add('low');
       else if (!c.issue && v.available - s.per_run < c.reserved_bytes - c.used_bytes) reasons.add('committed');
     }

@@ -1,6 +1,8 @@
 // Render failures at the source boundary without exposing lock contents, owners or OS paths.
 export function workspaceProblem(error: unknown): string {
-  const e = error as NodeJS.ErrnoException & { detail?: { holder?: unknown; held?: unknown } };
+  const e = error as NodeJS.ErrnoException & { detail?: { holder?: unknown; held?: unknown; category?: string } };
+  // Newer lock owners already provide a categorized, redacted explanation.
+  if (e?.detail?.category) return e.message;
   switch (e?.code) {
     case 'WORKSPACE_LOCK_TIMEOUT':
       return e.detail?.holder

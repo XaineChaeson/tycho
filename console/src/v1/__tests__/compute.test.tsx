@@ -461,6 +461,8 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
 
   const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
   expect(blockedRow.getByText(/输出盘余量不足一轮预留/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: /查看首台/ }));
+  expect(blockedRow.getByText(/输出盘可用 100/)).toHaveFocus();
   await user.click(blockedRow.getByText(/输出盘可用 100/));
   expect(blockedRow.getByText(/每轮预留 200/)).toBeVisible();
   expect(blockedRow.getByText(/可用 inode 9/)).toBeVisible();

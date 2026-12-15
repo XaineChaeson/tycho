@@ -4,9 +4,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { outputReport } from '../service/node-output.ts';
 import { captureController, DEFAULT_OUTPUT_POLICY } from '../node/capture.ts';
-import { cost } from '../node/output-files.ts';
+import { inventoryIssue } from '../node/output-inventory.ts';
+import { readFence, cost } from '../node/output-files.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { tempDir } from './cli-helpers.ts';
+import { spaceProblems } from '../service/node-space.ts';
+import { volumeNumbers, volumeFault, volumesOf } from '../service/volume-space.ts';
+import { workspaceProblem } from '../node/workspace-problem.ts';
+import { backupSpace } from '../service/backup-space.ts';
+import { chmodSync, linkSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const capacity = { limit_bytes: 1024, used_bytes: 10, reserved_bytes: 124, external_bytes: 0, free_bytes: 900, available_runs: 9 };
 const space = { at: Date.now(), per_run: 100, volumes: [
@@ -30,13 +37,6 @@ test('capture samples once per survey and uses the real reservation including ov
   assert.deepEqual(result!.volumes.flatMap(v => v.roles).sort(), ['data', 'output']);
   assert.ok(result!.volumes[0]!.available! > 0);
 });
-
-import { spaceProblems } from '../service/node-space.ts';
-import { volumeNumbers, volumeFault } from '../service/volume-space.ts';
-import { workspaceProblem } from '../node/workspace-problem.ts';
-import { backupSpace } from '../service/backup-space.ts';
-import { linkSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 test('bavail excludes reserved blocks, unknown inode counts and overflow never mean zero', () => {
   const facts = { bsize: 8n, blocks: 32n, bfree: 14n, bavail: 10n, files: 5n, ffree: 0n };
@@ -87,6 +87,7 @@ test('backup preview treats handoff, migration and only copies as protected, cou
   assert.deepEqual(view.counts, { daily: 1, rollback: 1, upgrade: 1, migration: 1 });
   assert.equal(view.volumes.length, 1);
   assert.equal(view.shared, 1);
+  assert.equal(view.incomplete, false);
   assert.equal(view.allocated, initial.allocated);
   assert.equal(view.reclaimable, null);
   assert.equal(view.rollback, 'located');
@@ -97,4 +98,38 @@ test('backup preview treats handoff, migration and only copies as protected, cou
   const broken = await backupSpace(data, dir);
   assert.equal(broken.incomplete, true);
   assert.equal(broken.counts.daily, 0);
+});
+
+test('a real corrupt output lock stays untouched and its contents stay local', async t => {
+  const root = tempDir(t), source = 'f'.repeat(64);
+  const lock = join(root, source, 'writer.lock');
+  mkdirSync(join(root, source));
+  writeFileSync(lock, 'private content');
+  const lease = { root, source, nodeId: 'lab', run_dir: 'tasks/t/runs/r', raw_bytes: 1, result_bytes: 1, reserved_bytes: 1 };
+  await assert.rejects(readFence(lease), error => {
+    const issue = inventoryIssue(error, 'inventory');
+    assert.doesNotMatch(issue, /private content/);
+    assert.deepEqual(spaceProblems(true, { ...capacity, issue }, Date.now()), ['lock']);
+    return true;
+  });
+  assert.equal(readFileSync(lock,'utf8'), 'private content');
+});
+
+test('read-only directory is distinguished from a full disk and recovers after fixture permissions return',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
+    const root = tempDir(t);
+    const read = async () => (await volumesOf([['data', root]]))[0]!;
+    chmodSync(root, 0o500);
+    try {
+      assert.equal((await read()).fault, 'permission');
+    } finally { chmodSync(root, 0o700); }
+    assert.equal((await read()).fault, undefined);
+  });
+
+test('a separate output mount uses its own available space and unfilled reservations', () => {
+  const disk = space.volumes[0]!;
+  const result = poll({ ...space, volumes: [{ ...disk, roles: ['data'], available: 10000 }, { ...disk, roles: ['output'], available: 100 }] });
+  assert.deepEqual(spaceProblems(true, result, space.at), ['committed']);
+  assert.deepEqual(spaceProblems(true, { ...result, reserved_bytes: 10 }, space.at), []);
+  assert.deepEqual(spaceProblems(true, { ...result, reserved_bytes: 10, available_runs: 1 }, space.at), ['last']);
 });

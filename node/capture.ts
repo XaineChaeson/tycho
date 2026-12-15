@@ -1,4 +1,7 @@
 // Node-side custody and process facts. Storage and provider parsers remain their owners'.
+import { SURVEY_MAX_AGE_MS, type NodeRole } from '../shared/storage-space.ts';
+import { volumesOf } from '../service/volume-space.ts';
+import { cost } from './output-files.ts';
 import {existsSync,lstatSync,readFileSync,rmSync} from 'node:fs';
 import { lstat, mkdir, rename, writeFile } from 'node:fs/promises';
 import {join} from 'node:path';
@@ -15,9 +18,6 @@ import type { NodeOutputReport, NodeStartResult, OutputRelease } from '../shared
 
 const SURVEY_INTERVAL_MS = 5_000;
 const IDLE_SURVEY_INTERVAL_MS = 30_000;
-import { SURVEY_MAX_AGE_MS, type NodeRole } from '../shared/storage-space.ts';
-import { volumesOf } from '../service/volume-space.ts';
-import { cost } from './output-files.ts';
 const PAGE_SIZE = 32;
 
 async function statIfPresent(path: string) {
@@ -44,6 +44,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  let legacyAfter = 0;
  let nextSurveyAt = 0;
  let survey: Promise<void> | undefined;
+ let sampling: Promise<void> | undefined;
  let revision = 0;
  let legacyStarts = 0;
  const confirmedClosed = new Set<string>();
@@ -145,15 +146,23 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     } catch { /* Unknown ownership remains charged. */ }
    }
    const capacity = await pool.capacity(scanPolicy, old.usage);
-   const roots: [NodeRole, string][] = [['data', dataDir], ['output', join(machine, 'output')]];
-   if (existsSync(join(dataDir, 'tasks'))) roots.push(['tasks', join(dataDir, 'tasks')]);
-   capacity.space = { at, per_run: cost(scanPolicy.raw_bytes, scanPolicy.result_bytes), volumes: await volumesOf(roots) };
    if (scanRevision !== revision || legacyStarts > 0) return;
    if (legacyAfter >= old.refs.length) legacyAfter = 0;
    latest = {
     started, revision: scanRevision, after: scanAfter, usage: old.usage, legacy: old.refs, capacity,
     references: { ...references, items: references.items.filter(({ phase }) => phase !== 'released' && phase !== 'release_pending') },
    };
+   // Publish admission independently. A slow mount must not hold the survey queue.
+   if (!sampling) {
+    const roots: [NodeRole, string][] = [['data', dataDir], ['output', join(machine, 'output')], ['tasks', join(dataDir, 'tasks')]];
+    sampling = volumesOf(roots).then(volumes => {
+     if (latest?.capacity !== capacity) return;
+     capacity.space = {
+      at, per_run: cost(scanPolicy.raw_bytes, scanPolicy.result_bytes),
+      volumes: volumes.filter(v => !(v.fault === 'missing' && v.roles[0] === 'tasks')),
+     };
+    }).catch(() => {}).finally(() => { sampling = undefined; });
+   }
    surveyIssue = undefined;
    ok = true;
    // When the node holds no active/legacy output references and no capacity issues, relax
@@ -175,7 +184,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    const issue = surveyIssue ?? (ok ? latest?.capacity.issue : undefined);
    log(`${new Date().toISOString()} node_output phase=inventory elapsed_ms=${Math.round(performance.now() - started)} published=${ok}${issue ? ` issue=${issue}` : ''}`);
   });
-  return survey;
+  return survey.then(() => sampling);
  }
 
  function changed(): void {

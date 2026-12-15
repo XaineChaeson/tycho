@@ -53,6 +53,10 @@ In Notifications choose start, end and UTC offset. A window such as 23:00–08:0
 
 ## Take the complete backup
 
+In System → Updates & backups, select **Check backup space** for a read-only view of volumes and ledger copies. Each volume and hard-linked file is counted once. Daily rotation keeps the newest backup regardless of age. Separate pre-upgrade rotation tries to keep the latest three copies. Preserve migration safeguards, handoff references, unique data and dependent snapshot objects.
+
+Only allocated space for identified ledger files is included. Manual recovery points and other dependencies may be missing. Without proof of an independent restorable copy, reclaimable space remains unknown. Check permissions, mounts and installation records, then select **Check again**.
+
 In Updates & backups check the last successful backup and its location. Copy the entire dated directory with ledger.db, backup.json, snapshot-objects and any Wiki bundles. Keep secrets separately using your normal secure backup procedure. Test the copy in an isolated data directory.
 
 <span id="step-restore"></span>

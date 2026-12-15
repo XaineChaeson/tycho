@@ -561,6 +561,7 @@
   "mach.replace.applying": "Applying changes…",
   "mach.replace.projectClearGone": "Clear retired registrations",
   "mach.replace.projectManageLink": "Replace or clean up on Machines page",
+  "mach.space.jump": "Check storage on {count} machines · Show first",
   "mach.space.permission": "Access denied. Check read, write and directory traversal permissions for the service user.",
   "mach.space.readonly": "Read-only volume. Check the mount.",
   "mach.space.unknown": "Disk space unknown. Check the mount and file system.",

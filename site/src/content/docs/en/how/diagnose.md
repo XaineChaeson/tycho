@@ -21,6 +21,13 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 ## A node went away
 
+Under Accounts & Machines → Machine nodes, select **Show first** to reach the first warning. Expand the capacity line for the sample time, reservation and volumes. Leads can use `list_machines` for machines their project may use.
+
+- With 68 MiB available on the output disk and 113 MiB reserved per round, check the disk or switch machines even if the output budget covers six rounds. Existing reservations may consume further space. Available bytes exclude system reserves. Zero free inodes prevents file creation.
+- If the disk has room but the budget cannot fit another round, wait for uploads and check legacy output and reservations. Keep output of unknown origin.
+- Check directory traversal, read and write access for the node service user. Check read-only mounts and user quotas separately. For an unknown workspace lock owner, preserve the lock and lease and verify the original process and run.
+- Wait for a new inventory after a disconnect or stale reading. Older nodes may report only the budget.
+
 Check **Machine Nodes** or **Compute Pools** for connectivity, version, active runs and pending output. Let the host reconcile an uncertain run before reassigning it. Open the blocked task or inspect the node’s retained files for unknown output. Preserve the matching report and run evidence while investigating.
 
 The full self-check in System Overview distinguishes enrollment history, live node connections and probes recorded since the service started. Reconnect a previously enrolled offline node when you need it. An online node can still have no probe result. An on-demand pool keeps a login for each trusted executor and can remain empty while idle.
