@@ -27,6 +27,8 @@ If a Worker switched branches, the node checks the task, authorization, worktree
 
 For a pre-existing branch, divergent history, uncommitted work, missing evidence from an older node or Git without `symref-update`, check the source preparation message. Preserve both tips and files, wait for the old process to exit and verify ownership before manual recovery. Legacy checkouts and project folders keep their original paths.
 
+Managed worktree metadata locks (`tycho-worktrees.lock`) and execution leases (`.leases/<workspace-key>.json`) share one atomic exclusive writer: the node writes the full payload to a same-directory temporary file, flushes it to disk and publishes it via hard link (never falling back to an overwriting rename), cleaning up the temporary file on success or failure. If the filesystem does not support hard links, creation fails safely with guidance to move the managed clone onto a local filesystem that supports them (such as Linux ext4/xfs, macOS APFS or Windows NTFS). For a pre-existing empty, corrupt, unreadable, non-regular or unknown-holder lock, the node allows only a bounded transient-write window for legacy coexistence, never deletes the lock by age or guesswork, preserves the files and reports a sanitized actionable category.
+
 <span id="step-ledger"></span>
 
 ## Return to the recorded run
