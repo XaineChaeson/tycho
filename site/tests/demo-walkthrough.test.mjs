@@ -170,6 +170,7 @@ test('The browser opens the independent review, original run report and schedule
         stream.addEventListener('delta', event => window.retryEvents.push(JSON.parse(event.data)));
         stream.addEventListener('message', event => {
           const row = JSON.parse(event.data);
+          if (row.direction === 'in' && row.state === 'processed') window.retryRequest = row;
           if (row.direction !== 'out' || !row.final) return;
           window.retryEvents.push(row);
           stream.close();
@@ -179,6 +180,9 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('[data-slot="v1-chat-composer"] button[type=submit]').click();
       await page.waitForFunction(() => window.retryEvents.some(row => row.final));
       const [draftReply, finalReply] = await page.evaluate(() => window.retryEvents);
+      const request = await page.evaluate(() => window.retryRequest);
+      assert.equal(request.id, draftReply.reply_to);
+      assert.equal(request.references, undefined);
       assert.ok(draftReply.text.endsWith('\\[T_6='));
       assert.equal(finalReply.id, draftReply.message_id);
       assert.ok(finalReply.text.startsWith(draftReply.text));

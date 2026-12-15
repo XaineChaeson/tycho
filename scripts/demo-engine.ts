@@ -1,4 +1,9 @@
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
+import { emptyComposerReferences, type ComposerRefKind, type ComposerReferences } from '../shared/composer-references.ts';
+
+const referenceGroups: Record<ComposerRefKind, keyof ComposerReferences> = {
+  skill: 'skills', knowledge: 'knowledge', wiki: 'wiki_pages', task: 'tasks', machine: 'machines', pool: 'pools',
+};
 
 export function buildDemoEngineSource(): string {
   return `// Tycho Interactive Static Demo Engine (runs the real React Console in-browser with zero backend)
@@ -196,9 +201,18 @@ export default function activateDemo(INITIAL, locale) {
     const inId = uid('msg_in');
     const inMsg = {
       id: inId, created_at: now, direction: 'in', channel: 'console',
-      external_id: externalId || ('demo:' + inId), actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
+      external_id: externalId || ('demo:' + inId), actor: 'owner', text, state: 'processing', final: 1,
       project_id: projectId, lead_id: leadId, segment_id: segId,
     };
+    // POST takes a flat list. Conversation rows omit empty references and group the rest.
+    if (body.references?.length) {
+      const groups = ${JSON.stringify(referenceGroups)};
+      inMsg.references = ${JSON.stringify(emptyComposerReferences())};
+      for (const ref of body.references) {
+        if (!Object.hasOwn(groups, ref.kind)) return unsupported();
+        inMsg.references[groups[ref.kind]].push(ref);
+      }
+    }
     appendMessage(projectId, inMsg);
 
     const outId = uid('msg_out');
