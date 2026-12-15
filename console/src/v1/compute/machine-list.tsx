@@ -15,6 +15,7 @@ import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { MachineActionButton } from './machine-action-button';
+import { MachineRelease } from './machine-release';
 import { MachineManagement } from './machine-management';
 import { MachineReplaceDialog } from './machine-replace-dialog';
 import { blockingReasonsForMachine, focusMachine, isDestroyedMachine, machineLabel } from './machine-status';
@@ -164,6 +165,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                       </div>
                     )}
                   </div>
+                  <MachineRelease machine={machine} target={accountsPage.host_version} refresh={refreshAll} />
                   <MachineManagement executors={expanded => <MachineExecutors {...executorProps} manage={expanded} />} machine={machine} fleet={fleet} refresh={refreshAll}>
                     <div className="flex flex-wrap items-center gap-2">
                       <V1Button

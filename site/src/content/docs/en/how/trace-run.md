@@ -9,6 +9,8 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
+On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
+
 ## Check a tool call
 
 In a project or lead chat, select the step count next to a reply and expand a tool row. If the lead checked tasks twice, open each call to compare inputs, outputs and elapsed times. Choose **Load more calls** for a longer list. Progress text can appear before any tool call.
@@ -29,7 +31,7 @@ Changing the model keeps your draft in the current topic. If another tab switche
 
 ## Follow the edges
 
-Choose the dispatch graph, then select the build task. Each root and multi-child parent stays vertically centered across its subtree with symmetrical upward and downward branches, and shorter graphs center within the canvas. Graph, Swimlanes, and List share one scope source and default to **Open** (non-closed) threads, with a centered empty state showing the last-48h completion count and a one-click jump when nothing is open; use the top-bar **Open | Last 48h | All** switcher (synced with Filters) to inspect recent completions or page older history from the bottom of List view. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
+Choose the dispatch graph, then select the build task. Each root and multi-child parent stays vertically centered across its subtree with symmetrical upward and downward branches, and shorter graphs center within the canvas. Graph, Swimlanes, and List share one task-fact, scope, filter, and ordering pipeline and default to **Open** (non-closed) threads, with virtualized list and large swimlane rows keeping project switches and filtering responsive while preserving each view’s native order and counts; a centered empty state shows the last-48h completion count and a one-click jump when nothing is open, and the top-bar **Open | Last 48h | All** switcher (synced with Filters) opens recent completions or footer pagination under List view. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
 
 <span id="step-timeline"></span>
 

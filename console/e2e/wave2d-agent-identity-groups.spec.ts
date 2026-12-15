@@ -1,5 +1,5 @@
 // Also catches clipped workspace and Wiki actions, including the chat portal at the rail breakpoint.
-// Real Edge Playwright E2E for Wave 2D:
+// Real Chromium Playwright E2E for Wave 2D:
 // - Agent identity editing (Lucide icon, Emoji, monogram + 8 OKLCH colors) from both sidebar `...`
 //   menu and Agent Settings page, with reload persistence verification.
 // - Server-persisted collapsible sidebar groups (create, rename, collapse/expand, reorder, safe
@@ -15,8 +15,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2D_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));
@@ -438,7 +436,6 @@ test('workspace header keeps the portalled companion action touch sized across t
 
 test('workspace header wraps six tabs at large type and restores keyboard focus', async ({ playwright }) => {
   const browser = await playwright.chromium.launch({
-    channel: preferEdge ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {
@@ -502,7 +499,6 @@ test('global Wiki header retains vault switching and safe insets on landscape to
 
 test('workspace header leaves room for the editor in English on short screens', async ({ playwright }) => {
   const browser = await playwright.chromium.launch({
-    channel: preferEdge ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try {
@@ -556,7 +552,6 @@ test('global Wiki header fits one long vault name and desktop mouse keeps compac
 // A tall child inside a compact row can overlap its neighbour even when its box passes.
 test('mobile navigation keeps drawer and menu edges tappable at large type', async ({ playwright }) => {
   const browser = await playwright.chromium.launch({
-    channel: preferEdge ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   const page = await browser.newPage({

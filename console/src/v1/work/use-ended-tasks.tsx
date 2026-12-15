@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { useMemo, useRef } from 'react';
-import { api, messageOf } from '@/lib/api';
+import { useInfiniteQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
+import { ApiError, api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Task } from '@/lib/types';
@@ -8,10 +8,29 @@ import { V1Button } from '../primitives';
 
 type EndedPage = { works: Task[]; children: Task[]; next: string | null; total: number };
 
+export function isAccessRevokedError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
+// Scrub cached payloads on 401/403 while keeping error state intact (no refetch loop),
+// and cancel any overlapping in-flight sibling fetches without reverting to pre-revocation data.
+export function purgeRevokedQueryData(client: QueryClient, queryKeys: readonly QueryKey[]): void {
+  for (const queryKey of queryKeys) {
+    void client.cancelQueries({ queryKey }, { revert: false, silent: true });
+    for (const query of client.getQueryCache().findAll({ queryKey })) {
+      if (query.state.data !== undefined) {
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+      }
+    }
+  }
+}
+
 export function useEndedTasks(project: string, lead: string, search: string, enabled: boolean, from?: number, to?: number) {
+  const client = useQueryClient();
   const words = search.trim();
+  const queryKey = useMemo<QueryKey>(() => [PAGE, 'ended-tasks', project, lead, words, from, to], [project, lead, words, from, to]);
   const query = useInfiniteQuery({
-    queryKey: [PAGE, 'ended-tasks', project, lead, words, from, to],
+    queryKey,
     enabled,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
@@ -26,14 +45,21 @@ export function useEndedTasks(project: string, lead: string, search: string, ena
     },
     getNextPageParam: page => page.next,
   });
-  const tasks = useMemo(() => query.data?.pages.flatMap(page => [...page.works, ...page.children]) ?? [], [query.data]);
+  const revoked = isAccessRevokedError(query.error);
+  useEffect(() => {
+    if (revoked) purgeRevokedQueryData(client, [queryKey]);
+  }, [revoked, client, queryKey]);
+  const tasks = useMemo(
+    () => (revoked ? [] : query.data?.pages.flatMap(page => [...page.works, ...page.children]) ?? []),
+    [revoked, query.data],
+  );
   // Track task IDs fetched via ended pagination so `useStableTasks` appends paged rows at the tail
   // without reordering already-rendered rows or clearing live `pendingNewIds`.
   const scopeKey = `${project}|${lead}|${words}|${from ?? ''}|${to ?? ''}|${enabled}`;
   const seenScopeRef = useRef(scopeKey);
   const pageCountRef = useRef(0);
   const appendedRef = useRef<Set<string>>(new Set());
-  const pages = query.data?.pages;
+  const pages = revoked ? undefined : query.data?.pages;
   const appendedIds = useMemo(() => {
     if (seenScopeRef.current !== scopeKey) {
       seenScopeRef.current = scopeKey;
@@ -53,7 +79,7 @@ export function useEndedTasks(project: string, lead: string, search: string, ena
     }
     return appendedRef.current;
   }, [pages, scopeKey]);
-  return { query, tasks, enabled, appendedIds };
+  return { query, tasks, enabled, appendedIds, revoked: enabled && revoked };
 }
 
 export function EndedPageStatus({ history }: { history: ReturnType<typeof useEndedTasks> }) {

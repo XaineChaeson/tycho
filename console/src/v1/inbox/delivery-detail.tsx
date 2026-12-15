@@ -1,3 +1,4 @@
+import { publicWaitText } from '../work/task-wait';
 // Waiting Delivery detail inspector inside Global Inbox (`#/v1/inbox`).
 // Surfaces direct artifact/report/PR previews, run-lock & revision optimistic gates,
 // and Accept / Rework / Review / Abandon controls via native `<dialog>`.
@@ -227,7 +228,7 @@ export function InboxDeliveryDetail({
           {humanizeDisplayPath(currentTask.title)}
         </h2>
 
-        {isHeld && currentTask.reason ? (
+        {isHeld && publicWaitText(currentTask.reason) ? (
           <p className="rounded-[var(--radius-v1-sm)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {currentTask.reason}
           </p>

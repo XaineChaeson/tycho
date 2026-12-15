@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright';
+import { launchBrowser } from '../scripts/browser.mjs';
 import { serve } from '../scripts/serve.mjs';
 
 test('The browser opens the independent review, original run report and scheduled wake in both languages', async t => {
+  const browser = await launchBrowser();
   const { url, close } = await serve(resolve(process.env.TYCHO_DOCS_CHECK_DIST ?? fileURLToPath(new URL('../dist', import.meta.url))));
-  const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
   try {
     for (const lang of ['en', 'zh']) {
       const page = await browser.newPage({viewport:{width:1440,height:900}});
@@ -73,6 +73,10 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));
+      await page.setViewportSize(viewport);
       assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
       assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();
@@ -92,7 +96,7 @@ test('The browser opens the independent review, original run report and schedule
       const wake = en ? 'Recheck retries after the canary' : '复查灰度部署的重试率';
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
-      await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.getByText(en ? 'Recheck retries after an hour of canary traffic' : '等灰度流量积累一小时后复查重试率', {exact:true}).first().waitFor();
       await page.goto(demo + '/agents/' + scene.projectId + '/chat');
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
       await attachment.click();

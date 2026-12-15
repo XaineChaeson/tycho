@@ -1,7 +1,10 @@
 import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
-import { useSearchParams } from 'react-router';
+import { nodeVersion } from '../work/node-version';
+import { useWorkCopy } from '../work/work-copy';
+import { isLiveMachine } from './machine-status';
+import { useLocation, useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
@@ -21,11 +24,20 @@ export default function V1ComputePage() {
   const copy = useComputeCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
-  const accounts = useQuery({ ...accountsQuery, retry: false });
+  const output = params.get('check') === 'output';
+  const accounts = useQuery({ ...accountsQuery, retry: false,
+    refetchOnMount: output || params.get('check') === 'version' ? 'always' : true });
   const accountsPage = accounts.data;
+  const versionCopy = useWorkCopy();
+  const versionUid = useLocation().state?.versionUid;
 
   const rawTab = params.get('tab');
   const machineParam = params.get('machine');
+  const check = machineParam && (output || params.get('check') === 'version');
+  const fresh = accounts.isSuccess && accounts.isFetchedAfterMount;
+  const target = check && fresh && versionUid && accountsPage?.machines.find(m =>
+    m.id === machineParam && m.uid === versionUid && m.node && isLiveMachine(m));
+  const facts = target ? nodeVersion(target, accountsPage?.host_version, versionCopy) : null;
   const machineBelongsToPool = Boolean(
     machineParam && accountsPage?.machines.some(m => m.id === machineParam && Boolean(m.pool_id)),
   );
@@ -110,7 +122,21 @@ export default function V1ComputePage() {
         </div>
       </header>
 
-      {activeTab === 'accounts' ? (
+      {check && !output && facts?.name && (
+        <section data-slot="node-version-destination" className="max-h-[35vh] overflow-y-auto border-b border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 className="font-semibold">{versionCopy('version.destination', { name: facts.name })}</h2>
+            <span className="tabular-nums">{facts.pair} · {facts.mode} · {facts.reason}</span>
+            <button type="button" className="min-h-6 cursor-pointer text-[var(--link)] underline pointer-coarse:min-h-11 max-[839px]:min-h-11"
+              disabled={accounts.isFetching} onClick={() => void accounts.refetch()}>{versionCopy('version.refresh')}</button>
+          </div>
+          {!facts.matched && <p>{versionCopy('version.how')}</p>}
+        </section>
+      )}
+      {check && !facts?.name ? (!accounts.isError && !accounts.isFetchedAfterMount
+        ? <p role="status" className="p-4">{versionCopy(output ? 'output.checking' : 'version.checking')}</p>
+        : <p role="alert" className="p-4">{versionCopy('version.gone')}</p>)
+        : activeTab === 'accounts' ? (
         rawTab === 'slots' || params.get('edit') === 'slots'
           ? <ComputeSlotsTab accountsPage={accountsPage} />
           : <ComputeAccountsTab accountsPage={accountsPage} readError={accounts.isError} />

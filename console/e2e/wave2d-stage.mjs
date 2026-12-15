@@ -1,4 +1,4 @@
-// Isolated real-Host stage for Wave 2D Edge Playwright E2E and visual audit:
+// Isolated real-Host stage for Wave 2D Chromium Playwright E2E and visual audit:
 // Seeds realistic agents across pinned, collapsible groups, and uncategorized buckets with
 // curated Lucide icons, Emojis, abbreviations, and all 8 OKLCH badge colors.
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';

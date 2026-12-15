@@ -5,6 +5,14 @@ description: "Start with the waiting reason on the affected task. Compare its se
 
 Start with the waiting reason on the affected task. Compare its selected login, machine and last run before changing anything.
 
+<span id="browser-tests"></span>
+
+## A repository browser check stops locally
+
+Revisions with `scripts/browser-preflight.ts` stop Console E2E and site browser checks by default on local machines. Run `npm run docs:check` for source consistency and check the PR’s isolated CI for Playwright Chromium results. Inspect scripts in older checkouts first, as they may start Edge automatically.
+
+Use Ego Lite in a separate task space for local web checks. Close only pages you opened. Use CUA Driver only for native controls or steps the web interface cannot complete. Stop on keychain, credential or permission prompts. Report missing tools and untested steps. Avoid downloads and personal profiles. Test a specific browser only when the user explicitly requests it for this run.
+
 <span id="step-host"></span>
 
 ## The host or its lead stopped
@@ -28,6 +36,12 @@ The full self-check in System Overview distinguishes enrollment history, live no
 If a disconnected node holds unfinished runs, inspect their tasks and the node connection. When dispatch reports a login waiting for a machine, read the task’s wait reason, then check the node or pool members and their executors. Failed probes appear under issues. Candidates with no probe result are counted separately.
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
+
+An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Only a valid report with zero available runs indicates insufficient space for one reservation. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
+
+For a node upgrade wait, compare each machine’s report with the host version. Check missing reports on the original node. If command receipt or independent supervision is unverified, keep the run directory, check the original receipt and wait for the run to finish. Do not resend while delivery is uncertain. If automatic updates are off or failed, verify the installation and release package. Refreshing reads the report only. If registration or access changed, return to the task. Confirm dispatch separately after versions match.
+
+Check Live Threads in Chat and open the task title for details. A scheduled wake still depends on available machines and accounts. Resume a manual pause explicitly. If a machine goes offline, let the system verify the previous run. Check the original run before acting on an unverified receipt. Technical issues and recovery waits alone stay out of owner requests. Check Inbox for decisions, questions and acceptance. Each open decision appears once.
 
 The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.
 
