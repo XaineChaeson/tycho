@@ -33,11 +33,13 @@ function trackAction(button: HTMLButtonElement | null) {
   };
 }
 
-function inListViewport(button: HTMLButtonElement, list: HTMLElement) {
+function inListViewport(list: HTMLElement) {
   const bounds = list.getBoundingClientRect();
-  const rect = button.getBoundingClientRect();
   const top = list.firstElementChild?.getBoundingClientRect().bottom ?? bounds.top;
-  return rect.top >= top && rect.bottom <= bounds.bottom;
+  return (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect();
+    return rect.top >= top && rect.bottom <= bounds.bottom;
+  };
 }
 
 function displayLoginOf(task: Task, fallbackLabel: string): string | null {
@@ -92,7 +94,7 @@ export function DispatchTaskList({
     }
     // The button is keyed by both task and action. Never look up a row by index or title.
     const { button } = source;
-    if (list.contains(button) && !button.disabled && inListViewport(button, list)) {
+    if (list.contains(button) && !button.disabled && inListViewport(list)(button)) {
       button.focus({ preventScroll: true });
     }
     if (document.activeElement === document.body) list.focus({ preventScroll: true });
@@ -240,6 +242,16 @@ export function DispatchTaskList({
         role="region"
         aria-label={t('v1.dispatch.viewList')}
         tabIndex={-1}
+        onKeyDown={event => {
+          const list = event.currentTarget;
+          if (event.target !== list || event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+          // Native Tab would scroll back to the first overscan row above the viewport.
+          const buttons = list.querySelectorAll<HTMLButtonElement>('[data-slot="v1-dispatch-row"] button:enabled');
+          const first = Array.from(buttons).find(inListViewport(list));
+          if (!first) return;
+          first.focus({ preventScroll: true });
+          if (document.activeElement === first) event.preventDefault();
+        }}
         className="min-h-0 flex-1 scroll-pt-[26px] overflow-y-auto [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
       >
         {/* Minimal 26px sticky column header aligned with row cell padding and scrollMargin: 26 */}

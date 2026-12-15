@@ -9,7 +9,7 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
-In **Dispatch → List**, press Tab from a task title to **Accept**, then Enter to open the confirmation. Focus starts on **Cancel**. Press Esc or choose **Cancel** to return to the same button without submitting. If scrolling, filtering or a live update removes the button, focus stays in the list without scrolling back. If the list disappears, the scope changes or access is revoked, focus returns to the selected view tab. An expired session takes you to sign-in.
+In **Dispatch → List**, press Tab from a task title to **Accept**, then Enter to open the confirmation. Focus starts on **Cancel**. Press Esc or choose **Cancel** to return to the same button without submitting. If scrolling, filtering or a live update removes the button, focus stays in the list without scrolling back. Press Tab to continue from the first visible button. If the list disappears, the scope changes or access is revoked, focus returns to the selected view tab. An expired session takes you to sign-in.
 
 On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
 

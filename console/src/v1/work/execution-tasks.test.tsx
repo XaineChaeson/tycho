@@ -12,7 +12,7 @@ import { ApiError, session } from '@/lib/api';
 import { I18nProvider } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
-import { deferred, open, refusal, shellStream } from '@/test/harness';
+import { deferred, go, open, refusal, shellStream } from '@/test/harness';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { activeAxis } from '../timeline/active-axis';
 import { dispatchForest, relatedNodes } from '../timeline/dispatch-forest';
@@ -1397,6 +1397,44 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
     expect(posts.filter(path => path.endsWith('/accept'))).toEqual([]);
   });
 
+  test.each([403, 409])('dispatch keeps the keyboard inside a refused confirmation (%i)', async status => {
+    const response = deferred<never>();
+    const { user } = open('#/dispatch?view=list', call => {
+      if (call.path === '/api/tasks?top=1') return { tasks: [makeTask('one', { state: 'ready' })], children: [] };
+      if (call.path === '/api/tasks/one/accept') return response.promise;
+    });
+    const trigger = await screen.findByRole('button', { name: '验收' });
+    await user.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: '确认验收' });
+    await user.click(submit);
+    expect(submit).toBeDisabled();
+    // Chromium drops focus when the submitting control becomes disabled.
+    submit.blur();
+    await act(async () => response.reject(refusal('请重新核对', status)));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('请重新核对');
+    const cancel = within(dialog).getByRole('button', { name: '取消' });
+    expect(cancel).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(trigger).toHaveFocus();
+  });
+
+  test('Tab from the list skips mounted rows above the sticky header', async () => {
+    const tasks = ['outside', 'visible'].map(id => makeTask(id, { state: 'ready' }));
+    const { user } = open('#/dispatch?view=list', call => {
+      if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
+    });
+    const list = await screen.findByRole('region', { name: '列表' });
+    const [first, next] = within(list).getAllByRole('button', { name: '展开实时执行流' });
+    vi.spyOn(first!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -50, 20, 20));
+    vi.spyOn(next!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 40, 20, 20));
+    vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 400));
+    vi.spyOn(list.firstElementChild!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 26));
+    list.focus();
+    await user.tab();
+    expect(next).toHaveFocus();
+  });
+
   test('dispatch does not refocus a replacement action or a different task after a live update', async () => {
     let tasks = [makeTask('one', { state: 'ready' }), makeTask('two', { state: 'queued' })];
     const { user } = open('#/dispatch?view=list', call => {
@@ -1413,6 +1451,22 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
     await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
     await screen.findByText('当前无未关闭线程');
     expect(screen.getByRole('tab', { name: '列表' })).toHaveFocus();
+  });
+
+  test('a filter can remove the opener while another row still offers the same action', async () => {
+    const tasks = ['one', 'two'].map(id => makeTask(id, { state: 'ready' }));
+    const { user } = open('#/dispatch?view=list', call => {
+      if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
+    });
+    const title = await screen.findByRole('button', { name: /任务 one/ });
+    title.focus();
+    await user.tab();
+    await user.keyboard('{Enter}');
+    await go('#/dispatch?view=list&q=two');
+    await waitFor(() => expect(title).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /任务 two/ })).toBeVisible();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('region', { name: '列表' })).toHaveFocus();
   });
 
   test('Global Dispatch List clears quick-action dialog on ended-history 403, full 403/401, and agent scope switch', async () => {
@@ -1456,8 +1510,8 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
     await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    // Re-auth must not resurface old dialog; once ended-history recovers, fresh actions work again.
     expect(screen.getByRole('tab', { name: '列表' })).toHaveFocus();
+    // Re-auth must not resurface old dialog; once ended-history recovers, fresh actions work again.
     endedStatus = 200;
     await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
     await waitFor(() => expect(screen.queryByText('派发历史已撤权')).not.toBeInTheDocument());

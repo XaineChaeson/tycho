@@ -973,6 +973,9 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     await page.keyboard.press('Escape');
     await expect(list).toBeFocused();
     expect(await list.evaluate(el => el.scrollTop)).toBe(offset);
+    await page.keyboard.press('Tab');
+    await expect(list.locator('[data-slot="v1-dispatch-row"] button:focus')).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate(el => el.scrollTop)).toBe(offset);
     expect(await rows.count()).toBeLessThan(50);
     expect(writes()).toEqual([]);
 
@@ -989,6 +992,15 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     await page.keyboard.press('Enter');
     await expect(dlg).toHaveCount(0);
     expect(writes()).toEqual([{ path: `/api/tasks/${id}/accept`, body: {} }]);
+    await page.route(`**/api/tasks/${id}/accept`, async route => {
+      await route.fulfill({ status: 409, json: { error: '任务状态已更新，请重新核对。' } });
+    });
+    await accept.click();
+    await dlg.getByRole('button', { name: '确认验收' }).click();
+    await expect(dlg.getByRole('alert')).toContainText('任务状态已更新');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(accept).toBeFocused();
     deliveries = undefined;
 
     // 4. 401 session revocation redirects cleanly without leaving stale dialog behind.
