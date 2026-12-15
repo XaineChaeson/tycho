@@ -308,7 +308,7 @@ describe('ball ownership, pulse, round loop, deliverables, and micro-projection'
       tone: 'running',
     });
     expect(deriveTaskMicroProjection(makeTask({ state: 'waiting_person' }), copy)).toEqual({
-      stage: '执行中',
+      stage: '等待答复',
       owner: '等你拍板',
       tone: 'waiting',
     });
@@ -362,4 +362,55 @@ test('queued cards and the detail branch share the recorded reason and prefer co
   expect(deriveTaskMicroProjection(ordinary, copy).owner).toBe('等派发');
   expect(deriveThreadLifecycle(ordinary, [], undefined, copy).branch).toBeNull();
   expect(deriveTaskMicroProjection({ ...task, state: 'running' }, copy).owner).not.toBe(reason);
+});
+
+test('a wake belongs to the current task only and uses local calendar time with an offset', () => {
+  const task = makeTask({ state: 'waiting_timer', wake_at: '2032-01-01T16:30:00Z', reason: '等低峰窗口' });
+  const micro = deriveTaskMicroProjection(task, copy);
+  expect(micro.stage).toBe('已预约');
+  expect(micro.owner).toMatch(/2032-01-0[12] \d\d:\d\d UTC[+-]\d\d:\d\d/);
+  expect(micro.owner).toContain('等低峰窗口');
+  expect(deriveThreadLifecycle(task, [], undefined, copy, NOW).branch?.reason).toContain('等低峰窗口');
+  expect(deriveBallOwner(task, null, undefined, copy, NOW).label).toContain('系统');
+  for (const wake_at of [null, '', 'bad', '2027-02-30T04:30:00Z', '2027-02-28T04:30']) {
+    expect(deriveTaskMicroProjection({ ...task, wake_at }, copy).owner).toContain('时间未确认');
+  }
+  for (const state of ['running', 'queued', 'done', 'stopping']) {
+    expect(JSON.stringify(deriveTaskMicroProjection({ ...task, state, reason: null }, copy))).not.toMatch(/预约|低峰/);
+  }
+  expect(deriveTaskMicroProjection({ ...task, state: 'queued' }, copy).owner).not.toContain('低峰');
+});
+
+test('holds, verification and approval do not inherit a previous worker or expose diagnostics', () => {
+  for (const [hold_kind, message] of [
+    ['technical_blocked', '技术受阻'], ['env_waiting', '等待环境恢复'],
+    ['owner_paused', '已暂停'], ['needs_owner_approval', '等你确认'],
+  ] as const) {
+    const task = makeTask({ state: 'held', hold_kind, reason: 'Error: /private/key token=secret' });
+    expect(deriveTaskMicroProjection(task, copy).stage).toBe(message);
+    expect(deriveBallOwner(task, null, undefined, copy).label).toBe(message);
+    expect(JSON.stringify(deriveThreadLifecycle(task, [], undefined, copy).branch)).not.toContain('secret');
+  }
+  for (const state of ['waiting_timer', 'queued', 'held', 'needs_verification']) {
+    for (const reason of ['C:\\home\\private', 'token=secret', '01M9W48BZXG94PQJQQYCN6RT2J', 'Error: ECONNRESET', 'Bearer abcdef', 'see /etc/hosts']) {
+      const task = makeTask({ state, reason });
+      expect(JSON.stringify(deriveTaskMicroProjection(task, copy))).not.toContain(reason);
+      expect(deriveThreadLifecycle(task, [], undefined, copy).branch?.reason).not.toBe(reason);
+    }
+  }
+  expect(deriveTaskMicroProjection(makeTask({ state: 'held', reason: '回执无法解析' }), copy).stage).toContain('回执');
+  expect(deriveTaskMicroProjection(makeTask({ state: 'needs_verification' }), copy).stage).toContain('核实');
+});
+
+test('the deadline never implies execution, and queued backoff is distinct from a reservation', () => {
+  const wake_at = new Date(NOW).toISOString();
+  const task = makeTask({ state: 'waiting_timer', wake_at });
+  const show = (ms: number) => deriveTaskMicroProjection(task, copy, ms);
+  expect(show(NOW - 1).stage).toBe('已预约');
+  expect(show(NOW).stage).toBe('预约已到');
+  expect(show(NOW + 1).appointment).toMatchObject({ actor: '待系统确认', reason: '未注明原因' });
+  const queued = makeTask({ state: 'queued', wake_at, reason: '上轮等待', waiting: null });
+  expect(deriveTaskMicroProjection(queued, copy, NOW - 1).stage).toBe('系统重试');
+  expect(deriveTaskMicroProjection({ ...queued, wake_at: null, waiting: { rest: null, full: ['slot'], no_machine: [] } }, copy).owner).toContain('等空位');
+  expect(deriveTaskMicroProjection({ ...queued, wake_at: null, waiting: { rest: null, full: [], no_machine: [], source_offline: 'node' } }, copy).stage).toBe('来源机器离线');
 });

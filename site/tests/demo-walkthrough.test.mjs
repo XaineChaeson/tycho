@@ -92,7 +92,7 @@ test('The browser opens the independent review, original run report and schedule
       const wake = en ? 'Recheck retries after the canary' : '复查灰度部署的重试率';
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
-      await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.getByText(en ? 'Recheck retries after an hour of canary traffic' : '等灰度流量积累一小时后复查重试率', {exact:true}).first().waitFor();
       await page.goto(demo + '/agents/' + scene.projectId + '/chat');
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
       await attachment.click();

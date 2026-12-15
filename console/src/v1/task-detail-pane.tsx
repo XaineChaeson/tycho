@@ -19,6 +19,8 @@ import { DraftTextarea } from '@/components/draft-textarea';
 import { api, ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
+import { useWorkCopy } from './work/work-copy';
+import { useWakeBoundary } from './work/use-wake-boundary';
 import { taskQuery } from '@/lib/queries';
 import { projectSite } from '@/lib/timeline';
 import type { AccountsAndMachines, Project, ReportContent, Run, Task } from '@/lib/types';
@@ -237,10 +239,13 @@ function Detail({
     enabled: Boolean(taskId),
   });
 
-  const candidate = taskDetail.data?.task ?? taskSummary;
+  const copy = useWorkCopy();
+  const denied = taskDetail.error instanceof ApiError && [401, 403, 404].includes(taskDetail.error.status);
+  const candidate = denied ? undefined : taskDetail.data?.task ?? taskSummary;
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
   const task = outsideScope ? undefined : candidate;
+  useWakeBoundary(useMemo(() => task ? [task] : [], [task]));
   const urlTab = params.get('tab');
   const activeTab = tab ?? (urlTab === 'diff' || urlTab === 'live' || urlTab === 'diag' ? urlTab : null) ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
   const selectTab = onTabChange ?? ((value: WorkInspectorTab) => {
@@ -255,7 +260,7 @@ function Detail({
     retry: false,
   });
 
-  const runs = outsideScope ? [] : taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  const runs = outsideScope || denied ? [] : taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
   const activeRun = useMemo(() => {
     if (selectedRunId) return runs.find(run => run.id === selectedRunId)
       ?? (/^[1-9]\d*$/.test(selectedRunId) ? runs[Number(selectedRunId) - 1] : null) ?? null;
@@ -535,7 +540,7 @@ function Detail({
 
   if (outsideScope || (taskDetail.error && !task)) return (
     <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
-      <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : messageOf(taskDetail.error)}</p>
+      <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : copy(denied ? 'wait.restricted' : 'wait.unavailable')}</p>
       <V1Button onClick={onClose}>{t('common.close')}</V1Button>
     </aside>
   );
@@ -555,7 +560,7 @@ function Detail({
           activeRun={activeRun}
           site={site}
           heartbeatMs={heartbeatMs}
-          nowMs={nowMs}
+          nowMs={isRunning ? nowMs : Date.now()}
           agent={agent}
           sheet={sheet}
           maximized={maximized}
@@ -588,7 +593,7 @@ function Detail({
           }}
         />
 
-        {taskDetail.error && <p role="alert" className="p-3 text-xs">{taskDetail.data ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
+        {taskDetail.error && <p role="alert" className="p-3 text-xs">{copy(taskDetail.data ? 'wait.failed' : 'wait.unavailable')}</p>}
         {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
 
         {/* Tab Body */}
@@ -725,7 +730,7 @@ function Detail({
             </PageScroll>
 
             {/* Follow-up / rework note footer */}
-            {task ? (
+            {task && taskDetail.data ? (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();

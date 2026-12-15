@@ -20,6 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
+import { useWakeBoundary } from '../work/use-wake-boundary';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
 import { useWorkCopy } from '../work/work-copy';
 import { ProjectMark } from '@/components/bits';
@@ -97,6 +98,7 @@ export function DispatchTaskList({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  useWakeBoundary(tasks);
   const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
   useEffect(() => {
     if (!hasRunning) return undefined;
@@ -295,7 +297,7 @@ export function DispatchTaskList({
 
             {/* i18n-ignore */}
             {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
-              <V1Badge tone="failed" title={task.reason}>
+              <V1Badge tone="failed">
                 <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.dispatch.breakerBadge')}</span>
               </V1Badge>

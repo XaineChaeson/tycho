@@ -28,7 +28,7 @@ import { session } from './api.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
-import { stateQuery } from './queries.ts';
+import { stateQuery, tasksQuery } from './queries.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
 import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
@@ -1090,4 +1090,26 @@ test('live.send sends expected_model_version from seen snapshot and preserves dr
   expect(secondOk).toBe(true);
   expect(sentBodies).toHaveLength(2);
   expect(sentBodies[1]?.expected_model_version).toBe(1);
+});
+
+test('reconnect replaces a wake with the current listing and a late old stream cannot restore it', async () => {
+  const f = fixture(call => call.path === '/api/tasks?top=1' ? { tasks: [{ id: 'a', state: 'running' }] } : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  f.client.setQueryData(tasksQuery.queryKey, { tasks: [{ id: 'a', state: 'waiting_timer', wake_at: '2032-01-01T16:00:00Z' }] });
+  const observer = new QueryObserver(f.client, { ...tasksQuery, staleTime: Infinity });
+  onTestFinished(observer.subscribe(() => {}));
+  const old = f.stream();
+  old.fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  const fresh = { tasks: [{ id: 'a', state: 'running' }] };
+  await vi.waitFor(() => expect(f.client.getQueryData(tasksQuery.queryKey)).toEqual(fresh));
+  old.emit('task', { id: 'a', state: 'waiting_timer' });
+  f.stream().emit('task', { id: 'a', state: 'waiting_timer' });
+  f.gather();
+  expect(f.client.getQueryData(tasksQuery.queryKey)).toEqual(fresh);
+  expect(f.reads.filter(path => path === '/api/tasks?top=1')).toHaveLength(1);
 });

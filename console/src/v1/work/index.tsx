@@ -28,6 +28,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
+import { useWakeBoundary } from './use-wake-boundary';
 import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
 import { WorkInlineStream } from './inline-stream';
 import { useWorkCopy } from './work-copy';
@@ -228,6 +229,7 @@ export default function V1AgentWorkPage() {
   const hasSubLeads = workspaceHasLeads || liveLeads.length > 0 || agentTasks.some((task) => Boolean(task.lead_id));
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
 
+  useWakeBoundary(agentTasks);
   const hasRunning = useMemo(() => agentTasks.some((task) => task.state === 'running'), [agentTasks]);
   useEffect(() => {
     if (!hasRunning) return undefined;

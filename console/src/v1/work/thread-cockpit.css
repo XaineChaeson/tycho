@@ -78,7 +78,7 @@
   color: var(--state-running);
 }
 
-.v1-lifecycle-node[data-stage-status="active"][data-tone="review"] .v1-lifecycle-dot {
+.v1-lifecycle-node[data-tone="review"] .v1-lifecycle-dot {
   border-color: var(--state-review-mark);
   background: var(--state-review-soft);
   color: var(--state-review);
@@ -147,6 +147,12 @@
   padding: 5px 8px;
   font-size: 11.5px;
   line-height: 16px;
+}
+
+.v1-lifecycle-branch[data-tone="review"] {
+  border-color: var(--state-review-border);
+  background: var(--state-review-soft);
+  color: var(--state-review);
 }
 
 .v1-lifecycle-branch[data-tone="failed"] {

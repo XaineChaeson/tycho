@@ -2,7 +2,7 @@
 // Reuses the canonical `tycho.snoozedTasks` storage key and auto-unsnooze rules so
 // classic and v1 surfaces remain 100% consistent.
 import { useCallback, useEffect, useState } from 'react';
-import { isTaskReadyForOwner, isTaskReviewHeld } from '@shared/task-semantics.ts';
+import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import type { Task } from '@/lib/types';
 
 export const V1_SNOOZED_STORAGE_KEY = 'tycho.snoozedTasks';
@@ -56,7 +56,7 @@ function writeSnoozed(map: V1SnoozeMap): void {
 }
 
 function shouldAutoUnsnooze(task: Task, entry: V1SnoozeEntry): boolean {
-  const needsOwner = task.state === 'waiting_person' || isTaskReadyForOwner(task) || isTaskReviewHeld(task);
+  const needsOwner = taskNeedsOwnerAttention(task);
   if (!needsOwner) return false;
   if (task.state !== entry.state) return true;
   const stamp = task.updated_at ?? '';
