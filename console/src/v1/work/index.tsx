@@ -60,7 +60,6 @@ export default function V1AgentWorkPage() {
   const [expandedIds, toggleExpand] = useToggleSet();
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const quickAction = useTaskQuickAction(agentId);
 
   const memberFilter = params.get('lead') || 'all';
   const trimmedSearch = (params.get('q') ?? '').trim();
@@ -130,6 +129,10 @@ export default function V1AgentWorkPage() {
   } = pipeline;
   const { activePreset, from, to, hasExplicitDates } = win;
   const { visibleTasks, pendingNewCount, mergePendingNew } = pipeline.stable;
+  const quickAction = useTaskQuickAction(agentId, undefined, undefined, {
+    revoked: listingRevoked || history.revoked,
+    scopeKey: `${agentId}|${memberFilter}|${win.scope}`,
+  });
 
   const split = useInspectorSplit({
     containerRef,

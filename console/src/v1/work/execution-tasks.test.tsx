@@ -3,11 +3,13 @@
 // and List — including same timestamps, duplicate titles, unknown states, revocation/archiving,
 // project switching, stale/late ended-history responses, live add/close, virtualization, focus,
 // browser history, and 390px mobile view switching.
-import { QueryClient } from '@tanstack/react-query';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
 import { ApiError, session } from '@/lib/api';
+import { I18nProvider } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
 import { deferred, open, refusal, shellStream } from '@/test/harness';
@@ -26,6 +28,7 @@ import {
   selectScopedTasks,
   summarizeTaskFacts,
 } from './execution-tasks';
+import { useTaskQuickAction } from './execution-shared';
 
 const NOW_MS = Date.now();
 const HOUR = 3600_000;
@@ -1116,5 +1119,394 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
       expect(screen.queryByText('排队中的私密补充')).not.toBeInTheDocument();
     });
     expect(await screen.findByRole('alert')).toHaveTextContent('访问权限已撤销');
+  });
+
+  test('Agent Worklines archive confirmation clears old title/error on 403/401 SSE refresh, blocks stale POST, ignores re-auth, and clears on scope switch', async () => {
+    const doneTask = makeTask('t-done-secret', {
+      project_id: 'p1',
+      title: '已完成机密归档任务',
+      state: 'done',
+      thread_archived_at: null,
+    });
+    const p2Task = makeTask('t-p2-open', {
+      project_id: 'p2',
+      title: '另一项目普通任务',
+      state: 'running',
+    });
+    let tasksStatus: 200 | 403 | 401 = 200;
+    let endedStatus: 200 | 403 = 200;
+    let archiveAttempts = 0;
+    let archiveFailOnce = true;
+    const toLogin = vi.spyOn(session, 'toLogin').mockImplementation(() => {});
+
+    try {
+      const { user } = open('#/agents/p1/work?view=list&window=all', (call) => {
+        if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: agents };
+        if (call.path === '/api/projects/p1/leads' || call.path === '/api/projects/p2/leads') return { leads: [] };
+        if (call.path === '/api/tasks?top=1') {
+          if (tasksStatus === 403) throw refusal('访问权限已撤回', 403);
+          if (tasksStatus === 401) throw refusal('请重新登录', 401);
+          return { tasks: [p2Task], children: [] };
+        }
+        if (call.path.startsWith('/api/tasks/ended')) {
+          if (endedStatus === 403) throw refusal('历史访问已撤回', 403);
+          if (call.path.includes('project=p1')) return { works: [doneTask], children: [], next: null, total: 1 };
+          return { works: [], children: [], next: null, total: 0 };
+        }
+        if (call.method === 'POST' && call.path === '/api/tasks/t-done-secret/thread') {
+          archiveAttempts += 1;
+          if (archiveFailOnce) {
+            archiveFailOnce = false;
+            throw refusal('临时归档写入失败', 500);
+          }
+          return { ok: true };
+        }
+        return undefined;
+      });
+
+      await screen.findByText('已完成机密归档任务');
+      const moreBtn = screen.getByRole('button', { name: '更多' });
+      await user.click(moreBtn);
+      await user.click(await screen.findByRole('menuitem', { name: '归档线程' }));
+
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('已完成机密归档任务')).toBeInTheDocument();
+
+      // Trigger a transient write error so error state is also populated inside the dialog.
+      await user.click(within(dialog).getByRole('button', { name: '归档线程' }));
+      expect(await within(dialog).findByText('临时归档写入失败')).toBeInTheDocument();
+      expect(archiveAttempts).toBe(1);
+
+      // 200 -> 403 via SSE refresh: dialog, stale title, and stale error must vanish immediately.
+      tasksStatus = 403;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.queryByText('已完成机密归档任务')).not.toBeInTheDocument();
+        expect(screen.queryByText('临时归档写入失败')).not.toBeInTheDocument();
+      });
+      expect(archiveAttempts).toBe(1);
+
+      // Re-authorization (403 -> 200) must NOT resurface the cleared dialog or prior error.
+      tasksStatus = 200;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await screen.findByText('已完成机密归档任务');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText('临时归档写入失败')).not.toBeInTheDocument();
+
+      // 200 -> 401 via SSE refresh also clears dialog immediately without sending POST.
+      await user.click(screen.getByRole('button', { name: '更多' }));
+      await user.click(await screen.findByRole('menuitem', { name: '归档线程' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+      tasksStatus = 401;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.queryByText('已完成机密归档任务')).not.toBeInTheDocument();
+      });
+      expect(toLogin).toHaveBeenCalled();
+      expect(archiveAttempts).toBe(1);
+
+      // Re-open after 200, then ended-tasks 403 alone (while /api/tasks stays 200) must also clear archive dialog.
+      tasksStatus = 200;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await screen.findByText('已完成机密归档任务');
+      await user.click(screen.getByRole('button', { name: '更多' }));
+      await user.click(await screen.findByRole('menuitem', { name: '归档线程' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+      endedStatus = 403;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.queryByText('已完成机密归档任务')).not.toBeInTheDocument();
+      });
+      expect(archiveAttempts).toBe(1);
+
+      // Re-open on p1, then switch scope to p2 -> old confirmation must disappear cleanly.
+      endedStatus = 200;
+      await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+      await screen.findByText('已完成机密归档任务');
+      await user.click(screen.getByRole('button', { name: '更多' }));
+      await user.click(await screen.findByRole('menuitem', { name: '归档线程' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+      await act(async () => {
+        window.location.hash = '#/agents/p2/work?view=list&window=all';
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+      await screen.findByText('另一项目普通任务');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText('已完成机密归档任务')).not.toBeInTheDocument();
+      expect(archiveAttempts).toBe(1);
+    } finally {
+      toLogin.mockRestore();
+    }
+  });
+
+  test('TaskDetailPane clears quick-action dialog on 403 without resurfacing on re-auth, ignores late in-flight responses without false cancellation, and preserves WP1 CAS', async () => {
+    const heldTask = makeTask('t-det-rev', {
+      project_id: 'p1',
+      title: '详情待续跑机密任务',
+      state: 'held',
+      hold_kind: 'needs_owner_approval',
+      attention_owner: 'owner',
+    });
+    let detailStatus: 200 | 403 = 200;
+    let pendingResume: ReturnType<typeof deferred<unknown>> | null = null;
+    const postedBodies: Record<string, unknown>[] = [];
+    let nextConflict = false;
+
+    const { user } = open('#/v1/dispatch?task=t-det-rev', (call) => {
+      if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: agents };
+      if (call.path === '/api/tasks?top=1') return { tasks: [heldTask], children: [] };
+      if (call.path.startsWith('/api/tasks/ended')) return { works: [], children: [], next: null, total: 0 };
+      if (call.path === '/api/tasks/t-det-rev/chat-model') {
+        if (detailStatus === 403) throw refusal('详情权限已撤回', 403);
+        return { selection: { executor: 'claude', model: 'sonnet', effort: 'high' }, version: 5, groups: [], requested: {} };
+      }
+      if (call.path === '/api/tasks/t-det-rev') {
+        if (detailStatus === 403) throw refusal('详情权限已撤回', 403);
+        return {
+          ...makeTaskPage(heldTask, '详情机密正文'),
+          worker_model: { executor: 'claude', model: 'sonnet', effort: 'high' },
+          worker_model_version: 5,
+        };
+      }
+      if (call.method === 'POST' && call.path === '/api/tasks/t-det-rev/resume') {
+        postedBodies.push((call.body ?? {}) as Record<string, unknown>);
+        if (pendingResume) return pendingResume.promise;
+        if (nextConflict) {
+          nextConflict = false;
+          throw refusal('排队输入模型冲突', 409, { code: 'MODEL_BATCH_CONFLICT' });
+        }
+        return { ok: true };
+      }
+      return undefined;
+    });
+
+    await screen.findByText('详情机密正文');
+    const inspector = () => document.querySelector<HTMLElement>('[data-slot="v1-dispatch-inspector"]')!;
+    await user.click(within(inspector()).getByRole('button', { name: '恢复执行' }));
+    expect(within(await screen.findByRole('dialog')).getByText(/详情待续跑机密任务/)).toBeInTheDocument();
+
+    // 200 -> 403 hides detail and MUST clear confirmAction so re-auth (403 -> 200) never resurfaces it.
+    detailStatus = 403;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText('详情机密正文')).not.toBeInTheDocument();
+    });
+
+    detailStatus = 200;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+    await screen.findByText('详情机密正文');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Start an in-flight POST, revoke while in-flight -> dialog clears with NO false cancellation error;
+    // then settle the late POST with 409 -> re-auth must stay clean and allow a fresh WP1 CAS resume.
+    pendingResume = deferred();
+    await user.click(within(inspector()).getByRole('button', { name: '恢复执行' }));
+    const inFlightDialog = await screen.findByRole('dialog');
+    await user.click(within(inFlightDialog).getByRole('button', { name: '确认续跑' }));
+    await waitFor(() => expect(postedBodies).toHaveLength(1));
+
+    detailStatus = 403;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryAllByRole('alert').map((el) => el.textContent ?? '').join(' ')).not.toMatch(/取消|Abort/i);
+
+    // Late 409 rejection from pre-revocation in-flight POST must be ignored silently.
+    const lateRef = pendingResume;
+    pendingResume = null;
+    await act(async () => {
+      lateRef.reject(refusal('迟到冲突', 409, { code: 'MODEL_BATCH_CONFLICT' }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    detailStatus = 200;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'], project_id: 'p1' }));
+    await screen.findByText('详情机密正文');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('迟到冲突')).not.toBeInTheDocument();
+
+    // Fresh normal resume + 409 MODEL_BATCH_CONFLICT override still works cleanly after recovery.
+    nextConflict = true;
+    await user.click(within(inspector()).getByRole('button', { name: '恢复执行' }));
+    const freshDialog = await screen.findByRole('dialog');
+    await user.click(within(freshDialog).getByRole('button', { name: '确认续跑' }));
+    const overrideBtn = await within(freshDialog).findByRole('button', { name: '改为当前选择并继续' });
+    await user.click(overrideBtn);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(postedBodies[1]).toEqual({ expected_model_version: 5 });
+    expect(postedBodies[2]).toEqual({
+      expected_model_version: 5,
+      model_selection: { executor: 'claude', model: 'sonnet', effort: 'high' },
+      override_queued_inputs: true,
+    });
+  });
+
+  test('Global Dispatch List clears quick-action dialog on ended-history 403, full 403/401, and agent scope switch', async () => {
+    const p1Running = makeTask('t-disp-run', {
+      project_id: 'p1',
+      title: '派发运行机密任务',
+      state: 'running',
+    });
+    const p2Running = makeTask('t-disp-p2', {
+      project_id: 'p2',
+      title: '派发二号项目任务',
+      state: 'running',
+    });
+    let tasksStatus: 200 | 403 = 200;
+    let endedStatus: 200 | 403 = 200;
+    let interruptPosts = 0;
+
+    const { user } = open('#/v1/dispatch?view=list&window=all&agent=p1', (call) => {
+      if (call.path === '/api/projects' || call.path === '/api/projects?view=sidebar') return { projects: agents };
+      if (call.path === '/api/tasks?top=1') {
+        if (tasksStatus === 403) throw refusal('派发列表已撤权', 403);
+        return { tasks: [p1Running, p2Running], children: [] };
+      }
+      if (call.path.startsWith('/api/tasks/ended')) {
+        if (endedStatus === 403) throw refusal('派发历史已撤权', 403);
+        return { works: [], children: [], next: null, total: 0 };
+      }
+      if (call.method === 'POST' && call.path === '/api/tasks/t-disp-run/interrupt') {
+        interruptPosts += 1;
+        return { ok: true };
+      }
+      return undefined;
+    });
+
+    await screen.findByText('派发运行机密任务');
+    await user.click(screen.getByRole('button', { name: '中断' }));
+    expect(within(await screen.findByRole('dialog')).getByText(/派发运行机密任务/)).toBeInTheDocument();
+
+    // Ended-history 403 while /api/tasks stays 200 keeps DispatchTaskList mounted -> must still clear dialog!
+    endedStatus = 403;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Re-auth must not resurface old dialog; once ended-history recovers, fresh actions work again.
+    endedStatus = 200;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
+    await waitFor(() => expect(screen.queryByText('派发历史已撤权')).not.toBeInTheDocument());
+    await screen.findByText('派发运行机密任务');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Switching agent scope (?agent=p1 -> ?agent=p2) while dialog is open must clear p1 confirmation immediately.
+    await user.click(screen.getByRole('button', { name: '中断' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await act(async () => {
+      window.location.hash = '#/v1/dispatch?view=list&window=all&agent=p2';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await screen.findByText('派发二号项目任务');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('派发运行机密任务')).not.toBeInTheDocument();
+
+    // Full listing 403 -> 200 cleanly removes dialog and does not resurface it.
+    await act(async () => {
+      window.location.hash = '#/v1/dispatch?view=list&window=all&agent=p1';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await screen.findByText('派发运行机密任务');
+    await user.click(screen.getByRole('button', { name: '中断' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    tasksStatus = 403;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    tasksStatus = 200;
+    await act(async () => shellStream().emit('changed', { domains: ['tasks'] }));
+    await screen.findByText('派发运行机密任务');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(interruptPosts).toBe(0);
+  });
+
+  test('useTaskQuickAction blocks stale confirm() closures after revocation or scope switch and keeps in-flight POST unaborted without clobbering newer actions', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider initialLocale="zh-CN">{children}</I18nProvider>
+      </QueryClientProvider>
+    );
+    const taskA = makeTask('t-hook-a', { project_id: 'p1', title: '钩子归档任务 A', state: 'done' });
+    const taskB = makeTask('t-hook-b', { project_id: 'p2', title: '钩子归档任务 B', state: 'done' });
+    const fetchCalls: { url: string; signalAborted: boolean }[] = [];
+    let pendingFirst: ReturnType<typeof deferred<Response>> | null = null;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      fetchCalls.push({ url, signalAborted: Boolean(init?.signal?.aborted) });
+      if (pendingFirst) {
+        const cur = pendingFirst;
+        pendingFirst = null;
+        return cur.promise;
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }) as typeof fetch;
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ revoked, scopeKey }: { revoked: boolean; scopeKey: string }) =>
+          useTaskQuickAction('p1', undefined, undefined, { revoked, scopeKey }),
+        { wrapper, initialProps: { revoked: false, scopeKey: 'p1|all' } },
+      );
+
+      // 1. Capture pre-revocation confirm() closure, then revoke -> stale closure must NOT send POST.
+      act(() => result.current.requestAction(taskA, 'archive'));
+      expect(result.current.confirmAction?.task.id).toBe('t-hook-a');
+      const staleConfirmAfterRevoke = result.current.confirm;
+
+      rerender({ revoked: true, scopeKey: 'p1|all' });
+      expect(result.current.confirmAction).toBeNull();
+      await act(async () => { await staleConfirmAfterRevoke(); });
+      expect(fetchCalls).toHaveLength(0);
+
+      // requestAction while revoked is ignored.
+      act(() => result.current.requestAction(taskA, 'archive'));
+      expect(result.current.confirmAction).toBeNull();
+
+      // 2. Capture pre-scope-switch confirm(), switch scope -> stale closure must NOT send POST.
+      rerender({ revoked: false, scopeKey: 'p1|all' });
+      expect(result.current.confirmAction).toBeNull();
+      act(() => result.current.requestAction(taskA, 'archive'));
+      const staleConfirmAfterScope = result.current.confirm;
+      rerender({ revoked: false, scopeKey: 'p2|all' });
+      expect(result.current.confirmAction).toBeNull();
+      await act(async () => { await staleConfirmAfterScope(); });
+      expect(fetchCalls).toHaveLength(0);
+
+      // 3. In-flight POST during revocation is NOT aborted, emits no false error, and late failure
+      //    never clobbers a brand-new dialog opened after re-authorization.
+      const firstDeferred = deferred<Response>();
+      pendingFirst = firstDeferred;
+      act(() => result.current.requestAction(taskB, 'archive'));
+      let inFlightPromise!: Promise<void>;
+      act(() => { inFlightPromise = result.current.confirm(); });
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0]!.signalAborted).toBe(false);
+
+      rerender({ revoked: true, scopeKey: 'p2|all' });
+      expect(result.current.confirmAction).toBeNull();
+      expect(result.current.actionBusy).toBe(false);
+      expect(result.current.actionError).toBeNull();
+
+      // Re-authorize and open a fresh confirmation BEFORE the old in-flight POST finishes!
+      rerender({ revoked: false, scopeKey: 'p2|all' });
+      act(() => result.current.requestAction(taskB, 'hold'));
+      expect(result.current.confirmAction?.action).toBe('hold');
+
+      // Now reject the old in-flight POST -> must NOT inject an error into the fresh dialog or close it.
+      await act(async () => {
+        firstDeferred.reject(new Error('late network error'));
+        await inFlightPromise;
+      });
+      expect(result.current.confirmAction?.action).toBe('hold');
+      expect(result.current.actionError).toBeNull();
+      expect(result.current.resumeConflict).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      queryClient.clear();
+    }
   });
 });

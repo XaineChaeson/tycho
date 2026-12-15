@@ -23,6 +23,8 @@ export function DispatchTaskList({
   allTasks,
   agentById,
   selectedTaskId,
+  revoked,
+  scopeKey,
   onSelectTask,
   footer,
 }: {
@@ -30,6 +32,8 @@ export function DispatchTaskList({
   allTasks?: readonly Task[];
   agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
+  revoked?: boolean;
+  scopeKey?: string;
   onSelectTask: (taskId: string) => void;
   footer?: ReactNode;
 }) {
@@ -39,7 +43,7 @@ export function DispatchTaskList({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedIds, toggleExpand] = useToggleSet();
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const quickAction = useTaskQuickAction();
+  const quickAction = useTaskQuickAction(undefined, undefined, undefined, { revoked, scopeKey });
 
   const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
   useEffect(() => {

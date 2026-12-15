@@ -310,6 +310,10 @@ function Detail({
         if (taskModelUrl) void client.invalidateQueries({ queryKey: ['chat-choice', taskModelUrl, undefined] });
       },
     },
+    {
+      revoked: detailRevoked || Boolean(outsideScope),
+      scopeKey: `${taskId}|${projectId ?? ''}|${leadId ?? ''}`,
+    },
   );
   const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching' || Boolean(liveRun);
   useEffect(() => {

@@ -2,7 +2,7 @@
 // for Global Dispatch (`#/dispatch`) and Agent Worklines (`#/agents/:id/work`).
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronRight, Pin, Play, Sparkles, Square } from 'lucide-react';
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -285,6 +285,18 @@ export function ExecutionTaskRow(props: {
 
 export type TaskResumeMode = 'keep_queued' | 'override_queued';
 
+export interface TaskQuickActionGuard {
+  revoked?: boolean;
+  scopeKey?: string;
+}
+
+type PendingQuickAction = {
+  task: Task;
+  action: TaskQuickActionKind;
+  scopeKey: string | undefined;
+  token: number;
+};
+
 export function useTaskQuickAction(
   projectIdOverride?: string,
   onAfterSuccess?: (taskId: string) => Promise<void> | void,
@@ -292,65 +304,125 @@ export function useTaskQuickAction(
     payload?: (mode?: TaskResumeMode) => Record<string, unknown>;
     onModelStale?: (taskId: string) => void;
   },
+  guard?: TaskQuickActionGuard,
 ) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const [confirmAction, setConfirmAction] = useState<{ task: Task; action: TaskQuickActionKind } | null>(null);
+  const revoked = Boolean(guard?.revoked);
+  const scopeKey = guard?.scopeKey;
+  const [confirmAction, setConfirmAction] = useState<PendingQuickAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resumeConflict, setResumeConflict] = useState(false);
 
+  const mountedRef = useRef(true);
+  const nextTokenRef = useRef(1);
+  const activeTokenRef = useRef<number | null>(null);
+  const revokedRef = useRef(revoked);
+  const scopeKeyRef = useRef(scopeKey);
+  revokedRef.current = revoked;
+  scopeKeyRef.current = scopeKey;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeTokenRef.current = null;
+    };
+  }, []);
+
+  const invalidated = Boolean(confirmAction) && (revoked || confirmAction!.scopeKey !== scopeKey);
+
+  // Clear stale dialog state synchronously before paint on revocation or scope change so
+  // old titles/errors never flash, re-authorization cannot resurface them, and late
+  // responses from already-in-flight POSTs are ignored without falsely aborting them.
+  useLayoutEffect(() => {
+    if (!revoked && (!confirmAction || confirmAction.scopeKey === scopeKey)) return;
+    activeTokenRef.current = null;
+    if (confirmAction !== null) setConfirmAction(null);
+    if (actionBusy) setActionBusy(false);
+    if (actionError !== null) setActionError(null);
+    if (resumeConflict) setResumeConflict(false);
+  }, [revoked, scopeKey, confirmAction, actionBusy, actionError, resumeConflict]);
+
   function requestAction(task: Task, action: TaskQuickActionKind): void {
+    if (revokedRef.current) return;
+    const token = nextTokenRef.current++;
+    activeTokenRef.current = token;
+    setActionBusy(false);
     setActionError(null);
     setResumeConflict(false);
-    setConfirmAction({ task, action });
+    setConfirmAction({ task, action, scopeKey: scopeKeyRef.current, token });
+  }
+
+  function closeAction(): void {
+    if (actionBusy) return;
+    activeTokenRef.current = null;
+    setConfirmAction(null);
+    setActionError(null);
+    setResumeConflict(false);
   }
 
   async function confirm(resumeMode?: TaskResumeMode): Promise<void> {
-    if (!confirmAction || actionBusy) return;
+    const current = confirmAction;
+    if (
+      !current
+      || actionBusy
+      || revokedRef.current
+      || current.scopeKey !== scopeKeyRef.current
+      || activeTokenRef.current !== current.token
+    ) return;
+    const token = current.token;
     setActionBusy(true);
     setActionError(null);
     setResumeConflict(false);
     try {
-      const archive = confirmAction.action === 'archive';
+      const archive = current.action === 'archive';
       const payload = archive
         ? { archived: true }
-        : confirmAction.action === 'resume'
+        : current.action === 'resume'
           ? (resumeOpts?.payload?.(resumeMode) ?? (resumeMode === 'override_queued' ? { override_queued_inputs: true } : {}))
           : {};
       await post(
-        `/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${archive ? 'thread' : confirmAction.action}`,
+        `/api/tasks/${encodeURIComponent(current.task.id)}/${archive ? 'thread' : current.action}`,
         payload,
       );
-      const projectId = projectIdOverride ?? confirmAction.task.project_id ?? undefined;
+      if (!mountedRef.current || revokedRef.current) return;
+      const projectId = projectIdOverride ?? current.task.project_id ?? undefined;
       await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
-        taskId: confirmAction.task.id,
+        taskId: current.task.id,
         ...(projectId ? { projectId } : {}),
       });
-      await onAfterSuccess?.(confirmAction.task.id);
+      if (!mountedRef.current || revokedRef.current || activeTokenRef.current !== token) return;
+      await onAfterSuccess?.(current.task.id);
+      if (!mountedRef.current || revokedRef.current || activeTokenRef.current !== token) return;
+      activeTokenRef.current = null;
       setConfirmAction(null);
     } catch (err) {
+      if (!mountedRef.current || revokedRef.current || activeTokenRef.current !== token) return;
       if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_BATCH_CONFLICT') {
         setResumeConflict(true);
         setActionError(t('chat.taskResumeBatchConflict'));
       } else if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE') {
-        resumeOpts?.onModelStale?.(confirmAction.task.id);
+        resumeOpts?.onModelStale?.(current.task.id);
         setActionError(t('chat.taskModelStale'));
       } else {
         setActionError(messageOf(err));
       }
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current && activeTokenRef.current === token) {
+        setActionBusy(false);
+      }
     }
   }
 
   return {
-    confirmAction,
-    actionBusy,
-    actionError,
-    resumeConflict,
+    confirmAction: invalidated ? null : confirmAction,
+    actionBusy: invalidated ? false : actionBusy,
+    actionError: invalidated ? null : actionError,
+    resumeConflict: invalidated ? false : resumeConflict,
     requestAction,
-    closeAction: () => { if (!actionBusy) { setConfirmAction(null); setResumeConflict(false); } },
+    closeAction,
     confirm,
   };
 }

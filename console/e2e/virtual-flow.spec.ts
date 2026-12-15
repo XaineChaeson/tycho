@@ -4,8 +4,9 @@
 // history pagination, keyboard crossing mount boundaries, Esc focus return, real back/forward, and 390px mobile.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
+import { extname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
@@ -576,5 +577,324 @@ test('real-Edge VirtualFlowRows audit: multi-section shared scroll, dynamic heig
     const exited = server.exitCode === null ? once(server, 'exit') : undefined;
     server.stdin.end();
     await exited;
+  }
+});
+
+test('real-Edge loopback revocation clears open quick-action dialogs across Worklines, Detail, and Dispatch without resurfacing or stale POST', async ({ browser }) => {
+  const distDir = join(repoRoot, 'console/dist');
+  const mime: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+    '.woff2': 'font/woff2',
+    '.png': 'image/png',
+  };
+  const nowIso = new Date().toISOString();
+  const projects = [
+    { id: 'p1', name: '机密项目一', category: '工程', archived_at: null, paused_at: null, waiting: 1, running: 1, leads: [], sources: [] },
+    { id: 'p2', name: '普通项目二', category: '工程', archived_at: null, paused_at: null, waiting: 0, running: 1, leads: [], sources: [] },
+  ];
+  const doneTask = {
+    id: 't-done-e2e',
+    project_id: 'p1',
+    parent_id: null,
+    lead_id: null,
+    lead_name: null,
+    title: '端到端已完成机密归档任务',
+    state: 'done',
+    tier: 'standard',
+    revision: 1,
+    created_at: nowIso,
+    updated_at: nowIso,
+    finished_at: nowIso,
+    closed_at: nowIso,
+    thread_archived_at: null,
+    summary: { dot: 'done', text: '已完成', counts: {}, leaf: true, ended_at: nowIso },
+    assignment: { tier: 'standard', login_id: 'l1', login_name: '主力 Codex', executor: 'codex', machine_name: 'mbp-01', placed_by: 'order', is_live: false },
+    run_spans: [],
+  };
+  const heldTask = {
+    id: 't-held-e2e',
+    project_id: 'p1',
+    parent_id: null,
+    lead_id: null,
+    lead_name: null,
+    title: '端到端详情待续跑机密任务',
+    state: 'held',
+    hold_kind: 'needs_owner_approval',
+    attention_owner: 'owner',
+    tier: 'standard',
+    revision: 1,
+    created_at: nowIso,
+    updated_at: nowIso,
+    finished_at: null,
+    closed_at: null,
+    summary: { dot: 'held', text: '待确认', counts: {}, leaf: true },
+    assignment: { tier: 'standard', login_id: 'l1', login_name: '主力 Codex', executor: 'codex', machine_name: 'mbp-01', placed_by: 'order', is_live: false },
+    run_spans: [],
+  };
+  const p2RunTask = {
+    id: 't-p2-e2e',
+    project_id: 'p2',
+    parent_id: null,
+    lead_id: null,
+    lead_name: null,
+    title: '二号项目活跃任务',
+    state: 'running',
+    tier: 'standard',
+    revision: 1,
+    created_at: nowIso,
+    updated_at: nowIso,
+    finished_at: null,
+    closed_at: null,
+    summary: { dot: 'running', text: '运行中', counts: {}, leaf: true },
+    assignment: { tier: 'standard', login_id: 'l1', login_name: '主力 Codex', executor: 'codex', machine_name: 'mbp-01', placed_by: 'order', is_live: true },
+    run_spans: [],
+  };
+
+  let tasksStatus: 200 | 403 | 401 = 200;
+  let endedStatus: 200 | 403 = 200;
+  let detailStatus: 200 | 403 = 200;
+  let archiveFailOnce = true;
+  let holdResumePost = false;
+  let releaseResumePost: ((status: number, body: Record<string, unknown>) => void) | null = null;
+  let nextResumeConflict = false;
+  const postLog: { path: string; body: Record<string, unknown> }[] = [];
+  const sseClients = new Set<ServerResponse>();
+  const emitSse = (payload: Record<string, unknown>) => {
+    const frame = `event: changed\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of sseClients) res.write(frame);
+  };
+
+  const srv = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = u.pathname;
+    const sendJson = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (path === '/api/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(': ok\n\n');
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
+    if (req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        let parsed: Record<string, unknown> = {};
+        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>; } catch { /* empty */ }
+        postLog.push({ path, body: parsed });
+        if (path === '/api/tasks/t-done-e2e/thread') {
+          if (archiveFailOnce) { archiveFailOnce = false; return sendJson(500, { error: '端到端临时归档失败' }); }
+          return sendJson(200, { ok: true });
+        }
+        if (path === '/api/tasks/t-held-e2e/resume') {
+          if (holdResumePost) {
+            holdResumePost = false;
+            releaseResumePost = (st, body) => sendJson(st, body);
+            return;
+          }
+          if (nextResumeConflict) {
+            nextResumeConflict = false;
+            return sendJson(409, { error: '排队输入模型冲突', code: 'MODEL_BATCH_CONFLICT' });
+          }
+          return sendJson(200, { ok: true });
+        }
+        return sendJson(200, { ok: true });
+      });
+      return;
+    }
+    if (path === '/login') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body><div id="mock-login">登录页</div></body></html>');
+      return;
+    }
+    if (path === '/api/state') {
+      return sendJson(200, { dispatch: { degraded: false, recovering: false, paused: false }, router: { alive: true, error: null, restarting: false, turn: null }, channels: { wecom: null }, launching_runs: [], restore: null });
+    }
+    if (path === '/api/projects') return sendJson(200, { projects });
+    if (path === '/api/projects/p1/leads' || path === '/api/projects/p2/leads') return sendJson(200, { leads: [] });
+    if (path === '/api/overview') return sendJson(200, { counts: { waiting: 1, moving: 1, ready: 0 }, approvals: [], moving: [p2RunTask], recent: [doneTask], state: { dispatch: { degraded: false, recovering: false, paused: false }, router: { alive: true, error: null, restarting: false, turn: null }, channels: { wecom: null }, launching_runs: [], restore: null } });
+    if (path === '/api/summary') return sendJson(200, { since: nowIso, delivered: 0, running: 1, waiting: 1 });
+    if (path === '/api/approvals') return sendJson(200, { approvals: [] });
+    if (path === '/api/action-cards') return sendJson(200, { cards: [] });
+    if (path === '/api/config-proposals') return sendJson(200, { proposals: [], agent_auto_apply: false });
+    if (path === '/api/messages') return sendJson(200, { messages: [] });
+    if (path === '/api/messages/unassigned') return sendJson(200, { messages: [] });
+    if (path === '/api/inbox/history') return sendJson(200, { outbox: [], incidents: [] });
+    if (path === '/api/node/joins') return sendJson(200, { joins: [] });
+    if (path === '/api/machines') return sendJson(200, { machines: [], pools: [] });
+    if (path === '/api/accounts') return sendJson(200, { logins: [], logical_accounts: [], machines: [], pools: [], executors: [] });
+    if (path === '/api/quota') return sendJson(200, { logins: [], refreshed_at: nowIso });
+    if (path === '/api/executors/updates') return sendJson(200, { machines: [], updated_at: nowIso });
+    if (path === '/api/doctor') return sendJson(200, { checks: [] });
+    if (path === '/api/skill-sources') return sendJson(200, { sources: [] });
+    if (path === '/api/settings') return sendJson(200, { items: [], groups: [] });
+    if (path === '/api/locales') return sendJson(200, { dir: null, active: 'zh-CN', locales: [] });
+    if (path === '/api/tasks') {
+      if (tasksStatus === 403) return sendJson(403, { error: '任务列表访问已撤销' });
+      if (tasksStatus === 401) return sendJson(401, { error: '登录已失效' });
+      return sendJson(200, { tasks: [heldTask, p2RunTask], children: [] });
+    }
+    if (path === '/api/tasks/ended') {
+      if (endedStatus === 403) return sendJson(403, { error: '历史访问已撤销' });
+      const proj = u.searchParams.get('project');
+      return sendJson(200, { works: !proj || proj === 'p1' ? [doneTask] : [], children: [], next: null, total: !proj || proj === 'p1' ? 1 : 0 });
+    }
+    if (path === '/api/tasks/t-held-e2e') {
+      if (detailStatus === 403) return sendJson(403, { error: '任务详情访问已撤销' });
+      return sendJson(200, {
+        task: heldTask,
+        work: heldTask,
+        review: { of: null, verdict: null, reviews: [], needs_review: false, blocked: null, gate: null, escalations: [] },
+        landable: null,
+        dispatch_info: null,
+        automation: { router_busy: false, resting_until: null, paused: false, degraded: false, degraded_reason: null, active_review: null },
+        children: [],
+        runs: [],
+        inputs: [],
+        worker_model: { executor: 'codex', model: 'gpt-5', effort: 'medium' },
+        worker_model_version: 9,
+        queued_round: null,
+        releases: { packages: [], intent: null, last: null },
+        deliverables: [],
+        approvals: [],
+        project_files: [],
+        changes: [],
+        events: [],
+        summary: heldTask.summary,
+      });
+    }
+    if (path === '/api/tasks/t-held-e2e/chat-model') {
+      if (detailStatus === 403) return sendJson(403, { error: '模型访问已撤销' });
+      return sendJson(200, { selection: { executor: 'codex', model: 'gpt-5', effort: 'medium' }, version: 9, groups: [], requested: {} });
+    }
+    if (path.startsWith('/api/')) return sendJson(200, {});
+
+    const clean = path === '/' ? '/index.html' : path;
+    const candidate = resolve(distDir, `.${clean}`);
+    const filePath = candidate.startsWith(distDir) && existsSync(candidate) ? candidate : join(distDir, 'index.html');
+    res.writeHead(200, { 'Content-Type': mime[extname(filePath)] ?? 'application/octet-stream' });
+    res.end(readFileSync(filePath));
+  });
+
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const addr = srv.address();
+  const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+  try {
+    // 1. Agent Worklines: archive confirm + transient error -> 403 via SSE clears dialog/title/error; re-auth does NOT resurface.
+    await page.goto(`${baseUrl}/#/agents/p1/work?view=list&window=all`);
+    await expect(page.getByText('端到端已完成机密归档任务')).toBeVisible();
+    await page.locator('[data-slot="v1-work-row"]', { hasText: '端到端已完成机密归档任务' }).getByRole('button', { name: '更多' }).click();
+    await page.getByRole('menuitem', { name: '归档线程' }).click();
+    const dlg = page.locator('dialog[open]');
+    await expect(dlg).toBeVisible();
+    await expect(dlg).toContainText('端到端已完成机密归档任务');
+    await dlg.getByRole('button', { name: '归档线程' }).click();
+    await expect(dlg).toContainText('端到端临时归档失败');
+    expect(postLog).toHaveLength(1);
+
+    tasksStatus = 403;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(dlg).toHaveCount(0);
+    await expect(page.getByText('端到端已完成机密归档任务')).toHaveCount(0);
+    await expect(page.getByText('端到端临时归档失败')).toHaveCount(0);
+    expect(postLog).toHaveLength(1);
+
+    tasksStatus = 200;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(page.getByText('端到端已完成机密归档任务')).toBeVisible();
+    await expect(dlg).toHaveCount(0);
+
+    // 2. TaskDetailPane: open resume confirm -> 403 -> 200 re-auth stays closed; in-flight POST revoked + late 409 ignored; fresh WP1 409 CAS works.
+    await page.goto(`${baseUrl}/#/dispatch?view=list&task=t-held-e2e`);
+    const inspector = page.locator('[data-slot="v1-dispatch-inspector"]');
+    await expect(inspector).toBeVisible();
+    await inspector.getByRole('button', { name: '恢复执行' }).click();
+    await expect(dlg).toBeVisible();
+
+    detailStatus = 403;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(dlg).toHaveCount(0);
+
+    detailStatus = 200;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(inspector.getByRole('button', { name: '恢复执行' })).toBeVisible();
+    await expect(dlg).toHaveCount(0);
+
+    // In-flight POST while 403 hits -> no false cancellation error, late 409 ignored, fresh CAS still works.
+    holdResumePost = true;
+    await inspector.getByRole('button', { name: '恢复执行' }).click();
+    await expect(dlg).toBeVisible();
+    await dlg.getByRole('button', { name: '确认续跑' }).click();
+    await expect.poll(() => Boolean(releaseResumePost)).toBe(true);
+
+    detailStatus = 403;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(dlg).toHaveCount(0);
+    const alertText = (await page.getByRole('alert').allTextContents()).join(' ');
+    expect(alertText).not.toMatch(/取消|Abort/i);
+
+    releaseResumePost!(409, { error: '迟到冲突', code: 'MODEL_BATCH_CONFLICT' });
+    releaseResumePost = null;
+    await page.waitForTimeout(100);
+
+    detailStatus = 200;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(inspector.getByRole('button', { name: '恢复执行' })).toBeVisible();
+    await expect(dlg).toHaveCount(0);
+
+    nextResumeConflict = true;
+    await inspector.getByRole('button', { name: '恢复执行' }).click();
+    await dlg.getByRole('button', { name: '确认续跑' }).click();
+    await expect(dlg.getByRole('button', { name: '改为当前选择并继续' })).toBeVisible();
+    await dlg.getByRole('button', { name: '改为当前选择并继续' }).click();
+    await expect(dlg).toHaveCount(0);
+    expect(postLog.at(-1)?.body).toMatchObject({ expected_model_version: 9, override_queued_inputs: true });
+
+    // 3. Global Dispatch List: ended-history 403 + agent scope switch clears open confirmation dialog.
+    await page.goto(`${baseUrl}/#/dispatch?view=list&window=all&agent=p1`);
+    await expect(page.getByText('端到端详情待续跑机密任务')).toBeVisible();
+    await page.locator('[data-slot="v1-dispatch-row"]', { hasText: '端到端详情待续跑机密任务' }).getByRole('button', { name: '续跑', exact: true }).click();
+    await expect(dlg).toBeVisible();
+    endedStatus = 403;
+    emitSse({ domains: ['tasks'] });
+    await expect(dlg).toHaveCount(0);
+
+    endedStatus = 200;
+    emitSse({ domains: ['tasks'] });
+    await expect(page.getByText('历史访问已撤销')).toHaveCount(0);
+    await page.locator('[data-slot="v1-dispatch-row"]', { hasText: '端到端详情待续跑机密任务' }).getByRole('button', { name: '续跑', exact: true }).click();
+    await expect(dlg).toBeVisible();
+    await page.goto(`${baseUrl}/#/dispatch?view=list&window=all&agent=p2`);
+    await expect(page.getByText('二号项目活跃任务')).toBeVisible();
+    await expect(dlg).toHaveCount(0);
+
+    // 4. 401 session revocation redirects cleanly without leaving stale dialog behind.
+    await page.goto(`${baseUrl}/#/agents/p1/work?view=list&window=all`);
+    await expect(page.getByText('端到端已完成机密归档任务')).toBeVisible();
+    await page.locator('[data-slot="v1-work-row"]', { hasText: '端到端已完成机密归档任务' }).getByRole('button', { name: '更多' }).click();
+    await page.getByRole('menuitem', { name: '归档线程' }).click();
+    await expect(dlg).toBeVisible();
+    tasksStatus = 401;
+    emitSse({ domains: ['tasks'], project_id: 'p1' });
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(dlg).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.close();
+    for (const res of sseClients) res.end();
+    await new Promise<void>((r) => srv.close(() => r()));
   }
 });

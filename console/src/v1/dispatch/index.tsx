@@ -458,6 +458,8 @@ export default function V1DispatchPage() {
               allTasks={visibleTasks}
               agentById={agentById}
               selectedTaskId={selectedTaskId}
+              revoked={tasksRevoked || overviewRevoked || history.revoked}
+              scopeKey={`${agentFilter}|${win.scope}`}
               onSelectTask={(id) => updateParam('task', id)}
               footer={history.enabled ? <EndedPageStatus history={history} /> : undefined}
             />

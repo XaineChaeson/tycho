@@ -79,7 +79,7 @@ export function useEndedTasks(project: string, lead: string, search: string, ena
     }
     return appendedRef.current;
   }, [pages, scopeKey]);
-  return { query, tasks, enabled, appendedIds };
+  return { query, tasks, enabled, appendedIds, revoked: enabled && revoked };
 }
 
 export function EndedPageStatus({ history }: { history: ReturnType<typeof useEndedTasks> }) {
