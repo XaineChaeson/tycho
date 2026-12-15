@@ -203,7 +203,7 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   const state: FakeNodeState = {
     connected: new Set(['dev-new', 'dev-other']),
     dirsByMachine: new Map([
-      ['dev-new', new Set(['/work/app', '/work/docs', '/work/p2'])],
+      ['dev-new', new Set(['/work/app', '/work/docs', '/work/p2', '/work/p3', '/work/p3-docs'])],
       ['dev-other', new Set(['/work/app'])],
     ]),
     outputByMachine: new Map(),
@@ -250,6 +250,13 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
     sources: [{ kind: 'folder', machine_uid: old.uid, path: '/work/p2' }],
   })).status, 200);
 
+  const third = f.ledger.createProject({ name: 'Third project' }, USER);
+  assert.equal((await app.send('PUT', '/api/projects/' + third, {
+    sources: ['/work/p3', '/work/p3-docs'].map(path => ({ kind: 'folder', machine_uid: old.uid, path })),
+  })).status, 200);
+  const before = await json(await app.get('/api/accounts'));
+  assert.ok(before.logical_accounts.some((row: { member_login_ids: string[] }) => row.member_login_ids.includes(old.claudeLoginId)));
+
   // Historical completed task + ended run on dev-old (must stay intact & attributed to dev-old).
   const histTask = f.ledger.createTask({ projectId: f.projectId, title: 'Historical task on old machine', goal: 'hist', acceptance: 'ok' }, USER);
   f.ledger.queueTask(histTask.id, USER);
@@ -281,7 +288,8 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(initialPreview.old_registration.output_state, 'offline_unknown');
   assert.equal(initialPreview.old_registration.machine_logins.length, 2);
   assert.equal(initialPreview.old_registration.has_isolation_trust, true);
-  assert.equal(initialPreview.projects.length, 2);
+  assert.equal(initialPreview.projects.length, 3);
+  assert.equal(initialPreview.projects.flatMap((p: { folder_sources: unknown[] }) => p.folder_sources).length, 5);
   assert.equal(initialPreview.historical_summary.completed_tasks_on_old, 1);
   // Cancel has zero side effects on business tables.
   assert.deepEqual(businessDump(f), dumpBeforeCancel, '仅预览不确认对业务表零副作用');
@@ -328,7 +336,17 @@ test('renamed reinstall: preview -> L2/offline confirm -> apply migrates project
   assert.equal(applied.ok, true);
   assert.equal(applied.idempotent_replay, false);
   assert.equal(applied.retired_old, true);
-  assert.equal(applied.updated_projects.length, 2);
+  assert.equal(applied.updated_projects.length, 3);
+  const after = await json(await app.get('/api/accounts'));
+  assert.ok(!after.logical_accounts.some((row: { member_login_ids: string[] }) =>
+    row.member_login_ids.some(id => id === old.claudeLoginId || id === old.codexLoginId)));
+  const reopened = openLedger(join(f.dir, 'ledger.db'));
+  try {
+    assert.equal(reopened.getMachineLogin('dev-old', 'claude'), undefined);
+    assert.equal(reopened.listRuns(histTask.id)[0]?.machine_id, 'dev-old');
+    assert.deepEqual(reopened.loginPool({ project_id: f.projectId }, true).ids, ['t1']);
+    assert.ok(reopened.projectSources(third).every(source => source.kind === 'folder' && source.machine_uid === newUid));
+  } finally { reopened.close(); }
 
   // 5. Repeated submission with same { plan_id, idempotency_key } -> idempotent replay even if target goes offline!
   state.connected.delete('dev-new');
@@ -490,6 +508,8 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
 
   holdMachine(f.ledger, testMachine('dev-retire', 'dev-retire', 'node-retire-1'));
   const oldUid = f.ledger.getMachine('dev-retire')!.uid;
+  f.ledger.putMachineLogin({ machine: 'dev-retire', executor: 'codex', tiers: {} }, USER);
+  const retiredLogin = f.ledger.getMachineLogin('dev-retire', 'codex')!.id;
   holdMachine(f.ledger, testMachine('dev-keep', 'dev-keep', 'node-keep-1'));
   const keepUid = f.ledger.getMachine('dev-keep')!.uid;
   holdMachine(f.ledger, testMachine('dev-other', 'dev-other', 'node-other-1'));
@@ -551,6 +571,17 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
   assert.equal(noWidenConfirm.status, 409);
   assert.equal((await json(noWidenConfirm)).code, 'MACHINE_SCOPE_REQUIRES_L2');
 
+  const expired = await attestPreview(app, retireReq, prev, {
+    confirm_l2_changes: true, confirm_default_changes: [f.projectId], acknowledge_offline_output_risk: true,
+  });
+  f.force("UPDATE machine_replacement_plan SET expires_at = '2000-01-01T00:00:00Z' WHERE plan_id = ?", expired.plan_id);
+  const expiredResponse = await app.send('POST', '/api/machines/replacement/apply', {
+    plan_id: expired.plan_id, idempotency_key: 'expired-retire-preview',
+  });
+  assert.equal(expiredResponse.status, 409);
+  assert.equal((await json(expiredResponse)).code, 'PLAN_EXPIRED');
+  assert.equal(f.ledger.getMachineLogin('dev-retire', 'codex')?.id, retiredLogin);
+
   // Apply with keep_restricted (default) + explicit default source confirmation.
   const okRetirePrev = await attestPreview(app, retireReq, prev, {
     confirm_l2_changes: true,
@@ -562,6 +593,14 @@ test('standalone retire keeps sole-machine project fail-closed unless explicitly
     idempotency_key: 'idem-retire-restricted-1',
   });
   assert.equal(okRetire.status, 200);
+  const after = await json(await app.get('/api/accounts'));
+  assert.ok(after.logical_accounts.every((a: { member_login_ids: string[] }) => !a.member_login_ids.includes(retiredLogin)));
+  const reopened = openLedger(join(f.dir, 'ledger.db'));
+  try {
+    assert.equal(reopened.getMachineLogin('dev-retire', 'codex'), undefined);
+    assert.equal(reopened.loginPool({ project_id: f.projectId }, true).ids.includes(retiredLogin), false);
+    assert.equal(reopened.projectMachines(f.projectId).gone, 1);
+  } finally { reopened.close(); }
 
   // P1 MUST remain restricted (machines: [], gone: 1), NEVER wide open!
   assert.deepEqual(f.ledger.projectMachines(f.projectId), { machines: [], gone: 1 });

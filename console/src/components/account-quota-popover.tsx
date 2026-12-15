@@ -14,7 +14,8 @@ import { Dot, type Tone } from '@/components/bits';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { effectiveSlots, providerLabelOf, resolveLogicalAccounts, slotOf } from '@/lib/logical-accounts';
+import { useComputeCopy } from '@/v1/compute/copy';
+import { effectiveSlots, findWindow, providerLabelOf, resolveLogicalAccounts, slotOf } from '@/lib/logical-accounts';
 import { accountsOnlyQuery, accountsQuery, fetchRawMachines, PAGE } from '@/lib/queries';
 import type { AccountsAndMachines, LoginTelemetry, PoolLoginView } from '@/lib/types';
 import { quotaQuery } from '@/v1/queries';
@@ -84,6 +85,8 @@ interface QuotaLoginItem {
   gateway: string | null;
   usage: readonly UsageFigure[];
   telemetry: LoginTelemetry | null;
+  identityVerified: boolean;
+  identityMixed: boolean;
   unavailable?: boolean;
   needsRelogin: boolean;
   resting: boolean;
@@ -166,10 +169,8 @@ function summarizeWindows(usage: readonly UsageFigure[]): {
   sevenDay: UsageFigure | null;
   tightestRemaining: number | null;
 } {
-  const fiveHour = usage.find((figure) => figure.window === 'five_hour') ?? null;
-  const sevenDay = usage.find((figure) => figure.window === 'seven_day')
-    ?? usage.find((figure) => figure.window.startsWith('seven_day_'))
-    ?? null;
+  const fiveHour = findWindow(usage, '5h');
+  const sevenDay = findWindow(usage, '7d');
 
   const general = usage.filter((figure) => figure.window === 'five_hour' || figure.window === 'seven_day');
   const pool = general.length > 0 ? general : usage.filter((figure) => !isNonPercentBalanceWindow(figure.window));
@@ -246,6 +247,8 @@ function collectQuotaLoginsFromBackendSummary(
       gateway: gatewayLabel(acct.route, acct.usage),
       usage: acct.usage,
       telemetry: acct.telemetry,
+      identityVerified: acct.identity_verified ?? acct.member_login_ids.length > 1,
+      identityMixed: acct.identity_mixed,
       unavailable: acct.standing === 'unavailable',
       needsRelogin,
       resting,
@@ -303,6 +306,8 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       gateway: gatewayLabel(acct.route, acct.usage),
       usage: acct.usage,
       telemetry: acct.telemetry,
+      identityVerified: acct.identityVerified,
+      identityMixed: acct.identityMixed,
       needsRelogin: acct.needsRelogin,
       resting: acct.resting,
       restUntil: acct.restUntil,
@@ -425,6 +430,7 @@ function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: 
 
 export function AccountQuotaPopover({ className, container, onNavigate, compact = false }: { compact?: boolean; className?: string; container?: HTMLElement | null; onNavigate?: () => void }) {
   const { t, locale } = useI18n();
+  const copy = useComputeCopy();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   // Keep this observer active even while the popover is closed so SSE `changed` invalidations
@@ -468,10 +474,6 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
   const summary = useMemo(() => {
     type Provider = { label: string; quota: ReturnType<typeof selectPillQuota>; coolingWithoutReading: boolean; groups: Set<string> };
     const byProvider = new Map<string, Provider>();
-    const groupOfId = new Map<string, string>();
-    (data?.login_groups ?? []).forEach((group, idx) => {
-      for (const id of group) groupOfId.set(id, `lg:${idx}`);
-    });
     let hasCritical = false;
     let hasLow = false;
 
@@ -486,11 +488,10 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
 
       if (!pill && !item.resting) continue;
       const key = item.executor.toLowerCase();
-      const groupId = groupOfId.get(item.id) ?? item.key;
       const provider = byProvider.get(key) ?? {
         label: item.providerLabel, quota: null, coolingWithoutReading: false, groups: new Set<string>(),
       };
-      provider.groups.add(groupId);
+      provider.groups.add(item.key);
       if (pill && (!provider.quota || pill.remaining < provider.quota.remaining)) provider.quota = pill;
       if (!pill && item.resting) provider.coolingWithoutReading = true;
       byProvider.set(key, provider);
@@ -508,8 +509,9 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
       : t('acct.quota.accountsCount', { count: logins.length });
 
     return { text, hasCritical, hasLow };
-  }, [logins, data?.login_groups, t]);
+  }, [logins, t]);
 
+  const pending = logins.filter(item => !item.identityVerified).length;
   const triggerText = error ? t('w2.loadError') : isPending ? t('common.loading') : summary.text;
   const closeForNavigation = () => { setOpen(false); onNavigate?.(); };
 
@@ -575,10 +577,11 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         collisionPadding={8}
         className="quota-popover flex w-[400px] max-w-[calc(100vw-16px)] flex-col overflow-hidden p-0 font-sans"
       >
-        <div className="flex items-center justify-between border-b border-border px-3 py-2">
-          <span className="text-xs font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>
-          <span className="rounded-full bg-hover px-1.5 text-2xs leading-4 text-muted-foreground tabular-nums">
-            {logins.length}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-border px-3 py-2 text-xs leading-[1.35]">
+          <span className="font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>
+          <span className="text-muted-foreground tabular-nums">
+            {copy('compute.workspace.accounts', { n: logins.length - pending })}
+            {pending > 0 && <> · {copy('compute.workspace.unknown', { n: pending })}</>}
           </span>
         </div>
 
@@ -620,6 +623,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
                 </div>
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span>{[item.gateway, item.scope].filter(Boolean).join(' · ')}</span>
+                  {!item.identityVerified && <span>{copy(item.identityMixed ? 'compute.workspace.mixed' : 'compute.workspace.pending')}</span>}
                   {runs === null && (quota.isError || fallback.isError) && <span>{t('acct.quota.runsUnknown')}</span>}
                   {runs !== null && runs > 0 && <span className="font-medium text-running-foreground"><QuotaReading text={t('acct.usage.runningRounds', { count: runs })} /></span>}
                   {(item.needsRelogin || item.resting || item.unavailable) && <span className="font-medium text-foreground">{standing.label}</span>}
