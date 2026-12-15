@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright';
+import { launchBrowser } from '../scripts/browser.mjs';
 import { serve } from '../scripts/serve.mjs';
 
 test('The browser opens the independent review, original run report and scheduled wake in both languages', async t => {
+  const browser = await launchBrowser();
   const { url, close } = await serve(resolve(process.env.TYCHO_DOCS_CHECK_DIST ?? fileURLToPath(new URL('../dist', import.meta.url))));
-  const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
   try {
     for (const lang of ['en', 'zh']) {
       const page = await browser.newPage({viewport:{width:1440,height:900}});

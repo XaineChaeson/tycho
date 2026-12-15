@@ -1,4 +1,5 @@
 // Corrupt a disposable copy and require the same HTTP/browser gate used on the published preview to reject it.
+import '../../scripts/browser-preflight.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

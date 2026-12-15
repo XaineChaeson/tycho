@@ -133,7 +133,7 @@ async function verifyChat(page: Page, width: number, dark: boolean) {
     await verifyTapTarget(quote);
     await excerpt.evaluate(el => el.scrollIntoView({ block: 'center' }));
   }
-  // Edge touch emulation has no OS selection handles. Changing the actual Selection triggers the native event.
+  // Chromium touch emulation has no OS selection handles. Changing the actual Selection triggers the native event.
   await excerpt.evaluate(el => {
     const range = new Range();
     range.selectNodeContents(el);

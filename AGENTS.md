@@ -78,7 +78,7 @@
 
 影响用户操作或契约时，同一 PR 更新两份根 README 和 `site/src/content/docs/{zh,en}/` 的对应页面。控制台改教程、操作指南、机制解释或双语首页；控制面改指南、解释或参考；安装部署改上手、远程接入、运维或 CLI。源码参考的共用生成器可同时更新两语。路由同步 `docs/design/console.md`，部署入口同步 `docs/deploy.md`，界面配图从隔离的发行版控制台拍摄。
 
-运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用独立锁文件；`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流用已验成品预览或发布。旧书签见 `site/legacy-bookmarks.json`，运行包按原白名单打包。
+运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用独立锁文件；`npm run docs:site` 生成 `site/dist/`，隔离 CI 用 `npm --prefix site run check` 经真实子路径核验。同一工作流用已验成品预览或发布。旧书签见 `site/legacy-bookmarks.json`，运行包按原白名单打包。
 
 [站点维护](CONTRIBUTING.md)。历史证据限标明版本的历史段落，当前说明须可用。
 
@@ -98,7 +98,8 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - 测试先行，文件开头注明防什么。修 bug 先写失败测试复现。
 - 根测试先导入 `tests/guard.ts`，子孙进程即使 `env: {}` 也保留测试身份。仅测试替换进程 API。`service/home-paths.ts` 按首次身份同时保护起始主目录和系统登记主目录，不能靠重建环境或显式填写默认路径绕过。给 `TYCHO_DATA`、`TYCHO_PREFIX` 各设临时目录。安装脚本在计算默认程序目录前按测试身份拒绝缺省。目录刷新用替身，Node TCP 和浏览器只连回环，CI 测试另用仅回环网络空间，本机端口仍须隔离。[复测方法](CONTRIBUTING.md#test-home-isolation)
-- 必过 `npm test`、`npm run typecheck`。全量含仅带 Node 选项（有值用 `--name=value`），由 `scripts/test.ts` 本机排队，端口被占时说明后直跑，强杀包装进程可能留下测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互加跑 `npm --prefix console run e2e`，用本机 Edge，不下载浏览器。
+- 必过 `npm test`、`npm run typecheck`。全量含仅带 Node 选项（有值用 `--name=value`），由 `scripts/test.ts` 本机排队，端口被占时说明后直跑，强杀包装进程可能留下测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互须核对隔离 CI 的 Playwright 门禁。
+- 本机网页操作和视觉验收按 agent-computer-use 使用 Ego Lite 的任务独立空间，只关闭自己创建的页面。仅原生窗口或网页接口办不到的步骤用 CUA Driver。遇到钥匙串、凭据或授权提示立即停下，不点击、不重试。缺工具如实记录未测项，不下载浏览器、不借用个人配置。仅用户当次点名才做对应浏览器兼容性测试。旧版脚本先查启动路径，见[验收分工](site/preview.md)。
 - 修随机失败的测试、缩短慢的测试文件、审阅这两类改动，照 [docs/test-stability.md](docs/test-stability.md) 做：在拥有者处找根因、等真实事件，不用重试、调大时限或加等待盖住；复现时序失败的加压脚本是 `scripts/load.ts`。
 - 前端测试等结果；验证无变化用 `holdClock()` 加 `pass()`，不用固定轮数的等待。
 - 改适配器须用 `tests/fixtures/` 实录跑契约测试；升 CLI 先补实录。

@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "preview": "astro preview --host 127.0.0.1",
-    "check": "node --test tests/*.test.mjs && node scripts/check.mjs && node scripts/check-failures.mjs"
+    "check": "node ../scripts/browser-preflight.ts && node --test tests/*.test.mjs && node scripts/check.mjs && node scripts/check-failures.mjs"
   },
   "devDependencies": {
     "@astrojs/markdown-remark": "7.3.10",
