@@ -1634,4 +1634,3 @@ test('旧格式无 start 元数据锁绝不凭年龄接管、非布尔 managed �
   assert.doesNotMatch(String(sErr.detail.leaseId ?? ''), /1234567890abcdefSECRET/, 'detail.leaseId 必须脱敏凭据');
   unlinkSync(secretPath);
 });
-
