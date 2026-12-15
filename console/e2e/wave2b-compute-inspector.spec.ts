@@ -1211,12 +1211,14 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
   }
 });
 
-test('organization-only members keep separate grants, slots and runs across account views', async ({ page }) => {
+test('organization-only members keep separate grants, slots and runs across account views', async () => {
+  const browser = await chromium.launch({ channel: preferEdge ? 'msedge' : undefined, args: ['--blink-settings=minimumFontSize=20'] });
   const host = spawn(process.execPath, ['console/e2e/organization-stage.mjs'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
   });
   const closed = once(host, 'close');
   try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
     const { value } = await createInterface({ input: host.stdout })[Symbol.asyncIterator]().next();
     const stage = JSON.parse(value!);
     await authenticate(page, stage);
@@ -1240,6 +1242,9 @@ test('organization-only members keep separate grants, slots and runs across acco
         for (const text of ['身份待确认', slot, '63%', '22%']) await expect(surface).toContainText(text);
       }
       await expect(item.getByRole('link', { name, exact: true })).toBeVisible();
+      const gap = await item.locator('[data-slot="quota-provider"]').evaluate(el =>
+        el.nextElementSibling!.getBoundingClientRect().left - el.getBoundingClientRect().right);
+      expect(gap).toBeGreaterThan(0);
     }
     await expect(entries.filter({ hasText: '乙组' })).toContainText('在跑 1 轮');
     await expect(entries.filter({ hasText: stage.name })).not.toContainText('在跑');
@@ -1255,7 +1260,7 @@ test('organization-only members keep separate grants, slots and runs across acco
       await expect(group.getByRole('checkbox')).toBeChecked({ checked });
     }
   } finally {
-    await page.close();
+    await browser.close();
     host.stdin.end();
     await closed;
   }
