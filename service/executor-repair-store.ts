@@ -62,6 +62,14 @@ export type RegisterRecoveryInput = Omit<RecoveryIntent, 'blocked_epoch' | 'bloc
   blocked_epoch?: number;
 };
 
+export interface HeldTaskClassificationFacts {
+  holdActor: string | null;
+  hasOpenApproval: boolean;
+  hasPendingAutoRecovery: boolean;
+}
+
+const HELD_FACTS_CHUNK_SIZE = 200;
+
 export function repairStore(db: Db) {
   function pending(taskId: string): RecoveryIntent | undefined {
     const row = db.get<{ project_id: string | null; recovery_json: string; revision: number; recovery_consumed_epoch: number | null }>(
@@ -164,6 +172,65 @@ export function repairStore(db: Db) {
     )?.recovery_consumed_epoch ?? null;
   }
 
+  // Batches only the three narrow facts required by `classifyHeldTask` (open approval existence,
+  // latest `task.hold` actor without full `change`/`run.report` bodies, and validated pending
+  // `RecoveryIntent`), chunked to stay well under SQLite's bind-parameter limit.
+  function heldClassificationFacts(
+    taskIds: readonly string[],
+    chunkSize = HELD_FACTS_CHUNK_SIZE,
+  ): Map<string, HeldTaskClassificationFacts> {
+    const out = new Map<string, HeldTaskClassificationFacts>();
+    if (taskIds.length === 0) return out;
+    const unique = [...new Set(taskIds)];
+    const openApprovals = new Set<string>();
+    const lastHoldActors = new Map<string, string>();
+    const lastHoldSeqs = new Map<string, number>();
+    const pendingRecoveries = new Set<string>();
+
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const marks = chunk.map(() => '?').join(', ');
+
+      for (const row of db.all<{ task_id: string }>(
+        `SELECT DISTINCT task_id FROM approval WHERE state = 'open' AND task_id IN (${marks})`,
+        ...chunk,
+      )) {
+        openApprovals.add(row.task_id);
+      }
+
+      for (const row of db.all<{ task_id: string; actor: string; seq: number }>(
+        `SELECT task_id, actor, seq FROM change WHERE task_id IN (${marks}) AND action = 'task.hold'`,
+        ...chunk,
+      )) {
+        const prev = lastHoldSeqs.get(row.task_id);
+        if (prev === undefined || row.seq > prev) {
+          lastHoldSeqs.set(row.task_id, row.seq);
+          lastHoldActors.set(row.task_id, row.actor);
+        }
+      }
+
+      for (const row of db.all<{ id: string; project_id: string | null; revision: number; recovery_json: string; recovery_consumed_epoch: number | null }>(
+        `SELECT id, project_id, revision, recovery_json, recovery_consumed_epoch
+         FROM task
+         WHERE id IN (${marks}) AND state = 'held' AND recovery_json IS NOT NULL`,
+        ...chunk,
+      )) {
+        if (parsePendingIntent(row.id, row.project_id, row.revision, row.recovery_json, row.recovery_consumed_epoch)) {
+          pendingRecoveries.add(row.id);
+        }
+      }
+    }
+
+    for (const id of unique) {
+      out.set(id, {
+        holdActor: lastHoldActors.get(id) ?? null,
+        hasOpenApproval: openApprovals.has(id),
+        hasPendingAutoRecovery: pendingRecoveries.has(id),
+      });
+    }
+    return out;
+  }
+
   return {
     pending,
     listPendingForMachine,
@@ -171,6 +238,7 @@ export function repairStore(db: Db) {
     consume,
     clear,
     consumedEpoch,
+    heldClassificationFacts,
   };
 }
 

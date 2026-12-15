@@ -10,7 +10,7 @@ import { classifyBlockingLayer } from '../shared/dispatch-diagnostics.ts';
 import type { RecoveryIntent } from '../shared/executor-updates.ts';
 import { classifyTaskWaitCategory, type TaskWaitCategory } from '../shared/task-semantics.ts';
 import type { NodeExecutorReport, NodeExecutorStatus } from '../shared/node-protocol.ts';
-import type { RepairStore } from './executor-repair-store.ts';
+import type { HeldTaskClassificationFacts, RepairStore } from './executor-repair-store.ts';
 import { ownLoginHere, unusableHere } from './executor-status.ts';
 import type { Ctx, Ledger, TaskRow } from './ledger.ts';
 
@@ -234,6 +234,27 @@ export type RecoveryEligibilityLedger = Pick<
   | 'repairStore'
 >>;
 
+export type { HeldTaskClassificationFacts };
+
+// Single-source held-task wait classifier shared by batched views and direct `classifyHeldTask` callers.
+export function classifyHeldTaskFromFacts(
+  task: Pick<TaskRow, 'state' | 'reason'>,
+  facts: HeldTaskClassificationFacts,
+): TaskWaitCategory {
+  if (task.state !== 'held') {
+    return task.state === 'waiting_person' ? 'needs_owner_approval' : 'env_waiting';
+  }
+  return classifyTaskWaitCategory({
+    state: task.state,
+    reason: task.reason,
+    holdActor: facts.holdActor,
+    hasOpenApproval: facts.hasOpenApproval,
+    isOwnerConfirmReason: OWNER_CONFIRM_HOLD_RE.test(task.reason ?? ''),
+    isOwnerPauseReason: task.reason === '主人暂停',
+    hasPendingAutoRecovery: facts.hasPendingAutoRecovery,
+  });
+}
+
 export function classifyHeldTask(
   ledger: Pick<Ledger, 'listChanges' | 'listApprovals'> & Partial<Pick<Ledger, 'repairStore'>>,
   task: Pick<TaskRow, 'id' | 'state' | 'reason'>,
@@ -242,18 +263,23 @@ export function classifyHeldTask(
   if (task.state !== 'held') {
     return task.state === 'waiting_person' ? 'needs_owner_approval' : 'env_waiting';
   }
+  if (!options?.repairStore && ledger.repairStore?.heldClassificationFacts) {
+    const facts = ledger.repairStore.heldClassificationFacts([task.id]).get(task.id);
+    if (facts) {
+      return classifyHeldTaskFromFacts(task, {
+        ...facts,
+        hasPendingAutoRecovery: options?.ignorePendingRecovery ? false : facts.hasPendingAutoRecovery,
+      });
+    }
+  }
   const openApprovals = ledger.listApprovals(task.id).filter((a) => a.state === 'open');
   const changes = ledger.listChanges({ taskId: task.id });
   const lastHold = [...changes].reverse().find((c) => c.action === 'task.hold');
   const store = options?.repairStore ?? ledger.repairStore;
   const recovery = options?.ignorePendingRecovery ? undefined : store?.pending(task.id);
-  return classifyTaskWaitCategory({
-    state: task.state,
-    reason: task.reason,
+  return classifyHeldTaskFromFacts(task, {
     holdActor: lastHold?.actor ?? null,
     hasOpenApproval: openApprovals.length > 0,
-    isOwnerConfirmReason: OWNER_CONFIRM_HOLD_RE.test(task.reason ?? ''),
-    isOwnerPauseReason: task.reason === '主人暂停',
     hasPendingAutoRecovery: Boolean(recovery),
   });
 }

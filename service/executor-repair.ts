@@ -32,12 +32,14 @@ import { createLedgerHelperTrustStore, localBootstrapFallback, type HelperTrustS
 import {
   authoritativeHoldEvent,
   classifyHeldTask,
+  classifyHeldTaskFromFacts,
   evaluateHeldTaskRecoveryEligibility,
   looksLikeSourceError,
   recoverHeldTasksOnRecheck,
   registerTaskRecovery,
   repairTarget,
   taskHoldEpoch,
+  type HeldTaskClassificationFacts,
 } from './executor-recovery-guard.ts';
 import { executeAuthorizedRepair } from './executor-repair-dispatch.ts';
 import { unusableHere, type Reported } from './executor-status.ts';
@@ -52,12 +54,14 @@ import { isSubscription, reportedSubscription, routerSubscriptions, subscription
 export {
   authoritativeHoldEvent,
   classifyHeldTask,
+  classifyHeldTaskFromFacts,
   evaluateHeldTaskRecoveryEligibility,
   executeAuthorizedRepair,
   looksLikeSourceError,
   recoverHeldTasksOnRecheck,
   registerTaskRecovery,
   repairTarget,
+  type HeldTaskClassificationFacts,
   taskHoldEpoch,
 };
 

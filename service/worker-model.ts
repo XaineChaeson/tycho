@@ -21,8 +21,12 @@ import {
   createWorkerModelStorage,
   EMPTY_PENDING_ROUND,
   parseModelJson,
+  parseStoredPendingRound,
+  queuedInputRecordsFromRows,
   sameWorkerModel,
+  taskModelFromRow,
   type QueuedInputRecord,
+  type StoredPendingRound,
   type TaskEmptyReturnState,
 } from './worker-model-storage.ts';
 
@@ -105,6 +109,67 @@ function takeAnchoredBatch(rows: readonly QueuedInputRecord[], anchorIdx: number
     }
   }
   return inputs;
+}
+
+// Single-source batch resolution shared by live dispatch/storage reads and zero-SQL `taskPage` projections.
+export function resolveWorkerBatchFromState(
+  rows: readonly QueuedInputRecord[],
+  roundState: StoredPendingRound,
+): ResolvedWorkerBatch {
+  // S-03: Approval answers lead the unblocking round atomically so the worker always receives
+  // the decision first, merging only other queued inputs with the same frozen model.
+  const approvalIdx = rows.findIndex((item) => item.kind === 'approval');
+  if (approvalIdx >= 0) {
+    const head = rows[approvalIdx]!;
+    return {
+      inputs: takeAnchoredBatch(rows, approvalIdx),
+      selection: head.worker_model,
+      source: 'approval',
+      locked: true,
+    };
+  }
+
+  // S-01 / §2.3: An override queued behind a different-model followup also anchors the next round.
+  const overrideIdx = rows.findIndex((item) => item.kind === 'override');
+  if (overrideIdx > 0) {
+    const head = rows[overrideIdx]!;
+    return {
+      inputs: takeAnchoredBatch(rows, overrideIdx),
+      selection: head.worker_model,
+      source: 'input',
+      locked: true,
+    };
+  }
+
+  const pending = roundState.pending;
+  if (pending && (rows.length === 0 || pending.strict)) {
+    const inputs = takeSameModelPrefix(rows, pending.selection);
+    return {
+      inputs,
+      selection: pending.selection,
+      source: inputs.length > 0 && pending.source !== 'retry' ? 'input' : pending.source,
+      locked: pending.strict,
+    };
+  }
+
+  if (rows.length > 0) {
+    const selection = rows[0]!.worker_model;
+    return {
+      inputs: takeSameModelPrefix(rows, selection),
+      selection,
+      source: 'input',
+      locked: true,
+    };
+  }
+
+  return { inputs: [], selection: null, source: 'queue', locked: false };
+}
+
+export interface TaskModelSnapshot {
+  worker_model: RouterModel | null;
+  worker_model_version: number;
+  queued_round: WorkerPendingRound | null;
+  queued_meta: Map<string, { worker_model: RouterModel | null; kind: WorkerInputKind }>;
 }
 
 export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
@@ -215,56 +280,7 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
   }
 
   function resolveBatch(task: string): ResolvedWorkerBatch {
-    const rows = storage.readQueuedInputs(task);
-    const roundState = storage.readPendingRound(task);
-
-    // S-03: Approval answers lead the unblocking round atomically so the worker always receives
-    // the decision first, merging only other queued inputs with the same frozen model.
-    const approvalIdx = rows.findIndex((item) => item.kind === 'approval');
-    if (approvalIdx >= 0) {
-      const head = rows[approvalIdx]!;
-      return {
-        inputs: takeAnchoredBatch(rows, approvalIdx),
-        selection: head.worker_model,
-        source: 'approval',
-        locked: true,
-      };
-    }
-
-    // S-01 / §2.3: An override queued behind a different-model followup also anchors the next round.
-    const overrideIdx = rows.findIndex((item) => item.kind === 'override');
-    if (overrideIdx > 0) {
-      const head = rows[overrideIdx]!;
-      return {
-        inputs: takeAnchoredBatch(rows, overrideIdx),
-        selection: head.worker_model,
-        source: 'input',
-        locked: true,
-      };
-    }
-
-    const pending = roundState.pending;
-    if (pending && (rows.length === 0 || pending.strict)) {
-      const inputs = takeSameModelPrefix(rows, pending.selection);
-      return {
-        inputs,
-        selection: pending.selection,
-        source: inputs.length > 0 && pending.source !== 'retry' ? 'input' : pending.source,
-        locked: pending.strict,
-      };
-    }
-
-    if (rows.length > 0) {
-      const selection = rows[0]!.worker_model;
-      return {
-        inputs: takeSameModelPrefix(rows, selection),
-        selection,
-        source: 'input',
-        locked: true,
-      };
-    }
-
-    return { inputs: [], selection: null, source: 'queue', locked: false };
+    return resolveWorkerBatchFromState(storage.readQueuedInputs(task), storage.readPendingRound(task));
   }
 
   function workerSelection(task: string): RouterModel | null {
@@ -295,6 +311,54 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
 
   function queuedInputMeta(task: string): Map<string, { worker_model: RouterModel | null; kind: WorkerInputKind }> {
     return new Map(storage.readQueuedInputs(task).map((row) => [row.id, { worker_model: row.worker_model, kind: row.kind }]));
+  }
+
+  // Projects `worker_model`, CAS `worker_model_version`, `queued_round`, and queued-input metadata
+  // directly from already-loaded v72 `task` and `listInputs` rows, falling back to storage queries
+  // when running against a v71 bridge or a partial test row.
+  function taskModelSnapshot(
+    task: Pick<TaskRow, 'id' | 'state'> & {
+      model_selection_json?: string | null;
+      model_selection_version?: number;
+      pending_round_json?: string | null;
+    },
+    rawInputs: readonly { id: string; text: string; state: string; kind?: string | null; worker_model_json?: string | null }[],
+  ): TaskModelSnapshot {
+    const canProjectFromRows = storage.mode === 'v72_columns'
+      && Object.hasOwn(task, 'model_selection_json')
+      && Object.hasOwn(task, 'model_selection_version')
+      && Object.hasOwn(task, 'pending_round_json')
+      && rawInputs.every((row) => row.state !== 'queued' || Object.hasOwn(row, 'worker_model_json'));
+    if (canProjectFromRows) {
+      const modelState = taskModelFromRow(task);
+      const queuedRecords = queuedInputRecordsFromRows(rawInputs);
+      const queuedMeta = new Map(
+        queuedRecords.map((row) => [row.id, { worker_model: row.worker_model, kind: row.kind }]),
+      );
+      const queuedRound = task.state === 'queued'
+        ? (() => {
+            const { inputs, selection, source, locked } = resolveWorkerBatchFromState(
+              queuedRecords,
+              parseStoredPendingRound(task.pending_round_json),
+            );
+            return { selection, input_count: inputs.length, source, locked };
+          })()
+        : null;
+      return {
+        worker_model: modelState.selection,
+        worker_model_version: modelState.version,
+        queued_round: queuedRound,
+        queued_meta: queuedMeta,
+      };
+    }
+    const modelState = storage.readTaskModel(task.id);
+    const hasQueued = rawInputs.some((row) => row.state === 'queued');
+    return {
+      worker_model: modelState.selection,
+      worker_model_version: modelState.version,
+      queued_round: task.state === 'queued' ? workerPendingRound(task.id) : null,
+      queued_meta: hasQueued ? queuedInputMeta(task.id) : new Map(),
+    };
   }
 
   function onTaskQueued(taskId: string, ctx: Ctx, opts?: WorkerModelWriteOptions): RouterModel | null {
@@ -345,6 +409,7 @@ export function workerModelStore(db: Db, write: <T>(fn: () => T) => T) {
     workerPendingRound,
     queuedInputModels,
     queuedInputMeta,
+    taskModelSnapshot,
     workerModel,
     workerModelVersion,
     assertModelVersion,

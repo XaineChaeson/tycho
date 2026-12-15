@@ -25,6 +25,7 @@
 - 共享权限摘要 `executionPermissionSummary(executor, mode, permission_modes)` 使用账号接口从 ADAPTERS 投影的目录，只认自身条目。目录未到、执行器或模式未核实均显示「权限未确认」，不回显原文。兼容的两参数调用仅描述内置模式，模式为 null 或 undefined 时沿用已知默认值。空白字符串不代表默认值。摘要不写登录和轮次，也不能用于授权。
 - WP3 使用 shared/client-device.ts、machine-replacement.ts。service/ledger-desktop-store.ts 的 ledger.desktopStore.get(hostId, installId) 不返回公钥。service/machine-replacement-store.ts 的 ledger.replacementStore.get(actorId, scopeHash, planId) 只按原身份和范围读取。写入前仍须独立授权，重放先核身份与提交记录。
 - WP4 使用 shared/dispatch-diagnostics.ts 的 classifyBlockingLayer(signals)、shared/executor-updates.ts 的 RecoveryIntent 和 service/executor-repair-store.ts 的 ledger.repairStore.pending(taskId)。节点协议 7 的扩展见 shared/node-protocol.ts。缺失或未知探测结果不能推断命令缺失，旧节点不自动获得修复权。
+- 任务列表与详情读路径按请求复用只读查询事实：service/message-origin.ts 的 createOriginLookupScope 仅在单次视图渲染内共享 desktop_client、listMachines 与 machineRange，逐条保留输入快照并按 UID 核验，严禁跨请求缓存或替代派发/恢复实时复核；service/executor-repair-store.ts 的 heldClassificationFacts 分块批量查询挂起任务分类三项事实（未结审批、最后 task.hold 操作者、有效恢复意图），由 classifyHeldTaskFromFacts 与 classifyHeldTask 共用；service/worker-model.ts 的 taskModelSnapshot 复用已读 task 与 listInputs 行，readTaskInputOrigins 仅在存在空 origin_json 时按需回读历史 change。
 - HTTP 组合入口依次由 service/http-chat-choice.ts、http-desktop-device.ts、http-machine-replacement.ts、http-executor-repair.ts 各自返回 Route[]，在原位置展开。路由门禁按静态清单检查。新增的设备、接替与协助入口均按路由表明确限定访问权限。控制台类型在 console/src/lib/types/ 的 session、desktop、machines、executors 子文件，由 types.ts 导出。
 
 ## 跨模块提交顺序

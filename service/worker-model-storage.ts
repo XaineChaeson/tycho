@@ -60,7 +60,7 @@ function normalizeKind(raw: unknown): WorkerInputKind {
   return typeof raw === 'string' && VALID_INPUT_KINDS.has(raw as WorkerInputKind) ? (raw as WorkerInputKind) : 'followup';
 }
 
-function parseStoredPendingRound(raw: string | null | undefined): StoredPendingRound {
+export function parseStoredPendingRound(raw: string | null | undefined): StoredPendingRound {
   if (!raw) return EMPTY_PENDING_ROUND;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
@@ -126,6 +126,31 @@ interface V71TaskState {
   inputs: Record<string, { kind: WorkerInputKind; worker_model: RouterModel | null }>;
 }
 
+export function taskModelFromRow(
+  row: { model_selection_json?: string | null; model_selection_version?: number } | undefined,
+): StoredTaskModelState {
+  return {
+    selection: parseModelJson(row?.model_selection_json),
+    version: typeof row?.model_selection_version === 'number' ? row.model_selection_version : 0,
+  };
+}
+
+export function queuedInputRecordsFromRows(
+  rows: readonly { id: string; text: string; state?: string; kind?: string | null; worker_model_json?: string | null }[],
+): QueuedInputRecord[] {
+  const out: QueuedInputRecord[] = [];
+  for (const row of rows) {
+    if (row.state !== undefined && row.state !== 'queued') continue;
+    out.push({
+      id: row.id,
+      text: row.text,
+      kind: normalizeKind(row.kind),
+      worker_model: parseModelJson(row.worker_model_json),
+    });
+  }
+  return out;
+}
+
 export function createWorkerModelStorage(db: Db): WorkerModelStorage {
   if (hasV72WorkerModelColumns(db)) {
     return {
@@ -135,10 +160,7 @@ export function createWorkerModelStorage(db: Db): WorkerModelStorage {
           'SELECT model_selection_json, model_selection_version FROM task WHERE id = ?',
           taskId,
         );
-        return {
-          selection: parseModelJson(row?.model_selection_json),
-          version: typeof row?.model_selection_version === 'number' ? row.model_selection_version : 0,
-        };
+        return taskModelFromRow(row);
       },
       writeTaskModel(taskId, selection, nextVersion, ctx) {
         db.run(
@@ -181,17 +203,11 @@ export function createWorkerModelStorage(db: Db): WorkerModelStorage {
         }
       },
       readQueuedInputs(taskId) {
-        return db
-          .all<{ id: string; text: string; kind: string | null; worker_model_json: string | null }>(
-            `SELECT id, text, kind, worker_model_json FROM input WHERE task_id = ? AND state = 'queued' ORDER BY rowid`,
-            taskId,
-          )
-          .map((row) => ({
-            id: row.id,
-            text: row.text,
-            kind: normalizeKind(row.kind),
-            worker_model: parseModelJson(row.worker_model_json),
-          }));
+        const rows = db.all<{ id: string; text: string; kind: string | null; worker_model_json: string | null }>(
+          `SELECT id, text, kind, worker_model_json FROM input WHERE task_id = ? AND state = 'queued' ORDER BY rowid`,
+          taskId,
+        );
+        return queuedInputRecordsFromRows(rows);
       },
     };
   }

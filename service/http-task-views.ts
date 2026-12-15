@@ -11,7 +11,7 @@ import { toProjectFileSummary, workerDeliverableMatcher, type ProjectFileSummary
 import { scopeOwnAccount } from './router-binding.ts';
 import { loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason } from './run-state.ts';
 import { isOwnerActionableCategory, taskBucketOf, type AttentionOwner, type TaskBucket, type TaskHoldKind } from '../shared/task-semantics.ts';
-import { classifyHeldTask } from './executor-repair.ts';
+import { classifyHeldTask, classifyHeldTaskFromFacts, type HeldTaskClassificationFacts } from './executor-repair.ts';
 import type { Wait } from './pick.ts';
 import type { Settings } from './settings.ts';
 import type { Machines } from './machines.ts';
@@ -57,7 +57,7 @@ interface TaskViewOptions {
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
     'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews' |
-    'workerModel' | 'workerModelVersion' | 'workerPendingRound' | 'queuedInputMeta'
+    'workerModel' | 'workerModelVersion' | 'workerPendingRound' | 'queuedInputMeta' | 'taskModelSnapshot'
     | 'readTaskInputOrigins' | 'listMachines' | 'machineRange' | 'machineAllowedInRange'
   > & Partial<Pick<Ledger, 'repairStore'>> & Parameters<typeof landableOf>[0];
   isMachineConnected?: (machineId: string) => boolean;
@@ -258,6 +258,7 @@ export function createTaskViews(options: TaskViewOptions) {
     models?: ReadonlyMap<string, ExecutionModel>;
     loginsById?: ReadonlyMap<string, Login | undefined>;
     machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
+    heldFacts?: ReadonlyMap<string, HeldTaskClassificationFacts>;
   }
 
   // The logins of a page's rounds, each asked for once: reading one is three queries of its own,
@@ -292,9 +293,9 @@ export function createTaskViews(options: TaskViewOptions) {
     return ledger.runExecutorsOf(orphaned);
   }
 
-  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>, otherRounds: readonly string[] = []): PresentBatch {
+  function batchPresentContext(tasks: readonly { id: string; state?: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>, otherRounds: readonly string[] = []): PresentBatch {
     if (tasks.length === 0) {
-      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
+      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map(), heldFacts: new Map() };
     }
     const taskIds = tasks.map((task) => task.id);
     const latestAssignments = latest ?? ledger.latestRunAssignments(taskIds);
@@ -308,7 +309,11 @@ export function createTaskViews(options: TaskViewOptions) {
     const machinesById = machinesOf([...latestAssignments.values()]);
     const runExecutors = runExecutorsFor([...latestAssignments.values()], loginsById);
     const models = ledger.runModelsOf([...runIds, ...otherRounds]);
-    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById, models };
+    const heldIds = tasks.filter((task) => task.state === 'held').map((task) => task.id);
+    const heldFacts = heldIds.length > 0 && ledger.repairStore?.heldClassificationFacts
+      ? ledger.repairStore.heldClassificationFacts(heldIds)
+      : new Map<string, HeldTaskClassificationFacts>();
+    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById, models, heldFacts };
   }
 
   function assignmentOf(
@@ -447,7 +452,9 @@ export function createTaskViews(options: TaskViewOptions) {
     if (task.state === 'waiting_person') {
       attentionOwner = 'owner';
     } else if (task.state === 'held') {
-      const cat = classifyHeldTask(ledger, { id: task.id, state: task.state, reason: (task as { reason?: string | null }).reason ?? null });
+      const heldTask = { id: task.id, state: 'held' as const, reason: (task as { reason?: string | null }).reason ?? null };
+      const preloaded = batch?.heldFacts?.get(task.id);
+      const cat = preloaded ? classifyHeldTaskFromFacts(heldTask, preloaded) : classifyHeldTask(ledger, heldTask);
       holdKind = cat === 'none' ? 'technical_blocked' : cat;
       attentionOwner = isOwnerActionableCategory(holdKind) ? 'owner' : 'none';
     } else if (task.state === 'ready') {
@@ -667,12 +674,20 @@ export function createTaskViews(options: TaskViewOptions) {
     const taskSum = summarize(task.id);
     const workSum = summarize(work.id);
     const childrenRows = all.filter(({ parent_id }) => parent_id === taskId);
-    const family = [task, work, ...childrenRows];
+    const family = work.id === task.id ? [task, ...childrenRows] : [task, work, ...childrenRows];
     const childLatestMeta = ledger.latestRunsMeta(family.map(row => row.id));
     const childBatch = batchPresentContext(family, childLatestMeta, runs.map(run => run.id));
     const reports = ledger.reportsOfRuns(childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []));
+    const taskView = { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum };
+    const workView = work.id === task.id ? taskView : { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: workSum };
+    const rawInputs = ledger.listInputs(taskId);
+    const modelView = ledger.taskModelSnapshot(task, rawInputs);
+    const hydratedInputs = hydrateTaskInputsWithOrigin(rawInputs, taskId, task.project_id, {
+      ledger: ledger as Ledger,
+      isMachineConnected: options.isMachineConnected,
+    });
     return {
-      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
+      task: taskView,
       review: reviewView(task),
       landable: landableOf(ledger, task),
       dispatch_info: dispatchInfoOf(task, runs),
@@ -683,7 +698,7 @@ export function createTaskViews(options: TaskViewOptions) {
         active_review_state: activeRev?.state ?? null,
       },
       summary: taskSum,
-      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: workSum },
+      work: workView,
       children: childrenRows.map((child) => {
         const childSum = summarize(child.id);
         const latestMeta = childLatestMeta.get(child.id);
@@ -694,27 +709,19 @@ export function createTaskViews(options: TaskViewOptions) {
         };
       }),
       runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
-      inputs: (() => {
-        const list = hydrateTaskInputsWithOrigin(ledger.listInputs(taskId), taskId, task.project_id, {
-        ledger: ledger as Ledger,
-        isMachineConnected: options.isMachineConnected,
-      });
-        const hasQueued = list.some((input) => input.state === 'queued');
-        const meta = hasQueued ? ledger.queuedInputMeta(taskId) : null;
-        return list.map((input) => {
-          if (input.state !== 'queued') return input;
-          const info = meta?.get(input.id);
-          return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? input.kind ?? 'followup' };
-        });
-      })(),
-      worker_model: ledger.workerModel(taskId),
-      worker_model_version: ledger.workerModelVersion(taskId),
-      queued_round: task.state === 'queued' ? ledger.workerPendingRound(taskId) : null,
+      inputs: hydratedInputs.map((input) => {
+        if (input.state !== 'queued') return input;
+        const info = modelView.queued_meta.get(input.id);
+        return { ...input, worker_model: info?.worker_model ?? null, kind: info?.kind ?? input.kind ?? 'followup' };
+      }),
+      worker_model: modelView.worker_model,
+      worker_model_version: modelView.worker_model_version,
+      queued_round: modelView.queued_round,
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),
       approvals: ledger.listApprovals(taskId).map((approval) => ({
         ...approval,
-        task_model_version: ledger.workerModelVersion(taskId),
+        task_model_version: modelView.worker_model_version,
         default_answers: approval.default_answers_json === null ? null : JSON.parse(approval.default_answers_json),
         questions: JSON.parse(approval.questions_json),
         answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),
