@@ -222,8 +222,8 @@ test('P1-2: selected main-agent and sub-lead capsule pending badges switch to hi
     }
     if (call.path.startsWith('/api/messages?')) return { messages: [], changes: {} };
     if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
-    if (call.path === '/api/approvals') {
-      return {
+    if (call.path.startsWith('/api/approvals?') || call.path === '/api/overview') {
+      return { has_more: false, next_cursor: null, counts: { waiting: 3 },
         approvals: [
           { id: 'ap-root-1', project_id: 'p-team', lead_id: null, task_id: 't-1', task_title: '窗口确认 1', task_state: 'waiting_person', state: 'open', mode: 'owner_only', questions: [] },
           { id: 'ap-root-2', project_id: 'p-team', lead_id: null, task_id: 't-2', task_title: '窗口确认 2', task_state: 'waiting_person', state: 'open', mode: 'owner_only', questions: [] },
@@ -246,6 +246,7 @@ test('P1-2: selected main-agent and sub-lead capsule pending badges switch to hi
 
   const mainTab = within(bar).getByRole('tab', { name: /主智能体/ });
   const leadTab = within(bar).getByRole('tab', { name: /发布总控分管/ });
+  await waitFor(() => expect(mainTab.querySelector('[data-slot="v1-lead-pending-badge"]')).toHaveTextContent('2'));
   const mainBadge = mainTab.querySelector<HTMLElement>('[data-slot="v1-lead-pending-badge"]')!;
   const leadBadge = leadTab.querySelector<HTMLElement>('[data-slot="v1-lead-pending-badge"]')!;
   expect(mainBadge).toHaveTextContent('2');
