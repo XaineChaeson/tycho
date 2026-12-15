@@ -122,13 +122,14 @@ test('the account chooser exposes only confirmed members, never a masked label, 
   add('team', 'codex', { quotaOwner: owner, planLabel: 'Team' });
   add('unknown', 'codex', { quotaOwner: owner });
   add('personal', 'claude', { organizationId: org, planLabel: 'Pro' });
+  add('second-person', 'claude', { organizationId: org, planLabel: 'Pro' });
   add('org-only', 'claude', { organizationId: org });
   add('unverified', 'claude', {});
   add('gateway', 'gemini', { quotaOwner: owner });
   const store = { list: () => ledger.listAccounts(), get: (id: string) => ledger.getAccount(id) };
   const candidates = () => projectRouterCandidates(ledger, store, projectId);
   const subscriptions = () => candidates().filter(c => c.subscription);
-  const groups = [['one', 'two'], ['other-tenant'], ['personal'], ['gateway']];
+  const groups = [['one', 'two'], ['other-tenant'], ['gateway']];
   assert.deepEqual(subscriptions().map(group => group.member_ids), groups);
   assert.deepEqual(subscriptionChoices(ledger).map(group => group.member_ids), groups);
   assert.notEqual(subscriptions()[0]!.name, subscriptions()[1]!.name);

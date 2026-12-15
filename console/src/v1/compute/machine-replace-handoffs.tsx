@@ -1,3 +1,4 @@
+import { useComputeCopy } from './copy';
 import { Link } from 'react-router';
 import { CheckCircle2, ExternalLink, ShieldAlert } from 'lucide-react';
 import type { MachineReplacementPreview, MachineScopeHandoffItem, PlacementHandoffItem } from '@shared/machine-replacement.ts';
@@ -275,4 +276,19 @@ export function MachineReplaceConfirmations({
       </div>
     </>
   );
+}
+
+export function ImpactSummary({ preview }: { preview: MachineReplacementPreview }) {
+  const copy = useComputeCopy();
+  const old = preview.old_registration;
+  const folders = preview.projects.flatMap(p => p.folder_sources);
+  return <section className="grid gap-1.5 leading-relaxed text-[var(--fg-secondary)]" data-replacement-impact>
+    <strong className="text-[var(--fg-primary)]">{copy('compute.workspace.impact', {
+      projects: preview.projects.length, folders: folders.length, defaults: folders.filter(s => s.is_default).length,
+    })}</strong>
+    <p>{copy('compute.workspace.local')} · {old.machine_logins.map(l => l.executor).join(' / ') || copy('compute.workspace.none')}</p>
+    <p>{copy('compute.workspace.work', { active: old.active_runs, reported: old.reported_runs, unknown: old.reported_unknown, unread: old.unread_runs })}</p>
+    {!preview.retire_old && old.kind === 'active' ? <p>{copy('compute.workspace.keep')}</p>
+      : old.kind === 'active' && !old.connected && <p>{copy('compute.workspace.offline')}</p>}
+  </section>;
 }
