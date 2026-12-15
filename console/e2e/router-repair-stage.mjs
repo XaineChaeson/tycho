@@ -142,7 +142,7 @@ async function serve() {
       host.nodes.report(machine, cmd.id, true, { turn_id: cmd.turn_id, started: true, pid: null });
     } else if (cmd.kind === 'lead_turn_status') {
       host.nodes.report(machine, cmd.id, true, {
-        turn_id: cmd.turn_id, state: 'completed', final_text: reply, session_ref: 'fixture-session',
+        turn_id: cmd.turn_id, state: 'completed', phased_reply: 1, final_text: reply, session_ref: 'fixture-session',
       });
     } else host.nodes.report(machine, cmd.id, false, 'Unexpected fixture command');
   }
