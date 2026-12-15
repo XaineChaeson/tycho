@@ -42,9 +42,11 @@ test('node version waits, exact destinations, restrictions and recovery', async 
       data.machines = ['edge-a', 'edge-b'].map((id, i) => ({
         id, host:id, uid: (mode === 'replaced' ? 'new-' : 'registered-') + id, note:null, logins:[], active_runs:i ? 0 : 2,
         node:{ connected:true, ephemeral:false, auto_update:mode === 'legacy' ? undefined : !i, reported_runs:i ? 0 : 2, reported_unknown:0,
+          release_check: !i && mode === 'blocked' ? 'ticket-a' : undefined,
           release:mode === 'legacy' ? null : {version: i ? '1.6.9' : '1.7.1', upgrade: i
             ? {target:'1.7.2',state:'failed',detail:'Error: /private token=secret'}
-            : {target:'1.7.2',state:'waiting',detail:'等 2 轮跑完后换到 1.7.2'}}},
+            : {target:'1.7.2',state:'waiting',detail:'待本机核实后换到 1.7.2', sample:{at:'2032-01-02T00:30:00Z', workers:2,
+              worker_gate:'receipt', unknown:0, unowned:0, leads:0, rescan:0, commands:0, sign_ins:0}}}},
       }));
       await route.fulfill({response,json:data});
     });
@@ -95,7 +97,7 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await expect(receipt).toContainText('等待节点升级');
     await expect(rail.getByText(/执行中 ·/)).toHaveCount(4);
     await expect(rail).not.toContainText('secret');
-    await expect(item).toContainText('等 2 轮结束');
+    await expect(item).toContainText('命令收讫待核实 · 执行中 2');
     await expect(rail.getByRole('link',{name:/edge-a/})).toHaveCount(3);
     await expect(rail.getByRole('link',{name:/edge-b/})).toHaveCount(2);
     await expect(rail).toContainText('固定目录');
@@ -119,8 +121,20 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     const destination = page.locator('[data-slot=node-version-destination]');
     await expect(destination).toContainText('edge-a');
     await readRegistration(destination.getByRole('button',{name:'重新核实版本'}));
-    await expect(destination).toContainText('等 2 轮结束');
+    await expect(destination).toContainText('命令收讫待核实 · 执行中 2');
+    const upgrade = page.locator('[data-link-target] [data-slot=machine-release]');
+    await upgrade.getByRole('button',{name:'立即升级'}).click();
+    const review = page.getByRole('dialog',{name:/升级.*edge-a/});
+    await expect(review).toContainText('1.7.1 → 1.7.2');
+    await review.getByRole('button',{name:'取消'}).click();
+    await expect(review).toBeHidden();
+    expect(reads.writes).toBe(0);
     await shot('machine');
+    mode = 'denied';
+    await destination.getByRole('button',{name:'重新核实版本'}).click();
+    await expect(page.getByText(/原机器登记已变化/)).toBeVisible();
+    await expect(upgrade).toHaveCount(0);
+    mode = 'blocked';
     await page.goto(chat);
     await readRegistration(rail.getByRole('link',{name:/edge-b/}).first());
     await expect(page.locator('[data-link-target]')).toHaveAttribute('data-machine-id','edge-b');

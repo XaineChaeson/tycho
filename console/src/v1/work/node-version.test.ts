@@ -22,6 +22,23 @@ test('recognizes the actual node report and only exposes nonzero counts', () => 
   expect(nodeVersion(m, '1.7.1', copy)).toMatchObject({ matched: false, reason: '节点离线，等重连核实' });
 });
 
+test('managed upgrade samples identify blockers without exposing commands or promising a switch', () => {
+  const m = reported('待本机核实后换到 1.7.2（命令 secret）');
+  const up = m.node.release!.upgrade!;
+  up.sample = { at: '2032-01-02T00:30:00Z', workers: 1, worker_gate: 'receipt', commands: 2,
+    command_kinds: ['secret'], unknown: 0, unowned: 0, sign_ins: 1, leads: 0, rescan: 0 };
+  expect(nodeVersion(m, '1.7.2', copy).reason).toBe('上次报告 · 命令收讫待核实 · 执行中 1 · 命令 2 · 登录 1');
+  expect(nodeVersion(m, '1.7.3', copy).reason).toBe('等待节点回报');
+  up.sample.worker_gate = 'evidence';
+  expect(nodeVersion(m, '1.7.2', copy).reason).toContain('独立看管待核实');
+  delete up.sample.worker_gate;
+  expect(nodeVersion(m, '1.7.2', copy).reason).toBe('上次报告 · 执行中 1 · 命令 2 · 登录 1');
+  up.sample.commands = -1;
+  expect(nodeVersion(m, '1.7.2', copy).reason).toBe('上次报告 · 等待节点回报');
+  up.state = 'failed';
+  expect(nodeVersion(m, '1.7.2', copy).reason).toBe('上次报告 · 升级失败');
+});
+
 test('legacy and untrusted reports never turn into progress or instructions', () => {
   const m = reported('/private/token=secret', '1.7.2', 'failed');
   m.id = '01ABCDEFGH0123456789ABCDEF';

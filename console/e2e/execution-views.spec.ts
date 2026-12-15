@@ -9,6 +9,7 @@ import axe from 'axe-core';
 import './mobile-dispatch-cases';
 import './execution-model-cases';
 import './output-wait-cases';
+import './node-version-wait-cases';
 
 
 async function checkAccessible(page: Page, selector: string) {

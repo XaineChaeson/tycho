@@ -6,7 +6,11 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
+[v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The foreground team view requests updates sooner. On phones, dispatch titles sit above quick actions. Long round selectors scroll horizontally, and task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
+
 [v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
+
+[Managed upgrades](https://xainechaeson.github.io/tycho/en/how/operate-host/#patch-171) can start while projects are busy. Independently supervised Workers continue through a host restart. Nodes update separately. Check interrupted inputs and committed actions in the original topic.
 
 [v1.7.0](https://xainechaeson.github.io/tycho/en/notes/releases/#v170) Chat and task inputs keep the selection you sent. Desktop 0.2.6 lets you authorize local execution separately from sign-in. Before upgrading from v1.6.5, [rehearse the ledger migration from 71 to 72](https://xainechaeson.github.io/tycho/en/how/operate-host/#step-system). Older hosts cannot open the new ledger.
 
@@ -42,7 +46,9 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
-After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
+Compare the client and target versions in Accounts & Machines → Machine Nodes. Supported managed clients with automatic updates enabled offer **Update now**. After a failed install, the next automatic attempt is due one check interval after the failure. Resolve any errors before using **Retry update**. The original queue resumes when the target client checks in.
+
+After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
 
 On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 
@@ -84,7 +90,7 @@ Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/e
 | A lead’s message is unverified after ledger writes resume | Each lead can take the next message while the project router is busy. Tycho won’t replay the interrupted message automatically. Check the original chat for committed actions. |
 | Work still waiting after a restart | The host checks machines, pools and lead processes separately. Other projects can use available capacity. An unconfirmed start still occupies a slot. Check the original task timeline before taking action. |
 | Check progress and files in chat | Open the companion and choose **Live Threads** or **Recent files**. On touchscreens, tap the bell beside a task to snooze it. Use the arrow keys on a tab. From file search, press Ctrl+K to open the command palette and Esc to return to your query. During text composition, Esc keeps the current window open and preserves your previous text. |
-| Check runtime and waits | Execution & Models shows the effective login and working directory. Live Threads shows scheduled wakes with local time, UTC offset and reason. For upgrade and output capacity waits, select the machine name or its action to check the node’s version, progress or capacity. Select the title to open the original task. Check queued tasks for resource limits and owner requests for decisions. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
+| Check runtime and waits | Execution & Models shows the effective login and working directory. Live Threads shows scheduled wakes with local time, UTC offset and reason. For upgrade and output capacity waits, select the machine name or its action to check the node’s version, progress or capacity. Select the title to open the original task. Opening a machine reads its status. Confirm on that row to check early or retry an update. Check queued tasks for resource limits and owner requests for decisions. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
 | Route a task | Ask the project lead to list permitted logins, expand their models and efforts, and pass the chosen account names to the task in fallback order. If a model shows **Pick effort**, choose an effort to save both together. On phones, the close button stays in view as you scroll. Close without choosing to keep your previous choice. A login may appear more than once. The host uses the first entry compatible with the chosen model, effort and target machine, then checks that entry again before launch. Tasks without a route keep the global slot order and optional executor preference. |
 | Reuse a dispatch preset | The lead can look up saved names with `get_dispatch_policy`. The Console editor has been removed. Old bookmarks open Advanced parameters. |
 | Check who is handling work | After a lead changes elsewhere, visible Chat, Threads and agent settings pages refresh the team on the first relevant notification. If a refresh is already underway, the page groups that notification with later changes for a follow-up read. The Host counts work once per lead in each response and checks permissions again when deciding which tools are available. |

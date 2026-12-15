@@ -1,5 +1,5 @@
-// Node release progress is an untrusted, free-text report. Extract only known facts
-// from the current target, never executable output or the task's previous assignment.
+// Only display known facts for this target. Older hosts retain just the detail.
+import type { NodeReleaseReport } from '@shared/node-protocol.ts';
 import type { Machine, Task } from '@/lib/types';
 import type { WorkCopyFn } from './thread-lifecycle';
 import { machineName, publicWaitText } from './task-wait';
@@ -8,11 +8,25 @@ function version(value: unknown) {
   return typeof value === 'string' && /^v?\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value) ? value : null;
 }
 
-function progress(detail: string, target: string, failed: boolean, copy: WorkCopyFn) {
-  if (failed) {
+const labels = ['version.workers', 'version.unknownRuns', 'version.leads', 'version.rescan',
+  'version.cmd', 'version.auth', 'version.unowned'] as const;
+
+function progress({ detail, target, state: status, sample }: NonNullable<NodeReleaseReport['upgrade']>, copy: WorkCopyFn) {
+  if (status === 'failed') {
     if (detail === '主机没有可下发的发布包') return copy('version.missing'); // i18n-ignore
     if (detail === '客户端从源码目录运行，不会自己换版本') return copy('version.source'); // i18n-ignore
     return copy('version.failed');
+  }
+  if (sample) {
+    const { workers, unknown, leads, rescan, commands, sign_ins, unowned, worker_gate } = sample;
+    const values = [workers, unknown, leads, rescan, commands, sign_ins, unowned];
+    if (typeof sample.at !== 'string' || !Number.isFinite(Date.parse(sample.at)) ||
+      !values.every(n => Number.isSafeInteger(n) && n >= 0)) return copy('version.check');
+    const counts = labels.flatMap((key, i) => values[i]! > 0 ? [copy(key, { n: values[i]! })] : []);
+    if (workers && worker_gate === 'receipt') counts.unshift(copy('version.receipt'));
+    if (workers && worker_gate === 'evidence') counts.unshift(copy('version.evidence'));
+    if (workers && worker_gate === 'local') counts[0] = copy('version.runs', { count: workers });
+    return counts.join(' · ') || copy('version.check');
   }
   if (detail === '等机器上的登录结束') return copy('version.login'); // i18n-ignore
   if (detail === '等手头的命令做完') return copy('version.commands'); // i18n-ignore
@@ -23,8 +37,6 @@ function progress(detail: string, target: string, failed: boolean, copy: WorkCop
   if (detail === '现在换到 ' + target) return copy('version.switch'); // i18n-ignore
   const busy = /^(现在|等待空闲后)换到 ([^（]+)（活 Worker (\d+)，本机待核实 (\d+)，分管 (\d+)，待重扫 (\d+)，命令 (\d+)，登录 (\d+)；归属待核实 (\d+)）(?: · [\dT:.Z-]+)?$/.exec(detail); // i18n-ignore
   if (busy?.[2] !== target) return copy('version.check');
-  const labels = ['version.workers', 'version.unknownRuns', 'version.leads', 'version.rescan',
-    'version.cmd', 'version.auth', 'version.unowned'] as const;
   const counts = labels.flatMap((key, i) => {
     const n = Number(busy[i + 3]);
     return n > 0 && Number.isSafeInteger(n) ? [copy(key, { n })] : [];
@@ -46,7 +58,7 @@ export function nodeVersion(machine: Machine, host: string | null | undefined, c
     : connected === false ? copy('version.offline')
     : !current || !target ? copy('version.legacy')
     : up?.target === target && (up.state === 'waiting' || up.state === 'failed') && typeof up.detail === 'string'
-      ? [copy('version.last'), progress(up.detail, target, up.state === 'failed', copy)].join(' · ')
+      ? [copy('version.last'), progress(up, copy)].join(' · ')
       : copy(auto === false ? 'version.manual' : 'version.check');
   return { name, pair, mode, reason, matched };
 }
