@@ -5,6 +5,14 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-172"></span>
+
+## Upgrade from v1.7.1 to v1.7.2
+
+Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same. No migration is needed. Pause intake, drain active work, reconcile installation and run receipts, and back up the program and full data directory. Verify the official archive’s SHA-256 before upgrading. Compare `tycho version` with `tycho status`, reload the console and check an existing session, past runs and a new follow-up.
+
+Before returning to v1.7.1, drain work again, stop the host and confirm the related processes have exited. Save a separate copy of the current data directory and reconcile installation and run receipts. Switch back to the old program and start it once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. If records differ, preserve both copies and reconcile them first.
+
 <span id="patch-171"></span>
 
 ## Upgrade from v1.7.0 to v1.7.1
