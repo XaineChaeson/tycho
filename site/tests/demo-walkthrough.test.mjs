@@ -73,6 +73,10 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));
+      await page.setViewportSize(viewport);
       assert.equal(await page.getByRole('button', { name: /并入列表|Merge into list/ }).count(), 0);
       assert.equal(await page.locator('[data-slot="v1-topbar"] [data-scope-option="all"]').getAttribute('aria-pressed'), 'true');
       await page.getByRole('tab', { name: en ? 'Dispatch graph' : '派发图', exact: true }).click();

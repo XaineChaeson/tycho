@@ -5,6 +5,30 @@
 
 .execution-lanes-scroll {
   overscroll-behavior: contain;
+  /* Only mounted lanes can snap. Mandatory snapping would trap long virtual scrolls. */
+  scroll-snap-type: y proximity;
+}
+
+@media (pointer: coarse), (max-width: 540px) {
+  .execution-lanes > header button,
+  .execution-lanes .execution-lane-row .lane-label {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+
+  /* Extend the hit area without changing the time scale or crossing adjacent rounds. */
+  .execution-round-btn::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+    height: 40px;
+    width: 100%;
+  }
+
+  .execution-round-btn:only-of-type::after {
+    min-width: 40px;
+  }
 }
 
 .execution-lanes-body {
@@ -31,6 +55,7 @@
 }
 
 .execution-lane-row {
+  scroll-snap-align: start;
   min-height: max(var(--lane-h), 52px);
 }
 
