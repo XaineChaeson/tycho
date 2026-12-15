@@ -19,6 +19,8 @@ Desktop reuses one verified node for the same OS user and Host address. A standa
 
 **Unlink this computer** keeps Desktop signed in. Revoking a device in System ends linked sessions and invalidates Desktop-managed node credentials. Verified independent CLI nodes keep running. Recheck older links in the updated app or unlink first if ownership is uncertain. A revoked installation must be explicitly reset and paired again.
 
+When two computers share a topic, “this computer” refers to the sender of each message. Restarting Desktop or signing in again cannot restore a revoked link. Earlier requests from that device will not move to the other computer.
+
 <span id="step-mobile"></span>
 
 ## Read and quote a live reply

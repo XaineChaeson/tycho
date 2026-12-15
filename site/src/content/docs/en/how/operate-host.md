@@ -83,6 +83,8 @@ Check the release notes and pre-upgrade backup before updating in System. After 
 
 Use Desktop 0.2.8 with a Host that verifies node proofs. Update the Host first. When preparing a managed node on macOS, Desktop checks `node/bin/node` under the installation prefix, then the older `node/node` location and PATH for a compatible version. Ledger v72 and node protocol 7 stay unchanged. The CLI defaults to `~/.tycho/host`. If the service uses `--data-dir` or a custom `TYCHO_DATA`, give the desktop process the same `TYCHO_DATA`. A graphical launcher may not inherit terminal settings. Match scheme, hostname and port. Verify aliases or migrated addresses before reconnecting. Choose **Check again** before attempting another join.
 
+In an isolated upgrade test, use two independent nodes. Send local tasks from A, B and A in order. Match each request to its original registration, one execution marker and one receipt. Revoke A, exit Desktop completely and restart with the same profile. Check that A stays unlinked, no node is added and B receives only its own tasks. Both independent CLI nodes should stay online.
+
 **Switching between v1.6.2 and v1.6.3**
 
 1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.
