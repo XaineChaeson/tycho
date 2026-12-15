@@ -1,4 +1,4 @@
-// Guards against deleting after revocation, and retries evicting the last rollback for an older program.
+// Unknown external delivery, revocation and retries must never evict a recovery point.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -77,6 +77,31 @@ test('40 GiB model: capacity can expose a shortfall but never consume protected 
   assert.equal(8 * g - available, 2 * g);
   assert.equal(rotationBudget(5 * g, 0, null).excess, null);
   assert.throws(() => rotationBudget(g, 2 * g, 0));
+});
+
+test('no hold and an empty outbox do not prove that a daily copy finished syncing', linux, async t => {
+  const { f, run, file } = daily(t);
+  await run(1);
+  const before = sha(file);
+  await run(16);
+  assert.ok(existsSync(file), '外部同步未知，日备必须原位保留');
+  assert.equal(sha(file), before);
+  assert.ok(!audit(f.dir).some(e => e.action === 'plan' || e.action === 'removed'));
+});
+
+test('a successful installer handoff does not settle external delivery of an upgrade copy', linux, async t => {
+  const { dir } = fixture(t);
+  const publish = () => createPreUpgradeLedgerBackup(dir, '1.7.0', () => true);
+  const first = await publish();
+  const before = sha(first);
+  settled(dir, first, 0);
+  const next = await publish();
+  settled(dir, next, 1);
+  await publish();
+  await publish();
+  assert.ok(existsSync(first), '外部交付未知，升级副本必须原位保留');
+  assert.equal(sha(first), before);
+  assert.ok(!audit(dir).some(e => e.action === 'plan' || e.action === 'removed'));
 });
 
 test('the hold reports a byte estimate and the comparison command cannot apply it', linux, async t => {
