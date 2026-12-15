@@ -199,37 +199,3 @@ jobs:
         run: |
           . ./scripts/ci-windows-test.ps1
           npm test -- tests/desktop-device-binding.test.ts tests/message-origin-routing.test.ts tests/desktop-origin-security-contracts.test.ts tests/origin-dispatch-governance.test.ts tests/machine-retirement-desktop.test.ts
-  dispatch-measure:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: |
-          git log -1 --format='%H %T %P'
-          npm --prefix console ci
-          (cd console && npx --no-install playwright install chromium)
-          for pair in ref-a:55be13766ed0193323fb9b174583b35bed7553e6 ref-b:0ccfbbb55de05e72a5ee27a84fc4d98e31ff3400; do
-            dir=${pair%:*}
-            mkdir "$dir"
-            git archive "${pair#*:}" | tar -C "$dir" -xf -
-            ln -s "$PWD/console/node_modules" "$dir/console/node_modules"
-            (cd "$dir/console" && node_modules/.bin/vite build > /dev/null)
-          done
-          (cd console && node_modules/.bin/vite build > /dev/null)
-      - working-directory: console
-        run: bash ../scripts/ci-loopback.sh node e2e/dense-measure.mjs
-      - working-directory: console
-        run: bash ../scripts/ci-loopback.sh npx --no-install playwright test e2e/virtual-flow.spec.ts
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dense-dispatch
-          path: console/dense-results
-          retention-days: 3
-

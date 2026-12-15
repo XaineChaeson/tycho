@@ -88,7 +88,8 @@ try {
     ledgerInit.queueTask(id, USER);
     if (i === 0) firstAttnId = id;
     const t = now - (i + 2) * MIN;
-    if (i < 4) {
+    // Keep more than 50 lanes inside the one-hour zoom, even before the SSE insertion.
+    if (i < 52) {
       const run = ledgerInit.createRun(id, {
         login,
         machine,
@@ -517,7 +518,7 @@ test('real-Edge VirtualFlowRows audit: multi-section shared scroll, dynamic heig
     expect(activeAfterEsc).toBe(activeBeforeOpen);
 
     // -------------------------------------------------------------------------
-    // 6. Swimlanes (>140 rows) virtualization + real page.goBack() / page.goForward() + filter & focus restore
+    // 6. Swimlanes virtualization + real page.goBack() / page.goForward() + filter & focus restore
     // -------------------------------------------------------------------------
     await page.goto(`${stage.url}/#/dispatch?view=timeline&agent=${stage.projectId}&window=48h`);
     const laneScrollSel = '[data-slot="v1-timeline-panel"] .overflow-auto';
@@ -527,8 +528,11 @@ test('real-Edge VirtualFlowRows audit: multi-section shared scroll, dynamic heig
     expect(initialMountedLanes).toBeLessThan(45);
 
     const laneMaxScroll = await page.locator(laneScrollSel).evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(laneMaxScroll).toBeGreaterThan(1000);
     for (const frac of [0.5, 1, 0]) {
       await page.locator(laneScrollSel).evaluate((el, y) => { el.scrollTop = y; }, Math.round(laneMaxScroll * frac));
+      if (frac === 1) await expect(page.locator('.execution-lane-row').last()).toBeInViewport({ ratio: 0.95 });
+      if (frac === 0) await expect(page.locator('.execution-lane-row').first()).toBeInViewport({ ratio: 0.95 });
       await expect.poll(async () => (await probeViewportGeometry(page, laneScrollSel, '.execution-lane-row')).ok).toBe(true);
       const lp = await probeViewportGeometry(page, laneScrollSel, '.execution-lane-row');
       expect(lp.overlaps).toEqual([]);
