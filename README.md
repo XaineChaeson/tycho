@@ -6,6 +6,8 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
+[v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
+
 [v1.7.0](https://xainechaeson.github.io/tycho/en/notes/releases/#v170) Chat and task inputs keep the selection you sent. Desktop 0.2.6 lets you authorize local execution separately from sign-in. Before upgrading from v1.6.5, [rehearse the ledger migration from 71 to 72](https://xainechaeson.github.io/tycho/en/how/operate-host/#step-system). Older hosts cannot open the new ledger.
 
 Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
