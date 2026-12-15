@@ -36,10 +36,29 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSy
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runGitProcess } from '../service/git-process.ts';
-import { isAlive, processStart } from '../service/lock.ts';
+import { processStart } from '../service/lock.ts';
 import { WorkspaceError, safeWorkspaceKey, checkManagedTree, linkedAdmin, recoverBranch, type ManagedContext,
   type RepoLayout, type MetaRecord, type GitAnswer } from './workspace-continuation.ts';
 export { WorkspaceError, safeWorkspaceKey, type WorkspaceErrorCode } from './workspace-continuation.ts';
+import {
+  claimLease,
+  cleanupDeadLeaseTemps,
+  holdsLeaseRecord,
+  inspectLockFile,
+  LEASES_DIR_NAME,
+  leasePathOf,
+  leaseStaleReason,
+  parseLease,
+  pruneStaleLeaseFile,
+  readLeaseFile,
+  RECORD_SUFFIX,
+  releaseLeaseFile,
+  REMOVE_RETRY_DELAYS_MS,
+  removeFileQuietly,
+  TRANSIENT_REMOVE_CODES,
+  withRepoLock,
+  type LeaseRecord,
+} from './worktree-lock.ts';
 import { shownGitWords } from './source.ts';
 
 // A Git command on a cold disk and a worktree of a large repository can take a while; past this
@@ -50,12 +69,10 @@ const GIT_SAID_MAX = 8 * 1024 * 1024;
 
 const WORKTREES_DIR_NAME = 'tycho-worktrees';
 const META_DIR_NAME = '.meta';
-const LEASES_DIR_NAME = '.leases';
 // The metadata lock is named after the repository, not after the worktrees root: two callers that
 // keep the workspaces in two different places still write into the one `.git` below, and one lock
 // per canonical repository is what serializes them.
 const LOCK_FILE_NAME = 'tycho-worktrees.lock';
-const RECORD_SUFFIX = '.json';
 
 // The branch a thread's commits live on. A name of this program's own, so nothing the machine's
 // Git configuration says is taken as the branch to work on.
@@ -77,20 +94,6 @@ const GIT_REDIRECT_VARIABLES = new Set([
 
 // The default lifetime for time-limited claims.
 const DEFAULT_LEASE_TTL_MS = 24 * 60 * 60_000;
-
-// Legacy lock records had only a PID and a 12-command timeout. New holders
-// include process birth evidence so a long verification cannot be preempted.
-const LOCK_WAIT_MS = 5 * 60_000;
-const LOCK_STALE_MS = 12 * GIT_TIMEOUT_MS + 60_000;
-const LOCK_POLL_MS = 25;
-
-// A workspace about to be claimed is not a moment: the lease is written before the worktree is
-// made, so a lock file left by a crashed claim is taken over on the next attempt.
-const LEASE_CLAIM_ATTEMPTS = 3;
-
-// Windows lets go of a directory a moment after the last handle closes; a removal that meets that
-// moment waits and tries again rather than failing a caller that did nothing wrong.
-const REMOVE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
 
 // What one thread asks for. `repoRoot` is any path in the repository (the top-level is resolved
 // through Git); `key` is the thread's identity, normalized as a directory and branch name;
@@ -175,22 +178,6 @@ export interface ReleaseResult {
   head: string | null;
 }
 
-// The claim as its file holds it: the on-disk shape, written only by `claimLease` and read back
-// through the inspection types. Nothing outside this module reads or writes it. `pid_start` is
-// the moment the system says the holding process began, as text that only compares with itself
-// (`service/lock.ts`): a pid alone names another process once the first has died.
-interface LeaseRecord {
-  managed?: boolean;
-  workspace_key: string;
-  lease_id: string;
-  owner: string | null;
-  pid: number;
-  pid_start: string | null;
-  generation: number;
-  acquired_at: number;
-  expires_at: number;
-}
-
 export interface LeaseInspection {
   leaseId: string;
   owner: string | null;
@@ -254,7 +241,7 @@ export interface PruneResult {
 const branchNameOf = (key: string): string => `${BRANCH_PREFIX}${key}`;
 
 const metaFileOf = (root: string, key: string): string => join(root, META_DIR_NAME, `${key}${RECORD_SUFFIX}`);
-const leaseFileOf = (root: string, key: string): string => join(root, LEASES_DIR_NAME, `${key}${RECORD_SUFFIX}`);
+const leaseFileOf = leasePathOf;
 
 // A path as the file system finally names it, with links and junctions on the way followed. Two
 // spellings of one directory must compare equal, or two threads would take the same workspace for
@@ -285,24 +272,6 @@ const lstatIfAny = (path: string): ReturnType<typeof lstatSync> | undefined => {
     return undefined;
   }
 };
-
-// One file away, waiting out the moment Windows keeps a just-written or just-scanned file.
-// True when the file is gone afterwards — removed here, or not there at all — and false when it
-// would not go; a caller that cares reads the state again rather than being told by an exception.
-async function removeFileQuietly(path: string): Promise<boolean> {
-  for (const delay of [0, ...REMOVE_RETRY_DELAYS_MS]) {
-    if (delay > 0) await sleep(delay);
-    try {
-      unlinkSync(path);
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return true;
-      if (!TRANSIENT_REMOVE_CODES.has(code ?? '')) return false;
-    }
-  }
-  return false;
-}
 
 // The environment the workspace commands run in: the variables that would redirect Git to
 // another repository, index or object store taken out, and no terminal question ever asked.
@@ -384,194 +353,19 @@ async function resolveRepo(repoRoot: string, worktreesRoot?: string): Promise<Re
   return { repoRoot: canonicalRoot, commonDir, worktreesRoot: root, lockPath: join(commonDir, LOCK_FILE_NAME) };
 }
 
-interface LockRecord {
-  start?: string | null;
-  token: string;
-  pid: number;
-  at: number;
-}
-
-function parseLock(text: string): LockRecord | null {
-  let held: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-    held = value as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (typeof held.token !== 'string' || typeof held.pid !== 'number' || typeof held.at !== 'number') return null;
-  if (held.start !== undefined && held.start !== null && typeof held.start !== 'string') return null;
-  return { token: held.token, pid: held.pid, at: held.at, start: held.start };
-}
-
-const readLock = (path: string): LockRecord | null => {
-  const text = readFileText(path);
-  return text === null ? null : parseLock(text);
-};
-
-function lockIsStale(held: LockRecord, now: number): boolean {
-  if (!Number.isSafeInteger(held.pid) || held.pid < 1) return false;
-  if (!isAlive(held.pid)) return true;
-  if (held.start === undefined) return now - held.at >= LOCK_STALE_MS;
-  const start = held.start && processStart(held.pid);
-  return !!start && start !== held.start;
-}
-
-// The metadata lock: one per canonical repository, held across the Git commands of one workspace
-// write. Two that saw the same stale lock may both create one; only the one whose token is in the
-// file holds it, and the other finds out by reading it back.
-async function withRepoLock<T>(layout: RepoLayout, work: () => Promise<T>): Promise<T> {
-  const lockPath = layout.lockPath;
-  const token = `${process.pid}:${Date.now()}:${randomUUID()}`;
-  const started = Date.now();
-  const start = processStart(process.pid) ?? null;
-  for (;;) {
-    let taken = false;
-    try {
-      writeFileSync(lockPath, `${JSON.stringify({ token, pid: process.pid, start, at: Date.now() })}\n`, { flag: 'wx', mode: 0o600 });
-      taken = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    if (taken) {
-      if (readLock(lockPath)?.token === token) break;
-      await sleep(LOCK_POLL_MS);
-      continue;
-    }
-    const now = Date.now();
-    const text = readFileText(lockPath);
-    const held = text === null ? null : parseLock(text);
-    // An exclusive creator may not yet have finished writing its record.
-    if (text !== null && held && lockIsStale(held, now)) {
-      await removeClaimIfUnchanged(lockPath, text);
-      continue;
-    }
-    if (now - started >= LOCK_WAIT_MS) {
-      throw new WorkspaceError('WORKSPACE_LOCK_TIMEOUT', `${layout.repoRoot} 的 worktree 元数据锁等了 ${Math.round((now - started) / 1000)} 秒还没空出来（持有者 pid ${held?.pid ?? '未知'}）：这一轮的 workspace 没有建`, { repoRoot: layout.repoRoot, lock: lockPath, holder: held });
-    }
-    await sleep(LOCK_POLL_MS);
-  }
-  try {
-    return await work();
-  } finally {
-    const held = readLock(lockPath);
-    if (held?.token === token) await removeFileQuietly(lockPath);
-  }
-}
-
 // The bytes of one small JSON record of this module's own, or null when it cannot be read.
 function readJson(path: string): Record<string, unknown> | null {
-  const text = readFileText(path);
-  if (text === null) return null;
   try {
-    const value: unknown = JSON.parse(text);
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
-function readFileText(path: string): string | null {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-// A claim as its bytes hold it, or null when the bytes are not one this module wrote.
-function parseLease(text: string): LeaseRecord | null {
-  let held: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-    held = value as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const key = held.workspace_key;
-  const leaseId = held.lease_id;
-  const pid = held.pid;
-  const expires = held.expires_at;
-  const acquired = held.acquired_at;
-  if (typeof key !== 'string' || key === '' || typeof leaseId !== 'string' || leaseId === '') return null;
-  if (!Number.isSafeInteger(pid) || (pid as number) <= 0) return null;
-  if (typeof expires !== 'number' || typeof acquired !== 'number') return null;
-  return {
-    workspace_key: key,
-    managed: held.managed === true,
-    lease_id: leaseId,
-    owner: typeof held.owner === 'string' ? held.owner : null,
-    pid: pid as number,
-    pid_start: typeof held.pid_start === 'string' ? held.pid_start : null,
-    generation: Number.isSafeInteger(held.generation) ? (held.generation as number) : 0,
-    acquired_at: acquired,
-    expires_at: expires,
-  };
-}
-
-const readLeaseFile = (path: string): LeaseRecord | null => {
-  const text = readFileText(path);
-  return text === null ? null : parseLease(text);
-};
-
-// Take one claim file away only while it still holds what was read: a claim written under us in
-// the meantime is its holder's, not a stale one for whoever is looking to take.
-async function removeClaimIfUnchanged(path: string, text: string): Promise<boolean> {
-  if (readFileText(path) !== text) return false;
-  return removeFileQuietly(path);
-}
-
-// Why this claim is no longer active, or null while it still is. Only what can be proven counts:
-// the claim has run out, the process that holds it is gone, or the process wearing its pid is a
-// different one (a pid the system handed on after the holder died).
-function leaseStaleReason(record: LeaseRecord, now: number): 'expired' | 'dead-process' | 'reused-pid' | null {
-  if (!record.managed && record.expires_at <= now) return 'expired';
-  if (!isAlive(record.pid)) return 'dead-process';
-  if (record.pid_start !== null) {
-    const started = processStart(record.pid);
-    if (started !== undefined && started !== record.pid_start) return 'reused-pid';
-  }
-  return null;
-}
-
-function writeLeaseFile(path: string, record: LeaseRecord): void {
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-}
-
-// One workspace claim, in a loop: the atomic create either takes the name or finds somebody
-// else's claim there.
-async function claimLease(layout: RepoLayout, key: string, record: LeaseRecord): Promise<void> {
-  const path = leaseFileOf(layout.worktreesRoot, key);
-  mkdirSync(join(layout.worktreesRoot, LEASES_DIR_NAME), { recursive: true });
-  for (let attempt = 0; attempt < LEASE_CLAIM_ATTEMPTS; attempt += 1) {
-    try {
-      writeLeaseFile(path, record);
-      // The name is only ours if the file still holds this claim: a holder that took it between
-      // the write and this look is the holder, not us.
-      if (holdsLease(layout, key, record.lease_id)) return;
-      continue;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    const text = readFileText(path);
-    if (text === null) continue;
-    const held = parseLease(text);
-    if (held === null || held.workspace_key !== key || !lstatIfAny(path)?.isFile()) throw new WorkspaceError('WORKSPACE_BUSY', `工作区 ${key} 的租约无法核实，保留现场`);
-    if (leaseStaleReason(held, Date.now()) !== null) {
-      await removeClaimIfUnchanged(path, text);
-      continue;
-    }
-    throw new WorkspaceError('WORKSPACE_BUSY', `工作区 ${key} 已经有一个还在生效的执行租约（租约 ${held.lease_id}，pid ${held.pid}，到期 ${new Date(held.expires_at).toISOString()}）：同一个工作区不会同时开两份`, { key, dir: join(layout.worktreesRoot, key), held });
-  }
-  throw new WorkspaceError('WORKSPACE_BUSY', `工作区 ${key} 的执行租约一直被别人占着，没能取到：同一个工作区不会同时开两份`, { key, dir: join(layout.worktreesRoot, key) });
-}
-
 // Whether the claim this process just wrote is still the one in the file.
 function holdsLease(layout: RepoLayout, key: string, leaseId: string): boolean {
-  const record = readLeaseFile(leaseFileOf(layout.worktreesRoot, key));
-  return record?.workspace_key === key && record.lease_id === leaseId;
+  return holdsLeaseRecord(leaseFileOf(layout.worktreesRoot, key), key, leaseId);
 }
 
 function readMeta(layout: RepoLayout, key: string): MetaRecord | null {
@@ -599,9 +393,17 @@ function readMeta(layout: RepoLayout, key: string): MetaRecord | null {
 function writeMeta(layout: RepoLayout, key: string, meta: MetaRecord): void {
   const path = metaFileOf(layout.worktreesRoot, key);
   mkdirSync(join(layout.worktreesRoot, META_DIR_NAME), { recursive: true });
-  const tmp = path + '.' + randomUUID();
-  writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`, { flag: 'wx', mode: 0o600, flush: true });
-  renameSync(tmp, path);
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`, { flag: 'wx', mode: 0o600, flush: true });
+    renameSync(tmp, path);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      try { unlinkSync(tmp); } catch { /* ignore cleanup error */ }
+    }
+  }
 }
 
 interface WorktreeIdentity {
@@ -681,8 +483,6 @@ async function removeEntry(path: string, retries = REMOVE_RETRY_DELAYS_MS): Prom
   }
   await retried(() => unlinkSync(path), path, retries);
 }
-
-const TRANSIENT_REMOVE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EMFILE']);
 
 async function retried(step: () => void, path: string, retries: readonly number[]): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
@@ -978,9 +778,9 @@ export async function acquireWorkspace(binding: WorkspaceBinding, lease: Workspa
       reused: ensured.reused,
     };
   } catch (error) {
-    // The claim was taken and the workspace was not: the claim goes back, so the next attempt is
-    // not refused for a workspace this one never got.
-    if (holdsLease(layout, key, leaseId)) await removeFileQuietly(leaseFileOf(layout.worktreesRoot, key));
+    // The claim was taken and the workspace was not: release strictly under the shared guard and
+    // re-verify lease identity on every retry so a concurrent takeover is never deleted.
+    await releaseLeaseFile(leaseFileOf(layout.worktreesRoot, key), key, leaseId);
     throw error;
   }
 }
@@ -999,7 +799,8 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
   const dir = join(layout.worktreesRoot, key);
   const branch = branchNameOf(key);
   const leasePath = leaseFileOf(layout.worktreesRoot, key);
-  const leaseText = readFileText(leasePath);
+  const leaseObs = inspectLockFile(leasePath);
+  const leaseText = leaseObs.kind === 'text' ? leaseObs.text : null;
   const held = leaseText === null ? null : parseLease(leaseText);
   if (held === null || held.workspace_key !== key || held.lease_id !== lease.leaseId) {
     throw new WorkspaceError('LEASE_MISMATCH', `工作区 ${key} 上没有这一份执行租约（${lease.leaseId}）：不释放别人的租约，也不假装释放过`, { key, dir, leaseId: lease.leaseId, held: held?.lease_id ?? null });
@@ -1035,8 +836,7 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
       }
       await removeFileQuietly(metaFileOf(layout.worktreesRoot, key));
     } finally {
-      if (leaseText === null) await removeFileQuietly(leasePath);
-      else await removeClaimIfUnchanged(leasePath, leaseText);
+      await releaseLeaseFile(leasePath, key, lease.leaseId);
     }
     return { key, repoRoot: layout.repoRoot, dir, branch, leaseId: lease.leaseId, released: true, mode, worktree: exists ? 'removed' : 'absent', dirty, head };
   }
@@ -1053,8 +853,7 @@ export async function releaseWorkspace(lease: WorkspaceLeaseRef, options: Releas
       writeMeta(layout, key, { ...meta, switched, head: identity.head, updated_at: Date.now() });
     });
   }
-  if (leaseText === null) await removeFileQuietly(leasePath);
-  else await removeClaimIfUnchanged(leasePath, leaseText);
+  await releaseLeaseFile(leasePath, key, lease.leaseId);
   return { key, repoRoot: layout.repoRoot, dir, branch, leaseId: lease.leaseId, released: true, mode, worktree: exists ? 'kept' : 'absent', dirty, head };
 }
 
@@ -1117,6 +916,7 @@ export async function pruneStaleLeases(repoRoot: string, options: PruneOptions =
     root = resolve(options.worktreesRoot);
   }
   const leasesDir = join(root, LEASES_DIR_NAME);
+  cleanupDeadLeaseTemps(leasesDir);
   let names: string[];
   try {
     names = readdirSync(leasesDir).filter((name) => name.endsWith(RECORD_SUFFIX));
@@ -1130,30 +930,23 @@ export async function pruneStaleLeases(repoRoot: string, options: PruneOptions =
   for (const name of names) {
     const path = join(leasesDir, name);
     const key = name.slice(0, -RECORD_SUFFIX.length);
-    const text = readFileText(path);
-    if (text === null) continue;
-    const record = parseLease(text);
-    if (record === null || record.workspace_key !== key) {
+    const result = await pruneStaleLeaseFile(path, key, now);
+    if (result.outcome === 'missing') continue;
+    if (result.outcome === 'unreadable') {
       unreadable.push(key);
       kept += 1;
       continue;
     }
-    const reason = leaseStaleReason(record, now);
-    if (reason === null) {
-      kept += 1;
-      continue;
-    }
-    const removed = await removeClaimIfUnchanged(path, text);
-    if (!removed) {
+    if (result.outcome === 'kept') {
       kept += 1;
       continue;
     }
     pruned.push({
       key,
-      leaseId: record.lease_id,
-      pid: record.pid,
-      expiresAt: record.expires_at,
-      reason,
+      leaseId: result.record.lease_id,
+      pid: result.record.pid,
+      expiresAt: result.record.expires_at,
+      reason: result.reason,
     });
   }
   return { root, scanned: names.length, kept, pruned, unreadable };

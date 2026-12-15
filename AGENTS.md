@@ -33,7 +33,7 @@
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- 派发与线程共用三视图、`execution-tasks.ts` 单次筛选定序与流式虚拟滚动，按父子复核连线，任务详情历史轮次批量投影放置与报告且零跨请求缓存，撤权与切作用域清缓存及快捷确认窗并保留 WP1 续跑版本校验。列表按首份正式数据定序，仍有旧行可读时才暂存新项。结束后按项目保留近期和置顶，额外暖线程批量核实。规则和唤醒归「定时」。按智能体、分管和话题存草稿，主聊、侧问和任务分存阅读位置。历史话题可逆关联，不改归属。书签、快捷额度与机器恢复见上文控制台设计。类型检查含未用变量和参数。
+- [派发和线程](docs/design/console.md#列表阅读顺序与三视图共享管线)共用三视图，撤权或切范围清缓存和确认窗。聊天按项目和负责人（主智能体用 root）读全待答，限读历史。失败不报空，撤权清卡，与收件箱同分类、逐卡共锁。「历史对话」关联可撤，不改归属。
 - **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -119,7 +119,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 | `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
 | `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
 | `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
-| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与可选 workspace.json 备源，thread-worktree.ts 持租约。保留旧检出，复核独立克隆销毁取源凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与 workspace.json 备源，thread-worktree.ts 与 exclusive-file.ts/worktree-lock*.ts 临时文件落盘加硬链接建锁持租约、共用 `<target>.guard` 互斥并按次重验身份（禁 rename、禁按年龄删空/坏/非普通/无 start 活锁，非布尔 managed 与越界时间判坏）。保留旧检出，复核独立克隆清凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
 | `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
 | `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
 | `shared/` | 两端共享纯数据和纯函数 |

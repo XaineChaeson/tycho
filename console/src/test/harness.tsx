@@ -90,7 +90,7 @@ const IDLE: Record<string, () => unknown> = {
   'GET /api/messages?limit=1': () => ({ messages: [] }),
   'GET /api/tasks?top=1': () => ({ tasks: [], children: [] }),
   'GET /api/inbox/history': () => ({ outbox: [], incidents: [] }),
-  'GET /api/approvals': () => ({ approvals: [] }),
+  'GET /api/approvals': () => ({ approvals: [], has_more: false, next_cursor: null }),
   'GET /api/projects': () => ({ projects: [] }),
   'GET /api/projects?view=sidebar': () => ({ projects: [] }),
   // One project, p1, whose conversation is its first segment, s1: where the conversation tests talk.
@@ -128,7 +128,7 @@ export function serve(handler: Handler = () => undefined) {
       if (answer === undefined) {
         // A turn nothing is said about committed nothing.
         const idle = IDLE[`${call.method} ${path}`]
-          ?? (/^\/api\/(action-cards|config-proposals)\?/.test(path) ? IDLE[`${call.method} ${path.split('?')[0]}`] : undefined)
+          ?? (/^\/api\/(action-cards|config-proposals|approvals)\?/.test(path) ? IDLE[`${call.method} ${path.split('?')[0]}`] : undefined)
           ?? (call.method === 'GET' && TURN_CHANGES.test(path) ? () => ({ changes: [], tasks: [] }) : undefined)
           ?? (call.method === 'GET' && TRIGGERS.test(path) ? () => NO_TRIGGERS : undefined)
           ?? (call.method === 'GET' && LEADS.test(path) ? () => ({ leads: [] }) : undefined);
