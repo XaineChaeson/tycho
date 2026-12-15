@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react';
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useImperativeHandle, type Ref, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { flushSync } from 'react-dom';
 import { cn } from '@/lib/utils';
@@ -182,7 +182,8 @@ function watchScroll(box: HTMLElement, content: HTMLElement, opensAtEnd: boolean
 const PreserveReading = createContext<(commit: () => void) => void>(commit => commit());
 export const usePreserveReading = () => useContext(PreserveReading);
 
-export function PageScroll({ follow = false, opens = 'head', resetKey, output, className, contentClassName, children }: {
+export function PageScroll({ readRef, follow = false, opens = 'head', resetKey, output, className, contentClassName, children }: {
+  readRef?: Ref<() => void>;
   follow?: boolean;
   opens?: 'head' | 'latest';
   resetKey?: string;
@@ -195,6 +196,7 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, output, c
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof watchScroll> | null>(null);
+  useImperativeHandle(readRef, () => () => controller.current?.read(), []);
   const prepending = useRef(false);
   const lastOutput = useRef(output);
   const [prompt, setPrompt] = useState<Prompt>(null);

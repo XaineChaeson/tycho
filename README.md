@@ -36,11 +36,13 @@ The offline policy can move work to the Host only when every candidate is confir
 
 On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
 
+Select a pending decision at the top of chat to jump to its card. The count covers the current lead. If other leads also need an answer, the agent total appears alongside it. For tasks waiting on a machine upgrade, use the **Live Threads** panel.
+
 On a phone, the six agent tabs wrap so you can reach **Settings** even with large text. Open the companion from the chat header or switch vaults at the top of **Wiki**.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
-Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. The previous topic keeps its draft and execution receipts in history. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. Open **Chat history** to find the previous topic’s draft and execution receipts. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
 
 If model selection is unavailable in chat, open the picker to see why. Refresh the machine report or account models when offered. **Check again** reads existing records after a fix. Checking keeps your choice and draft and sends no message.
 

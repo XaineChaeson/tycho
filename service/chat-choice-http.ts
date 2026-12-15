@@ -154,7 +154,7 @@ export function chatChoiceHttp(
       if (body.history !== undefined) {
         if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
         if (!current || typeof body.history !== 'string' || typeof body.link !== 'boolean')
-          throw new InputError('请选择历史话题');
+          throw new InputError('请选择历史对话');
         ledger.linkTopic(id, lead, current, body.history, body.link, ctx);
       } else {
         const cas = parseExpectedModelVersion(body.expected_model_version, response);
