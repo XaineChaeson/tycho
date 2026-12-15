@@ -5,6 +5,7 @@ import type { Task } from '@/lib/types';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { V1Button, V1Empty } from '../primitives';
+import { parseReviewedTaskId } from '../task-presentation';
 import { useWorkCopy } from './work-copy';
 
 export type WorkScopePreset = 'open' | '48h' | 'all';
@@ -97,19 +98,23 @@ export function inDateWindow(
   task: Task,
   start?: number,
   end?: number,
-  options?: { keepActive?: boolean },
+  options?: { keepActive?: boolean; timeMs?: number },
 ): boolean {
   if (options?.keepActive && (!isTerminalTaskState(task.state) || task.thread_pinned)) {
     return true;
   }
-  const time = task.summary?.ended_at ? Date.parse(task.summary.ended_at) : taskRecencyMs(task);
+  const time = options?.timeMs ?? (task.summary?.ended_at ? Date.parse(task.summary.ended_at) : taskRecencyMs(task));
   return !(start !== undefined && time < start || end !== undefined && time >= end);
 }
 
-export function inWorkScope(task: Task, win: Pick<DateWindowState, 'scope' | 'dateStart' | 'explicitStart' | 'explicitEnd'>): boolean {
+export function inWorkScope(
+  task: Task,
+  win: Pick<DateWindowState, 'scope' | 'dateStart' | 'explicitStart' | 'explicitEnd'>,
+  timeMs?: number,
+): boolean {
   if (win.scope === 'open') return isOpenTask(task);
-  if (win.scope === '48h') return inDateWindow(task, win.dateStart, undefined, { keepActive: true });
-  if (win.scope === 'custom') return inDateWindow(task, win.explicitStart, win.explicitEnd);
+  if (win.scope === '48h') return inDateWindow(task, win.dateStart, undefined, { keepActive: true, timeMs });
+  if (win.scope === 'custom') return inDateWindow(task, win.explicitStart, win.explicitEnd, { timeMs });
   return true;
 }
 
@@ -123,19 +128,13 @@ export function countRecentEnded48h(tasks: readonly Task[], recentCutoffMs: numb
   return count;
 }
 
-function reviewedTaskId(task: Task): string | null {
-  if (!task.review_of_json) return null;
-  try {
-    const parsed = JSON.parse(task.review_of_json) as { task_id?: unknown };
-    return typeof parsed?.task_id === 'string' ? parsed.task_id : null;
-  } catch {
-    return null;
-  }
-}
-
 // Keep direct closed ancestor chains for open child/review tasks in the dispatch graph
 // without pulling in unrelated historical siblings.
-export function withOpenCausalAncestors(openTasks: readonly Task[], pool: readonly Task[]): Task[] {
+export function withOpenCausalAncestors(
+  openTasks: readonly Task[],
+  pool: readonly Task[],
+  reviewedById?: ReadonlyMap<string, { reviewedTaskId: string | null }>,
+): Task[] {
   if (openTasks.length === 0) return [];
   const byId = new Map<string, Task>(pool.map(task => [task.id, task]));
   const included = new Set<string>(openTasks.map(task => task.id));
@@ -143,8 +142,8 @@ export function withOpenCausalAncestors(openTasks: readonly Task[], pool: readon
 
   while (queue.length > 0) {
     const current = queue.pop()!;
-    const upstreamIds = [current.parent_id, reviewedTaskId(current)];
-    for (const upId of upstreamIds) {
+    const reviewed = reviewedById ? (reviewedById.get(current.id)?.reviewedTaskId ?? parseReviewedTaskId(current)) : parseReviewedTaskId(current);
+    for (const upId of [current.parent_id, reviewed]) {
       if (!upId || included.has(upId)) continue;
       const ancestor = byId.get(upId);
       if (!ancestor) continue;
@@ -232,64 +231,56 @@ export function WorkScopeSwitch({
   );
 }
 
-export function WorkOpenEmptyState({
-  recentEndedCount,
-  onViewRecent,
-}: {
-  recentEndedCount: number;
-  onViewRecent: () => void;
+function ScopeEmptyState(props: {
+  slot: string;
+  Icon: typeof CheckCircle2;
+  title: string;
+  description?: string;
+  actionLabel: string;
+  onAction: () => void;
 }) {
-  const copy = useWorkCopy();
+  const { Icon } = props;
   return (
-    <div
-      data-slot="v1-open-empty"
-      className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]"
-    >
+    <div data-slot={props.slot} className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]">
       <V1Empty
         className="m-auto"
         icon={(
           <span className="inline-flex size-10 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--fg-tertiary)]">
-            <CheckCircle2 className="size-4" strokeWidth={1.65} aria-hidden="true" />
+            <Icon className="size-4" strokeWidth={1.65} aria-hidden="true" />
           </span>
         )}
-        title={copy('empty.openTitle')}
-        description={copy('empty.openDesc', { hours: DEFAULT_WINDOW_HOURS, count: recentEndedCount })}
-        action={(
-          <V1Button size="sm" variant="secondary" onClick={onViewRecent}>
-            {copy('empty.viewRecent')}
-          </V1Button>
-        )}
+        title={props.title}
+        description={props.description}
+        action={<V1Button size="sm" variant="secondary" onClick={props.onAction}>{props.actionLabel}</V1Button>}
       />
     </div>
   );
 }
 
-export function WorkRecentEmptyState({
-  onViewAll,
-}: {
-  onViewAll: () => void;
-}) {
+export function WorkOpenEmptyState({ recentEndedCount, onViewRecent }: { recentEndedCount: number; onViewRecent: () => void }) {
   const copy = useWorkCopy();
   return (
-    <div
-      data-slot="v1-recent-empty"
-      className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]"
-    >
-      <V1Empty
-        className="m-auto"
-        icon={(
-          <span className="inline-flex size-10 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--fg-tertiary)]">
-            <Clock className="size-4" strokeWidth={1.65} aria-hidden="true" />
-          </span>
-        )}
-        title={copy('empty.recentTitle', { hours: DEFAULT_WINDOW_HOURS })}
-        action={(
-          <V1Button size="sm" variant="secondary" onClick={onViewAll}>
-            {copy('empty.viewAll')}
-          </V1Button>
-        )}
-      />
-    </div>
+    <ScopeEmptyState
+      slot="v1-open-empty"
+      Icon={CheckCircle2}
+      title={copy('empty.openTitle')}
+      description={copy('empty.openDesc', { hours: DEFAULT_WINDOW_HOURS, count: recentEndedCount })}
+      actionLabel={copy('empty.viewRecent')}
+      onAction={onViewRecent}
+    />
+  );
+}
+
+export function WorkRecentEmptyState({ onViewAll }: { onViewAll: () => void }) {
+  const copy = useWorkCopy();
+  return (
+    <ScopeEmptyState
+      slot="v1-recent-empty"
+      Icon={Clock}
+      title={copy('empty.recentTitle', { hours: DEFAULT_WINDOW_HOURS })}
+      actionLabel={copy('empty.viewAll')}
+      onAction={onViewAll}
+    />
   );
 }
 

@@ -27,16 +27,16 @@ import {
   isBareUlid,
   humanizeDisplayPath,
   V1Button,
-  V1ConfirmDialog,
   V1SectionLabel,
 } from './primitives.tsx';
 import { dispatchDiagnosticsQuery } from './queries.ts';
+import { readStorage, TaskQuickActionDialog, useTaskQuickAction, writeStorage } from './work/execution-shared';
+import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-tasks';
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
-import { ThreadCockpit, type CockpitAction } from './work/thread-cockpit';
+import { ThreadCockpit } from './work/thread-cockpit';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
-type InspectorAction = CockpitAction;
 
 function extractCheckpointCommits(runs: readonly Run[]): V1CheckpointCommit[] {
   const out: V1CheckpointCommit[] = [];
@@ -200,26 +200,15 @@ function Detail({
     else next.delete('run');
     setParams(next, { replace: true });
   }
-  const [pendingAction, setPendingAction] = useState<InspectorAction | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
   const draftKey = `tycho.task.draft.${taskId}`;
-  const [followUp, setFollowUp] = useState(() => {
-    try { return localStorage.getItem(draftKey) ?? ''; } catch { return ''; }
-  });
-  useEffect(() => {
-    try {
-      if (followUp) localStorage.setItem(draftKey, followUp);
-      else localStorage.removeItem(draftKey);
-    } catch { /* Storage can be unavailable in private browsing. */ }
-  }, [draftKey, followUp]);
+  const [followUp, setFollowUp] = useState(() => readStorage(draftKey) ?? '');
+  useEffect(() => { writeStorage(draftKey, followUp || null); }, [draftKey, followUp]);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [savedPickerModel, setSavedPickerModel] = useState<RouterModel | null | undefined>(undefined);
   const [savedModelVersion, setSavedModelVersion] = useState<number | undefined>(undefined);
-  const [resumeConflict, setResumeConflict] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const liveStreamRef = useRef<HTMLElement | null>(null);
   const deliverablesRef = useRef<HTMLDivElement | null>(null);
@@ -236,8 +225,15 @@ function Detail({
     ...taskQuery(taskId),
     enabled: Boolean(taskId),
   });
+  const detailRevoked = isAccessRevokedError(taskDetail.error);
+  useEffect(() => {
+    if (detailRevoked) {
+      purgeRevokedQueryData(client, [taskQuery(taskId).queryKey, dispatchDiagnosticsQuery(taskId).queryKey]);
+    }
+  }, [detailRevoked, client, taskId]);
 
-  const candidate = taskDetail.data?.task ?? taskSummary;
+  const safeDetail = detailRevoked ? undefined : taskDetail.data;
+  const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
   const task = outsideScope ? undefined : candidate;
@@ -251,11 +247,15 @@ function Detail({
 
   const diagQuery = useQuery({
     ...dispatchDiagnosticsQuery(taskId),
-    enabled: !!task && activeTab === 'diag',
+    enabled: !!task && !detailRevoked && activeTab === 'diag',
     retry: false,
   });
+  const diagRevoked = isAccessRevokedError(diagQuery.error);
+  useEffect(() => {
+    if (diagRevoked) purgeRevokedQueryData(client, [dispatchDiagnosticsQuery(taskId).queryKey]);
+  }, [diagRevoked, client, taskId]);
 
-  const runs = outsideScope ? [] : taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  const runs = outsideScope || detailRevoked ? [] : safeDetail?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
   const activeRun = useMemo(() => {
     if (selectedRunId) return runs.find(run => run.id === selectedRunId)
       ?? (/^[1-9]\d*$/.test(selectedRunId) ? runs[Number(selectedRunId) - 1] : null) ?? null;
@@ -263,22 +263,22 @@ function Detail({
   }, [runs, selectedRunId]);
 
   const liveRun = useMemo(() => runs.findLast((run) => run.state !== 'ended') ?? null, [runs]);
-  const taskInputs = taskDetail.data?.inputs ?? [];
+  const taskInputs = safeDetail?.inputs ?? [];
   const queuedInputCount = useMemo(() => taskInputs.filter((i) => i.state === 'queued').length, [taskInputs]);
-  const effectiveModelVersion = savedModelVersion ?? taskDetail.data?.worker_model_version;
+  const effectiveModelVersion = savedModelVersion ?? safeDetail?.worker_model_version;
   const taskModelUrl = task ? `/api/tasks/${encodeURIComponent(task.id)}/chat-model` : '';
   const showQueuedModel = useMemo(
     () => Boolean(
-      (savedPickerModel !== undefined ? savedPickerModel : taskDetail.data?.worker_model)
-      ?? taskDetail.data?.queued_round?.selection,
+      (savedPickerModel !== undefined ? savedPickerModel : safeDetail?.worker_model)
+      ?? safeDetail?.queued_round?.selection,
     ) || taskInputs.some((i) => i.state === 'queued' && i.worker_model != null),
-    [savedPickerModel, taskDetail.data?.worker_model, taskDetail.data?.queued_round?.selection, taskInputs],
+    [savedPickerModel, safeDetail?.worker_model, safeDetail?.queued_round?.selection, taskInputs],
   );
   const workerContext = useMemo(() => ({
     liveRun: liveRun
       ? { round: runs.indexOf(liveRun) + 1, executor: liveRun.executor, worker_receipt: liveRun.worker_receipt }
       : null,
-    queuedRound: task?.state === 'queued' ? (taskDetail.data?.queued_round ?? null) : null,
+    queuedRound: task?.state === 'queued' ? (safeDetail?.queued_round ?? null) : null,
     queuedInputCount,
     modelVersion: effectiveModelVersion,
     onSaved: (selection: RouterModel | null, version?: number) => {
@@ -290,7 +290,27 @@ function Detail({
       setSavedModelVersion(undefined);
       void client.invalidateQueries({ queryKey: taskQuery(taskId).queryKey });
     },
-  }), [client, effectiveModelVersion, liveRun, queuedInputCount, runs, task?.state, taskDetail.data?.queued_round, taskId]);
+  }), [client, effectiveModelVersion, liveRun, queuedInputCount, runs, task?.state, safeDetail?.queued_round, taskId]);
+  const quickAction = useTaskQuickAction(
+    undefined,
+    (id) => client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(id).queryKey }),
+    {
+      payload: (resumeMode) => {
+        const payload: Record<string, unknown> = {};
+        if (effectiveModelVersion !== undefined) payload.expected_model_version = effectiveModelVersion;
+        if (resumeMode === 'override_queued') {
+          payload.model_selection = savedPickerModel !== undefined ? savedPickerModel : (safeDetail?.worker_model ?? null);
+          payload.override_queued_inputs = true;
+        }
+        return payload;
+      },
+      onModelStale: (id) => {
+        setSavedModelVersion(undefined);
+        void client.invalidateQueries({ queryKey: taskQuery(id).queryKey });
+        if (taskModelUrl) void client.invalidateQueries({ queryKey: ['chat-choice', taskModelUrl, undefined] });
+      },
+    },
+  );
   const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching' || Boolean(liveRun);
   useEffect(() => {
     if (!isRunning) return undefined;
@@ -415,44 +435,6 @@ function Detail({
     return isBareUlid(loginId) ? t('v1.dispatch.deletedLogin') : loginId;
   }
 
-  async function runAction(resumeMode?: 'keep_queued' | 'override_queued'): Promise<void> {
-    if (!task || !pendingAction || actionBusy) return;
-    setActionBusy(true);
-    setActionError(null);
-    setResumeConflict(false);
-    try {
-      const payload: Record<string, unknown> = {};
-      if (pendingAction === 'resume') {
-        if (effectiveModelVersion !== undefined) payload.expected_model_version = effectiveModelVersion;
-        if (resumeMode === 'override_queued') {
-          payload.model_selection = savedPickerModel !== undefined ? savedPickerModel : (taskDetail.data?.worker_model ?? null);
-          payload.override_queued_inputs = true;
-        }
-      }
-      await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, payload);
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
-        taskId: task.id,
-        ...(task.project_id ? { projectId: task.project_id } : {}),
-      });
-      await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
-      setPendingAction(null);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_BATCH_CONFLICT') {
-        setResumeConflict(true);
-        setActionError(t('chat.taskResumeBatchConflict'));
-      } else if (err instanceof ApiError && err.status === 409 && err.body.code === 'MODEL_SELECTION_STALE') {
-        setSavedModelVersion(undefined);
-        void client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey });
-        if (taskModelUrl) void client.invalidateQueries({ queryKey: ['chat-choice', taskModelUrl, undefined] });
-        setActionError(t('chat.taskModelStale'));
-      } else {
-        setActionError(messageOf(err));
-      }
-    } finally {
-      setActionBusy(false);
-    }
-  }
-
   async function submitFollowUp(): Promise<void> {
     const text = followUp.trim();
     if (!task || !text || sendingFollowUp) return;
@@ -482,47 +464,9 @@ function Detail({
     }
   }
 
-  const dialogSpec = (() => {
-    if (!task || !pendingAction) return null;
-    if (pendingAction === 'abandon') return {
-      title: t('tsk.actions.abandonTask'), description: t('tsk.actions.abandonConfirm'),
-      confirmLabel: t('tsk.actions.abandonBtn'), destructive: true,
-    };
-    if (pendingAction === 'interrupt') {
-      return {
-        title: t('v1.dispatch.confirmInterruptTitle'),
-        description: t('v1.dispatch.confirmInterruptDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
-        destructive: true,
-      };
-    }
-    if (pendingAction === 'resume') {
-      return {
-        title: t('v1.dispatch.confirmResumeTitle'),
-        description: t('v1.dispatch.confirmResumeDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
-        destructive: false,
-      };
-    }
-    if (pendingAction === 'hold') {
-      return {
-        title: t('v1.dispatch.confirmHoldTitle'),
-        description: t('v1.dispatch.confirmHoldDesc', { title: task.title }),
-        confirmLabel: t('v1.dispatch.confirmHoldBtn'),
-        destructive: false,
-      };
-    }
-    return {
-      title: t('v1.dispatch.confirmAcceptTitle'),
-      description: t('v1.dispatch.confirmAcceptDesc', { title: task.title }),
-      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
-      destructive: false,
-    };
-  })();
-
-  const diag = diagQuery.data;
+  const diag = diagRevoked ? undefined : diagQuery.data;
   const showDispatchSettings = Boolean(
-    taskDetail.data && (!isTerminalTaskState(taskDetail.data.task.state) || activeRun),
+    safeDetail && (!isTerminalTaskState(safeDetail.task.state) || activeRun),
   );
   const showResumeSession = Boolean(
     activeRun?.resume_command
@@ -533,7 +477,7 @@ function Detail({
       && accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected),
   );
 
-  if (outsideScope || (taskDetail.error && !task)) return (
+  if (outsideScope || detailRevoked || (taskDetail.error && !task)) return (
     <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
       <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : messageOf(taskDetail.error)}</p>
       <V1Button onClick={onClose}>{t('common.close')}</V1Button>
@@ -550,7 +494,7 @@ function Detail({
       >
         <ThreadCockpit
           task={task}
-          detail={taskDetail.data}
+          detail={safeDetail}
           runs={runs}
           activeRun={activeRun}
           site={site}
@@ -562,7 +506,7 @@ function Detail({
           activeTab={activeTab}
           onSelectTab={selectTab}
           onSelectRun={handleSelectRunFromCockpit}
-          onAction={(action) => { setActionError(null); setPendingAction(action); }}
+          onAction={(action) => { if (task) quickAction.requestAction(task, action); }}
           onToggleMaximize={onToggleMaximize}
           onClose={onClose}
           onJumpToLive={() => {
@@ -588,7 +532,7 @@ function Detail({
           }}
         />
 
-        {taskDetail.error && <p role="alert" className="p-3 text-xs">{taskDetail.data ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
+        {taskDetail.error && <p role="alert" className="p-3 text-xs">{safeDetail ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
         {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
 
         {/* Tab Body */}
@@ -638,7 +582,7 @@ function Detail({
               ) : null}
 
               {/* 2. Task Decisions */}
-              {taskDetail.data ? <TaskDecisions taskState={taskDetail.data.task.state} decisions={taskDetail.data.approvals} /> : null}
+              {safeDetail ? <TaskDecisions taskState={safeDetail.task.state} decisions={safeDetail.approvals} /> : null}
 
               {/* 3. Receipt Summary (rendered inline per round when viewing multi-round timeline to avoid duplication) */}
               {activeRun?.receipt?.summary && !(runs.length >= 2 && streamMode === 'all') ? (
@@ -652,7 +596,7 @@ function Detail({
 
               {/* 4. Deliverables & Reports Anchor Target */}
               <div ref={deliverablesRef} id={`task-deliverables-${taskId}`} className="flex min-w-0 flex-col gap-2.5 empty:hidden">
-                {activeRun?.state === 'ended' && taskDetail.data ? <RunDelivery key={activeRun.id} data={taskDetail.data} run={activeRun} /> : null}
+                {activeRun?.state === 'ended' && safeDetail ? <RunDelivery key={activeRun.id} data={safeDetail} run={activeRun} /> : null}
                 {activeRun && (activeRun.report_files?.length ?? 0) > 0 ? (
                   <div onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
                     <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />
@@ -671,11 +615,11 @@ function Detail({
                     <span>{t('tsk.dispatch.title')}</span>
                   </summary>
                   <div className="mt-2 grid min-w-0 gap-3 border-s border-[var(--border-subtle)] ps-3">
-                    {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) ? (
+                    {safeDetail && !isTerminalTaskState(safeDetail.task.state) ? (
                       <DispatchForm
-                        key={taskDetail.data.task.revision}
-                        task={taskDetail.data.task}
-                        systemTask={Boolean(task?.review_of_json || task?.landing_json || taskDetail.data.review?.of)}
+                        key={safeDetail.task.revision}
+                        task={safeDetail.task}
+                        systemTask={Boolean(task?.review_of_json || task?.landing_json || safeDetail.review?.of)}
                       />
                     ) : null}
                     {activeRun ? (
@@ -704,7 +648,7 @@ function Detail({
               <MultiRoundStream
                 task={task}
                 taskId={taskId}
-                detail={taskDetail.data}
+                detail={safeDetail}
                 runs={runs}
                 inputs={taskInputs}
                 activeRun={activeRun}
@@ -762,30 +706,7 @@ function Detail({
         )}
       </aside>
 
-      {dialogSpec ? (
-        <V1ConfirmDialog
-          open={pendingAction !== null}
-          title={dialogSpec.title}
-          description={dialogSpec.description}
-          confirmLabel={dialogSpec.confirmLabel}
-          destructive={dialogSpec.destructive}
-          busy={actionBusy}
-          error={actionError}
-          onConfirm={() => void runAction()}
-          onClose={() => { if (!actionBusy) { setPendingAction(null); setResumeConflict(false); } }}
-        >
-          {resumeConflict && pendingAction === 'resume' ? (
-            <div className="mt-2 flex flex-wrap gap-2">
-              <V1Button size="xs" type="button" disabled={actionBusy} onClick={() => void runAction('keep_queued')}>
-                {t('chat.taskResumeKeepQueued')}
-              </V1Button>
-              <V1Button size="xs" variant="primary" type="button" disabled={actionBusy} onClick={() => void runAction('override_queued')}>
-                {t('chat.taskResumeOverrideQueued')}
-              </V1Button>
-            </div>
-          ) : null}
-        </V1ConfirmDialog>
-      ) : null}
+      <TaskQuickActionDialog state={quickAction} />
     </>
   );
 }

@@ -69,16 +69,27 @@ export function activeAxis(spans: readonly Interval[], start: number, end: numbe
     cursor = band.end;
   }
   add(cursor, end, true);
-  return { breaks,
+  function firstPiece(predicate: (piece: Interval & { x: number; width: number }) => boolean) {
+    let lo = 0;
+    let hi = pieces.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (predicate(pieces[mid]!)) hi = mid;
+      else lo = mid + 1;
+    }
+    return pieces[lo];
+  }
+  return {
+    breaks,
     project(time: number) {
-      const piece = pieces.find(p => time < p.end);
+      const piece = firstPiece((p) => time < p.end);
       if (!piece) return 1;
-      return (piece.x + Math.max(0,time-piece.start)/(piece.end-piece.start)*piece.width)/width;
+      return (piece.x + Math.max(0, time - piece.start) / (piece.end - piece.start) * piece.width) / width;
     },
     at(ratio: number) {
-      const x = ratio*width;
-      const piece = pieces.find(p => x < p.x+p.width);
-      return piece ? piece.start + (x-piece.x)/piece.width*(piece.end-piece.start) : end;
+      const x = ratio * width;
+      const piece = firstPiece((p) => x < p.x + p.width);
+      return piece ? piece.start + (x - piece.x) / piece.width * (piece.end - piece.start) : end;
     },
   };
 }
