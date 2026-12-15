@@ -31,7 +31,7 @@ export function routerScopeChoice(ledger: Ledger, projectId?: string, leadId?: s
   const settings = ledger.getTunables();
   return resolveRouterBinding({
     project: projectId ? ledger.getProject(projectId) : undefined,
-    lead: leadId ? ledger.findLead(leadId) : null,
+    lead: leadId ? ledger.findLeadRouting(leadId) : null,
     globalAccount: inForce(settings, 'router.account'),
     globalTier: inForce(settings, 'router.tier'),
   });
@@ -99,7 +99,7 @@ export function readRouterMachine(
 ) {
   const placement = ledger.agentPlacement(projectId, leadId);
   if (placement.placement_mode === 'host') return { mode: 'host' } as const;
-  const explicit = leadId ? ledger.findLead(leadId)?.router_account : ledger.getProject(projectId).router_account;
+  const explicit = leadId ? ledger.findLeadRouting(leadId)?.router_account : ledger.getProject(projectId).router_account;
   const pinned = explicit ? ledger.getMachineLoginById(explicit)?.machine : undefined;
   const machines = ledger.composerMachines(projectId).filter(m => !m.poolId && !m.drainAt && !m.ephemeral);
   const pool = placement.placement_machines.flatMap(ref => {
@@ -150,7 +150,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       hostId: ledger.hostMachine(),
       hostUid: ledger.hostMachineUid(),
       sources: ledger.projectSources(projectId),
-      defaultId: leadId ? ledger.findLead(leadId)?.default_source_id : null,
+      defaultId: leadId ? ledger.findLeadRouting(leadId)?.default_source_id : null,
     };
     const machine = location.mode === 'machine' ? location.machineId : facts.hostId;
     if (picker) {

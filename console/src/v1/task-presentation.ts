@@ -6,6 +6,56 @@ import { formatElapsedCompact, isBareUlid } from './primitives';
 
 export const taskGroupOrder = ['attention', 'active', 'pinned', 'history'] as const;
 
+export function parseReviewedTaskId(task: Pick<Task, 'review_of_json'>): string | null {
+  if (!task.review_of_json) return null;
+  try {
+    const id = (JSON.parse(task.review_of_json) as { task_id?: unknown } | null)?.task_id;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface LineageIndex {
+  upstream: ReadonlyMap<string, string[]>;
+  downstream: ReadonlyMap<string, string[]>;
+}
+
+// Shared directed upstream/downstream adjacency & BFS used by Dispatch Graph and Swimlanes
+// so hover/focus lineage highlighting runs in O(lineage) without rebuilding maps per pointer move.
+export function buildLineageIndex(edges: Iterable<readonly [from: string, to: string]>): LineageIndex {
+  const upstream = new Map<string, string[]>();
+  const downstream = new Map<string, string[]>();
+  for (const [from, to] of edges) {
+    if (from === to) continue;
+    const out = downstream.get(from);
+    if (out) out.push(to);
+    else downstream.set(from, [to]);
+    const inc = upstream.get(to);
+    if (inc) inc.push(from);
+    else upstream.set(to, [from]);
+  }
+  return { upstream, downstream };
+}
+
+export function collectLineage(index: LineageIndex, targetId: string): Set<string> {
+  const related = new Set([targetId]);
+  for (const neighbors of [index.upstream, index.downstream]) {
+    const seen = new Set([targetId]);
+    const stack = [targetId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const next of neighbors.get(cur) ?? []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        related.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  return related;
+}
+
 export function taskGroup(task: Task): typeof taskGroupOrder[number] {
   const bucket = taskBucketOf(task);
   if (bucket === 'attention_owner') return 'attention';

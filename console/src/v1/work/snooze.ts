@@ -74,6 +74,7 @@ export function useSnoozedTasks(tasks: readonly Task[]) {
   useEffect(() => {
     if (tasks.length === 0) return;
     setSnoozed((prev) => {
+      if (Object.keys(prev).length === 0) return prev;
       let changed = false;
       const next: V1SnoozeMap = { ...prev };
       for (const task of tasks) {
