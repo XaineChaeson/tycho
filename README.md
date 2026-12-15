@@ -36,11 +36,13 @@ The offline policy can move work to the Host only when every candidate is confir
 
 On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
 
+Select a pending decision at the top of chat to jump to its card. The count covers the current lead. If other leads also need an answer, the agent total appears alongside it. For tasks waiting on a machine upgrade, use the **Live Threads** panel.
+
 On a phone, the six agent tabs wrap so you can reach **Settings** even with large text. Open the companion from the chat header or switch vaults at the top of **Wiki**.
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
-Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. The previous topic keeps its draft and execution receipts in history. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. Open **Chat history** to find the previous topic’s draft and execution receipts. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
 
 If model selection is unavailable in chat, open the picker to see why. Refresh the machine report or account models when offered. **Check again** reads existing records after a fix. Checking keeps your choice and draft and sends no message.
 
@@ -52,7 +54,7 @@ Compare the client and target versions in Accounts & Machines → Machine Nodes.
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
 
-On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
+On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. Worktree metadata locks and execution leases are written completely to a temporary file, flushed and published atomically via hard link (never an overwriting rename), coordinated under a shared stable-inode `.guard` with per-retry identity verification, so interruptions or full disks never leave empty locks; pre-existing empty, corrupt, unreadable, non-regular or unverified legacy locks are preserved and reported by sanitized cause instead of deleted by age (full cross-process protection requires all nodes sharing a managed clone to be upgraded). [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 
 Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. If executor permissions are unconfirmed, check the account settings and the permissions on the target machine. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
 

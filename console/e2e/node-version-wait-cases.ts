@@ -1,5 +1,5 @@
 // Keep version-blocked tasks actionable without turning a stale machine name into authority.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -183,6 +183,47 @@ test('node version waits, exact destinations, restrictions and recovery', async 
     await shot('recovered');
     expect(reads.writes).toBe(0);
     console.log('version actions', reads);
+
+    // A machine wait and pending decisions have independent destinations and permissions.
+    mode = 'blocked';
+    await page.route('**/api/approvals?*', route => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get('project_id') !== chatId || query.get('lead_id') !== 'root' || query.get('state') !== 'open') return route.continue();
+      const approvals = ['核对值班安排', '选择采样窗口', '确认交接范围'].map((task_title, i) => ({
+        id: String(i + 1).padStart(26, '0'), project_id: chatId, task_id: null, lead_id: null, task_title, state: 'open',
+        questions: [{ question: task_title + '后是否继续？', options: ['继续', '暂缓'] }],
+      }));
+      return route.fulfill({ json: { approvals, has_more: false, next_cursor: null } });
+    });
+    await page.reload();
+    const strip = page.locator('[data-slot=v1-chat-pinned-decisions]');
+    await expect(strip).toContainText('3 项待拍板');
+    await expect(item.getByRole('button', { name: '拟改派请求' })).toBeVisible();
+    const decision = strip.getByRole('button', { name: '确认交接范围' });
+    const card = page.locator('[data-slot=approval-card]').filter({ hasText: '确认交接范围后是否继续' });
+    const composer = page.locator('[data-slot=v1-chat-composer] textarea');
+    // The loopback job keeps its log but has no attachment upload. Only export these synthetic frames on explicit request.
+    const capture = spawnSync('git', ['show', '-s', '--format=%(trailers:key=Chat-Screenshots,valueonly)', 'HEAD^2'],
+      { encoding: 'utf8' }).stdout?.trim() === 'yes';
+    for (const [width, height] of [[1440, 900], [1920, 1080], [390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await decision.click();
+        await expect(card).toBeFocused();
+        await expect(card).toBeInViewport();
+        await expect(composer).toBeInViewport();
+        if (width > 1000) await expect(item).toContainText('1.7.1 → 1.7.2');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        const name = 'chat-wait-' + width + '-' + colorScheme;
+        await shot(name);
+        if (capture) {
+          const frame = await page.screenshot({ type: 'jpeg', quality: 84, animations: 'disabled' });
+          for (const chunk of frame.toString('base64').match(/.{1,4096}/g) ?? []) console.log(name, chunk);
+        }
+      }
+    }
+    expect(reads.writes).toBe(0);
     await page.close();
   } finally {
     child.stdin.end();
