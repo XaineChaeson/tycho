@@ -47,7 +47,7 @@ export function NodeWaitOptions({ task, page, hasRuns }: { task: Task; page?: Ac
     const tab = machine.pool_id ? 'pools' : 'machines';
     return <Link className={action} aria-label={copy(output ? 'output.go' : 'version.go', { name })}
       state={{ versionUid: machine.uid }} to={'/compute?tab=' + tab + '&machine=' + encodeURIComponent(machine.id) + (output ? '&check=output' : '&check=version')}>
-      {name} · {copy(output ? 'output.link' : 'version.link')}
+      <span className="min-w-0">{name} <span className="whitespace-nowrap">· {copy(output ? 'output.link' : 'version.link')}</span></span>
     </Link>;
   }
   return <div data-slot={output ? 'output-options' : 'version-options'} className="min-w-0 text-xs leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]">

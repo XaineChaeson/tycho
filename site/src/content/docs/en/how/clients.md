@@ -33,7 +33,9 @@ In the current conversation or a past topic, scroll to the top and choose **Load
 
 ## Check tasks and files in chat
 
-For **Waiting for output capacity**, select **View machine** to inspect the node or select the title to open the original task. In its writable conversation, choose **Draft unpin request** for a pinned repository task or **Draft reassignment request** for an unpinned task when available. Review and send the draft. The lead checks permissions, login, source and alternate capacity. After unpinning, let dispatch continue on the original task. Resolve origin device, fixed folder and existing worktree constraints on the original machine.
+The machine name and **View machine** or **Review upgrade** form one link. If a long name wraps, select either line to open that machine. Select the task title to open the original task.
+
+For **Waiting for output capacity**, select **View machine** to inspect the node. In its writable conversation, choose **Draft unpin request** for a pinned repository task or **Draft reassignment request** for an unpinned task when available. Review and send the draft. The lead checks permissions, login, source and alternate capacity. After unpinning, let dispatch continue on the original task. Resolve origin device, fixed folder and existing worktree constraints on the original machine.
 
 For **Waiting for node upgrade**, choose **Review upgrade** beside the machine name to see versions, automatic updates and blockers. Open the title to inspect the thread. If **Draft reassignment request** appears, it prepares a draft with a task reference for you to review and send. It preserves existing drafts. Check for folder, login or session restrictions under the task.
 
