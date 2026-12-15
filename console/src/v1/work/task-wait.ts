@@ -36,9 +36,27 @@ export function publicWaitText(value?: string | null): string | null {
   return text;
 }
 
-export function versionTargets(task: Task): string[] {
+export function machineName(id: string) {
+  return publicWaitText(id) ?? (/^[A-Z0-9]+(?:[.-][A-Z0-9]+)+$/.test(id) && publicWaitText(id.toLowerCase()) ? id : null);
+}
+
+export function outputWait(task: Task) {
+  return !task.waiting?.outdated?.length && !!task.waiting?.output_waiting?.length;
+}
+
+export function outputBinding(task: Task, copy: WorkCopyFn) {
+  switch (task.output_target) {
+    case 'origin': return copy('output.origin');
+    case 'folder': return copy('output.folder');
+    case 'fixed': return copy('output.fixed');
+    case 'auto': return copy('output.auto');
+    default: return copy('output.unknownPin');
+  }
+}
+
+export function nodeWaitTargets(task: Task): string[] {
   if (task.state !== 'queued' || wakeInstant(task.wake_at) !== null) return [];
-  const ids = task.waiting?.outdated;
+  const ids = outputWait(task) ? task.waiting?.output_waiting : task.waiting?.outdated;
   return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string' && id.trim()))] : [];
 }
 
@@ -64,16 +82,17 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
           at <= now ? copy('wait.pending') : copy('wait.retryAfter', { time: localTime(at) }));
       }
       const w = task.waiting;
-      const targets = versionTargets(task);
+      const targets = nodeWaitTargets(task);
       if (targets.length) {
-        const names = targets.map(publicWaitText).filter(Boolean);
+        const names = targets.map(machineName).filter(Boolean);
+        if (outputWait(task)) return wait(copy('output.blocked'), [outputBinding(task, copy), ...names].join(' · '));
         return wait(copy('version.blocked'), names.length ? names.join(', ') : copy('version.unknown'));
       }
       if (w?.source_offline) return wait(copy('wait.offline'), copy('wait.reconnect'));
       if (w?.rejected?.length || w?.missing_credentials?.length) return wait(copy('wait.login'), copy('wait.check'), 'failed');
       const waiting = w && { ...w, full: w.full ?? [], no_machine: w.no_machine ?? [] };
       // A previous admission attempt may remain in reason after the live block clears.
-      const recorded = task.reason === '等待机器换到主机版本' ? null : task.reason; // i18n-ignore
+      const recorded = task.reason === '等待机器换到主机版本' || (typeof task.reason === 'string' && task.reason.includes('提供可用的待传输出容量')) ? null : task.reason; // i18n-ignore
       const reason = publicWaitText(queuedWaitReason({ waiting, reason: publicWaitText(recorded) }, now));
       if (w?.full?.length && !w.outdated?.length && !w.output_waiting?.length && !w.rest) {
         return wait(copy('stage.queued'), copy('wait.slot'));

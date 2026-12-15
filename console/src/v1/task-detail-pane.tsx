@@ -31,8 +31,8 @@ import {
   V1Button,
   V1SectionLabel,
 } from './primitives.tsx';
-import { VersionOptions } from './work/version-options';
-import { versionTargets } from './work/task-wait';
+import { NodeWaitOptions } from './work/node-wait-options';
+import { nodeWaitTargets } from './work/task-wait';
 import { dispatchDiagnosticsQuery } from './queries.ts';
 import { readStorage, TaskQuickActionDialog, useTaskQuickAction, writeStorage } from './work/execution-shared';
 import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-tasks';
@@ -542,9 +542,9 @@ function Detail({
           }}
         />
 
-        {task && taskDetail.isSuccess && versionTargets(task).length > 0 && (
+        {task && taskDetail.isSuccess && nodeWaitTargets(task).length > 0 && (
           <div className="max-h-[25vh] overflow-y-auto border-b border-[var(--border-subtle)] px-3.5 py-1.5">
-            <VersionOptions task={task} page={accountsPage} />
+            <NodeWaitOptions task={task} page={accountsPage} hasRuns={runs.length > 0} />
           </div>
         )}
         {taskDetail.error && <p role="alert" className="p-3 text-xs">{copy(safeDetail ? 'wait.failed' : 'wait.unavailable')}</p>}

@@ -5,7 +5,7 @@
 //   `waiting_timer` / `needs_verification`) beneath the blocked stage without overwriting the rail.
 // - Live ball ownership, real-time execution pulse, round/rework loop capsules, deliverable anchors,
 //   and compact overview micro-projections shared across Agent Work, Companion Rail, and Dispatch List.
-import { taskWait, publicWaitText, versionTargets } from './task-wait';
+import { taskWait, publicWaitText, nodeWaitTargets } from './task-wait';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import {
   isTaskDelegatedReady,
@@ -345,7 +345,7 @@ export function deriveBallOwner(
   if (wait) {
     const label = wait.appointment ? wait.appointment.actor
       : task.state === 'waiting_person' ? copy('ball.waitingPerson')
-      : task.state === 'queued' && !versionTargets(task).length ? copy('ball.queued')
+      : task.state === 'queued' && !nodeWaitTargets(task).length ? copy('ball.queued')
       : wait.stage;
     return { label, detail: null, elapsed: null, tone: wait.tone, reviewTaskId: null };
   }

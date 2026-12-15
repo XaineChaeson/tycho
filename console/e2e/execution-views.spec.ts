@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import axe from 'axe-core';
 import './mobile-dispatch-cases';
 import './execution-model-cases';
+import './output-wait-cases';
 
 const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
 test.use({channel: preferEdge ? 'msedge' : undefined});

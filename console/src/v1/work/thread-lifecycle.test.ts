@@ -431,6 +431,20 @@ test('unrecognized task states and unsafe technical reasons cannot claim a resul
   expect(deriveThreadLifecycle(queued, [], undefined, copy).branch?.openDiag).toBe(true);
 });
 
+test('output admission names the pin without confusing one candidate, old reasons, slots or upgrades', () => {
+  const waiting = { rest: null, full: [], no_machine: [], output_waiting: ['LAB-QA-NODEWEST'] };
+  const task = makeTask({ state: 'queued', waiting, output_target: 'fixed', machine_id: 'LAB-QA-NODEWEST',
+    reason: '等待机器 LAB-QA-NODEWEST 提供可用的待传输出容量' });
+  const micro = (patch: Partial<Task>) => deriveTaskMicroProjection({ ...task, ...patch }, copy);
+  expect(micro({})).toMatchObject({ stage: '待传输出容量受限', owner: '已固定 · LAB-QA-NODEWEST' });
+  expect(micro({output_target:'auto', machine_id:null}).owner).toContain('未固定');
+  expect(micro({output_target:undefined}).owner).toContain('未知');
+  expect(micro({waiting:null}).owner).not.toContain('待传输出');
+  expect(micro({waiting:{...waiting,outdated:['lab']}}).stage).toBe('等待节点升级');
+  expect(micro({waiting:{...waiting,full:['login'],output_waiting:[]}}).owner).toContain('等空位');
+  expect(micro({state:'running'}).stage).toBe('执行中');
+});
+
 test('only current admission evidence identifies a node version hold', () => {
   const waiting = { rest: null, full: [], no_machine: [], outdated: ['lab-a', 'lab-a', 'lab-b'] };
   const task = makeTask({ state: 'queued', waiting, reason: '等待机器换到主机版本' });

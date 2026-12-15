@@ -1,6 +1,6 @@
-import { useVersionRequest } from './version-request';
-import { VersionContext } from '../work/version-options';
-import { versionTargets } from '../work/task-wait';
+import { useNodeWaitRequest } from './node-wait-request';
+import { NodeWaitContext } from '../work/node-wait-options';
+import { nodeWaitTargets } from '../work/task-wait';
 import { ConversationTranscript } from './conversation-transcript';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -210,7 +210,7 @@ function AgentConversation() {
   }, [listing?.tasks, listing?.children]);
 
   const blocked = Array.from(liveTasks.values()).some(task => task.project_id === agentId
-    && (!activeLeadId || task.lead_id === activeLeadId) && versionTargets(task).length);
+    && (!activeLeadId || task.lead_id === activeLeadId) && nodeWaitTargets(task).length);
   const accounts = useQuery({ ...accountsQuery, enabled: !!selectedTaskId || blocked,
     refetchInterval: selectedTaskId ? accountsQuery.refetchInterval : false, retry: false });
   const accountsPage = accounts.isSuccess ? accounts.data : undefined;
@@ -491,8 +491,8 @@ function AgentConversation() {
     } else setFocusSignal(value => value + 1);
   }
 
-  const versionWritable = writable && focused && !archived && !meta.error && !listError && accounts.isSuccess && sending === null;
-  const request = useVersionRequest(versionWritable, () => {
+  const requestWritable = writable && focused && !archived && !meta.error && !listError && accounts.isSuccess && sending === null;
+  const request = useNodeWaitRequest(requestWritable, () => {
     if (selectedTaskId) selectTask(null);
     focusDraft();
   });
@@ -501,7 +501,7 @@ function AgentConversation() {
     onClose={closeCompanion} />;
 
   return (
-    <VersionContext.Provider value={{ page: accountsPage, denied: !!listError || accounts.isError, lead: activeLeadId, writable: versionWritable, request }}>
+    <NodeWaitContext.Provider value={{ page: accountsPage, denied: !!listError || accounts.isError, lead: activeLeadId, writable: requestWritable, request }}>
     <FileReferenceTarget project={agentId} attachments={attachments} focus={() => setFocusSignal(n => n + 1)} onAttach={focused && writable && !archived && sending === null ? attachFile : undefined} onError={live.showError}>
     <FileReferenceHandoff project={agentId} ready={focused && Boolean(meta.data)} />
     <div
@@ -848,6 +848,6 @@ function AgentConversation() {
       />
     </div>
     </FileReferenceTarget>
-    </VersionContext.Provider>
+    </NodeWaitContext.Provider>
   );
 }

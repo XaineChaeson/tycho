@@ -31,8 +31,8 @@ import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
 import { useWakeBoundary } from '../work/use-wake-boundary';
-import { VersionOptions } from '../work/version-options';
-import { publicWaitText, versionTargets } from '../work/task-wait';
+import { NodeWaitOptions } from '../work/node-wait-options';
+import { publicWaitText, nodeWaitTargets } from '../work/task-wait';
 import { useWorkCopy } from '../work/work-copy';
 
 const COMPANION_TONE: Record<CockpitTone, string> = {
@@ -144,7 +144,7 @@ export function V1ChatCompanionRail({
   function renderWorkItem(task: Task, snoozed: boolean) {
     const selected = selectedTaskId === task.id;
     const waiting = ['waiting_timer', 'held', 'needs_verification', 'waiting_person', 'queued'].includes(task.state);
-    const version = versionTargets(task).length > 0;
+    const nodeWait = nodeWaitTargets(task).length > 0;
     const elapsed = taskElapsed(task, Date.now());
     const micro = deriveTaskMicroProjection(task, copy);
     const rawIdentity = waiting ? null : publicWaitText(taskExecutionLabel(task));
@@ -181,7 +181,7 @@ export function V1ChatCompanionRail({
               <span className={cn('min-w-0 max-w-full font-medium [overflow-wrap:anywhere]', COMPANION_TONE[micro.tone])}>
                 {micro.stage}{micro.appointment ? <> · {micro.appointment.time.split(' ').map((part, i) => (
                   <Fragment key={i}>{i > 0 && ' '}<span className="whitespace-nowrap">{part}</span></Fragment>
-                ))}</> : !version && micro.owner ? ` · ${micro.owner}` : ''}
+                ))}</> : !nodeWait && micro.owner ? ` · ${micro.owner}` : ''}
               </span>
               {micro.appointment && (
                 <span className="basis-full text-[var(--fg-secondary)] [overflow-wrap:anywhere]">
@@ -209,7 +209,7 @@ export function V1ChatCompanionRail({
         >
           {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
         </V1Button>
-        {version && <div className="basis-full pl-5"><VersionOptions task={task} /></div>}
+        {nodeWait && <div className="basis-full pl-5"><NodeWaitOptions task={task} /></div>}
       </div>
     );
   }

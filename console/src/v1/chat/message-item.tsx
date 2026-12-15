@@ -1,5 +1,5 @@
-import { VersionOptions } from '../work/version-options';
-import { versionTargets } from '../work/task-wait';
+import { NodeWaitOptions } from '../work/node-wait-options';
+import { nodeWaitTargets, outputWait } from '../work/task-wait';
 import { useWorkCopy } from '../work/work-copy';
 import { RouterReceipt } from './router-receipt';
 import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
@@ -425,7 +425,7 @@ export function V1MessageItem({
             const state = live?.state ?? cap.state;
             const dotState = live?.summary?.dot ?? state;
             const title = live?.title || cap.title;
-            const blocked = live && live.project_id === agentId && versionTargets(live).length > 0;
+            const blocked = live && live.project_id === agentId && nodeWaitTargets(live).length > 0;
             const rawSummary = blocked ? null : live?.latest_run?.receipt?.summary;
             const summaryText = rawSummary ? stripMarkdownToPreview(rawSummary) : '';
             const executor = live?.assignment?.executor ?? live?.latest_run?.executor ?? null;
@@ -444,7 +444,7 @@ export function V1MessageItem({
                     </span>
                   ) : null}
                   <V1Badge tone={blocked ? 'waiting' : state === 'running' ? 'running' : state === 'done' ? 'success' : state === 'held' || state === 'ready' || state === 'waiting_person' ? 'waiting' : 'neutral'}>
-                    {blocked ? copy('version.blocked') : taskStateLabel(state, locale)}
+                    {blocked ? copy(outputWait(live) ? 'output.blocked' : 'version.blocked') : taskStateLabel(state, locale)}
                   </V1Badge>
                 </div>
                 {summaryText ? (
@@ -459,7 +459,7 @@ export function V1MessageItem({
               {onSelectTask ? <button type="button" data-task-open={cap.id} className="block w-full cursor-pointer hover:bg-[var(--bg-hover)]"
                 onClick={() => onSelectTask(cap.id)}>{inner}</button>
                 : <Link to={`/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(cap.id)}`}>{inner}</Link>}
-              <div className="px-4 pb-2.5 sm:pl-9"><VersionOptions task={live} /></div>
+              <div className="px-4 pb-2.5 sm:pl-9"><NodeWaitOptions task={live} /></div>
             </div>;
             if (onSelectTask) {
               return (

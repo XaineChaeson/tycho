@@ -24,15 +24,16 @@ export default function V1ComputePage() {
   const copy = useComputeCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
+  const output = params.get('check') === 'output';
   const accounts = useQuery({ ...accountsQuery, retry: false,
-    refetchOnMount: params.get('check') === 'version' ? 'always' : true });
+    refetchOnMount: output || params.get('check') === 'version' ? 'always' : true });
   const accountsPage = accounts.data;
   const versionCopy = useWorkCopy();
   const versionUid = useLocation().state?.versionUid;
 
   const rawTab = params.get('tab');
   const machineParam = params.get('machine');
-  const check = machineParam && params.get('check') === 'version';
+  const check = machineParam && (output || params.get('check') === 'version');
   const fresh = accounts.isSuccess && accounts.isFetchedAfterMount;
   const target = check && fresh && versionUid && accountsPage?.machines.find(m =>
     m.id === machineParam && m.uid === versionUid && m.node && isLiveMachine(m));
@@ -121,7 +122,7 @@ export default function V1ComputePage() {
         </div>
       </header>
 
-      {check && facts?.name && (
+      {check && !output && facts?.name && (
         <section data-slot="node-version-destination" className="max-h-[35vh] overflow-y-auto border-b border-[var(--border-subtle)] px-4 py-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h2 className="font-semibold">{versionCopy('version.destination', { name: facts.name })}</h2>
@@ -133,7 +134,7 @@ export default function V1ComputePage() {
         </section>
       )}
       {check && !facts?.name ? (!accounts.isError && !accounts.isFetchedAfterMount
-        ? <p role="status" className="p-4">{versionCopy('version.checking')}</p>
+        ? <p role="status" className="p-4">{versionCopy(output ? 'output.checking' : 'version.checking')}</p>
         : <p role="alert" className="p-4">{versionCopy('version.gone')}</p>)
         : activeTab === 'accounts' ? (
         rawTab === 'slots' || params.get('edit') === 'slots'

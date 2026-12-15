@@ -2,7 +2,7 @@
 // from the current target, never executable output or the task's previous assignment.
 import type { Machine, Task } from '@/lib/types';
 import type { WorkCopyFn } from './thread-lifecycle';
-import { publicWaitText } from './task-wait';
+import { machineName, publicWaitText } from './task-wait';
 
 function version(value: unknown) {
   return typeof value === 'string' && /^v?\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value) ? value : null;
@@ -38,7 +38,7 @@ export function nodeVersion(machine: Machine, host: string | null | undefined, c
   const current = version(release?.version);
   const target = version(host);
   const up = release?.upgrade;
-  const name = publicWaitText(machine.id) ?? publicWaitText(machine.host) ?? publicWaitText(machine.note);
+  const name = machineName(machine.id) ?? publicWaitText(machine.host) ?? publicWaitText(machine.note);
   const pair = [current ?? copy('version.unknown'), target ?? copy('version.unknown')].join(' → ');
   const mode = copy(auto === true ? 'version.on' : auto === false ? 'version.off' : 'version.mode');
   const matched = !!current && current === target && connected === true;
