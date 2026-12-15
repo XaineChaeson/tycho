@@ -56,7 +56,9 @@ for (const mode of ['complete', 'cut', 'progress']) {
       await answer.getByRole('button', { name: /执行 3 步/ }).click();
       const sheet = page.getByRole('dialog');
       await expect(sheet.locator('[data-progress]')).toHaveText('进度：正在核对三份记录');
-      await expect(sheet).not.toContainText(first);
+      // The collapsed audit record retains the answer, but the open process view must not repeat it.
+      await expect(sheet).not.toContainText(first, { useInnerText: true });
+      await expect(sheet).not.toContainText('PRIVATE_SENTINEL');
       await page.keyboard.press('Escape');
       await expect(sheet).toHaveCount(0);
       await page.reload();
