@@ -129,6 +129,8 @@ dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/ds
 
 ## 使用文档
 
+参与仓库开发时，本机网页验收用 Ego Lite。控制台和文档的浏览器测试由隔离 CI 运行。[本机检查提示未运行时怎么办](https://xainechaeson.github.io/tycho/zh/how/diagnose/#browser-tests)
+
 换负责人后说「继续」时，即使尚未派单，负责人也能在同一话题里查回简短确认前的方案、后续更正和附件引用。已提交的操作和执行器收到的回执分别核对。[查看交接依据和读取范围](https://xainechaeson.github.io/tycho/zh/explain/memory/)
 
 [沿派发图查交付](https://xainechaeson.github.io/tycho/zh/how/trace-run/) · [账号与机器](https://xainechaeson.github.io/tycho/zh/how/connect-machine/) · [备份与恢复](https://xainechaeson.github.io/tycho/zh/how/operate-host/) · [命令和配置参考](https://xainechaeson.github.io/tycho/zh/reference/)

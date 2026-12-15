@@ -1,4 +1,4 @@
-// Real Microsoft Edge E2E regression & visual proof suite for v1.3.3 independent critic fixes:
+// Real Chromium E2E regression & visual proof suite for v1.3.3 independent critic fixes:
 // - P1-1: 390x844 dark mobile touch + `--blink-settings=minimumFontSize=20` with multi-line router
 //   halted error + pinned decisions strip + cross-agent receipt:
 //   * diagnostic & recovery buttons stack vertically (zero narrow text-column crush)
@@ -17,7 +17,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
 const DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const SHOTS = process.env.TYCHO_V133_P1_SHOTS ?? null;
@@ -90,7 +89,7 @@ test.beforeAll(async ({ playwright }) => {
   }
   if (!stage) throw new Error('v1.3.3 critic P1 stage failed to boot');
 
-  const browser = await playwright.chromium.launch(preferEdge ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   try {
     const page = await browser.newPage({ baseURL: stage.url });
     await page.goto(stage.login);
@@ -118,7 +117,6 @@ test.afterAll(async () => {
 
 test('P1-1: 390x844 dark touch + minimumFontSize=20 halted chat stays readable with expandable receipt and vertical actions', async ({ playwright }) => {
   const browser = await playwright.chromium.launch({
-    ...(preferEdge ? { channel: 'msedge' } : {}),
     args: ['--blink-settings=minimumFontSize=20'],
   });
   const errors: string[] = [];
@@ -215,7 +213,7 @@ test('P1-1: 390x844 dark touch + minimumFontSize=20 halted chat stays readable w
 });
 
 test('P1-2: selected main-agent and sub-lead pending count badges pass >= 4.5:1 WCAG AA in light and dark themes', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(preferEdge ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const errors: string[] = [];
   const shots: Buffer[] = [];
   try {
@@ -303,7 +301,7 @@ test('P1-2: selected main-agent and sub-lead pending count badges pass >= 4.5:1 
 });
 
 test('P2: 390x844 mobile touch Agent Settings Execution & Models global links reach >= 40px with clear spacing', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(preferEdge ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const errors: string[] = [];
   try {
     const context = await browser.newContext({
