@@ -336,6 +336,32 @@ test('更新失败：报最后一行，下载的包删掉，同一个目标不�
   assert.equal(attempts, 1, '同一个目标失败后等下一次检查');
 });
 
+test('慢安装失败从失败时起退避一轮，期间重连不把自动重试推到下个周期', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_800_000_000_000 });
+  const layout = installed(t);
+  const host = fakeHost({ version: '0.1.200', check_every_ms: 60_000 }, Buffer.from('package'));
+  let attempts = 0;
+  const { follow } = followOf(layout, host, undefined, async () => {
+    if (++attempts === 1) {
+      t.mock.timers.tick(5_000);
+      return { code: 1, tail: '安装锁被占用' };
+    }
+    writeFileSync(join(layout.prefix, 'current'), '0.1.200');
+    return { code: 0, tail: '' };
+  });
+  t.after(() => follow.stop());
+  await follow.start();
+  t.mock.timers.tick(55_000);
+  await follow.start();
+  assert.equal(attempts, 1);
+  const checks = host.calls.release;
+  t.mock.timers.tick(5_000);
+  assert.equal(host.calls.release, checks + 1, '退避期满应自主检查');
+  await follow.start();
+  assert.equal(attempts, 2);
+  assert.equal(follow.swapTarget(), '0.1.200');
+});
+
 test('更新退出 0 但 current 没变：也算没换成', async (t) => {
   const layout = installed(t, '0.1.100');
   const pkg = Buffer.from('bytes');

@@ -136,7 +136,7 @@ The Host checks the handoff on startup and during maintenance. It can close an u
 
 In Accounts & Machines → Machine Nodes, compare the node client version with the Host target. For a supported resident client with automatic updates enabled, select **Update now** and confirm the machine and versions. This runs the existing check early. It shares a check already in progress and only verifies handoff conditions if the target is ready. If confirmation expires, the registration changes or the node disconnects, refresh the row and verify the original attempt before proceeding.
 
-After a failure, resolve the reported disk, package or installation issue and select **Retry update**. For an older client without this control, check the local supervisor, automatic updates and installation record. Keep the previous release and run directories while local work finishes. Outstanding commands include reads and their reports. Heartbeats and background version checks do not count. Wait for the target client to report its version. Queued tasks keep their original machine binding.
+After a failed install, automatic updates wait one check interval from the failure. Reconnecting to the same target preserves that deadline. To try again sooner, resolve the reported disk, package or installation issue and select **Retry update**. For an older client without this control, check the local supervisor, automatic updates and installation record. Keep the previous release and run directories while local work finishes. Outstanding commands include reads and manual checks until they report. Heartbeats and background version checks do not count. Wait for the target client to report its version. Queued tasks keep their original machine binding.
 
 ## When nodes accept new work
 

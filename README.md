@@ -44,7 +44,7 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
-Compare the client and target versions in Accounts & Machines → Machine Nodes. Supported managed clients with automatic updates enabled offer **Update now**. Resolve any errors before using **Retry update**. The original queue resumes when the target client checks in.
+Compare the client and target versions in Accounts & Machines → Machine Nodes. Supported managed clients with automatic updates enabled offer **Update now**. After a failed install, the next automatic attempt is due one check interval after the failure. Resolve any errors before using **Retry update**. The original queue resumes when the target client checks in.
 
 After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
 

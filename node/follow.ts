@@ -290,6 +290,8 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     upgrade = { state: 'failed', target: target ?? hostVersion ?? own, detail: last };
     at = new Date(now()).toISOString();
     failedAt = now();
+    // A slow download or install must not spend the next check just before backoff ends.
+    lastCheck = failedAt;
     failedTarget = target;
     lastDetail = last;
     writeStatus();
@@ -418,6 +420,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     }
     // Not before the next check: the same target that just failed is not retried in a loop.
     if (!request && failedTarget === target && failedAt !== null && now() - failedAt < checkEvery) {
+      lastCheck = failedAt;
       ready = false;
       return 'handled';
     }
