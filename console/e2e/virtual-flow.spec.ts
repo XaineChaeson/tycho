@@ -690,6 +690,7 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
   let holdResumePost = false;
   let releaseResumePost: ((status: number, body: Record<string, unknown>) => void) | null = null;
   let nextResumeConflict = false;
+  let deliveries: typeof heldTask[] | undefined;
   const postLog: { path: string; body: Record<string, unknown> }[] = [];
   const sseClients = new Set<ServerResponse>();
   const emitSse = (payload: Record<string, unknown>) => {
@@ -768,7 +769,7 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     if (path === '/api/tasks') {
       if (tasksStatus === 403) return sendJson(403, { error: '任务列表访问已撤销' });
       if (tasksStatus === 401) return sendJson(401, { error: '登录已失效' });
-      return sendJson(200, { tasks: [heldTask, p2RunTask], children: [] });
+      return sendJson(200, { tasks: deliveries ?? [heldTask, p2RunTask], children: [] });
     }
     if (path === '/api/tasks/ended') {
       if (endedStatus === 403) return sendJson(403, { error: '历史访问已撤销' });
@@ -925,6 +926,7 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     endedStatus = 403;
     emitSse({ domains: ['tasks'] });
     await expect(dlg).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '列表' })).toBeFocused();
 
     endedStatus = 200;
     emitSse({ domains: ['tasks'] });
@@ -935,8 +937,63 @@ test('real-browser loopback revocation clears open quick-action dialogs across W
     await expect(page.getByText('二号项目活跃任务')).toBeVisible();
     await expect(dlg).toHaveCount(0);
 
+    // A virtual slot can contain another delivery by the time the confirmation closes.
+    deliveries = Array.from({ length: 1200 }, (_, i) => ({
+      ...heldTask, id: `delivery-${i}`, title: `核对派发清单 ${i}`, state: 'ready',
+      summary: { ...heldTask.summary, dot: 'ready', text: '待验收' },
+      created_at: new Date(Date.now() - i * 1000).toISOString(),
+    }));
+    await page.goto(`${baseUrl}/#/dispatch?view=list&agent=p1`);
+    await page.reload();
+    const list = page.locator('[data-slot="v1-dispatch-list"]');
+    const rows = list.locator('[data-slot="v1-dispatch-row"]');
+    const title = rows.first().locator('[data-task-open]');
+    await title.focus();
+    const id = await title.getAttribute('data-task-open');
+    const accept = rows.filter({ has: page.locator(`[data-task-open="${id}"]`) }).getByRole('button', { name: '验收', exact: true });
+    const cancel = dlg.getByRole('button', { name: '取消' });
+    const writes = () => postLog.filter(call => call.path.endsWith('/accept'));
+    await page.keyboard.press('Tab');
+    await expect(accept).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dlg.getByRole('button', { name: '确认验收' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(accept).toBeFocused();
+    await page.keyboard.press('Enter');
+    await cancel.click();
+    await expect(accept).toBeFocused();
+    expect(await rows.count()).toBeLessThan(50);
+    await page.keyboard.press('Enter');
+    await expect(cancel).toBeFocused();
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+    await expect(accept).toHaveCount(0);
+    const offset = await list.evaluate(el => el.scrollTop);
+    await page.keyboard.press('Escape');
+    await expect(list).toBeFocused();
+    expect(await list.evaluate(el => el.scrollTop)).toBe(offset);
+    expect(await rows.count()).toBeLessThan(50);
+    expect(writes()).toEqual([]);
+
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await accept.focus();
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(accept).toHaveCount(0);
+    await expect(list).toBeFocused();
+    await list.evaluate(el => { el.scrollTop = 0; });
+    await accept.click();
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(dlg).toHaveCount(0);
+    expect(writes()).toEqual([{ path: `/api/tasks/${id}/accept`, body: {} }]);
+    deliveries = undefined;
+
     // 4. 401 session revocation redirects cleanly without leaving stale dialog behind.
     await page.goto(`${baseUrl}/#/agents/p1/work?view=list&window=all`);
+    await page.reload();
     await expect(page.getByText('端到端已完成机密归档任务')).toBeVisible();
     await page.locator('[data-slot="v1-work-row"]', { hasText: '端到端已完成机密归档任务' }).getByRole('button', { name: '更多' }).click();
     await page.getByRole('menuitem', { name: '归档线程' }).click();

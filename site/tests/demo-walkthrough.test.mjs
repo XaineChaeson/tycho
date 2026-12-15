@@ -73,6 +73,14 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      // The sample delivery is under review. Exercise the same confirmation with a running row.
+      const action = page.locator('[data-slot="v1-dispatch-row"]').getByRole('button', { name: en ? 'Interrupt' : '中断', exact: true }).first();
+      await action.press('Enter');
+      const dialog = page.locator('dialog[open]');
+      await dialog.getByRole('button', { name: en ? 'Cancel' : '取消' }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.ok(await action.evaluate(button => document.activeElement === button));
       const viewport = page.viewportSize();
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));

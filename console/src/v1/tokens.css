@@ -465,8 +465,12 @@ dialog.v1-drawer-dialog::backdrop {
     min-block-size: 40px;
   }
 
+  [data-slot="v1-dispatch-page"] .v1-dialog button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
   [data-slot="v1-quota-heatmap"] button,
-  [data-slot="v1-dispatch-page"] .v1-dialog button,
   [data-slot="v1-list-footer"] button,
   [data-slot="v1-dispatch-row"] button {
     min-inline-size: 40px;
