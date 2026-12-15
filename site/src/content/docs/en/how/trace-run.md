@@ -13,7 +13,7 @@ On a phone, tap a task title in the Dispatch list to open its details. Status an
 
 ## Read a Codex lead reply
 
-Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **History** to read it again.
+Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **Chat history** to read it again.
 
 If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request. You cannot quote an unfinished reply. If Tycho reports before dispatch that the hosting node cannot distinguish progress from an answer, upgrade that node first.
 
@@ -31,7 +31,7 @@ Expand individual calls in a task’s live stream too. Errors, file changes and 
 
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
 
-Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
+Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in **Chat history** to see its receipts and unsent draft.
 
 <span id="step-graph"></span>
 

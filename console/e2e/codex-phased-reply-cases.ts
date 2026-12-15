@@ -66,7 +66,7 @@ for (const mode of ['complete', 'cut', 'progress']) {
       await page.getByRole('button', { name: '新对话', exact: true }).click();
       await page.getByRole('button', { name: '开启新对话', exact: true }).click();
       await expect(answer).toHaveCount(0);
-      await page.getByRole('button', { name: '历史话题' }).click();
+      await page.getByRole('button', { name: '历史对话' }).click();
       await page.getByRole('button', { name: /查看话题/ }).click();
       await expect(page.getByRole('link', { name: '返回当前对话' })).toBeVisible();
       await checkFinal();

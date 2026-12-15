@@ -1094,7 +1094,7 @@
   "chat.taskResumeOverrideQueued": "改为当前选择并继续",
   "chat.empty": "当前没有可用组合，请检查登录和机器探测。",
   "chat.reset": "跟随默认",
-  "chat.history": "历史话题",
+  "chat.history": "历史对话",
   "chat.view": "查看话题",
   "chat.linked": "已接续",
   "chat.early": "早期记录",

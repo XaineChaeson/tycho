@@ -2,7 +2,6 @@
   "cli/autostart.ts": 998,
   "cli/install.ts": 966,
   "console/src/components/composer-references.tsx": 873,
-  "console/src/lib/live.ts": 804,
   "console/src/v1/diff/index.tsx": 1076,
   "node/client.ts": 1143,
   "node/ssh-bridge.ts": 971,

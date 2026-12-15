@@ -61,7 +61,7 @@ function baseMocks(
       return { id: 'm-sent-1' };
     }
     if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
-    if (call.path === '/api/approvals') return { approvals: [] };
+    if (call.path.startsWith('/api/approvals?')) return { has_more: false, next_cursor: null, approvals: [] };
     if (call.path.startsWith(`/api/projects/${String(agent.id)}/file-catalog`)) return { items: [], next_cursor: null };
     if (call.path === `/api/projects/${String(agent.id)}/files`) return { files: [] };
     if (call.path === '/api/accounts') {
@@ -421,7 +421,7 @@ test('closed segments keep the companion control and can return to the writable 
     }
     return undefined;
   }));
-  await user.click(await screen.findByRole('button',{name:'历史话题'}));
+  await user.click(await screen.findByRole('button',{name:'历史对话'}));
   await user.click(await screen.findByRole('button',{name:/查看话题/}));
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
   const toggle = screen.getByRole('button', { name: '收起伴随栏' });
@@ -560,7 +560,7 @@ test('a legacy segment opens the read-only record for its agent and the response
   }));
   const identity = await screen.findByRole('link', { name: /当前响应.*订阅 A/ });
   expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
-  await user.click(screen.getByRole('button',{name:'历史话题'}));
+  await user.click(screen.getByRole('button',{name:'历史对话'}));
   await user.click(await screen.findByRole('button',{name:/早期记录/}));
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
   expect(await screen.findByRole('heading', { name: '早期记录（只读）' })).toBeInTheDocument();
@@ -574,7 +574,7 @@ test('closed tasks keep their decision records while only the active task accept
   }));
   const lead = { id: 'helper', name: '分管', state: 'active', open_decisions: 1, pending_messages: 0 };
   open('#/agents/reader/chat', baseMocks({ id: 'reader', name: '读者' }, [lead], [], call => {
-    if (call.path === '/api/approvals') return { approvals: [
+    if (call.path.startsWith('/api/approvals?') || call.path === '/api/overview') return { has_more: false, next_cursor: null, counts: { waiting: 1 }, approvals: [
       ...approvals, { ...approvals[0], id: 'old-lead-card', lead_id: 'helper' },
     ] };
     if (call.path === '/api/projects/reader/leads') return {
