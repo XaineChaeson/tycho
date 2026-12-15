@@ -19,21 +19,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rotation-rehearsal:
-    if: github.event.pull_request.number == 260
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: git show -s --format='HEAD=%H TREE=%T PARENTS=%P'
-      - run: bash scripts/ci-loopback.sh npm test -- tests/backup-rotation.test.ts tests/backup.test.ts tests/backup-combination.ts
-
   publication:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/docs-preview.yml
