@@ -20,7 +20,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -88,7 +88,7 @@ function createFakeMergeBinDir(t: TestContext): string {
   const binDir = mkdtempSync(join(tmpdir(), 'tycho-fake-merge-bin-'));
   t.after(() => rmSync(binDir, { recursive: true, force: true }));
 
-  const cliScript = (platform: 'github' | 'gitlab') => `#!/usr/bin/env node
+  const cliScript = (platform: 'github' | 'gitlab') => `
 const url = process.env.TYCHO_TEST_MERGE_API;
 const args = process.argv.slice(2);
 let target = '';
@@ -120,9 +120,8 @@ if (!res.ok) {
 console.log(JSON.stringify(data));
 `;
 
-  // Fake worker executor that reads brief.md, runs the real gh/glab command from brief.md,
-  // verifies it is not inside a git worktree when pure-remote, and emits the receipt JSON.
-  const workerScript = `#!/usr/bin/env node
+  // Resolve only sibling fixtures: Windows cannot execute a shebang and PATH may contain a real CLI.
+  const workerScript = `
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -150,7 +149,8 @@ if (mode === 'gh') {
 
 let receipt;
 try {
-  const stdout = execFileSync(cmd, cmdArgs, { encoding: 'utf8', env: process.env });
+  const cli = join(import.meta.dirname, cmd + '.mjs');
+  const stdout = execFileSync(process.execPath, [cli, ...cmdArgs], { encoding: 'utf8', env: process.env });
   const data = JSON.parse(stdout.trim());
   if (data.unknown === true) {
     receipt = { status: 'done', summary: '远端返回未确认', artifacts: [{ kind: 'commit', ref: 'unknown' }] };
@@ -168,15 +168,9 @@ try {
 writeFileSync(outPath, JSON.stringify({ cwd, hasGit, receipt, ghToken: process.env.GH_TOKEN ?? null }));
 `;
 
-  const ghPath = join(binDir, 'gh');
-  const glabPath = join(binDir, 'glab');
-  const workerPath = join(binDir, 'fake-merge-worker.mjs');
-  writeFileSync(ghPath, cliScript('github'), { mode: 0o755 });
-  writeFileSync(glabPath, cliScript('gitlab'), { mode: 0o755 });
-  writeFileSync(workerPath, workerScript, { mode: 0o755 });
-  chmodSync(ghPath, 0o755);
-  chmodSync(glabPath, 0o755);
-  chmodSync(workerPath, 0o755);
+  writeFileSync(join(binDir, 'gh.mjs'), cliScript('github'));
+  writeFileSync(join(binDir, 'glab.mjs'), cliScript('gitlab'));
+  writeFileSync(join(binDir, 'fake-merge-worker.mjs'), workerScript);
   return binDir;
 }
 
@@ -353,7 +347,6 @@ test('F32: 纯远端 GitHub PR 合入免建工作树，工作树元数据锁与�
     argv: [process.execPath, join(binDir, 'fake-merge-worker.mjs')],
     env: {
       HOME: isoHome,
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
       TYCHO_TEST_MERGE_API: api.url,
       TYCHO_TEST_BRIEF: join(box.runDir, 'snapshot', 'brief.md'),
       TYCHO_TEST_RESULT: resultFile,
@@ -513,7 +506,6 @@ test('GitLab MR 纯远端合入支持与混源项目零 GitHub Token 泄露', { 
     argv: [process.execPath, join(binDir, 'fake-merge-worker.mjs')],
     env: {
       HOME: isoHome,
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
       TYCHO_TEST_MERGE_API: api.url,
       TYCHO_TEST_BRIEF: join(box.runDir, 'snapshot', 'brief.md'),
       TYCHO_TEST_RESULT: resultFile,
@@ -686,7 +678,6 @@ test('改头拒绝：远端 PR 头提交变化（409）时合入停住且父任�
     argv: [process.execPath, join(binDir, 'fake-merge-worker.mjs')],
     env: {
       HOME: isoHome,
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
       TYCHO_TEST_MERGE_API: api.url,
       TYCHO_TEST_BRIEF: join(box.runDir, 'snapshot', 'brief.md'),
       TYCHO_TEST_RESULT: resultFile,
@@ -976,7 +967,6 @@ test('重复与未知收讫保护：非合法提交号或未知结果不落合�
     argv: [process.execPath, join(unkBinDir, 'fake-merge-worker.mjs')],
     env: {
       HOME: unkHome,
-      PATH: `${unkBinDir}:${process.env.PATH ?? ''}`,
       TYCHO_TEST_MERGE_API: unkApi.url,
       TYCHO_TEST_BRIEF: join(unkBox.runDir, 'snapshot', 'brief.md'),
       TYCHO_TEST_RESULT: unkResultFile,
@@ -987,8 +977,10 @@ test('重复与未知收讫保护：非合法提交号或未知结果不落合�
     timeoutMs: 30_000,
   });
   assert.equal(unkExit, 0);
+  assert.equal(unkApi.requests.length, 1);
   const unkWorkerRes = JSON.parse(readFileSync(unkResultFile, 'utf8')) as { hasGit: boolean; receipt: Record<string, unknown> };
   assert.equal(unkWorkerRes.hasGit, false);
+  assert.deepEqual(unkWorkerRes.receipt.artifacts, [{ kind: 'commit', ref: 'unknown' }]);
   f.ledger.markRunRunning(r1.id);
   f.ledger.settleRun(r1.id, 0, unkWorkerRes.receipt as never);
   assert.equal(f.task(child.id).state, 'held', '非合法提交号或未知收讫不得误判已合入');
