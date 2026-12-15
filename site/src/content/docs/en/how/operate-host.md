@@ -5,11 +5,21 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-172"></span>
+
+## Upgrade from v1.7.1 to v1.7.2
+
+Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same. No migration is needed. Pause intake, drain active work, reconcile installation and run receipts, and back up the program and full data directory. Verify the official archive’s SHA-256 before upgrading. Compare `tycho version` with `tycho status`, reload the console and check an existing session, past runs and a new follow-up.
+
+Before returning to v1.7.1, drain work again, stop the host and confirm the related processes have exited. Save a separate copy of the current data directory and reconcile installation and run receipts. Switch back to the old program and start it once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. If records differ, preserve both copies and reconcile them first.
+
 <span id="patch-171"></span>
 
 ## Upgrade from v1.7.0 to v1.7.1
 
-Ledger 72 needs no migration. Pause intake, drain active work, verify installation receipts and back up the program and full data directory. Check the official archive’s SHA-256 before upgrading. Compare `tycho version` with `tycho status`, then check an existing session, task details and a new follow-up.
+Both versions use ledger 72 and node protocol 7. Reconcile any prior installation, verify the program and full data backup, and check the official archive’s SHA-256. Start the managed upgrade once authorized. Projects, messages, Workers and nodes can still be busy. The stable update takes an online ledger and snapshot object backup. The outgoing host controls shutdown. Both tagged versions allow up to five minutes for lead turns by default, or no wait if already set to zero.
+
+In current source, `release.drainTimeoutMs` defaults to zero. Saved values still apply. A positive value gives only local lead turns active at handoff time a chance to finish. The installer confirms the old host has exited before switching. Independently supervised Workers keep running. Compare `tycho version` and `tycho status`, verify the installation attempt, original run, output and receipt, then check uncertain messages and committed actions in the original topic before following up.
 
 To return to v1.7.0, stop the host, confirm it exited and save a copy of the current data directory. Reconcile run and installation receipts. Switch the program back to v1.7.0 and start it once with the current ledger, snapshots and sessions. Never overwrite later writes with an older backup. If anything is unclear, preserve the data and reconcile it first.
 
@@ -120,11 +130,11 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 Use the canonical absolute data directory of a service-managed Host. Include `--allow-ledger-migration` in the authorization if the schema advances. The local GitHub CLI login needs Actions read/dispatch and release write access. The private deployment address, Host credentials and data path stay on the deployment machine.
 
-The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, uses the installer's drain, health and rollback checks, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Offline, manual-update and failed nodes appear separately.
+The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, confirms the old host has exited before switching, checks health and rollback eligibility, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Offline, manual-update and failed nodes appear separately.
 
 After an interruption, repeat the same command as the same user on the same workstation. Keep `~/.tycho-release/` with its frozen assets and journal, and the Host attempt record. For a failed candidate job, resolve the cause and rerun failed jobs on that workflow run. After rollback, an asset conflict or an ambiguous launch, inspect the Host's `release.json` and install lock. A later `publish-deploy` needs the original workstation, user and checkpoint, with the target Host running locally.
 
-**If the Host runs elsewhere**, finish `publish` on the release workstation. Save the commit and `sha256` from its JSON result. A machine without the frozen candidate will refuse an existing tag or release. On the authorized Host, download `tycho.tar.gz` and `SHA256SUMS` from that exact tag. Match the tag to the commit and the archive to both digests. Verify a complete backup and wait for active turns to finish. For an unchanged ledger schema, run `tycho update --from ./tycho.tar.gz --expect-version "$VERSION" --expect-sha256 "$SHA256" --automatic` with the numeric version and the 64-digit lowercase hexadecimal digest.
+**If the Host runs elsewhere**, finish `publish` on the release workstation. Save the commit and `sha256` from its JSON result. A machine without the frozen candidate will refuse an existing tag or release. On the authorized Host, download `tycho.tar.gz` and `SHA256SUMS` from that exact tag. Match the tag to the commit and the archive to both digests. Verify a complete backup and reconcile any prior installation. Active turns can be handed off. For an unchanged ledger schema, run `tycho update --from ./tycho.tar.gz --expect-version "$VERSION" --expect-sha256 "$SHA256" --automatic` with the numeric version and the 64-digit lowercase hexadecimal digest.
 
 Check `tycho version`, `tycho status`, recovery, an existing conversation, task receipts and node versions. Record the installation result separately. The publication checkpoint covers only the GitHub release. If the install was interrupted, reconcile the original attempt before taking further action.
 
@@ -134,11 +144,17 @@ Run `tycho status`. Keep `release-intent.json` and `release.json` in the data di
 
 The Host checks the handoff on startup and during maintenance. It can close an unclaimed attempt after the original Host exits, or record an installer that died before making changes. Once confirmed, you can request a new upgrade. A running candidate that reached the health check can verify its installation record, package, backup and health again to complete the receipt. If switching or rollback stopped partway or ownership is unclear, preserve the files and inspect the manager logs, live service and ledger version. After a schema migration, follow the backup restoration procedure for rollback.
 
+## Update one node now
+
+In Accounts & Machines → Machine Nodes, compare the node client version with the Host target. For a supported resident client with automatic updates enabled, select **Update now** and confirm the machine and versions. This runs the existing check early. It shares a check already in progress and only verifies handoff conditions if the target is ready. If confirmation expires, the registration changes or the node disconnects, refresh the row and verify the original attempt before proceeding.
+
+After a failed install, automatic updates wait one check interval from the failure. Reconnecting to the same target preserves that deadline. To try again sooner, resolve the reported disk, package or installation issue and select **Retry update**. For an older client without this control, check the local supervisor, automatic updates and installation record. Keep the previous release and run directories while local work finishes. Outstanding commands include reads and manual checks until they report. Heartbeats and background version checks do not count. Wait for the target client to report its version. Queued tasks keep their original machine binding.
+
 ## When nodes accept new work
 
 Managed nodes pause new work while switching. Existing runs and delivered commands can still report. Compatible nodes can accept work during the current retry interval if a package is missing or a download fails. Integrity failures, installation failures, incompatible protocols and missing compatibility evidence keep the pause in place. Normal dispatch resumes when the target version checks in.
 
-On macOS a local supervisor running a resident client directly can keep a Worker running after verifying compatible releases, independent watch and Worker identities, output reservations and applicable workspace leases. Keep the old version directory, Node executable and `watch-pins`. Linux, Windows, service-managed nodes and unverifiable runs still wait for idle. Remote lead turns, sign-ins and outstanding commands must finish first.
+On macOS a local supervisor running a resident client directly can keep a Worker running after verifying compatible releases, independent watch and Worker identities, output reservations and applicable workspace leases. Keep the old version directory, Node executable and `watch-pins`. On Linux, Windows, service-managed nodes or when evidence is incomplete, only that node waits for its own runs. Hosted lead turns, sign-ins, commands and uncertain acknowledgements need local reconciliation. An incompatible protocol blocks new work. Check offline nodes upon reconnection. Third-party CLI updates keep their own policies and installation locks.
 
 ## Recover executor upgrades
 

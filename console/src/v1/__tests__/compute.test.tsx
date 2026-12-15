@@ -443,6 +443,36 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.queryByLabelText('预设标识')).toBeNull();
 });
 
+test('machine link confirms the exact client and retries only on the supported row', async () => {
+  const data = machinesFixture();
+  const machine = data.machines[0]!;
+  const route = '/api/machines/gpu-blocked/follow-release';
+  const release = { version:'1.7.0', at:'2026-12-01T12:00:00Z',
+    upgrade:{ state:'failed', target:'1.7.1', detail:'磁盘不足' } };
+  const { user, calls } = open('#/compute?tab=machines&machine=gpu-blocked', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { ...data, host_version:'1.7.1', machines:[
+      {...machine, node:{...machine.node, reported_unknown:0, release, auto_update:true, release_check:'fresh'}},
+      {...machine, uid:'other', id:'old', host:'旧设备', node:{...machine.node, reported_unknown:0, release, auto_update:true}},
+    ] };
+    if (call.path === route) return { state:'waiting', target:'1.7.1' };
+    if (call.path === '/api/node/joins') return { joins: [] };
+    return undefined;
+  });
+  const button = await screen.findByRole('button',{name:'重试升级'});
+  expect(screen.getByText(/旧客户端未提供/)).toBeVisible();
+  await user.click(button);
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('button',{name:'取消'})).toHaveFocus();
+  expect(dialog.getByText(/1\.7\.0.*1\.7\.1/)).toBeVisible();
+  expect(calls.some(call => call.path === route)).toBe(false);
+  await user.click(dialog.getByRole('button',{name:'重试升级'}));
+  await waitFor(() => expect(calls.filter(call => call.path === route)).toEqual([expect.objectContaining({
+    body:{confirm:true,uid:'m-blocked',ticket:'fresh',version:'1.7.0',target:'1.7.1'},
+  })]));
+  expect(await screen.findByText(/等待客户端重新报版/)).toBeVisible();
+});
+
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
   const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();

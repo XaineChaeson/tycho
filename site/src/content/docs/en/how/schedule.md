@@ -15,7 +15,7 @@ Tell the agent “Remind me at 09:00 tomorrow to read the build report.” Give 
 
 ## Revisit a continuing thread
 
-Find the appointment in the agent’s Schedule view. Check the task title and next wake-up; use the wake action when you intend to resume now. Global Schedule shows upcoming work across agents. After it fires, inspect the delivered message and the resulting thread or reply.
+Check the reason and local time in the chat companion. A task may still queue after waking. Resuming early clears the appointment. Check the thread for the current state. Find the appointment in the agent’s Schedule view. Check the task title and next wake-up; use the wake action when you intend to resume now. Global Schedule shows upcoming work across agents. After it fires, inspect the delivered message and the resulting thread or reply.
 
 <span id="step-events"></span>
 

@@ -231,6 +231,13 @@ export function isTaskDelegatedReady(
   return task.acceptance_handoff === 'router_processing' || task.acceptance_handoff === 'router_queued';
 }
 
+// A held task without ownership evidence is not a request for owner action.
+export function heldNeedsOwner(task: TaskSemanticsInput): boolean {
+  return task.state === 'held' && (task.hold_kind != null
+    ? task.hold_kind === 'needs_owner_approval'
+    : task.attention_owner === 'owner');
+}
+
 // Exhaustive bucket classification from a task's effective state + attention ownership.
 export function taskBucketOf(task: TaskSemanticsInput): TaskBucket {
   if (task.state === 'ready') {
@@ -238,21 +245,13 @@ export function taskBucketOf(task: TaskSemanticsInput): TaskBucket {
     if (isTaskReviewHeld(task)) return 'attention_owner';
     return isTaskReadyForOwner(task) ? 'attention_owner' : 'running';
   }
-  const raw = task.summary?.dot ?? task.state;
+  const raw = task.summary?.leaf === false ? task.summary.dot ?? task.state : task.state;
   const effective: TaskState = isTaskState(raw) ? raw : 'running';
   switch (effective) {
     case 'waiting_person':
       return 'attention_owner';
     case 'held':
-      if (
-        task.attention_owner === 'none'
-        || task.hold_kind === 'owner_paused'
-        || task.hold_kind === 'env_waiting'
-        || task.hold_kind === 'technical_blocked'
-      ) {
-        return 'scheduled';
-      }
-      return 'attention_owner';
+      return heldNeedsOwner(task) ? 'attention_owner' : 'scheduled';
     case 'ready':
       // Composite parent work whose summary.dot rolled up to 'ready' (only happens when an
       // owner-actionable ready child exists once work-summary tracks router_ready separately).
@@ -275,7 +274,8 @@ export function taskBucketOf(task: TaskSemanticsInput): TaskBucket {
 }
 
 export function taskNeedsOwnerAttention(task: TaskSemanticsInput): boolean {
-  return taskBucketOf(task) === 'attention_owner';
+  // A roll-up is not another decision alongside its individual children.
+  return task.summary?.leaf !== false && taskBucketOf(task) === 'attention_owner';
 }
 
 // Canonical check for whether a finished thread can be continued from sidebar/palette/rail.
