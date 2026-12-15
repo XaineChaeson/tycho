@@ -50,7 +50,7 @@ async function turn(selector,click=false){
         resolve(result);
       }
       if(click){
-        el.addEventListener('click',e=>{result.hit=performance.now()-start;result.trusted=e.isTrusted;finish()},{once:true});
+        document.addEventListener('click',e=>{result.target=e.target.closest('[data-task-open]')!==null;result.hit=performance.now()-start;result.trusted=e.isTrusted;finish()},{once:true});
         window.armed=true;
       }else requestAnimationFrame(()=>{
         result.raf=performance.now()-start;
@@ -125,17 +125,17 @@ try {
     const h=hosts[label];
     await visit(h);
     await turn(list);
-    const b=await page.locator(list).first().boundingBox();
+    await page.mouse.move(2,2);
     await turn(lane);
-    const sample={round,label,load:loadavg(),forward:await turn(list),back:await turn(lane)};
+    console.log('visit',round,label);const sample={round,label,load:loadavg(),forward:await turn(list),back:await turn(lane)};
     sample.trace=await trace();await turn(lane);
     await page.evaluate(()=>window.armed=false);
-    const clicked=turn(list,true);
+    const clicked=turn(list,true);clicked.catch(()=>{});
     await page.waitForFunction(()=>window.armed,undefined,{polling:1});
-    await page.mouse.click(b.x+b.width/2,b.y+b.height/2);
+    await page.locator(list).first().click();
     await ready('[data-slot=v1-dispatch-inspector]');
     sample.click=await clicked;
-    assert(sample.click.trusted);
+    assert(sample.click.trusted && sample.click.target);
     sample.http=await page.evaluate(async paths=>{
       const times=[];
       for(const path of paths){
@@ -148,7 +148,7 @@ try {
     writeFileSync(out+'/raw.json',JSON.stringify({browser:browser.version(),samples},null,2));
   }
   for(const key of ['B','C'])await visual(key,hosts[key]);
-}finally{
+}catch(e){console.error(e);throw e;}finally{
   await browser.close();
   for(const child of children)if(child.connected)child.send('stop');
 }
