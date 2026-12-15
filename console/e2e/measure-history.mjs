@@ -1,17 +1,16 @@
 // Compare built revisions without borrowing a running Host, user data or vendor sessions.
-import './browser-policy.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, loadavg, cpus, release } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
 
 const root = resolve(process.argv[2] ?? '.');
 const count = Number(process.argv[3] ?? 20);
 const mode = process.env.TYCHO_MEASURE ?? 'browser';
 assert(['browser', 'http', 'catalog'].includes(mode));
 assert(Number.isInteger(count) && count > 0);
+const driver = mode === 'browser' ? await import('./browser-policy.ts') : null;
 const scratch = mkdtempSync(join(tmpdir(), 'tycho-read-'));
 process.env.TYCHO_PREFIX = join(scratch, 'prefix');
 process.env.TYCHO_DATA = join(scratch, 'data');
@@ -111,7 +110,7 @@ async function measure(service) {
   assert.equal(pageData.tasks.filter(task => task.state === 'held').length, 256);
   const detail = '/api/tasks/' + ids[0];
   const messages = '/api/messages?segment=' + segment + '&limit=50';
-  const browser = mode === 'browser' ? await chromium.launch({ channel: 'msedge' }) : null;
+  const browser = driver ? await driver.chromium.launch() : null;
   if (browser) {
     cleanup.push(() => browser.close());
     result.browser = browser.version();

@@ -5,6 +5,14 @@ description: "先读任务显示的等待原因，再对照登录、机器和最
 
 先读任务显示的等待原因，再对照登录、机器和最后一轮记录，决定下一步做什么。
 
+<span id="browser-tests"></span>
+
+## 仓库提示未运行浏览器测试
+
+含 `scripts/browser-preflight.ts` 的源码默认会在本机停止控制台端到端测试和站点浏览器检查。可先跑 `npm run docs:check` 核对文档，再到 PR 的 CI 查看 Playwright Chromium 的真实结果。旧检出可能直接打开 Edge，先检查脚本。
+
+本机网页操作和视觉验收按 agent-computer-use 使用 Ego Lite 的任务独立空间，只关闭自己创建的页面。仅原生窗口或网页接口办不到的步骤用 CUA Driver。遇到钥匙串、凭据或授权提示立即停下，不点击、不重试。缺工具如实记录未测项，不下载浏览器、不借用个人配置。仅用户当次点名才做对应浏览器兼容性测试。
+
 <span id="step-host"></span>
 
 ## 主机或负责人停摆

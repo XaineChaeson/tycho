@@ -70,6 +70,12 @@ npm run check:hygiene
 cd desktop/src-tauri && cargo test
 ```
 
+### Browser verification
+
+Use Ego Lite in a separate task space for local web checks. Review each screenshot and close only your own pages. Use CUA Driver only for native controls or steps the web interface cannot perform. Stop on keychain, credential or authorization prompts. Report missing tools and untested steps. Never download a browser or try a personal profile as a fallback. Check older revisions before running scripts.
+
+The Console E2E and publication suites run in isolated Linux CI with Playwright Chromium. Local default invocations fail before the build or test runner. A compatibility check requires an explicit user request for that browser on that occasion. Record CI checkout and local evidence separately.
+
 ### Test home isolation
 
 Import `./guard.ts` first in root tests. Give each fixture its own temporary `TYCHO_DATA` and `TYCHO_PREFIX`. The first test home and the OS account home are both protected, even when a child drops `HOME` (Windows uses `USERPROFILE`). A different temporary home can exercise default path selection. Data and program paths are compared to the two default locations under each home after lexical normalization. This check does not cover descendants, symbolic links or case aliases on macOS. Executor paths have a separate link check.
@@ -95,7 +101,7 @@ Update both root READMEs and the matching English and Chinese articles in `site/
 | Dispatch, ledger, executors, review or MCP | Update the corresponding how-to, explanation or reference in both languages, or the shared reference generator. Keep defaults and grants aligned with their registrations. |
 | Install, deployment or upgrade | Update the first-run tutorial, remote access, operations or CLI reference. Keep `docs/deploy.md` aligned with entry-point changes. |
 
-Install the locked `console/` and `site/` dependencies. Run `DOCS_PR_BASE=origin/main npm run docs:check`, `npm run docs:site` and `npm --prefix site run check`. The shared publication workflow uploads the verified `site/dist/` for PR previews or Pages. The release archive has its own allowlist. See [local preview and publication](site/preview.md).
+Install the locked `console/` and `site/` dependencies. Run `DOCS_PR_BASE=origin/main npm run docs:check` and `npm run docs:site` locally. The isolated CI job runs `npm --prefix site run check`. The shared publication workflow uploads the verified `site/dist/` for PR previews or Pages. The release archive has its own allowlist. See [local preview and publication](site/preview.md).
 
 Add dated historical evidence inside paired, standalone HTML comments spelled `<!-- historical -->` and `<!-- /historical -->`. Only the named Role retrospective with its historical front matter is exempt as a whole.
 

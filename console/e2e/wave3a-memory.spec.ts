@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const output = process.env.TYCHO_WAVE3A_SHOTS;
 
 test('agent memory, global library and synced skill retain their own scopes', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: root, env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3A_STAGE: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
   });
