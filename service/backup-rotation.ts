@@ -211,7 +211,6 @@ export async function rotatePublished(options: Options) {
         sameEntries(actual, seal, parked);
         const estimate = bytes(actual);
         guard(true);
-        requireIdle(actual);
         let proof: string;
         try { proof = externalProof(dir, digest); }
         catch {
@@ -219,6 +218,7 @@ export async function rotatePublished(options: Options) {
           externalUnknown++;
           continue;
         }
+        requireIdle(actual);
         const recheck = () => {
           check(allowed() && !held(), '授权已变或服务暂停');
           check(externalProof(dir, digest) === proof, '外部回执已变');
