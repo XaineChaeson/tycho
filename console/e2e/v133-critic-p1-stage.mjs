@@ -1,4 +1,4 @@
-// Isolated real-Host stage for v1.3.3 critic P1 + touch-target E2E regression and Edge proof captures.
+// Isolated real-Host stage for v1.3.3 critic P1 + touch-target E2E regression and Chromium proof captures.
 // Seeds:
 // - Project 1 ("发布值班"): multi-lead orchestrated agent with open decisions on BOTH main agent (2)
 //   and active sub-lead ("发布总控分管", 2) + cross-agent receipt + halted multi-line router error.

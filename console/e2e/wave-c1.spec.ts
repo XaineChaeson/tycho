@@ -6,7 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-test.use({channel: !process.env.CI && process.platform !== 'linux' ? 'msedge' : undefined});
 let host: ChildProcess;
 let stage: {url:string; login:string; agentId:string};
 let session: Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -165,7 +164,7 @@ for (const theme of ['light','dark'] as const) {
 }
 
 test('mobile runtime fields fit at native minimum font size 20', async ({playwright}) => {
-  const browser = await playwright.chromium.launch({channel: !process.env.CI && process.platform !== 'linux' ? 'msedge' : undefined, args:['--blink-settings=minimumFontSize=20']});
+  const browser = await playwright.chromium.launch({ args:['--blink-settings=minimumFontSize=20']});
   try {
     const page = await browser.newPage({storageState:session,viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await page.goto(stage.url + '/#/agents/' + stage.agentId + '/settings?section=runtime');
