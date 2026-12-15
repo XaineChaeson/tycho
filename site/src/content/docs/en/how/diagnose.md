@@ -31,6 +31,8 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 Under Accounts & Machines → Machine nodes, select **Show first** to reach the first warning. Expand the capacity line for the sample time, reservation and volumes. Leads can use `list_machines` for machines their project may use.
 
+In the offline demo, compare the GPU machine’s low disk space with the Mac’s exhausted output budget. The readings are simulated.
+
 - With 68 MiB available on the output disk and 113 MiB reserved per round, check the disk or switch machines even if the output budget covers six rounds. Existing reservations may consume further space. Available bytes exclude system reserves. Zero free inodes prevents file creation.
 - If the disk has room but the budget cannot fit another round, wait for uploads and check legacy output and reservations. Keep output of unknown origin.
 - Check directory traversal, read and write access for the node service user. Check read-only mounts and user quotas separately. For an unknown workspace lock owner, preserve the lock and lease and verify the original process and run.

@@ -76,7 +76,7 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 ## 谁接着做
 
-在「账号与机器 → 机器节点」对照输出盘可用量和待传输出预算。预算能接几轮，取决于每轮要预留多少。空间不足、权限受限或锁归属不明时，先按提示核对。在「系统 → 更新与备份」点「查看备份占用」可只读检查恢复点。[排查等待原因](https://xainechaeson.github.io/tycho/zh/how/diagnose/#step-node)
+在「账号与机器 → 机器节点」对照输出盘可用量和待传输出预算。预算能接几轮，取决于每轮要预留多少。空间不足、权限受限或锁归属不明时，先按提示核对。在「系统 → 更新与备份」点「查看备份占用」可只读检查恢复点。离线演示可查看恢复依赖不明的例子。[排查等待原因](https://xainechaeson.github.io/tycho/zh/how/diagnose/#step-node)
 
 桌面登录后，可单独开启本机执行。按消息来源排队的任务在开工前会再次核对原设备。若已关闭、解绑或撤销，本轮不会改用仍在线的命令行节点。需要换机时，请新建任务并明确选择机器。
 

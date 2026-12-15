@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { BackupSpace } from '../shared/storage-space.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
@@ -833,6 +834,12 @@ status: draft
       }
     }
 
+    // Disk facts belong to the scene, never to the machine building the site.
+    seedMap['/api/backup/space'] = {
+      at: Date.now(), volumes: [{ roles: ['ledger', 'upgrade'], available: 8 * 1024 ** 3, reserved: 512 * 1024 ** 2, inodes: null }],
+      counts: { daily: 0, upgrade: 2, migration: 1, rollback: 0 },
+      allocated: 768 * 1024 ** 2, shared: 1, incomplete: false, rollback: 'unknown', reclaimable: null,
+    } satisfies BackupSpace;
     await completeDemoSnapshots(seedMap, apiGet, [p1, p2, p3], reqMsg.id, demoVault.id, RELEASE_VERSION, lang);
     // Sample options come from the demo login. Never infer confirmation or billing capability.
     const models=Object.values(secondaryLogin.tiers).flatMap(tier=>{
