@@ -300,9 +300,9 @@ describe('Machine replacement and stale registration UI', () => {
     expect(document.body.textContent).not.toContain(STALE_UID);
     expect(document.body.textContent).not.toContain(OLD_UID);
 
-    // Open "运维" on dev-old and click "接替旧设备".
+    // Offline actions must be reachable before expanding maintenance.
     const oldRow = document.querySelector<HTMLElement>('[data-machine-id="dev-old"]')!;
-    await user.click(within(oldRow).getByRole('button', { name: /运维|管理/ }));
+    expect(within(oldRow).getByRole('button', { name: '单独退役' })).toBeEnabled();
     await user.click(within(oldRow).getByRole('button', { name: '接替旧设备' }));
 
     const dialog = await screen.findByRole('dialog');
