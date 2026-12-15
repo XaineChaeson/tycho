@@ -170,7 +170,7 @@ test('the bridge pins the entry across PATH changes, checks ACP before input and
   const root = mkdtempSync(join(tmpdir(), 'acp-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'bridge.json');
-  for (const mode of ['side', 'side-extra', 'no-receipt', 'missing', 'extra', 'wrong-model', 'wrong-reasoning_effort']) {
+  for (const mode of ['side', 'side-extra', 'side-call', 'no-receipt', 'missing', 'extra', 'wrong-model', 'wrong-reasoning_effort']) {
     const side = mode.startsWith('side');
     writeFileSync(join(root, 'scenario'), mode);
     writeFileSync(join(root, 'calls'), '');
@@ -183,7 +183,7 @@ test('the bridge pins the entry across PATH changes, checks ACP before input and
     const calls = readFileSync(join(root, 'calls'), 'utf8');
     assert(calls.startsWith('initialize\n'), mode);
     if (mode !== 'no-receipt') assert(calls.includes(side ? 'session/new' : 'session/resume'), mode);
-    assert.equal(calls.includes('session/prompt'), mode === 'side', mode);
+    assert.equal(calls.includes('session/prompt'), mode === 'side' || mode === 'side-call', mode);
     assert(!result.stderr.includes(secret) && !result.stdout.includes(secret), mode);
     if (mode === 'side') {
       assert.equal(result.status, 0);
@@ -275,3 +275,37 @@ test('a removed absolute entry or a corrupt payload cannot trigger credential ac
   assert.throws(() => drivers.sideAsk.buildLaunch({ ...sideInput(A), get secret() { return token(); } }));
   assert.equal(reads, 0);
 });
+
+// Only the handshake and scripted edge cases are synthetic. The ACP events come from the stdio fixture.
+for (const mode of ['recorded-error', 'conflict', 'receipts', 'cancelled']) {
+  test('isolated ACP double keeps activity and receipts separate: ' + mode, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const config = join(root, 'bridge.json');
+    writeFileSync(join(root, 'scenario'), mode);
+    const plan = dshManagedLeadDrivers(entry, () => true).lead.buildLaunch({
+      ...leadInput(B), tools: ['echo'], managedHome: root, cwd: root, mcpConfigPath: config,
+    });
+    writeFileSync(config, JSON.stringify(plan.config));
+    const bridge = spawn(plan.command, plan.args, { cwd: root, env: plan.env, timeout: 15_000 });
+    t.after(() => { if (bridge.exitCode === null) bridge.kill(); });
+    const done = once(bridge, 'close');
+    const receipts: unknown[] = [];
+    const results = [];
+    for await (const line of createInterface({ input: bridge.stdout })) {
+      const event = JSON.parse(line);
+      if (event.type === 'user') receipts.push(event.message.content[0].content?._meta?.['tycho.dev/call-id']);
+      if (event.type === 'result') results.push(event);
+      if (event.type === 'system' || event.type === 'result' && results.length === 1) {
+        bridge.stdin.write(JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'probe' }] } }) + '\n');
+      } else if (event.type === 'result') bridge.stdin.end();
+    }
+    assert.equal((await done)[0], 0);
+    assert.equal(results.length, 2);
+    assert.equal(results[1].tool_activity, undefined);
+    assert.equal(results[0].is_error, true);
+    assert.equal(results[0].error_kind, undefined);
+    assert.deepEqual(receipts.filter(Boolean), mode === 'receipts' ? ['00000000000000000000000001'] : []);
+    assert.equal(results[0].tool_activity, true);
+  });
+}

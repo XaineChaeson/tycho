@@ -18,7 +18,7 @@
 - 崩溃后核实账本、进程和外部现场，未知明示。机器销毁或失联按规则判旧执行不在后自动接续，仅记时间线。额度耗尽让账号歇息，换账号或等候。仅鉴权失效等无法自动恢复时停下找主人。不承诺恰好一次，接续先核现场。
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
 - 节点协议兼容旧看守，poll 报版，常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
-- dsh 生产只开执行和复核。隔离候选经原注册表、负责人驱动与侧问驱动接入，预绑定回环线路，核对完整工具清单和 ACP 生效值。真实核对只走[受控六步验收](docs/deploy.md#provider-probe)，不得把托管密钥、节点凭据或真实请求交给候选。
+- dsh 生产只开执行和复核。隔离候选经原注册表、负责人驱动与侧问驱动接入，预绑定回环线路，核对完整工具清单和 ACP 生效值。真实核对只走[受控六步验收](docs/deploy.md#provider-probe)，不得把托管密钥、节点凭据或真实请求交给候选。 ACP 工具事件只能证实有活动。收讫限同轮已配对的授权调用和成功结果的专用编号，侧问见工具事件拒收。
 - **托管线路 v1 契约。** `shared/lead-route.ts` 冻结非密 `LeadRouteStamp`/`LeadRoute`、规范化 SHA-256、深复制冻结与错误分类；`ProviderDeclaration.leadRouteV1`、`LeadLaunchContext.route`、`SideAskLaunchContext.route` 与协议 7 `lead_route_v1`/`lead_route` 为可选增量。声明 v1 的驱动缺项或并传旧地址时拒绝降级，未声明驱动遇 v1 数据拒绝，重复键须在原始 JSON 边界拒绝，诊断不记录线路或凭据。领取前核 launchReady，领取后核原尝试、launchAllowed 与独立冻结的 expectedStamp。只持久化 stamp。取密前核入口、解释器、脚本和依赖。dsh 生产负责人和侧问保持关闭。[公共契约](docs/design/project-sessions.md#托管线路-v1-公共契约冻结接口)
 - 修复与升级共用原机互斥、完整意图与持久回执，先记后发。断网不耗查询，未知只查原机，旧编号不得重新执行。仅明确选择且原机重检通过才按原阻塞代次恢复一次。dsh 只跟官方原前缀。[维护约束](docs/design/maintenance-contracts.md#节点与执行器)
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。

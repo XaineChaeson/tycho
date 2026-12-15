@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady } from '../adapters/dsh-lead.ts';
+import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady, dshTurnTools } from '../adapters/dsh-lead.ts';
 import { dshCredential } from '../adapters/dsh-provider.ts';
 import { hider } from '../runner/redact.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
@@ -100,7 +100,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
     resolve();
   }));
   let sessionId = '';
-  type ActiveTurn = { text: string; pending?: string; interrupted?: string };
+  type ActiveTurn = { text: string; tools: ReturnType<typeof dshTurnTools>; pending?: string; interrupted?: string };
   let turn: ActiveTurn | undefined;
   // A credential may straddle two ACP chunks. Keep an unfinished prefix out of the stream.
   function append(active: ActiveTurn, chunk: string, flush = false) {
@@ -132,6 +132,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       const params = dshRecord(frame.params);
       if (!turn || frame.method !== 'session/update' || params.sessionId !== sessionId) return;
       const update = dshRecord(params.update);
+      const receipt = turn.tools.observe(update);
       const content = dshRecord(update.content);
       if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') {
         if (side) {
@@ -146,7 +147,6 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
           content: [{ type: 'tool_use', id: update.toolCallId, name: update.title }],
         } });
       } else if (update.sessionUpdate === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
-        const receipt = dshRecord(update._meta)[ROUTER_RECEIPT];
         emit({ type: 'user', message: { content: [{
           type: 'tool_result', tool_use_id: update.toolCallId, is_error: update.status === 'failed',
           ...(typeof receipt === 'string' ? { content: { _meta: { [ROUTER_RECEIPT]: receipt } } } : {}),
@@ -201,9 +201,9 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
     if (config.profile.effort !== undefined) await select('reasoning_effort', config.profile.effort);
     clearTimeout(startupDeadline);
     if (side) {
-      turn = { text: '' };
+      turn = { text: '', tools: dshTurnTools([]) };
       const end = await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: config.question }] });
-      if (end.stopReason !== 'end_turn') throw new Error('临时追问未确认完成');
+      if (turn.tools.observed || end.stopReason !== 'end_turn') throw new Error('临时追问未确认完成');
       return hide(turn.text);
     }
     if (!inputs) throw new Error('缺少负责人输入');
@@ -235,7 +235,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
         emit({ type: 'result', is_error: true, result: 'dsh 当前线路无法接收这个对话附件' });
         return;
       }
-      const current: ActiveTurn = { text: '' };
+      const current: ActiveTurn = { text: '', tools: dshTurnTools(config.tools) };
       turn = current;
       try {
         const end = await rpc('session/prompt', { sessionId, prompt: blocks });
@@ -245,11 +245,11 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
         if (end.stopReason === 'end_turn' && current.interrupted === undefined) {
           emit({ type: 'result', result: current.text, is_error: false });
         } else {
-          emit({ type: 'result', result: cancelled ? 'dsh 回合已取消' : 'dsh 回合未确认完成', is_error: true });
+          emit({ type: 'result', tool_activity: current.tools.observed, result: cancelled ? 'dsh 回合已取消' : 'dsh 回合未确认完成', is_error: true });
         }
       } catch (error) {
         if (current.interrupted !== undefined) control(current.interrupted, false);
-        if (!done) emit({ type: 'result', ...dshLeadFailure(error) });
+        if (!done) emit({ type: 'result', ...dshLeadFailure(error, current.tools.observed) });
       } finally {
         turn = undefined;
       }

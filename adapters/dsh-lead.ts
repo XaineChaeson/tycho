@@ -4,6 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Launch } from '../node/launch.ts';
 import { checkLeadRouteLaunchPolicy, LeadRouteError, verifyLeadRouteProjection, type LeadRoute } from '../shared/lead-route.ts';
+import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { parseLeadStreamJson } from './claude.ts';
 import { dshCredential, dshLeadSelection, dshProvider, dshWorkerProvider } from './dsh-provider.ts';
@@ -229,6 +230,31 @@ export function dshLeadReady(init: unknown, session: unknown, requested: readonl
     && requested.every(name => tools.includes('mcp__tycho__' + name));
 }
 
+// ACP updates can prove activity, but a missing update cannot prove inactivity.
+// A terminal update consumes the pairing even if the receipt is missing or invalid.
+export function dshTurnTools(requested: readonly string[]) {
+  const pending = new Map<string, boolean>();
+  let observed: true | undefined;
+  return {
+    get observed() { return observed; },
+    observe(update: Record<string, unknown>): string | undefined {
+      const { sessionUpdate, toolCallId, status, title } = update;
+      if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return;
+      observed = true;
+      if (typeof toolCallId !== 'string' || !toolCallId) return;
+      if (sessionUpdate === 'tool_call') {
+        pending.set(toolCallId, !pending.has(toolCallId) && requested.some(name => title === 'mcp__tycho__' + name));
+        return;
+      }
+      if (status !== 'completed' && status !== 'failed') return;
+      const matched = pending.get(toolCallId);
+      pending.set(toolCallId, false);
+      const receipt = dshRecord(update._meta)[ROUTER_RECEIPT];
+      if (matched && status === 'completed' && typeof receipt === 'string' && /^[0-9A-Z]{26}$/.test(receipt)) return receipt;
+    },
+  };
+}
+
 interface LeadFailure {
   is_error: true;
   result: string;
@@ -237,11 +263,12 @@ interface LeadFailure {
   tool_activity?: boolean;
 }
 
-export function dshLeadFailure(error: unknown): LeadFailure {
+export function dshLeadFailure(error: unknown, observed?: true): LeadFailure {
   const data = dshRecord(dshRecord(error).data);
   const code = data.tychoLeadCode;
   const status = data.status;
-  const activity = typeof data.toolActivity === 'boolean' ? { tool_activity: data.toolActivity } : {};
+  const toolActivity = observed || data.toolActivity;
+  const activity = typeof toolActivity === 'boolean' ? { tool_activity: toolActivity } : {};
   if (code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
     || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID' || code === 'ACCOUNT_SIGNED_OUT'
     || status === 401 || status === 403) {
@@ -250,7 +277,7 @@ export function dshLeadFailure(error: unknown): LeadFailure {
   if ((code === 'QUOTA' || code === 'ACCOUNT_QUOTA') && typeof data.toolActivity === 'boolean') {
     return { is_error: true, result: 'dsh 额度已用完', error_kind: 'quota', ...activity };
   }
-  if ((code === 'TRANSPORT' || code === 'TIMEOUT' || code === 'SERVER') && data.toolActivity === false &&
+  if ((code === 'TRANSPORT' || code === 'TIMEOUT' || code === 'SERVER') && toolActivity === false &&
       (status === undefined || (typeof status === 'number' && status >= 500 && status < 600))) {
     return { is_error: true, result: 'dsh 暂时连不上网关', error_kind: 'transient_network', ...activity };
   }
