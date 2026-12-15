@@ -14,6 +14,7 @@ import type { TestContext } from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { Account, LoginStore } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
+import { consoleApp } from './console-helpers.ts';
 import { DISPATCH_TUNED, claudeTier, codexTier, DONE, dshTier, fixture, readOnlyEverywhere, tuned, USER } from './helpers.ts';
 
 const A: Account = { id: 'a', name: 'a', executor: 'claude', tiers: { standard: claudeTier('/a.json'), light: claudeTier('/ad.json') } };
@@ -92,6 +93,32 @@ function queueReview(s: ReturnType<typeof setup>, reviewed: { task: string; run:
 
 const preferred = (f: ReturnType<typeof setup>['f'], id: string): string[] =>
   (JSON.parse(f.task(id).prefer_json!) as { login_ids: string[] }).login_ids;
+
+test('a changed allowlist and preference cannot rewrite an earlier executor fallback', async (t) => {
+  const { f, dispatcher, order, make } = setup(t);
+  const { get } = await consoleApp(t, { f });
+  f.ledger.setProjectLogins(f.projectId, [A.id], USER);
+  order('standard', [B.id, A.id]);
+  const task = make({ prefer: { executor: B.executor } });
+  const prediction = dispatcher.diagnostics(task);
+  assert.equal(prediction.prediction?.preference, 'fallback');
+  assert.deepEqual(prediction.candidates.map(c => c.id), [A.id]);
+  await dispatcher.tick();
+  const [run] = f.ledger.listRuns(task.id);
+  assert.equal(run!.login_id, A.id);
+  f.ledger.markRunRunning(run!.id);
+  f.ledger.settleRun(run!.id, 0, DONE);
+  f.ledger.setProjectLogins(f.projectId, [B.id], USER);
+  f.ledger.updateTask(task.id, { prefer: { executor: A.executor } }, USER);
+  const page = await (await get('/api/tasks/' + task.id)).json() as {
+    runs: { executor: string; prefer_executor: string; placed_by: string }[];
+  };
+  const record = page.runs[0]!;
+  assert.equal(record.prefer_executor, B.executor);
+  assert.equal(record.executor, A.executor);
+  assert.equal(record.placed_by, 'order');
+  assert.ok(!('candidates' in record));
+});
 
 test('the tier order decides, not the project list order', async (t) => {
   const { f, dispatcher, order, make } = setup(t);

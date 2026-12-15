@@ -37,6 +37,14 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
 
+## Check the original instructions and executor
+
+Select a segment in Swimlanes or use R1 and R2 in the task header. Choose **Show prompt** in the live stream to check the revision, goal, acceptance criteria, follow-ups and attachment names at dispatch. If the second run changed March to April, the first still shows March. A retried input can appear in multiple snapshots. Check the status and receipt to see whether an attempt ran.
+
+**Dispatch brief and run inputs** shows the current revision first. Open the selected run’s frozen inputs for the original text if a summary is shortened or unavailable. Changing the model for a new follow-up leaves previous records intact.
+
+In **Dispatch Diagnostics**, check the selected run’s executor preference, actual executor and selection rule. A switch with no recorded reason is labeled accordingly. The next prediction and candidate list reflect current conditions. They cannot establish which accounts lacked permission or quota at the time.
+
 <span id="follow-up"></span>
 
 ## Add a follow-up to the same thread

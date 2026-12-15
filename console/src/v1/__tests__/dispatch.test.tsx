@@ -179,6 +179,8 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
           id: ULID_RUN,
           task_id: ULID_TASK,
           task_revision: 2,
+          prefer_executor: 'claude',
+          placed_by: 'order',
           login_id: ULID_LOGIN,
           login_name: '主力 Codex',
           machine_id: 'kr-gpu-01',
@@ -283,6 +285,10 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
 
   const inspector = await screen.findByRole('complementary', { name: '派发诊断' });
   expect(await within(inspector).findByText('命中偏好执行器')).toBeInTheDocument();
+  const recorded = inspector.querySelector('[data-slot="round-placement"]');
+  expect(recorded).toHaveTextContent('当时偏好 claude');
+  expect(recorded).toHaveTextContent('实际执行器 codex');
+  expect(recorded).toHaveTextContent('改选原因未记录');
   expect(within(inspector).getByText('已配置槽位')).toBeInTheDocument();
   expect(within(inspector).getByText('账号冷却中')).toBeInTheDocument();
   expect(within(inspector).getByText('32%')).toBeInTheDocument();

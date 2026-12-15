@@ -1,3 +1,5 @@
+// Historical diagnostics never borrow instructions from the current task.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NormalizedEvent } from '../adapters/types.ts';
@@ -590,4 +592,12 @@ test('only a plain predicate with exit 1 is routine', () => {
     ];
     assert.equal(buildRunDiagnostics({ run: makeRun(), events, firstIndex: 0 }).tools.error_count, failures, input);
   }
+});
+
+test('diagnostic snapshot projects the original brief even after revision changes', () => {
+  const project = (brief: string) => buildRunDiagnostics({
+    task: makeTask({ revision: 2 }), run: makeRun({ snapshot_json: JSON.stringify({ brief }) }), events: [],
+  }).snapshot;
+  assert.equal(project('## 目标\n\n原始目标\n\n## 验收标准\n\n旧验收')?.goal, '原始目标');
+  assert.equal(project('旧格式')?.acceptance, undefined);
 });

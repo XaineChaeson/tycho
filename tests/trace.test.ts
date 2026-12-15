@@ -1,4 +1,5 @@
 // Prevents later edits, inputs or later Runs from being mistaken for what authorized a dispatch.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { traceRun } from '../service/trace.ts';
@@ -14,7 +15,9 @@ test('message-created work points to its queue change and original message', (t)
   const input = f.ledger.addInput(task.id, '额外要求', USER);
   const run = f.ledger.createRun(task.id, { ...f.login, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: '原始目标', session_ref: 'previous-session' } }, USER);
   f.ledger.addInput(task.id, '下一轮的要求', USER);
+  f.force("UPDATE input SET text = '后来重试的内容', run_id = NULL WHERE id = ?", input);
   const trace = traceRun(f.ledger, run.id);
+  assert.equal(trace.inputs[0]?.text, '额外要求');
   assert.equal(trace.trigger.kind, 'message');
   assert.equal(trace.trigger.change?.action, 'task.queue');
   assert.equal(trace.trigger.message?.id, message.id);

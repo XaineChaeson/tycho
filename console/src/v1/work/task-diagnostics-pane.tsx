@@ -2,6 +2,8 @@
 // under the architecture SLOC cap while preserving identical diagnostics semantics.
 import { AlertTriangle, FolderGit2, KeyRound, ShieldAlert } from 'lucide-react';
 import { taskStateLabel } from '@shared/labels.ts';
+import type { Run } from '@/lib/types';
+import { useWorkCopy } from './work-copy';
 import { useI18n } from '@/lib/i18n';
 import { ExecutorRepairCard } from '../compute/executor-repair-card';
 import { isBareUlid, V1Badge, V1SectionLabel, V1StatusGlyph } from '../primitives';
@@ -51,7 +53,29 @@ function translateBlocked(
   return label && label !== code ? label : code;
 }
 
+function RecordedPlacement({ run, round }: { run: Run; round: number }) {
+  const copy = useWorkCopy();
+  const actual = run.executor && !isBareUlid(run.executor) ? run.executor : null;
+  const preferred = run.prefer_executor;
+  const placement = run.placed_by;
+  const rule = placement === 'order' || placement === 'pinned' || placement === 'spread'
+    || placement === 'same_executor' || placement === 'prefer' ? copy(`placement.${placement}`) : copy('placement.unknown');
+  return (
+    <section data-slot="round-placement" className="grid gap-1.5 border-b border-[var(--border-subtle)] pb-4 text-xs leading-relaxed wrap-anywhere">
+      <V1SectionLabel>{copy('placement.record', { round, revision: run.task_revision ?? '—' })}</V1SectionLabel>
+      <p className="font-medium text-[var(--fg-primary)]">
+        {copy('placement.executor', { actual: actual ?? copy('stream.unrecorded'),
+          preferred: preferred === null ? copy('placement.none') : preferred && !isBareUlid(preferred) ? preferred : copy('stream.unrecorded') })}
+      </p>
+      <p className="text-[var(--fg-secondary)]">
+        {rule}{preferred && actual && preferred !== actual ? copy('placement.reasonMissing') : null}
+      </p>
+    </section>
+  );
+}
+
 export function TaskDiagnosticsPane({
+  record,
   isPending,
   error,
   diag,
@@ -59,6 +83,7 @@ export function TaskDiagnosticsPane({
   taskId,
   taskRevision,
 }: {
+  record?: { run: Run; round: number };
   isPending: boolean;
   error: Error | null;
   diag: DispatchDiagnosticsResponse | undefined;
@@ -74,6 +99,7 @@ export function TaskDiagnosticsPane({
     : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
+      {record ? <RecordedPlacement {...record} /> : null}
       {isPending ? (
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
       ) : error ? (

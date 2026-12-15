@@ -36,7 +36,7 @@ test('multi-round stream renders turn headers, lazy-loads historical steps, link
     state: 'running',
     tier: 'standard',
     revision: 2,
-    goal: '第一轮完成共享灯箱基础手势与双指缩放数学模型。',
+    goal: '切换后的新任务目标',
     created_at: EARLIER_ISO,
     updated_at: NOW_ISO,
     thread_pinned: true,
@@ -46,6 +46,7 @@ test('multi-round stream renders turn headers, lazy-loads historical steps, link
 
   const runs = [
     {
+      instruction: { goal: '原定的灯箱手势', acceptance: '核对双指缩放', inputs: [], files: ['手势示例.png'] },
       id: 'run-1', task_id: 't-multi', task_revision: 1, login_id: null, host: 'srv47-210', session_ref: null,
       state: 'ended', exit_kind: 'completed', executor: 'codex',
       receipt: { status: 'waiting', summary: '第一轮已完成手势模型，待确认缩放倍率区间。' },
@@ -124,6 +125,13 @@ test('multi-round stream renders turn headers, lazy-loads historical steps, link
   // Zero raw JSON or literal `\n` leaks anywhere in inspector.
   expect(inspector.textContent).not.toContain('[{"question":');
   expect(inspector.textContent).not.toContain('\\n');
+
+  expect(r1Card).toHaveTextContent('原定的灯箱手势');
+  await user.click(within(r1Card).getByRole('button', { name: /展开指令/ }));
+  expect(r1Card).toHaveTextContent('核对双指缩放');
+  expect(r1Card).toHaveTextContent('手势示例.png');
+  expect(r1Card).not.toHaveTextContent('切换后的新任务目标');
+  expect(reads.filter(path => path.endsWith('/snapshot'))).toEqual([]);
 
   // Expand R2 instruction preview in-place -> renders formatted Q&A card.
   await user.click(within(r2Card).getByRole('button', { name: /展开指令/ }));

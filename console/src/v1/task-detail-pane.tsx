@@ -554,6 +554,7 @@ function Detail({
           />
         ) : activeTab === 'diag' ? (
           <TaskDiagnosticsPane
+            record={safeDetail && activeRun && !diagRevoked ? { run: activeRun, round: runs.indexOf(activeRun) + 1 } : undefined}
             isPending={diagQuery.isPending}
             error={diagQuery.error}
             diag={diag}

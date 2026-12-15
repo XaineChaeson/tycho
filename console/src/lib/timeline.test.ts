@@ -1,3 +1,4 @@
+import { roundInstruction } from '@shared/round-instruction.ts';
 // Guards the Worker's site as the task page draws it: split Worker paragraphs, tool
 // results paired with the wrong call, a tool still shown as running after its Run ended,
 // a failed first read that never retries, live events lost or unbounded while a read is
@@ -14,7 +15,6 @@ import {
   createRunEvents,
   createTimelineReader,
   diagnosticsSummary,
-  dispatchSummary,
   goalPreview,
   groupSummary,
   hasVisibleNarrative,
@@ -294,12 +294,13 @@ test('a closed log neither reads again nor reports', async () => {
   expect([timers.length, statuses.length]).toEqual([0, 0]);
 });
 
-test('dispatch fallback only uses Task fields for the recorded revision and handles review headings and previews', () => {
-  const task = { revision: 2, goal: '当前目标', acceptance: '当前验收' };
-  expect(dispatchSummary(task, { task_revision: 2 }, { brief: '旧格式' })).toEqual({ goal: '当前目标', acceptance: '当前验收', brief: '旧格式' });
-  expect(dispatchSummary(task, { task_revision: 1 }, { brief: '旧格式' }).goal).toBe('该轮派发说明未记录目标摘要');
-  expect(dispatchSummary(task, { task_revision: 1 }, { brief: '## 目标\n\n历史目标\n## 验收标准\n\n历史验收' }).goal).toBe('历史目标');
-  expect(dispatchSummary(task, { task_revision: 1 }, { brief: '## 被审目标\n\n审阅目标\n## 验收标准\n\n审阅验收' }).goal).toBe('审阅目标');
+test('dispatch summaries use frozen sections only and handle review headings and previews', () => {
+  expect(roundInstruction({ brief: '旧格式' }).goal).toBeNull();
+  expect(roundInstruction({ brief: '## 目标\n\n历史目标\n## 验收标准\n\n历史验收' }).goal).toBe('历史目标');
+  expect(roundInstruction({ brief: '## 被审目标\n\n审阅目标\n## 验收标准\n\n审阅验收' }).acceptance).toBe('审阅验收');
+  const capped = roundInstruction({ brief: '## 目标\n\n' + '长'.repeat(2000) + '\n\n## 范围\n\n附件\n\n## 验收标准\n\n引用中的验收' });
+  expect(capped.truncated).toBe(true);
+  expect(capped.acceptance).toBeNull();
   expect(goalPreview('## **重点**\n- 检查 `cache.ts` 与 [文档](https://example.test)\n第二行')).toBe('重点 检查 cache.ts 与 文档 第二行');
   expect(goalPreview('一'.repeat(150), 20)).toBe(`${'一'.repeat(19)}…`);
 });
