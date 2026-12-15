@@ -5,6 +5,16 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-173"></span>
+
+## Upgrade from v1.7.2 to v1.7.3
+
+Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same, with no migration required. Reconcile any prior installation receipt, verify the program and full data backup, and check the official archive’s SHA-256. Start the managed upgrade once authorized; projects, messages, Workers and nodes do not need to be idle. The stable update takes an online ledger and snapshot object backup. The outgoing v1.7.2 host applies its previous shutdown wait before handoff. From v1.7.3 onward, `release.drainTimeoutMs` defaults to zero while keeping saved values, and a positive value waits only for local lead turns active at handoff. The installer confirms the old host has exited before switching, while independently supervised Workers continue running.
+
+After switching, compare `tycho version` and `tycho status`, reload the console, and verify existing sessions, original runs, pending outputs and receipts. Check unverified inputs and committed actions in the original topic before sending follow-ups. Managed nodes follow on their own, and supported online clients also offer **Update now** and **Retry update** in **Accounts & Machines → Machine Nodes**.
+
+Before returning to v1.7.2, stop the host and confirm related processes have exited. Save a separate copy of the current data directory, reconcile installation and run receipts, then switch back to the v1.7.2 program and start it once with the current ledger, snapshots and sessions. Never overwrite post-upgrade writes with an earlier backup. If records differ, preserve both copies and reconcile them first.
+
 <span id="patch-172"></span>
 
 ## Upgrade from v1.7.1 to v1.7.2
@@ -19,7 +29,7 @@ Before returning to v1.7.1, drain work again, stop the host and confirm the rela
 
 Both versions use ledger 72 and node protocol 7. Reconcile any prior installation, verify the program and full data backup, and check the official archive’s SHA-256. Start the managed upgrade once authorized. Projects, messages, Workers and nodes can still be busy. The stable update takes an online ledger and snapshot object backup. The outgoing host controls shutdown. Both tagged versions allow up to five minutes for lead turns by default, or no wait if already set to zero.
 
-In current source, `release.drainTimeoutMs` defaults to zero. Saved values still apply. A positive value gives only local lead turns active at handoff time a chance to finish. The installer confirms the old host has exited before switching. Independently supervised Workers keep running. Compare `tycho version` and `tycho status`, verify the installation attempt, original run, output and receipt, then check uncertain messages and committed actions in the original topic before following up.
+From v1.7.3 onward, `release.drainTimeoutMs` defaults to zero. Saved values still apply. A positive value gives only local lead turns active at handoff time a chance to finish. The installer confirms the old host has exited before switching. Independently supervised Workers keep running. Compare `tycho version` and `tycho status`, verify the installation attempt, original run, output and receipt, then check uncertain messages and committed actions in the original topic before following up.
 
 To return to v1.7.0, stop the host, confirm it exited and save a copy of the current data directory. Reconcile run and installation receipts. Switch the program back to v1.7.0 and start it once with the current ledger, snapshots and sessions. Never overwrite later writes with an older backup. If anything is unclear, preserve the data and reconcile it first.
 
