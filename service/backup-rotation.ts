@@ -59,6 +59,25 @@ function handoff(data: string) {
   return intent;
 }
 
+// A deployment can be waiting to launch before the Host handoff even exists.
+// Only compare references here. Nothing in a promotion record is a path to remove.
+function checkPromotion(data: string, candidate: string) {
+  const parent = join(data, 'host-updates');
+  const dir = join(parent, 'promotion');
+  if (!real(parent)) return;
+  validateEntry(parent, true);
+  if (!real(dir)) return;
+  validateEntry(dir, true);
+  for (const file of readdirSync(dir)) {
+    check(!file.endsWith('.tmp'), '发布记录正在写入');
+    if (file !== 'active.json' && !file.endsWith('.attempt.json')) continue;
+    const record = load<{ backup: string; auth: { target: string } }>(join(dir, file));
+    check(record.auth?.target === data && typeof record.backup === 'string' && resolve(record.backup) === record.backup,
+      '发布尝试归属不明');
+    check(record.backup !== candidate, '发布尝试仍引用这份副本');
+  }
+}
+
 function inspect(root: string, name: string, entries: Entry[]) {
   for (const entry of entries) {
     const path = join(root, name, entry.path);
@@ -112,7 +131,9 @@ export async function rotatePublished(options: Options) {
     const rule = daily ? { cutoff: policy.cutoff, keepDays: policy.keepDays } : { keep: UPGRADE_COPIES };
     check(valid(fresh.name), '本次发布名称无效');
     inspect(root, fresh.name, fresh.entries);
-    save(receipt(fresh.name), fresh);
+    // Shared object identities are only needed during this publication.
+    const published = { ...fresh, shared: [] };
+    save(receipt(fresh.name), published);
 
     let reason: string | null = fresh.hold;
     let pin: string | undefined;
@@ -142,12 +163,15 @@ export async function rotatePublished(options: Options) {
     const guard = (planning = false) => {
       check(allowed() && (planning || (!preview && !held())), '授权已变或服务暂停');
       check(scopeOf(data, root) === scope && hash(list()) === hash(names), '目录清单或挂载已变');
-      check(hash(handoff(data)) === intentDigest && hash(read(fresh.name)) === hash(fresh), '交接或保留凭据已变');
+      check(hash(handoff(data)) === intentDigest && hash(read(fresh.name)) === hash(published), '交接或保留凭据已变');
       using live = new DatabaseSync(join(data, 'ledger.db'), { readOnly: true });
       const blocked = pending(live);
       check(!blocked, blocked ?? '');
       inspect(root, fresh.name, fresh.entries);
       inspect(root, 'snapshot-objects', fresh.shared);
+      if (!daily) {
+        for (const other of formal.slice(1, UPGRADE_COPIES)) inspect(root, other, read(other).entries);
+      }
     };
 
     for (const item of items) {
@@ -172,6 +196,7 @@ export async function rotatePublished(options: Options) {
         const verifyReceipt = () => {
           check(hash(read(name)) === digest, '发布凭据变化');
           if (!daily) {
+            checkPromotion(data, path);
             check(real(settled) && load<{ seal: string }>(settled).seal === digest, '缺少已完成交接的回执');
             check(!['-wal', '-shm', '-journal'].some(s => real(path + s) || real(join(root, fresh.name) + s)), '账本有旁文件');
           }
@@ -193,14 +218,14 @@ export async function rotatePublished(options: Options) {
         audit({ ...info, action: 'plan', digest, estimate, resume: parked });
         if (!parked) save(journal, { digest, batch });
         await options.beforeRemove?.(path);
-        const before = available(root);
-        check(before > 0 && Number.isSafeInteger(before), '盘上没有可确认的审计空间');
         sameEntries(await inventory(root, fresh.name, daily), fresh, false);
         if (fresh.shared.length) check(hash(await inventory(root, 'snapshot-objects', true)) === hash(fresh.shared), '配套对象已变');
         check(hash(await inventory(root, item, daily)) === hash(actual), '执行前清单已变');
         guard();
         verifyReceipt();
         requireIdle(actual);
+        const before = available(root);
+        check(before > 0 && Number.isSafeInteger(before), '盘上没有可确认的审计空间');
         if (!parked) {
           renameSync(path, target);
           names = names.map(n => n === name ? name + staged : n).sort().reverse();
@@ -225,6 +250,7 @@ export async function rotatePublished(options: Options) {
         const delta = available(root) - before;
         audit({ ...info, action: 'removed', digest, estimate, unlinked: bytes(actual), availableDelta: delta,
           difference: delta - estimate, rescan: true });
+        save(receipt(name), { removed: digest, batch });
       } catch (err) {
         audit({ ...info, action: 'held', reason: String(err) });
         log('过期备份 ' + name + ' 删不掉，保留待核实：' + String(err));

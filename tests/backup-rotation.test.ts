@@ -3,8 +3,9 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync,
+import fs, { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync,
   statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
@@ -78,6 +79,33 @@ test('40 GiB model: capacity can expose a shortfall but never consume protected 
   assert.throws(() => rotationBudget(g, 2 * g, 0));
 });
 
+test('the hold reports a byte estimate and the comparison command cannot apply it', linux, async t => {
+  const { f, run, file } = daily(t);
+  await run(1);
+  writeFileSync(join(f.dir, 'backup-rotation.hold'), '');
+  await run(16);
+  const report = join(f.dir, 'backup-rotation', 'daily-latest.json');
+  const result = JSON.parse(execFileSync(process.execPath, ['scripts/rotation-preview.ts', report, '1'], { encoding: 'utf8' }));
+  assert.ok(result.preview && result.capacity.reclaimable > 0);
+  assert.equal(result.capacity.excess, result.capacity.allocated - result.capacity.reclaimable - 1);
+  assert.equal(result.capacity.reclaimable, audit(f.dir).find(e => e.action === 'preview').estimate);
+  assert.ok(existsSync(file));
+});
+
+test('no audit space after planning leaves the original in place', linux, async t => {
+  const { f, hooks, run, file } = daily(t);
+  await run(1);
+  const statfs = fs.statfsSync;
+  hooks.removeExpired = async () => {
+    fs.statfsSync = (() => ({ bsize: 4096n, bavail: 0n })) as unknown as typeof statfs;
+    syncBuiltinESMExports();
+  };
+  try { await run(16); }
+  finally { fs.statfsSync = statfs; syncBuiltinESMExports(); }
+  assert.ok(existsSync(file));
+  assert.ok(audit(f.dir).some(e => e.reason?.includes('审计空间')));
+});
+
 test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and retries without a second unlink', linux, async t => {
   const { f, run, first, dir, hooks } = daily(t);
   const { run: r } = f.runningRun();
@@ -123,7 +151,7 @@ test('day 14 stays, day 15 resumes after interruption, restores frozen bytes and
   }
 });
 
-for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manifest', 'revoke', 'hold', 'handoff', 'unconfirmed', 'in flight', 'pending output']) {
+for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manifest', 'revoke', 'permission', 'handoff', 'unconfirmed', 'in flight', 'pending output']) {
   test('protect on ' + scenario, linux, async t => {
     const { f, run, dir, hooks, file, first, config } = daily(t);
     if (scenario === 'unconfirmed') f.force("INSERT INTO outbox VALUES ('q','now','c','k','{}','given_up',0,'now','unknown',NULL)");
@@ -155,12 +183,14 @@ for (const scenario of ['same size', 'link', 'symlink', 'open', 'moved', 'manife
     }
     if (scenario === 'manifest') hooks.removeExpired = async path => writeFileSync(join(path, 'owner'), '独有资料');
     if (scenario === 'revoke') hooks.removeExpired = async () => { config.keepDays = 90; };
-    if (scenario === 'hold') writeFileSync(join(f.dir, 'backup-rotation.hold'), '');
+    if (scenario === 'permission') hooks.removeExpired = async () => chmodSync(file, 0o644);
     if (scenario === 'handoff') writeFileSync(join(f.dir, 'release-intent.json'), '{}');
     const before = sha(file);
     await run(16);
     assert.equal(sha(file), before);
     assert.ok(!audit(f.dir).some(e => e.action === 'removed'));
+    if (scenario === 'open') assert.ok(audit(f.dir).some(e => e.reason?.includes('正在使用')));
+    if (scenario === 'pending output') assert.ok(audit(f.dir).some(e => e.reason?.includes('输出未确认')));
     if (scenario === 'manifest') assert.equal(readFileSync(join(first, 'owner'), 'utf8'), '独有资料');
   });
 }
@@ -189,6 +219,13 @@ test('serializes upgrade publication, keeps three and the pinned rollback, and c
   await publish();
   assert.ok(existsSync(first), 'still pinned');
   settled(dir, second, 1);
+  const promotion = join(dir, 'host-updates', 'promotion');
+  mkdirSync(promotion);
+  const active = join(promotion, 'active.json');
+  writeFileSync(active, JSON.stringify({ auth: { target: dir }, backup: first }));
+  await publish();
+  assert.ok(existsSync(first) && audit(dir).some(e => e.reason?.includes('发布尝试仍引用')));
+  writeFileSync(active, JSON.stringify({ auth: { target: dir }, backup: second }));
   const last = await publish();
   assert.ok(!existsSync(first) && existsSync(second), JSON.stringify(audit(dir)));
   const removed = audit(dir).filter(e => e.action === 'removed');

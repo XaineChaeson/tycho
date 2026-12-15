@@ -39,13 +39,15 @@ function identity(path: string) {
   return { id: st.dev + ':' + st.ino, st };
 }
 
+function descriptorMount(fd: number) {
+  const id = readFileSync('/proc/self/fdinfo/' + fd, 'utf8').match(/^mnt_id:\s*(\d+)$/m)?.[1];
+  check(id, '挂载身份不明');
+  return id;
+}
+
 function mount(path: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
-  try {
-    const id = readFileSync('/proc/self/fdinfo/' + fd, 'utf8').match(/^mnt_id:\s*(\d+)$/m)?.[1];
-    check(id, '挂载身份不明');
-    return id;
-  } finally { closeSync(fd); }
+  try { return descriptorMount(fd); } finally { closeSync(fd); }
 }
 
 export function scopeOf(data: string, root: string) {
@@ -87,6 +89,7 @@ export async function inventory(root: string, name: string, daily: boolean) {
       const fd = openSync(file, constants.O_NOFOLLOW | constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const opened = fstatSync(fd, { bigint: true });
+        check(descriptorMount(fd) === volume, '文件挂载已变');
         check(opened.ino === st.ino && opened.dev === device && opened.isFile(), '读取时文件被替换');
         const digest = createHash('sha256');
         for await (const chunk of createReadStream(file, { fd, autoClose: false })) digest.update(chunk);
@@ -135,6 +138,9 @@ export async function sealCopy(data: string, root: string, name: string, version
   const shared = daily || !lstatSync(join(root, 'snapshot-objects'), { throwIfNoEntry: false })
     ? [] : await inventory(root, 'snapshot-objects', true);
   check(shared.slice(1).every(e => e.path === e.digest), '升级副本配套对象损坏');
+  for (const e of entries) {
+    if (e.path.startsWith('snapshot-objects/')) check(e.digest === e.path.slice('snapshot-objects/'.length), '日备对象损坏');
+  }
   const recovery = hash([version, payload.map(e => [e.path, e.digest])]);
   return { scope, name, version, entries, recovery, shared, hold: pending(db) };
 }
