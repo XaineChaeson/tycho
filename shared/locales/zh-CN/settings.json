@@ -641,7 +641,7 @@
   "set.hostUpdate.checking": "检查中…",
   "set.hostUpdate.upgradeBtn": "安全一键升级到 v{version}",
   "set.hostUpdate.upgrading": "正在升级主机…",
-  "set.hostUpdate.upgradingNote": "主机正在切换版本并执行启动健康检查，控制台会在新版本就绪后自动重连；如启动失败将自动回滚。",
+  "set.hostUpdate.upgradingNote": "主机正在切换版本并检查启动状态。控制台会自动重连。启动失败时，请查看安装记录，确认能否安全回退。",
   "set.hostUpdate.releaseNotes": "查看 v{version} 更新说明",
   "set.hostUpdate.viewOnGitHub": "在 GitHub 查看",
   "set.hostUpdate.shaDigest": "SHA-256：{digest}",

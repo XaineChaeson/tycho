@@ -641,7 +641,7 @@
   "set.hostUpdate.checking": "Checking…",
   "set.hostUpdate.upgradeBtn": "Safe upgrade to v{version}",
   "set.hostUpdate.upgrading": "Upgrading Host…",
-  "set.hostUpdate.upgradingNote": "The Host is switching versions and running post-start health verification. The console will reconnect once ready, or roll back automatically if startup fails.",
+  "set.hostUpdate.upgradingNote": "The Host is switching versions and checking startup. The console will reconnect automatically. If startup fails, check the installation record to see whether rollback is safe.",
   "set.hostUpdate.releaseNotes": "View v{version} release notes",
   "set.hostUpdate.viewOnGitHub": "View on GitHub",
   "set.hostUpdate.shaDigest": "SHA-256: {digest}",

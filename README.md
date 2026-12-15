@@ -44,7 +44,7 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 
 Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
 
-After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. Other environments wait for running work to finish.
+After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
 
 On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
 

@@ -46,7 +46,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 维护者可一次授权指定主线提交的发布或发布加 Host 升级。[发布与生产升级指南](https://xainechaeson.github.io/tycho/zh/how/operate-host/#授权发布与生产升级)
 
-Host 升级中断后，先按同一次尝试核对安装进度。兼容的 macOS 本地看守可以在 Worker 运行时切换客户端，其他环境等任务结束再换版。
+Host 升级中断后，先按同一次尝试核对安装进度。兼容的 macOS 本地看守可以在 Worker 运行时切换客户端，其他环境只有对应节点需要等本机轮次结束再换客户端。
 
 在 Tycho 托管的 `tycho/thread/…` 分支上直接提交，用 `git push origin HEAD:refs/heads/<远端分支>` 交付 PR。回执写远端分支和完整提交号，后续轮次沿用原工作树。[了解线程续跑](https://xainechaeson.github.io/tycho/zh/explain/threads/)
 
