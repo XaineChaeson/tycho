@@ -103,6 +103,8 @@ export function resolveBackendLogicalAccounts(input: {
     total_runs?: number;
     last_at: string | null;
   }>>;
+  verified?: ReadonlySet<string>;
+  sharedUsage?: ReadonlyMap<string, QuotaWindowFigure[]>;
   nowMs?: number;
 }): LogicalAccountSummary[] {
   const nowMs = input.nowMs ?? Date.now();
@@ -193,8 +195,7 @@ export function resolveBackendLogicalAccounts(input: {
     }
   }
 
-  // Pass 3: Pool logins with real account evidence attach to matching cluster (including
-  // Pass 2A unique-route gateway bridge when a pool has a route and no email label).
+  // Pools without login evidence are provisioning state only.
   for (const pl of input.pool_logins) {
     if (!poolHasEvidence(pl)) continue;
     const route = effectiveRouteOfLogin({ routeLabel: pl.route_label, tiers: pl.tiers });
@@ -232,7 +233,7 @@ export function resolveBackendLogicalAccounts(input: {
     // Canonical slot key mirrors `shared/dispatch-slots.ts` `logicalAccountKey`.
     const slotKey = c.central
       ? c.central.id
-      : c.identityMixed
+      : c.identityMixed || (input.verified && !input.verified.has(c.key))
         ? c.key
         : (c.machines.length + c.pools.length > 1 || c.route)
           ? logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: c.route })
@@ -240,11 +241,11 @@ export function resolveBackendLogicalAccounts(input: {
 
     const fallbackKeys = new Set<string>();
     const broadExecKey = logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: null });
-    if (broadExecKey !== slotKey) fallbackKeys.add(broadExecKey);
-    if (c.route) {
+    if (!c.central && c.route) {
       const routeKey = logicalAccountKey({ id: c.key, executor: c.executor, machine: 'cluster', route: c.route });
       if (routeKey !== slotKey) fallbackKeys.add(routeKey);
     }
+    if (!c.central && broadExecKey !== slotKey) fallbackKeys.add(broadExecKey);
     for (const mid of memberIds) {
       if (mid !== slotKey) fallbackKeys.add(mid);
     }
@@ -256,9 +257,9 @@ export function resolveBackendLogicalAccounts(input: {
       ...c.machines.map((m) => m.login.status?.usage ?? []),
       ...c.pools.map((p) => p.status?.usage ?? []),
     ].filter((u) => u.length > 0);
-    const usage = usageSources.length > 0
+    const usage = input.sharedUsage?.get(c.key) ?? (usageSources.length > 0
       ? latestQuota(usageSources, (u) => u)
-      : [];
+      : []);
 
     const primaryWindow = selectPrimaryQuotaWindow(usage, nowMs);
 
@@ -269,14 +270,16 @@ export function resolveBackendLogicalAccounts(input: {
     let canRoute = false;
 
     for (const account of [...(c.central ? [c.central] : []), ...c.additionalCentral]) {
-      if (account.status?.rejected) needsRelogin = true;
-      else anyUsable = true;
-      if (account.can_route) canRoute = true;
+      if (account.status?.rejected || account.credential === 'missing' || account.credential === 'rejected') needsRelogin = true;
+      else {
+        anyUsable = true;
+        if (account.can_route) canRoute = true;
+      }
       if (account.status?.rest?.until) restCandidates.push(account.status.rest.until);
     }
     for (const { machine, login } of c.machines) {
       if (login.refused || login.status?.rejected) needsRelogin = true;
-      if (machine.node.connected && login.usable_here && !login.refused) {
+      if (machine.node.connected && login.usable_here && !login.refused && !login.status?.rejected) {
         anyUsable = true;
         if (isRouterExecutor(login.executor)) canRoute = true;
       }
@@ -284,7 +287,7 @@ export function resolveBackendLogicalAccounts(input: {
     }
     for (const pl of c.pools) {
       if (pl.status?.rejected) needsRelogin = true;
-      if (pl.online_members > 0 && pl.signed_in_members > 0) anyUsable = true;
+      if (!pl.status?.rejected && pl.online_members > 0 && pl.signed_in_members > 0) anyUsable = true;
       if (pl.status?.rest?.until) restCandidates.push(pl.status.rest.until);
     }
 
@@ -297,7 +300,7 @@ export function resolveBackendLogicalAccounts(input: {
     const exhausted = quotaUsedUp(usage);
 
     let standing: LogicalAccountStanding = 'usable';
-    if (needsRelogin) standing = 'needs_relogin';
+    if (needsRelogin && !anyUsable) standing = 'needs_relogin';
     else if (resting) standing = 'resting';
     else if (exhausted) standing = 'quota_exhausted';
     else if (!anyUsable) standing = 'unavailable';
@@ -329,12 +332,13 @@ export function resolveBackendLogicalAccounts(input: {
       plan_label: c.planLabel,
       route: c.route,
       identity_mixed: c.identityMixed,
+      identity_verified: input.verified?.has(c.key),
       has_central_account: c.central !== null,
       covered_machines: coveredMachines,
       covered_pools: coveredPools,
       standing,
       can_route: canRoute,
-      needs_relogin: needsRelogin,
+      needs_relogin: needsRelogin && !anyUsable,
       resting,
       rest_until: restUntil,
       primary_quota_window: primaryWindow,

@@ -1,8 +1,9 @@
-// Display clusters may include quota-window or masked-label matches. Execution requires
+// Execution independently requires
 // an identity from the probe and a project grant for the individual login on every read.
 import { createHash } from 'node:crypto';
 import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
 import type { Login } from '../runner/snapshot.ts';
+import { verifiedAccountKey } from '../shared/dispatch-slots.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
 import { routerCandidateReason, type RouterCandidate } from '../shared/router-candidates.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
@@ -16,7 +17,8 @@ import { routerTierProblem } from './router-quota-target.ts';
 export const isSubscription = (id: string) => /^subscription:[a-f0-9]{64}$/.test(id);
 
 function subscriptionId(executor: string, identity: ExecutorIdentity | undefined, route: string | null) {
-  if (!identity || !(registeredAdapter(executor)?.subscriptionIdentity?.(identity) ?? identity.quotaOwner)) return null;
+  if (!identity || !verifiedAccountKey(executor, identity, route)) return null;
+  if (registeredAdapter(executor)?.subscriptionIdentity?.(identity) === false) return null;
   const keys = ownerKeysOf(executor, identity, route);
   if (!keys.length) return null;
   return 'subscription:' + createHash('sha256').update(JSON.stringify(keys)).digest('hex');
