@@ -441,7 +441,8 @@ export function computeManifestDigest(items: readonly Pick<NodeSkillBundleItem, 
 
 export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBundle {
   const realRoot = realpathSync(skillRootDir);
-  const rootStat = statSync(realRoot);
+  // NTFS file IDs can exceed Number precision. A rounded ID would drop an unrelated directory.
+  const rootStat = statSync(realRoot, { bigint: true });
   if (!rootStat.isDirectory()) {
     throw new Error(`Skill root is not a directory: ${skillRootDir}`);
   }
@@ -450,7 +451,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
   let totalBytes = 0;
   const visitedPaths = new Set<string>([canonicalForCompare(realRoot)]);
   const visitedInodes = new Set<string>();
-  if (rootStat.ino !== 0) {
+  if (rootStat.ino !== 0n) {
     visitedInodes.add(`${rootStat.dev}:${rootStat.ino}`);
   }
 
@@ -470,7 +471,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
       const fullPath = join(dirPath, entry.name);
       let lst;
       try {
-        lst = lstatSync(fullPath);
+        lst = lstatSync(fullPath, { bigint: true });
       } catch {
         continue;
       }
@@ -481,13 +482,13 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
         try {
           resolved = realpathSync(fullPath);
           if (!isWithinRoot(resolved, realRoot)) continue;
-          targetStat = statSync(resolved);
+          targetStat = statSync(resolved, { bigint: true });
         } catch {
           continue;
         }
         if (targetStat.isDirectory()) {
           const canon = canonicalForCompare(resolved);
-          const inoKey = targetStat.ino !== 0 ? `${targetStat.dev}:${targetStat.ino}` : null;
+          const inoKey = targetStat.ino !== 0n ? `${targetStat.dev}:${targetStat.ino}` : null;
           if (visitedPaths.has(canon) || (inoKey !== null && visitedInodes.has(inoKey))) continue;
           visitedPaths.add(canon);
           if (inoKey !== null) visitedInodes.add(inoKey);
@@ -496,7 +497,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
           if (files.length + 1 > MAX_SKILL_BUNDLE_FILES) {
             throw new Error(`Skill bundle exceeds max files limit (${MAX_SKILL_BUNDLE_FILES})`);
           }
-          if (totalBytes + targetStat.size > MAX_SKILL_BUNDLE_BYTES) {
+          if (targetStat.size > BigInt(MAX_SKILL_BUNDLE_BYTES - totalBytes)) {
             throw new Error(`Skill bundle exceeds max bytes limit (${MAX_SKILL_BUNDLE_BYTES})`);
           }
           const data = readFileSync(resolved);
@@ -504,14 +505,14 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
             throw new Error(`Skill bundle exceeds max bytes limit (${MAX_SKILL_BUNDLE_BYTES})`);
           }
           totalBytes += data.length;
-          files.push({ path: relPosix, data, mode: targetStat.mode & 0o777 });
+          files.push({ path: relPosix, data, mode: Number(targetStat.mode & 0o777n) });
         }
         continue;
       }
 
       if (lst.isDirectory()) {
         const canon = canonicalForCompare(fullPath);
-        const inoKey = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : null;
+        const inoKey = lst.ino !== 0n ? `${lst.dev}:${lst.ino}` : null;
         if (visitedPaths.has(canon) || (inoKey !== null && visitedInodes.has(inoKey))) continue;
         visitedPaths.add(canon);
         if (inoKey !== null) visitedInodes.add(inoKey);
@@ -523,7 +524,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
         if (files.length + 1 > MAX_SKILL_BUNDLE_FILES) {
           throw new Error(`Skill bundle exceeds max files limit (${MAX_SKILL_BUNDLE_FILES})`);
         }
-        if (totalBytes + lst.size > MAX_SKILL_BUNDLE_BYTES) {
+        if (lst.size > BigInt(MAX_SKILL_BUNDLE_BYTES - totalBytes)) {
           throw new Error(`Skill bundle exceeds max bytes limit (${MAX_SKILL_BUNDLE_BYTES})`);
         }
         const data = readFileSync(fullPath);
@@ -531,7 +532,7 @@ export function collectSkillBundleFiles(skillRootDir: string): CollectedSkillBun
           throw new Error(`Skill bundle exceeds max bytes limit (${MAX_SKILL_BUNDLE_BYTES})`);
         }
         totalBytes += data.length;
-        files.push({ path: relPosix, data, mode: lst.mode & 0o777 });
+        files.push({ path: relPosix, data, mode: Number(lst.mode & 0o777n) });
       }
     }
   };
