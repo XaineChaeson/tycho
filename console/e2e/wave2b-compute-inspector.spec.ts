@@ -39,7 +39,7 @@ const MEMBER_HOSTS = [
 const POOL_NAMES = ['研究集群算力池', '生产工作空间算力池'] as const;
 
 // Capture only synthetic views. CI keeps browser access inside the loopback namespace.
-async function captureComputeView(page: Page, view: 'accounts' | 'machines', theme: string) {
+async function captureComputeView(page: Page, view: 'accounts' | 'machines' | 'quota' | 'readback' | 'quota-end', theme: string) {
   const size = page.viewportSize()!;
   if (![1440, 1920, 390].includes(size.width)) return;
   await page.evaluate(() => document.fonts.ready);
@@ -1318,6 +1318,7 @@ test('organization-only members keep separate grants, slots and runs across acco
     expect(data.logical_accounts.map((a: { member_login_ids: string[]; identity_verified: boolean }) =>
       [a.member_login_ids, a.identity_verified])).toEqual([[['t1'], false], [[stage.local], false]]);
     expect(data.router_subscriptions).toEqual([]);
+    expect(data.logical_accounts.map((row: { quota_group: number }) => row.quota_group)).toEqual([0, 0]);
     await page.goto(stage.url + '/#/compute');
     const rows = page.locator('[data-account-key]');
     await expect(rows).toHaveCount(2);
@@ -1325,6 +1326,10 @@ test('organization-only members keep separate grants, slots and runs across acco
     await trigger.click();
     const dialog = page.getByRole('dialog', { name: '账号与额度' });
     await expect(dialog).toContainText('2 个登录待确认');
+    await expect(trigger).not.toHaveAccessibleName(/Claude\(2\)/);
+    await expect(dialog.getByText('共享额度')).toHaveCount(2);
+    await expect(rows.filter({ hasText: stage.name })).toContainText('自动派发已停用');
+    await expect(dialog).toContainText('自动派发已停用');
     const entries = dialog.locator('.quota-account');
     await expect(entries).toHaveCount(2);
     for (const [name, slot] of [[stage.name, '停用'], ['乙组 · 本机登录', 'P2']]) {
@@ -1340,10 +1345,28 @@ test('organization-only members keep separate grants, slots and runs across acco
     }
     await expect(entries.filter({ hasText: '乙组' })).toContainText('在跑 1 轮');
     await expect(entries.filter({ hasText: stage.name })).not.toContainText('在跑');
-    await dialog.getByRole('link', { name: '调槽位' }).click();
+    const adjust = dialog.getByRole('link', { name: '调槽位' });
+    await adjust.focus();
+    await expect(adjust).toBeFocused();
+    await captureComputeView(page, 'quota', 'focus');
+    await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/edit=slots/);
     await expect(rows.filter({ hasText: stage.name }).locator('[type=radio]:checked')).toHaveAccessibleName('停用');
     await expect(rows.filter({ hasText: '乙组' }).locator('[type=radio]:checked')).toHaveAccessibleName('后备');
+    const change = rows.filter({ hasText: stage.name }).getByRole('radio', { name: '首选' });
+    await change.focus();
+    await page.keyboard.press('Space');
+    await expect(change).toBeChecked();
+    await page.getByRole('button', { name: '应用 1 项更改' }).click();
+    await expect(page.getByText('调度设置已生效。')).toBeVisible();
+    await trigger.click();
+    const changed = entries.filter({ hasText: stage.name });
+    await expect(changed).toContainText('标准 P1');
+    await expect(changed).toContainText('轻量 停用');
+    await expect(changed).not.toContainText('自动派发已停用');
+    await captureComputeView(page, 'readback', 'light');
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
     await page.goto(stage.url + '/#/agents/' + stage.projectId + '/settings?section=dispatch');
     for (const [name, checked] of [[stage.name, false], ['乙组 · 本机登录', true]] as const) {
       const group = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: name }) });
@@ -1357,3 +1380,52 @@ test('organization-only members keep separate grants, slots and runs across acco
     await closed;
   }
 });
+
+for (const [width, height, theme] of [[390, 844, 'light'], [390, 844, 'dark'], [1024, 768, 'light'], [1920, 1080, 'dark']] as const) {
+  test('shared quota and long names at ' + width + ' ' + theme, async ({ browser }) => {
+    const host = spawn(process.execPath, ['console/e2e/organization-stage.mjs', '--dense'], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const closed = once(host, 'close');
+    const page = await browser.newPage({ viewport: { width, height }, hasTouch: width === 390, colorScheme: theme, locale: 'zh-CN' });
+    try {
+      const [line] = await once(createInterface({ input: host.stdout }), 'line');
+      const stage = JSON.parse(line);
+      await authenticate(page, stage);
+      await page.addInitScript(mode => localStorage.setItem('tycho.theme', mode), theme);
+      const gets: string[] = [];
+      page.on('request', r => {
+        const path = new URL(r.url()).pathname;
+        if (r.method() === 'GET' && ['/api/accounts','/api/machines','/api/quota'].includes(path)) gets.push(path);
+      });
+      await page.goto(stage.url + '/#/compute');
+      const rows = page.locator('tr[data-account-key]');
+      await expect(rows).toHaveCount(32);
+      await expect(page.locator('.compute-summary')).toContainText('已核实 30 个账号');
+      const trigger = page.locator('[data-slot="account-quota-trigger"]:visible').first();
+      await trigger.click();
+      const dialog = page.getByRole('dialog', { name: '账号与额度' });
+      await expect(dialog.locator('.quota-account')).toHaveCount(32);
+      await expect(dialog.getByText('共享额度')).toHaveCount(2);
+      await expect(dialog).toContainText('在跑 1 轮');
+      expect(gets).not.toContain('/api/quota');
+      console.log('account-view reads', width, theme, JSON.stringify(gets));
+      const list = dialog.locator('[data-slot="quota-list"]');
+      expect(await list.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await captureComputeView(page, 'quota', theme);
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+      expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+      const last = list.locator('.quota-account').last().getByRole('link');
+      await last.focus();
+      await expect(last).toBeInViewport();
+      await captureComputeView(page, 'quota-end', theme);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    } finally {
+      await page.close();
+      host.stdin.end();
+      await closed;
+    }
+  });
+}

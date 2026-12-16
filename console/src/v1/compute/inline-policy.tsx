@@ -40,10 +40,17 @@ export function InlineSlot({ account, accounts, page, tier }: PolicyProps & { ti
     queryKey: accountsQuery.queryKey, value: page,
     save: async next => {
       await put('/api/dispatch/slots', { ...next.dispatch_slots![tier], tier, config_version: next.dispatch_config_version });
-      return accountsQuery.queryFn({ client });
+      const refreshed = await accountsQuery.queryFn({ client });
+      const key = account.slotKey;
+      const position = slotOf(next.dispatch_slots![tier]!, key);
+      const saved = refreshed.logical_accounts?.find(row => row.member_login_ids.includes(account.memberLoginIds[0]!));
+      if (!refreshed.dispatch_slots?.[tier]?.[position].includes(key) || (saved?.global_slots?.[tier] ?? position) !== position) {
+        throw new Error(t('w3b.compute.readback'));
+      }
+      return refreshed;
     },
   });
-  const selected = slotOf(effectiveSlots(accounts, edit.value, tier), account.slotKey);
+  const selected = (!edit.pending && account.summary?.global_slots?.[tier]) || slotOf(effectiveSlots(accounts, edit.value, tier), account.slotKey);
   return <div data-dirty={edit.pending}>
     <div role="radiogroup" aria-label={account.name + ' · ' + t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')} className="compute-position">
       {positions.map(position => <label key={position} title={t(position === 'off' ? 'v1.dispatch.slotOff' : 'w3b.compute.' + position)}>

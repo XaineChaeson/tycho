@@ -32,6 +32,15 @@ try {
     { window: 'five_hour', used: .37, resetsAt: null },
     { window: 'Current week (all models)', used: .78, resetsAt: null },
   ], new Date().toISOString());
+  if (process.argv.includes('--dense')) {
+    const { executor, tiers } = ledger.getAccount('t1');
+    for (let i = 1; i <= 30; i++) {
+      const id = 'fixture-' + i;
+      ledger.putAccount({ id, executor, tiers, name: i === 2 ? 'review-workstation-longunbrokenteamname-2026' : '工程账号 ' + i }, USER, 'fixture-ref-' + i);
+      ledger.noteIdentity(id, { planLabel: i % 2 ? 'Free' : 'Pro', accountLabel: '同名成员', quotaOwner: 'v1:' + i.toString(16).padStart(64, '0') });
+      if (i % 3) ledger.noteQuota(id, [{ window: 'five_hour', used: .37, resetsAt: null }], new Date().toISOString());
+    }
+  }
   console.log(JSON.stringify({ url: app.url, login: await app.newLink(), projectId, name, local }));
   for await (const _ of process.stdin) break;
 } finally {

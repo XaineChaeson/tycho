@@ -596,3 +596,29 @@ test('keeps executor tags beside names and uses effective tier slots and live ru
   expect(dialog.getByText('轻量 停用')).toBeVisible();
   expect(dialog.getByRole('link', { name: '调槽位' })).toHaveAttribute('href', '/compute?edit=slots');
 });
+
+test('shared readings count once while disabled and offline logins keep their own runs', async () => {
+  const gets: string[] = [];
+  const slots = { p1: [], p2: ['b'], off: ['a'] };
+  const usage = [{ window: 'five_hour', used: .37, resets_at: FUTURE_2H }];
+  const logical_accounts = ['a','b'].map((key, i) => ({
+    key, name: '登录' + key, executor: 'claude', slot_key: key, fallback_slot_keys: [],
+    member_login_ids: [key], has_central_account: !i, covered_pools: [], covered_machines: i ? ['乙机'] : [],
+    identity_verified: false, quota_group: 0, usage, active_runs: i, standing: i ? 'unavailable' : 'usable',
+    refresh_login_id: key, resting: false, needs_relogin: false,
+  }));
+  const { user } = renderPopover(call => {
+    gets.push(call.path);
+    if (call.path === '/api/accounts') return { accounts: [], logical_accounts, dispatch_slots: { standard: slots, light: slots } };
+    if (call.path === '/api/quota') return { logins: logical_accounts.map(a => ({ login_id: a.key, status: { active_runs: a.active_runs } })) };
+  });
+  const trigger = await screen.findByRole('button', { name: /Claude/ });
+  await user.click(trigger);
+  const dialog = screen.getByRole('dialog');
+  await waitFor(() => expect(dialog).toHaveTextContent('在跑 1 轮'));
+  expect.soft(gets).toEqual(['/api/accounts']);
+  expect.soft(trigger).toHaveAccessibleName('账号额度：Claude 5h 63%');
+  expect(dialog).toHaveTextContent('自动派发已停用');
+  expect(within(dialog).queryByRole('img', { name: '可用' })).toBeNull();
+  expect(within(dialog).getAllByText('共享额度')).toHaveLength(2);
+});

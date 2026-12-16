@@ -810,6 +810,10 @@ status: draft
         s('等灰度流量积累一小时后复查重试率', 'Recheck retries after an hour of canary traffic'));
     });
 
+    // The offline console can show a retained login with both automatic tiers off.
+    for (const tier of ['light', 'standard'] as const) {
+      ledger.setTierDispatchSlots(tier, { p1: [primaryLogin.id], p2: [], off: [secondaryLogin.id] });
+    }
     // Give the quota popover a real cooldown without inventing a usage window.
     ledger.restRouterLogin(secondaryLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
     const seedMap: Record<string, unknown> = { [`/api/projects/${p1}/files/${file.id}/raw`]: result };

@@ -2,13 +2,15 @@
 // Feeds `/api/accounts` (`logical_accounts`), `/api/machines` (`fleet_counts`), and
 // `/api/usage/competence` (logical-account grouping) so every backend & frontend surface
 // reads the exact same account identity, primary quota window, standing, and compute coverage.
+import { resolveTier, TIER_IDS } from '../shared/tiers.ts';
+import type { Login } from '../runner/snapshot.ts';
+import type { LoginState } from './ledger.ts';
 import { isRouterExecutor } from '../adapters/access.ts';
-import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey } from '../shared/dispatch-slots.ts';
-import { quotaUsedUp, type LoginStatus } from '../shared/labels.ts';
+import { effectiveRouteOfLogin, logicalAccountKey, matchDispatchSlot, normalizeRouteKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
+import { loginFull, quotaUsedUp, type LoginStatus } from '../shared/labels.ts';
 import {
   mergeAccountTelemetry,
   selectPrimaryQuotaWindow,
-  type FleetMachineCounts,
   type LogicalAccountStanding,
   type LogicalAccountSummary,
   type LogicalAccountTelemetry,
@@ -40,6 +42,7 @@ export interface BackendMachineLoginInput {
   route_label?: string | null;
   tiers?: Record<string, { kind: string; text: string } | undefined>;
   status?: LoginStatus;
+  signed_in?: boolean | null;
   refused?: boolean;
   usable_here?: boolean;
 }
@@ -104,10 +107,27 @@ export function resolveBackendLogicalAccounts(input: {
     last_at: string | null;
   }>>;
   verified?: ReadonlySet<string>;
+  policy?: { logins: readonly Login[]; states: ReadonlyMap<string, LoginState>; slots: DispatchSlotsConfig | null };
+  merged?: ReadonlyMap<string, { restUntil?: number }>;
+  quotaGroups?: ReadonlyMap<string, number>;
   sharedUsage?: ReadonlyMap<string, QuotaWindowFigure[]>;
   nowMs?: number;
 }): LogicalAccountSummary[] {
   const nowMs = input.nowMs ?? Date.now();
+  const policy = input.policy;
+  const globalSlots = new Map<string, NonNullable<LogicalAccountSummary['global_slots']>>();
+  if (policy?.slots) {
+    for (const login of policy.logins) {
+      const positions: NonNullable<LogicalAccountSummary['global_slots']> = {};
+      for (const tier of TIER_IDS) {
+        if (!policy.slots[tier]) continue;
+        const { slot } = matchDispatchSlot(login, policy.slots[tier], policy.logins, id => policy.states.get(id)?.identity,
+          tier, resolveTier(tier, login)?.value);
+        positions[tier] = slot === 'off' ? 'off' : slot === 1 ? 'p1' : 'p2';
+      }
+      globalSlots.set(login.id, positions);
+    }
+  }
   const groupIndexById = new Map<string, number>();
   input.login_groups.forEach((group, idx) => {
     for (const id of group) groupIndexById.set(id, idx);
@@ -227,6 +247,12 @@ export function resolveBackendLogicalAccounts(input: {
       ...c.machines.map((m) => m.login.id!).filter(Boolean),
       ...c.pools.map((p) => p.id),
     ];
+    const positions: NonNullable<LogicalAccountSummary['global_slots']> = {};
+    for (const tier of TIER_IDS) {
+      const slots = new Set(memberIds.map(id => globalSlots.get(id)?.[tier]));
+      const first = slots.values().next().value;
+      if (first) positions[tier] = slots.size === 1 ? first : 'mixed';
+    }
     const coveredMachines = c.machines.map((m) => m.machine.id);
     const coveredPools = c.pools.map((p) => p.pool_id);
 
@@ -264,7 +290,15 @@ export function resolveBackendLogicalAccounts(input: {
     const primaryWindow = selectPrimaryQuotaWindow(usage, nowMs);
 
     // Unified standing & rest_until across central + machines + pools.
-    const restCandidates: string[] = [];
+    const ready: LoginStatus[] = [];
+    function addReady(id: string, status?: LoginStatus) {
+      if (!status) return;
+      const rest = input.merged?.get(id);
+      if (!rest) ready.push(status);
+      else ready.push({ ...status, rest: rest.restUntil ? { until: new Date(rest.restUntil).toISOString(), reason: null } : null });
+    }
+    const statuses = [c.central, ...c.additionalCentral, ...c.machines.map(m => m.login), ...c.pools].flatMap(m => m?.status ? [m.status] : []);
+    const offline = !c.central && !c.machines.some(m => m.machine.node.connected) && !c.pools.some(p => p.online_members);
     let needsRelogin = false;
     let anyUsable = false;
     let canRoute = false;
@@ -273,29 +307,33 @@ export function resolveBackendLogicalAccounts(input: {
       if (account.status?.rejected || account.credential === 'missing' || account.credential === 'rejected') needsRelogin = true;
       else {
         anyUsable = true;
+        addReady(account.id, account.status);
         if (account.can_route) canRoute = true;
       }
-      if (account.status?.rest?.until) restCandidates.push(account.status.rest.until);
     }
     for (const { machine, login } of c.machines) {
-      if (login.refused || login.status?.rejected) needsRelogin = true;
-      if (machine.node.connected && login.usable_here && !login.refused && !login.status?.rejected) {
+      if (login.refused || login.signed_in === false || login.status?.rejected) needsRelogin = true;
+      if (machine.node.connected && login.usable_here && login.signed_in !== false && !login.refused && !login.status?.rejected) {
         anyUsable = true;
+        addReady(login.id!, login.status);
         if (isRouterExecutor(login.executor)) canRoute = true;
       }
-      if (login.status?.rest?.until) restCandidates.push(login.status.rest.until);
     }
     for (const pl of c.pools) {
-      if (pl.status?.rejected) needsRelogin = true;
-      if (!pl.status?.rejected && pl.online_members > 0 && pl.signed_in_members > 0) anyUsable = true;
-      if (pl.status?.rest?.until) restCandidates.push(pl.status.rest.until);
+      if (pl.status?.rejected || (pl.online_members && !pl.signed_in_members)) needsRelogin = true;
+      if (!pl.status?.rejected && pl.online_members > 0 && pl.signed_in_members > 0) {
+        anyUsable = true;
+        addReady(pl.id, pl.status);
+      }
     }
 
-    const futureRests = restCandidates
+    // A disconnected machine can still have a live cooldown. Keep both facts.
+    const candidates = ready.length ? ready : statuses;
+    const futureRests = candidates.flatMap(status => status.rest ? [status.rest.until] : [])
       .map((iso) => ({ iso, ms: Date.parse(iso) }))
       .filter((r) => Number.isFinite(r.ms) && r.ms > nowMs)
-      .sort((a, b) => b.ms - a.ms);
-    const restUntil = futureRests[0]?.iso ?? null;
+      .sort((a, b) => a.ms - b.ms);
+    const restUntil = futureRests.length === candidates.length ? futureRests[0]?.iso ?? null : null;
     const resting = restUntil !== null;
     const exhausted = quotaUsedUp(usage);
 
@@ -323,6 +361,11 @@ export function resolveBackendLogicalAccounts(input: {
 
     return {
       key: c.key,
+      global_slots: positions,
+      quota_group: input.quotaGroups?.get(c.key),
+      active_runs: statuses.length === memberIds.length ? statuses.reduce((n, status) => n + status.active_runs, 0) : undefined,
+      full: ready.length > 0 && ready.every(loginFull),
+      offline,
       slot_key: slotKey,
       fallback_slot_keys: [...fallbackKeys],
       member_login_ids: memberIds,
@@ -363,51 +406,4 @@ export function buildLogicalLoginAliasMap(
   return map;
 }
 
-export function computeFleetMachineCounts(
-  machines: readonly Pick<BackendMachineInput, 'pool_id' | 'node'>[],
-): FleetMachineCounts {
-  let permanent = 0;
-  let permanent_online = 0;
-  let pool_members = 0;
-  let pool_members_online = 0;
-  let ephemeral_active = 0;
-  let retired = 0;
-  let total_active = 0;
-  let total_online = 0;
-
-  for (const m of machines) {
-    const { machine_class, lifecycle } = classifyMachine({
-      poolId: m.pool_id,
-      ephemeral: m.node.ephemeral,
-      drainAt: m.node.ends?.drain_at ?? null,
-      leftAt: m.node.ends?.left_at ?? null,
-    });
-    if (lifecycle === 'retired') {
-      retired += 1;
-      continue;
-    }
-    total_active += 1;
-    const online = m.node.connected && lifecycle === 'active';
-    if (online) total_online += 1;
-    if (machine_class === 'permanent') {
-      permanent += 1;
-      if (online) permanent_online += 1;
-    } else if (machine_class === 'pool_member') {
-      pool_members += 1;
-      if (online) pool_members_online += 1;
-    } else {
-      ephemeral_active += 1;
-    }
-  }
-
-  return {
-    permanent,
-    permanent_online,
-    pool_members,
-    pool_members_online,
-    ephemeral_active,
-    retired,
-    total_active,
-    total_online,
-  };
-}
+export { computeFleetMachineCounts } from '../shared/logical-accounts.ts';

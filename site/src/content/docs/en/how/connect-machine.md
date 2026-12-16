@@ -43,7 +43,7 @@ Once the whole work has been closed for `retention.endedDays`, native nodes veri
 
 ## Replace a reinstalled machine and clean up stale registrations
 
-Under **Accounts & Nodes → Accounts**, the host counts verified identities by subscription and route. Expand the members to check managed, local and pool logins and set each concurrency limit. If several managed logins share a quota, choose the login to edit in the details view. Unverified logins appear separately and count only toward logins. Permanent machines and pool nodes have separate online totals.
+Under **Accounts & Nodes → Accounts**, the host counts verified identities by subscription and route. Expand the members to check managed, local and pool logins and set each concurrency limit. If several managed logins share a quota, choose the login to edit in the details view. Unverified logins appear separately and count only toward logins. Permanent machines, pool nodes and temporary machines each show online and total counts. Draining nodes only count toward totals. Retired nodes are listed separately.
 
 Select a name in the version table to find the matching registration. **View versions** takes you back. Even offline, the old machine offers replacement and **Retire only**. Check affected projects, folder and default sources, local logins, lead placements, running tasks and unsettled output. Retirement revokes the old registration and linked access. History and disk contents remain intact and the machine stays under your control.
 

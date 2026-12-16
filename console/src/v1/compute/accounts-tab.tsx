@@ -8,9 +8,8 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
-import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
 import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
-import { quotaSeverityTone } from '@shared/logical-accounts.ts';
+import { accountCounts, accountPresentation, quotaSeverityTone } from '@shared/logical-accounts.ts';
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { QuotaLogin } from '@shared/usage.ts';
@@ -49,12 +48,6 @@ function parseGatewayUnlimited(usage: readonly UsageFigure[]): { spent: string |
   return null;
 }
 
-function shortSlotLabel(slot: DispatchSlotName, offLabel: string): string {
-  if (slot === 'p1') return 'P1';
-  if (slot === 'p2') return 'P2';
-  return offLabel;
-}
-
 export function ComputeAccountsTab({
   accountsPage, slotControl, capControl, readError,
 }: {
@@ -66,7 +59,9 @@ export function ComputeAccountsTab({
   const { t } = useI18n();
   const copy = useComputeCopy();
   const client = useQueryClient();
-  const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
+  const legacy = accountsPage && !accountsPage.logical_accounts?.every(row => row.quota_read);
+  const quota = useQuery({ ...quotaQuery, enabled: Boolean(legacy), retry: false });
+  const quotaPage = legacy ? quota.data : undefined;
 
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
@@ -190,11 +185,10 @@ export function ComputeAccountsTab({
   const min5h = remaining.length ? Math.min(...remaining) : null;
   const reloginCount = logicalAccounts.filter(a => a.needsRelogin).length;
   const counts = fleetBreakdown(accountsPage);
-  const pending = logicalAccounts.filter(a => !a.identityVerified).length;
-  const loginCount = logicalAccounts.reduce((n, a) => n + a.memberLoginIds.length, 0);
+  const { pending, verified, logins: loginCount } = accountCounts(logicalAccounts);
   const standardSlots = useMemo(() => effectiveSlots(logicalAccounts, accountsPage, 'standard'), [logicalAccounts, accountsPage]);
   const lightSlots = useMemo(() => effectiveSlots(logicalAccounts, accountsPage, 'light'), [logicalAccounts, accountsPage]);
-  const anyReading = Boolean(quotaPage?.logins.some((l) => l.read?.reading));
+  const anyReading = logicalAccounts.some(row => row.summary?.quota_read?.reading) || Boolean(quotaPage?.logins.some((l) => l.read?.reading));
 
   function toggleMembers(key: string) {
     setExpandedMembers(prev => ({ ...prev, [key]: !prev[key] }));
@@ -210,7 +204,7 @@ export function ComputeAccountsTab({
     <div data-slot="v1-compute-accounts" className={slotControl ? "min-w-0" : "min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"}>
       <div className={slotControl ? "min-w-0" : "mx-auto w-full min-w-0 max-w-[var(--content-max)] px-4 pb-6 sm:px-6 wide:px-8"}>
         <div className="compute-summary">
-          <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length - pending })}</strong>
+          <strong>{copy('compute.workspace.accounts', { n: verified })}</strong>
           <span>{copy('compute.workspace.logins', { n: loginCount })}</span>
           {pending > 0 && <span>{copy('compute.workspace.unknown', { n: pending })}</span>}
           <span className={cn(reloginCount > 0 && 'font-medium text-[var(--state-failed)]')}>
@@ -225,6 +219,7 @@ export function ComputeAccountsTab({
           <span data-summary-online className="flex flex-wrap gap-x-4 gap-y-1">
             {(['permanent', 'pool', 'temporary'] as const).map(kind => kind !== 'temporary' || counts[kind].total > 0
               ? <span key={kind}>{copy(`compute.workspace.${kind}`)}{' '}<b>{accountsPage ? counts[kind].online + '/' + counts[kind].total : '—'}</b></span> : null)}
+            {counts.retired > 0 && <span>{copy('compute.workspace.retired', { n: counts.retired })}</span>}
           </span>
         </div>
 
@@ -331,22 +326,21 @@ export function ComputeAccountsTab({
                   {visibleAccounts.map((acc) => {
                     const qRow = quotaByLoginId.get(acc.refreshLoginId)
                       ?? acc.memberLoginIds.map((id) => quotaByLoginId.get(id)).find(Boolean);
-                    const readInfo = qRow?.read;
+                    const readInfo = acc.summary?.quota_read ?? qRow?.read;
                     const unlimited = parseGatewayUnlimited(acc.usage);
                     const win5h = findWindow(acc.usage, '5h');
                     const win7d = findWindow(acc.usage, '7d');
                     const isMissingCred = acc.needsRelogin && acc.centralAccounts.some(a => a.credential === 'missing');
                     const is401 = !isMissingCred && acc.needsRelogin;
                     const retryTime = readInfo?.limited ? readInfo.retry_at : null;
-                    const offline = !acc.centralAccount && !acc.machines.some(m => m.machine.node.connected) && !acc.pools.some(p => p.online_members);
-                    const unavailable = !acc.centralAccount && !acc.onlineMachines.length && !acc.pools.some(p => p.online_members && p.signed_in_members);
                     const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance|gateway_budget):/.test(w.window));
                     const members = accountMembers(acc);
                     const isMultiMember = members.length > 1;
                     const isExpanded = Boolean(expandedMembers[acc.key]);
-                    const stdSlot = slotOf(standardSlots, acc.slotKey);
-                    const ltSlot = slotOf(lightSlots, acc.slotKey);
-                    const offText = t('v1.dispatch.slotOff');
+                    const { health, disabled, standard: stdSlot, light: ltSlot } = accountPresentation(acc,
+                      slotOf(standardSlots, acc.slotKey), slotOf(lightSlots, acc.slotKey));
+                    const label = (slot: typeof stdSlot) => slot === 'mixed' ? copy('compute.workspace.mixedSlots')
+                      : slot === 'off' ? t('v1.dispatch.slotOff') : slot.toUpperCase();
                     const slotEmphasis = stdSlot === 'p1' || ltSlot === 'p1' ? 'p1' : stdSlot === 'off' && ltSlot === 'off' ? 'off' : 'p2';
 
                     return (
@@ -374,6 +368,7 @@ export function ComputeAccountsTab({
                                 ) : null}
                               </div>
                               {!acc.identityVerified && <span className="text-[var(--fg-secondary)]">{copy(acc.identityMixed ? 'compute.workspace.mixed' : 'compute.workspace.pending')}</span>}
+                              {acc.summary?.quota_group != null && <span>{copy('compute.workspace.sharedQuota')}</span>}
                               {balance.map(w => (
                                 <span key={w.window} className="font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
                                   {formatSpecialQuotaWindow(w.window, w.used)}
@@ -425,8 +420,8 @@ export function ComputeAccountsTab({
                               className="compute-slot-capsule"
                             >
                               {t('v1b3.compute.slotSummary', {
-                                standard: shortSlotLabel(stdSlot, offText),
-                                light: shortSlotLabel(ltSlot, offText),
+                                standard: label(stdSlot),
+                                light: label(ltSlot),
                               })}
                             </Link>}
                           </td>
@@ -456,7 +451,11 @@ export function ComputeAccountsTab({
 
                           <td data-cell="status" data-label={t('v1b3.compute.colStatus')}>
                             <div className="flex flex-col items-start gap-1">
-                              {offline ? (
+                              {slotControl && (stdSlot === 'mixed' || ltSlot === 'mixed') && <span>{copy('compute.workspace.mixedSlots')}</span>}
+                              {health === 'offline' && acc.resting && <span>{t(acc.restUntil ? 'acct.status.resting' : 'acct.usage.quotaExhausted')}</span>}
+                              {disabled && <span>{copy('compute.workspace.disabled')}</span>}
+                              {acc.summary?.active_runs ? <span>{t('acct.usage.runningRounds', { count: acc.summary.active_runs })}</span> : null}
+                              {health === 'offline' ? (
                                 <span className="text-xs text-[var(--fg-secondary)]">
                                   {t('w3b.compute.offline')}{' '}
                                   {acc.machines[0] ? (
@@ -478,16 +477,17 @@ export function ComputeAccountsTab({
                                 </V1Badge>
                               ) : readInfo?.limited ? (
                                 <V1Badge tone="neutral" className="h-auto min-h-5 py-0.5 leading-normal">
-                                  {t('v1b3.compute.status429NoWindow')}
+                                  {acc.summary ? readInfo.limited : t('v1b3.compute.status429NoWindow')}
                                 </V1Badge>
-                              ) : unavailable ? (
+                              ) : health === 'unavailable' ? (
                                 <span>{copy('compute.workspace.unavailable')}</span>
                               ) : acc.resting ? (
                                 <V1Badge tone="waiting" className="h-auto min-h-5 py-0.5 leading-normal">{acc.restUntil
                                   ? t('acct.usage.restingUntil', { time: formatTime(acc.restUntil) })
-                                  : t('acct.status.resting')}</V1Badge>
+                                  : t('acct.usage.quotaExhausted')}</V1Badge>
                               ) : (
-                                <V1Badge tone="success" className="h-auto min-h-5 py-0.5 leading-normal">{t('v1b3.compute.statusReady')}</V1Badge>
+                                health === 'full' ? <span>{copy('compute.workspace.full')}</span>
+                                  : disabled ? null : <V1Badge tone="success" className="h-auto min-h-5 py-0.5 leading-normal">{copy('compute.workspace.loginReady')}</V1Badge>
                               )}
                               {readInfo?.failure ? (
                                 <span className="max-w-[220px] text-[11px] text-[var(--state-failed)] wrap-anywhere">

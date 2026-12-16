@@ -157,6 +157,7 @@ import { LOOPBACK as LOOPBACK_ADDRESS, settingKey } from './settings.ts';
 import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
+import { mergeAccountTelemetry } from '../shared/logical-accounts.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
 import { usageQuery, taskPageQuery } from './usage-tasks.ts';
 import type { Machines } from './machines.ts';
@@ -1863,13 +1864,14 @@ export function createHttp(options: HttpOptions) {
 
   function poolLoginView(
     login: Login,
-    batch?: { allMachines?: readonly MachineRecord[]; activeRunsByLogin?: ReadonlyMap<string, number>; queued?: ReadonlyMap<string, number> },
+    batch?: { allMachines?: readonly MachineRecord[]; activeRunsByLogin?: ReadonlyMap<string, number>; queued?: ReadonlyMap<string, number>; probes?: Map<string, string | null> },
   ) {
     const now = (options.now ?? Date.now)();
     const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
     const pool = poolId ? ledger.nodePools?.getPool(poolId) : undefined;
     const identity = ledger.loginState(login.id).identity;
     const stats = poolId ? poolMemberStats(poolId, login.executor, batch?.allMachines) : { member_count: 0, online_members: 0, signed_in_members: 0, identity_mixed: false, probeMachineId: null };
+    batch?.probes?.set(login.id, stats.probeMachineId);
     return {
       id: login.id,
       name: login.name,
@@ -1926,6 +1928,14 @@ export function createHttp(options: HttpOptions) {
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
   };
+  function managedRead(account: AccountRecord): QuotaLogin['read'] {
+    const refusal = options.quota ? options.quota.refusal(account) : NO_QUOTA_READ;
+    return { available: refusal === undefined, why: refusal, ...(options.quota?.state(account.id) ?? { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) };
+  }
+  function nodeRead(machine: string | null, executor: string, status: QuotaLogin['status']): QuotaLogin['read'] {
+    const refusal = machine ? machineQuotaRefusal(executor, machine, status.rejected === true) : '算力池当前没有在线节点';
+    return { available: refusal === undefined, why: refusal, ...(machine ? machineQuotaState(machine, executor) : { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) };
+  }
   // Every login the page shows, already in its group. The rows are raw (one login each) so that
   // the page can merge them and a refresh can pick the one member to ask.
   const quotaGroups = (now: number): QuotaLogin[][] => {
@@ -1934,7 +1944,6 @@ export function createHttp(options: HttpOptions) {
     type QuotaGroupItem = QuotaLogin & { isPool?: boolean; identityMixed?: boolean; route?: string | null };
     const rows: QuotaGroupItem[] = [];
     for (const account of options.accounts.list()) {
-      const refusal = options.quota ? options.quota.refusal(account) : NO_QUOTA_READ;
       const telemetry = telemetryMap[account.id] ?? null;
       const identity = ledger.loginState(account.id).identity;
       const route = quotaRouteOf(account, ledger.loginState(account.id));
@@ -1946,13 +1955,13 @@ export function createHttp(options: HttpOptions) {
         route_label: route,
         route: route,
         status: loginStatus(ledger, account, now),
-        read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...(options.quota?.state(account.id) ?? { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) },
+        read: managedRead(account),
         ...(telemetry ? { telemetry } : {}),
       });
     }
     for (const login of options.logins.machineLogins()) {
       const status = loginStatus(ledger, login, now);
-      const refusal = machineQuotaRefusal(login.executor, login.machine, status.rejected === true);
+      const read = nodeRead(login.machine, login.executor, status);
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
       const route = quotaRouteOf(login, ledger.loginState(login.id));
@@ -1963,8 +1972,8 @@ export function createHttp(options: HttpOptions) {
         plan_label: identity.planLabel ?? null,
         route_label: route ?? identity.routeLabel ?? null,
         route,
-        status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
-        read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...machineQuotaState(login.machine, login.executor) },
+        status: read.why === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
+        read,
         ...(telemetry ? { telemetry } : {}),
       });
     }
@@ -1980,9 +1989,7 @@ export function createHttp(options: HttpOptions) {
       // Unsigned pools with no usage/rest/rejection are machine provisioning states, not billing accounts.
       if (!hasAccountEvidence) continue;
       const probeMachine = stats?.probeMachineId ?? null;
-      const refusal = probeMachine
-        ? machineQuotaRefusal(login.executor, probeMachine, status.rejected === true)
-        : '算力池当前没有在线节点';
+      const read = nodeRead(probeMachine, login.executor, status);
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
       const route = quotaRouteOf(login, ledger.loginState(login.id));
@@ -1998,12 +2005,8 @@ export function createHttp(options: HttpOptions) {
         plan_label: identity.planLabel ?? null,
         route_label: route ?? identity.routeLabel ?? null,
         route,
-        status: refusal === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
-        read: {
-          available: refusal === undefined,
-          ...(refusal === undefined ? {} : { why: refusal }),
-          ...(probeMachine ? machineQuotaState(probeMachine, login.executor) : { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }),
-        },
+        status: read.why === NEEDS_LOGIN_TEXT ? { ...status, rejected: true } : status,
+        read,
         ...(telemetry ? { telemetry } : {}),
       });
     }
@@ -2021,40 +2024,13 @@ export function createHttp(options: HttpOptions) {
   };
 
 
-  const sumQuotaTelemetry = (members: readonly QuotaLogin[]) => {
-    let five_hour_tokens = 0;
-    let five_hour_runs = 0;
-    let day_tokens = 0;
-    let day_runs = 0;
-    let week_tokens = 0;
-    let week_runs = 0;
-    let total_tokens = 0;
-    let total_runs = 0;
-    let last_at: string | null = null;
-    let any = false;
-    for (const row of members) {
-      if (!row.telemetry) continue;
-      any = true;
-      five_hour_tokens += row.telemetry.five_hour_tokens;
-      five_hour_runs += row.telemetry.five_hour_runs;
-      day_tokens += row.telemetry.day_tokens;
-      day_runs += row.telemetry.day_runs;
-      week_tokens += row.telemetry.week_tokens ?? row.telemetry.day_tokens;
-      week_runs += row.telemetry.week_runs ?? row.telemetry.day_runs;
-      total_tokens += row.telemetry.total_tokens ?? row.telemetry.week_tokens ?? row.telemetry.day_tokens;
-      total_runs += row.telemetry.total_runs ?? row.telemetry.week_runs ?? row.telemetry.day_runs;
-      if (row.telemetry.last_at && (!last_at || row.telemetry.last_at > last_at)) last_at = row.telemetry.last_at;
-    }
-    return any ? { five_hour_tokens, five_hour_runs, day_tokens, day_runs, week_tokens, week_runs, total_tokens, total_runs, last_at } : undefined;
-  };
-
   const mergeQuotaGroup = (members: QuotaLogin[]): QuotaLogin => {
     const display = members.find((row) => row.machine === null) ?? members[0]!;
     const reader = quotaGroupReader(members);
     const latest = latestQuota(members, (row) => row.status.usage);
     const aliases = members.filter((row) => row.login_id !== display.login_id)
       .map(({ login_id, name, machine, executor }): QuotaAlias => ({ login_id, name, machine, executor }));
-    const telemetry = sumQuotaTelemetry(members);
+    const telemetry = mergeAccountTelemetry(members.map(row => row.telemetry ?? undefined));
     return {
       login_id: display.login_id, name: display.name, machine: display.machine, executor: display.executor,
       display_name: members.map((row) => row.display_name).find(Boolean) ?? null,
@@ -2150,7 +2126,7 @@ export function createHttp(options: HttpOptions) {
     const allAccounts = options.accounts.list();
     const allMachineLogins = options.logins.machineLogins();
     const activeRunsByLogin = typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined;
-    const viewBatch = { allMachines, activeRunsByLogin, queued: queuedByLogin() };
+    const viewBatch = { allMachines, activeRunsByLogin, queued: queuedByLogin(), probes: new Map<string, string | null>() };
     const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
     const poolViews = poolLogins.map((login) => poolLoginView(login, viewBatch));
     const activePoolLogins = poolLogins.filter((login, idx) => {
@@ -2163,31 +2139,16 @@ export function createHttp(options: HttpOptions) {
     const accounts = allAccounts.map((account) => accountView(account, viewBatch));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
-    const { groups, verified, sharedUsage } = groupLogins([
-      ...allAccounts.map((account) => ({
-        login_id: account.id,
-        executor: account.executor,
-        machine: null,
-        route: quotaRouteOf(account, ledger.loginState(account.id)),
-      })),
-      ...allMachineLogins.map((login) => ({
-        login_id: login.id,
-        executor: login.executor,
-        machine: login.machine,
-        route: quotaRouteOf(login, ledger.loginState(login.id)),
-      })),
-      ...activePoolLogins.map((login) => {
-        const view = poolViews.find((v) => v.id === login.id);
-        return {
-          login_id: login.id,
-          executor: login.executor,
-          machine: null,
-          isPool: true,
-          identityMixed: view?.identity_mixed === true,
-          route: quotaRouteOf(login, ledger.loginState(login.id)),
-        };
-      }),
-    ], id => ledger.loginState(id), now);
+    const logins = [...allAccounts, ...allMachineLogins, ...activePoolLogins];
+    const states = new Map(logins.map(login => [login.id, ledger.loginState(login.id)]));
+    const mixedPools = new Set(poolViews.filter(view => view.identity_mixed).map(view => view.id));
+    const { groups, verified, sharedUsage, quotaGroups, merged } = groupLogins(logins.map(login => ({
+      login_id: login.id,
+      executor: login.executor,
+      identityMixed: mixedPools.has(login.id),
+      route: quotaRouteOf(login, states.get(login.id)),
+    })), id => states.get(id)!, now);
+    const slots = ledger.dispatchSlots();
     const loginGroups = groups.map(group => group.map(row => row.login_id));
     // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
     // connection status, and configured machine-login status — zero per-machine `run` scans.
@@ -2215,7 +2176,7 @@ export function createHttp(options: HttpOptions) {
         logins: configured.map((held) => {
           const reportedStatus = said.get(held.executor) ?? null;
           const signedIn = reportedStatus?.installed ? reportedStatus.logged_in : null;
-          const state = ledger.loginState(held.id);
+          const state = states.get(held.id)!;
           const identity = reportedStatus?.installed === false || signedIn === false ? undefined : state.identity;
           return {
             id: held.id,
@@ -2227,20 +2188,35 @@ export function createHttp(options: HttpOptions) {
             tiers: held.tiers ?? {},
             status: loginStatus(ledger, held, now, activeRunsByLogin),
             refused: loginRefused(state, null),
-            usable_here: ownLoginHere(reportedStatus),
+            signed_in: signedIn,
+            usable_here: ownLoginHere(reportedStatus && judgedExecutor(reportedStatus)),
           };
         }),
       };
     });
+    const readers = new Map<string, Pick<QuotaLogin, 'status' | 'read' | 'machine'>>();
+    accounts.forEach(({ id, status }, i) => readers.set(id, { status, machine: null, read: managedRead(allAccounts[i]!) }));
+    for (const { id, logins } of lightMachines) {
+      for (const login of logins ?? []) readers.set(login.id!, { machine: id, status: login.status!, read: nodeRead(id, login.executor, login.status!) });
+    }
+    for (const { id, executor, status } of poolViews) {
+      const machine = viewBatch.probes.get(id) ?? null;
+      readers.set(id, { status, machine, read: nodeRead(machine, executor, status) });
+    }
     const logicalAccounts = resolveBackendLogicalAccounts({
       accounts,
       machines: lightMachines,
       pool_logins: poolViews,
-      login_groups: loginGroups, verified, sharedUsage,
+      login_groups: loginGroups, verified, sharedUsage, quotaGroups, merged, policy: { logins, states, slots },
       login_aliases: loginAliases,
       login_telemetry: loginTelemetry,
       nowMs: now,
     });
+    for (const summary of logicalAccounts) {
+      const { read } = quotaGroupReader(summary.member_login_ids.map(id => readers.get(id)!));
+      const { reading, tried_at, failure, limited, retry_at } = read;
+      summary.quota_read = { reading, tried_at, failure, limited, retry_at };
+    }
     return {
     accounts,
     pool_logins: poolViews,
@@ -2253,7 +2229,7 @@ export function createHttp(options: HttpOptions) {
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
     dispatch_order: Object.fromEntries(TIER_IDS.map((tier) => [tier, options.ledger.loginOrder(tier)])),
-    dispatch_slots: ledger.dispatchSlots(),
+    dispatch_slots: slots,
     dispatch_config_version: ledger.dispatchConfigVersion(null),
 
     executors: options.accounts.executors,

@@ -13,7 +13,8 @@ import { collectQuotaLogins } from '@/components/account-quota-popover';
 import { ComputeSlotsTab } from '@/v1/compute/slots-tab';
 import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, retainMemberSlots, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
 import type { AccountsAndMachines, Machine, MachineLogin, PoolLoginView } from '@/lib/types';
-import { IDLE_STATE, open, serve, type Call, type Handler } from '@/test/harness';
+import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
+import { IDLE_STATE, deferred, open, serve, type Call, type Handler } from '@/test/harness';
 
 const FUTURE_7D = '2026-12-08T06:05:16.000Z';
 const FUTURE_5H = '2026-12-02T17:05:16.000Z';
@@ -408,6 +409,8 @@ test('Saving scheduling policy scrubs legacy absorbed pool:* keys when saving ca
   expect(saved[0]!.p1).not.toContain('pool:cluster:gemini');
   expect(saved[0]!.p1).not.toContain('pool:cluster-produce:gemini');
   expect(saved[0]!.p2).not.toContain('pool:cluster:gemini');
+  // This stub accepted the write but returned the old order on the following GET.
+  expect(await screen.findByRole('alert')).toHaveTextContent('未能核实已写入的成员设置');
 });
 
 test('Compute Accounts tab renders 4 unified logical accounts with zero pool duplication or unsigned phantoms', async () => {
@@ -518,10 +521,33 @@ test('logical_accounts takes precedence and a restricted selector cannot import 
       .toEqual(rows === allowed ? [[['b'], 'p2', .78]] : [[['a'], 'off', .78], [['b'], 'p2', .78], [['c'], 'off', .78]]);
   }
   expect(chip[1]?.sevenDay?.used).toBe(.78);
+  const stale = [{ ...usage[0]!, used: 1, window: 'five_hour', at: new Date(Date.now() + 1000).toISOString() }];
+  const reread = resolveLogicalAccounts(page, { usageByAccount: new Map([['a', stale]]) });
+  expect(reread[0]?.usage).toEqual(chip[0]?.usage);
+  expect(reread[0]?.resting).toBe(false);
   expect(allowed[0]?.identityVerified).toBe(false);
   page.logical_accounts = [{ ...page.logical_accounts[0]!, member_login_ids: ['a', 'b'], identity_verified: true }];
   const partial = resolveLogicalAccounts(page, {
     allowedLoginIds: new Set(['b']), usageByAccount: new Map([['b', usage]]),
   });
   expect(partial[0]).toMatchObject({ memberLoginIds: ['b'], usage: [], refreshLoginId: 'b' });
+});
+
+test('a late machines response cannot put the previous login back into a reconnected popover', async () => {
+  const client = new QueryClient();
+  const machines = deferred();
+  const started = deferred();
+  let reads = 0;
+  serve(call => {
+    if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [], dispatch_config_version: String(++reads) };
+    if (call.path === '/api/machines') { started.resolve(null); return machines.promise; }
+  });
+  const full = client.fetchQuery(accountsQuery);
+  await started.promise;
+  const fresh = await client.fetchQuery(accountsOnlyQuery);
+  expect(fresh.dispatch_config_version).toBe('2');
+  machines.resolve({ machines: [], pools: [], invites: [] });
+  await full;
+  expect(client.getQueryData(accountsOnlyQuery.queryKey)).toEqual(fresh);
+  client.clear();
 });

@@ -19,6 +19,7 @@ import type { TestContext } from 'node:test';
 import type { HttpOptions } from '../service/http.ts';
 import { matchDispatchSlot, verifiedAccountKey } from '../shared/dispatch-slots.ts';
 import type { LogicalAccountSummary } from '../shared/logical-accounts.ts';
+import { loginStandings } from '../service/pick.ts';
 import { createNodes } from '../service/nodes.ts';
 import type { NodeExecutorReport, NodeQuotaStatus } from '../shared/node-protocol.ts';
 import type { QuotaLogin } from '../shared/usage.ts';
@@ -168,6 +169,7 @@ test('同组织同线路不能代替本人证据，只有甲停用，乙仍按�
   const logins = [ledger.getAccount(a)!, ledger.getMachineLogin('h1', 'claude')!];
   const identity = (id: string) => ledger.loginState(id).identity;
   const slots = { p1: [], p2: [], off: [a] };
+  ledger.setTierDispatchSlots('standard', slots);
   assert.deepEqual(logins.map(login => matchDispatchSlot(login, slots, logins, identity, 'standard').slot), ['off', 2]);
   assert.deepEqual(ledger.loginPool({ project_id: projectId }, true).ids, [b]);
   assert.equal(verifiedAccountKey('claude', { organizationId: ORG, quotaOwner: '  ' }, 'official'), null);
@@ -176,6 +178,14 @@ test('同组织同线路不能代替本人证据，只有甲停用，乙仍按�
   const rows = data.logical_accounts.filter(r => r.executor === 'claude');
   assert.deepEqual(rows.map(r => [r.member_login_ids, r.identity_verified, r.refresh_login_id, r.usage[0]?.used]),
     [[[a], false, a, 0.78], [[b], false, b, 0.78]]);
+  assert.deepEqual(rows.map(r => [r.quota_group, r.active_runs]), [[0, 0], [0, 0]]);
+  assert.ok(rows.every(r => !JSON.stringify(r).includes(ORG)));
+  const store = { list: () => logins, get: (id: string) => logins.find(login => login.id === id) };
+  const dispatch = loginStandings(ledger, store, logins, projectId, Date.now(), 'standard', slots);
+  assert.deepEqual(rows.map(row => [row.global_slots?.standard, row.active_runs, row.usage]),
+    dispatch.map(row => [row.match.slot === 'off' ? 'off' : 'p' + row.match.slot, row.active, row.quota.windows]));
+  ledger.setProjectLogins(projectId, [a], USER);
+  assert.deepEqual(ledger.loginPool({ project_id: projectId }, true).ids, [a]);
   const quota = (await p.quota()).filter(r => r.executor === 'claude');
   assert.deepEqual(quota.map(r => [r.login_id, r.aliases, r.status.usage[0]?.at]), [[a, undefined, AT], [b, undefined, AT]]);
   await p.refresh({ login_id: a });
@@ -409,4 +419,50 @@ test('同一重置秒与套餐不能证明身份，只有核实所有者后才�
   const accounts = (await (await app.get('/api/accounts')).json()) as { login_groups: string[][] };
   assert.equal(accounts.login_groups.length, 1);
   assert.deepEqual([...accounts.login_groups[0]!].sort(), [krId, offId, winId].sort());
+});
+
+test('fleet denominators exclude history, draining nodes only contribute to totals', async () => {
+  const { computeFleetMachineCounts } = await import('../service/logical-accounts.ts');
+  const counts = computeFleetMachineCounts([
+    { pool_id: null, node: { ephemeral: false, connected: false } },
+    { pool_id: null, node: { ephemeral: true, connected: true } },
+    { pool_id: 'p', node: { ephemeral: true, connected: true, ends: { drain_at: AT } } },
+    { pool_id: 'p', node: { ephemeral: true, connected: true, ends: { retained_at: AT } } },
+    { pool_id: null, node: { ephemeral: true, connected: true, ends: { left_at: AT } } },
+  ]);
+  assert.deepEqual(counts, { permanent: 1, permanent_online: 0, pool_members: 1, pool_members_online: 0,
+    ephemeral_active: 1, ephemeral_online: 1, retired: 2, total_active: 3, total_online: 1 });
+});
+
+test('shared billing never grants a login or masks a per-member slot, reconnect drops old readings', async t => {
+  const node = { connected: true, report: said() };
+  const p = await page(t, node);
+  const { ledger } = p.f;
+  const local = p.claudeLogin;
+  const owner = { organizationId: ORG, accountLabel: 'same', quotaOwner: 'v1:' + 'b'.repeat(64) };
+  p.app.accounts.setCredential('t1', 'fixture-only', USER);
+  ledger.noteIdentity('t1', owner);
+  ledger.noteMachineIdentity(local, owner);
+  ledger.noteQuota(local, [WEEKLY], AT);
+  ledger.noteQuota('t1', [{ ...WEEKLY, used: .4 }], LATER);
+  ledger.setTierDispatchSlots('standard', { p1: [local], p2: [], off: ['t1'] });
+  const rows = async () => ((await (await p.app.get('/api/accounts')).json()) as { logical_accounts: LogicalAccountSummary[] })
+    .logical_accounts.filter(row => row.executor === 'claude');
+  const merged = await rows();
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0]!.global_slots?.standard, 'mixed');
+  assert.equal(merged[0]!.usage[0]?.used, .78);
+  node.connected = false;
+  ledger.noteMachineIdentity(local, { ...owner, quotaOwner: 'v1:' + 'c'.repeat(64) });
+  ledger.restRouterLogin(local, { message: 'rate limit', resetsAt: LATER });
+  const apart = await rows();
+  assert.ok(apart[1]?.resting);
+  assert.ok(apart[0]?.resting, 'the subscription cooldown survives a disconnection');
+  assert.deepEqual(apart.map(row => [row.identity_verified, row.offline, row.quota_group]), [[true, false, 0], [true, true, 0]]);
+  ledger.noteMachineIdentity(local, { organizationId: OTHER_ORG });
+  node.connected = true;
+  const back = await rows();
+  assert.equal(back[1]?.offline, false);
+  assert.equal(back[1]?.quota_group, undefined);
+  assert.deepEqual(back[1]?.usage, []);
 });

@@ -7,15 +7,14 @@ import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, remainingPercent, type LoginStatus } from '@shared/labels.ts';
-import { QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
+import { accountCounts, accountPresentation, QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import { formatTime } from '@shared/time.ts';
-import { latestQuota } from '@shared/usage.ts';
 import { Dot, type Tone } from '@/components/bits';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useComputeCopy } from '@/v1/compute/copy';
-import { effectiveSlots, findWindow, providerLabelOf, resolveLogicalAccounts, slotOf } from '@/lib/logical-accounts';
+import { effectiveSlots, findWindow, providerLabelOf, resolveLogicalAccounts, slotOf, summarySlots } from '@/lib/logical-accounts';
 import { accountsOnlyQuery, accountsQuery, fetchRawMachines, PAGE } from '@/lib/queries';
 import type { AccountsAndMachines, LoginTelemetry, PoolLoginView } from '@/lib/types';
 import { quotaQuery } from '@/v1/queries';
@@ -87,7 +86,9 @@ interface QuotaLoginItem {
   telemetry: LoginTelemetry | null;
   identityVerified: boolean;
   identityMixed: boolean;
+  summary?: LogicalAccountSummary;
   unavailable?: boolean;
+  offline?: boolean;
   needsRelogin: boolean;
   resting: boolean;
   restUntil: string | null;
@@ -116,45 +117,6 @@ export function formatResetCountdown(iso: string | null | undefined, now: number
   return remHours > 0
     ? translate('acct.quota.inDaysHours', { days, hours: remHours })
     : translate('acct.quota.inDays', { days });
-}
-
-function resolveGroupedUsage(data: AccountsAndMachines): Map<string, readonly UsageFigure[]> {
-  const map = new Map<string, readonly UsageFigure[]>();
-  const groups = data.login_groups ?? [];
-  if (groups.length === 0) return map;
-
-  type Member = { id: string; kind: 'account' | 'machine' | 'pool'; usage: UsageFigure[] };
-  const members: Member[] = [
-    ...(data.accounts ?? []).map((account) => ({
-      id: account.id,
-      kind: 'account' as const,
-      usage: account.status?.usage ?? [],
-    })),
-    ...(data.machines ?? []).flatMap((machine) =>
-      (machine.logins ?? [])
-        .filter((login) => login.configured && login.id !== null)
-        .map((login) => ({
-          id: login.id!,
-          kind: 'machine' as const,
-          usage: login.status?.usage ?? [],
-        })),
-    ),
-    ...(data.pool_logins ?? []).map((poolLogin) => ({
-      id: poolLogin.id,
-      kind: 'pool' as const,
-      usage: poolLogin.status?.usage ?? [],
-    })),
-  ];
-
-  for (const ids of groups) {
-    const matched = members.filter((member) => ids.includes(member.id));
-    if (matched.length < 2) continue;
-    const freshest = latestQuota(matched, (member) => member.usage).usage;
-    for (const member of matched) {
-      if (member.kind === 'account' || member.kind === 'pool') map.set(member.id, freshest);
-    }
-  }
-  return map;
 }
 
 function isNonPercentBalanceWindow(windowName: string): boolean {
@@ -197,10 +159,7 @@ function collectQuotaLoginsFromBackendSummary(
 ): QuotaLoginItem[] {
   const aliases = data.login_aliases ?? {};
   const poolLogins = data.pool_logins ?? [];
-  const slotMultiplicity = new Map<string, number>();
-  for (const account of summaries) {
-    slotMultiplicity.set(account.slot_key, (slotMultiplicity.get(account.slot_key) ?? 0) + 1);
-  }
+  const canonicalSlot = summarySlots(summaries);
 
   return summaries.map((acct): QuotaLoginItem => {
     const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(acct.usage);
@@ -229,8 +188,6 @@ function collectQuotaLoginsFromBackendSummary(
         : poolCount ? translate('acct.scope.machinesAndPools', { machines: machineCount, pools: poolCount })
           : singleMachine ?? translate('acct.quota.machinesChip', { count: machineCount });
 
-    // Separate subscriptions on the same gateway inherit the broad route until individually placed.
-    const splitSlot = slotMultiplicity.get(acct.slot_key)! > 1 && !acct.has_central_account;
     const needsRelogin = acct.needs_relogin;
     const resting = !needsRelogin && (acct.resting || quotaUsedUp(acct.usage));
 
@@ -240,9 +197,9 @@ function collectQuotaLoginsFromBackendSummary(
       name: displayTitle,
       executor: acct.executor,
       providerLabel: providerLabelOf(acct.executor),
-      slotKey: splitSlot ? acct.key : acct.slot_key,
+      summary: acct,
+      ...canonicalSlot(acct),
       memberLoginIds: acct.member_login_ids,
-      fallbackSlotKeys: splitSlot ? [acct.slot_key, ...acct.fallback_slot_keys] : acct.fallback_slot_keys,
       scope,
       gateway: gatewayLabel(acct.route, acct.usage),
       usage: acct.usage,
@@ -266,8 +223,7 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
   if (Array.isArray(data.logical_accounts)) {
     return collectQuotaLoginsFromBackendSummary(data, data.logical_accounts);
   }
-  const groupedUsage = resolveGroupedUsage(data);
-  const resolved = resolveLogicalAccounts(data, { usageByAccount: groupedUsage });
+  const resolved = resolveLogicalAccounts(data);
   const aliases = data.login_aliases ?? {};
 
   return resolved.map((acct): QuotaLoginItem => {
@@ -299,6 +255,8 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       name: displayTitle,
       executor: acct.executor,
       providerLabel: acct.providerLabel,
+      offline: acct.offline,
+      unavailable: acct.unavailable,
       slotKey: acct.slotKey,
       memberLoginIds: acct.memberLoginIds,
       fallbackSlotKeys: acct.fallbackSlotKeys,
@@ -316,13 +274,6 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       sevenDay,
     };
   });
-}
-
-function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: Tone } {
-  if (item.needsRelogin) return { label: translate('acct.quota.badgeRelogin'), tone: 'failed' };
-  if (item.resting) return { label: translate(item.restUntil ? 'acct.status.resting' : 'acct.usage.quotaExhausted'), tone: 'waiting' };
-  if (item.unavailable) return { label: translate('w3a.chat.unavailableLogin'), tone: 'ended' };
-  return { label: translate('acct.status.available'), tone: 'success' };
 }
 
 function barColorClass(remaining: number): string {
@@ -454,10 +405,10 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
     for (const m of members) if (m.id && m.status) byId.set(m.id, m.status.active_runs);
     return byId;
   }, [data]);
-  const needsCounts = open && logins.some(item => item.memberLoginIds.some(id => !counts.has(id)));
+  const needsCounts = open && logins.some(item => item.summary?.active_runs == null && item.memberLoginIds.some(id => !counts.has(id)));
   const quota = useQuery({ ...quotaQuery, enabled: needsCounts, retry: false });
   const partialGroups = needsCounts && (quota.isError || (quota.isSuccess && logins.some(item =>
-    liveRuns(item.memberLoginIds, counts, quota.data.logins) === null)));
+    item.summary?.active_runs == null && liveRuns(item.memberLoginIds, counts, quota.data.logins) === null)));
   const fallback = useQuery({
     queryKey: [PAGE, 'quota-member-counts'], queryFn: fetchRawMachines, enabled: partialGroups,
     refetchInterval: accountsOnlyQuery.refetchInterval, retry: false,
@@ -472,7 +423,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
   const light = effectiveSlots(logins, data, 'light');
 
   const summary = useMemo(() => {
-    type Provider = { label: string; quota: ReturnType<typeof selectPillQuota>; coolingWithoutReading: boolean; groups: Set<string> };
+    type Provider = { label: string; quota: ReturnType<typeof selectPillQuota>; coolingWithoutReading: boolean; groups: Set<string | number> };
     const byProvider = new Map<string, Provider>();
     let hasCritical = false;
     let hasLow = false;
@@ -489,9 +440,9 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
       if (!pill && !item.resting) continue;
       const key = item.executor.toLowerCase();
       const provider = byProvider.get(key) ?? {
-        label: item.providerLabel, quota: null, coolingWithoutReading: false, groups: new Set<string>(),
+        label: item.providerLabel, quota: null, coolingWithoutReading: false, groups: new Set<string | number>(),
       };
-      provider.groups.add(item.key);
+      provider.groups.add(item.summary?.quota_group ?? item.key);
       if (pill && (!provider.quota || pill.remaining < provider.quota.remaining)) provider.quota = pill;
       if (!pill && item.resting) provider.coolingWithoutReading = true;
       byProvider.set(key, provider);
@@ -506,12 +457,12 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
     const text = providers.length > 0
       ? providers.slice(0, 2).map(formatEntry).join(' · ')
         + (providers.length > 2 ? ` +${providers.length - 2}` : '')
-      : t('acct.quota.accountsCount', { count: logins.length });
+      : copy('compute.workspace.logins', { n: accountCounts(logins).logins });
 
     return { text, hasCritical, hasLow };
-  }, [logins, t]);
+  }, [logins, t, copy]);
 
-  const pending = logins.filter(item => !item.identityVerified).length;
+  const { pending, verified } = accountCounts(logins);
   const triggerText = error ? t('w2.loadError') : isPending ? t('common.loading') : summary.text;
   const closeForNavigation = () => { setOpen(false); onNavigate?.(); };
 
@@ -538,7 +489,11 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
     }
   }
 
-  const dotTone = summary.hasCritical ? 'failed' : summary.hasLow ? 'waiting' : 'success';
+  const hasReady = logins.some(item => {
+    const state = accountPresentation(item, slotOf(standard, item.slotKey), slotOf(light, item.slotKey));
+    return !state.disabled && state.health === 'ready' && item.usage.length > 0;
+  });
+  const dotTone = error || isPending ? 'ended' : summary.hasCritical ? 'failed' : summary.hasLow ? 'waiting' : hasReady ? 'success' : 'ended';
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -580,7 +535,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-border px-3 py-2 text-xs leading-[1.35]">
           <span className="font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>
           <span className="text-muted-foreground tabular-nums">
-            {copy('compute.workspace.accounts', { n: logins.length - pending })}
+            {copy('compute.workspace.accounts', { n: verified })}
             {pending > 0 && <> · {copy('compute.workspace.unknown', { n: pending })}</>}
           </span>
         </div>
@@ -588,18 +543,25 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         {error && <p role="status" className="px-3 py-2 text-xs">{messageOf(error)}</p>}
         <div className="min-h-0 divide-y divide-border overflow-y-auto overscroll-contain" data-slot="quota-list">
           {logins.map((item) => {
-            const standing = standingBadgeOf(item);
+            const { health, disabled, standard: stdSlot, light: ltSlot } = accountPresentation(item, slotOf(standard, item.slotKey), slotOf(light, item.slotKey));
+            const read = item.summary?.quota_read;
+            const standing: { label: string; tone: Tone } = health === 'relogin' ? { label: t('acct.quota.badgeRelogin'), tone: 'failed' }
+              : health === 'rest' ? { label: t('acct.status.resting'), tone: 'waiting' }
+              : health === 'exhausted' ? { label: t('acct.usage.quotaExhausted'), tone: 'waiting' }
+              : health === 'full' ? { label: copy('compute.workspace.full'), tone: 'waiting' }
+              : health === 'offline' ? { label: t('w3b.compute.offline'), tone: 'ended' }
+              : health === 'unavailable' ? { label: copy('compute.workspace.unavailable'), tone: 'ended' }
+              : disabled ? { label: copy('compute.workspace.disabled'), tone: 'ended' }
+              : { label: item.summary ? copy('compute.workspace.loginReady') : t('acct.status.available'), tone: 'success' };
             const busy = Boolean(refreshing[item.key]);
             const rowError = errors[item.key];
-            const runs = liveRuns(item.memberLoginIds, memberCounts, needsCounts ? quota.data?.logins : undefined);
-            const role = (tier: typeof standard) => {
-              const slot = slotOf(tier, item.slotKey);
-              return slot === 'off' ? t('v1.dispatch.slotOff') : slot.toUpperCase();
-            };
-            const std = role(standard);
-            const lite = role(light);
+            const runs = item.summary?.active_runs ?? liveRuns(item.memberLoginIds, memberCounts, needsCounts ? quota.data?.logins : undefined);
+            const role = (slot: typeof stdSlot) => slot === 'mixed' ? copy('compute.workspace.mixedSlots')
+              : slot === 'off' ? t('v1.dispatch.slotOff') : slot.toUpperCase();
+            const std = role(stdSlot);
+            const lite = role(ltSlot);
             return (
-              <div key={item.key} className="quota-account grid min-w-0 gap-0.5 px-3.5 py-1.5 text-xs text-muted-foreground">
+              <div key={item.key} className="quota-account grid min-w-0 wrap-anywhere gap-0.5 px-3.5 py-1.5 text-xs text-muted-foreground">
                 <div className="quota-heading">
                   <span role="img" aria-label={standing.label} className="inline-flex">
                     <Dot tone={standing.tone} pulse={false} className="size-1.5" />
@@ -626,7 +588,12 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
                   {!item.identityVerified && <span>{copy(item.identityMixed ? 'compute.workspace.mixed' : 'compute.workspace.pending')}</span>}
                   {runs === null && (quota.isError || fallback.isError) && <span>{t('acct.quota.runsUnknown')}</span>}
                   {runs !== null && runs > 0 && <span className="font-medium text-running-foreground"><QuotaReading text={t('acct.usage.runningRounds', { count: runs })} /></span>}
-                  {(item.needsRelogin || item.resting || item.unavailable) && <span className="font-medium text-foreground">{standing.label}</span>}
+                  {item.summary?.quota_group != null && <span>{copy('compute.workspace.sharedQuota')}</span>}
+                  {read?.limited && <span>{read.retry_at ? t('v1b3.compute.status429Window', { time: formatTime(read.retry_at) }) : read.limited}</span>}
+                  {read?.failure && <span>{copy('compute.workspace.readFailed')}</span>}
+                  {health === 'offline' && item.resting && <span>{t(item.restUntil ? 'acct.status.resting' : 'acct.usage.quotaExhausted')}</span>}
+                  {disabled && health !== 'ready' && <span>{copy('compute.workspace.disabled')}</span>}
+                  {(disabled || health !== 'ready') && <span className="font-medium text-foreground">{standing.label}</span>}
                 </div>
                 <QuotaMiniBars item={item} />
                 {rowError ? (
