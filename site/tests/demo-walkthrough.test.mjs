@@ -114,6 +114,9 @@ test('The browser opens the independent review, original run report and schedule
       await page.locator('#approval-' + rollout.id + ':focus').waitFor();
       await page.goto(chat);
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
+      const example = page.getByRole('log').locator('[data-slot="v1-msg-agent"]').filter({ hasText: en ? 'Retry formula' : '重试公式' });
+      await example.locator('.katex-display').waitFor();
+      assert.deepEqual(await example.locator('annotation').allTextContents(), ['d_1', 'd_2=2d_1']);
       await attachment.click();
       await page.getByRole('dialog').getByText(/P99.*42 ms/).waitFor();
       const download = page.waitForEvent('download');
@@ -171,6 +174,46 @@ test('The browser opens the independent review, original run report and schedule
         await old.waitFor({state: link ? 'visible' : 'detached'});
         assert.equal(await composer.inputValue(), draft);
       }
+      await page.goto(url + 'demo/?lang=' + lang + '&go=project');
+      await example.locator('.katex-display').waitFor();
+      const prompt = en ? 'Retry formula' : '重试公式';
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.evaluate(() => {
+        const stream = new EventSource('/api/stream');
+        window.retryEvents = [];
+        stream.addEventListener('delta', event => window.retryEvents.push(JSON.parse(event.data)));
+        stream.addEventListener('message', event => {
+          const row = JSON.parse(event.data);
+          if (row.direction === 'in' && row.state === 'processed') window.retryRequest = row;
+          if (row.direction !== 'out' || !row.final) return;
+          window.retryEvents.push(row);
+          stream.close();
+        });
+      });
+      await composer.fill(prompt);
+      await page.locator('[data-slot="v1-chat-composer"] button[type=submit]').click();
+      await page.waitForFunction(() => window.retryEvents.some(row => row.final));
+      const [draftReply, finalReply] = await page.evaluate(() => window.retryEvents);
+      const request = await page.evaluate(() => window.retryRequest);
+      assert.equal(request.id, draftReply.reply_to);
+      assert.equal(request.references, undefined);
+      assert.ok(draftReply.text.endsWith('\\[T_6='));
+      assert.equal(finalReply.id, draftReply.message_id);
+      assert.ok(finalReply.text.startsWith(draftReply.text));
+      assert.ok(finalReply.text.includes('\\(\\frac{\\)'));
+      assert.deepEqual(errors, []);
+      const answer = page.getByRole('log').locator('[data-message-id="' + finalReply.id + '"]');
+      await answer.locator('.katex-error').waitFor();
+      assert.equal(await answer.locator('.katex-error').textContent(), '\\frac{');
+      const formula = answer.locator('.katex-display');
+      await formula.waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => document.fonts.ready);
+      assert.ok(await formula.evaluate(el => {
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth;
+      }));
       const rejected = await page.evaluate(async () => {
         const requests = [
           ['/api/state?uncaptured=1','GET'],

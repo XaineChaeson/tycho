@@ -45,6 +45,7 @@
     "login-link": "node service/login-link.ts",
     "restore": "node service/restore.ts",
     "test": "node scripts/test.ts",
+    "preflight": "node scripts/preflight.ts",
     "typecheck": "tsc -p .",
     "typecheck:all": "tsc -p . && npm --prefix console run typecheck",
     "build:console": "npm --prefix console run build",
