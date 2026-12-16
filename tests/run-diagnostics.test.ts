@@ -2,6 +2,8 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { registeredAdapter } from '../adapters/access.ts';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { HIDDEN_TEXT } from '../runner/redact.ts';
 import type { RunRow, TaskRow } from '../service/ledger.ts';
@@ -262,6 +264,37 @@ test('tool pairing tracks unfinished tools, failed tools, categories, missing id
   const capped = buildRunDiagnostics({ run: makeRun(), events: manyFailures });
   assert.equal(capped.tools.error_count, 30);
   assert.equal(capped.tools.failed_tools.length, 25);
+});
+
+// A native setting, a feature switch and a speed reported in usage are independent facts.
+test('diagnostics keep frozen speed settings separate from native usage and effort', () => {
+  const evidence = (executor: string, text: string, events: NormalizedEvent[] = []) =>
+    buildRunDiagnostics({ run: makeRun({ snapshot_json: JSON.stringify({
+      executor, tier_value: { kind: 'content', text }, worker_model: { effort: 'high' },
+    }) }), events }).models;
+  const codex = evidence('codex', 'model_reasoning_effort=high\nservice_tier="priority"\nfeatures.fast_mode=false');
+  assert.deepEqual(codex.tier_speed, { service_tier: 'priority', 'features.fast_mode': false });
+  assert.equal(codex.reported_speeds, undefined);
+  assert.deepEqual(evidence('codex', 'service_tier="fast"\nservice_tier="default"').tier_speed, { service_tier: 'default' });
+  assert.deepEqual(evidence('codex', "service_tier='ultrafast'\nfeatures.ultrafast_mode=true").tier_speed,
+    { service_tier: 'ultrafast', 'features.ultrafast_mode': true });
+  const parse = registeredAdapter('claude')!.parse;
+  const recording = readFileSync(new URL('./fixtures/claude/2.1.309-win/normal.ndjson', import.meta.url), 'utf8');
+  const events = recording.split('\n').flatMap(line => parse(line));
+  const claude = evidence('claude', '{"fastMode":true,"effortLevel":"low"}', events);
+  assert.deepEqual(claude.tier_speed, { fastMode: true });
+  assert.deepEqual(claude.reported_speeds, ['standard']);
+  const sample = parse(JSON.stringify({ type: 'result', usage: { speed: 'fast' } }));
+  assert.deepEqual(evidence('claude', '{}', [...events, ...sample, ...events]).reported_speeds, ['standard', 'fast']);
+  assert.deepEqual(evidence('claude', '{"fastMode":false}').tier_speed, { fastMode: false });
+  for (const [id, value] of [
+    ['codex', 'model_reasoning_effort=high'], ['codex', 'service_tier=fast\nservice_tier=private'],
+    ['codex', 'features.fast_mode="true"'], ['codex', 'service_tier=0'], ['claude', '{"fastMode":"private"}'],
+    ['claude', '{'], ['gemini', '{"fastMode":true}'], ['dsh', 'service_tier=fast'], ['unknown', 'service_tier=fast'],
+  ] as const) assert.equal(evidence(id, value).tier_speed, undefined);
+  const other = parse(JSON.stringify({ type: 'result', fast_mode_state: 'on', usage: { speed: 'private', service_tier: 'standard' } }));
+  assert.doesNotMatch(JSON.stringify(other), /private/);
+  assert.equal(evidence('claude', '{}', other).reported_speeds, undefined);
 });
 
 test('models extracts distinct reported models from usage events and tier_model from snapshot', () => {

@@ -37,6 +37,15 @@ Use the model button beside a project chat, domain chat or task follow-up. **Pic
 
 Suppose the first entry for a login requires low effort and the second requires high effort. Choosing high skips the first entry. Your choice applies to new inputs and leaves the shared login’s defaults intact. The host checks the selected entry again before launch. Revoked access or a stale probe blocks the start. If the launch acknowledgment is missing, the host checks the original run first. In the run history, distinguish your request from what the executor confirmed.
 
+## Does higher effort change speed?
+
+Reasoning effort controls how much reasoning the model does. Service speed depends on the executor, model, login and route. The model picker has no separate speed control. A login that can run tasks may lack permission to run a lead. Acceleration can consume extra credits. See [Codex speeds](https://learn.chatgpt.com/docs/agent-configuration/speed) and [Claude Code fast mode](https://code.claude.com/docs/en/fast-mode).
+
+Download the run diagnostics from task details and compare two fields under `models`.
+
+- `tier_speed` lists explicit settings in the frozen tier. Codex tasks request standard speed with both acceleration flags off by default. The tier can override individual keys. Setting `service_tier` alone leaves the flags off. Codex lead tiers accept only model and reasoning effort. Claude Code’s `fastMode` also records a setting.
+- `reported_speeds` lists speeds in the available usage events. Tycho currently reads `usage.speed` from Claude Code results. For example, a tier with `fastMode: true` can still yield a report of `standard`. Missing fields mean the relevant evidence is unavailable. Check the provider’s bill for actual charges.
+
 ## Why an online machine can still be busy
 
 Local router and domain lead processes share a limit of two starts per second with workers on the host. Below 512 MiB of available memory, the host logs a warning and allows one start per second. Below 256 MiB it queues new local starts until memory reaches 512 MiB. Missing readings keep an existing pause in effect or limit starts to one per second. Running processes can still receive messages and nodes keep polling. Other eligible machines can take unpinned work.

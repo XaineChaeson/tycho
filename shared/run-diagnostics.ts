@@ -47,6 +47,8 @@ export interface ToolSummary {
 export interface ModelEvidence {
   tier_model: string | null;
   reported_models: string[];
+  tier_speed?: import('./tier-form.ts').TierSpeedSettings;
+  reported_speeds?: ('standard' | 'fast')[];
 }
 
 export interface DiagnosticCoverage {

@@ -653,7 +653,11 @@ function resultEvents(line: Json): NormalizedEvent[] {
     events.push({ kind: 'diagnostic', level: 'fatal', message, cause: classify(message, line.api_error_status, line.api_error) });
   }
   const usage = usageOf(line);
-  if (usage.length > 0) events.push({ kind: 'usage', usage });
+  // The result reports speed once, independently of its per-model accounting.
+  const speed: unknown = line.usage?.speed;
+  if (usage.length > 0) {
+    events.push({ kind: 'usage', usage, ...(speed === 'standard' || speed === 'fast' ? { speed } : {}) });
+  }
   events.push({ kind: 'turn.end' });
   return events;
 }
@@ -942,7 +946,15 @@ export const claudeAdapter: Adapter = {
   },
   usage: { cumulativeOnResume: false },
   identity: { groupingPolicy: 'account' },
-  tierForm: { ...SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
+  tierForm: {
+    ...SETTINGS_JSON, fields: ['model', 'effort'], efforts: TIER_EFFORTS,
+    speedSettings(text) {
+      try {
+        const fastMode: unknown = JSON.parse(text)?.fastMode;
+        if (typeof fastMode === 'boolean') return { fastMode };
+      } catch { /* An unreadable historical tier is not evidence of standard speed. */ }
+    },
+  },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.
   ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },
