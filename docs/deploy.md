@@ -122,6 +122,65 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 核对 `tycho version`、`tycho status`、恢复清点、原有对话、任务回执和节点版本，单独记录安装结果。发布机的检查点只证明 GitHub 发布结果。安装中断时，先核对原尝试，再决定怎么处理。
 
+### 托管机没有接单时补齐桌面包
+
+默认仍由 Server Release 生成 `unified-release`。只有原运行已经结束、每次尝试都在相同的桌面作业上无执行机、零步骤取消，且其余构建、授权、计划、安装验证通过，组装和发布跳过时，才可选用补件。保留原运行的失败或取消结论。真实失败、在途、分包缺失或原运行恢复时停下核实，不重派，不覆盖。
+
+在受信发行机上准备干净、完整的当前 main 检出和 GitHub CLI、tar（Linux 另需 unzip）。产品提交必须是该工具提交本身或其祖先，两者之间只允许发行工具、相应测试和文档差异。两个提交的主线 CI 和 Docs Pages 都要通过。工具、证据和状态目录分开放。按下文准备受管原件目录、独立批准文件及从批准渠道取得的文件摘要。下面用 Bash，只发布到 GitHub。
+
+```bash
+args=(--version "$VERSION" --commit "$PRODUCT_SHA" --scope publish --target github
+      --supplement "$ORIGINALS" --trust "$APPROVAL" --trust-sha256 "$APPROVAL_SHA256")
+node scripts/promote-release.ts "${args[@]}" --verify-only
+node scripts/promote-release.ts "${args[@]}" --stage-only
+```
+
+只验使用临时目录，不写发行状态。暂存会按版本加锁并冻结来源、发行说明和 11 件资产的摘要。两步都不会派发、上传、发布或升级。逐项比对两次输出中的 `inventory` 和 `frozenSha256`，留存批准的摘要。仅在获得正式授权后执行下列命令，续接也用原参数和原件。
+
+```bash
+node scripts/promote-release.ts "${args[@]}" --frozen-sha256 "$FROZEN_SHA256"
+```
+
+标签指向产品提交。程序只续传自有草稿缺少的文件，转正前重新核验，随后回下载逐件核对。保留原授权和检查点，禁止改写记录或删锁。
+
+#### 补件证据和本批参数
+
+以产品 v1.7.4 为例，设 `VERSION=1.7.4`、`PRODUCT_SHA=675e8d9f4f9ad91f773f7144ed24f9c03d3e6808`。原运行 49862126240 的第 1 和 2 次尝试都缺 macOS。下方为第 2 次尝试的历史示例。若出现新尝试，旧批准立即失效。在途时停止，恢复成功则走全云流程。仅在重新核实每次尝试均符合补件条件且尚未冻结候选时，才可按最新尝试重新批准。不要使用另一提交的同号候选。以下尖括号是现场待核项，摘要一律为 64 位小写十六进制。保留原运行和主线检查链接、受管构建的登记与任务回执、日志、逐件摘要及工具合入后的完整主线提交。
+
+1. 从批准的发行机按原登记、任务和轮次取回受管原件。在独立目录 `ORIGINALS` 只放缺失的安装包、原始日志 `build.log` 和结构化记录 `build.json`，均为普通文件，不能有链接。核实干净源码和完整 SHA、桌面树、版本、实际架构、测试及构建命令与退出码。测试在 `desktop/src-tauri`，构建在 `desktop`。架构取自包内程序的实测，例如核实通用版包含两种架构。证据不足就停止，不靠文件名认定。
+2. 发行授权人从受管交付回执独立核对原件及记录摘要、机器登记和现场日志。在原件目录外创建批准文件 `APPROVAL`，通过独立批准渠道固定其原始字节摘要 `APPROVAL_SHA256`。不要让补件方自行提供信任锚。工具逐项匹配记录、日志及包字节，不能替代授权人对机器和实测记录的验真。
+
+本批 `build.json` 格式如下。
+
+```json
+{
+  "builder": "<机器编号>", "registration": "<登记编号>", "task": "<任务号>", "attempt": "<受管轮次号>",
+  "repository": "XaineChaeson/tycho", "commit": "675e8d9f4f9ad91f773f7144ed24f9c03d3e6808",
+  "clean": true, "desktopTree": "014dc6bf71278f80651586c0500b16d595ec47f0",
+  "version": "1.7.4", "shellVersion": "0.2.8",
+  "builds": [{
+    "label": "macos-universal", "arch": ["arm64", "x86_64"],
+    "test": "cargo test", "testExit": 0,
+    "command": "npx --yes @tauri-apps/cli@2.5.0 build --target universal-apple-darwin --bundles dmg", "exit": 0
+  }],
+  "logSha256": "<日志摘要>",
+  "hashes": {"Tycho-0.2.8-macos-universal.dmg": "<原件摘要>"}
+}
+```
+
+独立批准文件格式如下。
+
+```json
+{
+  "run": 49862126240, "runAttempt": 2, "toolCommit": "<工具合入后通过两项检查的完整主线提交>",
+  "builder": "<机器编号>", "registration": "<登记编号>", "task": "<任务号>", "attempt": "<受管轮次号>",
+  "recordSha256": "<build.json 摘要>",
+  "hashes": {"Tycho-0.2.8-macos-universal.dmg": "<受管回执中的原件摘要>"}
+}
+```
+
+其他批次按工作流矩阵填实际缺口。Windows 的 `windows-x64` 使用 `["x86_64"]` 和 `--bundles nsis`，同时提供 portable 和 setup。Linux 的 `linux-x64` 使用 `["x86_64"]` 和 `--bundles appimage,deb`，同时提供 AppImage 和 deb。保留相同的构建命令前缀到 `build`。多项缺口须由同一受管回执按矩阵顺序证明。工具按原运行的分包编号下载并核对 GitHub ZIP 摘要。只验可用只读身份，须看得到同仓草稿，正式发布另需写发行版权限。已有派发记录时沿用原范围和目标。
+
 ## 启动时有人正在接管锁
 
 主机和恢复共用数据目录的 `lock`，安装操作用程序目录的 `install.lock`，节点用各自的 `client.lock`。看到正在接管，先用 `tycho status` 和相应机器的进程记录核对。已有实例正常运行就无需重试。接管者中断且已确认退出时，再单独重试原操作。不要只凭等待时间删锁。

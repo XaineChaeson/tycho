@@ -185,6 +185,27 @@ node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope pub
 
 核对 `tycho version`、`tycho status`、恢复清点、原有对话、任务回执和节点版本，单独记录安装结果。发布机的检查点只证明 GitHub 发布结果。安装中断时，先核对原尝试，再决定怎么处理。
 
+### 托管机没有接单时补齐桌面包
+
+默认仍由 Server Release 生成 `unified-release`。只有原运行已经结束、每次尝试都在相同的桌面作业上无执行机、零步骤取消，且其余构建、授权、计划、安装验证通过，组装和发布跳过时，才可选用补件。保留原运行的失败或取消结论。真实失败、在途、分包缺失或原运行恢复时停下核实，不重派，不覆盖。
+
+在受信发行机上准备干净、完整的当前 main 检出和 GitHub CLI、tar（Linux 另需 unzip）。产品提交必须是该工具提交本身或其祖先，两者之间只允许发行工具、相应测试和文档差异。两个提交的主线 CI 和 Docs Pages 都要通过。工具、证据和状态目录分开放。按[发行手册](https://github.com/XaineChaeson/tycho/blob/main/docs/deploy.md)准备受管原件目录、独立批准文件及从批准渠道取得的文件摘要。下面用 Bash，只发布到 GitHub。
+
+```bash
+args=(--version "$VERSION" --commit "$PRODUCT_SHA" --scope publish --target github
+      --supplement "$ORIGINALS" --trust "$APPROVAL" --trust-sha256 "$APPROVAL_SHA256")
+node scripts/promote-release.ts "${args[@]}" --verify-only
+node scripts/promote-release.ts "${args[@]}" --stage-only
+```
+
+只验使用临时目录，不写发行状态。暂存会按版本加锁并冻结来源、发行说明和 11 件资产的摘要。两步都不会派发、上传、发布或升级。逐项比对两次输出中的 `inventory` 和 `frozenSha256`，留存批准的摘要。仅在获得正式授权后执行下列命令，续接也用原参数和原件。
+
+```bash
+node scripts/promote-release.ts "${args[@]}" --frozen-sha256 "$FROZEN_SHA256"
+```
+
+标签指向产品提交。程序只续传自有草稿缺少的文件，转正前重新核验，随后回下载逐件核对。保留原授权和检查点，禁止改写记录或删锁。
+
 ## 升级中断后怎样核实
 
 先运行 `tycho status`。保留数据目录里的 `release-intent.json` 和 `release.json`，再对照程序目录里的 `current`、`install.json` 和 `install.lock`。按同一个安装目标、轮次和尝试号核对。只看到批准记录，说明接手尚未得到确认。安装器的进程号和启动时间与锁相符时，让它继续。不要因为等得久就删锁、另开安装器或覆盖账本。
