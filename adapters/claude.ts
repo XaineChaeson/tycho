@@ -782,6 +782,7 @@ export const claudeAdapter: Adapter = {
   lead: {
     locateCommand: () => [claudeAdapter.probe!.command],
     credentialEnvVar: () => claudeAdapter.credential!({}).variable,
+    replyMode: 'legacy',
     parseLine: parseLeadStreamJson,
     buildLaunch(input) {
       const [command, ...prefix] = input.argv;

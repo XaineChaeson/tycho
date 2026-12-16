@@ -9,9 +9,11 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 [Choose an account, check execution placement, select machines by keyboard or touch and verify installation and sign-in before saving](../how/connect-machine/). With an inherited standalone managed account, install a missing harness in place without signing in on each machine. If the failure message is off screen, choose **View failed installation** to return to it. If the controls disappear, check the result by priority number. Choose **View this result** to return to a message outside the visible area. Recheck the target after a new registration.
 
+[Choose a model and effort together](../how/trace-run/) in project chats, domain chats and task follow-ups.
+
 [Read older conversations, organize sidebar groups or repair a saved login](../how/clients/).
 
-[Open a task from the Dispatch list](../how/trace-run/) to check its status and earlier rounds.
+[Open a task from the Dispatch list](../how/trace-run/) to check its status and earlier rounds, or press Esc in the acceptance dialog to return to the original button.
 
 <span id="step-start"></span>
 

@@ -1,3 +1,5 @@
+import { INCOMPLETE_REPLY } from '../adapters/lead-stream.ts';
+import { codexReply } from './codex-reply.ts';
 import { hardQuotaError } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -106,7 +108,12 @@ async function main(): Promise<void> {
   });
   const emit = (value: unknown): void => { process.stdout.write(JSON.stringify(value) + '\n'); };
   let toolActivity = false;
-  let threadId = '', turnId: string | undefined, starting = false, interrupting = false, finalText = '', model = config.model;
+  let threadId = '', turnId: string | undefined, starting = false, interrupting = false, model = config.model;
+  const newReply = () => codexReply(
+    text => emit({ type: 'stream_event', channel: 'final_draft', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } }),
+    text => emit({ type: 'tool_progress', message: text }),
+  );
+  let reply = newReply();
   let total: Json | undefined, baseline: Json | undefined, last: Json | undefined;
   const queued: Json[] = [];
   const interrupts: string[] = [];
@@ -171,13 +178,16 @@ async function main(): Promise<void> {
     if (starting && !turnId) { queued.push(msg); return; }
     const eventTurn = msg.method === 'turn/completed' || msg.method === 'turn/started' ? p.turn?.id : p.turnId;
     if (!turnId || eventTurn !== turnId) return;
-    if (msg.method === 'item/agentMessage/delta') emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: p.delta } } });
+    if (!interrupting && msg.method === 'item/agentMessage/delta') reply.delta(p.itemId, p.delta);
     if (msg.method === 'thread/tokenUsage/updated') {
       total = p.tokenUsage?.total;
       if (p.tokenUsage?.last && typeof p.tokenUsage.last === 'object') last = p.tokenUsage.last;
     }
     const item = p.item;
-    if (msg.method === 'item/completed' && item?.type === 'agentMessage') finalText = item.text ?? '';
+    if (item?.type === 'agentMessage' && (msg.method === 'item/started' || msg.method === 'item/completed')) {
+      if (!interrupting) reply.item(item, msg.method === 'item/completed');
+      return;
+    }
     if (item && ['item/started', 'item/completed'].includes(msg.method)
       && !['userMessage', 'agentMessage', 'reasoning', 'plan'].includes(item.type)) toolActivity = true;
     if (item && (msg.method === 'item/started' || msg.method === 'item/completed')) {
@@ -237,10 +247,16 @@ async function main(): Promise<void> {
       }
       const counts = total && baseline ? Object.fromEntries(['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'].map(k => [k, Math.max(0, (total![k] ?? 0) - (baseline![k] ?? 0))])) : (!config.resume ? total : undefined);
       const usage = counts ? { input_tokens: Math.max(0, counts.inputTokens - counts.cachedInputTokens), output_tokens: counts.outputTokens, cache_read_input_tokens: counts.cachedInputTokens, cache_creation_input_tokens: counts.cacheWriteInputTokens } : undefined;
-      const failed = p.turn.status !== 'completed';
-      const kind = failed ? codexErrorKind(p.turn.error?.codexErrorInfo, p.turn.error?.message) : undefined;
-      emit({ type: 'result', is_error: failed, ...(toolActivity ? { tool_activity: true } : {}), ...(kind === 'transient_network' || kind === 'quota' ? { error_kind: kind } : {}), result: failed ? errorText(kind) : finalText, ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
-      baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; finalText = '';
+      const finalText = interrupting ? undefined : reply.finish(p.turn);
+      const failed = finalText === undefined;
+      const cause = !interrupting && p.turn.status === 'failed' ? codexErrorKind(p.turn.error?.codexErrorInfo, p.turn.error?.message) : undefined;
+      // Native tool activity may have changed external state without any Host MCP receipt.
+      const kind = toolActivity && cause === 'transient_network' ? undefined : cause;
+      const incomplete = failed && !interrupting && p.turn.status === 'completed';
+      const errorKind = incomplete ? 'incomplete_reply' : kind === 'transient_network' || kind === 'quota' ? kind : undefined;
+      emit({ type: 'result', is_error: failed, ...(toolActivity ? { tool_activity: true } : {}), error_kind: errorKind,
+        result: finalText ?? (incomplete ? INCOMPLETE_REPLY : errorText(kind)), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
+      baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; reply = newReply();
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
     }
@@ -359,7 +375,7 @@ async function main(): Promise<void> {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
       toolActivity = false;
-      starting = true; interrupting = false; baseline = total; last = undefined; finalText = '';
+      starting = true; interrupting = false; baseline = total; last = undefined; reply = newReply();
       void call('turn/start', { threadId, input: turnInput, model:config.model, effort:config.effort }).then(result => {
         if (!starting) return;
         turnId = result.turn?.id;

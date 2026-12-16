@@ -5,6 +5,7 @@
 //   - deleting pre-existing empty, corrupt, unreadable, non-regular, or unknown-holder locks
 //     by age or guesswork, or misdiagnosing I/O, disk-space, or unknown-process failures as
 //     permission errors;
+//   - mistaking a deadline before takeover for a busy guard or losing the last lock observation;
 //   - breaking legacy lock coexistence (transient `wx` write window and legacy lock format);
 //   - double entry under concurrent/multi-process contention or stale-lock takeover races;
 //   - releasing a lock or lease after another holder or non-regular entry replaced it;
@@ -1385,49 +1386,77 @@ test('死锁删除持久失败（EROFS/EACCES/EIO/EBUSY）均有限退避收敛�
   const cases: Array<{
     code: 'EROFS' | 'EACCES' | 'EIO' | 'EBUSY';
     expectedCategory: string;
-    maxUnlinkAttempts: number;
+    unlinkAttempts: number;
     forbidPermissionGuess: boolean;
   }> = [
-    { code: 'EROFS', expectedCategory: 'read_only_fs', maxUnlinkAttempts: 1, forbidPermissionGuess: true },
-    { code: 'EIO', expectedCategory: 'io_error', maxUnlinkAttempts: 1, forbidPermissionGuess: true },
-    { code: 'EBUSY', expectedCategory: 'io_error', maxUnlinkAttempts: 4, forbidPermissionGuess: true },
-    { code: 'EACCES', expectedCategory: 'permission_denied', maxUnlinkAttempts: 4, forbidPermissionGuess: false },
+    { code: 'EROFS', expectedCategory: 'read_only_fs', unlinkAttempts: 1, forbidPermissionGuess: true },
+    { code: 'EIO', expectedCategory: 'io_error', unlinkAttempts: 1, forbidPermissionGuess: true },
+    { code: 'EBUSY', expectedCategory: 'io_error', unlinkAttempts: 4, forbidPermissionGuess: true },
+    { code: 'EACCES', expectedCategory: 'permission_denied', unlinkAttempts: 4, forbidPermissionGuess: false },
   ];
+
+  // Keep the outer wall-clock ceiling real. Only fixture events spend the injected
+  // deadline, so a slow identity query or disk flush cannot preempt the unlink fault.
+  const probe = { pidAlive: (pid: number) => pid !== gone, processStart: () => 'fixture-start' };
+  function failureAt(target: string, code: string) {
+    const counts = { flush: 0, guard: 0, verify: 0, unlink: 0 };
+    let clock = 0;
+    const fs: Partial<ExclusiveFileFs> = {
+      fsyncSync(fd) {
+        counts.flush++;
+        defaultExclusiveFileFs.fsyncSync(fd);
+      },
+      lstatSync(path) {
+        clock += 10;
+        if (path === target + '.guard') counts.guard++;
+        if (path === target && counts.guard) counts.verify++;
+        return defaultExclusiveFileFs.lstatSync(path);
+      },
+      unlinkSync(path) {
+        if (path !== target) return defaultExclusiveFileFs.unlinkSync(path);
+        counts.unlink++;
+        throw errno(code);
+      },
+    };
+    return {
+      counts,
+      options: { probe, now: () => clock, fs, waitMs: 500, transientWaitMs: 150, pollMs: 10, removeDelaysMs: [10, 20, 30] },
+    };
+  }
+
+  function checkFailure(error: unknown, fault: ReturnType<typeof failureAt>, tc: typeof cases[number], elapsed: number) {
+    const { counts } = fault;
+    const trace = JSON.stringify({ injected: tc.code, counts, elapsed,
+      stage: error instanceof WorkspaceError ? error.detail.stage : undefined });
+    assert.ok(error instanceof WorkspaceError, trace);
+    assert.equal(error.code, 'WORKSPACE_LOCK_FAILED', trace);
+    assert.equal(error.detail.category, tc.expectedCategory, trace);
+    assert.equal(error.detail.stage, 'unlink', trace);
+    assert.equal(error.detail.errno, tc.code, trace);
+    assert.equal(counts.unlink, tc.unlinkAttempts, trace);
+    assert.equal(counts.flush, 1, trace);
+    assert.equal(counts.guard, 1, trace);
+    assert.equal(counts.verify, counts.unlink + 1, trace);
+    assert.ok(elapsed < 2_000, trace);
+    if (tc.forbidPermissionGuess) assert.doesNotMatch(error.message, /缺少.*权限|检查.*目录权限/);
+  }
 
   for (const tc of cases) {
     // A. withRepoLock against dead lock with persistent unlink failure.
     writeFileSync(layout.lockPath, `${JSON.stringify({ token: `dead-${tc.code}`, pid: gone, start: 'dead', at: Date.now() - 10_000 })}\n`);
-    let lockUnlinks = 0;
+    const lockFault = failureAt(layout.lockPath, tc.code);
     const t0 = Date.now();
     let lockErr: unknown;
+    let entered = false;
     try {
-      await withRepoLock(layout, async () => {}, {
-        waitMs: 500,
-        transientWaitMs: 150,
-        pollMs: 10,
-        removeDelaysMs: [10, 20, 30],
-        fs: {
-          unlinkSync(p) {
-            if (p === layout.lockPath) {
-              lockUnlinks += 1;
-              throw errno(tc.code);
-            }
-            defaultExclusiveFileFs.unlinkSync(p);
-          },
-        },
-      });
+      await withRepoLock(layout, async () => { entered = true; }, lockFault.options);
     } catch (e) { lockErr = e; }
-    const elapsedLock = Date.now() - t0;
-    const err = assertWorkspaceError(lockErr, 'WORKSPACE_LOCK_FAILED', tc.expectedCategory);
-    assert.equal(err.detail.stage, 'unlink', `withRepoLock ${tc.code}`);
-    assert.equal(err.detail.errno, tc.code, `withRepoLock ${tc.code}`);
-    assert.ok(lockUnlinks >= 1 && lockUnlinks <= tc.maxUnlinkAttempts, `withRepoLock ${tc.code} unlink 次数必须有界（实测 ${lockUnlinks}）`);
-    assert.ok(elapsedLock < 2_000, `withRepoLock ${tc.code} 必须有界返回（实测 ${elapsedLock}ms）`);
-    if (tc.forbidPermissionGuess) assert.doesNotMatch(err.message, /缺少.*权限|检查.*目录权限/);
+    checkFailure(lockErr, lockFault, tc, Date.now() - t0);
+    assert.equal(entered, false);
 
     // Once fault clears, follow-up retry succeeds cleanly.
     let recoveredLock = false;
-    await withRepoLock(layout, async () => { recoveredLock = true; }, { pollMs: 10 });
+    await withRepoLock(layout, async () => { recoveredLock = true; }, { pollMs: 10, probe });
     assert.equal(recoveredLock, true, `withRepoLock ${tc.code} 恢复后应可重试成功`);
     assert.equal(existsSync(layout.lockPath), false);
 
@@ -1435,36 +1464,17 @@ test('死锁删除持久失败（EROFS/EACCES/EIO/EBUSY）均有限退避收敛�
     const key = `unlink-fail-${tc.code.toLowerCase()}`;
     const leasePath = leasePathOf(layout.worktreesRoot, key);
     writeFileSync(leasePath, `${JSON.stringify(makeLease(key, { pid: gone, lease_id: `dead-${tc.code}` }), null, 2)}\n`);
-    let leaseUnlinks = 0;
+    const leaseFault = failureAt(leasePath, tc.code);
+    const nextLease = makeLease(key, { lease_id: `new-${tc.code}` });
     const t1 = Date.now();
     let leaseErr: unknown;
     try {
-      await claimLease(layout, key, makeLease(key, { lease_id: `new-${tc.code}` }), {
-        waitMs: 500,
-        transientWaitMs: 150,
-        pollMs: 10,
-        removeDelaysMs: [10, 20, 30],
-        fs: {
-          unlinkSync(p) {
-            if (p === leasePath) {
-              leaseUnlinks += 1;
-              throw errno(tc.code);
-            }
-            defaultExclusiveFileFs.unlinkSync(p);
-          },
-        },
-      });
+      await claimLease(layout, key, nextLease, leaseFault.options);
     } catch (e) { leaseErr = e; }
-    const elapsedLease = Date.now() - t1;
-    const lerr = assertWorkspaceError(leaseErr, 'WORKSPACE_LOCK_FAILED', tc.expectedCategory);
-    assert.equal(lerr.detail.stage, 'unlink', `claimLease ${tc.code}`);
-    assert.equal(lerr.detail.errno, tc.code, `claimLease ${tc.code}`);
-    assert.ok(leaseUnlinks >= 1 && leaseUnlinks <= tc.maxUnlinkAttempts, `claimLease ${tc.code} unlink 次数必须有界（实测 ${leaseUnlinks}）`);
-    assert.ok(elapsedLease < 2_000, `claimLease ${tc.code} 必须有界返回（实测 ${elapsedLease}ms）`);
-    if (tc.forbidPermissionGuess) assert.doesNotMatch(lerr.message, /缺少.*权限|检查.*目录权限/);
+    checkFailure(leaseErr, leaseFault, tc, Date.now() - t1);
 
     // Once fault clears, follow-up claim succeeds cleanly.
-    await claimLease(layout, key, makeLease(key, { lease_id: `recovered-${tc.code}` }), { pollMs: 10 });
+    await claimLease(layout, key, makeLease(key, { lease_id: `recovered-${tc.code}` }), { pollMs: 10, probe });
     assert.equal(parseLease(readFileSync(leasePath, 'utf8'))?.lease_id, `recovered-${tc.code}`);
     unlinkSync(leasePath);
   }
@@ -1491,10 +1501,10 @@ test('死锁删除持久失败（EROFS/EACCES/EIO/EBUSY）均有限退避收敛�
       });
       process.exit(1);
     } catch (e) {
-      if (e?.code === 'WORKSPACE_LOCK_FAILED' && e?.detail?.category === 'read_only_fs' && e?.detail?.errno === 'EROFS' && calls === 1) {
+      if (e?.code === 'WORKSPACE_LOCK_FAILED' && e?.detail?.category === 'read_only_fs' && e?.detail?.stage === 'unlink' && e?.detail?.errno === 'EROFS' && calls === 1) {
         process.exit(44);
       }
-      console.error({ code: e?.code, detail: e?.detail, calls });
+      console.error({ code: e?.code, stage: e?.detail?.stage, category: e?.detail?.category, errno: e?.detail?.errno, calls });
       process.exit(2);
     }
   `;
@@ -1633,4 +1643,97 @@ test('旧格式无 start 元数据锁绝不凭年龄接管、非布尔 managed �
   assert.doesNotMatch(sErr.message, /1234567890abcdefSECRET/, '错误消息必须脱敏凭据');
   assert.doesNotMatch(String(sErr.detail.leaseId ?? ''), /1234567890abcdefSECRET/, 'detail.leaseId 必须脱敏凭据');
   unlinkSync(secretPath);
+});
+
+test('元数据锁到期区分接管前、发布变化、重试和 SQLite 竞争，保留复读结果', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  for (const step of ['499', '500', 'busy', 'publish', 'republish', 'retry', 'EIO', 'empty', 'broken', 'directory', 'active', 'unknown'] as const) {
+    const layout = scratchLayout(t, 'deadline');
+    const path = layout.lockPath;
+    const stale = JSON.stringify({ token: 'private-token', pid: 101, start: 'old', at: 1 });
+    const replacement = JSON.stringify({ token: 'other-token', pid: 102, start: 'new', at: 2 });
+    if (step !== 'publish') writeFileSync(path, stale);
+    const db = step === 'busy' ? new DatabaseSync(path + '.guard') : undefined;
+    let clock = 0;
+    let guards = 0;
+    let unlinks = 0;
+    let probes = 0;
+    let entered = false;
+    let failure: unknown;
+    try {
+      db?.exec('BEGIN IMMEDIATE');
+      await withRepoLock(layout, async () => { entered = true; }, {
+        waitMs: 500, transientWaitMs: 150, pollMs: 10,
+        now: () => clock,
+        probe: {
+          processStart: () => 'new',
+          pidAlive(pid) {
+            probes++;
+            if (pid === 102) return step === 'unknown' ? undefined : step === 'active';
+            if (probes === 1) {
+              if (step === 'active' || step === 'unknown') writeFileSync(path, replacement);
+              if (step === 'empty' || step === 'broken') writeFileSync(path, step === 'empty' ? '' : '{');
+              if (step === 'directory') { unlinkSync(path); mkdirSync(path); }
+            }
+            return false;
+          },
+        },
+        fs: {
+          fsyncSync(fd) {
+            defaultExclusiveFileFs.fsyncSync(fd);
+            if (step !== 'busy' && step !== 'retry' && step !== 'republish') clock = step === '499' ? 499 : 500;
+          },
+          linkSync(from, to) {
+            defaultExclusiveFileFs.linkSync(from, to);
+            if (step === 'publish' || step === 'republish') writeFileSync(to, replacement);
+          },
+          lstatSync(p) {
+            if (p === path + '.guard') {
+              guards++;
+              clock = 500;
+              if (step === 'retry') writeFileSync(path, replacement);
+            }
+            return defaultExclusiveFileFs.lstatSync(p);
+          },
+          openSync(p, flags, mode) {
+            if (p === path && probes && step === 'EIO') throw errno('EIO');
+            return defaultExclusiveFileFs.openSync(p, flags, mode);
+          },
+          unlinkSync(p) {
+            if (p === path) {
+              unlinks++;
+              if (step !== 'republish') throw errno('EROFS');
+            }
+            defaultExclusiveFileFs.unlinkSync(p);
+          },
+        },
+      });
+    } catch (error) { failure = error; } finally { db?.close(); }
+    const trace = JSON.stringify({ step, clock, guards, unlinks, probes, entered,
+      stage: failure instanceof WorkspaceError ? failure.detail.stage : undefined });
+    assert.ok(failure instanceof WorkspaceError, trace);
+    const { category, stage, errno: code } = failure.detail;
+    assert.equal(entered, false, trace);
+    assert.equal(unlinks, step === '499' || step === 'republish' ? 1 : 0, trace);
+    assert.equal(guards, ['499', 'busy', 'republish', 'retry'].includes(step) ? 1 : 0, trace);
+    assert.equal(failure.code, ['active', 'unknown'].includes(step) ? 'WORKSPACE_LOCK_TIMEOUT' : 'WORKSPACE_LOCK_FAILED', trace);
+    assert.equal(category, {
+      '499': 'read_only_fs', '500': 'deadline', busy: 'guard_busy', publish: 'deadline', republish: 'deadline', retry: 'deadline',
+      EIO: 'read_error', empty: 'empty_lock', broken: 'corrupt_lock', directory: 'non_regular_lock',
+      active: 'active_holder', unknown: 'unknown_holder',
+    }[step], trace);
+    assert.equal(code, step === '499' ? 'EROFS' : step === 'EIO' ? 'EIO' : undefined, trace);
+    if (step === '499') assert.equal(stage, 'unlink', trace);
+    if (step === '500') assert.equal(stage, 'before_reclaim', trace);
+    if (step === 'busy') assert.equal(stage, 'guard', trace);
+    if (step === 'publish' || step === 'republish') assert.equal(stage, 'publish_changed', trace);
+    if (step === 'retry') assert.equal(stage, 'retry', trace);
+    assert.ok(!failure.message.includes(layout.repoRoot) && !failure.message.includes('-token'), trace);
+    if (step === 'directory') assert.ok(lstatSync(path).isDirectory(), trace);
+    else {
+      const expected = ['active', 'unknown', 'publish', 'republish', 'retry'].includes(step) ? replacement
+        : step === 'empty' ? '' : step === 'broken' ? '{' : stale;
+      assert.ok(readFileSync(path, 'utf8') === expected, trace);
+    }
+  }
 });

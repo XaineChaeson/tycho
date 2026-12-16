@@ -623,3 +623,15 @@ test('no final receipt after same-bubble retries must never license a separate p
   await advance(2 * MINUTE);
   assert.equal(await finishing, 'unknown');
 });
+
+test('a retry can withdraw the prior draft before another delta arrives', async () => {
+  const { stream, advance, last } = setup();
+  stream.update({ body: '旧尝试' });
+  await advance(SECOND);
+  assert.equal(last().content, '旧尝试');
+  stream.update({ queue: null, body: '' });
+  await advance(SECOND);
+  assert.doesNotMatch(last().content, /旧尝试/);
+  await stream.finish('新答复');
+  assert.equal(last().content, '新答复');
+});

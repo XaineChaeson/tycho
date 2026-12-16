@@ -1,5 +1,6 @@
+import type { SseDeltaPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf } from './api';
-import { buildTurnChangesMap } from './conversation';
+import { buildTurnChangesMap, pruneReplyDrafts } from './conversation';
 import type { Message, TurnChanges } from './types';
 
 export const MAX_LIVE_MESSAGES = 200;
@@ -50,6 +51,7 @@ export function messagePages() {
       turnIds.add(row.id);
       if (row.turn_message_id) turnIds.add(row.turn_message_id);
     }
+    pruneReplyDrafts(rows);
     return { messages: rows, changes: turns, hasEarlier: Boolean(cursor) };
   }
 
@@ -77,6 +79,15 @@ export function withBoundedMessage(
   map: ReadonlyMap<string, Message>, row: Message, activeProject: string | null, protectedIds?: ReadonlySet<string>,
 ) {
   const next = new Map(map).set(row.id, row);
+  const existing = map.get(row.id);
+  // A retry deletes its draft in the ledger; the next attempt gets a different row id.
+  if (row.direction === 'in' && (row.state === 'received'
+    || (existing && (row.attempt_seq ?? 0) > (existing.attempt_seq ?? 0)))) {
+    for (const [id, reply] of next) {
+      if (reply.direction === 'out' && reply.final === 0 && reply.external_id === 'reply:' + row.id) next.delete(id);
+    }
+  }
+  if (row.direction === 'out' && !existing) pruneReplyDrafts(next);
   const limit = MAX_LIVE_MESSAGES + (protectedIds?.size ?? 0);
   if (next.size <= limit) return next;
 
@@ -90,4 +101,18 @@ export function withBoundedMessage(
     if (!protectedIds?.has(id)) next.delete(id);
   }
   return next;
+}
+
+// A draft says which request it answers, in which project, lead and segment: several projects'
+// Routers and Domain Leads write at once, so nothing is guessed from whichever message is being handled.
+export function draftFromDelta(messages: ReadonlyMap<string, Message>, { message_id: id, attempt_seq: attempt, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: SseDeltaPayload): Message | undefined {
+  if (!id) return;
+  const request = replyTo && messages.get(replyTo);
+  if (request && attempt !== undefined && request.attempt_seq !== undefined
+    && (request.attempt_seq !== attempt || request.state !== 'processing')) return;
+  const known = messages.get(id);
+  if (known?.final === 1) return;
+  // The first draft of a reply arrives before any row for it has been pushed.
+  return known ? { ...known, text }
+    : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null, lead_id: lead ?? null };
 }

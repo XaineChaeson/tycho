@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { t } from '../shared/i18n.ts';
 import type { ChatIssue, ModelCAS, RouterModelView } from '../shared/router-model.ts';
-import { usesMachineCatalog } from './router-model.ts';
+import { usesMachineCatalog } from './model-options.ts';
 import { isSubscription, routerSubscriptions } from './router-subscriptions.ts';
 import type { HttpOptions } from './http.ts';
 import { InputError } from './errors.ts';
@@ -85,42 +85,44 @@ export function chatChoiceHttp(
       return unavailable('chat.issue.capability');
     }
     const machine = target.machineId ?? ledger.hostMachine();
-    if (!machine) return unavailable('chat.issue.target');
+    const standalone = target.mode === 'host' && machine === undefined;
+    if (!machine && !standalone) return unavailable(target.mode === 'host' ? 'chat.issue.host' : 'chat.issue.target');
+    const online = standalone || (!!machine && nodes.connected(machine));
     if (view.issue === 'chat.issue.scope') return unavailable(view.issue);
     if (view.issue === 'chat.issue.grant') {
       const denied = unavailable(isSubscription(choice.account) ? 'chat.issue.subscription' : view.issue);
       // Alternatives have independent grants. Never expose inherited fields from a revoked binding.
-      if (!view.groups?.length || !nodes.connected(machine)) return denied;
+      if (!view.groups?.length || !online) return denied;
       return { view: { ...denied.view, groups: view.groups } };
     }
-    if (!nodes.connected(machine)) return unavailable('chat.issue.offline');
+    if (!online) return unavailable('chat.issue.offline');
     if (!view.issue) return { view };
     // A placement error may contain a private machine name. Use only the verified plan's reason.
     view.problem = t(view.issue);
     const catalog = view.issue === 'chat.issue.catalog';
     if (!catalog && !['chat.issue.stale', 'chat.issue.missing', 'chat.issue.executor', 'chat.issue.version',
       'chat.issue.login', 'chat.issue.local'].includes(view.issue)) return { view };
-    const node = ledger.getMachine(machine);
+    const node = machine ? ledger.getMachine(machine) : undefined;
     const login = target.account_id ? logins.get(target.account_id) : undefined;
     const sub = !login && !catalog && isSubscription(choice.account)
       ? routerSubscriptions(ledger, id, choice.tier).get(choice.account)
       : undefined;
     const subMembers = sub?.members.filter(m => !m.machine || m.machine === machine);
     const home = ledger.projectHome(id);
-    if (!node || (!login && !subMembers?.length) || (home && home.phase !== 'owned') || (catalog ? !models : !runner)) return { view };
+    if ((!node && !(standalone && catalog)) || (!login && !subMembers?.length) || (home && home.phase !== 'owned') || (catalog ? !models : !runner)) return { view };
     const localCatalog = catalog && !!login && usesMachineCatalog(login);
-    if (localCatalog && !runner) return { view };
+    if (localCatalog && (!node || !runner)) return { view };
     const kind = catalog ? 'catalog' : 'machine';
     const authStamp = login
       ? [login.id, login.executor, ledger.accountCredentialRef(login.id), ledger.quotaGeneration(login.id)]
       : [sub!.id, sub!.executor, subMembers!.map(m => [m.id, ledger.accountCredentialRef(m.id), ledger.quotaGeneration(m.id)])];
-    const key = createHash('sha256').update(JSON.stringify([id, lead, topic, choice, selection, node.uid, authStamp, kind])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify([id, lead, topic, choice, selection, node?.uid ?? null, authStamp, kind])).digest('hex');
     return {
       view: { ...view, check: { kind, key } },
       run: async () => {
-        if (!catalog) return (await runner!.checkMachine(node)).reachable;
+        if (!catalog) return (await runner!.checkMachine(node!)).reachable;
         if (localCatalog) {
-          if (!(await runner!.checkMachine(node)).reachable) return false;
+          if (!(await runner!.checkMachine(node!)).reachable) return false;
           // A command-backed catalog consumes a report. Recheck the grant across the await.
           steady('核对账号目录');
           if (inspect(id, url).view.check?.key !== key) return true;
@@ -154,7 +156,7 @@ export function chatChoiceHttp(
       if (body.history !== undefined) {
         if (current !== body.topic) throw new InputError('话题已变更，请刷新后再试');
         if (!current || typeof body.history !== 'string' || typeof body.link !== 'boolean')
-          throw new InputError('请选择历史话题');
+          throw new InputError('请选择历史对话');
         ledger.linkTopic(id, lead, current, body.history, body.link, ctx);
       } else {
         const cas = parseExpectedModelVersion(body.expected_model_version, response);

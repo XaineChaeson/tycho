@@ -56,7 +56,7 @@ rl.on('line', (line) => {
     }
     steered.push(m.params.input[0].text);
     process.stdout.write(JSON.stringify({ id: m.id, result: { turnId: activeTurn } }) + '\\n');
-    process.stdout.write(JSON.stringify({ method: 'item/completed', params: { threadId: 'thr-1', turnId: activeTurn, item: { type: 'agentMessage', text: 'STEERED:' + steered.join('|') } } }) + '\\n');
+    process.stdout.write(JSON.stringify({ method: 'item/completed', params: { threadId: 'thr-1', turnId: activeTurn, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'STEERED:' + steered.join('|') } } }) + '\\n');
     process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: activeTurn, status: 'completed' } } }) + '\\n');
     activeTurn = null;
     return;
@@ -162,6 +162,7 @@ test('Eager Mid-Turn Steer injects a second route_to_lead into an active node-ho
   const fakeNodes = {
     connected: (id: string) => id === machine.id,
     supportsLeadTurns: (id: string) => id === machine.id,
+    reportedCapabilities: () => ({ phased_reply: 1 }),
     send: async (_machineId: string, command: any) => {
       if (command.kind === 'lead_turn_start') {
         const cred = remote.credentialForTurn(command.turn_id, machine.id)!;

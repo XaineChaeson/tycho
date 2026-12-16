@@ -6,6 +6,7 @@ export class InventoryFault extends Error {}
 
 export function inventoryLocation(path: string): string | undefined {
   const leaf = basename(path);
+  if (leaf === 'writer.lock') return 'output/writer.lock';
   if (!/^(?:owner|lease|capture|release|released)\.json$/.test(leaf)) return;
   const source = basename(dirname(path));
   return /^[a-f0-9]{64}$/.test(source) ? `output/${source.slice(0, 10)}…/${leaf}` : `output/${leaf}`;

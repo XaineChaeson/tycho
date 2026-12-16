@@ -22,7 +22,7 @@ const tier = {kind:'content', text:JSON.stringify({model, effort:'high'})};
 const facts = id => ({name:id, hostname:id, platform:'linux', node_id:'fixture-' + id});
 async function run() {
   const db = openLedger(join(dataDir, 'ledger.db'));
-  let project,task;
+  let project,task,lead;
   try {
     db.transaction(() => {
       project = db.createProject({name:'订阅换机验收', loginMode:'all'}, owner);
@@ -36,6 +36,13 @@ async function run() {
       db.setProjectRouter(project, db.getMachineLogin('host-a','gemini').id, 'standard', owner);
       db.setProjectPlacement(project, {placement_mode:'machine', placement_machines:[machine]}, owner);
       db.setWhitelist({console:['console']}, owner);
+      if (process.argv.includes('--choices')) {
+        db.setProjectRouter(project, db.getMachineLogin(machine, 'gemini').id, 'standard', owner);
+        lead = db.createLead(project, { name: '整理资料', charter: '整理', placement_mode: 'machine',
+          placement_machines: [machine] }, owner).id;
+        db.ensureSegment(project);
+        db.ensureSegment(project, lead);
+      }
       if (recheck) {
         db.setProjectRouter(project, db.getMachineLogin(machine, 'gemini').id, 'standard', owner);
         db.ensureSegment(project);
@@ -87,7 +94,7 @@ async function run() {
   }
   const node = serveNode().catch(error => { if (!abort.signal.aborted) throw error; });
   try {
-    console.log(JSON.stringify({url:'http://127.0.0.1:' + host.port, login:'/login#' + host.auth.createLink().credential, project, task}));
+    console.log(JSON.stringify({url:'http://127.0.0.1:' + host.port, login:'/login#' + host.auth.createLink().credential, project, task, lead}));
     for await (const _ of process.stdin) { /* Hold the isolated service until the browser closes. */ }
   } finally { abort.abort(); await host.stop(); await node; }
 }
