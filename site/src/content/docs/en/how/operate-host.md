@@ -202,6 +202,8 @@ On macOS a local supervisor running a resident client directly can keep a Worker
 
 ## Recover executor upgrades
 
+If a Windows installation receipt is missing, recheck the original machine. Investigate timeouts, permissions, missing runtimes or absent plans before trying again. Before rollback, reconcile outstanding installs and pending task recoveries and preserve the current ledger. Older hosts cannot verify the login set digest.
+
 Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.
 
 Before rolling back to a version without chat choices, stop accepting new requests, let submitted messages finish, unlink topics, restore defaults and back up the ledger.

@@ -3,6 +3,9 @@
 // Shared across Direct HTTP repair, L2 config proposals, diagnostics, and recheck listeners
 // so registration and consumption enforce identical scope, identity, revision, authoritative
 // hold epoch, positive target/fault-origin proof, and authorization checks.
+import { authoritativeHoldEvent } from './executor-hold.ts';
+export { authoritativeHoldEvent, taskHoldEpoch, type AuthoritativeHoldEvent } from './executor-hold.ts';
+import { freshRepairReport, taskRepairScope, type RepairScopeLedger } from './executor-repair-scope.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { isRouterExecutor } from '../adapters/access.ts';
 import { registry } from '../adapters/registry.ts';
@@ -20,24 +23,6 @@ const AUTH_ONLY_HOLD_RE = /未登录|尚未登录|鉴权失败|401|凭据失效|
 const POLICY_HOLD_RE = /熔断|项目已暂停|服务已暂停|额度已耗尽|歇息|撤权|执行隔离拒绝|host_typed_query_only/;
 const UNRELATED_TECH_HOLD_RE = /回执无法解析|进程退出码|未能并入主线|连续\s*\d+\s*次执行都丢失|等待要求冲突|输出超限|已中断|启动网络|网络断开|无法并入/;
 const EXECUTOR_ENV_HOLD_RE = /未检测到|未安装|没装|找不到.{0,24}(?:命令|可执行|执行器|cli)|缺少.{0,12}运行库|版本核对失败|版本不可用|版本过低|版本损坏|命令核对超时|命令启动失败|仅检测到桌面应用|只检测到桌面应用|执行器.{0,16}(?:不可用|异常|损坏|缺失)|不可用（[^）]*(?:版本|运行库|权限|超时|启动|桌面|没装|未装|缺失|退出)[^）]*）|启动命令为空|executor.{0,20}(?:missing|not found|unusable|broken|runtime|version)|command_missing|probe_failure|worker_issue|0xc0000135/i;
-
-const HOLD_EXIT_ACTIONS = new Set([
-  'task.resume',
-  'task.rework',
-  'task.continue',
-  'task.queue',
-  'task.wake',
-  'task.ask',
-  'task.schedule',
-  'task.timer',
-  'task.auto_continue',
-  'task.early_failover',
-  'task.accept',
-  'task.abandon',
-  'task.conclude',
-  'task.revert_ready',
-  'run.create',
-]);
 
 export function looksLikeSourceError(reason: string | null | undefined): boolean {
   return typeof reason === 'string' && reason.trim() !== '' && SOURCE_ERROR_RE.test(reason);
@@ -61,85 +46,6 @@ export function repairTarget(
   } catch {
     return;
   }
-}
-
-export interface AuthoritativeHoldEvent {
-  kind: 'task_hold' | 'run_settle';
-  seq: number;
-  actor: string;
-  reason: string;
-  runId: string | null;
-}
-
-function parseChangeDetail(raw: string | null | undefined): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-// Resolve the exact server-authoritative hold event in `change` (ordered by AUTOINCREMENT `seq`)
-// that accounts for the task's current `held` state. Returns null when no trailing authoritative
-// hold transition exists (e.g. already exited `held` without a newer hold, or missing audit row).
-export function authoritativeHoldEvent(
-  ledger: Pick<Ledger, 'listChanges'>,
-  task: Pick<TaskRow, 'id'> & Partial<Pick<TaskRow, 'reason'>>,
-): AuthoritativeHoldEvent | null {
-  const changes = ledger.listChanges({ taskId: task.id });
-  let activeHold: AuthoritativeHoldEvent | null = null;
-  for (const row of changes) {
-    if (row.action === 'task.hold') {
-      const detail = parseChangeDetail(row.detail_json);
-      const reason = typeof detail.reason === 'string' ? detail.reason : (task.reason ?? '');
-      activeHold = {
-        kind: 'task_hold',
-        seq: row.seq,
-        actor: row.actor,
-        reason,
-        runId: null,
-      };
-      continue;
-    }
-    if (row.action === 'run.settle') {
-      const detail = parseChangeDetail(row.detail_json);
-      if (detail.task_state === 'held') {
-        activeHold = {
-          kind: 'run_settle',
-          seq: row.seq,
-          actor: row.actor,
-          reason: task.reason ?? '',
-          runId: row.run_id ?? null,
-        };
-      } else {
-        activeHold = null;
-      }
-      continue;
-    }
-    if (row.action === 'run.settle_late') {
-      const detail = parseChangeDetail(row.detail_json);
-      if (detail.reason === 'revision') activeHold = null;
-      continue;
-    }
-    if (HOLD_EXIT_ACTIONS.has(row.action)) {
-      activeHold = null;
-    }
-  }
-  if (!activeHold || !Number.isSafeInteger(activeHold.seq) || activeHold.seq <= 0) {
-    return null;
-  }
-  return activeHold;
-}
-
-export function taskHoldEpoch(
-  ledger: Pick<Ledger, 'listChanges'>,
-  taskId: string,
-): number | null {
-  return authoritativeHoldEvent(ledger, { id: taskId })?.seq ?? null;
 }
 
 function escapeRe(value: string): string {
@@ -216,7 +122,7 @@ function parseRunErrorJson(raw: string | null | undefined): {
   }
 }
 
-export type RecoveryEligibilityLedger = Pick<
+export type RecoveryEligibilityLedger = RepairScopeLedger & Pick<
   Ledger,
   'getTask' | 'composerMachines' | 'listChanges' | 'listApprovals'
 > & Partial<Pick<
@@ -531,6 +437,7 @@ export function registerTaskRecovery(
     expectedRevision?: number;
     blockedEpoch?: number;
     currentBrokenStatus?: NodeExecutorStatus | null;
+    expectedScope?: string;
   },
 ): RecoveryIntent | undefined {
   // Explicit opt-in required: default OFF unless caller explicitly sets autoRecoverOnRecheck === true.
@@ -554,7 +461,11 @@ export function registerTaskRecovery(
     currentBrokenStatus: input.currentBrokenStatus,
   });
   if (!check.ok) return undefined;
+  const machine = repairTarget(ledger, input.projectId, input.machineUid, input.executor, { allowAnyAdapter: true });
+  const scope = machine && taskRepairScope(ledger, task.id, input.projectId, machine, input.executor);
+  if (!scope || (input.expectedScope !== undefined && input.expectedScope !== scope.digest)) return;
   return ledger.transaction(() => ledger.repairStore.register({
+    scope_digest: scope.digest,
     task_id: task!.id,
     project_id: input.projectId,
     expected_revision: input.expectedRevision ?? task!.revision,
@@ -571,12 +482,13 @@ export function registerTaskRecovery(
 // task.recovery_consumed_epoch in the same transaction as resumeTask so duplicate, restarted,
 // or concurrent rechecks transition an eligible task at most once, while ineligible tasks start 0 times.
 export function recoverHeldTasksOnRecheck(options: {
-  ledger: RecoveryEligibilityLedger & Pick<Ledger, 'getMachine' | 'resumeTask' | 'transaction' | 'repairStore'>;
+  ledger: RecoveryEligibilityLedger & Pick<Ledger, 'getMachine' | 'resumeTask' | 'transaction' | 'repairStore' | 'executorUpdateJobs'>;
   machineId: string;
   report: NodeExecutorReport;
   ctx?: Ctx;
 }): { recovered: string[] } {
   const { ledger, machineId, report } = options;
+  if (!freshRepairReport(ledger, report.at)) return { recovered: [] };
   const ctx: Ctx = options.ctx ?? { actor: 'service' };
   const conditions = ledger.dispatchConditions?.();
   if (conditions && (conditions.degraded || conditions.recovering || conditions.paused)) return { recovered: [] };
@@ -590,6 +502,8 @@ export function recoverHeldTasksOnRecheck(options: {
   return ledger.transaction(() => {
     const intents = ledger.repairStore.listPendingForMachine(machine.uid, machine.nodeId);
     if (intents.length === 0) return { recovered: [] };
+    // The intent names the durable job. Only its final, verified attempt may unlock recovery.
+    const jobs = new Map(ledger.executorUpdateJobs().map(job => [job.id, job]));
     const recovered: string[] = [];
 
     for (const intent of intents) {
@@ -607,6 +521,18 @@ export function recoverHeldTasksOnRecheck(options: {
       if (!task.project_id) continue;
       if (intent.project_id && intent.project_id !== task.project_id) continue;
 
+      const scope = taskRepairScope(ledger, task.id, task.project_id, machine, intent.executor);
+      const job = jobs.get(intent.attempt_id);
+      if (!scope || scope.digest !== intent.scope_digest || !job
+        || job.machine_uid !== machine.uid || job.node_id !== machine.nodeId || job.executor !== intent.executor
+        || job.install_project !== task.project_id || job.repair?.task_id !== task.id
+        || job.repair.task_revision !== task.revision || job.repair.scope_digest !== scope.digest
+        || job.repair.blocked_epoch !== scope.epoch || job.repair.auto_recover_on_recheck !== true
+        || (job.finished_at && job.state !== 'succeeded')) {
+        ledger.repairStore.clear(task.id);
+        continue;
+      }
+      if (job.state !== 'succeeded' || !job.finished_at || !job.attempt_id) continue;
       const check = evaluateHeldTaskRecoveryEligibility({
         ledger,
         task,

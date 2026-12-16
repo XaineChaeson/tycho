@@ -10,9 +10,12 @@ import test from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { loadVerifiedAssistPolicy, NodeAssistError } from '../node/executor-assist.ts';
 import { probeExecutors, questionsFrom } from '../node/executors.ts';
+import { launchOf } from '../node/launch.ts';
+import { readLookupEnv } from '../node/lookup-env.ts';
 import { installation } from '../node/executor-install.ts';
 import {
   classifyWorkerPathSource,
+  collectDesktopEvidence,
   consoleExecutable,
   isUnsafeExecutorPath,
   verifyWin32ExecutableEntry,
@@ -303,3 +306,29 @@ test('probeExecutors keeps 2-part stand-in versions for claude while rejecting n
   assert.equal(codex.installed, false);
   assert.equal(codex.probe_failure, 'version');
 });
+
+for (const [executor, command] of [['codex', 'codex'], ['gemini', 'agy']] as const) {
+  test('Windows ' + command + ' distinguishes desktop evidence, ignores Store aliases and reuses the refreshed CLI', async () => {
+    const local = 'C:\\Users\\fixture\\AppData\\Local';
+    const inherited = { LOCALAPPDATA: local, Path: local + '\\Microsoft\\WindowsApps', PATHEXT: '.EXE' };
+    const evidence = await collectDesktopEvidence(executor, inherited, {
+      platform: 'win32', checkAppx: name => name === 'OpenAI.Codex',
+      exists: path => path === local + '\\Programs\\Antigravity\\Antigravity.exe',
+    });
+    assert.equal(evidence.desktop_present, true);
+    const cli = local + '\\fixture-bin\\' + command + '.exe';
+    const options = { isFile: (file: string) => file === cli || file.includes('WindowsApps'), realpath: (file: string) => file };
+    assert.throws(() => launchOf([command, '--version'], inherited, 'win32', options));
+    const { env } = await readLookupEnv({ platform: 'win32', inherited,
+      registry: args => args[1] === 'HKCU\\Environment' ? '    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\fixture-bin' : undefined });
+    for (const args of [['--version'], ['fixture']]) {
+      assert.equal(launchOf([command, ...args], env, 'win32', options).found, cli);
+    }
+    assert.equal(classifyWorkerPathSource(cli, inherited, env, 'win32'), 'refreshed');
+    const report = await probeExecutors({ questions: [{ executor, command, version: ['--version'], login: ['login', 'status'] }],
+      run: async argv => ({ code: argv[1] === '--version' ? 0 : 1, path: cli, stdout: 'fixture 1.2.3', stderr: '' }) });
+    assert.equal(report.executors[0]?.installed, true);
+    assert.equal(report.executors[0]?.logged_in, false);
+    assert.equal(executorInstallable(report.executors[0]), false);
+  });
+}

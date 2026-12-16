@@ -15,6 +15,7 @@ import {
   executeAuthorizedRepair,
   repairTarget,
 } from '../executor-repair.ts';
+import { taskRepairScope } from '../executor-repair-scope.ts';
 import { normalizeRequestId } from '../executor-repair-dispatch.ts';
 import type { ExecutorUpdates } from '../executor-updates.ts';
 import type { Machines } from '../machines.ts';
@@ -359,7 +360,12 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
       if (typeof params.machine_uid === 'string' && params.machine_uid) {
         const machine = (ctx.ledger.listMachines?.() ?? []).find((each) => each.uid === params.machine_uid);
         if (!machine) return { ok: false };
-        return { ok: true, version: versionOf({ uid: machine.uid, nodeId: machine.nodeId, executor: params.executor }), before: { machine_uid: machine.uid } };
+        const scope = typeof params.task_id === 'string' && typeof params.project_id === 'string'
+          && typeof params.executor === 'string'
+          ? taskRepairScope(ctx.ledger, params.task_id, params.project_id, machine, params.executor) : undefined;
+        if (params.task_id && !scope) return { ok: false };
+        return { ok: true, version: versionOf({ uid: machine.uid, nodeId: machine.nodeId, executor: params.executor,
+          scope: scope?.digest }), before: { machine_uid: machine.uid } };
       }
       return { ok: true, version: 'fleet', before: {} };
     },
@@ -389,6 +395,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         ? raw.blocked_epoch
         : undefined;
       let targetTaskTitle: string | undefined;
+      let taskScope: string | undefined;
 
       if (mode !== 'update' || channel === 'assisted_ssh') {
         if (!projectId || !machineUid || !planKey) {
@@ -399,6 +406,10 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         if (!target) throw new InputError('目标机器不在当前项目允许的常驻机器范围内');
         machineIds = [target.id];
         targetNodeId = target.nodeId;
+        if (taskId) {
+          taskScope = taskRepairScope(ctx.ledger, taskId, projectId, target, executor)?.digest;
+          if (!taskScope) throw new InputError('原任务不符合修复条件，请重新核对来源、机器和登录授权');
+        }
         const reportedStatus = nodesOf(ctx).reportedExecutors?.(target.id)?.executors.find((item) => item.executor === executor) ?? null;
         if (resolvedBeforeVersion === undefined) {
           resolvedBeforeVersion = reportedStatus?.version ?? null;
@@ -486,7 +497,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
           ...(helperId ? { helper_machine_id: helperId } : {}),
           ...(typeof raw.host_key_sha256 === 'string' ? { host_key_sha256: raw.host_key_sha256 } : {}),
           ...(typeof raw.assist_action === 'string' ? { assist_action: raw.assist_action } : {}),
-          ...(taskId ? { task_id: taskId } : {}),
+          ...(taskId ? { task_id: taskId, scope_digest: taskScope } : {}),
           ...(resolvedTaskRevision !== undefined ? { task_revision: resolvedTaskRevision } : {}),
           ...(autoRecover ? { auto_recover_on_recheck: true } : {}),
           ...(resolvedBlockedEpoch !== undefined ? { blocked_epoch: resolvedBlockedEpoch } : {}),
@@ -525,6 +536,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
             before_version: typeof params.before_version === 'string' ? params.before_version : null,
             access: 'none',
             request_id: params.request_id,
+            scope_digest: typeof params.scope_digest === 'string' ? params.scope_digest : undefined,
             task_id: typeof params.task_id === 'string' ? params.task_id : null,
             task_revision: typeof params.task_revision === 'number' ? params.task_revision : null,
             blocked_epoch: typeof params.blocked_epoch === 'number' ? params.blocked_epoch : null,

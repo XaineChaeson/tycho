@@ -5,6 +5,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '@/lib/i18n';
+import { MachineExecutors } from '../compute/machine-executors';
+import type { Machine } from '@/lib/types';
 import { missingExecutorLabel } from '../compute/executor-repair-card';
 import { TaskDiagnosticsPane } from '../work/task-diagnostics-pane';
 import type { DispatchDiagnosticsResponse } from '../types';
@@ -75,6 +77,11 @@ test('TaskDiagnosticsPane enforces 4-layer separation: source_error, paused, and
     login_required_after_install: true,
     can_auto_recover: true,
   };
+
+  const legacy = renderDiag({ ...BASE_DIAG, blocking_layer: 'executor_env_error', repair_targets: [suggestion] });
+  expect(screen.queryByRole('button', { name: '安装执行器' })).toBeNull();
+  expect(screen.getByText('未核实，请检查节点版本并重新核对')).toBeVisible();
+  legacy.unmount();
 
   // 1. source_error: shows source alert, NEVER ExecutorRepairCard
   const r1 = renderDiag({
@@ -168,6 +175,7 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard with explicit defau
         channel: 'direct',
         reason: '机器 win-desk 上的 codex 不可用（版本核对失败）',
         plan_key: 'a'.repeat(64),
+        scope_digest: 'b'.repeat(64),
         before_version: '0.150.0',
         report_at: '2026-12-14T00:00:00.000Z',
         blocked_epoch: 3,
@@ -219,6 +227,7 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard with explicit defau
   expect(firstRepair?.mode).toBe('repair');
   expect(firstRepair?.task_id).toBe('task-1');
   expect(firstRepair?.before_version).toBe('0.150.0');
+  expect(firstRepair?.scope_digest).toBe('b'.repeat(64));
   expect(firstRepair?.report_at).toBe('2026-12-14T00:00:00.000Z');
   expect(firstRepair?.blocked_epoch).toBe(3);
   expect(firstRepair?.auto_recover_on_recheck).toBe(false);
@@ -267,4 +276,47 @@ test('TaskDiagnosticsPane renders unified ExecutorRepairCard with explicit defau
   await waitFor(() => {
     expect(requests.some((r) => r.url.endsWith('/api/machines/win-desk/check'))).toBe(true);
   });
+});
+
+test('Windows machine install needs a project and explicit consent, unreachable recheck never reports success', async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const requests: unknown[] = [];
+  globalThis.fetch = vi.fn(async (url, init) => {
+    if (String(url).endsWith('/api/projects')) return Response.json({ projects: [
+      { id: 'allowed', name: '合成项目', machines: [{ uid: 'u' }] },
+      { id: 'other', name: '其他项目', machines: [{ uid: 'other' }] },
+    ] });
+    if (String(url).endsWith('/check')) return Response.json({ reachable: false, error: 'private-path' });
+    requests.push(JSON.parse(String(init?.body)));
+    if (requests.length === 1) throw new TypeError('lost receipt');
+    return Response.json({ queued: [{}] });
+  }) as typeof fetch;
+  const machine = { id: 'win', uid: 'u', node: { connected: true, platform: 'win32', executors: {
+    fresh: true, at: '2026-12-14T00:00:00Z', executors: [
+      { executor: 'codex', installed: false, command_missing: true, probe_failure: 'missing', desktop_present: true,
+        version: null, logged_in: null, update_supported: true, update_plan: { key: 'a'.repeat(64), method: 'codex-install', resources: null } },
+      { executor: 'gemini', installed: false, probe_failure: 'timeout', version: null, logged_in: null },
+    ] } } } as Machine;
+  render(<QueryClientProvider client={client}><I18nProvider initialLocale="zh-CN">
+    <MachineExecutors machine={machine} logins={{}} busy={false} manage onSignIn={() => expect.fail('unexpected sign-in')} />
+  </I18nProvider></QueryClientProvider>);
+  await user.click(screen.getByRole('button', { name: /安装执行器/ }));
+  await user.selectOptions(await screen.findByRole('combobox'), 'allowed');
+  expect(screen.queryByText('其他项目')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '重新核对' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法核对');
+  expect(screen.queryByText(/private-path/)).toBeNull();
+  await user.click(screen.getByRole('button', { name: '安装执行器' }));
+  await user.keyboard('{Escape}');
+  expect(requests).toHaveLength(0);
+  await user.click(screen.getByRole('button', { name: '安装执行器' }));
+  await user.click(screen.getByRole('button', { name: '确认执行' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂不确定');
+  await user.click(screen.getByRole('button', { name: '安装执行器' }));
+  await user.click(screen.getByRole('button', { name: '确认执行' }));
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[1]).toEqual(requests[0]);
+  expect(requests[0]).toMatchObject({ repair: { mode: 'install', project_id: 'allowed', machine_uid: 'u',
+    executor: 'codex', auto_recover_on_recheck: false } });
 });

@@ -11,6 +11,7 @@
 //      pre-send failure vs post-send unknown receipt (keeps slot + reconciling, never resends or fakes failure),
 //      and real Host trusted config entry (GET/PUT /api/executors/assist/trust + L2 executor.assist.trust).
 import './guard.ts';
+import { taskRepairScope } from '../service/executor-repair-scope.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -217,6 +218,7 @@ test('Rework 1a & 1b: M-04 requires explicit auto_recover_on_recheck===true on B
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_A,
+      scope_digest: taskRepairScope(f.ledger, tDefaultOffDirect.id, f.projectId, win, 'codex')?.digest,
       task_id: tDefaultOffDirect.id,
       task_revision: tDefaultOffDirect.revision,
     },
@@ -275,12 +277,15 @@ test('Rework 1a & 1b: M-04 requires explicit auto_recover_on_recheck===true on B
         plan_key: PLAN_KEY_A,
         access: 'none',
         request_id: reqId,
+        scope_digest: taskRepairScope(f.ledger, badTask.id, f.projectId, win, 'codex')?.digest,
         task_id: badTask.id,
         task_revision: badTask.revision,
         auto_recover_on_recheck: true,
       },
     });
-    assert.equal(res.status, 200);
+    const wrongTarget = badTask === tOtherExec || badTask === tOtherMachine;
+    assert.equal(res.status, wrongTarget ? 409 : 200);
+    if (wrongTarget) assert.equal((await res.json() as { code: string }).code, 'PLAN_STALE_OR_NOT_ELIGIBLE');
     assert.equal(
       f.ledger.repairStore.pending(badTask.id),
       undefined,
@@ -454,6 +459,7 @@ test('Rework 1c: real HTTP + L2 proposal + recheck listener -> dispatcher/create
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_A,
+      scope_digest: taskRepairScope(f.ledger, taskHttp.id, f.projectId, win, 'codex')?.digest,
       task_id: taskHttp.id,
       task_revision: taskHttp.revision,
       auto_recover_on_recheck: true,
@@ -553,6 +559,7 @@ test('Rework 2: direct HTTP & proposals enforce mutual exclusion, same-request i
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_A,
+      scope_digest: taskRepairScope(f.ledger, t1.id, f.projectId, win, 'codex')?.digest,
       task_id: t1.id,
       task_revision: t1.revision,
       auto_recover_on_recheck: true,
@@ -575,6 +582,7 @@ test('Rework 2: direct HTTP & proposals enforce mutual exclusion, same-request i
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_A,
+      scope_digest: taskRepairScope(f.ledger, t1.id, f.projectId, win, 'codex')?.digest,
       task_id: t1.id,
       task_revision: t1.revision,
       auto_recover_on_recheck: true,
@@ -598,6 +606,7 @@ test('Rework 2: direct HTTP & proposals enforce mutual exclusion, same-request i
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_B,
+      scope_digest: taskRepairScope(f.ledger, t2.id, f.projectId, win, 'codex')?.digest,
       task_id: t2.id,
       task_revision: t2.revision,
       auto_recover_on_recheck: true,
@@ -635,6 +644,7 @@ test('Rework 2: direct HTTP & proposals enforce mutual exclusion, same-request i
       plan_key: PLAN_KEY_B,
       access: 'none',
       request_id: '33333333333333333333333333333333',
+      scope_digest: taskRepairScope(f.ledger, t2.id, f.projectId, win, 'codex')?.digest,
       task_id: t2.id,
       task_revision: t2.revision,
       auto_recover_on_recheck: true,

@@ -13,6 +13,7 @@
 //          missing target evidence, or wrong machine never auto-recover; normal queued tasks
 //          still wake cleanly).
 import './guard.ts';
+import { taskRepairScope } from '../service/executor-repair-scope.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -22,7 +23,7 @@ import { recoverHeldTasksOnRecheck, registerTaskRecovery, taskHoldEpoch } from '
 import { placementListener } from '../service/executor-status.ts';
 import { createExecutorUpdates } from '../service/executor-updates.ts';
 import { createMachines } from '../service/machines.ts';
-import { createNodes } from '../service/nodes.ts';
+import { createNodes, NodeAway } from '../service/nodes.ts';
 import { createSettings } from '../service/settings.ts';
 import type { NodeExecutorReport, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 import { consoleApp } from './console-helpers.ts';
@@ -65,7 +66,7 @@ function loginStoreOf(f: ReturnType<typeof fixture>) {
 
 function putCodexAccount(f: ReturnType<typeof fixture>, id = 'acct-codex-gap', executor = 'codex') {
   f.ledger.putAccount(
-    { id, name: id, executor, maxRuns: 10, tiers: { standard: content('model=codex-std') } },
+    { id, name: id, executor, maxRuns: 10, tiers: { standard: content(executor === 'gemini' ? '{}' : 'model=codex-std') } },
     USER,
     `ref-${id}`,
   );
@@ -216,6 +217,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(f.ledger, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: false,
@@ -238,6 +240,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(f.ledger, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: false,
@@ -260,6 +263,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(f.ledger, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: true,
@@ -289,6 +293,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
         plan_key: PLAN_KEY_A,
         access: 'none',
         request_id: REQ_1,
+        scope_digest: taskRepairScope(f.ledger, taskA.id, f.projectId, win, 'codex')?.digest,
         task_id: taskA.id,
         task_revision: taskA.revision,
         auto_recover_on_recheck: false,
@@ -312,6 +317,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(f.ledger, taskB.id, f.projectId, win, 'codex')?.digest,
       task_id: taskB.id,
       task_revision: taskB.revision,
       auto_recover_on_recheck: true,
@@ -426,6 +432,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(reopened, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: false,
@@ -449,6 +456,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_1,
+      scope_digest: taskRepairScope(reopened, taskB.id, f.projectId, win, 'codex')?.digest,
       task_id: taskB.id,
       task_revision: taskB.revision,
       auto_recover_on_recheck: true,
@@ -472,6 +480,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_2,
+      scope_digest: taskRepairScope(reopened, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: true,
@@ -498,6 +507,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_2,
+      scope_digest: taskRepairScope(reopened, taskA.id, f.projectId, win, 'codex')?.digest,
       task_id: taskA.id,
       task_revision: taskA.revision,
       auto_recover_on_recheck: true,
@@ -560,6 +570,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_LEGACY,
+      scope_digest: taskRepairScope(reopened, taskB.id, f.projectId, win, 'codex')?.digest,
       task_id: taskB.id,
       task_revision: taskB.revision,
       auto_recover_on_recheck: true,
@@ -607,6 +618,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_L2_FIRST,
+      scope_digest: taskRepairScope(reopened, taskB.id, f.projectId, win, 'codex')?.digest,
       task_id: taskB.id,
       task_revision: taskB.revision,
       auto_recover_on_recheck: false,
@@ -626,6 +638,7 @@ test('Gap 1: same request_id binds full canonical intent across Direct HTTP, L2 
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_L2_FIRST,
+      scope_digest: taskRepairScope(reopened, taskB.id, f.projectId, win, 'codex')?.digest,
       task_id: taskB.id,
       task_revision: taskB.revision,
       auto_recover_on_recheck: true,
@@ -927,6 +940,7 @@ test('Gap 2: authoritative hold epoch (exact match, rejects stale/future/unverif
       plan_key: PLAN_KEY_A,
       access: 'none',
       request_id: REQ_3,
+      scope_digest: taskRepairScope(f.ledger, tGenuineNotStarted.id, f.projectId, win, 'codex')?.digest,
       task_id: tGenuineNotStarted.id,
       task_revision: tGenuineNotStarted.revision,
       auto_recover_on_recheck: true,
@@ -1035,3 +1049,118 @@ test('retiring job history never turns a previous repair into another install af
   assert.equal((await next.request(2, PLAN_KEY_B)).status, 409);
   assert.equal(((await retained.json()) as { queued: { state: string }[] }).queued[0]?.state, 'succeeded');
 });
+
+for (const executor of ['codex', 'gemini']) {
+  for (const scenario of ['withdraw', 'replace', 'replace-after-send', 'success', 'timeout', 'stale-confirm', 'stale-proposal', 'rehold', 'missing-scope', 'withdraw-before', 'changed-config', 'old-report', 'changed-probe', 'lost-receipt']) {
+    test('Windows task consent: ' + executor + ' ' + scenario, async t => {
+      const f = fixture(t);
+      const { ledger, projectId } = f;
+      const win = joinMachine(ledger, 'win-task', 'a1b2c3d4e5f61003');
+      const original = putCodexAccount(f, 'original', executor);
+      const replacement = putCodexAccount(f, 'replacement', executor);
+      ledger.setProjectMachines(projectId, [win.uid], USER);
+      ledger.setProjectLogins(projectId, [original], USER, 'selected');
+      const task = ledger.createTask({ projectId, title: '合成任务', goal: 'g', acceptance: 'a', machineId: win.id }, USER);
+      ledger.queueTask(task.id, USER);
+      ledger.holdTask(task.id, '机器 win-task 未检测到 ' + executor, DISPATCHER);
+      const report = brokenCodexReport(PLAN_KEY_A, null, executor === 'codex' ? 'codex-install' : 'agy-install');
+      const status = report.executors[0]!;
+      status.executor = executor;
+      status.desktop_present = true;
+      const good = healthyCodexReport();
+      Object.assign(good.executors[0]!, { executor, logged_in: false });
+      const nodes = createNodes({ ledger, ...NODES_TUNED });
+      nodes.poll(win.id, { runs: [], facts: { name: win.id, node_id: win.nodeId, platform: 'win32', hostname: 'fixture' }, executors: report });
+      const swap = () => ledger.setProjectLogins(projectId, scenario === 'withdraw' ? [] : [replacement], USER, 'selected');
+      let sent = 0;
+      const attempts: string[] = [];
+      const updates = createExecutorUpdates({
+        ledger, machines: createMachines({ ledger }), fetch: OFFLINE_FETCH,
+        nodes: { ...nodes, reportedExecutors: () => report,
+          send: async (_, cmd, _ms, valid) => {
+            if (scenario === 'withdraw' || scenario === 'replace') swap();
+            if (scenario === 'rehold') {
+              ledger.resumeTask(task.id, USER);
+              ledger.holdTask(task.id, '机器 win-task 未检测到 ' + executor, DISPATCHER);
+            }
+            if (scenario === 'changed-config') ledger.putAccount({ ...ledger.getAccount(original)!, maxRuns: 7 }, USER);
+            if (scenario === 'changed-probe') Object.assign(status, { command_missing: undefined, probe_failure: 'timeout' });
+            if (!valid?.()) throw new NodeAway('revoked', 'queued');
+            if (cmd.kind === 'apply_executor_update') sent++;
+            if (scenario === 'lost-receipt') {
+              if ('attempt_id' in cmd) attempts.push(String(cmd.attempt_id));
+              if (cmd.kind === 'apply_executor_update') throw new NodeAway('receipt missing', 'handed_out');
+              assert.equal(cmd.kind, 'executor_update_status');
+              return { ok: false, executor, pending: true, before_version: null, plan_key: PLAN_KEY_A,
+                attempt_id: cmd.attempt_id, method: status.update_plan!.method, after_version: null, updated: false };
+            }
+            return { ok: true, executor, before_version: null, method: status.update_plan!.method, after_version: '2.1.0', updated: true, report: good,
+              attempt_id: 'attempt_id' in cmd ? cmd.attempt_id : undefined, plan_key: PLAN_KEY_A };
+          },
+        },
+      });
+      t.after(() => updates.stop());
+      const app = await consoleApp(t, { f, nodes, executorUpdates: updates });
+      const diag = makeDispatcherFor(ledger, nodes, () => assert.fail()).diagnostics(ledger.getTask(task.id));
+      const suggestion = diag.repair_targets.find(item => item.executor === executor && item.machine_uid === win.uid);
+      if (scenario === 'stale-proposal') {
+        const proposals = createConfigProposals({ ledger, settings: createSettings({ ledger }),
+          logins: loginStoreOf(f), connected: () => true,
+          ops: { machines: () => createMachines({ ledger }), nodes: () => nodes, executorUpdates: () => updates } });
+        const { proposal } = proposals.proposeAction({
+          actionId: 'executor.updates.run', projectId, reason: '原机重检', actor: 'router',
+          params: { executor, mode: 'install', channel: 'direct', project_id: projectId, machine_uid: win.uid,
+            plan_key: PLAN_KEY_A, before_version: null, request_id: REQ_1, task_id: task.id,
+            task_revision: task.revision, auto_recover_on_recheck: true },
+        });
+        swap();
+        assert.throws(() => proposals.approve(proposal.id, USER));
+        assert.equal(sent, 0);
+        assert.equal(ledger.repairStore.pending(task.id), undefined);
+        return;
+      }
+      if (scenario === 'timeout') Object.assign(status, { command_missing: undefined, probe_failure: 'timeout' });
+      if (scenario === 'stale-confirm') swap();
+      if (scenario === 'old-report') report.at = new Date(0).toISOString();
+      if (scenario === 'withdraw-before') ledger.setProjectLogins(projectId, [], USER, 'selected');
+      if (scenario === 'missing-scope' && suggestion) delete suggestion.scope_digest;
+      const res = await app.post('/api/executors/updates/run', { repair: {
+        ...suggestion, project_id: projectId, machine_id: win.id, machine_uid: win.uid, executor,
+        mode: 'install', plan_key: PLAN_KEY_A, request_id: REQ_1, task_id: task.id, task_revision: task.revision,
+        auto_recover_on_recheck: true,
+      } });
+      if (['timeout', 'stale-confirm', 'missing-scope', 'withdraw-before', 'old-report'].includes(scenario)) {
+        assert.equal(res.status, 409);
+        assert.equal(ledger.repairStore.pending(task.id), undefined);
+        assert.equal(sent, 0);
+        return;
+      }
+      assert.equal(res.status, 200, await res.text());
+      await updates.pumpWaitingJobs();
+      assert.equal(sent, ['success', 'replace-after-send', 'lost-receipt'].includes(scenario) ? 1 : 0);
+      if (scenario === 'lost-receipt') {
+        await updates.pumpWaitingJobs();
+        assert.ok(attempts.length >= 2);
+        assert.equal(new Set(attempts).size, 1);
+        assert.equal(sent, 1);
+      }
+      if (scenario === 'replace-after-send') swap();
+      updates.stop();
+      const reopened = f.open({});
+      const recover = () => recoverHeldTasksOnRecheck({ ledger: reopened, machineId: win.id, report: good }).recovered;
+      assert.deepEqual(recover(), scenario === 'success' ? [task.id] : []);
+      if (scenario === 'replace-after-send') reopened.setProjectLogins(projectId, [original], USER, 'selected');
+      assert.deepEqual(recover(), []);
+      assert.equal(suggestion?.login_required_after_install, false);
+      if (scenario !== 'success') return;
+      const restarted = createNodes({ ledger: reopened, ...NODES_TUNED });
+      restarted.poll(win.id, { runs: [], facts: { name: win.id, node_id: win.nodeId, platform: 'win32', hostname: 'fixture' }, executors: good });
+      const launched: string[] = [];
+      const dispatcher = makeDispatcherFor(reopened, restarted, id => launched.push(id));
+      await dispatcher.tick();
+      await dispatcher.tick();
+      assert.deepEqual(launched, [task.id], reopened.getTask(task.id).reason ?? 'expected a single launch');
+      assert.equal(reopened.listRuns(task.id)[0]?.login_id, original);
+    });
+  }
+}

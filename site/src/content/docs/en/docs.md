@@ -21,6 +21,8 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 A pinned task may wait after a machine rejoins. [Check its registration](../how/connect-machine/) and [verify backups before upgrading](../how/operate-host/).
 
+If Windows has the desktop app but cannot start a task, [check and install the CLI](../how/connect-machine/).
+
 ## Try it on your machine
 
 [Run your first thread](../tutorial/first-run/) to install the host, create a project file in chat and collect a machine report. [Set up a personal assistant](../tutorial/personal-assistant/) to keep preferences and reminders.

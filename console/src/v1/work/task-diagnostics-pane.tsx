@@ -137,6 +137,8 @@ export function TaskDiagnosticsPane({
 
           {showExecutorRepair ? (
             <ExecutorRepairCard
+              key={JSON.stringify([taskId, taskRevision ?? diag.revision, diag.repair_targets?.map(item =>
+                [item.machine_uid, item.executor, item.action, item.plan_key, item.scope_digest, item.blocked_epoch])])}
               suggestions={diag.repair_targets ?? []}
               taskId={taskId}
               taskRevision={taskRevision ?? diag.revision}

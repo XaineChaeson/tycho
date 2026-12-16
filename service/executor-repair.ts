@@ -2,6 +2,7 @@
 // Merges first-install / repair authorization, task diagnostic repair targets, and idempotent
 // recheck-driven recovery onto WP0's v72 ledger.repairStore & classifyBlockingLayer contracts.
 import { randomUUID } from 'node:crypto';
+import { freshRepairReport, repairScopeReader } from './executor-repair-scope.ts';
 import { isRouterExecutor } from '../adapters/access.ts';
 import { registry } from '../adapters/registry.ts';
 import {
@@ -96,6 +97,10 @@ export function normalizeRepairRequest(body: Record<string, unknown>): ExecutorR
     throw new InputError('请核对修复目标参数（project_id、machine_id、machine_uid、executor、plan_key、mode）');
   }
   const channel = rec.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct';
+  if ((rec.task_id != null && (typeof rec.task_id !== 'string' || !rec.task_id.trim()))
+    || (!rec.task_id && (rec.scope_digest != null || rec.auto_recover_on_recheck === true || rec.blocked_epoch != null))) {
+    throw new InputError('请核对原任务，机器管理不能代替任务确认恢复');
+  }
   const rawAssist = rec.assist && typeof rec.assist === 'object' && !Array.isArray(rec.assist)
     ? rec.assist as Record<string, unknown>
     : null;
@@ -118,6 +123,7 @@ export function normalizeRepairRequest(body: Record<string, unknown>): ExecutorR
     plan_key,
     project_id,
     access,
+    ...(typeof rec.scope_digest === 'string' ? { scope_digest: rec.scope_digest } : {}),
     ...(typeof rec.report_at === 'string' ? { report_at: rec.report_at } : {}),
     ...(typeof rec.request_id === 'string' ? { request_id: rec.request_id } : {}),
     ...(typeof rec.task_id === 'string' && rec.task_id.trim() ? { task_id: rec.task_id.trim() } : {}),
@@ -194,6 +200,7 @@ export function createRepairRequests({
           access: namedRepair.access ?? 'none',
           request_id: namedRepair.request_id ?? body.install_request,
           report_at: namedRepair.report_at,
+          scope_digest: namedRepair.scope_digest,
           task_id: namedRepair.task_id ?? null,
           task_revision: namedRepair.task_revision ?? null,
           blocked_epoch: namedRepair.blocked_epoch ?? null,
@@ -332,16 +339,19 @@ export function repairTargetsForTask(options: {
   const { ledger, nodes, machines, task, executors, blockingLayer, trustStore } = options;
   if (blockingLayer !== 'executor_env_error' && blockingLayer !== 'auth_error') return [];
   if (!task.project_id) return [];
+  const scopeFor = repairScopeReader(ledger, task.id, task.project_id);
+  if (!scopeFor) return [];
   const allowed = ledger.composerMachines(task.project_id)
     .filter((m) => !m.drainAt && !m.ephemeral && !m.poolId);
   const allPermanent = machines.list().filter((m) => !m.leftAt && !m.drainAt && !m.ephemeral && !m.poolId);
   const targets: TaskRepairSuggestion[] = [];
   const seen = new Set<string>();
-  const holdEpoch = task.state === 'held' && ledger.listChanges ? taskHoldEpoch({ listChanges: ledger.listChanges }, task.id) : null;
+
 
   for (const machine of allowed) {
     const connected = nodes.connected(machine.id);
-    const report = nodes.reportedExecutors(machine.id);
+    const reported = nodes.reportedExecutors(machine.id);
+    const report = freshRepairReport(ledger, reported?.at) ? reported : undefined;
     for (const executor of executors) {
       if (!registry.get(executor)) continue;
       if (machine.scope?.executors && !machine.scope.executors.includes(executor)) continue;
@@ -349,6 +359,9 @@ export function repairTargetsForTask(options: {
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
 
+      const scope = scopeFor(machine, executor);
+      if (!scope) continue;
+      const holdEpoch = scope.epoch;
       const status = report?.executors.find((item) => item.executor === executor) ?? null;
       const problem = unusableHere(status);
       const installable = executorInstallable(status ?? undefined);
@@ -403,6 +416,9 @@ export function repairTargetsForTask(options: {
               : 'local_bootstrap';
         const reason = !connected
           ? `机器 ${machine.id} 当前离线`
+          : !status ? '尚未收到执行器报告，请重新核对'
+          : !status.installed && !status.command_missing && !status.probe_failure && !status.worker_issue
+            ? '节点未核实命令是否缺失，请检查节点版本并重新核对'
           : problem && problem !== '没装'
             ? `机器 ${machine.id} 上的 ${executor} 不可用（${problem}）`
             : `机器 ${machine.id} 未检测到 ${executor}`;
@@ -432,13 +448,15 @@ export function repairTargetsForTask(options: {
           plan_key: status?.update_plan?.key ?? null,
           before_version: status?.version ?? null,
           report_at: report?.at ?? null,
-          blocked_epoch: canAutoRecover ? holdEpoch : null,
+          blocked_epoch: holdEpoch,
           probe_failure: status?.probe_failure ?? null,
           worker_issue: status?.worker_issue ?? null,
           desktop_present: Boolean(status?.desktop_present),
           ...(trustedHelper ? { helper_machine_id: trustedHelper.helper_machine_id } : {}),
           ...(action === 'local_bootstrap' ? { local_bootstrap_steps: [...bootstrap.commands] } : {}),
-          login_required_after_install: true,
+          scope_digest: scope.digest,
+          access: scope.access,
+          login_required_after_install: scope.access !== 'managed',
           can_auto_recover: canAutoRecover,
         });
       }

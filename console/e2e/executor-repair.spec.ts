@@ -98,12 +98,14 @@ async function probeAndAssert(page: Page, label: string, options: { mobile?: boo
 }
 
 async function captureShot(page: Page, name: string) {
-  if (!SHOTS_DIR) return;
-  mkdirSync(SHOTS_DIR, { recursive: true });
+  const archive = name.startsWith('machine-install-') || name.startsWith('wp4-repair-') || name.startsWith('wp4-diag-repair-');
+  if (!SHOTS_DIR && !archive) return;
+  if (SHOTS_DIR) mkdirSync(SHOTS_DIR, { recursive: true });
   await page.evaluate(() => document.fonts.ready.then(() => new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   })));
-  await page.screenshot({ path: join(SHOTS_DIR, `${name}.png`), animations: 'disabled' });
+  const path = SHOTS_DIR ? join(SHOTS_DIR, `${name}.png`) : test.info().outputPath(`compute-${name}.png`);
+  await page.screenshot({ path, animations: 'disabled' });
 }
 
 test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, draft/focus safety, and 3-viewport light/dark visual gate', async ({ page }) => {
@@ -113,6 +115,14 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
   }
 
   const externalRequests: string[] = [];
+  const submitted: number[] = [];
+  page.on('requestfinished', request => {
+    if (new URL(request.url()).pathname !== '/api/executors/updates/run') return;
+    const elapsed = request.timing().responseEnd;
+    submitted.push(elapsed);
+    console.log('repair-receipt-ms', submitted.length, elapsed);
+    if (PROBE_LOG) appendFileSync(PROBE_LOG, JSON.stringify({ action: 'install-or-repair', count: submitted.length, elapsed }) + '\n');
+  });
   await page.route('**/*', (route) => {
     const rawUrl = route.request().url();
     if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) {
@@ -180,6 +190,33 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await setTheme(page, 'dark');
     await probeAndAssert(page, 'fleet-1920-dark');
     await captureShot(page, 'wp4-fleet-1920-dark');
+
+    const desktop = page.locator('[data-machine-id="win-desktop-only"]');
+    await desktop.getByRole('button', { name: '机器管理' }).click();
+    const agy = desktop.locator('[data-machine-exec="gemini"]');
+    await agy.getByRole('button', { name: '安装执行器' }).click();
+    await agy.getByRole('combobox').selectOption({ label: 'WP4 诊断与修复验收' });
+    const install = agy.getByRole('button', { name: '安装执行器' });
+    for (const [width, height] of [[390, 844], [1440, 900], [1920, 1080]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(page, theme);
+        await install.scrollIntoViewIfNeeded();
+        await install.focus();
+        const start = performance.now();
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible();
+        await expect(page.getByRole('dialog')).toContainText('WP4 诊断与修复验收');
+        await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(0);
+        const label = 'machine-install-' + width + '-' + theme;
+        await probeAndAssert(page, label, { mobile: width === 390, checkRepairCard: true });
+        console.log('repair-confirm-ms', label, Math.round(performance.now() - start));
+        await captureShot(page, label);
+        await page.keyboard.press('Escape');
+        await expect(install).toBeFocused();
+      }
+    }
+    expect(submitted).toHaveLength(0);
 
     // 3. Task Diagnostics on source_error: shows source alert, NEVER ExecutorRepairCard.
     await page.setViewportSize({ width: 1440, height: 900 });

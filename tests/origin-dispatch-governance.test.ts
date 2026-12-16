@@ -10,6 +10,7 @@ import { createActionCards } from '../service/action-cards.ts';
 import { createCardHandlers } from '../service/config-actions/cards.ts';
 import { CONFIG_ROUTE_MANIFEST } from '../service/config-route-manifest.ts';
 import { createDesktopDevices } from '../service/desktop-devices.ts';
+import { taskRepairScope } from '../service/executor-repair-scope.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { createMachines } from '../service/machines.ts';
 import { createNodes } from '../service/nodes.ts';
@@ -132,6 +133,8 @@ for (const change of ['disable', 'unlink', 'revoke', 'race', 'explicit', 'defaul
       { actor: 'router', messageId }, { projectId: f.projectId, leadId: lead.id });
     assert.equal(res.isError, undefined, res.content[0]?.text);
     const task = res.content[0]!.text.match(/任务已创建并排队：([0-9A-Z]+)/)![1]!;
+    const approved = taskRepairScope(f.ledger, task, f.projectId, cli, login.executor);
+    assert.ok(approved, 'eligible before revocation');
     if (change === 'unknown') {
       f.force("UPDATE message SET origin_json = '{}' WHERE id = ?", messageId);
     } else if (change === 'disable' || change === 'explicit' || change === 'default') {
@@ -151,6 +154,8 @@ for (const change of ['disable', 'unlink', 'revoke', 'race', 'explicit', 'defaul
     assert.equal(ledger.getMachine(cli.id)?.uid, cli.uid);
     const independent = change === 'explicit' || change === 'default';
     assert.equal(ledger.getTask(task).origin_message_id, independent ? null : messageId);
+    const scope = taskRepairScope(ledger, task, f.projectId, cli, login.executor);
+    assert.equal(scope?.digest, independent || change === 'race' ? approved.digest : undefined, 'repair must also require the original desktop grant');
     if (change === 'race') {
       assert.throws(() => ledger.createRun(task, {
         expectedRevision: ledger.getTask(task).revision, login,

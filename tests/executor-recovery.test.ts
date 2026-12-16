@@ -423,6 +423,7 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
   const machine = joinTestMachine(f.ledger, 'win-desk', 'node-win-1', 'win32');
   f.ledger.setProjectMachines(f.projectId, [machine.uid], USER);
 
+  f.ledger.putMachineLogin({ machine: machine.id, executor: 'codex', tiers: { standard: { kind: 'content', text: '' } } }, USER);
   // 1. Eligible held task (blocked on executor_env_error by dispatcher) -> stored in v72 task.recovery_json via ledger.repairStore
   const eligible = f.queuedTask();
   f.ledger.holdTask(eligible.id, '机器 win-desk 未检测到 codex', DISPATCHER);
@@ -519,6 +520,17 @@ test('M-04: recheck pass recovers held original task at most once, and starts 0 
     at: new Date().toISOString(),
     executors: [{ executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: true }],
   };
+
+  // A matching probe alone does not establish that the approved repair finished.
+  f.ledger.saveExecutorUpdateJobs([{
+    id: registered.attempt_id, attempt_id: registered.attempt_id + '-1', trigger: 'manual',
+    machine_id: machine.id, machine_uid: machine.uid, node_id: machine.nodeId, executor: 'codex',
+    state: 'succeeded', updated: true, method: 'codex-install', before_version: null, after_version: 'codex-cli 0.162.0',
+    output: null, error: null, started_at: healthyReport.at, finished_at: healthyReport.at,
+    install_project: f.projectId, repair: { mode: 'install', task_id: eligible.id, project_id: f.projectId,
+      task_revision: eligible.revision, blocked_epoch: eligibleEpoch, scope_digest: registered.scope_digest,
+      report_at: healthyReport.at, auto_recover_on_recheck: true },
+  }]);
 
   // Duplicate recheck events ev_1 and ev_2!
   const first = recoverHeldTasksOnRecheck({ ledger: f.ledger, machineId: machine.id, report: healthyReport });
@@ -765,6 +777,7 @@ test('hold and attention separation: only needs_owner_approval enters attention_
   // 3. env_waiting (held with pending auto-recovery on recheck in v72 ledger.repairStore)
   const m = joinTestMachine(f.ledger, 'win-desk', 'n1', 'win32');
   f.ledger.setProjectMachines(f.projectId, [m.uid], USER);
+  f.ledger.putMachineLogin({ machine: m.id, executor: 'codex', tiers: { standard: { kind: 'content', text: '' } } }, USER);
   const tEnv = f.queuedTask();
   f.ledger.holdTask(tEnv.id, '机器 win-desk 未检测到 codex', DISPATCHER);
   registerTaskRecovery(f.ledger, {

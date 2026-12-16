@@ -479,12 +479,12 @@ export function parseTaskLabels(raw: string | null | undefined): string[] {
   }
 }
 
-export function workerMachines(ledger: Ledger, task: TaskRow, source: ReturnType<Ledger['taskSource']>,
+export function workerMachines(ledger: Pick<Ledger, 'earlyFailoverPlacement' | 'nodePools'>, task: TaskRow, source: ReturnType<Ledger['taskSource']>,
   range: ReturnType<Ledger['machineRange']>) {
   const folder = source?.pinned.kind === 'folder' ? source.pinned : undefined;
   const labels = parseTaskLabels(task.target_labels_json);
   const failover = ledger.earlyFailoverPlacement(task);
-  return (machine: Machine, login: Login) => {
+  return (machine: Machine, login: Pick<Login, 'executor' | 'machine' | 'poolId'>) => {
     if ('conflict' in range || (folder && folder.machine_uid !== machine.uid) ||
       !matchesTaskPin(task,machine)) return false;
     if (machine.poolId !== undefined) {
