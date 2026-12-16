@@ -35,3 +35,13 @@ node docs/spike/dsh-headless-probe.mjs '/Applications/DeepSeek Harness.app/Conte
 第二条命令也可传入临时目录中安装的同版官方 npm CLI。记录保留协议结果、工具名、历史标记和脱敏错误。 [ACP、SDK 和 Worker 实录](../../tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json) · [按轮 headless 实录摘录](../../tests/fixtures/dsh/0.2.2-rc.5-macos/headless-protocol.json)
 
 CLI 源码核对使用同一版本标签。 [ACP 回合结算](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/acp/acp/src/session.ts) · [SDK 协议类型](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/sdk/protocol/src/types.ts)
+
+## 官方 0.3.0-rc.2 的 stdio 对照
+
+2026-12-15，macOS arm64、Node 24.22.3。未改官方 npm 程序，在禁网沙箱内以独立临时目录启动。ACP 和 MCP 使用真实进程管道，Fetch 在内存中返回合成响应，仅允许无业务权限的 echo。托管桥在 initialize 后拒绝，未建会话。以下为独立客户端结果。
+
+- 缺命令、初次列举被拒和恢复时列举被拒都在模型请求前停止。仅挂 echo、空表、再加一项和无 MCP 的侧问，首个请求分别携带 24、23、25 和 23 个工具。恢复、重连及提示前通知换表后都能看到替换项。重新列举失败时仍见旧表。
+- 工具前后注入同一 402，两个错误对象字节相同。两种接口的 401、402、429 均为 -32603 且无 data。调用事件可证实已有活动。缺事件、取消或错误文字都无法证明没有副作用。
+- 有无 MCP 专用编号都只收到相同的 completed 状态。工具拒绝或回包前断开仍可收到 end_turn。需要原生提供精确工具范围、结构化失败与活动证据、独立收讫通道。生产资格保持关闭。
+
+运行 `npm test -- tests/dsh-stdio.test.ts tests/dsh-router-protocol.test.ts tests/dsh-lead-route.test.ts`。实录节选来自 `tests/fixtures/dsh/0.3.0-rc.2-macos/stdio.json`。越过握手的桥测试使用明确声明能力的替身。它只能复核本地映射和拒绝规则。

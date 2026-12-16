@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ServerResponse, IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
+import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { probeFixture } from './provider-probe-fixture.ts';
 import { createProviderProbe, probeEndpoint } from '../service/provider-probe.ts';
 import { openProbeRelay } from '../node/provider-probe.ts';
@@ -184,4 +185,18 @@ test('已登记节点的命令只给回环地址和短词，按顺序核实六�
   }
   assert.equal((await exit)[0], 0);
   assert.equal(f.requests.length, 6);
+});
+
+test('验收步骤和业务回合的令牌、载荷不能互换', async t => {
+  const f = await probeFixture(t);
+  const g = await f.grant();
+  const auth = createLeadTurnAuth({ isWritable: () => true, isMachineConnected: () => true });
+  assert.equal(auth.authenticate(g.proof), undefined);
+  const response = await fetch('http://127.0.0.1:' + f.port + '/api/node/lead-turns/' + g.id + '/credential', {
+    method: 'POST', headers: { authorization: 'Bearer ' + f.node.token }, body: JSON.stringify(g.step(0)),
+  });
+  assert.equal(response.status, 400);
+  assert(!(await response.text()).includes(f.key));
+  await assert.rejects(f.node.call({ ...g.step(0), input_text: 'business', tools_token: 'unrelated' }));
+  assert.equal(f.requests.length, 0);
 });

@@ -2,6 +2,7 @@ import { createStopDelivery, STOP_REQUEST_MS, type StopDelivery, type StopTarget
 import type { LoginStore } from '../runner/snapshot.ts';
 import { readRouterMachine, routerScopeChoice, routerTargetReader, subscriptionPicker } from './router-target-reader.ts';
 import { machineRouterCwd } from './router-placement.ts';
+import { managedTier } from './router-model.ts';
 export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // Host-side orchestration runner for node-hosted Domain Leads (`placement_mode = 'machine'`).
 // - Ledger remains 100% on Host; only the executor turn runs on an online candidate node.
@@ -12,22 +13,19 @@ export { pickRemoteFallbackExecutor } from './router-placement.ts';
 import timers from 'node:timers/promises';
 import { executorIsolationCapability, requireLeadAccess, isRouterExecutor, supportsRouterSteer, registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
-import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
+import type { Adapter, ExecutorIsolationCapability, Provider, Tier, Usage } from '../adapters/types.ts';
 import { authorizeNodeExecution } from '../runner/snapshot.ts';
+import { parseExecutionRequestSnapshot, type ExecutionRequestSnapshot, type RequestOrigin } from './execution-isolation.ts';
 import {
-  parseExecutionRequestSnapshot,
-  type ExecutionRequestSnapshot,
-  type RequestOrigin,
-} from './execution-isolation.ts';
-import type {
-  LeadTurnSteerOutcome,
-  NodeLeadTurnCredentialAnswer,
-  NodeLeadTurnOutputResult,
-  NodeLeadTurnProcessEvent,
-  NodeLeadTurnStartResult,
-  NodeLeadTurnStatusResult,
-  NodeLeadTurnSteerResult,
-  NodeLeadTurnSteerSettlement,
+  checkLeadRouteLaunchPolicy, checkNodeLeadRouteNegotiation, createLeadRoute, LEAD_ROUTE_MAX_BYTES, LeadRouteError,
+  leadRouteErrorMessage, parseLeadRouteCredentialEcho, requiresLeadRouteV1, sameLeadRouteStamp,
+  verifyLeadRouteCredentialEcho, verifyLeadRouteProjection,
+  type LeadRoute, type LeadRouteStamp, type ParsedLeadRouteCredentialEcho,
+} from '../shared/lead-route.ts';
+import {
+  ENV_NAME, type LeadTurnSteerOutcome, type NodeLeadTurnCredentialAnswer, type NodeLeadTurnOutputResult,
+  type NodeLeadTurnProcessEvent, type NodeLeadTurnStartResult, type NodeLeadTurnStatusResult,
+  type NodeLeadTurnSteerResult, type NodeLeadTurnSteerSettlement,
 } from '../shared/node-protocol.ts';
 import { addBoundedSet, createContiguousSeqTracker, LEAD_PROCESS_LIMITS } from '../shared/lead-process.ts';
 import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
@@ -39,12 +37,78 @@ import { localAccessForTurn } from './agent-placement.ts';
 import type { Ledger } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
+import { launchAllowed, ownsAttempt } from './router-context-launch.ts';
 import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
+
+export { LEAD_ROUTE_MAX_BYTES };
+
+
+export interface TurnCredentialPickup {
+  readonly echo: ParsedLeadRouteCredentialEcho;
+  readonly machineUid?: string;
+  readonly onReject?: (message: string) => void;
+}
+
+export function pickupLeadTurnCredential(
+  remoteLeadTurns: Pick<RemoteLeadTurns, 'credentialForTurn'> | undefined,
+  turnId: string,
+  node: { id: string; uid?: string },
+  rawBody: string,
+): { ok: true; answer: NodeLeadTurnCredentialAnswer } | { ok: false; status: 400 | 409; message: string } {
+  const parsed = parseLeadRouteCredentialEcho(rawBody);
+  if (!parsed.ok) return { ok: false, status: 400, message: parsed.message };
+  let rejectMessage: string | undefined;
+  const answer = remoteLeadTurns?.credentialForTurn(turnId, node.id, {
+    echo: parsed.value, machineUid: node.uid, onReject: (message) => { rejectMessage = message; },
+  });
+  if (!answer) return { ok: false, status: 409, message: rejectMessage ?? '该分管托管回合没有可领取的凭据（可能已结束或不属于本机）' };
+  if (answer.lead_route !== undefined) {
+    if (parsed.value.kind !== 'v1' || !sameLeadRouteStamp(parsed.value.lead_route, answer.lead_route.stamp)) {
+      return { ok: false, status: 409, message: rejectMessage ?? leadRouteErrorMessage(parsed.value.kind !== 'v1' ? 'route_required' : 'stamp_mismatch') };
+    }
+  } else if (parsed.value.kind !== 'legacy') {
+    return { ok: false, status: 409, message: rejectMessage ?? leadRouteErrorMessage('route_unexpected') };
+  }
+  return { ok: true, answer };
+}
+
+function validateV1RouteForTurn(
+  adapter: Adapter, route: LeadRoute, tier: Tier | undefined, executor: string, accountId: string | undefined,
+): { ok: true; route: LeadRoute; tierText: string } | { ok: false; message: string } {
+  if (!tier || tier.kind !== 'content' || typeof tier.text !== 'string' || tier.text.length === 0 || adapter.checkRouterTier?.(tier)) {
+    return { ok: false, message: leadRouteErrorMessage('tier_mismatch') };
+  }
+  const checked = adapter.provider!.check(route.provider);
+  if ('problem' in checked) return { ok: false, message: leadRouteErrorMessage('provider_mismatch') };
+  if (adapter.provider!.tierProblem(checked.provider, tier)) return { ok: false, message: leadRouteErrorMessage('tier_mismatch') };
+  let projected: unknown;
+  try { projected = adapter.provider!.leadRouteV1!(checked.provider, tier); }
+  catch (err) { return { ok: false, message: err instanceof LeadRouteError ? err.message : leadRouteErrorMessage('provider_mismatch') }; }
+  const exact = verifyLeadRouteProjection(route, projected, {
+    expectedExecutor: executor, ...(accountId !== undefined ? { expectedLoginId: accountId } : {}),
+  });
+  return exact.ok ? { ok: true, route: exact.value, tierText: tier.text } : { ok: false, message: exact.message };
+}
+
+function verifyLiveV1Route(
+  adapter: Adapter | undefined, login: { id: string; machine?: string; provider?: Provider } | undefined,
+  tier: Tier | undefined, executor: string, frozenStamp: LeadRouteStamp,
+): boolean {
+  if (!adapter?.provider?.leadRouteV1 || !login || login.machine || !login.provider || !tier || adapter.checkRouterTier?.(tier)) return false;
+  const checked = adapter.provider.check(login.provider);
+  if ('problem' in checked || adapter.provider.tierProblem(checked.provider, tier)) return false;
+  try {
+    const built = createLeadRoute({ executor, loginId: login.id, provider: adapter.provider.leadRouteV1(checked.provider, tier) });
+    return built.ok && sameLeadRouteStamp(built.value.stamp, frozenStamp);
+  } catch { return false; }
+}
 
 interface PendingTurnCredential {
   machineId: string;
   machineUid: string;
   answer: NodeLeadTurnCredentialAnswer;
+  routeStamp?: LeadRouteStamp;
+  tierText?: string;
   valid: () => boolean;
   admittedBeforeRevocation?: number;
 }
@@ -96,15 +160,36 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return readRouterMachine(ledger, nodes, projectId, leadId, picker);
   }
 
-  function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
+  function snapshotAndRevoke(turnId: string): void {
+    const entry = pendingCredentials.get(turnId);
+    if (entry && entry.admittedBeforeRevocation === undefined) {
+      entry.admittedBeforeRevocation = leadTurnAuth.admittedCount(turnId);
+    }
+    leadTurnAuth.revokeTurn(turnId);
+    pendingCredentials.delete(turnId);
+  }
+
+  function credentialForTurn(turnId: string, machineId: string, pickup?: TurnCredentialPickup): NodeLeadTurnCredentialAnswer | null {
     const entry = pendingCredentials.get(turnId);
     if (!entry || entry.machineId !== machineId) return null;
+    if (pickup?.machineUid !== undefined && entry.machineUid !== pickup.machineUid) {
+      if (!sameMachine(entry)) snapshotAndRevoke(turnId);
+      return null;
+    }
     if (!sameMachine(entry) || !entry.valid()) {
       // An earlier pickup may have admitted tools. Revocation must not make the turn retryable.
-      entry.admittedBeforeRevocation = leadTurnAuth.admittedCount(turnId);
-      leadTurnAuth.revokeTurn(turnId);
-      pendingCredentials.delete(turnId);
+      snapshotAndRevoke(turnId);
       return null;
+    }
+    if (pickup !== undefined) {
+      const checked = verifyLeadRouteCredentialEcho(
+        pickup.echo,
+        entry.routeStamp ? { required: true, stamp: entry.routeStamp, tierText: entry.tierText! } : { required: false },
+      );
+      if (!checked.ok) {
+        pickup.onReject?.(checked.message);
+        return null;
+      }
     }
     return entry.answer;
   }
@@ -132,8 +217,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const budget = commandTimeout(10_000);
       active.stopDeadline = performance.now() + Math.min(budget, Math.max(0, active.expiresAt - now()));
       active.cancel.abort();
-      leadTurnAuth.revokeTurn(active.turnId);
-      pendingCredentials.delete(active.turnId);
+      snapshotAndRevoke(active.turnId);
       active.stopping = requestStop(active, Math.min(budget, STOP_REQUEST_MS));
     }
     return active.stopping.then(() => {});
@@ -162,18 +246,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     active.pollWake.abort();
     active.pollWake = new AbortController();
     try {
-      const res = await nodes.send(
-        active.machineId,
-        { kind: 'lead_turn_steer', turn_id: active.turnId, text, request_id: requestId },
-        commandTimeout(8_000),
-      ) as NodeLeadTurnSteerResult;
+      const res = await nodes.send(active.machineId, { kind: 'lead_turn_steer', turn_id: active.turnId, text, request_id: requestId },
+        commandTimeout(8_000), () => sameMachine(active)) as NodeLeadTurnSteerResult;
       const resolvedId = typeof res?.request_id === 'string' && res.request_id !== '' ? res.request_id : requestId;
       if (resolvedId !== requestId) {
         const entry = active.steers.get(requestId);
-        if (entry) {
-          active.steers.delete(requestId);
-          active.steers.set(resolvedId, entry);
-        }
+        if (entry) { active.steers.delete(requestId); active.steers.set(resolvedId, entry); }
       }
       if (res?.steered === true) {
         const entry = active.steers.get(resolvedId);
@@ -181,31 +259,15 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         leadTurnAuth.attachMessages(active.turnId, messageIds);
         return { steered: true, outcome: 'accepted', requestId: resolvedId };
       }
-      const outcome: LeadTurnSteerOutcome =
-        res?.outcome ?? (res?.reason === 'timeout' || res?.reason === 'in_flight' ? 'unknown' : 'rejected');
-      if (outcome === 'rejected') {
-        active.steers.delete(resolvedId);
-      }
-      return {
-        steered: false,
-        outcome,
-        requestId: resolvedId,
-        ...(res?.reason ? { reason: res.reason } : {}),
-      };
+      const outcome: LeadTurnSteerOutcome = res?.outcome ?? (res?.reason === 'timeout' || res?.reason === 'in_flight' ? 'unknown' : 'rejected');
+      if (outcome === 'rejected') active.steers.delete(resolvedId);
+      return { steered: false, outcome, requestId: resolvedId, ...(res?.reason ? { reason: res.reason } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const definitelyNotDelivered =
-        (err instanceof NodeCommandTimeout && err.phase === 'queued')
-        || err instanceof NodeRefused
-        || /不认识的命令/.test(msg);
+      const definitelyNotDelivered = (err instanceof NodeCommandTimeout && err.phase === 'queued') || err instanceof NodeRefused || /不认识的命令/.test(msg);
       if (definitelyNotDelivered) {
         active.steers.delete(requestId);
-        return {
-          steered: false,
-          outcome: 'rejected',
-          requestId,
-          reason: /不认识的命令/.test(msg) ? 'unsupported' : msg,
-        };
+        return { steered: false, outcome: 'rejected', requestId, reason: /不认识的命令/.test(msg) ? 'unsupported' : msg };
       }
       // Command was dispatched to the node before timeout/disconnect: delivery is unknown;
       // retain correlation so a subsequent `lead_turn_status` poll can settle it cleanly.
@@ -259,7 +321,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           kind: 'lead_turn_status',
           turn_id: active.turnId,
           ...(eventAfter !== undefined && eventAfter >= 0 ? { event_after: eventAfter } : {}),
-        }, timeout);
+        }, timeout, () => sameMachine(active));
         const candidate = answer as NodeLeadTurnStatusResult | undefined;
         if (sameMachine(active) && candidate?.turn_id === active.turnId && LEAD_POLL_REPLIES.includes(candidate.state)
           && (candidate.final_text === undefined || typeof candidate.final_text === 'string')
@@ -345,172 +407,172 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     ...(options.resolveLaunch ? { resolveLaunch: options.resolveLaunch } : {}),
     async runTurn(args) {
       const key = scopeKey(args.projectId, args.leadId);
-      if (activeTurns.has(key)) {
-        return { ok: false, replied: false, outcomeUnknown: true, error: '原托管回合仍在运行或核实中' };
-      }
-      if (args.spec.target && args.spec.target.machineUid !== args.machineUid) {
-        return { ok: false, replied: false, notDelivered: true, error: '托管机器的登记已变化' };
+      const notDelivered = (error: string, extra?: { executionSuspended?: true }) => ({ ok: false as const, replied: false as const, notDelivered: true as const, toolsAdmitted: 0, ...extra, error });
+      if (activeTurns.has(key)) return { ok: false, replied: false, outcomeUnknown: true, error: '原托管回合仍在运行或核实中' };
+      if ((args.spec.target && args.spec.target.machineUid !== args.machineUid) || !sameMachine({ machineId: args.machineId, machineUid: args.machineUid })) {
+        return notDelivered('托管机器的登记已变化');
       }
       const executor = args.spec.executor;
-      if (!isRouterExecutor(executor)) {
-        return { ok: false, replied: false, notDelivered: true, error: routerRoleProblem(executor ?? '') };
-      }
+      if (!isRouterExecutor(executor)) return notDelivered(routerRoleProblem(executor ?? '') ?? '执行器不能担任负责人');
+      const adapter = registeredAdapter(executor), requiresRouteV1 = requiresLeadRouteV1(adapter);
       // Wave 2E-6: authorize execution isolation before issuing any turn token, credential, or node command.
-      const messages = [args.message, ...args.attached];
-      const messageIds = messages.map(m => m.id);
+      const messages = [args.message, ...args.attached], messageIds = messages.map(m => m.id);
       const batchOrigin = ledger.policy.resolveBatchPolicy(messageIds, messages).origin;
       const snapshot = args.executionRequest === undefined ? undefined : parseExecutionRequestSnapshot(args.executionRequest);
       const resolvedOrigin: RequestOrigin = snapshot ? mergeOrigins([snapshot.origin, batchOrigin]) : batchOrigin;
-      // The owner's grant, downgraded here for a turn that came in from the internet: an untrusted
-      // sender never talks a controller grant into running a command on this machine.
       const turnLocalAccess = localAccessForTurn(args.localAccess, resolvedOrigin);
-      const nodeController = () => turnLocalAccess === 'controller' && nodes.connected(args.machineId) &&
-        nodes.reportedCapabilities?.(args.machineId)?.controller_turns === true;
+      const nodeController = () => turnLocalAccess === 'controller' && nodes.connected(args.machineId) && nodes.reportedCapabilities?.(args.machineId)?.controller_turns === true;
       let lead;
-      try {
-        lead = requireLeadAccess(executor, turnLocalAccess, nodeController());
-      } catch (err) {
-        const detail = turnLocalAccess === 'controller' && !nodeController()
-          ? '，节点客户端尚未声明支持本机执行权（controller）' : '';
-        return { ok: false, replied: false, notDelivered: true, error: String(err) + detail };
-      }
-      if (!nodes.supportsLeadTurns?.(args.machineId)) {
-        return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: 'ACCESS_MODE_UNSUPPORTED：节点未声明支持托管负责人' };
+      try { lead = requireLeadAccess(executor, turnLocalAccess, nodeController()); }
+      catch (err) { return notDelivered(String(err) + (turnLocalAccess === 'controller' && !nodeController() ? '，节点客户端尚未声明支持本机执行权（controller）' : '')); }
+      if (!nodes.supportsLeadTurns?.(args.machineId)) return notDelivered('ACCESS_MODE_UNSUPPORTED：节点未声明支持托管负责人');
+      if (checkNodeLeadRouteNegotiation({ requiresRouteV1, nodeLeadRouteV1Cap: nodes.reportedCapabilities?.(args.machineId)?.lead_route_v1 }).action === 'queue') {
+        return notDelivered('NODE_CAPABILITY_MISSING：节点未声明支持托管线路 v1，消息已排队等待');
       }
       const phased = lead.replyMode === 'phased';
       const supportsReply = () => !phased || nodes.reportedCapabilities?.(args.machineId)?.phased_reply === 1;
       if (!supportsReply()) {
         return { ok: false, replied: false, notDelivered: true, toolsAdmitted: 0, error: '请升级托管节点，当前版本无法区分进度和答复' };
       }
+      if (ledger.policy.isScopePaused(args.projectId, args.leadId)) return notDelivered('作用域已暂停，托管回合未启动');
       const executionRequest: ExecutionRequestSnapshot = snapshot
         ? parseExecutionRequestSnapshot({ ...snapshot, origin: resolvedOrigin })
-        : resolvedOrigin === 'external'
-          ? parseExecutionRequestSnapshot({
-              origin: 'external',
-              sessionOrigin: null,
-              requestedCapabilities: ['read_query'],
-              nativeReadonlyTools: false,
-              hasTypedQueryFallback: true,
-            })
-          : parseExecutionRequestSnapshot({
-              origin: resolvedOrigin,
-              sessionOrigin: null,
-              requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
-              nativeReadonlyTools: false,
-              hasTypedQueryFallback: false,
-            });
+        : parseExecutionRequestSnapshot(resolvedOrigin === 'external'
+          ? { origin: 'external', sessionOrigin: null, requestedCapabilities: ['read_query'], nativeReadonlyTools: false, hasTypedQueryFallback: true }
+          : { origin: resolvedOrigin, sessionOrigin: null, requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'], nativeReadonlyTools: false, hasTypedQueryFallback: false });
       const targetMachine = ledger.getMachine(args.machineId);
-      const adapterIsolation = options.adapterIsolationFor
-        ? (options.adapterIsolationFor(executor) ?? null)
-        : executorIsolationCapability(executor);
+      const adapterIsolation = options.adapterIsolationFor ? (options.adapterIsolationFor(executor) ?? null) : executorIsolationCapability(executor);
       const executionAuth = authorizeNodeExecution({
-        request: executionRequest,
-        nodeId: targetMachine?.nodeId ?? args.machineUid,
-        capabilities: nodes.reportedIsolation?.(args.machineId) ?? null,
-        trust: targetMachine?.externalIsolationTrust ?? null,
-        adapterIsolation,
-        now: options.now,
+        request: executionRequest, nodeId: targetMachine?.nodeId ?? args.machineUid,
+        capabilities: nodes.reportedIsolation?.(args.machineId) ?? null, trust: targetMachine?.externalIsolationTrust ?? null,
+        adapterIsolation, now: options.now,
       });
-      if (executionAuth.decision === 'denied') {
-        return {
-          ok: false,
-          replied: false,
-          executionDenied: true,
-          error: `执行隔离拒绝：${executionAuth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED'}`,
-        };
-      }
-      if (executionAuth.decision === 'suspend_unisolated') {
-        return {
-          ok: false,
-          replied: false,
-          notDelivered: true,
-          executionSuspended: true,
-          error: `外部请求隔离未就绪，已挂起：${executionAuth.reasons.join(', ') || 'CAPABILITIES_UNSUPPORTED'}`,
-        };
-      }
+      if (executionAuth.decision === 'denied') return { ok: false, replied: false, executionDenied: true, error: `执行隔离拒绝：${executionAuth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED'}` };
+      if (executionAuth.decision === 'suspend_unisolated') return notDelivered(`外部请求隔离未就绪，已挂起：${executionAuth.reasons.join(', ') || 'CAPABILITIES_UNSUPPORTED'}`, { executionSuspended: true });
       const isolatedLaunch = executionAuth.decision === 'isolated_native_readonly' ? executionAuth.launchSpec : null;
-      if (executionAuth.decision === 'isolated_native_readonly' && isolatedLaunch === null) {
-        return {
-          ok: false,
-          replied: false,
-          notDelivered: true,
-          executionSuspended: true,
-          error: '外部请求缺少合法隔离启动规范，已挂起',
-        };
-      }
+      if (executionAuth.decision === 'isolated_native_readonly' && isolatedLaunch === null) return notDelivered('外部请求缺少合法隔离启动规范，已挂起', { executionSuspended: true });
       const isIsolated = executionAuth.decision === 'isolated_native_readonly';
-      if (isIsolated && args.spec.modelSelection) {
-        return {ok:false, replied:false, notDelivered:true, executionSuspended:true,
-          error:'外部隔离执行器无法应用指定模型和强度，消息保留在队列中'};
-      }
+      if (isIsolated && args.spec.modelSelection) return notDelivered('外部隔离执行器无法应用指定模型和强度，消息保留在队列中', { executionSuspended: true });
+      if (requiresRouteV1 && executionAuth.decision !== 'standard_trusted') return notDelivered('托管线路 v1 仅允许受信来源执行，外部请求已挂起', { executionSuspended: true });
       const isTypedQueryOnly = executionAuth.decision === 'host_typed_query_only';
+
+      const rawSpec = args.spec;
+      // The message has already been claimed. A queue-head check here would reject its rightful owner.
+      if ((requiresRouteV1 && !options.logins) || !launchAllowed(rawSpec)) return notDelivered(leadRouteErrorMessage('stamp_mismatch'));
+      const launchPolicy = checkLeadRouteLaunchPolicy({
+        requiresRouteV1, route: rawSpec.route, expectedStamp: rawSpec.expectedStamp, expectedExecutor: executor,
+        ...(rawSpec.account !== undefined ? { expectedLoginId: rawSpec.account } : {}), legacyBaseUrl: rawSpec.baseUrl,
+      });
+      if (!launchPolicy.ok) return notDelivered(launchPolicy.message);
+      let frozenRoute: LeadRoute | undefined;
+      let frozenTierText: string | undefined;
+      let credEnv: string | undefined;
+      if (launchPolicy.value.mode === 'v1') {
+        credEnv = lead.credentialEnvVar?.();
+        if (!credEnv || !ENV_NAME.test(credEnv) || typeof rawSpec.token !== 'string' || rawSpec.token.length === 0) return notDelivered('托管线路 v1 缺少有效登录凭据或环境变量声明');
+        const checkedRoute = validateV1RouteForTurn(adapter!, launchPolicy.value.route, rawSpec.tier, executor, rawSpec.account);
+        if (!checkedRoute.ok) return notDelivered(checkedRoute.message);
+        frozenRoute = checkedRoute.route;
+        frozenTierText = checkedRoute.tierText;
+      }
+      const routeAccountId = rawSpec.account ?? frozenRoute?.stamp.login_id;
+      const frozenLoginVersion = rawSpec.loginVersion;
+      if (rawSpec.loginVersion !== undefined && routeAccountId && ledger.loginConfigVersion(routeAccountId) !== rawSpec.loginVersion) return notDelivered('登录配置版本已变化，已取消本次启动');
+      const initialAttemptSeq = ledger.messageAttemptSeq(args.message.id);
+      let storedMsgScope: { projectId: string | null; leadId: string | null } | undefined;
+      try {
+        const row = ledger.getMessage(args.message.id);
+        if (row.project_id !== null && (row.project_id !== args.projectId || (row.lead_id ?? null) !== args.leadId)) {
+          return notDelivered('消息所属项目或分管已变化');
+        }
+        storedMsgScope = { projectId: row.project_id, leadId: row.lead_id ?? null };
+      } catch { if (frozenRoute) return notDelivered('无法核实原消息'); }
+      const initialTurnModelJson = JSON.stringify(ledger.turnModel(args.projectId, args.leadId));
 
       const turnId = ulid();
       const expiresAt = now() + args.turnTimeoutMs;
       const deadline = performance.now() + args.turnTimeoutMs;
       const pauseEpoch = ledger.policy.pauseEpochTokenFor(args.projectId, args.leadId);
       const toolsToken = leadTurnAuth.issue({
-        turnId,
-        projectId: args.projectId,
-        leadId: args.leadId,
-        machineId: args.machineId,
-        machineUid: args.machineUid,
-        messageId: args.message.id,
-        messageIds,
-        contextId: args.context.id,
-        pauseEpoch,
-        mountedTools: args.mountedTools,
-        ttlMs: args.turnTimeoutMs,
+        turnId, projectId: args.projectId, leadId: args.leadId, machineId: args.machineId, machineUid: args.machineUid,
+        messageId: args.message.id, messageIds, contextId: args.context.id, pauseEpoch, mountedTools: args.mountedTools, ttlMs: args.turnTimeoutMs,
       });
 
-      const credAnswer: NodeLeadTurnCredentialAnswer = {
-        tools_token: toolsToken,
-        // `noHostCredentials`: never deliver host account credentials to an isolated external turn.
-        ...(!isIsolated && args.spec.token
-          ? {
-            credential_env: lead.credentialEnvVar?.(),
-            credential_value: args.spec.token,
-          }
-          : {}),
-        ...(!isIsolated && args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
-      };
-      // A start command can outlive its grant. Check the effective access of this
-      // turn even when the node uses its own CLI and asks only for a tools token.
-      const { projectId, leadId, machineId, machineUid, spec } = args;
+      const credAnswer: NodeLeadTurnCredentialAnswer = frozenRoute
+        ? { tools_token: toolsToken, credential_env: credEnv!, credential_value: rawSpec.token!, lead_route: frozenRoute }
+        : {
+          tools_token: toolsToken,
+          // `noHostCredentials`: never deliver host account credentials to an isolated external turn.
+          ...(!isIsolated && rawSpec.token ? { credential_env: lead.credentialEnvVar?.(), credential_value: rawSpec.token } : {}),
+          ...(!isIsolated && rawSpec.baseUrl ? { base_url: rawSpec.baseUrl } : {}),
+        };
+      // A start command can outlive its grant. Check the effective access, pause epoch, attempt,
+      // login version, and frozen v1 route stamp before handing out credentials or admitting tools.
+      const { projectId, leadId, machineId, machineUid } = args;
       const valid = () => {
+        if (now() >= expiresAt) return false;
+        const cur = activeTurns.get(key);
+        if (!cur || cur.turnId !== turnId || cur.stopping || cur.terminalLocked || cur.cancel.signal.aborted) return false;
         try {
-          if (!supportsReply() || !nodes.supportsLeadTurns?.(machineId) || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
+          if (frozenRoute && (!messages.every(row => ownsAttempt(ledger, row)) || !launchAllowed(rawSpec))) return false;
+          const curAdapter = registeredAdapter(executor);
+          if (!supportsReply() || !nodes.connected(machineId) || !nodes.supportsLeadTurns?.(machineId) || requiresLeadRouteV1(curAdapter) !== requiresRouteV1
+            || requireLeadAccess(executor, turnLocalAccess, nodeController()) !== lead) return false;
+          if (requiresRouteV1 && checkNodeLeadRouteNegotiation({ requiresRouteV1: true, nodeLeadRouteV1Cap: nodes.reportedCapabilities?.(machineId)?.lead_route_v1 }).action !== 'proceed_v1') return false;
+          if (ledger.policy.isScopePaused(projectId, leadId)) return false;
+          ledger.policy.verifyCurrentPauseEpoch(pauseEpoch, projectId, leadId);
+          if (leadId !== null) {
+            const leadRow = ledger.findLead(leadId);
+            if (!leadRow || leadRow.project_id !== projectId || leadRow.state === 'retired') return false;
+          }
+          if (ledger.messageAttemptSeq(args.message.id) !== initialAttemptSeq) return false;
+          if (storedMsgScope) {
+            const curMsg = ledger.getMessage(args.message.id);
+            if (curMsg.project_id !== storedMsgScope.projectId || (curMsg.lead_id ?? null) !== storedMsgScope.leadId) return false;
+          }
+          if (ledger.policy.resolveBatchPolicy(messageIds, messages).origin !== batchOrigin) return false;
         } catch { return false; }
         const placement = shouldHandle(projectId, leadId);
         if (placement.mode !== 'machine' || placement.machineUid !== machineUid || placement.machineId !== machineId ||
             localAccessForTurn(placement.localAccess, resolvedOrigin) !== turnLocalAccess) return false;
-        if (!spec.target && !spec.account) return true;
-        if (!options.logins || (spec.account && (ledger.quotaGeneration(spec.account) !== spec.loginGeneration ||
-            ledger.accountCredentialRef(spec.account) !== (spec.credentialRef ?? null)))) return false;
+        if (!rawSpec.target && !rawSpec.account && !frozenRoute) return true;
+        if (rawSpec.account && (ledger.quotaGeneration(rawSpec.account) !== rawSpec.loginGeneration ||
+            ledger.accountCredentialRef(rawSpec.account) !== (rawSpec.credentialRef ?? null))) return false;
+        if (frozenLoginVersion !== undefined && routeAccountId && ledger.loginConfigVersion(routeAccountId) !== frozenLoginVersion) return false;
+        if (frozenRoute) {
+          if (JSON.stringify(ledger.turnModel(projectId, leadId)) !== initialTurnModelJson) return false;
+          if (!options.logins) return false;
+          const target = routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
+          if (target.problem || target.machineUid !== machineUid || target.account_id !== (routeAccountId ?? null) || target.executor !== executor) return false;
+          const curLogin = routeAccountId ? options.logins.get(routeAccountId) : undefined;
+          const curTier = curLogin ? managedTier(curLogin, target.tier ?? '', target.model_view?.selection ?? null, target.model_view?.models ?? []) : undefined;
+          return curTier?.text === frozenTierText && verifyLiveV1Route(registeredAdapter(executor), curLogin, curTier, executor, frozenRoute.stamp);
+        }
+        if (!options.logins) return false;
         const target = routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, routerScopeChoice(ledger, projectId, leadId));
-        return !target.problem && target.machineUid === machineUid && target.account_id === (spec.account ?? null) && target.executor === executor;
+        return !target.problem && target.machineUid === machineUid && target.account_id === (rawSpec.account ?? null) && target.executor === executor;
       };
-      const pending: PendingTurnCredential = { machineId, machineUid, answer: credAnswer, valid };
-      pendingCredentials.set(turnId, pending);
+      const pending: PendingTurnCredential = {
+        machineId, machineUid, answer: credAnswer, valid,
+        ...(frozenRoute ? { routeStamp: frozenRoute.stamp, tierText: frozenTierText } : {}),
+      };
       const admittedCount = () => pending.admittedBeforeRevocation ?? leadTurnAuth.admittedCount(turnId);
 
       const reportedExecVersion = args.spec.executorVersion
-        ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version
-        ?? null;
+        ?? nodes.reportedExecutors?.(args.machineId)?.executors.find((each) => each.executor === executor)?.version ?? null;
       const active: ActiveRemoteTurn = {
-        turnId, expiresAt,
-        executor,
-        executorVersion: typeof reportedExecVersion === 'string' && reportedExecVersion.trim() !== ''
-          ? reportedExecVersion.trim()
-          : null,
-        initSeen: false,
-        machineId: args.machineId,
-        machineUid: args.machineUid,
-        cancel: new AbortController(),
-        pollWake: new AbortController(),
-        steers: new Map(),
+        turnId, expiresAt, executor,
+        executorVersion: typeof reportedExecVersion === 'string' && reportedExecVersion.trim() !== '' ? reportedExecVersion.trim() : null,
+        initSeen: false, machineId: args.machineId, machineUid: args.machineUid,
+        cancel: new AbortController(), pollWake: new AbortController(), steers: new Map(),
       };
       activeTurns.set(key, active);
+      pendingCredentials.set(turnId, pending);
+      if (frozenRoute && !valid()) {
+        snapshotAndRevoke(turnId);
+        activeTurns.delete(key);
+        return notDelivered('托管线路或登录授权在启动前已变更');
+      }
       const cancelled = new Promise<undefined>(resolve => {
         active.cancel.signal.addEventListener('abort', () => resolve(undefined), { once: true });
       });
@@ -542,6 +604,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           {
             kind: 'lead_turn_start',
             turn_id: turnId,
+            attempt_seq: initialAttemptSeq,
             project_id: args.projectId,
             lead_id: args.leadId,
             executor,
@@ -555,11 +618,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             ...(!isIsolated && args.context.session_ref ? { session_ref: args.context.session_ref } : {}),
             marker: args.context.marker,
             ...(cwd ? { cwd } : {}),
-            ...(args.spec.tier?.text ? { tier_text: args.spec.tier.text } : {}),
+            ...(frozenRoute ? { lead_route: frozenRoute.stamp, tier_text: frozenTierText! } : args.spec.tier?.text ? { tier_text: args.spec.tier.text } : {}),
             tools_names: args.mountedTools?.map(tool => tool.name) ?? options.toolNamesFor(args.projectId, args.leadId),
             timeout_ms: args.turnTimeoutMs,
           },
           Math.max(1, Math.min(commandTimeout(60_000), deadline - startAskedAt)),
+          () => sameMachine(pending) && valid(),
         ).then((answer) => answer as NodeLeadTurnStartResult, (error: unknown) => {
           if ((error instanceof NodeAway || error instanceof NodeCommandTimeout) && error.phase === 'queued') {
             undelivered = error.message;
@@ -635,47 +699,29 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           if (phased && terminal.state === 'completed' && (terminal.phased_reply !== 1 || !terminal.final_text?.trim())) {
             terminal = { ...terminal, state: 'failed', result_unknown: true, error: '节点未确认完整答复，结果待核实' };
           }
+          const shared = {
+            turnId, resumed: terminal.resumed ?? wasResumed, toolsAdmitted,
+            ...(terminal.exit_code !== undefined ? { exitCode: terminal.exit_code } : {}),
+            ...(reportedUsage ? { usage: reportedUsage } : {}),
+          };
           const outcome = terminal.state === 'completed'
             ? (() => {
               const finalText = terminal.final_text ?? lastDraft;
               return {
-                ok: true as const,
-                replied: finalText.trim() !== '',
-                finalText,
-                turnId,
-                initSeen: terminal.init_seen ?? true,
-                resumed: terminal.resumed ?? wasResumed,
-                toolsAdmitted,
-                ...(terminal.exit_code !== undefined ? { exitCode: terminal.exit_code } : {}),
-                confirmed: terminal.confirmed,
-                version: terminal.executor_version ?? undefined,
+                ok: true as const, replied: finalText.trim() !== '', finalText, initSeen: terminal.init_seen ?? true, ...shared,
+                confirmed: terminal.confirmed, version: terminal.executor_version ?? undefined,
                 ...(terminal.session_ref ? { sessionRef: terminal.session_ref } : {}),
                 ...(typeof terminal.context_tokens === 'number' ? { contextTokens: terminal.context_tokens } : {}),
-                ...(reportedUsage ? { usage: reportedUsage } : {}),
               };
             })()
             : terminal.state === 'interrupted'
               ? {
-                ok: false as const,
-                replied: false as const,
+                ok: false as const, replied: false as const, initSeen: terminal.init_seen ?? lastInitSeen, ...shared,
                 ...(terminal.exit_observed ? { interrupted: true as const } : { outcomeUnknown: true as const }),
-                turnId,
-                initSeen: terminal.init_seen ?? lastInitSeen,
-                resumed: terminal.resumed ?? wasResumed,
-                toolsAdmitted,
-                ...(terminal.exit_code !== undefined ? { exitCode: terminal.exit_code } : {}),
-                ...(reportedUsage ? { usage: reportedUsage } : {}),
                 error: terminal.exit_observed ? terminal.error ?? '托管回合已中断' : '未核实托管执行器已退出，回合结果待核实',
               }
               : {
-                ok: false as const,
-                replied: false as const,
-                turnId,
-                initSeen: terminal.init_seen ?? lastInitSeen,
-                resumed: terminal.resumed ?? wasResumed,
-                toolsAdmitted,
-                ...(terminal.exit_code !== undefined ? { exitCode: terminal.exit_code } : {}),
-                ...(reportedUsage ? { usage: reportedUsage } : {}),
+                ok: false as const, replied: false as const, initSeen: terminal.init_seen ?? lastInitSeen, ...shared,
                 ...(terminal.result_unknown ? { outcomeUnknown: true as const } : {}),
                 ...(terminal.quota_tool_activity !== undefined ? { errorKind: 'quota' as const, toolActivity: terminal.quota_tool_activity }
                   : terminal.error_kind ? { errorKind: terminal.error_kind } : {}),
@@ -683,8 +729,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               };
           active.terminalLocked = true;
           if (terminal.state !== 'interrupted' || terminal.exit_observed) active.exitVerified = true;
-          leadTurnAuth.revokeTurn(turnId);
-          pendingCredentials.delete(turnId);
+          snapshotAndRevoke(turnId);
           if (seqTracker.hasGap()) {
             const catchUpMs = Math.min(TERMINAL_GAP_CATCHUP_MS, commandTimeout(TERMINAL_GAP_CATCHUP_MS), Math.floor(bounds() - performance.now()));
             let flushMeta: NodeLeadTurnStatusResult = terminal;
@@ -742,9 +787,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               const entry = active.steers.get(settled.request_id);
               if (entry && !entry.settled) {
                 entry.settled = true;
-                if (settled.status === 'accepted') {
-                  leadTurnAuth.attachMessages(active.turnId, entry.messageIds);
-                }
+                if (settled.status === 'accepted') leadTurnAuth.attachMessages(active.turnId, entry.messageIds);
               }
             }
             args.onSteerOutcomes?.(status.steer_outcomes);
@@ -755,15 +798,10 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             lastDraft = status.draft;
             args.onDraft(lastDraft);
           }
-
-          if (status.state === 'completed' || status.state === 'interrupted' || status.state === 'failed') {
-            return await settleTerminal(status);
-          }
+          if (status.state === 'completed' || status.state === 'interrupted' || status.state === 'failed') return await settleTerminal(status);
           runningReplies = sawNewEvents ? 1 : Math.min(runningReplies + 1, 3);
           const interval = Math.min(pollIntervalMs * runningReplies, commandTimeout(15_000), deadline - performance.now());
-          await timers.setTimeout(Math.max(0, interval), undefined, {
-            signal: AbortSignal.any([wake, active.cancel.signal]),
-          }).catch(() => {});
+          await timers.setTimeout(Math.max(0, interval), undefined, { signal: AbortSignal.any([wake, active.cancel.signal]) }).catch(() => {});
           if (wake.aborted) runningReplies = 0;
         }
 
@@ -779,13 +817,9 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           if (seqTracker.hasGap()) deliverEvents(lastStopUpdate, true);
           const interrupted = status?.state === 'interrupted' && status.exit_observed === true;
           return {
-            ok: false,
-            replied: false,
+            ok: false, replied: false, turnId, toolsAdmitted,
             ...(interrupted ? { interrupted: true, exitCode: status.exit_code } : { outcomeUnknown: true }),
-            turnId,
-            initSeen: status?.init_seen ?? lastInitSeen,
-            resumed: status?.resumed ?? wasResumed,
-            toolsAdmitted,
+            initSeen: status?.init_seen ?? lastInitSeen, resumed: status?.resumed ?? wasResumed,
             ...(reportedUsage ? { usage: reportedUsage } : {}),
             error: interrupted ? '托管回合已中断' : '未核实托管回合已停止，回合结果待核实',
           };
@@ -795,28 +829,20 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         if (graceExpired) await stopTurn(args.projectId, args.leadId);
         else if (sameMachine(active)) {
           // Preserve the one-shot timeout command. It never creates a retry window.
-          leadTurnAuth.revokeTurn(turnId);
-          pendingCredentials.delete(turnId);
+          snapshotAndRevoke(turnId);
           await nodes.send(active.machineId, { kind: 'lead_turn_stop', turn_id: turnId },
             commandTimeout(STOP_REQUEST_MS), () => sameMachine(active)).catch(() => {});
         }
         return {
-          ok: false,
-          replied: false,
-          outcomeUnknown: true,
-          turnId,
-          initSeen: lastInitSeen,
-          resumed: wasResumed,
-          toolsAdmitted,
-          ...(reportedUsage ? { usage: reportedUsage } : {}),
+          ok: false, replied: false, outcomeUnknown: true, turnId, initSeen: lastInitSeen, resumed: wasResumed,
+          toolsAdmitted, ...(reportedUsage ? { usage: reportedUsage } : {}),
           error: graceExpired ? '托管回合失联超过宽限期，回合结果待核实' : '托管回合超时，回合结果待核实',
         };
       } catch (error) {
         await stopTurn(args.projectId, args.leadId);
         throw error;
       } finally {
-        leadTurnAuth.revokeTurn(turnId);
-        pendingCredentials.delete(turnId);
+        snapshotAndRevoke(turnId);
         if (activeTurns.get(key)?.turnId === turnId) activeTurns.delete(key);
         if (active.stopping && !active.exitVerified && (await active.stopping) !== 'accepted') stops.defer(active);
       }
@@ -837,17 +863,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     }
   }
 
-  return {
-    runner,
-    shouldHandle,
-    credentialForTurn,
-    readTurnOutput,
-    recordStop,
-    onNodePoll,
-    stopTurn,
-    steerTurn,
-    activeCount: (): number => activeTurns.size,
-  };
+  return { runner, shouldHandle, credentialForTurn, readTurnOutput, recordStop, onNodePoll, stopTurn, steerTurn, activeCount: (): number => activeTurns.size };
 }
 
 export type RemoteLeadTurns = ReturnType<typeof createRemoteLeadTurns>;

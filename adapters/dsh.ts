@@ -6,7 +6,8 @@ import type { Adapter, AmbientPolicy, Launch, ModelInfo, NormalizedEvent, Readin
 import { addUsage } from './usage.ts';
 import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
-import { dshCredential, dshProvider } from './dsh-provider.ts';
+import { dshManagedLeadDrivers } from './dsh-lead.ts';
+import { dshCredential } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
@@ -480,7 +481,9 @@ export const dshAdapter: Adapter = {
   // SDK has no per-turn cancellation, and headless exits after each task.
   // See tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json.
   roles: { worker: true, review: true, lead: false, sideAsk: false },
-  leadAccess: { readonlyEnforcement: 'none', controllerSupported: false },
+  // No live routes or production qualification. The isolated harness binds its own relay.
+  ...dshManagedLeadDrivers(),
+  leadAccess: { readonlyEnforcement: 'tool_sandbox', controllerSupported: false },
   get canRoute() { return this.roles.lead && this.lead != null; },
   tierFileName: 'tier.patch.yml',
   routerSteer: {
@@ -507,7 +510,6 @@ export const dshAdapter: Adapter = {
   },
   // An account of dsh is a line and its key, which the round reads from its environment.
   credential: dshCredential,
-  provider: dshProvider,
   accountLogin: ['provider'],
   // guess: no `dsh --version` has been recorded on the machines this was written on, and
   // dsh's command name is the only thing known for certain. A machine that runs it reports
