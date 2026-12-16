@@ -255,7 +255,7 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
       await join.focus();
       await expect(join).toBeFocused();
       expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
-      await sessionA.page.screenshot({ path: `desktop-frames/${width}-${theme}.png`, animations: 'disabled' });
+      await sessionA.page.screenshot({ path: test.info().outputPath(`compute-desktop-${theme}-${width}-${height}.png`), animations: 'disabled' });
     }
   }
   await sessionA.page.setViewportSize(DESK);

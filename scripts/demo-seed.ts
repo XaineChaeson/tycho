@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { BackupSpace } from '../shared/storage-space.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
+import { USAGE_TASK_PAGE_SIZE } from '../shared/usage.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { captureConsoleIndexes, completeDemoSnapshots } from './demo-snapshots.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
@@ -211,6 +213,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
         text: s('昨天散步了半小时。', 'Yesterday I walked for half an hour.'),
       });
       ledger.takeNextTurn(p3);
+      // Reopening the old topic must show one confirmed answer under the same reply key.
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。', 'You walked for half an hour yesterday.') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。已记入', 'You walked for half an hour yesterday. I added it') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: true,
+        text: s('昨天散步了半小时。已记入本周的活动记录。', 'You walked for half an hour yesterday. I added it to your weekly activity log.') });
       ledger.finishMessage(yesterday.id, 'processed');
       ledger.newTopic(p3, USER);
       const wellnessMsg = ledger.receiveMessage({
@@ -286,6 +295,28 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     }, `task ${taskId} launched`).catch(error => {
       const task = ledger.getTask(taskId);
       throw new Error(`Demo task "${task.title}" did not launch (state=${task.state}, reason=${task.reason})`, { cause: error });
+    });
+
+    // Keep settlement notices out of the walkthrough project’s owner queue.
+    const history: string[] = [];
+    ledger.transaction(() => {
+      for (let i = 1; i <= USAGE_TASK_PAGE_SIZE + 1; i++) {
+        const title = s('核对回调延迟 · 第 ' + i + ' 批', 'Check callback latency · batch ' + i);
+        const goal = s('核对本批回调的耗时分布。', 'Check latency across this batch of callbacks.');
+        const summary = s('已核对本批回调，未发现超时。', 'No timeouts in this batch.');
+        const task = ledger.createTask({ projectId: p2, title, goal, acceptance: summary, loginId: primaryLogin.id }, USER);
+        ledger.queueTask(task.id, USER);
+        const run = ledger.createRun(task.id, {
+          machine: ledger.getMachine(gpuMachine.id)!, login: primaryLogin, expectedRevision: task.revision,
+          snapshot: { brief: goal, tier: 'standard', tier_value: allTiers.standard, timeout_ms: 60_000 },
+        }, USER);
+        ledger.markRunRunning(run.id);
+        ledger.settleRun(run.id, 0, { status: 'done', summary, artifacts: [] }, {
+          usage: [{ inputTokens: 120 * i, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 }],
+        });
+        ledger.acceptTask(task.id, summary, USER);
+        history.push(task.id);
+      }
     });
 
     const work = ledger.createTask({
@@ -695,7 +726,6 @@ status: draft
 
     const from30d = new Date(nowDate.getTime() - 30 * 86400_000).toISOString();
     const toNow = nowDate.toISOString();
-    const tzOffset = nowDate.getTimezoneOffset();
 
     // Feed the same account and executor projections as a live Console. The demo key is synthetic.
     const {account} = service.accounts.put({ name: 'Demo Codex', executor: 'codex', credential: 'demo-only',
@@ -761,7 +791,10 @@ status: draft
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
       text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft.")
-        + s(`\n\n打开[压测结果](tycho-file://${file.id})，按 Esc 回到原处。`, `\n\nOpen the [load test results](tycho-file://${file.id}) and press Esc to return to this message.`),
+        + s(`\n\n打开[压测结果](tycho-file://${file.id})，按 Esc 回到原处。`, `\n\nOpen the [load test results](tycho-file://${file.id}) and press Esc to return to this message.`)
+        + s('\n\n首次重试等待 \\(d_1\\)，第二次翻倍。发送「重试公式」查看总和。\n',
+            '\n\nThe first retry waits \\(d_1\\). The second doubles the delay. Send “Retry formula” to see the sum.\n')
+        + '\\[d_2=2d_1\\]',
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 
@@ -774,7 +807,7 @@ status: draft
       }, USER);
       ledger.queueTask(followup.id, USER);
       ledger.scheduleWake(followup.id, new Date(nowDate.getTime() + 60 * 60_000), USER,
-        s('等灰度部署积累一小时样本。', 'Collect one hour of canary traffic.'));
+        s('等灰度流量积累一小时后复查重试率', 'Recheck retries after an hour of canary traffic'));
     });
 
     // Give the quota popover a real cooldown without inventing a usage window.
@@ -799,11 +832,11 @@ status: draft
     ledger.setProjectRouter(p2, inherited.id, null, USER);
     ledger.updateLead(clusterScheduleLead.id, { placement_mode: 'machine', placement_machines: [gpuMachine.id] }, USER);
     ledger.setProjectPlacement(p2, { placement_mode: 'machine', placement_machines: [gpuMachine.id, macMachine.id] }, USER);
-    await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, tzOffset);
+    await captureConsoleIndexes(seedMap, apiGet, [p1, p2, p3], demoVault.id, from30d, toNow, [primaryLogin.id, secondaryLogin.id, account.id]);
     // Dynamically snapshot EVERY task (including auto-spawned independent review tasks!) and ALL their runs
     const tasksListing = seedMap['/api/tasks?top=1'] as { tasks?: { id: string }[]; children?: { id: string }[] } | undefined;
     const allTaskIds = new Set<string>([
-      work.id, readyTask.id, doneTask.id, runTask.id, askTask.id,
+      ...history, work.id, readyTask.id, doneTask.id, runTask.id, askTask.id,
       ...(tasksListing?.tasks ?? []).map((t) => t.id),
       ...(tasksListing?.children ?? []).map((t) => t.id),
     ]);
@@ -833,6 +866,12 @@ status: draft
       }
     }
 
+    // Disk facts belong to the scene, never to the machine building the site.
+    seedMap['/api/backup/space'] = {
+      at: Date.now(), volumes: [{ roles: ['ledger', 'upgrade'], available: 8 * 1024 ** 3, reserved: 512 * 1024 ** 2, inodes: null }],
+      counts: { daily: 0, upgrade: 2, migration: 1, rollback: 0 },
+      allocated: 768 * 1024 ** 2, shared: 1, incomplete: false, rollback: 'unknown', reclaimable: null,
+    } satisfies BackupSpace;
     await completeDemoSnapshots(seedMap, apiGet, [p1, p2, p3], reqMsg.id, demoVault.id, RELEASE_VERSION, lang);
     // Sample options come from the demo login. Never infer confirmation or billing capability.
     const models=Object.values(secondaryLogin.tiers).flatMap(tier=>{

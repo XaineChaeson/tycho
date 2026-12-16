@@ -1,7 +1,15 @@
-// Completed resumable work stays in history and its last run stops the clock.
+// A parent keeps the expandable entry for its children. Completed resumable work stays in history and its last run stops the clock.
 import { expect, test } from 'vitest';
+import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import type { Task } from '@/lib/types';
 import { taskElapsed, taskGroup } from '../task-presentation';
+
+test('an expandable parent groups pending replies without adding another owner decision', () => {
+  const parent = { state: 'waiting_person', summary: { leaf: false, dot: 'waiting_person', counts: {}, text: '' } } as Task;
+  expect(taskGroup(parent)).toBe('attention');
+  expect(taskNeedsOwnerAttention(parent)).toBe(false);
+  expect(taskGroup({ ...parent, state: 'held', hold_kind: 'technical_blocked', summary: { ...parent.summary!, dot: 'held' } })).toBe('active');
+});
 
 test('groups tasks by action and records elapsed time only from actual runs', () => {
   const task = { state: 'done', resumable: true, run_spans: [{

@@ -151,10 +151,10 @@ export function RouterActivity({
         : t('v1.chat.activeRetrying', { attempt: retrying.attempt, max: retrying.maxRetries ?? '?' }))
       : currentTitle
         ? t('v1.chat.activeTitle', { title: currentTitle })
-        : activeProgress
-          ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
-          : replying
-            ? t('v1.chat.activeReply')
+        : replying
+          ? t('v1.chat.activeReply')
+          : activeProgress
+            ? t('v1.chat.activeProgress', { text: activeProgress.text ?? activeProgress.name ?? t('tsk.site.progressFallback') })
             : t('v1.chat.activeWait');
 
   const line = (
@@ -188,7 +188,7 @@ export function RouterActivity({
                   )}
                   <ToolOutputLoaderContext.Provider value={outputLoader}>
                     <ToolSupplement.Provider value={trace.supplement}>
-                      <SiteRows site={effectiveSite} id={messageId} />
+                      <SiteRows ended={false} site={effectiveSite} id={messageId} />
                     </ToolSupplement.Provider>
                   </ToolOutputLoaderContext.Provider>
                   {query.isSuccess && !trace.denied && !effectiveSite.rows.length && !processError && (

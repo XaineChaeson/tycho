@@ -444,3 +444,56 @@ test('Worker Run freezes only the matching input, renders the selected tier and 
   assert.deepEqual(run.inputs, [{ id: first, text: '先做这条' }]);
   assert.deepEqual(ledger.workerBatch(task.id).inputs, [{ id: next, text: '换回默认' }]);
 });
+
+test('managed Host uses its own command and account with no node and after retirement', async t => {
+  const s = stage(t, {});
+  const service = await s.start({ reportedExecutors: () => null }, {
+    logins: { shared: { id: 'shared', name: 'shared', executor: 'claude', tiers } },
+    credentials: { shared: 'fixture-token' },
+    settings: { 'router.account': 'shared', 'router.tier': 'standard', 'router.cli': process.execPath },
+  });
+  const { ledger } = service;
+  const project = s.project(service);
+  const lead = ledger.createLead(project, { name: '资料', charter: '整理' }, USER);
+  const signed = await signIn(service);
+  const url = signed.base + '/api/projects/' + project + '/chat-model';
+  const headers = { Cookie: signed.cookie, Origin: signed.base, 'Content-Type': 'application/json' };
+  const get = async (path = '') => (await (await fetch(url + path, { headers })).json()) as import('../shared/router-model.ts').RouterModelView;
+  await s.greet(service);
+  assert.equal(ledger.hostMachine(), undefined);
+  for (const scope of [null, lead.id]) {
+    const path = scope ? '?lead=' + scope : '';
+    ledger.noteModels('shared', models, new Date().toISOString());
+    const view = await get(path);
+    assert.equal(view.problem, null);
+    assert.deepEqual(view.groups?.[0]?.models, models);
+    const selection = { executor: 'claude', ...choice };
+    const put = () => fetch(url + path, { headers, method: 'PUT',
+      body: JSON.stringify({ topic: view.topic, expected_model_version: 0, selection }) });
+    assert.equal((await put()).status, 200);
+    assert.equal((await put()).status, 409);
+    const message = ledger.receiveMessage({ channel: 'console', actor: 'console', externalId: 'host-' + scope,
+      text: '核对', projectId: project, leadId: scope });
+    service.session.kick();
+    await until(() => ledger.getMessage(message.id).state === 'processed', '主机使用托管登录');
+    const receipt = ledger.routerReceipts([message.id]).get(message.id)!;
+    assert.deepEqual(receipt.requested, choice);
+    assert.deepEqual(receipt.confirmed, {});
+    assert.equal(receipt.version, undefined);
+    const argv = readFileSync(join(s.dataDir, 'fake.log'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(x => x.argv).at(-1).argv;
+    const settings = JSON.parse(readFileSync(argv[argv.indexOf('--settings') + 1], 'utf8'));
+    assert.equal(settings.model, choice.model);
+    assert.equal(settings.effortLevel, choice.effort);
+    if (!scope) {
+      ledger.joinMachine({ id: 'old', nodeId: 'old', host: 'old', platform: 'linux', tokenHash: 'test',
+        ephemeral: false, source: null, local: true }, USER);
+      ledger.leaveMachine('old', 'leave', USER);
+      assert.equal(ledger.hostMachine(), undefined);
+      assert.equal(ledger.hostMachineUid(), null);
+    }
+  }
+  ledger.setProjectLogins(project, [], USER);
+  assert.equal((await get()).issue, 'chat.issue.grant');
+  assert.deepEqual((await get()).groups, []);
+});

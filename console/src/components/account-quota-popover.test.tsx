@@ -328,6 +328,7 @@ test('aggregates multi-machine local authorizations into one logical entry and r
             },
           },
         ],
+        login_groups: [['ml-kr-gem', 'ml-win-gem']],
         login_telemetry: {
           'ml-kr-gem': { five_hour_tokens: 45_000, five_hour_runs: 2, day_tokens: 120_000, day_runs: 5, last_at: new Date().toISOString() },
           'ml-win-gem': { five_hour_tokens: 15_000, five_hour_runs: 1, day_tokens: 30_000, day_runs: 2, last_at: new Date().toISOString() },

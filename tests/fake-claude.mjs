@@ -285,22 +285,30 @@ function turn(text) {
   if (text.includes('长回合') || text.includes('不理会')) {
     // A browser can let this turn finish only after the reader and the image decoder are ready.
     const release = process.env.FAKE_CLAUDE_RELEASE_TURN;
+    const formula = release && text.includes('演算振幅');
+    const start = '首先计算过去 20 日平均振幅，记日振幅为 \\(x_t\\)。\n\\[Amp20=';
+    const end = '\\frac{1}{20}(x_1+x_2+\\cdots+x_{19}+x_{20})=0.05\\sum_{t=1}^{20}\\left(\\frac{High_t}{Low_t}-1\\right)\\]';
     let needsDelta = Boolean(release && text.includes('等待首段'));
     const firstDelta = () => {
       if (!needsDelta) return;
       needsDelta = false;
-      delta('开始做');
+      delta(formula ? end : '开始做');
     };
     if (release && text.includes('长回合')) {
       const watcher = watch(dirname(release), (_, name) => {
         if (name === 'first-delta') firstDelta();
         if (name !== basename(release)) return;
         watcher.close();
-        result('采样图已核对，交接记录已更新。');
+        result(formula
+          ? start + end + '\n\n错误示例 \\(\\frac{\\)。这是典型的**条件排序**（Conditional Sort）应用。\n\n| 指标 | 样本 |\n| --- | --- |\n| 振幅 | 20 日 |'
+          : '采样图已核对，交接记录已更新。');
       });
       if (needsDelta && existsSync(join(dirname(release), 'first-delta'))) firstDelta();
     }
-    if (!release || !text.includes('等待首段')) delta('开始做');
+    if (formula) {
+      needsDelta = true;
+      delta(start);
+    } else if (!release || !text.includes('等待首段')) delta('开始做');
     waiting = text.includes('长回合');
     ignoring = !waiting;
     return undefined;

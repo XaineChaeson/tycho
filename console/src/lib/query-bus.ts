@@ -2,7 +2,7 @@
 // Mutations declare which domain facts they changed instead of hand-coding scattered
 // `client.invalidateQueries(...)` lists that forget Overview, Sidebar, Decisions, or Accounts.
 import { desktopDeviceKey, desktopDevicesListQuery } from './desktop-device';
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import {
   accountsOnlyQuery,
   accountsQuery,
@@ -154,6 +154,20 @@ export function collectDomainQueryKeys(
     }
   }
   return out.filter((key, index) => !coveredByAnother(out, key, index));
+}
+
+// TanStack shares an unfinished first read on invalidation. A changed event between
+// cursor pages must replace that snapshot, even before anything has reached the cache.
+export function refreshLiveQueries(client: QueryClient, matches: (query: Query) => boolean): void {
+  void client.cancelQueries({
+    type: 'active', fetchStatus: 'fetching',
+    predicate: query => {
+      const [domain, name] = query.queryKey;
+      return query.state.data === undefined && matches(query)
+        && ((domain === PAGE && name === 'project-leads') || domain === approvalsQuery.queryKey[0]);
+    },
+  });
+  void client.invalidateQueries({ predicate: matches });
 }
 
 export async function invalidateDomains(

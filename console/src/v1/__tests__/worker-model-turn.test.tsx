@@ -20,7 +20,7 @@ function picker() {
 test('W0 queued task explicitly separates already-queued default round from next-input selection (closed and open)', async () => {
   const query = new QueryClient();
   let selection: unknown = null;
-  serve((call) => {
+  const { calls } = serve((call) => {
     if (call.path !== TASK_A_URL) return;
     if (call.method === 'PUT') selection = (call.body as { selection: unknown }).selection;
     return {
@@ -57,6 +57,10 @@ test('W0 queued task explicitly separates already-queued default round from next
   await user.click(picker());
   expect(await screen.findByText(/仅改选不会改动已排队轮次；当前轮次尚无补充输入，若在启动前发送首条补充，将按新选择执行/)).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'model-B' }));
+  expect(screen.getByRole('button', { name: 'high' })).toBeVisible();
+  expect(calls).toHaveLength(0);
+  await user.click(screen.getByRole('button', { name: '默认强度' }));
+  expect(calls).toHaveLength(1);
 
   await waitFor(() => expect(picker()).toHaveTextContent('claude · model-B'));
   const notice = screen.getByRole('status');
@@ -315,6 +319,8 @@ test('WP1 CAS expected_model_version: sends version on PUT and surfaces MODEL_SE
   selection = { executor: 'claude', model: 'model-B', effort: 'medium' };
 
   await user.click(screen.getByRole('button', { name: 'model-B' }));
+  expect(putBodies).toHaveLength(0);
+  await user.click(screen.getByRole('button', { name: '默认强度' }));
   await waitFor(() => expect(screen.getByText(/任务模型已在别处更新/)).toBeVisible());
   expect(putBodies[0]).toEqual({
     selection: { executor: 'claude', model: 'model-B' },

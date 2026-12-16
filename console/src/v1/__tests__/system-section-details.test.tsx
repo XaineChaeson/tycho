@@ -2,6 +2,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { open } from '@/test/harness';
+// Collect the lazy route before findBy starts its DOM clock on a cold transform.
+import '../system/index.tsx';
 
 test('overview prioritizes the failing object and discloses successful checks on demand', async () => {
   const {user} = open('#/system', call => {
@@ -49,4 +51,25 @@ test('a configured backup directory is editable at its bookmarked destination', 
   await user.type(field,'/archive');
   await user.click(screen.getByRole('button',{name:'保存'}));
   await waitFor(() => expect(calls).toContainEqual({path:'/api/settings/backup.dir',method:'PUT',body:{value:'/archive'}}));
+});
+
+test('backup preview is on demand, suppresses error details and can recover without triggering backup', async () => {
+  let samples = 0;
+  const { user, calls } = open('#/system/maintenance', call => {
+    if (call.path === '/api/backup/space') {
+      if (++samples === 1) throw new Error('secret path');
+      return { at: Date.now(), counts: { daily: 2, upgrade: 1, migration: 1, rollback: 0 }, shared: 1,
+        allocated: null, volumes: [], rollback: 'unknown', reclaimable: null, incomplete: true };
+    }
+    return undefined;
+  });
+  const check = await screen.findByRole('button', { name: '查看备份占用' });
+  expect(samples).toBe(0);
+  await user.click(check);
+  expect(await screen.findByText(/无法读取备份占用/)).toBeVisible();
+  expect(screen.queryByText(/secret path/)).toBeNull();
+  await user.click(check);
+  expect(await screen.findByText(/可释放上限未知/)).toBeVisible();
+  expect(screen.getByText(/当前回退集无法确认/)).toBeVisible();
+  expect(calls.filter(c => c.path === '/api/backup')).toHaveLength(0);
 });

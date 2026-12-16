@@ -29,6 +29,15 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 ## A node went away
 
+Under Accounts & Machines → Machine nodes, select **Show first** to reach the first warning. Expand the capacity line for the sample time, reservation and volumes. Leads can use `list_machines` for machines their project may use.
+
+In the offline demo, compare the GPU machine’s low disk space with the Mac’s exhausted output budget. The readings are simulated.
+
+- With 68 MiB available on the output disk and 113 MiB reserved per round, check the disk or switch machines even if the output budget covers six rounds. Existing reservations may consume further space. Available bytes exclude system reserves. Zero free inodes prevents file creation.
+- If the disk has room but the budget cannot fit another round, wait for uploads and check legacy output and reservations. Keep output of unknown origin.
+- Check directory traversal, read and write access for the node service user. Check read-only mounts and user quotas separately. For an unknown workspace lock owner, preserve the lock and lease and verify the original process and run.
+- Wait for a new inventory after a disconnect or stale reading. Older nodes may report only the budget.
+
 Check **Machine Nodes** or **Compute Pools** for connectivity, version, active runs and pending output. Let the host reconcile an uncertain run before reassigning it. Open the blocked task or inspect the node’s retained files for unknown output. Preserve the matching report and run evidence while investigating.
 
 The full self-check in System Overview distinguishes enrollment history, live node connections and probes recorded since the service started. Reconnect a previously enrolled offline node when you need it. An online node can still have no probe result. An on-demand pool keeps a login for each trusted executor and can remain empty while idle.
@@ -37,6 +46,12 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
+An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Only a valid report with zero available runs indicates insufficient space for one reservation. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
+
+For a node upgrade wait, compare each machine’s report with the host version. Check missing reports on the original node. If command receipt or independent supervision is unverified, keep the run directory, check the original receipt and wait for the run to finish. Do not resend while delivery is uncertain. If automatic updates are off or failed, verify the installation and release package. Refreshing reads the report only. If registration or access changed, return to the task. Confirm dispatch separately after versions match.
+
+Check Live Threads in Chat and open the task title for details. A scheduled wake still depends on available machines and accounts. Resume a manual pause explicitly. If a machine goes offline, let the system verify the previous run. Check the original run before acting on an unverified receipt. Technical issues and recovery waits alone stay out of owner requests. Check Inbox for decisions, questions and acceptance. Each open decision appears once.
+
 The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.
 
 ## Layered diagnostics and authorized repair
@@ -44,7 +59,7 @@ The task card in the chat sidebar and its detail view show the dispatch reason, 
 When a task is blocked, the Host separates causes into four explicit layers rather than lumping unrelated failures together:
 
 1. **Policy or dispatch (`policy_or_dispatch_error`)**: a paused project, missing grant, or no eligible login. Executor repair actions stay hidden.
-2. **Repository source (`source_error`)**: git clone/fetch failures are sanitized and classified into `launch` (git cannot spawn), `timeout`, `exit` (non-zero exit code), and `unknown` (signal or other failure). Empty git output never guesses missing repository permissions, and source errors never trigger executor install cards.
+2. **Repository source (`source_error`)**: git clone/fetch failures are sanitized and classified into `launch` (git cannot spawn), `timeout`, `exit` (non-zero exit code), and `unknown` (signal or other failure). Empty git output never guesses missing repository permissions, and source errors never trigger executor install cards. Blocked managed-worktree locks and leases also converge within bounded retries and report sanitized categories—`no_space`, `file_size_limit`, `read_only_fs`, `hardlink_unsupported`, `permission_denied`, `io_error`, `empty_lock`, `corrupt_lock` (including malformed `managed` or out-of-range timestamps), `non_regular_lock`, `read_error`, or `unknown_holder` (including live legacy metadata locks without process start identity)—without guessing permission issues from `EROFS`/`EIO`/`EBUSY`, read errors, full disks or unverified PIDs; confirm no watch or `git worktree` process is active on the node before manually clearing a pre-existing broken lock. If the metadata lock wait expires, `deadline` identifies where the wait ended (before takeover, after the published lock changed, or on retry). Only observed guard contention yields `guard_busy`. Leave the lock in place and try again later. If the final read fails, check the reported read error first.
 3. **Executor environment (`executor_env_error`)**: node probes distinguish a genuinely missing CLI from missing runtime libraries (such as Windows `0xc0000135`), permission errors, probe timeouts, corrupted version outputs, or desktop-app-only installs (Windows standalone `.exe` targets also verify PE32+ console subsystem headers).
 4. **Authentication (`auth_error`)**: directs you to re-authorize the affected account or machine login.
 

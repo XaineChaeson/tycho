@@ -2,15 +2,46 @@
 // clean left-aligned title + right-aligned metadata (Agent, Executor/Login, Machine, Status/Duration),
 // inline streaming tool-call expansion, and native `<dialog>` write gates.
 import { AlertTriangle, GitPullRequest, Pause, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
+import { useWakeBoundary } from '../work/use-wake-boundary';
 import { ProjectMark } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { isBareUlid, V1Badge, V1Empty } from '../primitives.tsx';
 import { ExecutionTaskRow, TaskQuickActionDialog, useTaskQuickAction } from '../work/execution-shared';
 import { useTaskHierarchy, useToggleSet, VirtualFlowRows } from '../work/task-hierarchy';
+
+function focusViewTab(page: Element | null) {
+  if (page?.isConnected && document.activeElement === document.body) {
+    page.querySelector<HTMLElement>('[data-slot="v1-topbar"] [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+}
+
+// A focused action can leave the virtual window even after the dialog has closed.
+function trackAction(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (document.activeElement !== button) return;
+    const list = button.closest<HTMLElement>('[data-slot="v1-dispatch-list"]');
+    const page = list?.closest('[data-slot="v1-dispatch-page"]');
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body) return;
+      if (list?.isConnected) list.focus({ preventScroll: true });
+      else focusViewTab(page ?? null);
+    });
+  };
+}
+
+function inListViewport(list: HTMLElement) {
+  const bounds = list.getBoundingClientRect();
+  const top = list.firstElementChild?.getBoundingClientRect().bottom ?? bounds.top;
+  return (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect();
+    return rect.top >= top && rect.bottom <= bounds.bottom;
+  };
+}
 
 function displayLoginOf(task: Task, fallbackLabel: string): string | null {
   const raw = task.assignment?.login_name ?? task.latest_run?.login_name ?? task.login_name ?? null;
@@ -43,8 +74,34 @@ export function DispatchTaskList({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedIds, toggleExpand] = useToggleSet();
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const quickAction = useTaskQuickAction(undefined, undefined, undefined, { revoked, scopeKey });
+  const quickAction = useTaskQuickAction(undefined, undefined, undefined, { revoked: revoked || !tasks.length, scopeKey });
+  const origin = useRef<{ button: HTMLButtonElement; scopeKey?: string } | null>(null);
+  useLayoutEffect(() => {
+    const list = scrollRef.current;
+    if (!list) return;
+    const page = list.closest('[data-slot="v1-dispatch-page"]');
+    if (quickAction.confirmAction) {
+      // A filter or access change can replace the entire list with an empty/error state.
+      return () => queueMicrotask(() => {
+        if (!list.isConnected) focusViewTab(page);
+      });
+    }
+    const source = origin.current;
+    origin.current = null;
+    if (!source || document.activeElement !== document.body) return;
+    if (revoked || source.scopeKey !== scopeKey || !tasks.length) {
+      focusViewTab(page);
+      return;
+    }
+    // The button is keyed by both task and action. Never look up a row by index or title.
+    const { button } = source;
+    if (list.contains(button) && !button.disabled && inListViewport(list)(button)) {
+      button.focus({ preventScroll: true });
+    }
+    if (document.activeElement === document.body) list.focus({ preventScroll: true });
+  }, [quickAction.confirmAction, revoked, scopeKey, tasks.length]);
 
+  useWakeBoundary(tasks);
   const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
   useEffect(() => {
     if (!hasRunning) return undefined;
@@ -95,7 +152,12 @@ export function DispatchTaskList({
         nowMs={nowMs}
         onToggleExpand={() => toggleExpand(task.id)}
         onSelect={() => onSelectTask(task.id)}
-        onRequestAction={quickAction.requestAction}
+        actionRef={trackAction}
+        onRequestAction={(item, action, button) => {
+          if (revoked) return;
+          origin.current = { button, scopeKey };
+          quickAction.requestAction(item, action);
+        }}
         badges={(
           <>
             {task.review_of_json ? (
@@ -118,7 +180,7 @@ export function DispatchTaskList({
             ) : null}
             {/* i18n-ignore */}
             {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
-              <V1Badge tone="failed" title={task.reason}>
+              <V1Badge tone="failed">
                 <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.dispatch.breakerBadge')}</span>
               </V1Badge>
@@ -179,7 +241,20 @@ export function DispatchTaskList({
       <div
         ref={scrollRef}
         data-slot="v1-dispatch-list"
-        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+        role="region"
+        aria-label={t('v1.dispatch.viewList')}
+        tabIndex={-1}
+        onKeyDown={event => {
+          const list = event.currentTarget;
+          if (event.target !== list || event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+          // Native Tab would scroll back to the first overscan row above the viewport.
+          const buttons = list.querySelectorAll<HTMLButtonElement>('[data-slot="v1-dispatch-row"] button:enabled');
+          const first = Array.from(buttons).find(inListViewport(list));
+          if (!first) return;
+          first.focus({ preventScroll: true });
+          if (document.activeElement === first) event.preventDefault();
+        }}
+        className="min-h-0 flex-1 scroll-pt-[26px] overflow-y-auto [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
       >
         {/* Minimal 26px sticky column header aligned with row cell padding and scrollMargin: 26 */}
         <div

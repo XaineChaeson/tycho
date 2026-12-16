@@ -343,6 +343,7 @@ export function createLeadPublicTracker(options: {
   return {
     stats: () => ({ nativeTools: nativeTools.size, tychoTools: tychoTools.size }),
     ingest(events, rawLine) {
+      if (rawLine?.type === 'stream_event' && rawLine.channel === 'final_draft') return [];
       const out: SanitizedLeadEvent[] = [];
       for (const event of events) {
         if (event.kind === 'tool.start') {

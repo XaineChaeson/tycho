@@ -184,7 +184,7 @@ const RUN_EXECUTOR = `run.executor`;
 // round of work. A row whose project's deletion took the round or context it pointed at is a
 // unit of its own, kept with the source and the login it ran as (`project_dropped`), so its
 // figures, its count, its duration and whether it ever reported a figure all stay.
-const unitsSql = (check: string) => `
+const runUnitsSql = (check: string) => `
   SELECT 'run' AS source, run.id AS unit, run.ended_at AS at, task.project_id AS project_id, task.id AS task_id,
          ${RUN_ROLE} AS role_id, run.role_name AS role_name, ${RUN_TIER} AS tier,
          run.login_id AS login_id, run.login_name AS login_name, ${RUN_EXECUTOR} AS executor,
@@ -193,7 +193,9 @@ const unitsSql = (check: string) => `
          0 AS project_dropped
     FROM run JOIN task ON task.id = run.task_id
    WHERE run.state = 'ended' AND run.ended_at >= ?1 AND run.ended_at < ?2 AND ${check}
-     AND (run.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM usage WHERE usage.run_id = run.id))
+     AND (run.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM usage WHERE usage.run_id = run.id))`;
+
+const unitsSql = (check: string) => `${runUnitsSql(check)}
   UNION ALL
   SELECT 'router', usage.context_id || '@' || usage.at, usage.at, router_context.project_id, NULL, NULL, NULL, NULL,
          router_context.login_id, router_context.login_name, COALESCE(json_extract(router_context.launch_json, '$.executor'), 'claude'), 0, 0, 0
@@ -229,12 +231,7 @@ type RawUsageCell = Omit<UsageCell, 'project_dropped'> & { project_dropped: numb
 const withBoolean = <T extends { project_dropped: number }>(row: T): Omit<T, 'project_dropped'> & { project_dropped: boolean } =>
   ({ ...row, project_dropped: row.project_dropped !== 0 });
 
-export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable = false): UsageReport {
-  // The Worker checks cancellation as SQLite visits rows, including during aggregation.
-  const check = cancellable ? 'perf_check()' : '1';
-  const unitsQuery = unitsSql(check);
-  // ?1 and ?2 are the range, ?3 the reader's offset as SQLite's date() takes it.
-  const params = [query.from, query.to, `${query.tzOffsetMinutes >= 0 ? '+' : ''}${Math.trunc(query.tzOffsetMinutes)} minutes`];
+function usageScope(query: UsageQuery) {
   const filters: string[] = [];
   if (query.projectId) filters.push(query.projectId);
   if (query.loginIds?.length) filters.push(JSON.stringify(query.loginIds));
@@ -244,6 +241,33 @@ export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable 
     if (query.loginIds?.length) terms.push(` AND ${login} IN (SELECT value FROM json_each(?${first}))`);
     return terms.join('');
   }
+  return { filters, scope };
+}
+
+const TASK_ORDER = 'input + output + cache_read + cache_write DESC, rounds DESC, task_id ASC';
+
+export function taskRanking(query: UsageQuery, check: string, detail = true) {
+  const coverage = detail ? `,
+             COUNT(DISTINCT CASE WHEN units.without_usage THEN units.unit END) AS without_usage,
+             COUNT(usage.list_cost_usd) AS priced` : '';
+  const { filters, scope } = usageScope(query);
+  return {
+    params: [query.from, query.to, ...filters],
+    sql: `WITH units AS (${runUnitsSql(check)})
+      SELECT units.task_id, task.title, units.project_id, COUNT(DISTINCT units.unit) AS rounds, ${FIGURES}${coverage}
+        FROM units JOIN task ON task.id = units.task_id LEFT JOIN usage ON usage.run_id = units.unit
+       WHERE ${check}${scope('units.project_id', 'units.login_id', 3)}
+       GROUP BY units.task_id ORDER BY ${TASK_ORDER}${detail ? '' : ` LIMIT ${TOP_TASKS}`}`,
+  };
+}
+
+export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable = false): UsageReport {
+  // The Worker checks cancellation as SQLite visits rows, including during aggregation.
+  const check = cancellable ? 'perf_check()' : '1';
+  const unitsQuery = unitsSql(check);
+  // ?1 and ?2 are the range, ?3 the reader's offset as SQLite's date() takes it.
+  const params = [query.from, query.to, `${query.tzOffsetMinutes >= 0 ? '+' : ''}${Math.trunc(query.tzOffsetMinutes)} minutes`];
+  const { filters, scope } = usageScope(query);
   const DAY = `date(units.at, ?3)`;
   const DIMENSIONS = `${DAY} AS day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
   const GROUPING = `day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
@@ -278,16 +302,8 @@ export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable 
       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`,
     ...params, ...filters,
   ).map(withBoolean);
-  const topTasks = db.all<TaskUsage>(
-    `WITH units AS (${unitsQuery})
-     SELECT units.task_id, task.title, units.project_id, COUNT(DISTINCT units.unit) AS rounds, ${FIGURES}
-       FROM units JOIN task ON task.id = units.task_id LEFT JOIN usage ON usage.run_id = units.unit
-      WHERE units.source = 'run' AND ${check}${scope('units.project_id', 'units.login_id', 3)}
-      GROUP BY units.task_id
-      ORDER BY input + output + cache_read + cache_write DESC, rounds DESC
-      LIMIT ${TOP_TASKS}`,
-    query.from, query.to, ...filters,
-  );
+  const ranking = taskRanking(query, check, false);
+  const topTasks = db.all<TaskUsage>(ranking.sql, ...ranking.params);
   return { from: query.from, to: query.to, tz_offset_minutes: query.tzOffsetMinutes, units, usage, top_tasks: topTasks, names: namesOf(db, query, check) };
 }
 

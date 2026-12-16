@@ -12,6 +12,7 @@ import { BellOff, BellRing, Ellipsis, ExternalLink, Pin, PinOff, Search, Sliders
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
+import { useWakeBoundary } from './use-wake-boundary';
 import { HistoryEvidence } from '@/components/history-evidence';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
@@ -149,6 +150,7 @@ export default function V1AgentWorkPage() {
   const agentTasks = useMemo(() => projectFacts.map((fact) => fact.task), [projectFacts]);
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
 
+  useWakeBoundary(agentTasks);
   // Only tick per-second duration updates while the list view is active and showing a live run.
   useEffect(() => {
     if (viewMode !== 'list' || !hasRunning) return undefined;

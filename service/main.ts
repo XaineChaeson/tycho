@@ -1273,7 +1273,7 @@ export async function startService(options: ServiceOptions) {
     // Only a WeCom message has a stream, so everything else falls through here.
     const observer: TurnObserver = {
       onQueued: (id, position) => wecom?.streamFor(id)?.update({ queue: `排队中，前面还有 ${position} 条` }),
-      onTurnStart: (id) => wecom?.streamFor(id)?.update({ queue: null }),
+      onTurnStart: (id) => wecom?.streamFor(id)?.update({ queue: null, body: '' }),
       onDraft: (id, text) => wecom?.streamFor(id)?.update({ body: text }),
       onTool: (id, tool) => wecom?.streamFor(id)?.tool(tool),
       // With no reply, no Outbox row will ever end the bubble.
@@ -1513,7 +1513,7 @@ export async function startService(options: ServiceOptions) {
           const result = await backups.trigger();
           if (!result.ok) throw new Error(`升级前自动备份失败，已中止升级：${result.error}`);
         }
-        return createPreUpgradeLedgerBackup(dataDir, identity.version);
+        return createPreUpgradeLedgerBackup(dataDir, identity.version, () => !stopping() && !recovering && !ledger.dispatchConditions().degraded);
       },
       noteAudit: (_action, actor, detail) => ledger.noteAction('release.launch', { actor }, {}, detail),
       log,

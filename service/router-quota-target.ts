@@ -1,5 +1,5 @@
 import type { Tier } from '../adapters/types.ts';
-import { launchOf } from '../node/launch.ts';
+import { routerCommand } from './router-commands.ts';
 import { claudePath } from './claude-cli.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
@@ -38,8 +38,8 @@ export function hostExecutorAvailable(executor: string, ledger: Ledger): boolean
   if (!isRouterExecutor(executor) || !adapter?.probe) return false;
   try {
     if (adapter.display?.usesRouterCliSetting) return !!claudePath(inForce(ledger.getTunables(), 'router.cli'));
-    if (!adapter.lead) return false;
-    return !launchOf(adapter.lead.locateCommand(), process.env, process.platform, { places: adapter.installs }).verbatim;
+    routerCommand(executor);
+    return true;
   } catch { return false; }
 }
 
