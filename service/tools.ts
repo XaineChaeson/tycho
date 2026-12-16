@@ -63,7 +63,7 @@ import { requestSchema, readRequestEvidence, requestView } from './router-reques
 import { OPEN_REQUESTS_PAGE } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import { runErrorView } from './run-view.ts';
-import { canReadLeadSkills, leadSkillTool } from './lead-skills.ts';
+import { canReadLeadSkills, leadSkillTool, type SkillContext } from './lead-skills.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
@@ -91,8 +91,7 @@ export interface CrossProjectTurn {
 
 export interface ToolDefinition { name: string; description: string; inputSchema: Schema }
 
-export interface Scope {
-  remote?: { machineId: string; machineUid: string; contextId?: string };
+export interface Scope extends SkillContext {
   redact?: (text: string) => string;
   mountedTools?: readonly ToolDefinition[];
   projectId: string;
@@ -149,7 +148,7 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   list_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_group_context: { capability: 'group', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_project_file: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  read_skill: { actionKind: 'read_query', scope: 'lead', crossProjectReadOnly: true, allowExternal: false },
+  read_skill: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true, allowExternal: false },
   read_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   search_history_evidence: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   search_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },

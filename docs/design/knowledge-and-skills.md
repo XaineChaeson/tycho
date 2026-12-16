@@ -262,7 +262,9 @@ v65 账本第一次被打开时，`service/db.ts` 的 `MIGRATIONS[65]` 在同一
 - **目录技能与 Git 技能源。** `skill_source` 是另一个对象：远端仓库、分支、子路径、包含的 slug 和自动同步间隔（`shared/skill-sources.ts`）。`syncSource` clone 或拉取到 `<dataDir>/skill-sources/<编号>`，把发现的 `<slug>/SKILL.md` 用软链（Windows 上是目录联接）投进 `<dataDir>/skills/<slug>`；本地已有同名真实目录、或这个 slug 已被别的技能源托管，就列为跳过并写明原因，不覆盖（`service/skill-sources.ts` 的 `projectSkills`）。手动同步、定时轮询和 GitHub push webhook 走同一段（`syncMatchingGithubPush`）。
 - **执行器自己装的技能**是机器的本机技能，按机器各算一条，不属账本；控制台的 `@` 菜单按来源分开（`service/composer-refs.ts` 的 `host:` 与 `machine:`）。
 - **谁可用。** `applicableDirectorySkills` 按绑定选出项目×机器可用的技能，全局在前、项目在后；`machine_ids` 为空是失败关闭，绑的机器没了就停用，不扩成所有机器（`service/ledger.ts` 的 `putSkillBinding`）。
-- **机器托管的只读分管。** `service/lead-skills.ts` 为普通回合和接收者预览生成同一目录。只取显式登记的启用项，按 `skillApplies` 核项目与实际机器。工具 `read_skill` 为分管专用的 `read_query`，外部来件、跨项目消息、总控、本机进程和 controller 不开放。Host 从回合令牌取项目、分管、机器登记与上下文，逐次核在任、放置、项目机器范围和实际只读启动。工具只接受原样的 `skill_id`（`host:<slug>`）、`version` 和可选的 `reference`。版本覆盖身份、绑定与变更序号、来源和手册及引用卡的完整摘要。随常驻引用记入上下文，变更时重开，旧回合不能追读新版本。已送达的文字无法追回。
+- **团队技能读取。** 总控、分管与 Worker 由 `service/skill-material.ts` 统一解析。只取显式登记的启用项，按 `skillApplies` 核项目与实际机器。主机本地按自己的登记，未登记只取不限机器项。目录只给选用简介。工具 `read_skill` 只收 `skill_id`（`host:<slug>`）、`version` 和可选 `reference`。版本含项目、机器登记、技能标识、绑定及变更序号、来源、手册及引用卡摘要。身份按当前回合另核，版本号不授予权限。外部来件和跨项目消息不开放工具。
+- **会话和轮次。** `service/lead-skills.ts` 从回合核项目、在任、放置、原登记、挂载工具、上下文及引用版本。只读和 controller 使用相同的资料权限。`service/worker-skills.ts` 在既有知识入口按活跃 Run 令牌、任务、节点、原登记和冻结目录追加只读工具。Wiki 四工具授权不变。每次重核正本，改版、撤权不沿用旧上下文，已送达的文字与历史快照保留。
+- **交付去重。** `service/worker-material.ts` 按执行器声明的 `workerInject` 能力选择读取方式。原生已确认的全局项不重复送。项目常驻按原预算进说明，按需项只给目录。无工具能力或目录版本放不下时按原预算拟合快照，手册与获准卡片合计占用快照预算，常驻只另附卡片。需要核对时分看目录、文件、工具响应与节点原生入口。
 - **操作卡。** 每次从主机正本核实，先读 SKILL.md，再按正文里的明确引用（例如 `[清单](references/check.md)`）核卡。限 references 直属的 .md 或 .txt，主文件名用字母、数字、下划线、连字符及非首位的点，最长 120 字符。单件 256 KiB，最多 32 个引用，卡共 1 MiB，目录行共 32 KiB。只收 UTF-8 普通文本，禁多硬链、链接与目录联接，技能根仅允许已核实的登记 Git 投影。返回一件原文、摘要与获准卡名，资料不授权任何动作。目录版本与节点整包摘要、Worker 快照修订用途不同。
 - **聊天引用。** `/` 菜单列出项目可用的技能，也按来源列出机器自有技能。引用传达主人希望使用的技能和来源，授权和加载由实际范围决定。
 

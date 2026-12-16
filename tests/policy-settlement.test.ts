@@ -981,7 +981,7 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 25);
   assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 34);
   assert.equal(PROJECT_ROUTER_ONLY_TOOLS.size, 4);
-  assert.equal(LEAD_ONLY_TOOLS.size, 2);
+  assert.equal(LEAD_ONLY_TOOLS.size, 1);
   assert.equal(TOOL_ACTION_KINDS.message_project, 'delegate_write');
   assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.has('message_project'), false);
   assert.equal(Object.hasOwn(TOOL_DECLARATIONS, 'settle_run'), false);
@@ -1040,7 +1040,7 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   const crossExtNames = tools.namesFor(crossExtScope);
   assert.equal(crossExtNames.includes('reply_to_inbound_source'), false);
   assert.equal(crossExtNames.includes('message_project'), false);
-  const ownerHistoryTools = new Set(['list_open_requests', 'list_unverified_requests']);
+  const ownerHistoryTools = new Set(['list_open_requests', 'list_unverified_requests', 'read_skill']);
   const mounted = tools.namesFor({ projectId: f.projectId });
   assert.deepEqual(crossExtNames.toSorted(), mounted.filter(name => CROSS_PROJECT_READ_ONLY_TOOLS.has(name) && !ownerHistoryTools.has(name)).toSorted());
   for (const name of ownerHistoryTools) {

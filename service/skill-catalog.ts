@@ -527,12 +527,14 @@ function skillText(skill: DirectorySkill, level = '###'): string {
 // line never points at a file the snapshot did not write.
 export const skillFile = (skill: Pick<DirectorySkill, 'slug'>): string => `skills/${skill.slug}/SKILL.md`;
 
-const catalogLine = (skill: DirectorySkill, omitted = false): string =>
-  omitted
+type Delivery = { summary: string; version: string; text: string; cards: Map<string, string>; reader: boolean };
+const catalogLine = (skill: DirectorySkill, omitted = false, delivery?: Delivery): string =>
+  delivery?.reader ? '- ' + delivery.summary : omitted
     ? `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}（快照体积受限，正文未附带）`
     : `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}。正文：本文件同目录的 \`${skillFile(skill)}\``;
 
 interface SkillShaping {
+  delivery?: ReadonlyMap<string, Delivery>;
   nativeSlugs?: ReadonlySet<string>;
   foldedIds?: ReadonlySet<string>;
   omittedIds?: ReadonlySet<string>;
@@ -555,15 +557,24 @@ export function skillSections(
   const carried = entries.filter((skill) => !heldNatively(skill, shaping));
   const resident = carried.filter((skill) => fullText(skill, shaping));
   const listed = carried.filter((skill) => !fullText(skill, shaping));
+  const residentText = (skill: DirectorySkill) => {
+    const d = shaping.delivery?.get(skill.slug);
+    return skillText(skill) + (d?.reader ? '用 read_skill 查引用卡，skill_id 为 host:' + skill.slug + '，version 为 ' + d.version + '\n' : '');
+  };
+  const rule = listed.some(s => shaping.delivery?.get(s.slug)?.reader)
+    ? '需要时用 read_skill 传 skill_id 和 version，按返回的 references 选读操作卡。' : SKILL_CATALOG_RULE;
   const part = (heading: string, list: readonly DirectorySkill[]): string =>
-    list.length === 0 ? '' : `## ${heading}\n\n${list.map((skill) => skillText(skill)).join('\n')}\n`;
+    list.length === 0 ? '' : `## ${heading}\n\n${list.map(residentText).join('\n')}\n`;
   const catalogSection = listed.length === 0 ? ''
-    : `## 技能\n\n${SKILL_CATALOG_RULE}\n\n${listed.map((skill) => catalogLine(skill, shaping.omittedIds?.has(skill.id) ?? false)).join('\n')}\n\n`;
+    : `## 技能\n\n${rule}\n\n${listed.map((skill) => catalogLine(skill, shaping.omittedIds?.has(skill.id) ?? false, shaping.delivery?.get(skill.slug))).join('\n')}\n\n`;
   const body = part(`项目技能（${projectName}）`, resident) + catalogSection;
-  return body === '' ? '' : `${SKILL_RULE}\n\n${body}`;
+  return body === '' ? '' : resident.length === 0 && listed.every(s => shaping.delivery?.get(s.slug)?.reader)
+    ? body : `${SKILL_RULE}\n\n${body}`;
 }
 
 export interface FittedSkills {
+  citations?: string[];
+  reader?: boolean;
   // The brief's skill material, fitted to what the round's Wiki left of the budget.
   sections: string;
   // The skill texts this snapshot carries, for a skill the target machine has no native copy of.
@@ -583,6 +594,7 @@ export function nativeSkillSlugs(report: NodeSkillsReport | null | undefined, ex
 }
 
 export interface FitSkillsInput {
+  delivery?: SkillShaping['delivery'];
   // The skills this project x this machine may use (applicableDirectorySkills).
   entries: readonly DirectorySkill[];
   projectName: string;
@@ -616,7 +628,7 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
 
   const warnings: string[] = [];
   const entries = input.entries.map((skill) => {
-    if (heldNatively(skill, input) || utf8Bytes(skill.body) <= input.limits.entryBytes) return skill;
+    if (heldNatively(skill, input) || (input.delivery?.get(skill.slug)?.reader && !scopedResident(skill)) || utf8Bytes(skill.body) <= input.limits.entryBytes) return skill;
     warnings.push(`${citationOf(skill)} 正文超出单条上限，已由 Tycho 截断`);
     clipped.add(skill.id);
     return { ...skill, body: fittedText(skill.body, input.limits.entryBytes) };
@@ -625,7 +637,7 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
   const folded = new Set<string>();
   const shaping: SkillShaping = {
     ...(input.nativeSlugs === undefined ? {} : { nativeSlugs: input.nativeSlugs }),
-    foldedIds: folded,
+    foldedIds: folded, delivery: input.delivery,
   };
   const sectionsOf = (omittedIds?: ReadonlySet<string>): string =>
     skillSections(entries, input.projectName, omittedIds === undefined ? shaping : { ...shaping, omittedIds });
@@ -645,40 +657,47 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
     if (foldedNames.length > 0) warnings.push(`常驻技能超出说明上限，已将 ${foldedNames.join('、')} 转为按需目录`);
   }
 
-  const carried = entries.filter((skill) => !fullText(skill, shaping) && !heldNatively(skill, shaping));
+  const carried = entries.filter((skill) => !heldNatively(skill, shaping));
   const files: { path: string; text: string }[] = [];
   const omitted: string[] = [];
   let used = 0;
   for (const skill of carried) {
-    const text = skillText(skill, '#');
-    if (used + utf8Bytes(text) > snapshotBytes) {
+    const delivery = input.delivery?.get(skill.slug);
+    if (delivery?.reader) continue;
+    const group = fullText(skill, shaping) ? [] : [{ path: skillFile(skill),
+      text: delivery && !clipped.has(skill.id) ? delivery.text : skillText(skill, '#') }];
+    for (const [path, text] of delivery?.cards ?? []) group.push({ path: 'skills/' + skill.slug + '/' + path, text });
+    const bytes = group.reduce((n, f) => n + utf8Bytes(f.text), 0);
+    if (used + bytes > snapshotBytes) {
       omitted.push(skill.id);
       continue;
     }
-    used += utf8Bytes(text);
-    files.push({ path: skillFile(skill), text });
+    used += bytes;
+    files.push(...group);
   }
   if (omitted.length > 0) {
     const names = omitted.map((id) => citationOf(entries.find((skill) => skill.id === id)!));
-    warnings.push(`快照技能文件超出上限，已省略 ${names.join('、')} 的正文`);
+    warnings.push(`快照技能文件超出上限，已省略 ${names.join('、')} 的正文或引用卡文件`);
     sections = sectionsOf(new Set(omitted));
   }
 
   if (utf8Bytes(sections) > briefBytes) warnings.push('技能说明超出上限，已由 Tycho 截断');
   const warning = warnings.length > 0 ? warnings.join('；') : undefined;
   if (warning !== undefined) sections = `> 注意：${warning}。\n\n${sections}`;
-  if (utf8Bytes(sections) > briefBytes) sections = fittedText(sections, briefBytes);
+  const truncated = utf8Bytes(sections) > briefBytes;
+  if (truncated) sections = fittedText(sections, briefBytes);
   let machineIds: string[] | null = null;
   const written = new Set(files.map(({ path }) => skillSlugOf(path)));
   for (const skill of entries) {
     const { binding, slug } = skill;
     if (binding.machine_ids === null || heldNatively(skill, shaping)) continue;
-    if (!fullText(skill, shaping) && !written.has(slug)) continue;
+    if (!fullText(skill, shaping) && !written.has(slug) && !input.delivery?.get(slug)?.reader) continue;
     const allowed = binding.machine_ids;
     machineIds = machineIds === null ? allowed : machineIds.filter((machine) => allowed.includes(machine));
   }
   return {
     sections, files, machine_ids: machineIds,
+    ...(!truncated && carried.some(s => input.delivery?.get(s.slug)?.reader) ? { reader: true } : {}),
     ...(input.diagnostics === true
       ? {
         diagnostics: skillDiagnostics({
@@ -704,7 +723,7 @@ function skillDiagnostics(input: {
   briefBytes: number;
   snapshotBytes: number;
 }): ContextFitDiagnostics {
-  const fileOf = new Map(input.files.map((file) => [skillSlugOf(file.path), file.text]));
+  const fileOf = new Map(input.files.filter(file => file.path.split('/').length === 3).map((file) => [skillSlugOf(file.path), file.text]));
   const entries: ContextFitDiagnostic[] = input.entries.map((skill) => {
     const native = heldNatively(skill, input.shaping);
     const fileText = fileOf.get(skill.slug);
@@ -727,6 +746,7 @@ function skillDiagnostics(input: {
       // Every other skill keeps its catalog line, so it is never absent from the round; only its
       // text may not have fit the snapshot, and the line says so.
       mode = 'catalog';
+      if (input.shaping.delivery?.get(skill.slug)?.reader) reason = '按本轮目录用 read_skill 读取正文及引用卡。';
       if (input.omitted.has(skill.id)) reason = '快照预算不够，正文没有随本轮送出；目录行已注明';
     }
     // The bytes of this skill's own rendering that reach the round: its text, its snapshot file or
@@ -739,7 +759,7 @@ function skillDiagnostics(input: {
     } else if (mode === 'native_synced') {
       fitted = 0;
     } else if (mode === 'catalog' || mode === 'folded_to_catalog') {
-      fitted = utf8Bytes(catalogLine(skill, input.omitted.has(skill.id)));
+      fitted = utf8Bytes(catalogLine(skill, input.omitted.has(skill.id), input.shaping.delivery?.get(skill.slug)));
     } else {
       fitted = utf8Bytes(skillText(skill));
     }

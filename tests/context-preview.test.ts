@@ -17,7 +17,8 @@ import type { contextPreview, vaultTreePreview } from '../service/context-previe
 import type { ContextPreview } from '../shared/collaboration.ts';
 import { createNodes } from '../service/nodes.ts';
 import { routerPromptForLocale } from '../service/router-prompt.ts';
-import { routerMaterial } from '../service/router-material.ts';
+import { redactRecoveryText } from '../service/router-call-text.ts';
+import { routerKnowledgeReaders, routerMaterial } from '../service/router-material.ts';
 import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
 import { fixture, holdMachine, NODES_TUNED, testMachine, USER, writeSkill } from './helpers.ts';
 
@@ -126,7 +127,8 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   assert.equal(view.total.bytes, Buffer.byteLength(view.text, 'utf8'), '预览正文就是它自己量过的字节');
   assert.ok(view.blocks.reduce((sum, block) => sum + block.bytes, 0) > 0);
   assert.ok(view.text.includes(RESIDENT_BODY));
-  assert.match(view.text, /skills\/deploy\/SKILL.md/);
+  assert.match(view.text, /host:deploy/);
+  assert.match(view.text, /read_skill/);
   assert.equal(view.text.includes(SKILL_BODY), false, '正文不随快照重复送');
 
   // Two fitting reports, one per surface: the Wiki's pages and the skills'.
@@ -136,7 +138,7 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   assert.ok(wiki!.entries.some((entry) => entry.id === 'global/oncall' && entry.effective_mode === 'catalog'), JSON.stringify(wiki!.entries));
   assert.equal(wiki!.brief_limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.ok(wiki!.entries.every((entry) => entry.fitted_bytes <= entry.raw_bytes || entry.raw_bytes === 0));
-  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'snapshot_file']]);
+  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'catalog']]);
   assert.ok(skills!.entries[0]!.raw_bytes > 0);
   assert.ok(skills!.brief_limit_bytes <= wiki!.brief_limit_bytes, '技能拟合的是说明预算剩下的那一份');
 
@@ -154,7 +156,9 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
   put(sourceRepo, 'skills/publish/SKILL.md', `---\nname: Publish\ndescription: publish changes\n---\nToken: ${secret}`);
   git(sourceRepo, 'add', '.');
   git(sourceRepo, 'commit', '-qm', 'publish skill');
-  await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  const { source } = await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  assert.equal(source.sync_error, null);
+  assert.deepEqual(source.synced_slugs, ['publish']);
   app.f.ledger.putSkillBinding('publish', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   for (const query of ['', 'role=lead&lead_id=' + app.lead.id, 'role=worker&executor=codex', 'role=worker&executor=dsh']) {
     const response = await preview(app, query);
@@ -174,14 +178,17 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
       assert.equal(body.perspective.machine_id, 'lab-1');
       const native = query.endsWith('codex');
       const skills = layer('skills').items as {slug: string, exposure: string, source: string}[];
-      assert.equal(skills.find(item => item.slug === 'publish')?.source, 'managed_git');
+      assert.equal(skills.find(item => item.slug === 'publish')?.source, 'managed_git', JSON.stringify({ query, skills }));
       assert.equal(skills.find(item => item.slug === 'publish')?.exposure, native ? 'native_discovery' : 'round_snapshot');
       assert.equal(skills.some(item => item.slug === 'site' && item.source === 'machine_local'), native);
       assert.match(layer('charter').preview_text, /brief\.md/);
     } else {
       assert.equal(body.project.lead_id, query ? app.lead.id : null);
-      const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id });
-      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + material.text);
+      const readers = routerKnowledgeReaders(app.f.ledger, () => app.settings.get('wiki.catalogTriggerMaxChars'));
+      const knowledge = readers.knowledge(app.projectId, body.project.lead_id);
+      assert.deepEqual(knowledge.resident, readers.residentCitations(app.projectId, body.project.lead_id));
+      const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id, knowledge });
+      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + redactRecoveryText(material.text));
     }
   }
   assert.equal(existsSync(join(app.f.dir, 'wiki-pinned')), false);

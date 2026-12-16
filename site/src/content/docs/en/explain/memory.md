@@ -31,11 +31,11 @@ The lead can page through the current topic from newest to oldest with `list_ope
 
 ## Check where a skill is available
 
-For a read-only domain lead running on a machine, save and enable a skill binding that covers both the project and the machine. The lead passes the current catalog’s `skill_id` (for example `host:alpha`) and `version` to `read_skill`. To read a card, it supplies one of the returned `references` as `reference`. A local skill with the same name cannot stand in for that ID.
+Project leads, domain leads and Workers share the same team skill bindings. Save and enable a binding for the project and machine. Host sessions use the Host’s own registration. An unregistered Host can only see skills without machine restrictions. Start with the summary. Pass the current `skill_id` (such as `host:alpha`) and `version` to `read_skill` for the guide. Pass one of its `references` as `reference` for a card. A local skill with the same name cannot replace that ID.
 
 For example, include `[Checklist](references/check.md)` in `SKILL.md`. Only explicitly cited UTF-8 Markdown or plain text cards directly under `references/` are eligible. Editing a card or revoking access invalidates the old version. The next turn checks a fresh catalog. External inbound turns cannot call this tool. Reading a guide grants no command or write access.
 
-Enabled global skills can be projected into a machine’s native skill directory within machine scope. A same-named machine skill takes precedence. Project-only skills travel with an authorized run. A received mirror and a confirmed native entry are reported separately.
+Enabled global skills can be projected into a machine’s native skill directory within machine scope. A same-named machine skill takes precedence. A confirmed native entry avoids a second delivery. Project skills marked resident go into the Worker brief within its budget. If the adapter lacks a reader or the brief cannot fit the version, the snapshot budget covers the guide and cited cards together. Earlier snapshots stay unchanged. A received mirror and a confirmed native entry are reported separately.
 
 [Grant a directory and inspect a commit](/tycho/en/how/share-knowledge/) · [Wiki grants](/tycho/en/reference/wiki/)
 

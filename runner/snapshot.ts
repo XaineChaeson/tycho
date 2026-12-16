@@ -365,6 +365,8 @@ export interface RoundWiki {
 // the sections that go into the brief, the skill texts this snapshot carries for a skill the
 // machine cannot load natively, and the authorized machines of that delivery.
 export interface RoundSkills {
+  citations?: string[];
+  reader?: boolean;
   sections: string;
   files: { path: string; text: string }[];
   machine_ids?: string[] | null;

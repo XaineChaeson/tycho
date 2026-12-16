@@ -1954,13 +1954,14 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
+    const knowledge = knowledgeOf(d.projectId, d.leadId, { projectId: d.projectId, leadId: d.leadId, ...turnBatchPolicyOf(current) });
     let deliveredMaterial: string | undefined;
     if (d.materialDue && d.proc) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
       try {
         const hide = hider([d.proc.secret, d.proc.token], REDACTED);
-        material = options.material?.(d.projectId, d.leadId, current, hide) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
+        material = options.material?.(d.projectId, d.leadId, current, hide, 'failed' in knowledge ? { resident: [], residentText: '', catalog: '' } : knowledge) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
         ledger.recordMaterial(d.proc.context.id, { at: new Date().toISOString(), ...material, text: routerTurnText(material.text, hide) });
       } catch (err) {
         log(`准备负责人的恢复材料失败：${String(err)}`);
@@ -1977,7 +1978,6 @@ export function createSessionHost(options: SessionHostOptions) {
     // Read at the moment of sending: a turn carries the catalog in force when it went out,
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
-    const knowledge = knowledgeOf(d.projectId, d.leadId);
     let prefix = '';
     if ('failed' in knowledge) prefix = `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`;
     else if (d.proc && knowledge.catalog !== '' && deliveredMaterial?.includes(knowledge.catalog)) {
@@ -2332,7 +2332,7 @@ export function createSessionHost(options: SessionHostOptions) {
           const pending = ledger.peekNextMessage(d.projectId, d.leadId);
           if (!pending) return;
           const policy = ledger.policy.resolveMessagePolicy(pending);
-          const remoteLead = d.leadId && placement.localAccess === 'readonly' ? { projectId: d.projectId, leadId: d.leadId, remote: placement, ...policy } : undefined;
+          const remoteLead = { projectId: d.projectId, leadId: d.leadId, remote: placement, ...policy };
           let knowledge = knowledgeOf(d.projectId, d.leadId, remoteLead);
           let resident = 'failed' in knowledge ? [] : knowledge.resident;
           const executor = checkedExecutor(d, spec, localAccessForTurn(placement.localAccess, policy.origin));
@@ -2356,7 +2356,7 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (remoteLoginChanged) closeReason = '换了登录';
             else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) closeReason = '清除原生会话沿用的模型或推理强度';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
-            else if ('failed' in knowledge && remoteLead) closeReason = '技能目录无法核实';
+            else if ('failed' in knowledge) closeReason = '技能目录无法核实';
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
             else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
             if (closeReason) {

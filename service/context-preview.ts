@@ -120,12 +120,11 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     const catalogTriggerMaxChars = settings.get('wiki.catalogTriggerMaxChars');
     const pages: PreviewPage[] = [];
     let skillsText = '';
-    const remote = machine && lead?.placement_mode === 'machine' && lead.local_access === 'readonly'
+    const remote = machine && ledger.agentPlacement(projectId, leadId).placement_mode === 'machine'
       ? { machineId: machine.id, machineUid: machine.uid } : undefined;
     const scope = { projectId, leadId, origin: 'owner' as const, remote };
-    const leadSkills = remote ? leadSkillCatalog(ledger, scope, catalogTriggerMaxChars) : undefined;
-    const entries = leadSkills ? [] : ledger.applicableSkills(projectId, null);
-    const knowledge = routerKnowledgeMaterial({ wiki: ledger.wiki, applicableSkills: () => entries }, projectId, {
+    const leadSkills = leadSkillCatalog(ledger, scope, catalogTriggerMaxChars);
+    const knowledge = routerKnowledgeMaterial(ledger, projectId, {
       pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars, leadSkills,
       onPage: page => pages.push(page), onSkills: text => { skillsText = text; },
     });
@@ -146,9 +145,9 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       if (piece.kind === 'wiki_catalog' && skillsText && text.endsWith(skillsText)) {
         append('wiki_catalog', text.slice(0, -skillsText.length));
         append('skills', skillsText);
-        for (const e of leadSkills?.entries ?? entries.filter(e => e.binding.project_ids !== null)) {
+        for (const e of leadSkills.entries) {
           items.skills.push({ name: e.name, slug: e.slug, ...skillOrigin(e.slug), exposure: 'catalog_index',
-            reason: leadSkills ? '本轮可用 read_skill 按版本读取技能及引用的操作卡。' : '负责人收到项目技能的名称和摘要，派发时按机器范围交付。' });
+            reason: '本轮可用 read_skill 按版本读取技能及引用的操作卡。' });
         }
       } else append(piece.kind, text);
       if (piece.kind === 'resident_wiki' || piece.kind === 'wiki_catalog') {
@@ -190,10 +189,12 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
         native_sync.push(skillNativeSync(report, machine.id, machine.host, skill.slug, skill.binding.project_ids !== null, executor));
         if (native && local.has(skill.slug)) continue;
         const file = files.get(skillFile(skill));
+        const snapshotBytes = skills.files.reduce((n, f) => n + (f.path.startsWith('skills/' + skill.slug + '/') ? Buffer.byteLength(f.text) : 0), 0);
+        const indexed = skills.reader && ['catalog', 'folded_to_catalog'].includes(diagnostic.effective_mode);
         items.skills.push({ name: skill.name, slug: skill.slug, ...skillOrigin(skill.slug),
-          exposure: native ? 'native_discovery' : 'round_snapshot', effective_mode: diagnostic.effective_mode, fitted_bytes: diagnostic.fitted_bytes,
+          exposure: native ? 'native_discovery' : indexed ? 'catalog_index' : 'round_snapshot', effective_mode: diagnostic.effective_mode, fitted_bytes: diagnostic.fitted_bytes,
           reason: diagnostic.reason ?? '按本轮范围和预算随任务说明或快照文件交付。',
-          snapshot_path: file?.path ?? null, snapshot_bytes: file ? Buffer.byteLength(file.text) : 0 });
+          snapshot_path: file?.path ?? null, snapshot_bytes: snapshotBytes });
       }
       for (const slug of local) {
         if (!nativeSlugs.has(slug)) continue;
