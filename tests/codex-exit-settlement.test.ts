@@ -69,11 +69,11 @@ function bench(t: TestContext, exit: number, output = stdout, stderr = prompt) {
   return { f, task, run, plan, first, runner, wire, callbacks, connect(value: boolean) { online = value; } };
 }
 
-for (const mode of ['prompt', 'warning', 'fatal', 'old-node', 'auth'] as const) {
+for (const mode of ['prompt', 'warning', 'fatal', 'old-node', 'auth', 'quota'] as const) {
   test('nonzero exit and done stay held after reconnect with queued input: ' + mode, async t => {
     const { f, task, run, plan, runner, first, connect, callbacks, wire } = bench(t, 1,
       mode === 'warning' ? warning + stdout : mode === 'fatal' ? stdout + fatal : stdout,
-      mode === 'auth' ? '401 unauthorized' : prompt);
+      mode === 'auth' ? '401 unauthorized' : mode === 'quota' ? '429 quota exceeded' : prompt);
     if (mode === 'old-node') {
       const original = codexAdapter.resultReader!;
       const old = capturedHost(wire, f.ledger, { ...codexAdapter, resultReader(limits) {
@@ -96,13 +96,16 @@ for (const mode of ['prompt', 'warning', 'fatal', 'old-node', 'auth'] as const) 
     const proof = JSON.parse(saved.capture_result_json!);
     assert.deepEqual([proof.complete, proof.ref.state, proof.disposition, proof.reason], [true, 'ready', 'not_adopted', reason]);
     assert.match(reason, /退出码 1.*回执.*未采用.*核对/);
-    assert.doesNotMatch(reason, /stdin|429/);
+    assert.doesNotMatch(reason, /stdin/);
+    if (mode === 'warning') assert.doesNotMatch(reason, /429/);
+    if (mode === 'quota') assert.match(reason, /429 quota exceeded/);
     if (mode === 'fatal') assert.match(reason, /provider rejected request/);
     if (mode === 'auth') assert.match(reason, /401 unauthorized/);
     assert.equal(f.ledger.runReport(run.id), undefined);
     assert.throws(() => f.ledger.recordRecoveredRunReport(run.id, done, reply), /没有采用/);
     if (mode === 'warning') assert.equal(f.ledger.loginState(run.login_id).rest_until, null);
     if (mode === 'auth') assert.ok(f.ledger.loginState(run.login_id).auth_failed_at);
+    if (mode === 'quota') assert.ok(f.ledger.loginState(run.login_id).rest_until);
     assert.deepEqual(callbacks, []);
     assert.equal(f.ledger.settleRun(run.id, 0, done, { finalReply: reply }).late, true);
     assert.equal(f.task(task.id).state, 'held');

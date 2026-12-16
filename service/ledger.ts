@@ -1219,7 +1219,7 @@ type RetryHistory = { early_failover?: EarlyFailover; resume_failed?: boolean; s
 const retryHistory = (run: Pick<RunRow, 'error_json'>): RetryHistory => JSON.parse(run.error_json ?? '{}') as RetryHistory;
 
 
-function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): Settlement {
+function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions, review = false): Settlement {
   if (opts.workerNotStarted !== undefined && !stopIntent && opts.kind === undefined) {
     return { exitKind: 'failed', state: 'held', reason: opts.workerNotStarted };
   }
@@ -1230,10 +1230,10 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
     return { exitKind: 'interrupted', state: 'held', reason: opts.reason ?? '已中断' };
   }
   if (opts.kind === 'lost') return { exitKind: 'lost', state: 'continue' };
-  // A receipt is evidence of possible side effects even when the login must rest.
-  if (exitCode !== null && exitCode !== 0 && recognizedReceipt(receipt))
-    return { exitKind: 'failed', state: 'held', reason: receiptExitConflict(exitCode, opts.reason) };
-  if (opts.kind === 'quota' || opts.kind === 'auth') return { exitKind: opts.kind, state: 'requeue' };
+  // A frozen review can change logins without applying its verdict. A delivery may already have external effects.
+  const conflict = exitCode !== null && exitCode !== 0 && recognizedReceipt(receipt);
+  if ((opts.kind === 'quota' || opts.kind === 'auth') && (!conflict || review)) return { exitKind: opts.kind, state: 'requeue' };
+  if (conflict) return { exitKind: 'failed', state: 'held', reason: receiptExitConflict(exitCode, opts.reason) };
   // A round that lost the network ends as a failure of its own: it must never be read as a
   // receipt-less success (an executor can exit 0 while its own output says the link broke), and
   // it must never be requeued like a used-up quota, because the account is not what failed.
@@ -7534,7 +7534,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const readyBefore = workReady(task);
-        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts);
+        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts, task.review_of_json !== null);
         const delivery: Delivery | null = effectiveReceipt === null ? null : deliveryOf(effectiveReceipt);
         if (outcome.state === 'ready' && task.review_of_json !== null) {
           const verdict = verdictOf(effectiveReceipt);

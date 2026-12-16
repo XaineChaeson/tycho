@@ -18,7 +18,7 @@ Use Ego Lite in a separate task space for local web checks. Close only pages you
 Check the original run’s exit code, receipt and adoption decision separately. Codex prints `Reading additional input from stdin...` when reading input. If that is the only message, the reason for a nonzero exit is unknown. A turn ending and a complete output capture alone cannot establish success.
 
 - After a normal exit with an adopted completion receipt, an ordinary task awaits acceptance or continues with queued input.
-- If the process exits with a nonzero code and reports done, failed or waiting, the task stays on hold. Use the commit and file references to investigate. The receipt does not authorize acceptance or an automatic retry, even with a queued follow-up.
+- If the process exits with a nonzero code and reports done, failed or waiting, the task stays on hold. Use the commit and file references to investigate. The receipt does not authorize acceptance or an automatic retry, even with a queued follow-up. An independent review can switch logins after a quota or authentication failure and continue on the same frozen artifacts. Its earlier verdict has no effect.
 - If the machine has yet to confirm the original run, wait for reconciliation after reconnect. If incomplete output put the task on hold, preserve the evidence and check pushed commits, PR status and other external actions. Resume the original task only after identifying the remaining work.
 
 <span id="step-host"></span>

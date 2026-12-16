@@ -432,6 +432,10 @@ test('a quota, a lost round or "审不了" is not a rejection and escalates noth
   }, USER);
   f.ledger.markRunRunning(quota.id);
   f.ledger.settleRun(quota.id, 1, REJECT as never, { kind: 'quota', quota: { message: '额度没了' } });
+  assert.equal(f.task(reviewId).state, 'queued');
+  assert.equal(f.run(quota.id).exit_kind, 'quota');
+  assert.equal(f.task(reviewId).verdict_json, null);
+  assert.equal(f.task(taskId).state, 'ready');
   f.ledger.endRest('t2', USER);
   const lost = f.ledger.createRun(reviewId, {
     login: account(f, 't2'), machine: f.ledger.getMachine('h1')!, snapshot: { timeout_ms: RUN_LIMIT_MS, brief: 'b', executor: 'codex', tier: 'standard', tier_value: codexTier('/x') }, expectedRevision: 1,
