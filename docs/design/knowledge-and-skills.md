@@ -8,7 +8,7 @@
 2. **页面就是 Git 里的 Markdown 文件。** 文首 frontmatter 写 `title`、`summary`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`loading`、`projects`、`machines`；`## My Notes` 和 `<!-- tycho:human-locked -->` 区块是主人手写、自动写入碰不得的人类锁定区（`shared/wiki.ts` 的 `extractHumanLockedSections`、`findViolatedHumanLockedSection`）。一次写入过四道硬护栏（§2），按页 CAS。
 3. **写入只有单轨：校验通过就直接提交。** 没有提案队列、没有审批、没有按目录的写策略，也没有旧的写策略列与自动推送开关。`service/wiki.ts` 的 `submitUpdate` 是唯一写入口，过四道硬护栏后成为一次 Git 提交，控制台在**变更记录（Audit Feed）**里一键 `revert`（`revertCommit` 走 `git revert`，永不重写历史）。
 4. **对外只有四个统一工具。** `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`，一份实现（`service/library.ts`）；Router、项目总控和 Worker 的 MCP 说的是同一套（`tycho wiki-mcp`，服务名 `tycho-wiki`）。读和写是两种授权（`shared/wiki.ts` 的 `WIKI_GRANTS`），复核轮只给 `read`（`service/http.ts` 的 `runKnowledgeMcpSpec`）。工具对着调用方绑定的项目授权，参数放不宽（`service/library.ts` 顶部）。
-5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、角色、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
+5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
 6. **出口按作用域和加载方式选。** 派给 Worker 的一轮用快照：常驻页正文进 brief，按需页只给目录，正文在没有 Wiki MCP 时才作为快照文件送达，技能按适用集合给（§4.1）。总控每开一个新执行器上下文拿一次常驻正文和其余页的目录（§4.2）；tycho 之外的会话经 `tycho-wiki` MCP 读（§4.3）。
 
 任务页的「任务反馈」是线索：值得复用、太慢、结论错误，连同任务及来源轮次的修订进既有变更记录，总控用 `get_task` 读回。反馈本身不进 Wiki；要留下经验，就用 `write_wiki` 写成或改一篇页面，校验通过即提交（§2）。
@@ -128,7 +128,7 @@
 - **怎么选。** 派发前 `service/dispatcher.ts` 调 `fitWikiForRound`（`service/wiki-brief.ts`），按任务的项目、机器和分管的 `wiki_prefixes` 挑页面：非 `deprecated`、路径在库的生效前缀内、`projects` 匹配项目、机器的轮次只看 `machines` 不限或含自己的页面（`scoped`）。结果冻结进快照：`sections`、`files`、每份库的 `pins`（`runner/snapshot.ts` 的 `RoundWiki`）。项目为空的任务不拟合 Wiki；复核轮走它自己的绑定，也不夹带作者的报告。
 - **常驻与按需。** 常驻页正文进 brief 的 `## Wiki` 段；其余页只给一行目录（标题、引用、摘要），页面多到放不下时折成目录计数。这一轮有 Wiki MCP 时正文由工具按需读；没有 MCP 时，按需页正文另存成快照文件 `wiki/<哈希>.md`，目录行注明文件路径（`fitWikiForRound` 的 `hasWikiMcp` 分支）。
 - **技能。** Host 用同一条规则授权节点清单与包下载。只有启用、项目范围为全局且机器绑定允许的技能进入共享 HOME。客户端增量拉包，Windows 用 junction，POSIX 用目录软链。镜像摘要记包，按执行器报告的 `native` 记已核实的入口。保留本机同名技能，缺链会在定期扫描时用原包修复。
-- **随轮交付。** 项目限定技能只按项目和机器绑定给授权轮次。未确认原生发现的执行器、禁用 HOME 投影的节点及桥接节点也从逐轮快照读取适用技能。全局技能的逐轮回退按需交付。按需项在 brief 给出路径，正文在 `skills/<slug>/SKILL.md`。需要冻结的机器范围随原材料入账。历史轮次继续读取当时冻结的 brief 和技能文件。
+- **随轮交付。** 项目限定技能只按项目和机器绑定给授权轮次。未确认当前原生版本时，支持本轮读取的 Worker 按目录用 `read_skill` 读取。其余按快照预算送达，正文在 `skills/<slug>/SKILL.md`，引用卡保留相对路径。需要冻结的机器范围随原材料入账。历史轮次继续读取当时冻结的 brief 和技能文件。
 - **四个预算。** 都登记成设置项，按 UTF-8 字节或字符算最终生成的输入（`service/wiki-limits.ts` 把三个 KiB 项换成字节）：
 
   | 设置项 | 默认值 | 管什么 |
@@ -140,6 +140,7 @@
 
   两段共用一个 `wiki.briefLimitKb`：`service/dispatcher.ts` 先把 Wiki 拟到整个预算，`fitSkillsForRound` 拿到剩下的一段（`taken`），所以两段之和不会超过这个数。超限的次序：Wiki 先把较长的常驻页收进目录或折成目录计数，再截断说明；技能先把较长的常驻技能折成目录行，再把放不下的快照文件省掉（目录行改写「快照体积受限，正文未附带」，绝不指向没写下来的文件）；仍超就截断说明，切口写 `…（Tycho 已截断）`，仍保留引用与提交号继续派发，不整轮撤下（`fitWikiForRound` 的 `render`、`fitSkillsForRound`）。每一步都在 brief 里以 `> 注意：…` 或 Wiki 的 `> Wiki 超出预算…` 说明，降级从不悄悄发生。
 - **brief 的顺序**（`runner/snapshot.ts` 的 `renderBrief`）：目标、验收标准、范围、Wiki 与技能材料、协作区（本项目的 `wiki_vaults`）、平台的派生机器约定、来源、项目参考文件、语言、资料、回执。先后不代表后面的覆盖前面的：知识不能悄悄改验收要求，要改就改任务修订。
+- **重开会话。** 一轮适用的页面修订集合或加载方式变了，下一轮就重开执行器会话（工作目录保留），这样已经退役的规则不会在旧会话里继续生效。授权技能集合、版本或交付入口变化均重开会话，包括无 Wiki 时移除最后一项。冻结的读取版本与原生入口绑定原登记，不能直接搬到另一台机器续用。
 - **续接。** 新轮按当轮授权重新拟合。按冻结的 Wiki、技能和读取能力比对变更，有补充时写入 `followup.md`。没有补充时直接点名新简报与历史。挂载计划看执行器注入能力与外部隔离，节点到启动时才知道实际挂载是否成功。为此，按项目专属页规则预留受限文件回退，共享页面不额外复制。未核实的全局镜像版本保留随轮回退，本机自有同名入口优先。
 
 ### 4.2 总控
@@ -268,6 +269,10 @@ v65 账本第一次被打开时，`service/db.ts` 的 `MIGRATIONS[65]` 在同一
 - **目录技能与 Git 技能源。** `skill_source` 是另一个对象：远端仓库、分支、子路径、包含的 slug 和自动同步间隔（`shared/skill-sources.ts`）。`syncSource` clone 或拉取到 `<dataDir>/skill-sources/<编号>`，把发现的 `<slug>/SKILL.md` 用软链（Windows 上是目录联接）投进 `<dataDir>/skills/<slug>`；本地已有同名真实目录、或这个 slug 已被别的技能源托管，就列为跳过并写明原因，不覆盖（`service/skill-sources.ts` 的 `projectSkills`）。手动同步、定时轮询和 GitHub push webhook 走同一段（`syncMatchingGithubPush`）。
 - **执行器自己装的技能**是机器的本机技能，按机器各算一条，不属账本；控制台的 `@` 菜单按来源分开（`service/composer-refs.ts` 的 `host:` 与 `machine:`）。
 - **谁可用。** `applicableDirectorySkills` 按绑定选出项目×机器可用的技能，全局在前、项目在后；`machine_ids` 为空是失败关闭，绑的机器没了就停用，不扩成所有机器（`service/ledger.ts` 的 `putSkillBinding`）。
+- **团队技能读取。** 总控、分管与 Worker 由 `service/skill-material.ts` 统一解析。只取显式登记的启用项，按 `skillApplies` 核项目与实际机器。主机本地按自己的登记，未登记只取不限机器项。目录只给选用简介。工具 `read_skill` 只收 `skill_id`（`host:<slug>`）、`version` 和可选 `reference`。版本含项目、机器登记、技能标识、绑定及变更序号、来源、手册及引用卡摘要。身份按当前回合另核，版本号不授予权限。外部来件和跨项目消息不开放工具。
+- **会话和轮次。** `service/lead-skills.ts` 从回合核项目、在任、放置、原登记、挂载工具、上下文及引用版本。只读和 controller 使用相同的资料权限。`service/worker-skills.ts` 在既有知识入口按活跃 Run 令牌、任务、节点、原登记和冻结目录追加只读工具。Wiki 四工具授权不变。每次重核正本，改版、撤权不沿用旧上下文，已送达的文字与历史快照保留。
+- **交付去重。** `service/worker-material.ts` 对全局候选现算该机授权清单，核实打包手册与获准卡片逐件等于版本原文。只有清单摘要相同、报告无错误、目标执行器和登录支持、已同步且链接为团队版，才按原生入口去重。本机同名项独立列出。节点须支持启动核验，按需入口还要求执行器声明 `workerInject`，实际挂载前核本轮工具清单。项目常驻按原预算进说明，按需项只给目录。无工具能力或目录版本放不下时按原预算拟合快照，手册与获准卡片合计占用快照预算，常驻只另附卡片。需要核对时分看目录、文件、工具响应与节点原生入口。
+- **操作卡。** 每次从主机正本核实，先读 SKILL.md，再按正文里的明确引用（例如 `[清单](references/check.md)`）核卡。限 references 直属的 .md 或 .txt，主文件名用字母、数字、下划线、连字符及非首位的点，最长 120 字符。单件 256 KiB，最多 32 个引用，卡共 1 MiB，目录行共 32 KiB。只收 UTF-8 普通文本，禁多硬链、链接与目录联接，技能根仅允许已核实的登记 Git 投影。返回一件原文、摘要与获准卡名，资料不授权任何动作。目录版本与节点整包摘要、Worker 快照修订用途不同。
 - **聊天引用。** `/` 菜单列出项目可用的技能，也按来源列出机器自有技能。引用传达主人希望使用的技能和来源，授权和加载由实际范围决定。
 
 ## 附：组织的依据

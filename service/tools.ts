@@ -62,6 +62,7 @@ import { requestSchema, readRequestEvidence, requestView } from './router-reques
 import { OPEN_REQUESTS_PAGE } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import { runErrorView } from './run-view.ts';
+import { canReadLeadSkills, leadSkillTool, type SkillContext } from './lead-skills.ts';
 import { dispatchArguments, dispatchContext } from './dispatch-basis.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 import type { SourceView, TaskSource } from '../shared/sources.ts';
@@ -90,7 +91,7 @@ export interface CrossProjectTurn {
 
 export interface ToolDefinition { name: string; description: string; inputSchema: Schema }
 
-export interface Scope {
+export interface Scope extends SkillContext {
   redact?: (text: string) => string;
   mountedTools?: readonly ToolDefinition[];
   projectId: string;
@@ -147,6 +148,7 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   list_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_group_context: { capability: 'group', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_project_file: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  read_skill: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true, allowExternal: false },
   read_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   search_history_evidence: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   search_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
@@ -455,9 +457,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   }
 
   const requireProjectScope = (here: Scope): string => {
-    if (!here.projectId || here.projectId.trim() === '') {
-      throw new InputError('项目文件工具只能在项目上下文中使用');
-    }
+    if (!here.projectId?.trim()) throw new InputError('项目文件工具只能在项目上下文中使用');
     return here.projectId;
   };
   const requireFilesDataDir = (): string => {
@@ -703,7 +703,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   };
 
   const tools: RouterTool[] = [
-    {
+    leadSkillTool(ledger), {
       name: 'invite_machine',
       description:
         `为任务申请临时机器接入名额（需项目开启“允许派生机器”）。一次性材料在下一轮启动时通过环境变量 ${JOIN_MATERIALS_ENV} 传给执行者，主机地址在 ${HOST_URL_ENV}；任务结束后机器自动注销。`,
@@ -2039,7 +2039,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     () => allowedMachinesOf(here, inventory).length > 0, () => !!github && (github.status?.().connected ?? true), inventory);
   const allowedInScope = (name: string, here: Scope): boolean => {
     const decl = TOOL_DECLARATIONS[name];
-    if (!decl) return false;
+    if (!decl || (name === 'read_skill' && !canReadLeadSkills(ledger, here))) return false;
     // Apply the same gate to tool discovery and to calls from a process holding an older list.
     if (crossProjectRefusal(name, here) !== undefined) return false;
     const isLead = Boolean(here.leadId);

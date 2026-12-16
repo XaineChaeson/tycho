@@ -31,7 +31,11 @@ The lead can page through the current topic from newest to oldest with `list_ope
 
 ## Check where a skill is available
 
-Enabled global skills can be projected into a machine’s native skill directory within machine scope. A same-named machine skill takes precedence. Project-only skills travel with an authorized run. A received mirror and a confirmed native entry are reported separately.
+Project leads, domain leads and Workers share the same team skill bindings. Save and enable a binding for the project and machine. Host sessions use the Host’s own registration. An unregistered Host can only see skills without machine restrictions. Start with the summary. Pass the current `skill_id` (such as `host:alpha`) and `version` to `read_skill` for the guide. Pass one of its `references` as `reference` for a card. A local skill with the same name cannot replace that ID.
+
+For example, include `[Checklist](references/check.md)` in `SKILL.md`. Only explicitly cited UTF-8 Markdown or plain text cards directly under `references/` are eligible. Editing a card or revoking access invalidates the old version. The next turn checks a fresh catalog. External inbound turns cannot call this tool. Reading a guide grants no command or write access.
+
+Enabled global skills can be projected into a machine’s native skill directory within machine scope. The preview lists local namesakes separately. Workers skip a second copy only when the executor link and mirror receipt match the current Host manifest. A mirror alone, a local namesake, a stale digest or a sync error keeps the team version available through the run. Project skills marked resident go into the Worker brief within its budget. On older nodes and bridges, or if the adapter lacks a reader or the brief cannot fit the version, the snapshot budget covers the guide and cited cards together. Earlier snapshots stay unchanged. If a required native entry disappears or a required reader fails to mount after the snapshot is frozen, the node stops before starting the Worker and reports the reason. Dispatch again to use the current access and delivery method. A change of method starts a fresh session.
 
 [Grant a directory and inspect a commit](/tycho/en/how/share-knowledge/) · [Wiki grants](/tycho/en/reference/wiki/)
 

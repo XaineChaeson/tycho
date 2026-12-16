@@ -1505,7 +1505,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     acceptTask: (taskId, basis, ctx) => acceptInTransaction(loadTask(taskId), basis, ctx, {}),
   });
   const skillsDir = path !== ':memory:' && !path.startsWith('file:') ? join(dirname(path), 'skills') : null;
-  const readSkillRegistry = (): SkillRegistryMap => parseSkillRegistry(readSetting<unknown>(SKILL_REGISTRY_SETTING_KEY, {}));
+  const readSkillRegistry = (explicitOnly = false) => parseSkillRegistry(readSetting<unknown>(SKILL_REGISTRY_SETTING_KEY, {}), explicitOnly);
   const readTaskTimeouts = (): Record<string, number> => {
     const raw = readSetting<unknown>(TASK_TIMEOUTS_SETTING_KEY, {});
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -4161,12 +4161,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (binding.project_ids !== null && binding.project_ids.includes(projectId)) {
           registryChanged = true;
           const remaining = binding.project_ids.filter((each) => each !== projectId);
-          nextRegistry[slug] = remaining.length > 0
-            ? { ...binding, project_ids: remaining }
-            : { ...binding, enabled: false, project_ids: null };
-        } else {
-          nextRegistry[slug] = binding;
-        }
+          nextRegistry[slug] = remaining.length ? { ...binding, project_ids: remaining } : { ...binding, enabled: false, project_ids: null };
+        } else nextRegistry[slug] = binding;
       }
       if (registryChanged) writeSetting(SKILL_REGISTRY_SETTING_KEY, nextRegistry);
       if (taskIds.length > 0) {
@@ -4838,7 +4834,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       skillsDir === null
         ? { dir: '', skills: [], ignored: [] }
         : scanSkillDirectory(skillsDir, readSkillRegistry()),
-    skillRegistry: (): SkillRegistryMap => readSkillRegistry(),
+    skillRegistry: readSkillRegistry,
+    // Restoring an identical grant must not revive a prior context.
+    skillBindingEpochs: () => new Map(db.all<{ slug: string; epoch: number }>(
+      "SELECT json_extract(detail_json, '$.slug') AS slug, max(seq) AS epoch FROM change WHERE action='skill_registry.update' GROUP BY slug",
+    ).map(row => [row.slug, row.epoch])),
     taskTimeoutMs: (taskId: string): number | null => {
       const map = readTaskTimeouts();
       return Object.hasOwn(map, taskId) ? map[taskId]! : null;

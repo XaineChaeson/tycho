@@ -16,7 +16,8 @@ import { recentRouterChat } from './router-chat-recovery.ts';
 import { redactRecoveryText } from './router-call-text.ts';
 import { parseReviewOf } from './review.ts';
 import { wikiMachineNote, type PreviewPage } from './wiki-brief.ts';
-import { routerSkillsCatalog } from './skill-catalog.ts';
+import { leadSkillCatalog } from './lead-skills.ts';
+import type { Scope } from './tools.ts';
 import type { WikiService } from './wiki.ts';
 
 const MATERIAL_PREFIX = '[tycho 内部事件]';
@@ -33,7 +34,7 @@ const CATALOG_CUT = '…（tycho 截断）';
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'agentPlacement'
   | 'requestEvidence' | 'evidenceChanges' | 'evidenceText' | 'listProjectFilesByIds' | 'taskOwnerRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
   | 'recoveryChatRows' | 'confirmedTurnMessageIds'
-  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
+  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
 export interface Material {
   catalogFit?: CatalogFit;
@@ -57,6 +58,7 @@ export interface RouterMaterial {
 
 export interface WikiMaterialOptions {
   onPage?: (page: PreviewPage) => void;
+  leadSkills?: { citations: string[]; text: string };
   onSkills?: (text: string) => void;
   // A lead's own path prefixes order the reading; they never decide it — a page the prefix does
   // not name keeps its place after the ones it does (P0-2).
@@ -170,16 +172,33 @@ export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, option
   };
 }
 
-// Compose the Wiki input with the project-only skill summary.
+// The rotation check skips Wiki bodies, but fingerprints the same skill files as launch.
+export function routerKnowledgeReaders(ledger: Ledger, maxChars: () => number) {
+  function options(projectId: string, leadId?: string | null, scope?: Scope) {
+    const next = scope ? undefined : ledger.peekNextMessage(projectId, leadId);
+    const current = scope ?? { projectId, leadId, ...(next && ledger.policy.resolveMessagePolicy(next)) };
+    const catalogTriggerMaxChars = maxChars();
+    return { pathPrefixes: leadId ? ledger.findLead(leadId)?.wiki_prefixes ?? [] : [], catalogTriggerMaxChars,
+      leadSkills: leadSkillCatalog(ledger, current, catalogTriggerMaxChars) };
+  }
+  return {
+    knowledge: (projectId: string, leadId?: string | null, scope?: Scope) =>
+      routerKnowledgeMaterial(ledger, projectId, options(projectId, leadId, scope)),
+    residentCitations(projectId: string, leadId?: string | null) {
+      const input = options(projectId, leadId);
+      return [...routerWikiCitations(ledger.wiki, projectId, input), ...input.leadSkills.citations];
+    },
+  };
+}
+
 export function routerKnowledgeMaterial(
-  ledger: Pick<MaterialLedger, 'wiki'> & Partial<Pick<Ledger, 'applicableSkills'>>,
+  ledger: Pick<MaterialLedger, 'wiki'>,
   projectId: string,
   options: WikiMaterialOptions = {},
 ): RouterMaterial {
   const wiki = routerWikiMaterial(ledger.wiki, projectId, options);
-  const skills = routerSkillsCatalog(ledger.applicableSkills?.(projectId, null) ?? [], {
-    ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
-  });
+  if (options.leadSkills) wiki.resident.push(...options.leadSkills.citations);
+  const skills = options.leadSkills?.text ?? '';
   options.onSkills?.(skills);
   if (skills === '') return wiki;
   return { ...wiki, skills, catalog: wiki.catalog === '' ? skills : `${wiki.catalog}\n\n${skills}` };

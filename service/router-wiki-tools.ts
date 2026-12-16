@@ -2,7 +2,7 @@
 import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shared/wiki.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { catalogPage } from './catalog-delivery.ts';
-import { routerKnowledgeMaterial } from './router-material.ts';
+import { routerKnowledgeReaders } from './router-material.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import type { RouterTool, Scope } from './tools.ts';
 import { InputError } from './errors.ts';
@@ -37,9 +37,7 @@ export function routerWikiTools(ledger: Ledger, catalogTriggerMaxChars?: () => n
           if (args.path_prefix !== undefined || args.vault_id !== undefined) throw new InputError('版本目录不能同时指定知识库或路径');
           const lead = here.leadId ? ledger.findLead(here.leadId) : undefined;
           if (here.leadId && lead?.project_id !== here.projectId) throw new InputError('分管范围已变');
-          const knowledge = routerKnowledgeMaterial(ledger, here.projectId, {
-            pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars: catalogTriggerMaxChars?.(),
-          });
+          const knowledge = routerKnowledgeReaders(ledger, () => catalogTriggerMaxChars?.() ?? 120).knowledge(here.projectId, here.leadId, here);
           return JSON.stringify(catalogPage(knowledge.catalog, args.catalog_version, args.offset));
         }
         const answer = await callLibrary(wikiTools, name, args, wikiCaller(ctx, here), ROUTER_WIKI_GRANTS);

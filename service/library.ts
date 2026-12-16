@@ -358,7 +358,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
 
 // One call, checked against the schema and the caller's grants. A refusal is an answer: the
 // caller reads this service's own words.
-export async function callLibrary(tools: readonly WikiTool[], name: unknown, args: unknown, caller: Caller, grants: readonly WikiTokenGrant[]): Promise<ToolResult> {
+export async function callLibrary(tools: readonly (Omit<WikiTool, 'name'> & { name: WikiToolName | 'read_skill' })[], name: unknown, args: unknown, caller: Caller, grants: readonly WikiTokenGrant[]): Promise<ToolResult> {
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const tool = tools.find((each) => each.name === name);
   if (!tool) return refused(`没有这个工具：${String(name)}`);

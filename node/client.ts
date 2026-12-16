@@ -1,4 +1,5 @@
 export { type NodeIdentity, existingIdentity, identityOf, readToken, writeToken, clearToken, readPendingJoin, writePendingJoin, clearPendingJoin, leaveRequested, requestLeave, clearLeave, requestClientStop, clientStopRequestedFor, clearClientStop, factsOf } from './client-identity.ts';
+import { verifySkillReader } from './worker-knowledge.ts';
 import { writeSnapshotFile } from './snapshot-file.ts';
 import { snapshotCache } from '../runner/snapshot-transfer.ts';
 import { NodeHttpError, joinHost, DEFAULT_REQUEST_MS, createClientTransport } from './client-transport.ts';
@@ -571,6 +572,7 @@ export function createClient(options: ClientOptions) {
       ...(credential === undefined ? {} : { credential }),
       ...(githubToken === undefined ? {} : { githubToken }),
       ...(knowledgeToken === undefined ? {} : { knowledgeToken, hostOrigin: base }),
+      ...(command.skill_delivery && { skillDelivery: command.skill_delivery }),
       ...(handedLookup === undefined ? {} : { lookup: handedLookup }),
       ...(command.isolated_launch === undefined ? {} : { isolatedLaunch: command.isolated_launch, currentBootId: isolationProbe.currentBootId() }),
     })}\n`, { mode: 0o600 });
@@ -652,21 +654,13 @@ export function createClient(options: ClientOptions) {
   async function start(command: NodeStart): Promise<NodeStartResult> {
     if (handingOver) {
       return {
-        code: 2,
-        confirmed: false,
-        pid: null,
-        started_at: null,
-        not_started_phase: 'launch',
+        code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch',
         error: '本机正在交回 systemd 托管，暂不启动新轮次',
       };
     }
     if (updates.blocking(workerExecutor(command))) {
       return {
-        code: 2,
-        confirmed: false,
-        pid: null,
-        started_at: null,
-        not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动新轮次`,
+        code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'executor', error: `本机正在更新执行器（${[...updates.locks.values()].map(item => item.executor).join(', ')}），暂不启动新轮次`,
       };
     }
     const box = boxOf(dataDir, command.run_dir);
@@ -677,7 +671,7 @@ export function createClient(options: ClientOptions) {
     const wrongWay = wayProblem(command.credential);
     if (wrongWay !== undefined) return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: wrongWay };
     if (command.isolated_launch !== undefined) {
-      if (command.credential !== null || command.invite === true || command.github === true || command.knowledge_mcp === true) {
+      if (command.skill_delivery || command.credential !== null || command.invite === true || command.github === true || command.knowledge_mcp === true) {
         return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: '外部隔离轮次禁止携带任何宿主凭据、邀请材料或 GitHub/Wiki 令牌，已拒绝启动' };
       }
       const currentBoot = isolationProbe.currentBootId();
@@ -718,6 +712,10 @@ export function createClient(options: ClientOptions) {
           return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: `取不到这一轮的凭据：${(error as Error).message}` };
         }
       }
+    }
+    if (command.skill_delivery && (options.backend ||
+        (command.skill_delivery.reader && !await verifySkillReader(dataDir, base, knowledgeToken, options.fetch)))) {
+      return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: '无法核实本轮团队技能入口，未启动' };
     }
     if (options.backend) {
       const meta = outputMetadata(dataDir, command.run_dir);
@@ -1195,6 +1193,7 @@ export function createClient(options: ClientOptions) {
               independent_review: true,
               github_https_fetch: true,
               task_cache_prune: !options.backend,
+              ...(options.backend === undefined && { worker_skill_delivery: 1 as const }),
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },

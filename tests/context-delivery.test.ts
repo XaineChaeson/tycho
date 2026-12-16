@@ -32,7 +32,7 @@ test('overflow keeps discovery, pages only this version and never claims full de
 
 test('no Worker injection means an actual frozen project file', async () => {
   const ref = {page_id:'p', path:'projects/P/help.md', status:'active', loading:'on_demand', title:'帮助', summary:'摘要', commit_sha:'a'.repeat(40)};
-  const ledger = { applicableSkills: () => [], wiki: { ensureDefaultVault() {}, projectVaultGrants: () => [
+  const ledger = { getMachine: () => null, applicableSkills: () => [], wiki: { ensureDefaultVault() {}, projectVaultGrants: () => [
     {id:'v', name:'库', effective_commit:ref.commit_sha, effective_path_prefixes:['projects/P/'], grant:{}}
   ], pagesAtCommit: () => [ref], readPageForSession: () => ({...ref, body:'原文'}) } } as unknown as Ledger;
   for (const executor of ['dsh', 'codex']) {
@@ -65,7 +65,7 @@ test('late confirmations and replaced sessions cannot establish a baseline', () 
 
 test('a folded Wiki charges the frozen index to the snapshot and leaves historical file lists unchanged', async () => {
   const ref = {page_id:'p', path:'projects/P/help.md', status:'active', loading:'on_demand', title:'帮助', summary:'摘要', commit_sha:'a'.repeat(40)};
-  const ledger = { applicableSkills: () => [], wiki: { ensureDefaultVault() {}, projectVaultGrants: () => [
+  const ledger = { getMachine: () => null, applicableSkills: () => [], wiki: { ensureDefaultVault() {}, projectVaultGrants: () => [
     {id:'v', name:'库', effective_commit:ref.commit_sha, effective_path_prefixes:['projects/P/'], grant:{}}
   ], pagesAtCommit: () => [ref], readPageForSession: () => ({...ref, body:'原文'}) } } as unknown as Ledger;
   const base = {brief:'',history:[],tier:'standard',tier_value:{kind:'content',text:''},timeout_ms:1} as Snapshot;

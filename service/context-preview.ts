@@ -16,6 +16,7 @@ import { isSubscription } from './router-subscriptions.ts';
 import { resolveRouterBinding } from './router-binding.ts';
 import { routerPromptForLocale } from './router-prompt.ts';
 import { wikiLimits } from './service-settings.ts';
+import { leadSkillCatalog } from './lead-skills.ts';
 import { skillFile } from './skill-catalog.ts';
 import { TOOL_DECLARATIONS } from './tools.ts';
 import { workerMaterial } from './worker-material.ts';
@@ -122,14 +123,16 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     const catalogTriggerMaxChars = settings.get('wiki.catalogTriggerMaxChars');
     const pages: PreviewPage[] = [];
     let skillsText = '';
-    const entries = ledger.applicableSkills(projectId, null);
-    const knowledge = routerKnowledgeMaterial({ wiki: ledger.wiki, applicableSkills: () => entries }, projectId, {
-      pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars,
+    const remote = machine && ledger.agentPlacement(projectId, leadId).placement_mode === 'machine'
+      ? { machineId: machine.id, machineUid: machine.uid } : undefined;
+    const scope = { projectId, leadId, origin: 'owner' as const, remote };
+    const leadSkills = leadSkillCatalog(ledger, scope, catalogTriggerMaxChars);
+    const knowledge = routerKnowledgeMaterial(ledger, projectId, {
+      pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars, leadSkills,
       onPage: page => pages.push(page), onSkills: text => { skillsText = text; },
     });
     legacyBlock('wiki_resident', labels.resident_wiki, knowledge.residentText);
     legacyBlock('wiki_catalog', 'Wiki 目录与技能目录', knowledge.catalog);
-    const scope = { projectId, leadId, origin: 'owner' as const };
     const names = options.tools.namesFor?.(scope) ?? options.tools.list(scope).map(tool => tool.name);
     const system = routerPromptForLocale(leadId, scopePlacement.local_access, undefined, names);
     append('charter', system);
@@ -162,9 +165,9 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       if (piece.kind === 'wiki_catalog' && skillsText && text.endsWith(skillsText)) {
         append('wiki_catalog', text.slice(0, -skillsText.length));
         append('skills', skillsText);
-        for (const e of entries.filter(e => e.binding.project_ids !== null)) {
+        for (const e of leadSkills.entries) {
           items.skills.push({ name: e.name, slug: e.slug, ...skillOrigin(e.slug), exposure: 'catalog_index',
-            reason: '负责人收到项目技能的名称和摘要，派发时按机器范围交付。' });
+            reason: '本轮可用 read_skill 按版本读取技能及引用的操作卡。' });
         }
       } else append(piece.kind, text);
       if (piece.kind === 'resident_wiki' || (piece.kind === 'wiki_catalog' && fit?.mode === 'full')) {
@@ -183,8 +186,9 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     items.task_brief.push({ file: 'brief.md', reason: '派发时填入任务目标、验收标准、冻结附件和回执要求。' },
       { file: 'AGENTS.md', reason: '执行器按实际工作目录发现仓库指令。' });
     if (machine) {
-      const { wiki, skills, entries, report, nativeSlugs } = await workerMaterial(ledger, {
+      const { wiki, skills, entries, report, local } = await workerMaterial(ledger, {
         projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: lead?.wiki_prefixes ?? [],
+        verifiedDelivery: nodes.reportedCapabilities?.(machine.id).worker_skill_delivery === 1,
         managed: query.get('machine_login') !== 'true', preview: true,
       }, limits, () => nodes.reportedSkills?.(machine.id));
       if (!wiki || !ledger.composerMachines(projectId).some(m => m.uid === machine.uid)) throw new HttpError(404, '项目未授权这台机器');
@@ -201,21 +205,22 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       legacyBlock('wiki_resident', 'Wiki 正文与目录', wiki.sections);
       legacyBlock('skills', labels.skills, skills.sections);
       diagnostics.push(wiki.diagnostics!, skills.diagnostics!);
-      const local = new Set(report?.native?.[executor ?? '']?.local);
       const files = new Map(skills.files.map(f => [f.path, f]));
       for (const [i, skill] of entries.entries()) {
         const diagnostic = skills.diagnostics!.entries[i]!;
         const native = diagnostic.effective_mode === 'native_synced';
-        native_sync.push(skillNativeSync(report, machine.id, machine.host, skill.slug, skill.binding.project_ids !== null, executor));
-        if (native && local.has(skill.slug)) continue;
+        const sync = skillNativeSync(report, machine.id, machine.host, skill.slug, skill.binding.project_ids !== null, executor);
+        native_sync.push(!native && sync.state === 'synced'
+          ? { ...sync, state: 'unknown', reason: '未确认目标执行器可读当前团队版本。' } : sync);
         const file = files.get(skillFile(skill));
+        const snapshotBytes = skills.files.reduce((n, f) => n + (f.path.startsWith('skills/' + skill.slug + '/') ? Buffer.byteLength(f.text) : 0), 0);
+        const indexed = skills.reader && ['catalog', 'folded_to_catalog'].includes(diagnostic.effective_mode);
         items.skills.push({ name: skill.name, slug: skill.slug, ...skillOrigin(skill.slug),
-          exposure: native ? 'native_discovery' : 'round_snapshot', effective_mode: diagnostic.effective_mode, fitted_bytes: diagnostic.fitted_bytes,
+          exposure: native ? 'native_discovery' : indexed ? 'catalog_index' : 'round_snapshot', effective_mode: diagnostic.effective_mode, fitted_bytes: diagnostic.fitted_bytes,
           reason: diagnostic.reason ?? '按本轮范围和预算随任务说明或快照文件交付。',
-          snapshot_path: file?.path ?? null, snapshot_bytes: file ? Buffer.byteLength(file.text) : 0 });
+          snapshot_path: file?.path ?? null, snapshot_bytes: snapshotBytes });
       }
       for (const slug of local) {
-        if (!nativeSlugs.has(slug)) continue;
         const skill = report?.local_skills?.find(s => s.slug === slug);
         items.skills.push({ slug, name: skill?.name ?? slug, source: 'machine_local', source_name: machine.note || machine.host,
           exposure: 'native_discovery', snapshot_bytes: 0, reason: '节点在这个执行器的原生技能目录发现本地技能。' });

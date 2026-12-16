@@ -1,5 +1,6 @@
 // Scope is recomputed on every GET, including a damaged-cache retry. The snapshot
 // still supplies every authorized byte and the final order, even for a reference.
+import { skillMaterials } from './skill-material.ts';
 import { createHash } from 'node:crypto';
 import { isExternalSnapshot, type Snapshot } from '../runner/snapshot.ts';
 import { snapshotReply } from '../runner/snapshot-transfer.ts';
@@ -37,7 +38,7 @@ export function authorizedSnapshot(ledger: Ledger, run: RunRow, node: MachineRec
     if (!grant || (grant.grant.pinned_commit && grant.grant.pinned_commit !== v.commit)) throw deny();
     return { ...v, path_prefixes: grant.effective_path_prefixes };
   });
-  if (snapshot.material_grant !== materialGrant(project, task.lead_id, ledger.applicableSkills(project, node.id), vaults)) throw deny();
+  if (snapshot.material_grant !== materialGrant(project, task.lead_id, [...skillMaterials(ledger, {projectId:project,machineId:node.id,machineUid:node.uid})].map(m => m.entry), vaults)) throw deny();
   for (const file of snapshot.project_files ?? []) {
     const current = ledger.getProjectFile(project, file.id);
     if (!current || (file.sha256 && current.sha256 !== file.sha256)) throw deny();

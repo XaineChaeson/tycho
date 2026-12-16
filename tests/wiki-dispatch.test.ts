@@ -9,11 +9,12 @@
 // the rest is the text, a skill scoped to one project reaches no other project's rounds, and the
 // Wiki and the skills share one brief budget and say so when they are shortened.
 import './guard.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
+import { snapshotFiles } from '../runner/snapshot.ts';
 import { readFileSync } from 'node:fs';
 import { writeSnapshot } from '../runner/snapshot.ts';
 import { workerMaterial } from '../service/worker-material.ts';
 import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
-import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,7 +72,7 @@ async function grantVault(f: Fixture, repo: string, options: { projectId?: strin
   return vault;
 }
 
-function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[]; confirmed?: boolean }) {
+function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[]; confirmed?: boolean; reader?: boolean }) {
   const f = fixture(t);
   const launched: RunRow[] = [];
   const dispatcher = createDispatcher({ ...DISPATCH_TUNED,
@@ -97,7 +98,8 @@ function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: rea
     executors: { claude: claudeAdapter },
     ...(limits ? { wikiLimits: limits } : {}),
     // What a machine's client reports of its own skill mirror: the slugs it holds natively.
-    ...(mirror === undefined ? {} : { reportedSkills: (machineId: string) => ({ digest: buildMachineSkillsManifest({ machineId, skillsDir: f.ledger.skillsDirPath(), registry: f.ledger.skillRegistry() }).digest, synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
+    supportsSkillDelivery: () => mirror?.reader !== false,
+    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: buildMachineSkillsManifest({ skillsDir: f.ledger.skillsDirPath(), registry: f.ledger.skillRegistry(), machineId: 'h1' }).digest, synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
     intervalMs: 10,
     watchIntervalMs: 7,
     log: () => {},
@@ -235,25 +237,57 @@ test('a deprecated page leaves the rounds that used it as they were, and later r
   assert.doesNotMatch(after.brief, /OLD_RULE/);
 });
 
+test('Worker resume requires the same authorized skill version including citations', async t => {
+  const { f, dispatcher, queued, launched, snapshotOf, finish } = setup(t);
+  writeSkill(f, 'alpha', { body: '见 [卡](references/check.md)' });
+  const path = join(f.dir, 'skills/alpha/references');
+  mkdirSync(path);
+  writeFileSync(join(path, 'check.md'), '甲');
+  const binding = { enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: null };
+  f.ledger.putSkillBinding('alpha', binding, USER);
+  queued();
+  await dispatcher.tick();
+  const old = snapshotOf(launched[0]!);
+  assert.match(old.brief, /host:alpha/);
+  finish(launched[0]!, 'v1');
+  await dispatcher.tick();
+  assert.equal(snapshotOf(launched[1]!).session_ref, 'v1');
+  writeFileSync(join(path, 'check.md'), '乙');
+  finish(launched[1]!, 'v2');
+  await dispatcher.tick();
+  const next = snapshotOf(launched[2]!);
+  assert.equal(next.session_ref, undefined);
+  assert.notDeepEqual(next.round_skills!.citations, old.round_skills!.citations);
+  f.ledger.putSkillBinding('alpha', { ...binding, enabled: false }, USER);
+  finish(launched[2]!, 'v3');
+  await dispatcher.tick();
+  assert.equal(snapshotOf(launched[3]!).session_ref, undefined);
+  assert.doesNotMatch(snapshotOf(launched[3]!).brief, /host:alpha/);
+  assert.deepEqual(snapshotOf(launched[0]!), old);
+});
+
 test('confirmed native skills do not enter the brief or snapshot', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy'], confirmed: true });
   writeSkill(f, 'deploy', { name: '部署', body: 'DEPLOY_STEPS' });
+  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
-  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS|dir-deploy/);
+  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS|dir-deploy|host:deploy/);
   assert.deepEqual(snapshot.round_skills?.files, []);
 });
 
 test('receipt of a mirror alone retains the per-round fallback', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy'] });
   writeSkill(f, 'deploy', { name: '部署', body: 'DEPLOY_STEPS' });
+  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
-  assert.match(snapshot.brief, /dir-deploy/);
+  assert.match(snapshot.brief, /host:deploy/);
   assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS/);
-  assert.match(snapshot.round_skills!.files[0]!.text, /DEPLOY_STEPS/);
+  assert.deepEqual(snapshot.round_skills!.files, []);
+  assert.equal(snapshot.round_skills!.reader, true);
 });
 
 test('a skill scoped to one project reaches no other project\u2019s rounds', async (t) => {
@@ -263,7 +297,7 @@ test('a skill scoped to one project reaches no other project\u2019s rounds', asy
   f.ledger.putSkillBinding('health-assistant', {
     enabled: true, loading: 'resident', project_ids: [f.projectId], machine_ids: null,
   }, USER);
-  const triage = writeSkill(f, 'webhook-triage', { name: '工单分诊', body: 'TRIAGE_STEPS' });
+  writeSkill(f, 'webhook-triage', { name: '工单分诊', body: 'TRIAGE_STEPS' });
   f.ledger.putSkillBinding('webhook-triage', {
     enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: null,
   }, USER);
@@ -275,9 +309,10 @@ test('a skill scoped to one project reaches no other project\u2019s rounds', asy
   assert.match(mine.brief, /## 项目技能（试跑）/);
   assert.match(mine.brief, /HEALTH_STEPS/);
   assert.match(mine.brief, new RegExp(health + '@\\d+'));
-  // 常驻与按需各一份：按需的那份只给目录行，正文落成这一轮的快照文件。
-  assert.match(mine.round_skills!.sections, new RegExp(triage + '@\\d+'));
-  assert.deepEqual(mine.round_skills!.files.map(({ path }) => path), ['skills/webhook-triage/SKILL.md']);
+  assert.match(mine.round_skills!.sections, /host:webhook-triage/);
+  assert.equal(mine.brief.split('HEALTH_STEPS').length, 2);
+  assert.doesNotMatch(mine.brief, /TRIAGE_STEPS/);
+  assert.deepEqual(mine.round_skills!.files, []);
 
   queued({ projectId: other });
   await dispatcher.tick();
@@ -308,6 +343,51 @@ test('the Wiki and the skills are held to one brief budget, and each says when i
   // text is still readable where the line points.
   assert.match(snapshot.round_skills!.sections, /> 注意：常驻技能超出说明上限，已将 .* 转为按需目录/);
   assert.match(snapshot.round_skills!.sections, /LONG_STEPS|长技能/);
-  assert.deepEqual(snapshot.round_skills!.files.map(({ path }) => path), ['skills/long-skill/SKILL.md']);
-  assert.match(snapshot.round_skills!.files[0]!.text, /LONG_STEPS/);
+  assert.equal(snapshot.round_skills!.reader, true);
+  assert.match(snapshot.round_skills!.sections, /"skill_id":"host:long-skill","version":"[0-9a-f]{64}"/);
+  assert.deepEqual(snapshot.round_skills!.files, []);
+  assert.doesNotMatch(snapshot.brief, /LONG_STEPS/);
+});
+
+test('without a Wiki, loss of a native entry, reader or last skill reopens the session with the new files', async t => {
+  const mirror = { synced: ['alpha'], confirmed: true, reader: true };
+  const { f, dispatcher, queued, launched, snapshotOf, finish } = setup(t, undefined, mirror);
+  writeSkill(f, 'alpha', { body: '现场手册 [卡](references/check.md)' });
+  const dir = join(f.dir, 'skills/alpha');
+  mkdirSync(join(dir, 'references'));
+  writeFileSync(join(dir, 'references/check.md'), '现场卡');
+  f.ledger.putSkillBinding('alpha', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
+  queued();
+  const rounds: Snapshot[] = [];
+  async function next() {
+    if (launched.length) finish(launched.at(-1)!, 'old');
+    await dispatcher.tick();
+    assert.equal(launched.length, rounds.length + 1);
+    const current = snapshotOf(launched.at(-1)!);
+    rounds.push(current);
+    const files = snapshotFiles(current).filter(file => file.path.startsWith('skills/'));
+    t.diagnostic(JSON.stringify({ round: rounds.length, session: current.session_ref ?? null,
+      reader: !!current.round_skills?.reader, files: files.map(file => file.path), sections: current.round_skills?.sections }));
+    return { current, files };
+  }
+  assert.equal((await next()).current.round_skills?.sections, '');
+  assert.equal((await next()).current.session_ref, 'old');
+  mirror.confirmed = false;
+  const indexed = await next();
+  assert.match(indexed.current.brief, /host:alpha/);
+  assert.equal(indexed.current.session_ref, undefined);
+  assert.equal(indexed.current.round_skills?.reader, true);
+  mirror.reader = false;
+  const sent = await next();
+  assert.equal(sent.current.session_ref, undefined);
+  assert.equal(sent.files.length, 2);
+  assert.match(sent.files[0]!.text, /现场手册/);
+  assert.equal(sent.files[1]!.text, '现场卡');
+  assert.doesNotMatch(sent.current.brief, /read_skill/);
+  rmSync(dir, { recursive: true });
+  const empty = await next();
+  assert.equal(empty.current.session_ref, undefined);
+  assert.equal(empty.current.round_skills?.sections, '');
+  assert.deepEqual(empty.files, []);
+  assert.deepEqual(launched.map(snapshotOf), rounds);
 });

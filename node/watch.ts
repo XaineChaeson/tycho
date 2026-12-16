@@ -26,6 +26,8 @@ import { processStart } from '../service/lock.ts';
 import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
 import { HANDOVER_FILE_ENV } from './client.ts';
+import { legacyExecutor, prepareKnowledgeMcpInjection, verifyNativeEntries } from './worker-knowledge.ts';
+export { prepareKnowledgeMcpInjection } from './worker-knowledge.ts';
 import { WIKI_MCP } from '../shared/wiki.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
 import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NodeIsolatedLaunchSpec, type NotStartedPhase } from '../shared/node-protocol.ts';
@@ -87,6 +89,7 @@ interface WatchOptions {
   githubToken?: string;
   // Optional ephemeral run-scoped Knowledge MCP token + host origin for zero-config Worker MCP injection.
   knowledgeToken?: string;
+  skillDelivery?: import('../shared/node-protocol.ts').NodeStart['skill_delivery'];
   hostOrigin?: string;
   // The machine's lookup environment (node/lookup-env.ts), which the Worker's command is found
   // in: the client hands it over when it is not the one this process inherited (a login
@@ -203,53 +206,6 @@ export function prepareGitHubEnv(
       rmSync(askpassPath, { force: true });
     },
   };
-}
-
-// Only legacy rounds lack a frozen executor. A shared binary cannot identify an adapter.
-function legacyExecutor(command: string | undefined): string | undefined {
-  if (!command) return;
-  const ids = Object.keys(ADAPTERS).filter(id => registeredAdapter(id)?.probe?.command === command);
-  return ids.length === 1 ? ids[0] : undefined;
-}
-
-export function prepareKnowledgeMcpInjection(input: {
-  executor?: string;
-  argv: string[];
-  scratchDir: string;
-  dataDir: string;
-  knowledgeToken: string;
-  hostOrigin?: string;
-  nodeExecPath?: string;
-  mcpScriptPath?: string;
-}): { injected: boolean; executor?: string; cleanup: () => void } {
-  const { argv, scratchDir, dataDir, knowledgeToken, hostOrigin } = input;
-  const executor = input.executor ?? legacyExecutor(argv[0]);
-  const inject = executor && registeredAdapter(executor)?.workerInject;
-  if (!inject || !executor) {
-    return { injected: false, cleanup: () => {} };
-  }
-  mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
-  const tokenFile = join(scratchDir, 'knowledge-token');
-  writeFileSync(tokenFile, `${knowledgeToken}\n`, { mode: 0o600 });
-  if (process.platform !== 'win32') {
-    try { chmodSync(tokenFile, 0o600); } catch { /* ignore */ }
-  }
-  const command = input.nodeExecPath ?? process.execPath;
-  const mcpScript = input.mcpScriptPath ?? join(import.meta.dirname, '..', 'service', 'knowledge-mcp.ts');
-  const mcpArgs = [mcpScript, '--node', ...(hostOrigin ? ['--url', hostOrigin] : [])];
-  const mcpEnv = {
-    TYCHO_KNOWLEDGE_TOKEN_FILE: tokenFile,
-    TYCHO_DATA: dataDir,
-  };
-
-  const discard = () => rmSync(tokenFile, { force: true });
-  try {
-    const cleanup = inject({ argv, scratchDir, command, args: mcpArgs, env: mcpEnv });
-    return { injected: true, executor, cleanup: () => { try { cleanup(); } finally { discard(); } } };
-  } catch (error) {
-    discard();
-    throw error;
-  }
 }
 
 // The Worker's environment: the one the host sent plus this process's own, with the
@@ -401,7 +357,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   };
   try {
   if (options.isolatedLaunch !== undefined) {
-    if (options.credential !== undefined || options.credentialVariable !== null || options.githubToken !== undefined || options.knowledgeToken !== undefined) {
+    if (options.skillDelivery || options.credential !== undefined || options.credentialVariable !== null || options.githubToken !== undefined || options.knowledgeToken !== undefined) {
       return await abortNotStarted('launch', '外部隔离轮次禁止携带宿主凭据，已拒绝启动');
     }
   }
@@ -507,6 +463,13 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     } catch (error) {
       note(`自动挂载 ${WIKI_MCP} MCP 跳过（不影响开工）：${(error as Error).message}`);
     }
+  }
+  if (options.skillDelivery?.reader && !knowledgeMcp?.injected) {
+    return await abortNotStarted('executor', '未能挂载本轮团队技能读取工具，未启动。');
+  }
+  const native = options.skillDelivery?.native;
+  if (native?.length && !verifyNativeEntries(options.dataDir, env, executorName, native)) {
+    return await abortNotStarted('executor', '本轮团队技能的原生入口或内容已变，请重新派发。');
   }
   const exclude = [
     ...roundDirs(box.dataDir, box.taskDir),
@@ -1007,7 +970,7 @@ if (startedAs(import.meta.filename)) {
     console.error(String(error));
     process.exit(2);
   }
-  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string>; isolatedLaunch?: NodeIsolatedLaunchSpec; currentBootId?: string } = {};
+  let handover: { skillDelivery?: WatchOptions['skillDelivery']; env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string>; isolatedLaunch?: NodeIsolatedLaunchSpec; currentBootId?: string } = {};
   let handoverIssue: string | undefined;
   const handoverPath = process.env[HANDOVER_FILE_ENV];
   delete process.env[HANDOVER_FILE_ENV];
@@ -1035,6 +998,7 @@ if (startedAs(import.meta.filename)) {
     ...(handover.credential === undefined ? {} : { credential: handover.credential }),
     ...(handover.githubToken === undefined ? {} : { githubToken: handover.githubToken }),
     ...(handover.knowledgeToken === undefined ? {} : { knowledgeToken: handover.knowledgeToken }),
+    ...(handover.skillDelivery && { skillDelivery: handover.skillDelivery }),
     ...(handover.hostOrigin === undefined ? {} : { hostOrigin: handover.hostOrigin }),
     ...(handover.lookup === undefined ? {} : { lookupEnv: handover.lookup }),
     ...(handover.isolatedLaunch === undefined ? {} : { isolatedLaunch: handover.isolatedLaunch }),

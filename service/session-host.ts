@@ -216,14 +216,14 @@ export interface SessionHostOptions {
   // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
   // tell a context whose resident pages no longer hold and the catalog a turn carries.
   materialLimit?: () => number;
-  knowledge?: (projectId: string, leadId?: string | null) => RouterMaterial;
+  knowledge?: (projectId: string, leadId?: string | null, remoteLead?: Scope) => RouterMaterial;
   // The resident page citations in force for a scope, and nothing else, for the rotation check
   // that runs before every message. Absent means the one read `knowledge` answers is asked both
   // questions; supplied, the check costs a page index scan rather than the Wiki's text
   // (service/router-material.ts `routerWikiCitations`).
   residentCitations?: (projectId: string, leadId?: string | null) => string[];
   // What a new context starts from (§3), built when it is about to be sent.
-  material?: (projectId: string, leadId: string | null, turn: Pick<Turn, 'message' | 'attached'>, hide: (text: string) => string) => Material;
+  material?: (projectId: string, leadId: string | null, turn: Pick<Turn, 'message' | 'attached'>, hide: (text: string) => string, knowledge?: RouterMaterial) => Material;
   // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
   remoteLeadTurn?: RemoteLeadTurnRunner;
   // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
@@ -1391,9 +1391,9 @@ export function createSessionHost(options: SessionHostOptions) {
       || (heldDir(context).login_generation ?? null) !== spec.loginGeneration
     ));
 
-  function knowledgeOf(projectId: string, leadId: string | null = null): RouterMaterial | { failed: string } {
+  function knowledgeOf(projectId: string, leadId: string | null = null, remoteLead?: Scope): RouterMaterial | { failed: string } {
     try {
-      return options.knowledge?.(projectId, leadId) ?? { resident: [], residentText: '', catalog: '' };
+      return options.knowledge?.(projectId, leadId, remoteLead) ?? { resident: [], residentText: '', catalog: '' };
     } catch (err) {
       return { failed: String(err) };
     }
@@ -1946,13 +1946,14 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
+    const knowledge = knowledgeOf(d.projectId, d.leadId, { projectId: d.projectId, leadId: d.leadId, ...turnBatchPolicyOf(current) });
     let deliveredMaterial: Material | undefined;
     if (d.materialDue && d.proc) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
       try {
         const hide = hider([d.proc.secret, d.proc.token], REDACTED);
-        material = options.material?.(d.projectId, d.leadId, current, hide) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
+        material = options.material?.(d.projectId, d.leadId, current, hide, 'failed' in knowledge ? { resident: [], residentText: '', catalog: '' } : knowledge) ?? { text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false };
         ledger.recordMaterial(d.proc.context.id, { at: new Date().toISOString(), ...material, text: routerTurnText(material.text, hide) });
       } catch (err) {
         log(`准备负责人的恢复材料失败：${String(err)}`);
@@ -1969,7 +1970,6 @@ export function createSessionHost(options: SessionHostOptions) {
     // Read at the moment of sending: a turn carries the catalog in force when it went out,
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
-    const knowledge = knowledgeOf(d.projectId, d.leadId);
     const fit = d.proc && !('failed' in knowledge) ? catalogs.plan(d.proc.context, knowledge, deliveredMaterial) : undefined;
     const prefix = 'failed' in knowledge ? `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`
       : fit?.text ? fit.text + '\n' : '';
@@ -2317,10 +2317,13 @@ export function createSessionHost(options: SessionHostOptions) {
 
           let segment = ledger.ensureSegment(d.projectId, d.leadId);
           let context = ledger.currentContext(d.projectId, d.leadId);
-          let knowledge = knowledgeOf(d.projectId, d.leadId);
+          const pending = ledger.peekNextMessage(d.projectId, d.leadId);
+          if (!pending) return;
+          const policy = ledger.policy.resolveMessagePolicy(pending);
+          const remoteLead = { projectId: d.projectId, leadId: d.leadId, remote: placement, ...policy };
+          let knowledge = knowledgeOf(d.projectId, d.leadId, remoteLead);
           let resident = 'failed' in knowledge ? [] : knowledge.resident;
-          const executor = checkedExecutor(d, spec, localAccessForTurn(placement.localAccess,
-            nextMessageDomain(d.projectId, d.leadId) === 'external' ? 'external' : 'owner'));
+          const executor = checkedExecutor(d, spec, localAccessForTurn(placement.localAccess, policy.origin));
           if (!executor) return;
           if (context) {
             const held = heldDir(context);
@@ -2341,17 +2344,16 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (remoteLoginChanged) closeReason = '换了登录';
             else if (ledger.needsModelReset(context.id, requestedModel(executor, spec.tier))) closeReason = '清除原生会话沿用的模型或推理强度';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
+            else if ('failed' in knowledge) closeReason = '技能目录无法核实';
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
             else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
             if (closeReason) {
-              if (closeReason !== '上一次没有起来') {
-                await runPreCompactBeforeRebuild(d, context, closeReason);
-              }
+              if (closeReason !== '上一次没有起来') await runPreCompactBeforeRebuild(d, context, closeReason);
               closeContext(context, closeReason);
               context = undefined;
               if (heldBack() || !launchCurrent(d, spec)) return;
               segment = ledger.ensureSegment(d.projectId, d.leadId);
-              knowledge = knowledgeOf(d.projectId, d.leadId);
+              knowledge = knowledgeOf(d.projectId, d.leadId, remoteLead);
               resident = 'failed' in knowledge ? [] : knowledge.resident;
             }
           }
@@ -2417,10 +2419,8 @@ export function createSessionHost(options: SessionHostOptions) {
           const hide = hider([spec.token], REDACTED);
           let material: Material | null = null;
           if (needsMaterial) {
-            material = options.material?.(d.projectId, d.leadId, taken, hide) ?? {
-              text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`,
-              knowledge: [],
-              more_requests: false,
+            material = options.material?.(d.projectId, d.leadId, taken, hide, 'failed' in knowledge ? { resident: [], residentText: '', catalog: '' } : knowledge) ?? {
+              text: `${INTERNAL_PREFIX} 这是新开的负责人上下文，之前的对话上下文已经没有了。`, knowledge: [], more_requests: false,
             };
             ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material, text: hide(material.text) });
           }
@@ -2455,7 +2455,7 @@ export function createSessionHost(options: SessionHostOptions) {
           for (const each of taken.attached) observe((o) => o.onTurnStart(each.id));
 
           const exchangeId = ulid();
-          const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, turnBatchPolicyOf(taken));
+          const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, { ...turnBatchPolicyOf(taken), remote: placement });
           const auditInput = material ? `${material.text}\n\n${inputText}` : inputText;
           quietly('记录远程负责人输入', () => ledger.startRouterExchange({
             id: exchangeId, messageId: taken.message.id, contextId: context.id, phase: 'request',

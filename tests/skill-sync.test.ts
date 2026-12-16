@@ -8,6 +8,8 @@
 // `--home-projection`/`skills.enabled` decision is wrong, so it reports or writes where it must not.
 import './guard.ts';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   existsSync,
   lstatSync,
@@ -164,6 +166,32 @@ describe('USTAR/PAX tar+gzip codec', () => {
     const bombGz = gzipSync(Buffer.alloc(5 * 1024 * 1024));
     assert.throws(() => decodeTarGz(bombGz, { maxBytes: 4096, maxFiles: 4 }));
   });
+});
+
+// NTFS can assign adjacent directory IDs that round to the same JS Number.
+test('native skill bundles retain cited cards when directory IDs exceed safe integer precision', t => {
+  const root = makeTempDir(t);
+  const ids = new Map([['notes', 10133099164464499n], ['references', 10133099164464501n]]);
+  for (const name of ids.keys()) {
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, 'check.md'), name);
+  }
+  writeFileSync(join(root, 'SKILL.md'), '[卡](references/check.md)');
+  const original = fs.lstatSync;
+  try {
+    fs.lstatSync = ((path: string, options?: { bigint?: boolean }) => {
+      const stat = original(path, options);
+      const id = ids.get(path.split(/[\\/]/).at(-1)!);
+      if (stat && id) stat.ino = options?.bigint ? id : Number(id);
+      return stat;
+    }) as typeof fs.lstatSync;
+    syncBuiltinESMExports();
+    assert.deepEqual(collectSkillBundleFiles(root).files.map(f => f.path),
+      ['SKILL.md', 'notes/check.md', 'references/check.md']);
+  } finally {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+  }
 });
 
 describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
@@ -901,6 +929,7 @@ describe('node client home projection decides skill reporting and projection', (
     const { polls, projected } = await probe(t, { homeProjection: 'none' });
     assert.ok(polls.length > 0, '至少发出一次 poll');
     assert.ok(polls.every((poll) => !('skills' in poll)), 'none 时技能不上报');
+    assert.ok(polls.every(poll => poll.capabilities?.worker_skill_delivery === 1));
     assert.equal(existsSync(projected), false, 'none 时不投影');
   });
 

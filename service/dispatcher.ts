@@ -29,7 +29,7 @@ import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExec
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { buildTaskDiagnosticsExtras } from './executor-repair.ts';
 import { materialGrant } from './snapshot-delivery.ts';
-import { workerMaterial } from './worker-material.ts';
+import { sameRoundSkills, workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
@@ -115,6 +115,7 @@ export interface DispatcherOptions {
   supportsIndependentReview?: (machineId: string) => boolean;
   hasGitHubToken?: () => boolean;
   supportsGitHubHttpsFetch?: (machineId: string) => boolean;
+  supportsSkillDelivery?: (machineId: string) => boolean;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
   // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
   reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
@@ -291,7 +292,7 @@ function resumableSession(
   source: SnapshotSource | undefined,
   allRuns: readonly RunRow[],
   credentialRef: string | null,
-  _report: ReturnType<Reported>,
+  skills: Snapshot['round_skills'],
   currentOrigin?: RequestOrigin,
   currentWorkspace?: SnapshotWorkspace,
 ): string | undefined {
@@ -299,10 +300,8 @@ function resumableSession(
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
   let previous: Snapshot;
   try { previous = JSON.parse(last.snapshot_json) as Snapshot; } catch { return undefined; }
-  if (!previous) return undefined;
-  if (!workspaceResumeCompatible(previous, currentWorkspace, currentOrigin)) {
-    return undefined;
-  }
+  if (!previous || (skills && !sameRoundSkills(previous.round_skills, skills))) return undefined;
+  if (!workspaceResumeCompatible(previous, currentWorkspace, currentOrigin)) return undefined;
   const fields: RunResumeFields = {
     machine_uid: runMachineUid(last),
     executor: previous.executor,
@@ -448,11 +447,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const executorReport = reportOf(machine, login.executor);
     const workspace = workspaceForRound(task, rounds, source, independent, origin);
-    const sessionRef = independent || origin === 'external' || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
-      ? undefined
-      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport, origin, workspace);
     const last = rounds.at(-1);
-    const resumedDefinitionChanged = sessionRef !== undefined && last !== undefined && last.task_revision !== task.revision;
     const left = last?.exit_kind;
     const checkSite: CheckSite | undefined = left === 'lost' || left === 'quota' || left === 'auth'
       ? left
@@ -460,13 +455,17 @@ export function createDispatcher(options: DispatcherOptions) {
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
     const { wiki, skills, entries } = await workerMaterial(ledger, {
       projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
-      pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent, external: origin === 'external',
+      verifiedDelivery: options.supportsSkillDelivery?.(machine.id), pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent, external: origin === 'external',
     }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
     const wikiVaults = wiki && task.project_id ? ledger.wiki.listProjectVaults(task.project_id).flatMap(v => {
       const pin = wiki.pins.find(p => p.vault_id === v.id);
       return pin ? [{ vault_id: v.id, name: v.name, commit: pin.effective_commit,
         ...(v.effective_path_prefixes.length ? { path_prefixes: v.effective_path_prefixes } : {}) }] : [];
     }) : [];
+    const sessionRef = independent || origin === 'external' || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
+      ? undefined
+      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), skills, origin, workspace);
+    const resumedDefinitionChanged = sessionRef !== undefined && last !== undefined && last.task_revision !== task.revision;
     const projectFiles = snapshotAttachments(ledger, task, options.dataDir, log,
       options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT,
       options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT);
