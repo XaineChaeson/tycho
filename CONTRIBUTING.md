@@ -51,6 +51,24 @@ npm run login-link
 
 ## Verification Checklist Before Opening a PR
 
+Run `npm run preflight` after `npm ci` for fast local feedback. Install the locked
+Console dependencies too if editing the Console. Set `DOCS_PR_BASE` to override
+`origin/main`. The command considers commits, the index, working files and untracked
+files. It runs root static checks and matching unit tests with at most two concurrent
+commands, one under CPU or memory pressure. Missing history, deletions, moves,
+shared or unknown paths add a broader contract suite. Without a base, documentation
+checks cover current content only. Same-name matching cannot establish full coverage.
+The browser policy probes and publication scripts stay in CI. Ctrl+C stops the queue.
+
+For full acceptance use the checks below and the PR workflow. `node scripts/ci-shards.ts`
+prints the exact file lists. Linux workers split the default root glob three ways and
+run three single-worker browser groups. Update the spec digest and scenario floors
+with reviewed changes to that list. Only the static job needs full Git history.
+Each browser runner builds locally to avoid waiting on or trusting another job's
+executable output. The Server & Console check requires all eight results from one
+commit and tree. For local rollback use the original commands below. To restore
+serial CI, revert the parallel CI change in a PR. No data migration is involved.
+
 Run all relevant checks before submitting:
 
 ```bash

@@ -103,6 +103,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 - 桌面登录与本机执行分别授权。按来源的任务记原消息，建轮事务按设备、登记、项目和原授权复查，失效不回退。撤销同事务吊销绑定、会话与节点令牌，提交后清缓存与连接。不影响独立 CLI。任务视图读路径仅在单次请求内共享桌面登记、机器与范围事实，批量取挂起分类事实，复用已读任务/输入行，空来源按需回读历史 change，严禁跨请求缓存或绕过派发/恢复复核。[设备](docs/design/ledger-v72.md)
 
 - 测试先行，文件开头写明防什么，修 bug 先写失败用例。
+- `npm run preflight` 只作本地预验，云端分片须同树全过。清单见 `scripts/ci-shards.ts`，回退见 CONTRIBUTING。
 - 根测试先导入 `tests/guard.ts`，仅测试替换进程 API。子孙进程含 `env: {}` 均继承测试身份。`service/home-paths.ts` 按首次身份保护起始及系统登记主目录，重建环境、显式填默认路径也不得绕过。`TYCHO_DATA` 和 `TYCHO_PREFIX` 各用临时目录。安装脚本按测试身份先拒绝缺省再算默认程序目录。目录刷新用替身。Node TCP 和浏览器限回环，CI 另用仅回环网络空间，本机隔离端口。[复测方法](CONTRIBUTING.md#test-home-isolation)
 - 必过 `npm test` 和 `npm run typecheck`。全量（含仅传 Node 选项，有值用 `--name=value`）由 `scripts/test.ts` 本机排队，端口被占说明后直跑，强杀包装进程可能遗留测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console` 和 `npm --prefix console run typecheck`。布局或前后端交互改动须核隔离 CI 的 Playwright 门禁。
 - 本机网页与视觉验收按 agent-computer-use 用 Ego Lite 任务独立空间，只关自建页。仅原生窗口或网页接口做不到时用 CUA Driver。遇钥匙串、凭据或授权提示立即停，不点击、不重试。缺工具记录未测项，不下载浏览器、不借个人配置。兼容性只测用户当次点名的浏览器。旧脚本先查启动路径，见[验收分工](site/preview.md)。
