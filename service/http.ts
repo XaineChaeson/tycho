@@ -176,6 +176,7 @@ import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, isExternalSnapshot, roundPrompt, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
+import { workerSkillStartIssue, workerSkillTools } from './worker-skills.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { summarizeWork, workSummaries, type WorkSummary } from './work-summary.ts';
 import { traceRun } from './trace.ts';
@@ -918,7 +919,7 @@ export function createHttp(options: HttpOptions) {
           { actor: 'router', messageId, messageIds, toolCallId },
           {
             projectId,
-            leadId, mountedTools, redact,
+            leadId, contextId, mountedTools, redact,
             origin,
             ...(eventConstraints === undefined ? {} : { eventConstraints }),
             ...(rootEventId === undefined ? {} : { rootEventId }),
@@ -3965,10 +3966,7 @@ export function createHttp(options: HttpOptions) {
         // per-entry machine list applies to any of them.
         const skillsDir = ledger.skillsDirPath();
         skillsManifest = skillsManifestCache.getForMachine({
-          skillsDir,
-          registry,
-          skillsDiskRevision: ledger.skillsDiskRevision(),
-          machineId: node.id,
+          skillsDir, registry, skillsDiskRevision: ledger.skillsDiskRevision(), machineId: node.id,
         });
       } catch {
         skillsManifest = undefined;
@@ -3978,7 +3976,9 @@ export function createHttp(options: HttpOptions) {
       ? ledger.getRun(command.run_id)
       : undefined;
     // Recheck the current poll as a client may downgrade after placement or staging.
-    const issue = startRun ? nodeFetchIssue(startRun, node.id) : null;
+    const issue = startRun ? nodeFetchIssue(startRun, node.id) ??
+      (command?.kind === 'start' && command.skill_delivery
+        ? workerSkillStartIssue(ledger, startRun, node.id, options.nodes.reportedCapabilities?.(node.id).worker_skill_delivery === 1) : null) : null;
     if (issue && command) {
       if (issue === reviewUpgradeRequired) options.nodes.report(node.id, command.id, false, null, issue);
       else options.nodes.report(node.id, command.id, true, {
@@ -4203,7 +4203,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, {
       tools: tools.list({
         projectId: turnSession.projectId,
-        leadId: turnSession.leadId, mountedTools: turnSession.mountedTools,
+        leadId: turnSession.leadId, remote: turnSession, mountedTools: turnSession.mountedTools,
         origin: batch.origin,
         eventConstraints: batch.eventConstraints,
         rootEventId: batch.rootEventId,
@@ -4271,7 +4271,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin, mountedTools: stillValid.mountedTools, redact,
+          origin: batch.origin, remote: stillValid, mountedTools: stillValid.mountedTools, redact,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),
@@ -5750,7 +5750,7 @@ export function createHttp(options: HttpOptions) {
       handle: ({ request, response, node }) => {
         const auth = resolveWikiCaller(wikiTokenHeader(request));
         if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
-        return wikiCall(request, response, auth, '（机器 ' + node.id + '）');
+        return wikiCall(request, response, auth, node.id);
       },
     },
     {
@@ -5758,7 +5758,7 @@ export function createHttp(options: HttpOptions) {
       handle: ({ request, response, node }) => {
         const auth = resolveWikiCaller(wikiTokenHeader(request));
         if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
-        return wikiStreamMcp(request, response, auth, '（机器 ' + node.id + '）');
+        return wikiStreamMcp(request, response, auth, node.id);
       },
     },
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
@@ -6322,14 +6322,14 @@ export function createHttp(options: HttpOptions) {
   // turn: the knowledge tools it is granted reach the whole mounted vault on demand, while the
   // round's own brief and its resident injection stay at the project's default scope.
   function wikiCaller(session: RunKnowledgeSession, via: string): Caller {
+    if (via) via = '（机器 ' + via + '）';
     return { ctx: { actor: 'worker:' + session.name }, projectId: session.projectId, source: 'mcp', proposedBy: session.name + via, readScope: 'vault' };
   }
 
-  // The four tools this token's grants open, and no others.
-  const wikiToolsFor = (session: RunKnowledgeSession) => library.filter(({ grant }) => session.grants.includes(grant));
+  const runTools = (session: RunKnowledgeSession, via: string) => [...library, ...workerSkillTools(ledger, session, via)];
+  const wikiToolsFor = (session: RunKnowledgeSession, via: string) =>
+    runTools(session, via).filter(({ grant }) => session.grants.includes(grant));
 
-  // The Wiki MCP's one call, on this machine by the round's token or through a machine's node
-  // channel: the four Wiki tools, by that token's grants, and nothing else.
   async function wikiCall(
     request: IncomingMessage,
     response: ServerResponse,
@@ -6338,11 +6338,11 @@ export function createHttp(options: HttpOptions) {
   ): Promise<void> {
     const body = await readJson(request);
     if (body.method === 'tools/list') {
-      sendJson(response, 200, { tools: wikiToolsFor(session).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      sendJson(response, 200, { tools: wikiToolsFor(session, via).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       return;
     }
     if (body.method !== 'tools/call') throw new InputError('只支持 tools/list 和 tools/call');
-    sendJson(response, 200, await callLibrary(library, body.name, body.arguments, wikiCaller(session, via), session.grants));
+    sendJson(response, 200, await callLibrary(runTools(session, via), body.name, body.arguments, wikiCaller(session, via), session.grants));
   }
 
   // Standard Streamable HTTP JSON-RPC 2.0 MCP endpoint for Claude Code / Codex / Gemini / DSH
@@ -6379,20 +6379,13 @@ export function createHttp(options: HttpOptions) {
         return;
       case 'tools/list': {
         const list = {
-          tools: wikiToolsFor(session).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+          tools: wikiToolsFor(session, via).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
         };
         reply(toJsonSchemaToolsList(list));
         return;
       }
       case 'tools/call': {
-        const result = await callLibrary(
-          library,
-          params.name,
-          params.arguments,
-          wikiCaller(session, via),
-          session.grants,
-        );
-        reply(result);
+        reply(await callLibrary(runTools(session, via), params.name, params.arguments, wikiCaller(session, via), session.grants));
         return;
       }
       default:
