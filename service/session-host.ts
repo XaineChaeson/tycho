@@ -37,6 +37,7 @@ import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
+import { initialMaterial, neverStarted, requestRejectedOutcome, resumeRefused, transientOutcome, type Outcome } from './session-outcome.ts';
 import { catalogMemory } from './catalog-delivery.ts';
 import type { RouterMaterial } from './router-material.ts';
 import { renderMessageOriginSectionFor, renderSteeredMessageOrigins } from './message-origin.ts';
@@ -405,6 +406,7 @@ interface Proc {
   poisoned: boolean;
   runtime?: RouterModel;
   initSeen: boolean;
+  startupOutput?: boolean;
   gone: boolean;
   // It can no longer be driven, whether or not it is still running.
   broken: boolean;
@@ -424,21 +426,6 @@ interface Proc {
   // Null when that turn reported no size; undefined before it ended.
   opening?: number | null;
 }
-
-type Outcome =
-  // `auth`: the CLI was refused for its login, which no later turn will fare better with.
-  // `quota`: the login's quota is used up for now.
-  // `transientNetwork`: the CLI's own result line says the link to the provider broke. Decided
-  // only where neither `auth` nor `quota` holds, so a dead credential or an exhausted quota is
-  // never mistaken for something worth retrying (shared/transient-error.ts).
-  // `requestRejected`: the CLI's own result line says the provider refused the request itself.
-  // The request would be refused again, but the session it was asked in need not be resumed.
-  | { kind: 'result'; text: string; isError: boolean; incomplete?: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
-  | { kind: 'not_sent' }
-  | { kind: 'exit' }
-  | { kind: 'no_init' }
-  | { kind: 'wrong_tools' }
-  | { kind: 'broken' };
 
 interface Exchange {
   proc: Proc;
@@ -562,43 +549,8 @@ function renderTurn({ message, attached }: Pick<Turn, 'message' | 'attached'>): 
 // An internal event or a trigger has no reader of its own; the reply goes where the owner looks.
 const replyChannel = (message: MessageRow): string => (fromOwner(message.channel) ? message.channel : 'console');
 
-// Whether a turn ended as a resume the CLI itself refused: the process was resumed, no init was
-// ever seen, no tool was admitted, nobody interrupted it, and it ended on its own — by exiting,
-// or by a failed result line of its own. Only that is put back. A line that broke or a CLI that
-// stayed silent is a failure like any other, whatever it did with the message.
-function resumeRefused(outcome: Outcome | undefined, turn: Turn, running: Proc | undefined): boolean {
-  if (!outcome || !running?.resumed || running.initSeen || turn.interrupted || turn.admitted > 0) return false;
-  return outcome.kind === 'exit' || (outcome.kind === 'result' && outcome.isError && !outcome.quota);
-}
-
-// Whether a new process ran and ended by itself, with an exit code, before its init: the CLI
-// refused how it was started (a switch it does not know, a settings file it rejects), the same for
-// every project and every later start. A start the system refused (a working directory that went
-// away since it was looked at) has no exit code and never gets this far: launch starts it again in
-// the empty directory.
-function neverStarted(outcome: Outcome | undefined, turn: Turn, running: Proc | undefined): boolean {
-  return outcome?.kind === 'exit' && running !== undefined && typeof running.exitCode === 'number'
-    && !running.resumed && !running.initSeen && !turn.interrupted && turn.admitted === 0;
-}
-
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');
-
-// Whether a turn's own ending says the provider's link broke, and not the login or the quota.
-// `no_init` is a process that never got as far as answering at all, which is what an unreachable
-// provider looks like from here; a result line says it in its own words. An interrupted turn is
-// the owner's doing and never counts.
-function transientOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interrupted'>): boolean {
-  if (outcome === undefined || turn.interrupted) return false;
-  return outcome.kind === 'no_init' || (outcome.kind === 'result' && outcome.transientNetwork);
-}
-
-// Whether the turn's own result line says the provider refused the request itself — `agy`'s
-// `INVALID_ARGUMENT (code 400)`, which the bridge reports as `error_kind: 'request_rejected'`.
-// An interrupted turn is the owner's doing and never counts.
-function requestRejectedOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interrupted'>): boolean {
-  return outcome?.kind === 'result' && outcome.requestRejected && !turn.interrupted;
-}
 
 // Every project's Router, run side by side (docs/design/project-sessions.md §3): one driver per
 // project, one message at a time in each; the barriers, a stop and the clearing of what is left
@@ -1026,8 +978,19 @@ export function createSessionHost(options: SessionHostOptions) {
     });
   }
 
-  function inputFailed(current: Proc, err: Error): void {
-    if (!current.broken && !current.gone) giveUp(current, `写入负责人输入失败：${String(err)}`);
+  function inputFailed(current: Proc, err: NodeJS.ErrnoException): void {
+    if (current.broken || current.gone) return;
+    const d = current.driver;
+    const why = `写入负责人输入失败：${redact(String(err), current.secret)}`;
+    // EPIPE can precede stderr and close. Keep the original init deadline and let the
+    // child exit on its own. Reaping here would manufacture the evidence we need.
+    if (err.code === 'EPIPE' && d.exchanging?.proc === current && d.turn && initialMaterial(d.turn, current)) {
+      current.broken = true;
+      d.acceptingTools = false;
+      log(why);
+      return;
+    }
+    giveUp(current, why);
   }
 
   function onInit(current: Proc, event: Record<string, any>): void {
@@ -1177,8 +1140,10 @@ export function createSessionHost(options: SessionHostOptions) {
     } catch {
       return;
     }
-    const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    if (!current.initSeen && ['assistant', 'user', 'stream_event'].includes(event.type)) current.startupOutput = true;
+    if (current.broken && d.exchanging?.proc === current) endExchange(d, { kind: 'broken' });
+    const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
     const parsed = current.lead.parseLine(line);
     mine?.onRawLine?.(parsed, event);
     const figures = quotaFigures(parsed);
@@ -1244,7 +1209,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const d = current.driver;
     if (current.gone) return;
     current.gone = true;
-    current.exitCode = code;
+    current.exitCode = current.reaped || stopped || current.child.killed ? null : code;
     if (d.proc === current) d.proc = undefined;
     log(`负责人进程退出，退出码 ${code}：${current.stderr.trim()}`);
     closeControl(current);
@@ -1671,7 +1636,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // there to work on the message (onInit), so the first turn of a process has the same
       // limit as every later one, whatever the machine's pace.
       if (!current.initSeen) {
-        opened.initTimer = setTimeout(() => endExchange(d, { kind: 'no_init' }), options.initTimeoutMs());
+        opened.initTimer = setTimeout(() => endExchange(d, { kind: current.broken ? 'broken' : 'no_init' }), options.initTimeoutMs());
       } else {
         startTurnClock(d, opened);
       }
@@ -2175,7 +2140,7 @@ export function createSessionHost(options: SessionHostOptions) {
       armIdle(d);
       return;
     }
-    if (!finished && neverStarted(outcomeSeen, current, running)) {
+    if (!finished && !unknownSteers && !stopped && neverStarted(outcomeSeen, current, running)) {
       requeueTurn(message, attached, '负责人没有起来：进程没有初始化就自己结束了');
       publishTurn(message, attached);
       bindingUnavailable(`负责人起不来：执行器没有初始化就退出了（${running!.stderr.trim().slice(-REASON_CHARS) || '没有输出'}）。常见的原因是它太老、不认负责人的启动参数，或者登录失效；按它的原话处理后，到“设置 › 负责人”点“重启负责人”`, d);
@@ -3101,6 +3066,10 @@ export function createSessionHost(options: SessionHostOptions) {
     const opened = d.exchanging;
     if (opened) {
       const live = opened.proc;
+      if (live.broken) {
+        endExchange(d, { kind: 'broken' });
+        return true;
+      }
       // The session answered; what follows is this interrupt, not a bad resume.
       if (live.initSeen) live.confirmed = true;
       opened.killTimer = setTimeout(() => giveUp(live, '中断后等不到回合结束'), options.interruptGraceMs());

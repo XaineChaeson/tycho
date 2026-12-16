@@ -21,6 +21,8 @@ In the agent’s Memory tab choose the project lead, a domain lead or a Worker o
 
 A fresh lead preview includes the complete exchanges from its current topic that fit the recovery budget. Select the project or domain lead you want to inspect.
 
+A local lead receives recovery material before your request in a fresh context. If the process exits on its own before initialization and Tycho confirms the request never started, the lead stops and the message stays queued. Fix the reported problem and restart the lead. A failed write alone cannot establish delivery. Check completed actions before resending an unverified request.
+
 Even before a task exists, the lead can trace a short reply back to a proposal. Up to another quarter of the recovery budget covers owner messages, quoted or preceding final answers, and committed operations. Explicit quotes and nearby answers have distinct labels. Neither grants permission. The lead checks later changes, withdrawals and recorded decisions. History stays out of the message queue.
 
 The original message and the question behind a proposal retain references to files still registered in the project. The lead checks availability when reading a file. Task status and acknowledgement of a tool response are separate facts. If acknowledgement is unknown, the lead checks committed actions before dispatching work again.

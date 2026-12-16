@@ -167,6 +167,8 @@ Check the dispatch section of the round brief for forwarded requests, correction
 
 When the project lead forwards a single desktop request verbatim to a lead in the same project, “this computer” still means the sending device. Tycho checks access at task creation and again before each run. A follow-up from another device keeps the original target. Loss of access blocks execution without falling back to a default machine.
 
+If a local lead exits during startup and Tycho confirms it never began the request, the message stays queued. Fix the reported problem and restart the lead. If delivery is uncertain, check for completed actions before resending.
+
 ## Documentation
 
 Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).
