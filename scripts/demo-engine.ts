@@ -303,6 +303,12 @@ export default function activateDemo(INITIAL, locale) {
       try { body = JSON.parse(init.body); } catch {}
     }
 
+    if (parsed.pathname === '/api/backup/space') {
+      const view = db[pathWithQuery];
+      if (method !== 'GET' || parsed.search || view?.reclaimable !== null) return unsupported();
+      return jsonRes(deepClone(view));
+    }
+
     if (method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
       if (body.value !== 'en' && body.value !== 'zh-CN') return unsupported();
       const target = body.value === 'en' ? 'en' : 'zh';

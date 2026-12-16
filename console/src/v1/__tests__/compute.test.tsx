@@ -99,8 +99,9 @@ function machinesFixture() {
           connected: true,
           bounded_output: 1,
           output: {
-            capacity: { limit_bytes: 1000, used_bytes: 400, reserved_bytes: 128, external_bytes: 0, free_bytes: 472, available_runs: 2 },
-            unknown_sources: 2,
+            capacity: { limit_bytes: 1000, used_bytes: 400, reserved_bytes: 128, external_bytes: 0, free_bytes: 472, available_runs: 2,
+              space: { at: Date.now(), per_run: 200, volumes: [{ roles: ['data', 'output'], available: 100, reserved: 16, inodes: 9 }] } },
+            problems: ['low'], unknown_sources: 2,
           },
           reported_runs: 1,
           reported_unknown: 1,
@@ -489,6 +490,12 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   expect(screen.getByText(/接入审批和移除机器暂不可用/)).toBeInTheDocument();
 
   const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
+  expect(blockedRow.getByText(/输出盘余量不足一轮预留/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: /查看首台/ }));
+  expect(blockedRow.getByText(/输出盘可用 100/)).toHaveFocus();
+  await user.click(blockedRow.getByText(/输出盘可用 100/));
+  expect(blockedRow.getByText(/每轮预留 200/)).toBeVisible();
+  expect(blockedRow.getByText(/可用 inode 9/)).toBeVisible();
   expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
   expect(blockedRow.getByText('1 运行')).toBeVisible();
   expect(blockedRow.queryByRole('link', { name: '查看任务' })).toBeNull();
