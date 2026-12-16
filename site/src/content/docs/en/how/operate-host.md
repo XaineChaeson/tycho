@@ -81,6 +81,20 @@ Only allocated space for identified ledger files is included. Manual recovery po
 
 In Updates & backups check the last successful backup and its location. Copy the entire dated directory with ledger.db, backup.json, snapshot-objects and any Wiki bundles. Keep secrets separately using your normal secure backup procedure. Test the copy in an isolated data directory.
 
+<span id="backup-rotation"></span>
+
+## Which copies survive rotation
+
+A successful daily backup triggers a check. With 14 days of retention, a copy made on the 1st stays through the 15th and first becomes eligible on the 16th. A managed Host upgrade backup keeps at least the latest three. Linux requires a local publication record, matching ledger and companion bytes in the new recovery point, and no unresolved work. Upgrade copies also require the same original version, a successful handoff and no current rollback reference. Legacy, moved, linked, busy and unverifiable copies stay. Other platforms skip expiry.
+
+Without a separate external receipt for each copy, expiry only produces a preview, even with no hold, an empty outbox and a successful upgrade handoff. The audit field `digest` identifies the publication. Only a trusted delivery operator who has verified that both sync and delivery are complete or explicitly unnecessary can supply a short-lived receipt for that digest in `backup-rotation/` under the data directory. The Host issues none by default. Receipts cannot enable a policy or expand its scope. Expiry, withdrawal or replacement of a receipt during rotation stops removal. Staged files await verification. Withdraw earlier receipts before starting new external work.
+
+The operator publishes `<digest>.external.json` atomically as a regular file owned by the service account, mode 0600, with one link and at most 1024 bytes. Use compact JSON with exactly these fields in order, `version`, `digest`, `sync`, `delivery`, `confirmedAt`, `validUntil`. Use the number 1 for the version and the exact audit digest. Each status must be `complete` or `not_required`. The latter requires a verified absence of that dependency. Use UTC ISO timestamps with milliseconds and a trailing Z. Validity lasts at most 24 hours from confirmation. The Host checks when planning, before and after staging and before each removal. Missing evidence yields a null estimate and counts toward `externalUnknown` in the rescan.
+
+Use local directories managed exclusively by the service account. Before external upload, sync, relocation or a restore exercise, create an empty `backup-rotation.hold` in the data directory and let any active rotation stop. Expiry switches to preview. Repeating a backup on the same day still replaces that day's copy. Have the owner remove the hold only after external dependencies clear. The next successful backup checks again. Giving up a recovery point outside the policy requires separate explicit owner confirmation.
+
+Read `backup-rotation/audit.jsonl` under the data directory by batch for retention reasons, planned allocation, unlinked bytes, available space changes and the next check. Other writes affect the difference. Keep interrupted `.retiring` entries and receipts together. Reconcile any intent missing a result. From a source checkout run `node scripts/rotation-preview.ts <report> <budget-in-bytes>` with `daily-latest.json` or `upgrade-latest.json` from the same directory. This compares the recorded class only. Account for shared upgrade objects separately. Incomplete inventories have unknown capacity. Reserve the full peak for installation, verification and rollback.
+
 <span id="step-restore"></span>
 
 ## Restore and reconcile

@@ -1513,7 +1513,7 @@ export async function startService(options: ServiceOptions) {
           const result = await backups.trigger();
           if (!result.ok) throw new Error(`升级前自动备份失败，已中止升级：${result.error}`);
         }
-        return createPreUpgradeLedgerBackup(dataDir, identity.version);
+        return createPreUpgradeLedgerBackup(dataDir, identity.version, () => !stopping() && !recovering && !ledger.dispatchConditions().degraded);
       },
       noteAudit: (_action, actor, detail) => ledger.noteAction('release.launch', { actor }, {}, detail),
       log,
