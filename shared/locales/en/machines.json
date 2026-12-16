@@ -255,6 +255,7 @@
   "mach.probe.desktopOnly": "Desktop app only",
   "mach.repair.cardTitle": "Executor environment repair",
   "mach.repair.cardDesc": "Executors on the authorized machines below are unusable. Confirm to start a single-attempt install or repair bound to the live registration; auto-recovery is off by default unless explicitly opted in during confirmation.",
+  "mach.repair.machineDesc": "Installing or repairing an executor here will not resume tasks. To request recovery, open Diagnostics on the original task.",
   "mach.repair.chooseProject": "Choose an authorized project",
   "mach.repair.noProject": "No eligible project. Check which projects allow this machine.",
   "mach.repair.loadingProjects": "Checking project access…",

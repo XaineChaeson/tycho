@@ -233,7 +233,7 @@ export function ExecutorRepairCard({
         <Wrench className="mt-0.5 size-3.5 flex-none text-[var(--state-waiting)]" aria-hidden="true" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h3 className="text-xs font-semibold text-[var(--fg-primary)] text-balance">{t('mach.repair.cardTitle')}</h3>
-          <p className="text-[11px] leading-[1.5] text-[var(--fg-secondary)]">{t('mach.repair.cardDesc')}</p>
+          <p className="text-[11px] leading-[1.5] text-[var(--fg-secondary)]">{t(taskId ? 'mach.repair.cardDesc' : 'mach.repair.machineDesc')}</p>
         </div>
       </div>
 

@@ -304,6 +304,7 @@ test('Windows machine install needs a project and explicit consent, unreachable 
   await user.click(screen.getByRole('button', { name: /安装执行器/ }));
   await user.selectOptions(await screen.findByRole('combobox'), 'allowed');
   expect(screen.queryByText('其他项目')).toBeNull();
+  expect(screen.getByText(/这里只安装或修复执行器，不会自动恢复任务/)).toBeVisible();
   await user.click(screen.getByRole('button', { name: '重新核对' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('无法核对');
   expect(screen.queryByText(/private-path/)).toBeNull();

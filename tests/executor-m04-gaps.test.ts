@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ADAPTERS } from '../adapters/all.ts';
 import { createConfigProposals } from '../service/config-proposals.ts';
+import { machineReporter } from '../service/task-route.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { recoverHeldTasksOnRecheck, registerTaskRecovery, taskHoldEpoch } from '../service/executor-repair.ts';
 import { placementListener } from '../service/executor-status.ts';
@@ -117,7 +118,7 @@ function makeDispatcherFor(
       list: () => ledgerInstance.listAccounts().map((a) => ({ ...a, credential_ref: `ref-${a.id}` })),
       get: (id: string) => {
         const a = ledgerInstance.getAccount(id);
-        return a ? { ...a, credential_ref: `ref-${a.id}` } : undefined;
+        return a ? { ...a, credential_ref: `ref-${a.id}` } : ledgerInstance.listMachineLogins().find(row => row.id === id);
       },
     } as never,
     runner: {
@@ -134,7 +135,7 @@ function makeDispatcherFor(
     frontLead: () => 0,
     usageWarnAt: () => 0.85,
     connected: (id) => nodes.connected(id),
-    reported: (machineId, executor) => nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor) ?? null,
+    reported: machineReporter(nodes.reportedExecutors),
     outputReady: () => true,
   });
 }
@@ -1164,3 +1165,68 @@ for (const executor of ['codex', 'gemini']) {
     });
   }
 }
+
+// Keep the original probe time through dispatcher diagnostics. Never make an old plan fresh.
+test('Windows diagnostics preserves a version failure and its plan only for a current machine report', async t => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const win = joinMachine(ledger, 'win-workstation', 'a1b2c3d4e5f60009', 'win32');
+  ledger.setProjectMachines(projectId, [win.uid], USER);
+  ledger.putMachineLogin({ machine: win.id, executor: 'codex', tiers: { standard: content('') } }, USER);
+  ledger.setProjectLogins(projectId, [], USER, 'all');
+  const task = ledger.createTask({ projectId, title: '版本核对', goal: 'g', acceptance: 'a' }, USER);
+  ledger.queueTask(task.id, USER);
+  ledger.holdTask(task.id, '机器 win-workstation 上的 codex 不可用（版本核对失败）', DISPATCHER);
+  const report = brokenCodexReport(PLAN_KEY_A, null, 'codex-win-repair');
+  Object.assign(report.executors[0]!, { command_missing: undefined, probe_failure: 'version', worker_issue: 'exit' });
+  const nodes = createNodes({ ledger, ...NODES_TUNED });
+  nodes.poll(win.id, { runs: [], facts: { name: win.id, node_id: win.nodeId, platform: 'win32', hostname: 'fixture' }, executors: report });
+  const dispatcher = makeDispatcherFor(ledger, { ...nodes, reportedExecutors: () => report }, () => assert.fail());
+  const read = () => dispatcher.diagnostics(ledger.getTask(task.id)).repair_targets.find(item => item.machine_uid === win.uid)!;
+  const fresh = read();
+  assert.match(fresh.reason, /版本核对失败/);
+  assert.equal(fresh.report_at, report.at);
+  assert.equal(fresh.action, 'repair');
+  assert.equal(fresh.plan_key, PLAN_KEY_A);
+  assert.equal(fresh.can_auto_recover, true);
+  for (const at of ['', new Date(0).toISOString()]) {
+    report.at = at;
+    const stale = read();
+    assert.equal(stale.action, 'local_bootstrap');
+    assert.equal(stale.plan_key, null);
+    assert.equal(stale.report_at, null);
+  }
+  report.at = fresh.report_at!;
+  const sibling = ledger.createTask({ projectId, title: '未勾选', goal: 'g', acceptance: 'a' }, USER);
+  ledger.queueTask(sibling.id, USER);
+  ledger.holdTask(sibling.id, '机器 win-workstation 上的 codex 不可用（版本核对失败）', DISPATCHER);
+  const recovered: string[] = [];
+  nodes.onExecutors((machineId, snapshot) => {
+    recovered.push(...recoverHeldTasksOnRecheck({ ledger, machineId, report: snapshot }).recovered);
+  });
+  let sent = 0;
+  const updates = createExecutorUpdates({
+    ledger, machines: createMachines({ ledger }), fetch: OFFLINE_FETCH,
+    nodes: { ...nodes, send: async (_, cmd, _ms, valid) => {
+      assert.ok(valid?.());
+      assert.equal(cmd.kind, 'apply_executor_update');
+      assert.equal(cmd.repair, true);
+      sent++;
+      return { ok: true, executor: 'codex', before_version: null, method: 'codex-win-repair', after_version: '2.1.0',
+        updated: true, report: healthyCodexReport(), attempt_id: cmd.attempt_id, plan_key: PLAN_KEY_A };
+    } },
+  });
+  t.after(() => updates.stop());
+  const app = await consoleApp(t, { f, nodes, executorUpdates: updates });
+  const res = await app.post('/api/executors/updates/run', { repair: {
+    ...fresh, mode: fresh.action, request_id: REQ_1, task_id: task.id,
+    task_revision: ledger.getTask(task.id).revision, auto_recover_on_recheck: true,
+  } });
+  assert.equal(res.status, 200, await res.text());
+  await updates.pumpWaitingJobs();
+  nodes.noteExecutors(win.id, healthyCodexReport());
+  assert.equal(sent, 1);
+  assert.deepEqual(recovered, [task.id]);
+  assert.equal(ledger.getTask(task.id).state, 'queued');
+  assert.equal(ledger.getTask(sibling.id).state, 'held');
+});

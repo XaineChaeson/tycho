@@ -577,7 +577,9 @@ export function buildTaskDiagnosticsExtras(input: {
         const list = targetExecutors
           .map((exec) => input.reported?.(id, exec))
           .filter((item): item is NonNullable<typeof item> => item != null);
-        return list.length > 0 ? { at: '', executors: list } : null;
+        // machineReporter copies one node probe time onto each row. Mixed snapshots cannot authorize a plan.
+        const at = list[0]?.asked_at;
+        return at && list.every(item => item.asked_at === at) ? { at, executors: list } : null;
       },
     },
     machines: {

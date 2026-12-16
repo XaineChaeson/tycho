@@ -255,6 +255,7 @@
   "mach.probe.desktopOnly": "仅检测到桌面应用",
   "mach.repair.cardTitle": "执行器环境修复",
   "mach.repair.cardDesc": "以下项目授权机器上的执行器不可用。确认后将按当前机器登记发起一次性安装或修复；默认仅修复不自动恢复任务，可在确认弹窗中按需显式勾选重检后自动恢复。",
+  "mach.repair.machineDesc": "这里只安装或修复执行器，不会自动恢复任务。如需恢复，请在原任务的诊断页操作。",
   "mach.repair.chooseProject": "选择授权项目",
   "mach.repair.noProject": "没有可用项目。请先核对项目允许使用的机器。",
   "mach.repair.loadingProjects": "正在核对项目范围…",
