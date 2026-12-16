@@ -357,6 +357,7 @@ export interface RoundWikiFile {
 
 export interface RoundWiki {
   mcp?: boolean;
+  index?: string;
   sections: string;
   files: RoundWikiFile[];
   pins: { vault_id: string; effective_commit: string }[];
@@ -998,7 +999,7 @@ export function prepareSnapshot(
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
   const vaultsSection = wikiVaultsSection(wikiVaults, options.wiki?.mcp)
-    + (options.wiki?.files.some(file => !options.wiki!.sections.includes(file.path)) ? '快照页索引见 wiki/index.json。\n\n' : '');
+    + (options.wiki?.index ? '快照页索引见 wiki/index.json。\n\n' : '');
   const previous = options.previousKnowledge;
   const changes = previous ? [
     ...(JSON.stringify([previous.wiki, previous.wiki_vaults ?? []]) !== JSON.stringify([options.wiki, wikiVaults]) ? ['Wiki'] : []),
@@ -1184,10 +1185,7 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   for (const { path, text } of snapshot.round_skills?.files ?? []) files.push({ path, text });
   // A page this round was pinned to and could not read through a Wiki MCP (§4.1).
   for (const { path, text } of snapshot.wiki?.files ?? []) files.push({ path, text });
-  if (snapshot.wiki?.files.some(file => !snapshot.wiki!.sections.includes(file.path))) {
-    const index = snapshot.wiki.files.map(({ vault_id, page_id, commit_sha, path }) => ({ vault_id, page_id, commit_sha, path }));
-    files.push({ path: 'wiki/index.json', text: JSON.stringify(index) });
-  }
+  if (snapshot.wiki?.index) files.push({ path: 'wiki/index.json', text: snapshot.wiki.index });
   // Project files (text or binary) attached to the Task for reference.
   for (const { path, text, encoding } of snapshot.project_files ?? []) {
     files.push(encoding ? { path, text, encoding } : { path, text });

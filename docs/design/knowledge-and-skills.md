@@ -146,6 +146,8 @@
 
 Host 与节点的恢复材料和随消息另加的目录共用 `router.materialKb`，不限制主人消息。完整、部分、未送、清空分记。按当前项目、负责人、权限域、上下文、登录和会话核对确认摘要。仅成功回执可按原摘要更新开放上下文，迟到确认不覆盖新状态。同包任务原话仅在编号、时间、状态和原文一致且完整依据已预留时用 `text_from` 引用。
 
+Worker 的目录折叠后，项目页路径随 `wiki/index.json` 冻结。索引与正文共同占用快照预算，剩余空间才给技能。历史轮次没有冻结索引时，回放不临时增补文件。
+
 负责人 `list_wiki(catalog_version, offset?)` 按原排序与范围重新核对目录，版本是目录原文的 SHA-256。首读也可用 `current`。返回 `catalog_version`、`text` 和下一段的 `next_offset`（UTF-16 位置，末段为 null），每段正文至多 8192 UTF-8 字节。变更后拒绝拼接旧段。变更提示可列新增行，撤下项不再重述。原生上下文没有可靠的差量解码回执，紧凑提示只确认入口，不确认读全。原查询、检索与正文工具保留。
 
 - **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`）也用于控制台的注入预览。负责人可在控制台「技能」查阅目录。登记的技能按项目和机器范围原生发现或随执行轮次交付。这份材料按「谁读得到这一页」挑页面：库的授权加房间归属（`wikiProjectReachesPath` 的默认范围），再加页面自己 `projects` 的可见范围（`wikiProjectMatches`）——与本项目那一轮的 brief 同一套判定，另一个项目的房间和点名了别的项目的共用页都不进这份材料。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。**材料只给目录不等同于读不到**：总控与 Worker 拿到的是同一份严格的默认范围，而它们自己点名时可以用四个工具按需读整库（`WikiReadScope`，§4.1）。

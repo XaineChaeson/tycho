@@ -189,7 +189,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       }, limits, () => nodes.reportedSkills?.(machine.id));
       if (!wiki || !ledger.composerMachines(projectId).some(m => m.uid === machine.uid)) throw new HttpError(404, '项目未授权这台机器');
       Object.assign(delivery, { wiki_mcp_planned: wiki.mcp, wiki_snapshot_files: wiki.files.length,
-        wiki_snapshot_bytes: wiki.files.reduce((n, f) => n + Buffer.byteLength(f.text), 0),
+        wiki_snapshot_bytes: wiki.files.reduce((n, f) => n + Buffer.byteLength(f.text), Buffer.byteLength(wiki.index ?? '')),
         phase: 'cold', resume: '续接按上轮冻结知识核对，补充指令和变更说明在 followup.md。' });
       const projection = wiki.projection!;
       projection.pages.forEach(describePage);

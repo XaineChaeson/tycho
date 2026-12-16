@@ -1,5 +1,6 @@
 // Prevent rebroadcast of a deferred catalog, stale pages and silent withdrawals.
 import './guard.ts';
+import { snapshotFiles, type Snapshot } from '../runner/snapshot.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ContextRow } from '../service/messages.ts';
@@ -60,4 +61,26 @@ test('late confirmations and replaced sessions cannot establish a baseline', () 
   assert.match(delta.text, /新九/);
   assert.equal(delta.mode, 'partial');
   assert.ok(memory.plan({ ...context, id:'elsewhere' }, knowledge).text);
+});
+
+test('a folded Wiki charges the frozen index to the snapshot and leaves historical file lists unchanged', async () => {
+  const ref = {page_id:'p', path:'projects/P/help.md', status:'active', loading:'on_demand', title:'帮助', summary:'摘要', commit_sha:'a'.repeat(40)};
+  const ledger = { applicableSkills: () => [], wiki: { ensureDefaultVault() {}, projectVaultGrants: () => [
+    {id:'v', name:'库', effective_commit:ref.commit_sha, effective_path_prefixes:['projects/P/'], grant:{}}
+  ], pagesAtCommit: () => [ref], readPageForSession: () => ({...ref, body:'原文'}) } } as unknown as Ledger;
+  const base = {brief:'',history:[],tier:'standard',tier_value:{kind:'content',text:''},timeout_ms:1} as Snapshot;
+  for (const snapshotBytes of [8, 1024]) {
+    const { wiki } = await workerMaterial(ledger, {projectId:'P',projectName:'项目',machineId:'m',executor:'dsh',
+      managed:true,pathPrefixes:[],preview:true}, {...DEFAULT_WIKI_LIMITS,briefBytes:1,snapshotBytes}, () => null);
+    const files = snapshotFiles({...base,wiki}).filter(f => f.path.startsWith('wiki/'));
+    const total = files.reduce((n,f) => n + Buffer.byteLength(f.text), 0);
+    assert.ok(total <= snapshotBytes, String(total));
+    assert.equal(wiki?.diagnostics?.snapshot_bytes, total);
+    if (snapshotBytes === 1024) {
+      const page = wiki!.files[0]!;
+      assert.equal(JSON.parse(files.find(f => f.path === 'wiki/index.json')!.text)[0].path, page.path);
+      const legacy = snapshotFiles({...base,wiki:{sections:'',files:[page],pins:[]}});
+      assert.deepEqual(legacy.filter(f => f.path.startsWith('wiki/')).map(f => f.path), [page.path]);
+    }
+  }
 });

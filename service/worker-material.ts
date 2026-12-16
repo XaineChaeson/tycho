@@ -30,6 +30,6 @@ export async function workerMaterial(ledger: Ledger, scope: {
     }
   }
   const skills = fitSkillsForRound({ entries, projectName: scope.projectName, nativeSlugs, limits, diagnostics: scope.preview,
-    taken: { briefBytes: Buffer.byteLength(wiki?.sections ?? ''), snapshotBytes: (wiki?.files ?? []).reduce((sum, f) => sum + Buffer.byteLength(f.text), 0) } });
+    taken: { briefBytes: Buffer.byteLength(wiki?.sections ?? ''), snapshotBytes: (wiki?.files ?? []).reduce((sum, f) => sum + Buffer.byteLength(f.text), Buffer.byteLength(wiki?.index ?? '')) } });
   return { wiki: wiki && { ...wiki, mcp }, skills, entries, report, nativeSlugs };
 }

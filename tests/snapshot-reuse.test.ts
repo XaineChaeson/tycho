@@ -1,5 +1,12 @@
 // Prevent cache hits across tasks, stale permissions, partial writes and credential reuse.
 import './guard.ts';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createClientTransport } from '../node/client-transport.ts';
+import { writeSnapshotFile } from '../node/snapshot-file.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { transferScope } from '../service/snapshot-delivery.ts';
@@ -56,4 +63,58 @@ test('a changed task, authorization, login, registration or workspace invalidate
     transferScope(run, 'uid', { ...snapshot, material_grant:'replaced' }),
     transferScope(run, 'uid', { ...snapshot, login_version:'replaced' }),
   ]) assert.notEqual(scope, base);
+});
+
+test('protocol 7 keeps independent bytes across disconnect, bad references, refused fallback and old peers', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'snapshot-transfer-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const files = [{path:'brief.md', text:'据实核对。'.repeat(200)},
+    {path:'project-files/input', text:Buffer.alloc(1024, 0xfd).toString('base64'), encoding:'base64' as const}];
+  const pack = {run_dir:'tasks/a/runs/b', files};
+  const log: {phase:string; header:number; response:number; hits:number}[] = [];
+  let phase = 'legacy';
+  const server = createServer((req, res) => {
+    const offer = req.headers['x-tycho-reuse']?.toString();
+    const response = {protocol:7, ...snapshotReply(pack, phase === 'legacy' ? undefined : offer, 'a'.repeat(64))};
+    let hits = 0;
+    for (const file of response.files) if ('reuse' in file) {
+      hits++;
+      if (phase === 'bad' || phase === 'revoked') file.bytes++;
+    }
+    const wire = JSON.stringify(response);
+    const entry = {phase, header:offer ? Buffer.byteLength('X-Tycho-Reuse: ' + offer + '\r\n') : 0, response:0, hits};
+    log.push(entry);
+    if (phase === 'revoked' && !offer) { res.writeHead(403).end(); return; }
+    if (phase === 'disconnect') {
+      res.writeHead(200, {'Content-Length':Buffer.byteLength(wire)});
+      res.write('{', () => res.destroy());
+      return;
+    }
+    entry.response = Buffer.byteLength(wire);
+    res.end(wire);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const { get } = createClientTransport({origin:'http://127.0.0.1:' + address.port, token:'test'});
+  const cache = snapshotCache();
+  const load = (name: string) => {
+    phase = name;
+    return cache('a', offer => get('/snapshot', undefined, offer));
+  };
+  assert.deepEqual(await load('legacy'), pack);
+  for (const name of ['cold', 'warm', 'bad', 'prime']) {
+    const rebuilt = await load(name);
+    assert.deepEqual(rebuilt, pack);
+    for (const file of rebuilt.files) writeSnapshotFile(join(dir, name), file);
+  }
+  await assert.rejects(load('revoked'), {status:403});
+  assert.deepEqual(await load('restored'), pack);
+  await assert.rejects(load('disconnect'), /terminated|fetch failed|socket|reset|aborted/i);
+  assert.deepEqual(await load('reconnect'), pack);
+  assert.deepEqual(log.map(x => x.hits), [0,0,2,2,0,0,2,0,0,2,0]);
+  for (const file of files) assert.deepEqual(readFileSync(join(dir, 'warm', file.path)), Buffer.from(file.text, file.encoding));
+  t.diagnostic(JSON.stringify({platform:process.platform, snapshotTransfers:log}));
 });
