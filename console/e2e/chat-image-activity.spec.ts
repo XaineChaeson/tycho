@@ -383,3 +383,69 @@ for (const imageLast of [false, true]) {
     expect(await position()).toEqual(before);
   });
 }
+
+test('a streamed formula closes before the final reply and keeps its source across reload', async ({}, info) => {
+  await editor().fill('长回合，请演算振幅。');
+  await editor().press('Enter');
+  const reply = log().locator('[data-slot="v1-msg-agent"]').filter({ hasText: '平均振幅' });
+  const display = reply.locator('.katex-display');
+  await expect(reply).toContainText('Amp20=');
+  await expect(display).toHaveCount(0);
+  host.stdin.write('first-delta\n');
+  await expect(display.locator('mfrac')).toHaveCount(2);
+  await expect(log().locator('[data-slot="router-activity"]')).toBeVisible();
+  host.stdin.write('finish-chat\n');
+  const checkFinal = async () => {
+    await expect(reply.locator('tbody td').last()).toHaveText('20 日');
+    await expect(reply.locator('.katex-error')).toHaveText('\\frac{');
+    await expect(reply.locator('strong')).toHaveText('条件排序');
+    await expect(display.locator('munderover')).toHaveCount(1);
+    await expect(display.locator('mfrac')).toHaveCount(2);
+    await expect(reply.locator('annotation').first()).toHaveText('x_t');
+  };
+  await checkFinal();
+  await page.reload();
+  await checkFinal();
+  const history = await page.request.get('/api/messages?project=' + stage.wave2.chatId + '&limit=50');
+  const { messages } = await history.json();
+  const saved = messages.find((row: { text: string }) => row.text.includes('平均振幅'));
+  expect(saved.final).toBe(1);
+  expect(saved.text).toContain('\\(x_t\\)');
+  expect(saved.text).toContain('\\[Amp20=');
+  expect(saved.text).toContain('\\right)\\]');
+  for (const [width, height] of [[1440, 900], [1920, 1080], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('#chat-companion')).toHaveCount(width === 390 ? 0 : 1);
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.evaluate(() => document.fonts.ready);
+      await display.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await expect(display).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      const overflow = await display.evaluate(el => {
+        el.scrollLeft = el.scrollWidth;
+        const distance = el.scrollLeft;
+        el.scrollLeft = 0;
+        return distance;
+      });
+      if (width === 390) expect(overflow).toBeGreaterThan(0);
+      const name = 'formula-' + width + 'x' + height + '-' + colorScheme + '.png';
+      const path = info.outputPath(name);
+      const body = await page.screenshot({ path, animations: 'disabled' });
+      await info.attach(name, { path, contentType: 'image/png' });
+      console.log(name, 'scroll', overflow, 'sha256', createHash('sha256').update(body).digest('hex'));
+    }
+  }
+  await reply.getByRole('button', { name: '引用', exact: true }).click();
+  await page.locator('[data-quote-card] button[aria-expanded=false]').click();
+  const quote = page.locator('[data-quote-card] p');
+  await quote.evaluate(el => {
+    window.getSelection()!.selectAllChildren(el);
+    document.addEventListener('copy', event => {
+      event.preventDefault();
+      el.dataset.copied = window.getSelection()!.toString();
+    }, { once: true });
+  });
+  await page.keyboard.press('Control+c');
+  await expect(quote).toHaveAttribute('data-copied', saved.text);
+});

@@ -99,10 +99,80 @@ test('nothing to render is an empty block, not the word "null"', () => {
 });
 
 test('renders inline, display and fenced math while leaving literal code alone', async () => {
-  const box = reply('质能方程 $E = mc^2$\n\n$$\na^2 + b^2 = c^2\n$$\n\n```math\nx^2\n```\n\n`$literal$`');
-  await waitFor(() => expect(box.querySelectorAll('.katex')).toHaveLength(3));
+  const box = reply('质能方程 $E = mc^2$\n\n$$y_t$$\n\n$$\na^2 + b^2 = c^2\n$$\n\n```math\nx^2\n```\n\n`$literal$`');
+  await waitFor(() => expect(box.querySelectorAll('.katex')).toHaveLength(4));
   expect(box.querySelector('code')?.textContent).toBe('$literal$');
-  expect(box.querySelector('.katex-display')).not.toBeNull();
+  expect(box.querySelectorAll('.katex-display')).toHaveLength(2);
+});
+
+// Guard the TeX source before Markdown consumes escapes or parses emphasis inside it.
+const amplitude = String.raw`Amp20=\frac{1}{20}\sum_{t=1}^{20} \left(\frac{High_t}{Low_t}-1\right)`;
+
+test('backslash delimiters survive Markdown escapes, both on one line and across lines', async () => {
+  const box = reply([
+    '首先计算过去 20 日平均振幅',
+    '\\[ ' + amplitude + ' \\]',
+    '行内 \\(x_t\\) 与 \\(a*b*c\\)。',
+    '', '\\[', amplitude, '\\]', '',
+    '| 指标 | 样本 |', '| --- | --- |', '| 振幅 | 20 日 |',
+  ].join('\n'));
+  await waitFor(() => expect(box.querySelectorAll('.katex')).toHaveLength(4));
+  expect([...box.querySelectorAll('annotation')].map(el => el.textContent)).toEqual([amplitude, 'x_t', 'a*b*c', amplitude]);
+  expect(box.querySelectorAll('.katex-display')).toHaveLength(2);
+  expect(box.querySelectorAll('mfrac')).toHaveLength(4);
+  expect(box.querySelector('em')).toBeNull();
+  expect(box.querySelector('tbody td')?.textContent).toBe('振幅');
+});
+
+test('only matched, unescaped delimiters in prose start math', async () => {
+  const text = [
+    '[ ' + amplitude + ' ] 与 (x_t)，单价 \\$20，另付 \\$5。',
+    '[说明](/help) ![外图](https://example.org/x.png) [[guide]]',
+    '`\\(code\\)` 和 \\\\(escaped\\\\) 以及 \\\\[raw\\\\]，路径 C:\\temp\\x',
+    '', '~~~txt', '\\[literal\\]', '~~~', '',
+    '\\(a\\\\)b\\) 和 \\\\\\(x\\)',
+  ].join('\n');
+  const box = render(<Markdown text={text} wikiLink={link => ({ label: link.target })} />).container;
+  await waitFor(() => expect(box.querySelectorAll('.katex')).toHaveLength(2));
+  expect([...box.querySelectorAll('annotation')].map(el => el.textContent)).toEqual(['a\\\\)b', 'x']);
+  expect(box.querySelector('a')).toHaveAttribute('href', '/help');
+  expect(box.querySelector('a:last-of-type')).toHaveAttribute('href', 'https://example.org/x.png');
+  expect(box.querySelector('[data-wiki-link]')).toHaveTextContent('guide');
+  expect(box.querySelector('img')).toBeNull();
+  expect(box.textContent).toContain('[ ' + amplitude + ' ] 与 (x_t)，单价 $20，另付 $5。');
+  expect(box.textContent).toContain('\\(escaped\\) 以及 \\[raw\\]，路径 C:\\temp\\x');
+  expect(box.querySelector('code')).toHaveTextContent('\\(code\\)');
+  expect(box.querySelector('pre code')).toHaveTextContent('\\[literal\\]');
+  expect(reply('单价 $20').textContent).toBe('单价 $20');
+});
+
+test('streamed fragments do not swallow later pairs or turn malformed math into HTML', async () => {
+  const partial = '草稿 \\[a';
+  const { container, rerender } = render(<Markdown text={partial} />);
+  expect(container).toHaveTextContent('草稿 [a');
+  rerender(<Markdown text={partial + ' \\[b\\] 和 \\(c\\]'} />);
+  await waitFor(() => expect(container.querySelector('annotation')).toHaveTextContent('b'));
+  expect(container.querySelectorAll('.katex')).toHaveLength(1);
+  rerender(<Markdown text={'\\(\\frac{\\) \\[\\href{https://example.org}{link}\\] <img src=x>'} />);
+  await waitFor(() => expect(container.querySelector('.katex-error')).toHaveTextContent('\\frac{'));
+  expect(container.querySelector('a, img, script')).toBeNull();
+});
+
+test('a KaTeX exception leaves literal text and the next update can still render', async () => {
+  const katex = (await import('katex')).default;
+  const failure = vi.spyOn(katex, 'render').mockImplementationOnce(() => { throw new RangeError('stack'); });
+  const { container, rerender } = render(<Markdown text={'\\(<img src=x>\\)'} />);
+  await waitFor(() => expect(failure).toHaveBeenCalled());
+  expect(container.textContent).toBe('<img src=x>');
+  expect(container.querySelector('img')).toBeNull();
+  rerender(<Markdown text={'\\(x_t\\)'} />);
+  await waitFor(() => expect(container.querySelector('annotation')).toHaveTextContent('x_t'));
+});
+
+test('closing punctuation next to CJK needs a Markdown emphasis boundary', () => {
+  const box = reply('这是典型的**条件排序（Conditional Sort）**应用。\n\n这是典型的**条件排序**（Conditional Sort）应用。');
+  expect(box.querySelector('p')?.textContent).toBe('这是典型的**条件排序（Conditional Sort）**应用。');
+  expect(box.querySelector('strong')?.textContent).toBe('条件排序');
 });
 
 test('renders Mermaid code fence with card header and source toggle', () => {

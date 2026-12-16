@@ -60,6 +60,8 @@ Pinned tasks follow a machine registration. Verify the target again if a machine
 
 Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also requires a verified equivalent recovery point and per-copy confirmation of external sync and delivery. Without that evidence the copy stays, even without a hold file. Check [rotation records and restore steps](https://xainechaeson.github.io/tycho/en/how/operate-host/#backup-rotation) before budgeting space.
 
+In chat replies, use `\(x_t\)` for inline math and put `\[x_t^2\]` on its own line for display math. Plain `[x_t]` stays text. Send `Retry formula` in the offline demo’s load test chat to see a formula take shape as the reply arrives.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:
