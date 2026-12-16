@@ -502,7 +502,7 @@ export function createClient(options: ClientOptions) {
     const box = boxOf(dataDir, command.run_dir);
     const answer = await fetchSnapshot(box.taskId, offer =>
       get(`/api/node/runs/${encodeURIComponent(box.runId)}/snapshot`, DEFAULT_REQUEST_MS, offer));
-    if (answer.run_dir !== command.run_dir) throw new Error('快照不属于当前轮次');
+    if (boxOf(dataDir, answer.run_dir).runDir !== box.runDir) throw new Error('快照不属于当前轮次');
     const finalDir = join(box.runDir, 'snapshot');
     // The whole snapshot or none of it: written under another name and moved into place once
     // every file is there, so a prepare cut short leaves no snapshot/ a start would take — a

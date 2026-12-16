@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import type { contextPreview, vaultTreePreview } from '../service/context-preview.ts';
 import type { ContextPreview } from '../shared/collaboration.ts';
 import { createNodes } from '../service/nodes.ts';
+import { redactRecoveryText } from '../service/router-call-text.ts';
 import { routerPromptForLocale } from '../service/router-prompt.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
@@ -182,7 +183,7 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
     } else {
       assert.equal(body.project.lead_id, query ? app.lead.id : null);
       const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id });
-      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id, 'readonly', undefined, body.layers.find(layer => layer.kind === 'tools_and_runtime')!.items.map(item => String(item.name))) + material.text);
+      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id, 'readonly', undefined, body.layers.find(layer => layer.kind === 'tools_and_runtime')!.items.map(item => String(item.name))) + redactRecoveryText(material.text));
     }
   }
   assert.equal(existsSync(join(app.f.dir, 'wiki-pinned')), false);
