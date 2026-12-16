@@ -31,6 +31,16 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 Under Accounts & Machines → Machine nodes, select **Show first** to reach the first warning. Expand the capacity line for the sample time, reservation and volumes. Leads can use `list_machines` for machines their project may use.
 
+Ask your lead “Which files take up space on each machine, and what must we keep?” The lead calls `list_machines` with `{"storage_preview":true}` for tasks within the current project and lead scope. Nodes start at most one background survey per minute. Check each machine’s observation time (`at`) and status first. Offline machines, missing reports, future timestamps and samples over two minutes old provide no current estimate. Partial surveys show observations without totals.
+
+| Finding | What to check |
+| --- | --- |
+| `retain` | Keep active work, recovery snapshots, deliverables awaiting confirmation and old output. |
+| `candidate` | Only caches of accepted, standalone tasks past retention with archived threads and clear process and output checks qualify. The existing retention process rechecks eligibility. |
+| `unknown` | Old checkouts, managed worktrees, shared links and unresolved dependencies may still matter. Names and age cannot establish safety. |
+
+Signed-in owners can use `GET /api/backup/space?project=PROJECT_ID` to compare project machines with daily backups, upgrade copies, rollback references and migration safeguards on the Host. These service-wide backup details stay out of the lead tool. Volume numbers apply to one machine and sample. Hard links count once per volume. Compare logical `bytes` with `allocated` blocks, which may be unknown on Windows. Machines can share storage. Never add machine reports, Host totals and output budgets together. Candidate allocation (`candidate_allocated`) cannot guarantee a space saving. A `null` value means unknown. The preview never removes files.
+
 In the offline demo, compare the GPU machine’s low disk space with the Mac’s exhausted output budget. The readings are simulated.
 
 - With 68 MiB available on the output disk and 113 MiB reserved per round, check the disk or switch machines even if the output budget covers six rounds. Existing reservations may consume further space. Available bytes exclude system reserves. Zero free inodes prevents file creation.

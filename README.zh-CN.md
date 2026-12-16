@@ -159,6 +159,8 @@ dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/ds
 
 ## 使用文档
 
+问项目负责人「各台机器上有哪些旧副本、待交付成果和可回收的缓存？」[只读盘点](https://xainechaeson.github.io/tycho/zh/how/diagnose/)会列出观测时间和保留理由，不会删除文件。
+
 升级前用 `tycho doctor --storage` 查看各盘可用量和保留依据。加 `--stdin` 传入计划，提前估算验证和回退时各差多少空间。[试算 40 GiB 小盘](https://xainechaeson.github.io/tycho/zh/how/operate-host/#预估升级空间)。
 
 Linux 备份轮换测试需要完整 Git 历史和 Python 3，请按[贡献指南](CONTRIBUTING.md)单独隔离运行。缺少 v1.7.0 源码时回退检查会失败。
