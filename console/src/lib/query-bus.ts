@@ -150,16 +150,23 @@ export function collectDomainQueryKeys(
   return out.filter((key, index) => !coveredByAnother(out, key, index));
 }
 
-// TanStack shares an unfinished first read on invalidation. A changed event between
-// cursor pages must replace that snapshot, even before anything has reached the cache.
+// TanStack normally reuses a pending first fetch. A reconnect or revocation
+// must replace it even when the old snapshot has not reached the cache yet.
+const replaceOnFirstRead = new Set<string>([
+  'project-leads', 'task', 'ended-tasks', accountsQuery.queryKey[1]!, accountsOnlyQuery.queryKey[1]!,
+]);
+
+function needsFreshSnapshot({ queryKey: [domain, name], state }: Query): boolean {
+  return state.data === undefined && (
+    domain === tasksQuery.queryKey[0] || domain === approvalsQuery.queryKey[0]
+    || (domain === PAGE && typeof name === 'string' && replaceOnFirstRead.has(name))
+  );
+}
+
 export function refreshLiveQueries(client: QueryClient, matches: (query: Query) => boolean): void {
   void client.cancelQueries({
     type: 'active', fetchStatus: 'fetching',
-    predicate: query => {
-      const [domain, name] = query.queryKey;
-      return query.state.data === undefined && matches(query)
-        && ((domain === PAGE && (name === 'project-leads' || name === 'accounts-and-machines' || name === 'accounts-only')) || domain === approvalsQuery.queryKey[0]);
-    },
+    predicate: query => needsFreshSnapshot(query) && matches(query),
   });
   void client.invalidateQueries({ predicate: matches });
 }

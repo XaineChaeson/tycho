@@ -56,6 +56,12 @@ export function collectLineage(index: LineageIndex, targetId: string): Set<strin
   return related;
 }
 
+// Flat rows and details describe one task. Even ready's legacy review fallback
+// must not interpret a sibling branch's activity as this task's review.
+export function individualTask(task: Task): Task {
+  return task.summary?.leaf === false ? { ...task, summary: undefined } : task;
+}
+
 export function taskGroup(task: Task): typeof taskGroupOrder[number] {
   const bucket = taskBucketOf(task);
   if (bucket === 'attention_owner') return 'attention';

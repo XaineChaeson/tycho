@@ -99,6 +99,31 @@ function seedEndedRun(
   return ledger.getRun(run.id);
 }
 
+test('task history joins only frozen instructions and executor preferences in effect at each run.create', async (t) => {
+  const f = fixture(t);
+  const { get } = await consoleApp(t, { f });
+  const task = f.ledger.createTask({ projectId: f.projectId, title: '历史', prefer: { executor: 'codex' }, goal: '原目标', acceptance: '原验收' }, USER);
+  const first = seedEndedRun(f, task.id, { index: 1, snapshot: {
+    brief: '# 标题\n\n## 目标\n\n原目标\n\n## 验收标准\n\n原验收\n\n## 范围\n\n内部材料',
+    project_files: [{ name: '原图.png', text: '附件正文', path: 'private/path' }],
+  } });
+  f.ledger.updateTask(task.id, { goal: '新目标', acceptance: '新验收', prefer: { executor: 'dsh' } }, USER);
+  const second = seedEndedRun(f, task.id, { index: 2, snapshot: { brief: '## 目标\n\n新目标' } });
+  f.ledger.updateTask(task.id, { prefer: { executor: null } }, USER);
+  const res = await get('/api/tasks/' + task.id);
+  assert.equal(res.status, 200);
+  const { runs } = await res.json() as { runs: { instruction: import('../shared/round-instruction.ts').RoundInstruction; prefer_executor?: string; placed_by: string }[] };
+  assert.deepEqual(runs[0]!.instruction, { goal: '原目标', acceptance: '原验收', inputs: [], files: ['原图.png'] });
+  assert.equal(runs[0]!.prefer_executor, 'codex');
+  assert.equal(runs[0]!.placed_by, 'order');
+  assert.equal(runs[1]!.prefer_executor, 'dsh');
+  assert.equal(runs[1]!.instruction.goal, '新目标');
+  assert.equal(runs[1]!.instruction.acceptance, null);
+  assert.deepEqual(runs[1]!.instruction.inputs.map(i => i.text), ['round 2']);
+  assert.doesNotMatch(JSON.stringify(runs), /附件正文|private\/path|内部材料/);
+  for (const run of [first, second]) assert.equal(f.ledger.getRun(run.id).snapshot_json, run.snapshot_json);
+});
+
 test('taskPage batches placements and reports across 0, 1, 30, 100, and 450 (>SQL_IN_CHUNK) runs with zero per-run lookups', (t) => {
   let clock = Date.parse('2026-01-01T00:00:00Z');
   const f = fixture(t, { clock: () => clock });

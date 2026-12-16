@@ -28,11 +28,11 @@ import { session } from './api.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
-import { stateQuery, tasksQuery } from './queries.ts';
+import { accountsOnlyQuery, accountsQuery, approvalsQuery, PAGE, stateQuery, taskQuery, tasksQuery } from './queries.ts';
 import { invalidateDomains } from './query-bus.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
-import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
+import { deferred, FakeEventSource, holdClock, pass, refusal, serve, sources, type Handler } from '@/test/harness';
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 const inbound = (id: string, text: string, state = 'processed'): Message => ({ id, direction: 'in', channel: 'console', external_id: `x-${id}`, text, state });
@@ -1336,4 +1336,106 @@ test('retrying a turn evicts stale final=0 drafts, replaces with fresh ULID fina
   const afterLate = [...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1');
   expect(afterLate).toHaveLength(1);
   expect(afterLate[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
+});
+
+// A reconnect may arrive before the first list read resolves. Its stale rows must never win.
+test('reconnect supersedes the initial thread read even before any listing is cached', async () => {
+  const first = deferred();
+  const done = { tasks: [{ id: 'a', state: 'done', thread_lifecycle: 'archived' }] };
+  let reads = 0;
+  const f = fixture(call => call.path === '/api/tasks?top=1' ? (++reads === 1 ? first.promise : done) : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  const observer = new QueryObserver(f.client, { ...tasksQuery, staleTime: Infinity });
+  onTestFinished(observer.subscribe(() => {}));
+  const old = f.stream();
+  old.fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  first.resolve({ tasks: [{ id: 'a', state: 'held' }] });
+  await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true));
+  old.emit('task', { id: 'a', state: 'running' });
+  f.stream().emit('task', { id: 'a', state: 'held' });
+  f.gather();
+  expect(observer.getCurrentResult().data).toEqual(done);
+  expect(reads).toBe(2);
+});
+
+// A revoked grant can invalidate history and live quota while both first reads are still pending.
+test('a scoped revocation after a project switch replaces only matching cold reads', async () => {
+  const f = fixture(call => call.path === '/api/messages?segment=s2&limit=50' ? { messages: [] } : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  const watch = (queryKey: string[], lasting = false) => {
+    const reads: ReturnType<typeof deferred<string>>[] = [];
+    const observer = new QueryObserver(f.client, {
+      queryKey, meta: { lasting }, queryFn: () => {
+        const gate = deferred<string>();
+        reads.push(gate);
+        return gate.promise;
+      },
+    });
+    onTestFinished(observer.subscribe(() => {}));
+    return { reads, data: () => observer.getCurrentResult().data };
+  };
+  const affected = [
+    [PAGE, 'project-leads', 'p1', 'team', 'live'], taskQuery('t1').queryKey,
+    [PAGE, 'ended-tasks', 'p1', 'root', 'needle'], tasksQuery.queryKey, approvalsQuery.queryKey,
+    accountsQuery.queryKey, accountsOnlyQuery.queryKey,
+  ].map(key => watch(key));
+  f.live.focusOn({ project: 'p2', segment: 's2' });
+  await vi.waitFor(() => expect(f.live.getState().loaded).toBe(true));
+  holdClock();
+  const untouched = [
+    watch([PAGE, 'ended-tasks', 'p2', 'root']), watch([PAGE, 'ended-tasks', 'p1', 'other']),
+    watch([PAGE, 'project-leads', 'p2']), watch([PAGE, 'task', 'frozen'], true), watch([PAGE, 'quota']),
+  ];
+  f.stream().emit('changed', { domains: ['tasks', 'approvals', 'leads', 'accounts', 'quota'], project_id: 'p1', lead_id: null });
+  f.gather();
+  expect(affected.map(q => q.reads.length)).toEqual([2, 2, 2, 2, 2, 2, 2]);
+  for (const q of affected) q.reads[1]!.resolve('revoked');
+  for (const q of untouched) q.reads[0]!.resolve('kept');
+  await pass();
+  for (const q of affected) q.reads[0]!.resolve('stale');
+  await pass();
+  for (const q of affected) expect(q.data()).toBe('revoked');
+  for (const q of untouched) {
+    expect(q.reads).toHaveLength(1);
+    expect(q.data()).toBe('kept');
+  }
+});
+
+test('reconnect replaces the initial account page and popover together even if the old machine list returns last', async () => {
+  const oldMachines = deferred();
+  const oldAccounts = deferred();
+  let accounts = 0;
+  let machines = 0;
+  const current = { logical_accounts: [], accounts: [], dispatch_config_version: 'current' };
+  const f = fixture(call => {
+    if (call.path === '/api/accounts') return ++accounts === 1 ? oldAccounts.promise : current;
+    if (call.path === '/api/machines') return ++machines === 1 ? oldMachines.promise : { machines: [], invites: [], pools: [] };
+  });
+  await f.started();
+  await f.connected();
+  f.gather();
+  const page = new QueryObserver(f.client, accountsQuery);
+  const widget = new QueryObserver(f.client, accountsOnlyQuery);
+  onTestFinished(page.subscribe(() => {}));
+  onTestFinished(widget.subscribe(() => {}));
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect([accounts, machines]).toEqual([2, 2]);
+  await vi.waitFor(() => {
+    for (const view of [page, widget]) expect(view.getCurrentResult().data).toMatchObject(current);
+  });
+  holdClock();
+  oldAccounts.resolve({ ...current, dispatch_config_version: 'old' });
+  oldMachines.resolve({ machines: [{ id: 'old' }] });
+  await pass();
+  for (const view of [page, widget]) expect(view.getCurrentResult().data).toMatchObject({ ...current, machines: [] });
 });

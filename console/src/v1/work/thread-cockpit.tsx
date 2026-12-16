@@ -98,8 +98,9 @@ export interface ThreadCockpitProps {
   task: Task | undefined;
   detail: TaskPage | undefined;
   runs: readonly Run[];
-  activeRun: Run | null;
-  site: Site;
+  selectedRun: Run | null;
+  currentRun: Run | null;
+  site: Site | null;
   heartbeatMs: number | null;
   nowMs: number;
   agent?: Project;
@@ -119,7 +120,8 @@ export function ThreadCockpit({
   task,
   detail,
   runs,
-  activeRun,
+  selectedRun,
+  currentRun,
   site,
   heartbeatMs,
   nowMs,
@@ -143,23 +145,23 @@ export function ThreadCockpit({
     [task, runs, detail, copy, nowMs],
   );
   const ballOwner = useMemo(
-    () => (task ? deriveBallOwner(task, activeRun, detail, copy, nowMs) : null),
-    [task, activeRun, detail, copy, nowMs],
+    () => (task ? deriveBallOwner(task, currentRun, detail, copy, nowMs) : null),
+    [task, currentRun, detail, copy, nowMs],
   );
   const isLiveRunning = Boolean(
-    task && (task.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching'),
+    task && (task.state === 'running' || currentRun?.state === 'running' || currentRun?.state === 'launching'),
   );
   const livePulse = useMemo(
-    () => (isLiveRunning ? deriveLivePulse(site, heartbeatMs, copy, nowMs) : null),
+    () => (site && isLiveRunning ? deriveLivePulse(site, heartbeatMs, copy, nowMs) : null),
     [isLiveRunning, site, heartbeatMs, copy, nowMs],
   );
   const roundLoop = useMemo(
-    () => deriveRoundLoop(runs, activeRun?.id ?? null, detail, nowMs),
-    [runs, activeRun?.id, detail, nowMs],
+    () => deriveRoundLoop(runs, selectedRun?.id ?? null, detail, nowMs),
+    [runs, selectedRun?.id, detail, nowMs],
   );
   const deliverables = useMemo(
-    () => deriveDeliverableAnchors(activeRun, runs, detail),
-    [activeRun, runs, detail],
+    () => deriveDeliverableAnchors(selectedRun, runs, detail),
+    [selectedRun, runs, detail],
   );
 
   const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(detail ? task : undefined);
@@ -181,7 +183,7 @@ export function ThreadCockpit({
         className="flex h-[34px] pointer-coarse:h-11 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5"
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
+          {task ? <V1StatusGlyph state={task.state} /> : null}
           <h2 className="min-w-0 truncate text-[13px] font-semibold text-[var(--fg-primary)]" title={task?.title}>
             {task?.title ?? t('common.loading')}
           </h2>

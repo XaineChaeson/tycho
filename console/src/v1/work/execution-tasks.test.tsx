@@ -607,12 +607,13 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
   });
 
   function makeTaskPage(task: Task, summaryText: string) {
-    const detailedTask = { ...task, goal: summaryText };
+    const detailedTask = { ...task, goal: '当前修订' };
     return {
       task: detailedTask,
       work: detailedTask,
       runs: (task.run_spans ?? []).map((span, i) => ({
         id: span.id,
+        instruction: { goal: i === 0 ? summaryText : '新一轮', acceptance: null, inputs: [], files: [] },
         round: i + 1,
         state: span.state,
         exit_kind: span.exit_kind ?? null,

@@ -3,6 +3,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { renderBrief } from '../runner/snapshot.ts';
 import { ulid } from '../service/ids.ts';
 import type { CompetenceReport } from '../shared/competence.ts';
 import type { RunDiagnosticsBundle } from '../shared/run-diagnostics.ts';
@@ -12,7 +13,12 @@ import { DONE, USER } from './helpers.ts';
 
 test('run diagnostics expose evidence as JSON and as a named attachment', async (t) => {
   const app = await consoleApp(t);
-  const { task, run } = app.f.runningRun();
+  const task = app.f.queuedTask();
+  const brief = renderBrief(task, undefined, [], undefined, '', false);
+  const run = app.f.ledger.createRun(task.id, {
+    ...app.f.login, snapshot: { ...app.f.login.snapshot, brief },
+  }, USER);
+  app.f.ledger.markRunRunning(run.id);
   app.emitRun(run.id, { kind: 'tool.start', id: 'tool-1', category: 'run', name: 'shell', title: 'Run migration' });
   app.emitRun(run.id, { kind: 'diagnostic', level: 'fatal', message: 'Migration index missing' });
   app.emitRun(run.id, {
@@ -20,6 +26,7 @@ test('run diagnostics expose evidence as JSON and as a named attachment', async 
     usage: [{ model: 'reported-model', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }],
   });
   app.f.ledger.settleRun(run.id, 1, { status: 'failed', summary: 'Migration failed' });
+  app.f.ledger.updateTask(task.id, { goal: '修订后的目标' }, USER);
 
   const path = `/api/runs/${run.id}/diagnostics`;
   const response = await app.get(path);
@@ -49,6 +56,17 @@ test('run diagnostics expose evidence as JSON and as a named attachment', async 
   assert.ok(Number.isFinite(Date.parse(downloadedAt)));
   assert.ok(Number.isFinite(Date.parse(generatedAt)));
   assert.deepEqual(downloaded, inline);
+});
+
+test('diagnostics never fill a missing frozen goal from the current task', async (t) => {
+  const app = await consoleApp(t);
+  const { task, run } = app.f.runningRun();
+  assert.ok(task.goal);
+  const response = await app.get(`/api/runs/${run.id}/diagnostics`);
+  assert.equal(response.status, 200);
+  const bundle = await response.json() as RunDiagnosticsBundle;
+  assert.ok(bundle.snapshot);
+  assert.equal(bundle.snapshot.goal, undefined);
 });
 
 test('diagnostics for a run absent from the ledger return 404', async (t) => {

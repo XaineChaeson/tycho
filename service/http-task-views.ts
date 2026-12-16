@@ -1,3 +1,5 @@
+import { roundInstruction } from '../shared/round-instruction.ts';
+import { roundPreferences } from './round-preferences.ts';
 import { modelFields } from '../shared/router-model.ts';
 import { manualResumeCommand } from '../adapters/access.ts';
 import { RECENT_ENDED } from '../shared/labels.ts';
@@ -557,13 +559,18 @@ export function createTaskViews(options: TaskViewOptions) {
   // The four narrow columns are the storage behind the usage report and a task card's executor,
   // not a second report of the round: they are left out of this answer so that the ledger learning
   // to file a run without reading its snapshot (schema v65) changes no response body.
-  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: RunRow, batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>) {
-    const snapshot = JSON.parse(snapshot_json);
+  function runView(
+    { snapshot_json, role_id, role_name, tier, executor, ...run }: RunRow,
+    batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>, preference: string | null | undefined,
+  ) {
+    const snapshot = JSON.parse(snapshot_json) ?? {};
     const executorId = executorOf(snapshot) ?? null;
     const base = runMetaView(run, batch, reports, executorId);
     const request = snapshot.worker_model;
     return {
       ...base,
+      instruction: roundInstruction(snapshot),
+      prefer_executor: preference,
       ...(request && executorId && { worker_receipt: {
         executor: executorId, requested: modelFields(request.model, request.effort),
         confirmed: base.model?.source === 'reported' ? modelFields(base.model.name, undefined) : {},
@@ -575,7 +582,7 @@ export function createTaskViews(options: TaskViewOptions) {
   // Review on a Task's page (roles-and-tiers.md): for a review, what it is bound to
   // and what it concluded; for any Task, the reviews of it, why it cannot be accepted yet,
   // and the times a rejection moved it up a tier. All as the ledger holds it.
-  function reviewView(task: ReturnType<Ledger['getTask']>) {
+  function reviewView(task: TaskRow, changes: ReturnType<Ledger['listChanges']>) {
     const verdictOf = (row: ReturnType<Ledger['getTask']>): VerdictRecord | null => (row.verdict_json === null ? null : JSON.parse(row.verdict_json));
     const binding = parseReviewOf(task.review_of_json);
     const reviewed = binding === null ? null : ledger.getTask(binding.task_id);
@@ -587,7 +594,7 @@ export function createTaskViews(options: TaskViewOptions) {
       needs_review: ledger.currentProduct(task.id).needsReview,
       blocked: task.state === 'ready' ? ledger.reviewGate(task.id) : null,
       gate: task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null,
-      escalations: ledger.listChanges({ taskId: task.id }).filter(({ action }) => action === 'task.escalate')
+      escalations: changes.filter(({ action }) => action === 'task.escalate')
         .map(({ at, detail_json }) => ({ at, ...(JSON.parse(detail_json ?? '{}') as { review_task_id: string; from: string; to: string }) })),
     };
   }
@@ -691,6 +698,8 @@ export function createTaskViews(options: TaskViewOptions) {
     const reports = ledger.reportsOfRuns([...childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []), ...runs]);
     const taskView = { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum };
     const workView = work.id === task.id ? taskView : { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: workSum };
+    const changes = ledger.listChanges({ taskId });
+    const preferences = roundPreferences(changes);
     const rawInputs = ledger.listInputs(taskId);
     const modelView = ledger.taskModelSnapshot(task, rawInputs);
     const hydratedInputs = hydrateTaskInputsWithOrigin(rawInputs, taskId, task.project_id, {
@@ -699,7 +708,7 @@ export function createTaskViews(options: TaskViewOptions) {
     });
     return {
       task: taskView,
-      review: reviewView(task),
+      review: reviewView(task, changes),
       landable: landableOf(ledger, task),
       dispatch_info: dispatchInfoOf(task, runs, childBatch.loginsById),
       automation: {
@@ -719,7 +728,7 @@ export function createTaskViews(options: TaskViewOptions) {
           latest_run: latestMeta ? runMetaView(latestMeta, childBatch, reports) : null,
         };
       }),
-      runs: runs.map(run => runView(run, childBatch, reports)),
+      runs: runs.map(run => runView(run, childBatch, reports, preferences.get(run.id))),
       inputs: hydratedInputs.map((input) => {
         if (input.state !== 'queued') return input;
         const info = modelView.queued_meta.get(input.id);

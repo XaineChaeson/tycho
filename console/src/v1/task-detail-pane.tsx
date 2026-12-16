@@ -39,6 +39,7 @@ import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-ta
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
 import { ThreadCockpit } from './work/thread-cockpit';
+import { individualTask } from './task-presentation';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
 
@@ -237,11 +238,15 @@ function Detail({
   }, [detailRevoked, client, taskId]);
 
   const copy = useWorkCopy();
-  const safeDetail = detailRevoked ? undefined : taskDetail.data;
+  // A reopened inspector may still have an earlier hold in cache. Until the
+  // conflicting read succeeds, show only the listing and withhold its actions.
+  const staleDetail = taskSummary && taskDetail.data && taskSummary.state !== taskDetail.data.task.state
+    && (taskDetail.isFetching || taskDetail.isError || !taskDetail.isFetchedAfterMount);
+  const safeDetail = detailRevoked || staleDetail ? undefined : taskDetail.data;
   const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
-  const task = outsideScope ? undefined : candidate;
+  const task = useMemo(() => candidate && !outsideScope ? individualTask(candidate) : undefined, [candidate, outsideScope]);
   useWakeBoundary(useMemo(() => task ? [task] : [], [task]));
   const urlTab = params.get('tab');
   const activeTab = tab ?? (urlTab === 'diff' || urlTab === 'live' || urlTab === 'diag' ? urlTab : null) ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
@@ -261,7 +266,8 @@ function Detail({
     if (diagRevoked) purgeRevokedQueryData(client, [dispatchDiagnosticsQuery(taskId).queryKey]);
   }, [diagRevoked, client, taskId]);
 
-  const runs = outsideScope || detailRevoked ? [] : safeDetail?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  // A listing has the latest run but cannot establish its ordinal or its history.
+  const runs = outsideScope ? [] : safeDetail?.runs ?? [];
   const activeRun = useMemo(() => {
     if (selectedRunId) return runs.find(run => run.id === selectedRunId)
       ?? (/^[1-9]\d*$/.test(selectedRunId) ? runs[Number(selectedRunId) - 1] : null) ?? null;
@@ -269,6 +275,7 @@ function Detail({
   }, [runs, selectedRunId]);
 
   const liveRun = useMemo(() => runs.findLast((run) => run.state !== 'ended') ?? null, [runs]);
+  const currentRun = liveRun ?? runs.at(-1) ?? null;
   const taskInputs = safeDetail?.inputs ?? [];
   const queuedInputCount = useMemo(() => taskInputs.filter((i) => i.state === 'queued').length, [taskInputs]);
   const effectiveModelVersion = savedModelVersion ?? safeDetail?.worker_model_version;
@@ -317,11 +324,11 @@ function Detail({
       },
     },
     {
-      revoked: detailRevoked || Boolean(outsideScope),
+      revoked: detailRevoked || Boolean(outsideScope || staleDetail),
       scopeKey: `${taskId}|${projectId ?? ''}|${leadId ?? ''}`,
     },
   );
-  const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching' || Boolean(liveRun);
+  const isRunning = task?.state === 'running' || Boolean(liveRun);
   useEffect(() => {
     if (!isRunning) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -389,26 +396,28 @@ function Detail({
     seenAt: null,
   });
   const [liveEventAt, setLiveEventAt] = useState<number | null>(null);
-  const trackedRunId = (liveRun ?? activeRun)?.id ?? null;
+  const trackedRunId = liveRun?.id ?? null;
+  // The diff tab can be reading an older run while the retry is live.
+  const liveSite = streamRun === liveRun ? site : null;
+  const liveEventCount = liveSite ? events.length : 0;
   useEffect(() => {
     if (eventTrackRef.current.runId !== trackedRunId) {
-      eventTrackRef.current = { runId: trackedRunId, count: events.length, seenAt: null };
+      eventTrackRef.current = { runId: trackedRunId, count: liveEventCount, seenAt: null };
       setLiveEventAt(null);
       return;
     }
-    if (events.length > eventTrackRef.current.count) {
+    if (liveEventCount > eventTrackRef.current.count) {
       const stamp = Date.now();
-      eventTrackRef.current = { runId: trackedRunId, count: events.length, seenAt: stamp };
+      eventTrackRef.current = { runId: trackedRunId, count: liveEventCount, seenAt: stamp };
       setLiveEventAt(stamp);
     }
-  }, [trackedRunId, events.length]);
+  }, [trackedRunId, liveEventCount]);
 
   const heartbeatMs = useMemo(() => {
     if (!isRunning) return null;
-    const heartbeatRun = liveRun ?? activeRun;
     const candidates: number[] = [];
     if (liveEventAt !== null) candidates.push(liveEventAt);
-    const machineKey = heartbeatRun?.machine_id ?? heartbeatRun?.host ?? task?.assignment?.machine_name;
+    const machineKey = liveRun?.machine_id ?? liveRun?.host ?? task?.assignment?.machine_name;
     if (machineKey) {
       const matched = accountsPage?.machines.find((m) => m.id === machineKey || m.host === machineKey);
       const lastSeen = matched?.node.last_seen_at ? Date.parse(matched.node.last_seen_at) : Number.NaN;
@@ -416,11 +425,11 @@ function Detail({
     }
     const taskUpdated = task?.updated_at ? Date.parse(task.updated_at) : Number.NaN;
     if (Number.isFinite(taskUpdated)) candidates.push(taskUpdated);
-    const runStart = heartbeatRun?.started_at ? Date.parse(heartbeatRun.started_at)
-      : heartbeatRun?.created_at ? Date.parse(heartbeatRun.created_at) : Number.NaN;
+    const runStart = liveRun?.started_at ? Date.parse(liveRun.started_at)
+      : liveRun?.created_at ? Date.parse(liveRun.created_at) : Number.NaN;
     if (Number.isFinite(runStart)) candidates.push(runStart);
     return candidates.length > 0 ? Math.max(...candidates) : null;
-  }, [isRunning, liveEventAt, liveRun?.machine_id, liveRun?.host, liveRun?.started_at, liveRun?.created_at, activeRun?.machine_id, activeRun?.host, activeRun?.started_at, activeRun?.created_at, task?.assignment?.machine_name, task?.updated_at, accountsPage?.machines]);
+  }, [isRunning, liveEventAt, liveRun?.machine_id, liveRun?.host, liveRun?.started_at, liveRun?.created_at, task?.assignment?.machine_name, task?.updated_at, accountsPage?.machines]);
 
   const loginNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -506,8 +515,9 @@ function Detail({
           task={task}
           detail={safeDetail}
           runs={runs}
-          activeRun={activeRun}
-          site={site}
+          selectedRun={activeRun}
+          currentRun={currentRun}
+          site={liveSite}
           heartbeatMs={heartbeatMs}
           nowMs={isRunning ? nowMs : Date.now()}
           agent={agent}
@@ -565,6 +575,7 @@ function Detail({
           />
         ) : activeTab === 'diag' ? (
           <TaskDiagnosticsPane
+            record={safeDetail && activeRun && !diagRevoked ? { run: activeRun, round: runs.indexOf(activeRun) + 1 } : undefined}
             isPending={diagQuery.isPending}
             error={diagQuery.error}
             diag={diag}
@@ -684,7 +695,7 @@ function Detail({
             </PageScroll>
 
             {/* Follow-up / rework note footer */}
-            {task && taskDetail.data ? (
+            {task && safeDetail ? (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
