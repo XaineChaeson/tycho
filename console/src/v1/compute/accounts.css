@@ -563,7 +563,7 @@
   [data-slot="v1-compute-page"] [data-slot="machine-release"] button {
     min-block-size: var(--hit, 44px);
   }
-  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule) {
+  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule, [data-slot="v1-compute-usage"] a.grid) {
     display: inline-flex;
     align-items: center;
   }
