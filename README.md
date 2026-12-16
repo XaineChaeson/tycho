@@ -78,6 +78,8 @@ If two starts race after a crash, only one can take over the old lock. If Tycho 
 
 ## Why Tycho
 
+Under Accounts & Machines → Machine nodes, compare free disk space with the pending output budget. Each round needs a reservation. Check the suggested action for low space, permission errors or an unverified lock. In System → Updates & backups, use **Check backup space** to inspect recovery points without changing them. The offline demo shows why reclaimable space can be unknown. [Diagnose a stalled task](https://xainechaeson.github.io/tycho/en/how/diagnose/#step-node)
+
 After signing in to Desktop, enable local execution separately. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination.
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
