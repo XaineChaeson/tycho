@@ -23,7 +23,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { NodeLocalSkillSummary, NodeSkillsManifest, NodeSkillsReport } from '../shared/node-protocol.ts';
 import { NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX } from '../shared/node-protocol.ts';
-import { computeManifestDigest, computeSkillBundleDigest, decodeTarGz } from '../service/skill-bundles.ts';
+import { collectSkillBundleFiles, computeManifestDigest, computeSkillBundleDigest, decodeTarGz } from '../service/skill-bundles.ts';
 import { isUnsafeSlug } from '../service/skill-catalog.ts';
 import { envHome } from '../shared/env-home.ts';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -80,6 +80,21 @@ function isRegularSkillDir(dirPath: string): boolean {
   const st = lstatSync(dirPath, { throwIfNoEntry: false });
   if (st === undefined || st.isSymbolicLink() || !st.isDirectory()) return false;
   return statSync(join(dirPath, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ?? false;
+}
+
+// The state file records an earlier download, not the current contents of the mirror.
+function matchingBundle(dir: string, digest: string): boolean {
+  try { return isRegularSkillDir(dir) && collectSkillBundleFiles(dir).digest === digest; }
+  catch { return false; }
+}
+
+export function checkNativeSkills(mirror: string, root: string | undefined,
+  expected: readonly { slug: string; digest: string }[]): boolean {
+  return expected.every(({ slug, digest }) => {
+    if (!root || isUnsafeSlug(slug)) return false;
+    const target = join(mirror, slug);
+    return isLinkPointingToTarget(join(root, slug), target) && matchingBundle(target, digest);
+  });
 }
 
 function removeLinkOnly(linkPath: string): void {
@@ -262,7 +277,7 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
     const targetDir = join(mirrorDir, item.slug);
     const prevDigest = Object.hasOwn(localState.items, item.slug) ? localState.items[item.slug] : undefined;
 
-    if (prevDigest === item.digest && isRegularSkillDir(targetDir)) {
+    if (prevDigest === item.digest && matchingBundle(targetDir, item.digest)) {
       nextItems[item.slug] = item.digest;
       synced.push(item.slug);
       continue;

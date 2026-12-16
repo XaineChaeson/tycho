@@ -262,6 +262,8 @@ export interface NodeStart {
   // Whether this host issues an ephemeral run-scoped Knowledge MCP token over the credential
   // channel for zero-config Worker access to project guardrails and authorized Git LLM Wikis.
   knowledge_mcp?: boolean;
+  // Only new rounds relying on a native link or a reader require this launch check.
+  skill_delivery?: { reader?: boolean; native?: { slug: string; digest: string }[] };
   // How long this round may run here. The host has the same limit and what it sends is a
   // stop; this one is what ends a round whose host cannot be reached (nodes.md §4.4).
   timeout_ms?: number;
@@ -811,6 +813,7 @@ export interface NodeIsolatedLaunchSpec {
 }
 
 export interface NodeCapabilities {
+  worker_skill_delivery?: 1;
   executor_repair?: boolean;
   attempt_seq?: boolean;
   task_cache_prune?: boolean;

@@ -468,17 +468,18 @@ describe('fitSkillsForRound diagnostics', () => {
 });
 
 test('only a supported login with a confirmed root omits the global fallback', () => {
+  const manifest = { digest: 'received', items: [{ slug: 'deploy', digest: 'bundle', bytes: 10 }] };
   const mirror = { digest: 'received', synced: ['deploy'], native: {
     claude: { linked: ['deploy'], local: [] },
     codex: { linked: [], local: ['deploy'] },
     gemini: { linked: ['deploy'], local: [] },
     dsh: { linked: ['deploy'], local: [] },
   } };
-  assert.deepEqual([...nativeSkillSlugs(mirror, 'claude', true)], ['deploy']);
-  assert.deepEqual([...nativeSkillSlugs(mirror, 'codex', true)], ['deploy']);
-  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', true)], []);
-  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', false)], ['deploy']);
-  assert.deepEqual([...nativeSkillSlugs(mirror, 'dsh', false)], []);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'claude', true, manifest)], ['deploy']);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'codex', true, manifest)], []);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', true, manifest)], []);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', false, manifest)], ['deploy']);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'dsh', false, manifest)], []);
   assert.deepEqual([...nativeSkillSlugs({ digest: 'old', synced: ['deploy'] }, 'claude', false)], []);
 });
 

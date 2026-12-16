@@ -8,6 +8,7 @@
 //     catalog line, a snapshot file, a natively synced skill or a clipped one — or hiding how the
 //     chosen machine's own report stands for a skill in scope.
 import './guard.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -17,9 +18,10 @@ import type { contextPreview, vaultTreePreview } from '../service/context-previe
 import type { ContextPreview } from '../shared/collaboration.ts';
 import { createNodes } from '../service/nodes.ts';
 import { routerPromptForLocale } from '../service/router-prompt.ts';
-import { routerMaterial } from '../service/router-material.ts';
+import { redactRecoveryText } from '../service/router-call-text.ts';
+import { routerKnowledgeReaders, routerMaterial } from '../service/router-material.ts';
 import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
-import { fixture, holdMachine, NODES_TUNED, testMachine, USER } from './helpers.ts';
+import { fixture, holdMachine, NODES_TUNED, testMachine, USER, writeSkill } from './helpers.ts';
 
 const RESIDENT_BODY = '值班时先看告警面板。';
 const SKILL_BODY = '## 步骤\n\n1. 核对发布记录。';
@@ -42,7 +44,8 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
   const app = await consoleApp(t, { f: fixtureOnce, nodes: {
     ...hub,
-    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: 'd', synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
+    reportedCapabilities: id => ({ ...hub.reportedCapabilities(id), worker_skill_delivery: 1 }),
+    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: buildMachineSkillsManifest({ skillsDir: ledger.skillsDirPath(), registry: ledger.skillRegistry(), machineId: id }).digest, synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
   } });
   // A vault of its own with one resident page and one on-demand page.
   const repo = join(app.f.dir, 'context-wiki');
@@ -126,7 +129,8 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   assert.equal(view.total.bytes, Buffer.byteLength(view.text, 'utf8'), '预览正文就是它自己量过的字节');
   assert.ok(view.blocks.reduce((sum, block) => sum + block.bytes, 0) > 0);
   assert.ok(view.text.includes(RESIDENT_BODY));
-  assert.match(view.text, /skills\/deploy\/SKILL.md/);
+  assert.match(view.text, /host:deploy/);
+  assert.match(view.text, /read_skill/);
   assert.equal(view.text.includes(SKILL_BODY), false, '正文不随快照重复送');
 
   // Two fitting reports, one per surface: the Wiki's pages and the skills'.
@@ -136,7 +140,7 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   assert.ok(wiki!.entries.some((entry) => entry.id === 'global/oncall' && entry.effective_mode === 'catalog'), JSON.stringify(wiki!.entries));
   assert.equal(wiki!.brief_limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.ok(wiki!.entries.every((entry) => entry.fitted_bytes <= entry.raw_bytes || entry.raw_bytes === 0));
-  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'snapshot_file']]);
+  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'catalog']]);
   assert.ok(skills!.entries[0]!.raw_bytes > 0);
   assert.ok(skills!.brief_limit_bytes <= wiki!.brief_limit_bytes, '技能拟合的是说明预算剩下的那一份');
 
@@ -154,7 +158,9 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
   put(sourceRepo, 'skills/publish/SKILL.md', `---\nname: Publish\ndescription: publish changes\n---\nToken: ${secret}`);
   git(sourceRepo, 'add', '.');
   git(sourceRepo, 'commit', '-qm', 'publish skill');
-  await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  const { source } = await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  assert.equal(source.sync_error, null);
+  assert.deepEqual(source.synced_slugs, ['publish']);
   app.f.ledger.putSkillBinding('publish', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   for (const query of ['', 'role=lead&lead_id=' + app.lead.id, 'role=worker&executor=codex', 'role=worker&executor=dsh']) {
     const response = await preview(app, query);
@@ -174,14 +180,17 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
       assert.equal(body.perspective.machine_id, 'lab-1');
       const native = query.endsWith('codex');
       const skills = layer('skills').items as {slug: string, exposure: string, source: string}[];
-      assert.equal(skills.find(item => item.slug === 'publish')?.source, 'managed_git');
+      assert.equal(skills.find(item => item.slug === 'publish')?.source, 'managed_git', JSON.stringify({ query, skills }));
       assert.equal(skills.find(item => item.slug === 'publish')?.exposure, native ? 'native_discovery' : 'round_snapshot');
       assert.equal(skills.some(item => item.slug === 'site' && item.source === 'machine_local'), native);
       assert.match(layer('charter').preview_text, /brief\.md/);
     } else {
       assert.equal(body.project.lead_id, query ? app.lead.id : null);
-      const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id });
-      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + material.text);
+      const readers = routerKnowledgeReaders(app.f.ledger, () => app.settings.get('wiki.catalogTriggerMaxChars'));
+      const knowledge = readers.knowledge(app.projectId, body.project.lead_id);
+      assert.deepEqual(knowledge.resident, readers.residentCitations(app.projectId, body.project.lead_id));
+      const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id, knowledge });
+      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + redactRecoveryText(material.text));
     }
   }
   assert.equal(existsSync(join(app.f.dir, 'wiki-pinned')), false);
@@ -245,6 +254,8 @@ test('remote lead inspection follows the placement decision without requesting l
   const machine = f.ledger.getMachine('remote')!;
   const lead = f.ledger.createLead(f.projectId, { name: '远程分管', charter: '排查', placement_mode: 'machine',
     placement_machines: [machine.uid] }, USER);
+  writeSkill(f, 'alpha', { body: 'alpha 正文' });
+  f.ledger.putSkillBinding('alpha', { enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: ['remote'] }, USER);
   let queued = false;
   const app = await consoleApp(t, { f, remoteLeadTurns: {
     shouldHandle: () => queued ? { mode: 'queue', reason: '离线' } : { mode: 'machine', machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly' },
@@ -253,7 +264,12 @@ test('remote lead inspection follows the placement decision without requesting l
   for (const mode of ['machine', 'queue']) {
     const response = await preview(app, 'role=lead&lead_id=' + lead.id);
     assert.equal(response.status, 200);
-    const { perspective } = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    const { perspective, assembled_prompt_preview, layers } = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    if (!queued) {
+      assert.match(assembled_prompt_preview, /host:alpha/);
+      assert.doesNotMatch(assembled_prompt_preview, /alpha 正文/);
+      assert.match(JSON.stringify(layers), /read_skill/);
+    }
     assert.equal(perspective.placement, mode);
     assert.equal(perspective.machine_id, queued ? null : machine.id);
     queued = true;
