@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +17,9 @@ import { startService } from '../service/main.ts';
 import { CONSOLE_DIST, content, testCredentialRef, writeTokenFile } from './helpers.ts';
 import { FAKE, MACHINE_TABLE_MS, removeTree, until, USER, workerAdapter } from './node-run-fixture.ts';
 
-export async function desktopRound(consoleDir = CONSOLE_DIST, forward?: (port: number) => string) {
+type Intercept = (req: IncomingMessage, res: ServerResponse) => boolean;
+
+export async function desktopRound(consoleDir = CONSOLE_DIST, intercept?: Intercept) {
   const root = mkdtempSync(join(tmpdir(), 'tycho-desktop-round-'));
   const home = join(root, 'a');
   const dataDir = join(root, 'service');
@@ -38,7 +41,33 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
     claude: [process.execPath, join(import.meta.dirname, 'fake-claude.mjs')],
     adapters: { claude: { ...workerAdapter({}), launch: command, resume: command } },
     dispatchIntervalMs: 20, watchIntervalMs: 20, stopWaitMs: 3000 });
-  const origin = forward?.(host.port) ?? 'http://127.0.0.1:' + host.port;
+  // Cookie scope ignores ports. Two loopback hostnames separate WebView storage
+  // even when the OS shares a website data store between launches of one app.
+  const polls = new Set<ServerResponse>();
+  let cut = false;
+  const proxy = createServer((req, res) => {
+    const incoming = 'http://' + req.headers.host;
+    if (incoming !== originA && incoming !== originB) return res.writeHead(403).end();
+    if (intercept?.(req, res)) return;
+    if (incoming === originA && req.url === '/api/node/poll') {
+      if (cut) return res.destroy();
+      polls.add(res);
+      res.on('close', () => polls.delete(res));
+    }
+    const headers = { ...req.headers, host: '127.0.0.1:' + host.port };
+    if (headers.origin === incoming) headers.origin = 'http://' + headers.host;
+    const upstream = request({ hostname: '127.0.0.1', port: host.port, path: req.url, headers, method: req.method },
+      reply => { res.writeHead(reply.statusCode!, reply.headers); reply.pipe(res); });
+    res.on('close', () => upstream.destroy());
+    upstream.on('error', () => res.destroy());
+    req.pipe(upstream);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const address = proxy.address();
+  assert.ok(address && typeof address !== 'string');
+  const originA = 'http://127.0.0.1:' + address.port;
+  const originB = 'http://localhost:' + address.port;
   const { ledger, nodes } = host;
   const children: ChildProcess[] = [];
   async function stop() {
@@ -47,12 +76,14 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
       child.kill();
       await exited;
     }
+    proxy.closeAllConnections();
+    proxy.close();
     await host.stop();
     await removeTree(root);
     if (auth === undefined) delete process.env.FAKE_CLAUDE_AUTH;
     else process.env.FAKE_CLAUDE_AUTH = auth;
   }
-  async function connect(home: string, name: string) {
+  async function connect(home: string, name: string, origin: string) {
     mkdirSync(home);
     const nodeDir = join(home, '.tycho', 'host'), trace = join(home, 'marker');
     writeFileSync(trace, '');
@@ -76,10 +107,10 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
     assert.ok(token);
     const uid = ledger.getMachine(machine.id)!.uid;
     const runs: string[] = [];
-    return { identity, uid, token, nodeDir, machine, runs, verify() {
+    return { home, origin, identity, uid, token, nodeDir, machine, runs, verify(online = true) {
       assert.equal(readClientHolder(identity)?.pid, child.pid);
       assert.equal(readToken(identity) === token, true);
-      assert.equal(nodes.connected(machine.id), true);
+      assert.equal(nodes.connected(machine.id), online);
       assert.equal(ledger.getMachine(machine.id)?.uid, uid);
       const markers = readFileSync(trace, 'utf8').split('\n');
       assert.equal(markers.pop(), '');
@@ -88,17 +119,19 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
     } };
   }
   try {
-    const a = await connect(home, 'workstation');
-    const b = await connect(join(root, 'b'), 'peer');
+    const a = await connect(home, 'workstation', originA);
+    const b = await connect(join(root, 'b'), 'peer', originB);
     assert.notEqual(a.uid, b.uid);
     assert.notEqual(a.identity.id, b.identity.id);
     const count = ledger.listMachines().length;
     writeTokenFile(dataDir, 't1', 'token-t1');
     ledger.putAccount({ id: 't1', name: 'test', executor: 'claude', tiers: { standard: content('{}') } }, USER, testCredentialRef('t1'));
     const project = ledger.createProject({ name: '回环核验', logins: ['t1'], machines: [a.uid, b.uid] }, USER);
+    const topic = ledger.ensureSegment(project).id;
     const verify = () => {
+      assert.equal(ledger.currentSegment(project)?.id, topic);
       assert.equal(ledger.listMachines().length, count);
-      return new Map([[a, a.verify()], [b, b.verify()]]);
+      return new Map([[a, a.verify(!cut)], [b, b.verify()]]);
     };
     const settle = async (taskId: string, client: typeof a) => {
       const { machine, identity, nodeDir } = client;
@@ -126,10 +159,35 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
     const create = (messageId: string) => host.tools.call('create_task',
       { title: '本机核验', goal: ledger.getMessage(messageId).text, run_on_origin: true },
       { actor: 'router', messageId }, { projectId: project });
-    return { host, home, origin, project, a, b, verify, stop, preflight: first,
+    async function refuse(messageId: string, reason = /禁止回退|已撤销|ORIGIN_NOT_EXECUTABLE/) {
+      const message = ledger.getMessage(messageId);
+      assert.equal(message.project_id, project);
+      assert.equal(message.text, '在本机写入临时标记');
+      const result = await create(messageId);
+      assert.equal(result.isError, true);
+      assert.match(result.content[0]!.text, reason);
+      assert.equal(ledger.listTasks({ projectId: project }).length, seen.size + 1);
+      verify();
+    }
+    return { host, project, a, b, verify, stop, preflight: first, refuse,
+      async checkDisconnect(messageId: string) {
+        assert.equal(ledger.readMessageOrigins([messageId]).get(messageId)?.machine_uid, a.uid);
+        cut = true;
+        try {
+          for (const response of polls) response.destroy();
+          await until(() => !nodes.connected(a.machine.id), '甲断线');
+          await refuse(messageId, /离线/);
+        } finally {
+          cut = false;
+        }
+        await until(() => nodes.connected(a.machine.id), '甲原进程重连');
+        verify();
+      },
       async dispatch(client: typeof a, messageId: string) {
         const message = ledger.getMessage(messageId);
         assert.equal(message.project_id, project);
+        assert.equal(message.lead_id ?? null, null);
+        assert.equal(message.segment_id ?? topic, topic);
         assert.equal(message.text, '在本机写入临时标记');
         assert.ok(!seen.has(messageId));
         seen.add(messageId);
@@ -147,16 +205,6 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
         assert.equal(ledger.listTasks({ projectId: project }).length, seen.size + 1);
         return settle(id, client);
       },
-      async refuse(messageId: string) {
-        const message = ledger.getMessage(messageId);
-        assert.equal(message.project_id, project);
-        assert.equal(message.text, '在本机写入临时标记');
-        const result = await create(messageId);
-        assert.equal(result.isError, true);
-        assert.match(result.content[0]!.text, /禁止回退|已撤销|ORIGIN_NOT_EXECUTABLE/);
-        assert.equal(ledger.listTasks({ projectId: project }).length, seen.size + 1);
-        verify();
-      },
     };
   } catch (e) {
     await stop();
@@ -164,11 +212,11 @@ await import(${JSON.stringify(pathToFileURL(FAKE).href)});`);
   }
 }
 
-// The installed app is single-instance. The peer uses its own HTTP session and
-// emulates only the native proof using the token of its own live CLI.
+// Only the HTTP integration test emulates the proof. Installed clients use the Rust bridge.
 type Round = Awaited<ReturnType<typeof desktopRound>>;
 export async function linkDesktop(round: Round, client: Round['a']) {
-  const { origin, host } = round;
+  const { origin } = client;
+  const { host } = round;
   const login = await fetch(origin + '/login', { method: 'POST', headers: { origin },
     body: new URLSearchParams({ credential: host.auth.createLink().credential }), redirect: 'manual' });
   assert.equal(login.status, 303);

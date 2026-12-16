@@ -10,6 +10,8 @@ test('two desktop sessions dispatch A/B/A to independent CLIs and only B remains
   assert.ok(await tableReadable(), '本机无法核实进程表');
   const round = await desktopRound();
   t.after(round.stop);
+  assert.notEqual(round.a.home, round.b.home);
+  assert.notEqual(round.a.origin, round.b.origin);
   const a = await linkDesktop(round, round.a);
   const b = await linkDesktop(round, round.b);
   const first = await a.send();
@@ -21,6 +23,8 @@ test('two desktop sessions dispatch A/B/A to independent CLIs and only B remains
   assert.equal(JSON.stringify(delivery).includes(round.a.identity.id), false);
   const other = await round.dispatch(round.b, await b.send());
   assert.notEqual(other.target, delivery.target);
+  await round.checkDisconnect(first);
+  round.verify();
   assert.deepEqual(await round.dispatch(round.a, await a.send()), delivery);
   await a.revoke();
   await round.refuse(first);

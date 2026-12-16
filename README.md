@@ -143,7 +143,7 @@ Desktop reuses one verified node for the same OS user and Host address. A standa
 
 **Unlink this computer** keeps Desktop signed in. Revoking a device in System ends linked sessions and invalidates Desktop-managed node credentials. Verified independent CLI nodes keep running. Recheck older links in the updated app or unlink first if ownership is uncertain. A revoked installation must be explicitly reset and paired again.
 
-When two computers share a topic, “this computer” refers to the sender of each message. Restarting Desktop or signing in again cannot restore a revoked link. Earlier requests from that device will not move to the other computer.
+When two computers share a topic, “this computer” refers to the sender of each message. If its node goes offline, the other computer cannot take over that request. Restarting Desktop or signing in again cannot restore a revoked link. Earlier requests from that device will not move to the other computer.
 
 If a node has no output capacity, the Machines page and `node.log` show which inventory check failed. Desktop metadata such as `.DS_Store` is skipped. After retention expires, a cold, resumable Codex thread keeps its session while the node reclaims disposable caches.
 

@@ -3,12 +3,11 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFileSync, mkdirSync, mkdtempSync, cpSync, readFileSync } from 'node:fs';
-import { createServer, request } from 'node:http';
 import { join, resolve } from 'node:path';
-import { desktopRound, linkDesktop } from './desktop-cli-round.ts';
+import { desktopRound } from './desktop-cli-round.ts';
 import { until } from './node-run-fixture.ts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true');
@@ -22,16 +21,16 @@ const dest = resolve('desktop-evidence');
 mkdirSync(dest, { recursive: true });
 const events = [];
 const counts = { downloads: 0, links: 0, joins: 0 };
-let app, target, login, project, phase = 'initial';
+let app, login, project, active, phase = 'preflight', revoke = false;
 const bindResponses = [];
 let path;
 const start = performance.now();
 function record(step, evidence) {
-  events.push({ step, ms: Math.round(performance.now() - start), ...counts, evidence });
+  events.push({ phase, step, ms: Math.round(performance.now() - start), ...counts, evidence });
   writeFileSync(join(dest, 'native.json'), JSON.stringify(events, null, 2));
 }
 function capture(step) {
-  const out = join(dest, step + '.png');
+  const out = join(dest, phase + '-' + step + '.png');
   try {
     if (process.platform === 'darwin') execFileSync('/usr/sbin/screencapture', ['-x', out], { timeout: 5000 });
     else execFileSync('powershell.exe', ['-NoProfile', '-Command', `
@@ -44,57 +43,64 @@ function capture(step) {
     `], { env: { ...process.env, PROBE_IMAGE: out }, timeout: 10000 });
   } catch { record('capture-unavailable'); }
 }
-const proxy = createServer((req, res) => {
+function intercept(req, res) {
+  if (req.url === '/api/node/join') counts.joins++;
+  if (req.url.startsWith('/api/desktop/runtime/') || req.url.startsWith('/blocked')) {
+    counts.downloads++;
+    res.writeHead(503).end();
+    return true;
+  }
+  if (req.url === '/api/desktop/device/link-existing') counts.links++;
+  if (req.url.startsWith('/api/desktop/latest')) {
+    res.end('{"version":null}');
+    return true;
+  }
+  if (active?.origin !== 'http://' + req.headers.host) return false;
+  if (req.url === '/api/desktop/bind/complete') {
+    const current = phase;
+    res.on('finish', () => bindResponses.push({ phase: current, status: res.statusCode }));
+  }
   if (req.url === path && login) {
     res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
     res.end(`<form method="post" action="/login"><input type="hidden" name="credential" value="${login}"></form><script>document.forms[0].submit()</script>`);
     login = undefined;
-    return;
+    return true;
   }
-  if (req.url === '/phase') return res.end(phase);
-  if (/^\/step\/(candidate|management|online|reconnected|chat|writable|submitting|sent|again|revoked|restart-rejected|unbound-sent|error)$/.test(req.url)) {
+  if (req.url === '/phase') {
+    res.end(revoke ? 'revoke' : phase);
+    return true;
+  }
+  if (/^\/step\/(candidate|management|online|reconnected|chat|writable|submitting|sent|revoked|restart-rejected|unbound-sent|error)$/.test(req.url)) {
     const step = req.url.split('/').pop();
     record(step);
     if (['candidate', 'management', 'sent', 'restart-rejected', 'error'].includes(step)) capture(step);
-    return res.end('ok');
+    res.end('ok');
+    return true;
   }
-  if (req.url.startsWith('/api/desktop/runtime/') || req.url.startsWith('/blocked')) {
-    counts.downloads++;
-    res.writeHead(503);
-    return res.end();
-  }
-  if (req.url === '/api/desktop/device/link-existing') counts.links++;
-  if (req.url === '/api/node/join') counts.joins++;
-  if (req.url.startsWith('/api/desktop/latest')) return res.end('{"version":null}');
-  const headers = { ...req.headers, host: '127.0.0.1:' + target };
-  if (headers.origin === origin) headers.origin = 'http://' + headers.host;
-  const upstream = request({ hostname: '127.0.0.1', port: target, path: req.url, headers, method: req.method },
-    reply => {
-      if (phase === 'restart' && req.url === '/api/desktop/bind/complete') bindResponses.push(reply.statusCode);
-      res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
-    });
-  res.on('close', () => upstream.destroy());
-  upstream.on('error', () => res.destroy());
-  req.pipe(upstream);
-});
-proxy.listen(0, '127.0.0.1');
-await once(proxy, 'listening');
-const origin = 'http://127.0.0.1:' + proxy.address().port;
+  return false;
+}
+
 async function closeApp() {
   const closed = once(app, 'close');
   assert.ok(app.kill());
   await closed;
+  record('desktop-exited');
+  active = undefined;
 }
 
 let round;
 try {
-  round = await desktopRound(dist, port => { target = port; return origin; });
+  round = await desktopRound(dist, intercept);
   project = round.project;
   record('cli-preflight-completed', round.preflight);
   const before = counts.joins;
   writeFileSync(join(dist, 'probe.js'), `(async () => {
-    const step = name => fetch('/step/' + name, { method: 'POST' });
+    const step = async name => {
+      if (['candidate', 'management', 'sent', 'restart-rejected'].includes(name)) {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }
+      await fetch('/step/' + name, { method: 'POST' });
+    };
     const wait = read => new Promise((resolve, reject) => {
       const end = performance.now() + 45000;
       function check() {
@@ -115,7 +121,8 @@ try {
           body: JSON.stringify({project_id:'${project}', text:'在本机写入临时标记'}) });
         if (response.status !== 201) throw Error('send');
       };
-      if (await phase() === 'restart') {
+      const visit = await phase();
+      if (visit === 'a-revoked') {
         await wait(() => trigger('revoked') && window.__TYCHO_DESKTOP_DEVICE_STATE__?.stage === 'revoked');
         const current = await fetch('/api/desktop/device');
         if (!current.ok || (await current.json()).device !== null) throw Error('rebound');
@@ -124,7 +131,7 @@ try {
         await step('unbound-sent');
         return;
       }
-      if (!sessionStorage.getItem('linked')) {
+      if (visit.endsWith('-first') && !sessionStorage.getItem(visit)) {
         (await wait(() => trigger('candidate'))).click();
         const consent = () => el('dialog[open] [data-slot="link-existing"]:not(:disabled)');
         await wait(consent);
@@ -139,7 +146,7 @@ try {
         (await wait(consent)).click();
         await wait(() => trigger('ready'));
         await step('online');
-        sessionStorage.setItem('linked','1');
+        sessionStorage.setItem(visit,'1');
         location.reload();
         return;
       }
@@ -162,9 +169,7 @@ try {
       send.click();
       await wait(() => el('[data-slot="message-origin-badge"][data-origin-state="ready"]'));
       await step('sent');
-      while (await phase() !== 'peer-done') await new Promise(r => setTimeout(r,200));
-      await sendHere();
-      await step('again');
+      if (visit !== 'a-return') return;
       while (await phase() !== 'revoke') await new Promise(r => setTimeout(r,200));
       const device = (await (await fetch('/api/desktop/device')).json()).device;
       const reply = await fetch('/api/desktop/devices/' + device.install_id + '/revoke', {
@@ -174,59 +179,87 @@ try {
       await step('revoked');
     } catch { await step('error'); }
   })();`);
-  const profile = join(round.home, '.tycho');
-  // Both hosted desktops can have a 1024x768 screen, including system bars.
-  const env = { ...process.env, HOME: round.home, USERPROFILE: round.home, TYCHO_DESKTOP_HOME: profile,
-    LOCALAPPDATA: join(round.home, 'AppData/Local'), APPDATA: join(round.home, 'AppData/Roaming'),
-    TYCHO_PREFIX: join(round.home, 'empty'), TYCHO_DESKTOP_IGNORE_PATH_NODE: '1',
-    TYCHO_NODE_SUMS_URL: origin + '/blocked', TYCHO_NODE_DIST_URL: origin + '/blocked' };
-  delete env.TYCHO_DATA;
-  for (const d of [env.LOCALAPPDATA, env.APPDATA]) mkdirSync(d, { recursive: true });
-  function launch() {
-    // The launcher persists only the origin. Restore the single-use login URL,
-    // leaving the existing installation identity and WebView profile in place.
+  // The shipped app allows only one instance. Close it completely on each
+  // handoff. Both independent CLI nodes keep polling the same Host throughout.
+  const { ledger } = round.host;
+  const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 12);
+  const installs = new Set();
+  const observed = step => until(() => {
+    if (app.exitCode !== null || app.signalCode !== null || events.some(e => e.step === 'error')) throw Error('WebView check failed: ' + phase);
+    return events.some(e => e.phase === phase && e.step === step);
+  }, step, 120000);
+
+  async function visit(client, name, n) {
+    assert.ok(!active);
+    active = client;
+    phase = name;
+    revoke = false;
+    const { home, origin } = client;
+    const profile = join(home, '.tycho');
+    const env = { ...process.env, HOME: home, USERPROFILE: home, TYCHO_DESKTOP_HOME: profile,
+      LOCALAPPDATA: join(home, 'AppData/Local'), APPDATA: join(home, 'AppData/Roaming'),
+      WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
+      TYCHO_PREFIX: join(home, 'empty'), TYCHO_DESKTOP_IGNORE_PATH_NODE: '1',
+      TYCHO_NODE_SUMS_URL: origin + '/blocked', TYCHO_NODE_DIST_URL: origin + '/blocked' };
+    delete env.TYCHO_DATA;
+    for (const d of [env.LOCALAPPDATA, env.APPDATA]) mkdirSync(d, { recursive: true });
     path = '/' + randomBytes(16).toString('hex');
     login = round.host.auth.createLink().credential;
     writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ server_url: origin + path, width: 970, height: 620 }));
+    const priorLinks = counts.links;
+    const first = name.endsWith('-first');
+    const revoked = name === 'a-revoked';
     app = spawn(process.argv[2], [], { env, stdio: 'ignore' });
     app.on('error', () => record('error'));
-    record(phase === 'restart' ? 'desktop-restart' : 'desktop-start');
+    record('desktop-start');
+    if (first) {
+      await observed('management');
+      assert.equal(events.find(e => e.phase === name && e.step === 'management').links, priorLinks);
+      round.verify();
+    }
+    await observed(revoked ? 'unbound-sent' : 'sent');
+    assert.equal(login === undefined, true);
+    const replies = bindResponses.filter(r => r.phase === name).map(r => r.status);
+    assert.ok(replies.length && replies.every(status => status === (revoked ? 403 : 200)), name + ' bind ' + replies);
+    assert.equal(counts.links, priorLinks + Number(first));
+    // The transcript can already contain a ready badge from the other device.
+    // Require a new durable user message and its own installation proof.
+    const id = await until(() => {
+      const rows = ledger.listMessages({ limit: 50 })
+        .filter(m => m.direction === 'in' && m.project_id === project && m.text === '在本机写入临时标记');
+      assert.ok(rows.length <= n);
+      return rows.length === n && rows.at(-1).id;
+    }, name + ' 消息入账');
+    const source = ledger.readMessageOrigins([id]).get(id);
+    if (revoked) {
+      assert.equal(source?.kind, 'browser');
+      await round.refuse(id);
+      record('new-origin-refused', { replies });
+      return;
+    }
+    assert.equal(source?.kind, 'desktop');
+    assert.ok(source.install_id);
+    if (first) assert.ok(!installs.has(source.install_id));
+    else assert.ok(installs.has(source.install_id));
+    installs.add(source.install_id);
+    assert.equal(ledger.listDesktopClients().length, installs.size);
+    const delivery = await round.dispatch(client, id);
+    record('receipt-and-marker', { ...delivery, installation: hash(source.install_id), message: hash(id), replies });
+    return { id, delivery, install: source.install_id };
   }
-  launch();
-  const observed = step => until(() => {
-    if (app.exitCode !== null || app.signalCode !== null || events.some(e => e.step === 'error')) throw Error('WebView check failed');
-    return events.some(e => e.step === step);
-  }, step, 120000);
-  await observed('management');
-  assert.equal(events.find(e => e.step === 'management').links, 0);
-  round.verify();
-  await observed('sent');
-  const { ledger } = round.host;
-  const nextMessage = n => {
-    const rows = ledger.listMessages({ limit: 50 })
-      .filter(m => m.direction === 'in' && m.project_id === project && m.text === '在本机写入临时标记');
-    assert.equal(rows.length, n);
-    return rows.at(-1).id;
-  };
-  const firstId = nextMessage(1);
-  const delivery = await round.dispatch(round.a, firstId);
-  assert.deepEqual(delivery, round.preflight);
-  assert.equal(counts.links, 1);
-  record('receipt-and-marker', delivery);
-  const install = ledger.readMessageOrigins([firstId]).get(firstId).install_id;
-  const peer = await linkDesktop(round, round.b);
-  const peerId = await peer.send();
-  assert.equal(nextMessage(2), peerId);
-  const other = await round.dispatch(round.b, peerId);
-  assert.notEqual(other.target, delivery.target);
-  record('peer-receipt', other);
-  phase = 'peer-done';
-  await observed('again');
-  const lastId = nextMessage(3);
-  const again = await round.dispatch(round.a, lastId);
-  assert.deepEqual(again, delivery);
-  record('original-receipt', again);
-  phase = 'revoke';
+
+  const first = await visit(round.a, 'a-first', 1);
+  assert.deepEqual(first.delivery, round.preflight);
+  await closeApp();
+  const peer = await visit(round.b, 'b-first', 2);
+  assert.notEqual(peer.delivery.target, first.delivery.target);
+  await round.checkDisconnect(first.id);
+  record('a-offline-refused-and-reconnected');
+  await closeApp();
+  const again = await visit(round.a, 'a-return', 3);
+  assert.deepEqual(again.delivery, first.delivery);
+  assert.equal(again.install, first.install);
+  revoke = true;
   await observed('revoked');
   const verifyRevocation = () => {
     round.verify();
@@ -235,7 +268,7 @@ try {
     assert.equal(counts.joins, before);
     const devices = ledger.listDesktopClients();
     assert.equal(devices.length, 2);
-    const revoked = ledger.getDesktopClient(install);
+    const revoked = ledger.getDesktopClient(first.install);
     assert.ok(revoked?.revoked_at);
     assert.equal(revoked.execution_opt_in, false);
     assert.equal(revoked.machine_uid, null);
@@ -244,28 +277,18 @@ try {
   };
   verifyRevocation();
   await closeApp();
-  record('desktop-exited');
-  phase = 'restart';
-  launch();
-  await observed('unbound-sent');
-  assert.ok(bindResponses.length && bindResponses.every(status => status === 403));
+  await visit(round.a, 'a-revoked', 4);
+  await round.refuse(again.id);
+  record('old-origin-refused');
   verifyRevocation();
-  await round.refuse(lastId);
-  const fresh = nextMessage(4);
-  assert.equal(ledger.readMessageOrigins([fresh]).get(fresh)?.kind, 'browser');
-  await round.refuse(fresh);
-  record('old-and-new-origin-refused', { bindResponses });
-  const afterId = await peer.send();
-  assert.equal(nextMessage(5), afterId);
-  const after = await round.dispatch(round.b, afterId);
-  assert.deepEqual(after, other);
-  record('peer-after-revoke', after);
+  await closeApp();
+  const after = await visit(round.b, 'b-return', 5);
+  assert.deepEqual(after.delivery, peer.delivery);
+  assert.equal(after.install, peer.install);
   await closeApp();
   verifyRevocation();
   record('cli-still-connected');
 } finally {
   if (app?.pid && app.exitCode === null && app.signalCode === null) await closeApp();
   await round?.stop();
-  proxy.closeAllConnections();
-  proxy.close();
 }
