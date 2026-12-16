@@ -23,72 +23,66 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/docs-preview.yml
 
-  server-and-console:
-    name: Server & Console (Node 24)
+  # Whole-job aliases keep every shard directly visible to the required check.
+  server1: &server
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs: &proof
+      proof: ${{ steps.check.outputs.proof }}
     steps:
-      - name: Checkout repository
+      - &checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
-
-      - name: Record browser gate checkout
+      - &record
         run: git show -s --format='HEAD=%H TREE=%T PARENTS=%P'
-
-      - name: Setup Node.js
+      - &node
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-
-      - name: Install root dependencies
-        run: npm ci
-
-      - name: Install console dependencies
-        run: npm --prefix console ci
-
-      - name: Typecheck server, CLI & web console
-        run: npm run typecheck:all
-
-      - name: Build web console
-        run: npm run build:console
-
-      - name: Test web console
-        run: bash scripts/ci-loopback.sh npm run test:console
-
+      - &root
+        run: npm ci --no-audit --no-fund
       - name: Test server & CLI
-        run: bash scripts/ci-loopback.sh npm test
-
-      - name: Verify architecture, i18n, OSS hygiene & generated references
-        shell: bash
-        env:
-          DOCS_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        id: check
         run: |
-          npm run check:arch
-          npm run check:i18n
-          node scripts/check-oss-hygiene.ts
-          npm run docs:check
-          node scripts/gen-third-party-notices.ts --check
+          node scripts/ci-shards.ts files > "$RUNNER_TEMP/files"
+          mapfile -t files < "$RUNNER_TEMP/files"
+          cat "$RUNNER_TEMP/files"
+          bash scripts/ci-loopback.sh npm test -- "${files[@]}"
+          echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
 
-      - name: Install Playwright Chromium for E2E live-sync gate
+  server2: *server
+  server3: *server
+
+  browser1: &browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs: *proof
+    steps:
+      - *checkout
+      - *record
+      - *node
+      - &console-install
+        run: npm --prefix console ci --no-audit --no-fund
+      - name: Build web console and install Chromium
         working-directory: console
-        run: npx --no-install playwright install chromium
-
-      - name: Verify system settings and personal assistant preferences
-        working-directory: console
-        run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/browser-policy.spec.ts e2e/system-personal-assistant.spec.ts e2e/virtual-flow.spec.ts
-
-      - name: Run browser E2E live-sync, draft sizing and attachment previews
-        working-directory: console
-        run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/smoke.spec.ts e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts e2e/chat-mobile-scroll.spec.ts e2e/chat-mobile-quote.spec.ts e2e/wave2-contrast.spec.ts e2e/chat-topic-drafts.spec.ts e2e/chat-history-return.spec.ts e2e/execution-views.spec.ts e2e/schedule.spec.ts e2e/cold-dispatch.spec.ts e2e/quota-recovery.spec.ts e2e/router-target.spec.ts e2e/wave3a-mobile-memory-inbox.spec.ts e2e/wide-workspaces.spec.ts e2e/chat-image-activity.spec.ts e2e/decision-reading.spec.ts e2e/inbox-triage.spec.ts
-
-      - name: Run Wave 2 dense-data UI geometry and regression E2E gates
-        working-directory: console
-        run: bash ../scripts/ci-loopback.sh --browser npx --no-install playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave-c1.spec.ts e2e/config-parity.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts e2e/desktop-device-origin.spec.ts e2e/executor-repair.spec.ts e2e/chat-cas-conflict.spec.ts
-
+        run: |
+          npx --no-install vite build
+          npx --no-install playwright install chromium
+      - name: Run isolated browser gate
+        id: check
+        run: |
+          node scripts/ci-shards.ts files > "$RUNNER_TEMP/files"
+          mapfile -t files < "$RUNNER_TEMP/files"
+          cat "$RUNNER_TEMP/files"
+          cd console
+          bash ../scripts/ci-loopback.sh --browser env PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/report.json" \
+            npx --no-install playwright test --workers=1 --forbid-only --reporter=list,json "${files[@]}"
+          node ../scripts/ci-shards.ts report "$RUNNER_TEMP/report.json"
+          echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
       - name: Keep synthetic account and machine screenshots for review
-        if: github.event_name == 'pull_request'
+        if: "!cancelled() && github.job == 'browser3' && github.event_name == 'pull_request'"
         uses: actions/upload-artifact@v4
         with:
           name: compute-views
@@ -96,6 +90,66 @@ jobs:
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
+
+  browser2: *browser
+  browser3: *browser
+
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs: *proof
+    steps:
+      - *checkout
+      - *record
+      - *node
+      - *console-install
+      - name: Test web console
+        id: check
+        run: |
+          bash scripts/ci-loopback.sh npm run test:console
+          echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
+
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs: *proof
+    steps:
+      # Architecture checks use HEAD^ and the merge base, including on release branches.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *record
+      - *node
+      - *root
+      - *console-install
+      - name: Verify types, architecture, i18n, OSS hygiene & generated references
+        id: check
+        env:
+          DOCS_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          npm run typecheck:all
+          npm run check:arch
+          npm run check:i18n
+          node scripts/check-oss-hygiene.ts
+          npm run docs:check
+          node scripts/gen-third-party-notices.ts --check
+          echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
+
+  server-and-console:
+    name: Server & Console (Node 24)
+    if: always()
+    needs: [server1, server2, server3, browser1, browser2, browser3, console, static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *record
+      - *node
+      - name: Require every group on the current checkout
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/ci-shards.ts verify "$(git show -s --format=%H:%T)"
 
   windows-worker:
     name: Windows Node Diagnostics & Recovery (Node 24)
@@ -138,6 +192,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - *record
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -179,6 +234,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - *record
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
