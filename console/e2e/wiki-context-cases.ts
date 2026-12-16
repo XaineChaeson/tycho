@@ -100,6 +100,7 @@ test('inspect the assembled prompt and persist shared-directory grants on an iso
     await memory.getByRole('combobox', { name: '分管', exact: true }).selectOption(stage.demo.tyFrontendLeadId);
     await expect(memory).toContainText('前端架构');
     await memory.getByRole('button', { name: 'Worker' }).click();
+    await memory.getByRole('combobox', { name: '任务归属' }).selectOption(stage.demo.tyFrontendLeadId);
     const machine = knowledge.machines[1]!;
     await memory.getByRole('combobox', { name: '目标机器' }).selectOption(machine.id);
     const pick = memory.getByRole('combobox', { name: '执行器' });
@@ -107,10 +108,11 @@ test('inspect the assembled prompt and persist shared-directory grants on an iso
       page.waitForResponse(r => {
         const url = new URL(r.url());
         return url.pathname === previewPath && url.searchParams.get('role') === 'worker'
-          && url.searchParams.get('machine_id') === machine.id && url.searchParams.get('executor') === 'dsh' && r.ok();
+          && url.searchParams.get('lead_id') === stage.demo.tyFrontendLeadId && url.searchParams.get('machine_id') === machine.id && url.searchParams.get('executor') === 'dsh' && r.ok();
       }),
       pick.selectOption('dsh'),
     ]);
+    await expect(memory).toContainText('未安排 Wiki 工具');
     const actual: { assembled_prompt_preview: string } = await reply.json();
     await expect(memory.getByRole('button', { name: '完整组装 Prompt 原文' })).toBeVisible();
     if (shots) await page.screenshot({ path: join(shots, 'worker-1440-light.png'), animations: 'disabled' });

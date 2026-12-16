@@ -366,12 +366,19 @@ test('desktop auto-binds as console-only, runs real 6-digit admission + link + d
   await macRow.getByRole('button', { name: '撤销绑定' }).click();
   const confirm = sessionA.page.locator('dialog.v1-dialog[open]');
   await expect(confirm).toBeVisible();
+  // End B's live reads before deliberately invalidating its session. Keep the same
+  // cookie jar for both sides of the check, including the two live reconnect URLs.
+  await sessionB.page.close();
+  expect((await sessionB.context.request.get('/api/desktop/device')).status()).toBe(200);
+  expect((await sessionB.context.request.get('/api/state')).status()).toBe(200);
   await confirm.getByRole('button', { name: '确认撤销' }).click();
   await expect(macRow).toHaveCount(0);
 
   // O-01: MAC-HOME-02's previously bound console session MUST immediately return 401!
   const revokedSessionRes = await sessionB.context.request.get('/api/desktop/device');
   expect(revokedSessionRes.status()).toBe(401);
+  expect((await sessionB.context.request.get('/api/state')).status()).toBe(401);
+  expect((await sessionB.context.request.get('/api/stream')).status()).toBe(401);
 
   // O-01: Attempting to bind the revoked install_id on a fresh session returns 403 DEVICE_REVOKED (never resurrects).
   const freshChallenge = await sessionA.page.evaluate(async () => {

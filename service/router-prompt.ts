@@ -63,8 +63,13 @@ export const routerPromptForLocale = (
   leadId: string | null = null,
   localAccess: AgentLocalAccess = 'readonly',
   log: (line: string) => void = console.warn,
+  tools?: readonly string[],
 ): string => {
-  const base = basePromptForScope(leadId, localAccess, log);
+  let base = basePromptForScope(leadId, localAccess, log);
+  if (tools && !tools.includes('list_pools') && !tools.includes('retire_pool_node')) {
+    base = base.replace(/(?:算力)?池按 \(pool_id, external_id\) 只留一条活跃登记，list_pools [^。\n]*，退役用 retire_pool_node。/g, '')
+      .replace('需弹性算力时按上面的池口径查池，在 create_task 传 pool_id / target_labels，闲置节点的复用或退役照项目 Wiki 现行规则。', '');
+  }
   const active = getActiveLocale();
   if (active === DEFAULT_LOCALE) return base;
   const pack = getLocalePack(active);

@@ -68,6 +68,8 @@ Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also 
 
 In chat replies, use `\(x_t\)` for inline math and put `\[x_t^2\]` on its own line for display math. Plain `[x_t]` stays text. Send `Retry formula` in the offline demo’s load test chat to see a formula take shape as the reply arrives.
 
+In `这是典型的**条件排序（Conditional Sort）**应用。`, the Chinese term and its English translation stay bold as the reply arrives. No extra space is needed. Quoting the reply keeps the original Markdown.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:
@@ -160,6 +162,14 @@ If a node has no output capacity, the Machines page and `node.log` show which in
 In **Machine Nodes**, confirm the machines and target version. Queued CLI upgrades survive Host restarts. Independent installations can stay busy. Shared locations wait, and a lost response triggers a receipt check on the original node.
 
 Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global installations. Update the bundled CLI from DeepSeek Harness Desktop. [Node guide](https://xainechaeson.github.io/tycho/en/how/connect-machine/#update-dsh)
+
+In an agent’s Memory view, compare startup and resume sizes. Leads can page through an oversized index by version. For a Worker, choose the task owner to see which pages come first, whether Wiki tools are planned, and how many Wiki files fit in the snapshot. The preview excludes the next message and cannot predict billing.
+
+Check the dispatch section of the round brief for forwarded requests, corrections and attachment IDs. A lead can suggest an approach. The Worker chooses how to proceed within your requirements, project rules and actual permissions.
+
+When the project lead forwards a single desktop request verbatim to a lead in the same project, “this computer” still means the sending device. Tycho checks access at task creation and again before each run. A follow-up from another device keeps the original target. Loss of access blocks execution without falling back to a default machine.
+
+If a local lead exits during startup and Tycho confirms it never began the request, the message stays queued. Fix the reported problem and restart the lead. If delivery is uncertain, check for completed actions before resending.
 
 ## Documentation
 

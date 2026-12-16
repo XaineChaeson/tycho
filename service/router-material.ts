@@ -4,6 +4,7 @@
 // words, ids, revisions and registration numbers; a summary is only an index. The owner's limit
 // (router.materialKb) is on the whole material: what does not fit is not dropped silently, the
 // material says which tool reads the rest.
+import { fitCatalog, type CatalogFit } from './catalog-delivery.ts';
 import { GRANTS } from '../shared/grants.ts';
 import type { VerdictRecord } from '../shared/review.ts';
 import type { ProjectMessageOrigin } from '../shared/triggers.ts';
@@ -36,6 +37,7 @@ type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' |
   | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants'>>;
 
 export interface Material {
+  catalogFit?: CatalogFit;
   text: string;
   // The resident Wiki page citations in force for the context (a change of the set means a new one).
   knowledge: string[];
@@ -51,6 +53,7 @@ export interface RouterMaterial {
   resident: string[];
   residentText: string;
   catalog: string;
+  skills?: string;
 }
 
 export interface WikiMaterialOptions {
@@ -198,7 +201,7 @@ export function routerKnowledgeMaterial(
   const skills = options.leadSkills?.text ?? '';
   options.onSkills?.(skills);
   if (skills === '') return wiki;
-  return { ...wiki, catalog: wiki.catalog === '' ? skills : `${wiki.catalog}\n\n${skills}` };
+  return { ...wiki, skills, catalog: wiki.catalog === '' ? skills : `${wiki.catalog}\n\n${skills}` };
 }
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');
@@ -256,7 +259,14 @@ export function routerMaterial(
   const segment = ledger.currentSegment(projectId, leadId);
   const ownerHistory = options.origin !== 'external';
   const clean = (text: string) => redactRecoveryText(text, options.hide);
-  const view = (row: MessageRow) => requestView({ ...row, text: options.hide?.(row.text) ?? row.text });
+  const view = (row: MessageRow) => {
+    const item = requestView({ ...row, text: options.hide?.(row.text) ?? row.text });
+    const source = evidence?.originals.get(item.id);
+    if (source && source.at === item.at && source.state === item.state && source.text === item.text && bytes(item.text) > 160) {
+      return { ...item, text: undefined, text_from: item.id };
+    }
+    return item;
+  };
   const pendingIds = new Set(options.pendingIds);
   const chat = ownerHistory && segment ? recentRouterChat(ledger, projectId, segment.id, leadId, limitBytes, clean) : null;
   const loginName = (id: string | null, snapshot: string | null = null): string | null => id === null ? snapshot
@@ -392,7 +402,6 @@ export function routerMaterial(
         rest: '其余已完成任务用 list_tasks（states 填 ["done"]）查',
       }]
       : []),
-    { kind: 'wiki_catalog', heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
   ];
 
   options.onPiece?.('charter', head);
@@ -423,10 +432,16 @@ export function routerMaterial(
     void shown;
   }
   if (evidence?.omitted) pointers.push('其余未闭合要求用 list_open_requests、待核实请求用 list_unverified_requests 查。');
+  const catalogFit = fitCatalog(wiki, limitBytes - used - 1);
+  if (catalogFit.text) {
+    const piece = '\n' + catalogFit.text;
+    chunks.push(piece);
+    options.onPiece?.('wiki_catalog', piece);
+  } else if (catalogFit.mode === 'none') pointers.push('Wiki 和技能目录用 list_wiki(catalog_version="current") 续读。');
   const tail = pointers.length === 0 ? '' : `\n\n## 超限未列出部分（按以下工具续读）\n${pointers.map((each) => `- ${each}`).join('\n')}`;
   options.onPiece?.('tools_and_runtime', tail);
   let text = `${chunks.join('')}${tail}`;
   // The pointers are short, but the room kept for them is a guess: never past the limit.
   if (bytes(text) > limitBytes) text = Buffer.from(text, 'utf8').subarray(0, limitBytes).toString('utf8').replace(/�+$/, '');
-  return { text, knowledge: wiki.resident, more_requests: pointers.length > 0 || chat?.omitted === true };
+  return { text, catalogFit: { ...catalogFit, text: '' }, knowledge: wiki.resident, more_requests: catalogFit.mode === 'partial' || pointers.length > 0 || chat?.omitted === true };
 }

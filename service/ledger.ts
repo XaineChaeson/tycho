@@ -50,7 +50,9 @@ import {
 } from './compute-provider-factory.ts';
 import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
 import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
-import { attachWorkerInputOrigins, requireOriginDispatch } from './message-origin.ts';
+import { freezeDispatch, writeDispatchChange } from './dispatch-basis.ts';
+import { routeDigest } from './lead-route.ts';
+import { requireOriginDispatch } from './message-origin.ts';
 import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import {
   isNodeTransport,
@@ -86,8 +88,7 @@ import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/ty
 import { insertUsage, keepDroppedRuns, normalizeRunUsage, recentLoginTelemetry, usageReport, type LoginTelemetry, type UsageOwner, type UsageQuery, type UsageReport } from './usage.ts';
 import { competenceReport, type CompetenceQuery } from './competence.ts';
 import type { CompetenceReport } from '../shared/competence.ts';
-import type { CommitNews, Ctx, DbHooks } from './db.ts';
-import { Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
+import { type CommitNews, type Ctx, type DbHooks, Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
 
 import { createDegraded } from './degraded.ts';
 import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
@@ -1874,7 +1875,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     worker.onInputEntryQueued(task.id, prevState);
     desktop.writeInputOrigin(id, senderOrigin);
     moveTask(task.id, 'queued');
-    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model: selection ?? undefined, revision: task.revision, ...detail });
+    writeDispatchChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model: selection ?? undefined, revision: task.revision, ...detail });
     return id;
   }
 
@@ -4332,9 +4333,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
 
-    setContextCatalog(id: string, sessionRef: string, digest: string): void {
-      write(() => db.run(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
-        WHERE id = ? AND session_ref = ?`, digest, id, sessionRef));
+    setContextCatalog(id: string, sessionRef: string, digest: string, prior: string | null): boolean {
+      return write(() => !!db.get(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
+        WHERE id = ? AND session_ref = ? AND state = 'open' AND json_extract(launch_json, '$.catalog_digest') IS ? RETURNING id`, digest, id, sessionRef, prior));
     },
 
     hasInboundReplySource(projectId: string): boolean {
@@ -4514,10 +4515,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : `[来自项目总负责人的分诊委派]\n${instruction}`;
 
         const msgId = tellProjectRouter(
-          projectId,
-          `lead_route:${leadId}:${ulid()}`,
-          ctx.actor || 'router',
-          bodyText,
+          projectId, `lead_route:${leadId}:${ctx.toolCallId ?? ulid()}`, ctx.actor || 'router', bodyText,
           {
             routed_by: 'project_router',
             lead_id: leadId,
@@ -4528,6 +4526,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           { leadId },
         );
         writeChange(db, 'lead.route', ctx, {}, {
+          owner_digest: routeDigest(db, ctx, projectId, msgId, instruction),
           project_id: projectId, lead_id: leadId, lead_name: activeLead.name, message_id: msgId,
           ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
         });
@@ -5247,7 +5246,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const tt = readTaskTimeouts();
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, { ...tt, [id]: timeoutOverride });
         }
-        writeChange(db, 'task.create', ctx, { taskId: id }, {
+        writeDispatchChange(db, 'task.create', ctx, { taskId: id }, {
           ...(origin === null ? {} : { trigger_fire_id: origin }),
           ...(fields.onReady === undefined ? {} : { on_ready: fields.onReady }),
           ...(timeoutOverride === null ? {} : { timeout_ms: timeoutOverride }),
@@ -5426,7 +5425,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, nextTt);
         }
         if (next.scope !== task.scope) pruneTaskImports(db, task, next.scope, ctx);
-        writeChange(db, 'task.update', ctx, { taskId }, {
+        writeDispatchChange(db, 'task.update', ctx, { taskId }, {
           fields: Object.keys(patch), revision,
           ...(changingPolicy ? { independent_review: !!nextReview, review_focus: nextFocus, owner_accept_required: !!nextOwner } : {}),
           ...(sourceMoved ? { source: { from: task.source_json === null ? null : JSON.parse(task.source_json), to: source } } : {}),
@@ -6855,7 +6854,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const { id, selection } = worker.insertQueuedInput({ taskId, text: note, actor: ctx.actor, messageId: ctx.messageId ?? null, kind: 'continue', createdAt: nowIso(), ...options });
         desktop.writeInputOrigin(id, options?.senderOrigin);
-        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined, active: true });
+        writeDispatchChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined, active: true });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到后续指令，本轮结束后自动续跑，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -7230,16 +7229,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...snapshotObjects.freeze(fields.snapshot), worker_model: workerModel ?? undefined,
+          ...freezeDispatch(db,task,snapshotObjects.freeze(fields.snapshot),inputs,{id:machine.id,uid:machine.uid!},
+            { ledger:api, isMachineConnected:fields.isMachineConnected ?? (mid => mid === machine.id) },taskPolicy.origin), worker_model: workerModel ?? undefined,
           worker_route_index: routed.routeIndex,
           login_version: workerModel || routed.routeIndex !== undefined ? api.loginConfigVersion(loginId) : undefined,
           policy: snapshotPolicy,
           review_of: review?.task_id ?? null,
           output_capture: { version: 1, source: boundOutputSource(dirname(path), id, taskId, machine.uid!, machine.nodeId),
             ...captureLimits(tuned('node.runOutputLimitMb'), tuned('node.resultLimitMb'), fields.compactOutput) },
-          quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: fields.isMachineConnected ?? ((mid) => mid === machine.id) }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
-          independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
-          owner_accept_required: task.owner_accept_required === 1,
+          quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          independent_review: Boolean(task.independent_review), review_focus: task.review_focus, owner_accept_required: task.owner_accept_required === 1,
           placement_pool_id: machine.poolId ?? null,
           login_identity_keys: failoverIdentityKeys(loginId),
           early_failover_of: failover?.runId,

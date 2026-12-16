@@ -280,7 +280,7 @@ export const projectContextPreviewQuery = (
   params: { role: 'router' | 'lead' | 'worker'; leadId?: string | null; machineId?: string | null; executor?: string },
 ) => {
   const search = new URLSearchParams({ role: params.role });
-  if (params.role === 'lead' && params.leadId) search.set('lead_id', params.leadId);
+  if (params.role !== 'router' && params.leadId) search.set('lead_id', params.leadId);
   if (params.machineId && params.role !== 'lead') search.set('machine_id', params.machineId);
   if (params.role === 'worker') {
     if (params.executor) search.set('executor', params.executor);

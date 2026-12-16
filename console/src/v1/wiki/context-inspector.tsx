@@ -11,7 +11,7 @@ import { ContextLayers } from './context-layers';
 import { PromptSheet } from './prompt-sheet';
 import { WikiContextBudgetBar } from './context-budget-bar';
 
-const selectClass = 'h-8 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]';
+const selectClass = 'h-8 pointer-coarse:min-h-11 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]';
 type Role = 'router' | 'lead' | 'worker';
 
 export function ContextInspector({ agentId, leads, vaults, routerMachines }: {
@@ -21,6 +21,8 @@ export function ContextInspector({ agentId, leads, vaults, routerMachines }: {
   const copy = useWikiCopy();
   const [role, setRole] = useState<Role>('router');
   const [chosenLead, setLead] = useState('');
+  const [workerLead, setWorkerLead] = useState('');
+  const workerLeadId = leads.find(l => l.id === workerLead)?.id ?? '';
   const [machine, setMachine] = useState('');
   const [routerMachine, setRouterMachine] = useState('');
   const machines = useQuery({...accountsQuery, enabled: role === 'router' && !!routerMachines});
@@ -32,7 +34,7 @@ export function ContextInspector({ agentId, leads, vaults, routerMachines }: {
   const effectiveRole = role === 'lead' && !leadId ? 'router' : role;
   const labels: Record<Role,string> = {router: t('proj.collab.roleRouter'), lead:t('v1b3.wiki.budgetRoleLead'), worker:'Worker'};
   const query = useQuery({
-    ...projectContextPreviewQuery(agentId, {role:effectiveRole, leadId:effectiveRole === 'lead' ? leadId : null,
+    ...projectContextPreviewQuery(agentId, {role:effectiveRole, leadId:effectiveRole === 'lead' ? leadId : effectiveRole === 'worker' ? workerLeadId : null,
       machineId: effectiveRole === 'worker' ? machine : effectiveRole === 'router' ? routerTarget : null, executor: effectiveRole === 'worker' ? executor : undefined}),
     placeholderData: keepPreviousData, retry:false,
   });
@@ -66,6 +68,11 @@ export function ContextInspector({ agentId, leads, vaults, routerMachines }: {
             {menu?.available_machines.filter(m => candidates.includes(m.id)).map(m => <option key={m.id} value={m.id}>{humanizeDisplayPath(m.label)}</option>)}
           </select></label>}
         {effectiveRole === 'worker' && <>
+          {leads.length > 0 && <label className="flex min-w-0 items-center gap-2 text-xs">{copy('inspector.taskOwner')}
+            <select className={selectClass} value={workerLeadId} onChange={e => setWorkerLead(e.target.value)}>
+              <option value="">{labels.router}</option>
+              {leads.map(l => <option key={l.id} value={l.id}>{humanizeDisplayPath(l.name)}</option>)}
+            </select></label>}
           <label className="flex min-w-0 items-center gap-2 text-xs">{t('proj.collab.previewMachine')}
             <select className={selectClass} value={machine} onChange={e => {setMachine(e.target.value); setExecutor('');}}>
               <option value="">{copy('inspector.auto')}</option>

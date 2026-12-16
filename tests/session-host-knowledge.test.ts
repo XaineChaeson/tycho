@@ -17,6 +17,18 @@ import { claudeTier, fixture, ROUTER_TUNED, tuned, USER } from './helpers.ts';
 
 import { hostLogin, openContext, TOKEN, FAKE, NO_STDIN, POSIX_ONLY, TOOLS, MCP_TOOLS, options, until, type LogEntry, childPids, type Barriers, setup, admitted, existingSession, closedStdin, steady } from './session-host-fixture.ts';
 
+test('confirmed catalog removal invalidates the last entry once', options, async t => {
+  let catalog = 'once';
+  const { host, send, settled, users } = setup(t, {}, { knowledge: () => ({ resident: [], residentText: '', catalog }) });
+  await host.start(1234);
+  for (const text of ['首次', '撤权', '继续']) {
+    assert.equal(await settled(send(text)), 'processed');
+    catalog = '';
+  }
+  assert.match(users().at(-2)!, /清空/);
+  assert.equal(users().at(-1), '继续');
+});
+
 // --- what the running process was started with ---
 
 test('the Host says what the process that runs was started with, and nothing while none runs', options, async (t) => {

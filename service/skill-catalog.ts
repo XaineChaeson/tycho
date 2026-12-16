@@ -799,6 +799,6 @@ export function routerSkillsCatalog(
   const scoped = entries.filter(({ binding }) => binding.project_ids !== null);
   if (scoped.length === 0) return '';
   const maxChars = options.catalogTriggerMaxChars ?? CATALOG_TRIGGER_CHARS;
-  const lines = scoped.map((skill) => `- ${skill.name}：${compactTrigger(skill.description, maxChars)}`);
+  const lines = scoped.map((skill) => `- ${skill.name}：${compactTrigger(skill.description, maxChars)}（${citationOf(skill)}）`);
   return `[tycho 技能] 项目技能（按适用范围随轮次提供）：\n${lines.join('\n')}`;
 }
