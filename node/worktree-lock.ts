@@ -27,6 +27,7 @@ import {
   defaultExclusiveFileFs,
   defaultProcessProbe,
   inspectLockFile,
+  lockTargetLabel,
   REMOVE_RETRY_DELAYS_MS,
   removeClaimIfUnchanged,
   removeFileQuietly,
@@ -136,6 +137,7 @@ export function readLeaseFile(path: string, fsOps: ExclusiveFileFs = defaultExcl
 type ReclaimResult =
   | { kind: 'claimed' }
   | { kind: 'retry' }
+  | { kind: 'publish_changed' }
   | { kind: 'guard_busy' }
   | { kind: 'guard_failed'; guard: GuardFailureResult }
   | { kind: 'remove_failed'; errno: string | null }
@@ -225,7 +227,7 @@ async function reclaimStaleAndClaim(input: {
       });
       if (verified.kind === 'confirmed') return { kind: 'claimed' };
       if (verified.kind === 'unverified') return { kind: 'publish_unverified', obs: verified.obs };
-      return { kind: 'retry' };
+      return { kind: 'publish_changed' };
     },
     { fsOps, guardWaitMs: Math.min(transientWaitMs, Math.max(1, remainingMs)), pollMs, now },
   );
@@ -324,22 +326,35 @@ export async function pruneStaleLeaseFile(
 }
 
 function repoLockExhaustedError(
-  lockPath: string,
+  cause: 'before_reclaim' | 'publish_changed' | 'retry' | 'guard_busy',
   elapsedMs: number,
   layout: RepoLayout,
   fsOps: ExclusiveFileFs,
   probe: ProcessProbe,
 ): WorkspaceError {
-  const latest = inspectLockFile(lockPath, fsOps);
-  if (latest.kind === 'text') {
-    const parsed = parseLock(latest.text);
-    if (parsed !== null) {
-      const ev = evaluateLockRecord(parsed, probe);
-      if (ev.kind === 'active') return repoLockBlockedError(elapsedMs, 'active_holder', { pid: parsed.pid });
-      if (ev.kind === 'unknown_holder') return repoLockBlockedError(elapsedMs, 'unknown_holder', { pid: parsed.pid, identityReason: ev.reason });
-    }
+  const latest = inspectLockFile(layout.lockPath, fsOps);
+  const parsed = latest.kind === 'text' ? parseLock(latest.text) : null;
+  if (parsed !== null) {
+    const ev = evaluateLockRecord(parsed, probe);
+    if (ev.kind === 'active') return repoLockBlockedError(elapsedMs, 'active_holder', { pid: parsed.pid });
+    if (ev.kind === 'unknown_holder') return repoLockBlockedError(elapsedMs, 'unknown_holder', { pid: parsed.pid, identityReason: ev.reason });
+  } else if (latest.kind !== 'missing') {
+    // Keep the original exhaustion code even when the final read explains the failure.
+    const observed = unverifiedObsError('repo_metadata', latest, elapsedMs, layout);
+    return new WorkspaceError('WORKSPACE_LOCK_FAILED', observed.message, observed.detail);
   }
-  return classifyRemoveFailure('EBUSY', 'repo_metadata', 'guard');
+
+  const reason = {
+    before_reclaim: '本次尝试还没进入接管步骤，等待时间就已用完',
+    publish_changed: '刚写入的锁已被替换或消失，等待时间已用完',
+    retry: '接管需要重试，但等待时间已用完',
+    guard_busy: '接管守卫忙，等待时间已用完',
+  }[cause];
+  const busy = cause === 'guard_busy';
+  return new WorkspaceError('WORKSPACE_LOCK_FAILED',
+    `${lockTargetLabel('repo_metadata')}${reason}。这一轮没有建工作区，请稍后重试`,
+    { lockKind: 'repo_metadata', category: busy ? 'guard_busy' : 'deadline', stage: busy ? 'guard' : cause, waitMs: elapsedMs },
+  );
 }
 
 export async function withRepoLock<T>(
@@ -384,7 +399,7 @@ export async function withRepoLock<T>(
         throw unverifiedObsError('repo_metadata', verified.obs, now() - started, layout);
       }
       if (now() - started >= waitMs) {
-        throw repoLockExhaustedError(lockPath, now() - started, layout, fsOps, probe);
+        throw repoLockExhaustedError('publish_changed', now() - started, layout, fsOps, probe);
       }
       await sleep(pollMs);
       continue;
@@ -428,7 +443,7 @@ export async function withRepoLock<T>(
     if (evaluated.kind === 'stale') {
       const remainingMs = Math.max(0, waitMs - (now() - started));
       if (remainingMs === 0) {
-        throw repoLockExhaustedError(lockPath, now() - started, layout, fsOps, probe);
+        throw repoLockExhaustedError('before_reclaim', now() - started, layout, fsOps, probe);
       }
       const freshBody = `${JSON.stringify({ token, pid: process.pid, start, at: now() })}\n`;
       const reclaimed = await reclaimStaleAndClaim({
@@ -479,7 +494,7 @@ export async function withRepoLock<T>(
       }
       reclaimTransientStartedAt = null;
       if (now() - started >= waitMs) {
-        throw repoLockExhaustedError(lockPath, now() - started, layout, fsOps, probe);
+        throw repoLockExhaustedError(reclaimed.kind, now() - started, layout, fsOps, probe);
       }
       await sleep(pollMs);
       continue;

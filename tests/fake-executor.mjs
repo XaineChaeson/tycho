@@ -14,9 +14,10 @@
 //                         `read: false` elsewhere)
 //   TYCHO_FAKE_RECEIPT    JSON fields added to the receipt (what a skill reports, e.g. destroyed_machines)
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const sleepMs = Number(process.env.TYCHO_FAKE_SLEEP_MS ?? '0');
 const waitFile = process.env.TYCHO_FAKE_WAIT_FILE;
@@ -34,7 +35,33 @@ const line = (value) => {
 };
 
 line({ type: 'system', subtype: 'init', session_id: 'node-session' });
-if (touch) writeFileSync(touch, `${process.pid}\n`);
+if (touch) {
+  // Readers treat existence as readiness, including when replacing an earlier marker.
+  const pending = join(dirname(touch), `.worker-${randomUUID()}.tmp`);
+  const fd = openSync(pending, 'wx');
+  let gate;
+  try {
+    try {
+      writeFileSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    // Concurrent MoveFileEx replacements can fail with EPERM. Serialize just the
+    // rename in guard.ts's disposable cache, never in a workspace or Host ledger.
+    const cache = process.env.TYCHO_TEST_CACHE;
+    if (process.platform === 'win32' && cache) {
+      const { DatabaseSync } = await import('node:sqlite');
+      gate = new DatabaseSync(join(cache, 'fake-touch.sqlite'));
+      gate.exec('PRAGMA busy_timeout = 1000; BEGIN IMMEDIATE');
+    }
+    renameSync(pending, touch);
+  } catch (error) {
+    unlinkSync(pending);
+    throw error;
+  } finally {
+    gate?.close();
+  }
+}
 if (envFile) writeFileSync(envFile, JSON.stringify(process.env));
 if (probeDir && probeFile) {
   let names = null;

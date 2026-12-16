@@ -9,7 +9,15 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
+In **Dispatch → List**, press Tab from a task title to **Accept**, then Enter to open the confirmation. Focus starts on **Cancel**. Press Esc or choose **Cancel** to return to the same button without submitting. If scrolling, filtering or a live update removes the button, focus stays in the list without scrolling back. Press Tab to continue from the first visible button. If the list disappears, the scope changes or access is revoked, focus returns to the selected view tab. An expired session takes you to sign-in.
+
 On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
+
+## Read a Codex lead reply
+
+Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **Chat history** to read it again.
+
+If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request. You cannot quote an unfinished reply. If Tycho reports before dispatch that the hosting node cannot distinguish progress from an answer, upgrade that node first.
 
 ## Check a tool call
 
@@ -21,11 +29,34 @@ Live updates carry summaries. Opening the steps fetches saved results with redac
 
 Expand individual calls in a task’s live stream too. Errors, file changes and retries reported by the executor stay with the run. Switching models keeps you in the same topic or task thread.
 
+## Read formulas in replies
+
+In the offline demo, find the chat with the **load test results** attachment and send `Retry formula`. The reply shows text until the closing delimiter arrives. The sum then shows the total delay for six retries. The next fraction deliberately omits an argument so you can see its source. Reloading resets the demo.
+
+In a regular chat, reload to read the final reply again. To copy the formula source from a short reply, choose **Quote** under the whole reply, expand the excerpt and copy the text. Check the end first because long excerpts are truncated.
+
+Use `\(x_t\)` or `$x_t$` for inline math. Start a long formula on a new line. You can scroll sideways within the formula on narrow screens. The delimiters can also span several lines.
+
+```text
+First calculate the average amplitude over the last 20 days.
+\[
+Amp20=\frac{1}{20}\sum_{t=1}^{20} \left(\frac{High_t}{Low_t}-1\right)
+\]
+```
+
+You can also write `\[x_t^2\]` on one line, put `$$` on separate lines above and below the formula, or use a `math` code fence. Plain `[x_t]` stays text. Use inline code or a plain code block to show the source. Escape dollar signs in prices such as `\$5` and `\$10` to avoid pairing them as math delimiters.
+
+In Chinese, a closing parenthesis immediately before `**` and a Han character immediately after it can leave the asterisks visible. Move the parentheses outside the bold text, as in `**条件排序**（Conditional Sort）应用`, or add a space, as in `**条件排序（Conditional Sort）** 应用`.
+
 ## Check the topic before sending
+
+Use the model button beside a project chat, domain chat or task follow-up. **Pick effort** expands a model. Choose an effort to save both together. Choose **Default effort** to leave the effort unspecified when available. If only explicit levels appear, choose one. Models without effort controls save on click. Closing the panel discards unconfirmed changes.
+
+When a lead runs on the host, Tycho can check an authorized managed login, the host command and a current catalog even without a node registration. If verification fails, check the host installation, account and project scope, then check again. A remote target needs its own report.
 
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
 
-Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
+Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in **Chat history** to see its receipts and unsent draft.
 
 <span id="step-graph"></span>
 
@@ -35,6 +66,14 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 <span id="step-timeline"></span>
 
+## Find a task from usage
+
+In **Accounts & Machines → Usage & Performance → Spend**, select the period, agent and account. Choose **View all tasks** beside the top ten. Each page lists 20 tasks by reported tokens, with more runs first for ties. Changing filters starts a new list. If the ranking changes between pages, a notice explains why the list restarted. Select a task to open its details. Use browser Back to find that task again, or **Back to ranking** to return to the filtered overview.
+
+In the [offline demo](/tycho/demo/?lang=en#/compute?tab=usage), select **View all tasks → Next**. Open task 21 and use browser Back. Focus returns to that task. The demo reads packaged samples only. Filter combinations without a sample are unavailable.
+
+“1 of 2 runs reported” means only one run contributed to the total. Add input, output, cache reads and cache writes for that run. Even a failed run can report usage. “Not reported” is distinct from a reported zero. Partial list prices cover only entries with prices. They cannot establish actual charges or quota percentages. Lead turns, quota reads and usage retained after project deletion have no task to open here.
+
 ## Compare wait and execution
 
 Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover or focus any graph card or lane to highlight its full causal lineage with bolder connectors and status borders while unrelated items step back to a quiet secondary surface that stays WCAG AA readable, and select a run segment to open that specific attempt.
@@ -43,7 +82,7 @@ Switch to the swimlane timeline. Parent and child tasks nest hierarchically in c
 
 Select a segment in Swimlanes or use R1 and R2 in the task header. Choose **Show prompt** in the live stream to check the revision, goal, acceptance criteria, follow-ups and attachment names at dispatch. If the second run changed March to April, the first still shows March. A retried input can appear in multiple snapshots. Check the status and receipt to see whether an attempt ran.
 
-**Dispatch brief and run inputs** shows the current revision first. Open the selected run’s frozen inputs for the original text if a summary is shortened or unavailable. Changing the model for a new follow-up leaves previous records intact.
+**Dispatch brief and run inputs** shows the current revision first. For a short or missing summary, open that run’s frozen inputs. Headings in reference material never fill gaps. Changing the next follow-up’s model leaves past runs intact.
 
 In **Diagnostics**, check the selected run’s executor preference, actual executor and selection rule. A switch with no recorded reason is labeled accordingly. The next prediction and candidate list reflect current conditions. They cannot establish which accounts lacked permission or quota at the time.
 

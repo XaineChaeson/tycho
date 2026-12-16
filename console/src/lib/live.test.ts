@@ -1292,3 +1292,48 @@ test('reconnect supersedes a team request begun before the disconnect', async ()
   team.reads[0]!.resolve(['accept']);
   await vi.waitFor(() => expect(team.data()).toEqual([]));
 });
+
+test('a retried reply replaces the previous attempt even when it receives a new outbound id', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const turn = (attempt_seq: number, state: string) => ({ ...inbound('01', '核对', state), attempt_seq });
+  const chunk = (attempt_seq: number) => ({ message_id: '02', reply_to: '01', text: '上一轮草稿', attempt_seq });
+  f.stream().emit('message', turn(1, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', turn(1, 'received'));
+  expect(f.texts()).not.toContain('上一轮草稿');
+  f.stream().emit('message', turn(2, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', reply('03', '01', '第一段\n第二段', 1));
+  f.stream().emit('message', turn(2, 'processed'));
+  f.stream().emit('delta', chunk(1));
+  expect(f.texts()).toEqual(['核对', '第一段\n第二段']);
+});
+
+test('retrying a turn evicts stale final=0 drafts, replaces with fresh ULID final=1, and blocks late cross-ULID deltas', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const scope = { project_id: 'p1', segment_id: 's1', lead_id: null };
+  // Attempt 1 streams a draft under ULID d1.
+  f.stream().emit('message', { ...inbound('m1', '问', 'processing'), ...scope });
+  f.stream().emit('delta', { message_id: 'd1', reply_to: 'm1', text: '旧尝试草稿', ...scope });
+  expect(f.live.getState().messages.get('d1')?.text).toBe('旧尝试草稿');
+  // Transient retry returns inbound message to state='received' -> evicts stale draft d1.
+  f.stream().emit('message', { ...inbound('m1', '问', 'received'), ...scope });
+  expect(f.live.getState().messages.has('d1')).toBe(false);
+  // Attempt 2 streams under new ULID d2, then finalizes under d3 (or same id) -> single final row.
+  f.stream().emit('message', { ...inbound('m1', '问', 'processing'), ...scope });
+  f.stream().emit('delta', { message_id: 'd2', reply_to: 'm1', text: '新尝试草稿', ...scope });
+  expect([...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1')).toHaveLength(1);
+  f.stream().emit('message', { ...reply('d3', 'm1', '最终完整定稿', 1), ...scope });
+  const settled = [...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1');
+  expect(settled).toHaveLength(1);
+  expect(settled[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
+  // Late delta from older ULID d1/d2 cannot revive or duplicate after final=1.
+  f.stream().emit('delta', { message_id: 'd2', reply_to: 'm1', text: '迟到旧草稿', ...scope });
+  const afterLate = [...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1');
+  expect(afterLate).toHaveLength(1);
+  expect(afterLate[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
+});

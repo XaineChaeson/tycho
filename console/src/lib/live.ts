@@ -1,4 +1,4 @@
-import { messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
+import { draftFromDelta, messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
 import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // What the console keeps in step with the service while it is open: the conversation,
 // from a snapshot plus what the stream pushes, and the word that everything else has to
@@ -12,7 +12,7 @@ import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, Sse
 import { api, ApiError, messageOf, operationKey, postMessage } from './api.ts';
 import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
-import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
+import { collectDomainQueryKeys, refreshLiveQueries, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
@@ -380,12 +380,7 @@ export function createLive({
   }
 
   function reread(predicate: (query: Query) => boolean): void {
-    // TanStack otherwise shares the pre-change request when the first snapshot has no data yet.
-    void client.cancelQueries({
-      queryKey: [PAGE, 'project-leads'], type: 'active', fetchStatus: 'fetching',
-      predicate: query => query.state.data === undefined && predicate(query),
-    });
-    void client.invalidateQueries({ predicate });
+    refreshLiveQueries(client, predicate);
   }
 
   async function refreshChanges(id: string): Promise<void> {
@@ -531,16 +526,9 @@ export function createLive({
     }
   }
 
-  // A draft says which request it answers, in which project, lead and segment: several projects'
-  // Routers and Domain Leads write at once, so nothing is guessed from whichever message is being handled.
-  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: SseDeltaPayload): void {
-    if (!id) return;
-    const known = state.messages.get(id);
-    if (known?.final === 1) return;
-    // The first draft of a reply arrives before any row for it has been pushed.
-    const row: Message = known ? { ...known, text }
-      : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null, lead_id: lead ?? null };
-    set({ messages: withBoundedMessage(state.messages, row, state.focus?.project ?? null, pages.protectedIds()) });
+  function onDelta(payload: SseDeltaPayload): void {
+    const row = draftFromDelta(state.messages, payload);
+    if (row) set({ messages: withBoundedMessage(state.messages, row, state.focus?.project ?? null, pages.protectedIds()) });
   }
 
   function onTask({ id, state: taskState }: SseTaskPayload): void {

@@ -600,4 +600,10 @@ test('diagnostic snapshot projects the original brief even after revision change
   }).snapshot;
   assert.equal(project('## 目标\n\n原始目标\n\n## 验收标准\n\n旧验收')?.goal, '原始目标');
   assert.equal(project('旧格式')?.acceptance, undefined);
+  const retry = project('# 审阅\r\n\r\n## 现场提示\r\n\r\n请复查\r\n\r\n## 被审目标\r\n\r\n旧目标\r\n\r\n## 验收标准\r\n\r\n原验收');
+  assert.equal(retry?.goal, '旧目标');
+  assert.equal(retry?.acceptance, '原验收');
+  const missing = project('## 范围\n\n## Wiki\n\n## 目标\n\n参考目标\n\n## 验收标准\n\n参考条件');
+  assert.equal(missing?.goal, undefined);
+  assert.equal(missing?.acceptance, undefined);
 });

@@ -1443,3 +1443,27 @@ test('list_open_requests can page back to the exact oversized proposal and read 
   f.ledger.newTopic(projectId, USER);
   assert.ok((await call('list_open_requests', { read_id: reply.id })).isError);
 });
+
+test('list_machines only reads allowed storage and never returns raw paths, issue text or run references', async t => {
+  const f = fixture(t);
+  holdMachine(f.ledger, testMachine('h2'), USER);
+  f.ledger.setProjectMachines(f.projectId, uidsOf(f.ledger, ['h1']), USER);
+  let connected = true;
+  const tools = createTools({
+    ledger: f.ledger,
+    runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
+    logins: memoryLogins({}, f.ledger), machines: createMachines({ ledger: f.ledger }), accept: accepting(f.ledger),
+    nodes: { connected: () => connected, reportedOutput: id => {
+      assert.equal(id, 'h1');
+      assert.ok(connected);
+      return { capacity: { limit_bytes: 100, used_bytes: 0, reserved_bytes: 0, external_bytes: 0, free_bytes: 0,
+        available_runs: 0, issue: 'EACCES /private/secret' }, references: { items: [] }, legacy: { items: [{ run_dir: 'secret' }] } };
+    } },
+  });
+  const list = async () => (await tools.call('list_machines', {}, { actor: 'router' }, { projectId: f.projectId })).content[0]!.text;
+  const report = await list();
+  assert.match(report, /权限/);
+  assert.doesNotMatch(report, /secret|private|EACCES/);
+  connected = false;
+  assert.match(await list(), /离线/);
+});

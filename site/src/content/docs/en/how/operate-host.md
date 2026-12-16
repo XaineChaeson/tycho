@@ -5,6 +5,16 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-174"></span>
+
+## Upgrade from v1.7.3 to v1.7.4
+
+Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required.
+
+Check the official digest, prior install receipt, full backup and space for unpacking, verification and rollback on each volume. Once authorized, hand off while independent Workers run. Check `tycho version`, `tycho status` and each node. Remote phased replies require `phased_reply: 1`. Upgrade older nodes first. Check the original runs, output and queued messages. Verify uncertain delivery in the original topic before taking further action.
+
+Before rolling back to v1.7.3, stop the host, confirm the candidate host and lead processes have exited and save a separate copy of current data. Reconcile installation and run receipts, pending merges and phased replies. Check the model, effort and attachments of each queued message. If the old version cannot honor a choice or you lack proof of authorization, delivery or compatibility, stop and investigate. Do not substitute defaults or resend the message. Start the old host once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. Resolve discrepancies before restarting.
+
 <span id="patch-173"></span>
 
 ## Upgrade from v1.7.2 to v1.7.3
@@ -73,7 +83,27 @@ In Notifications choose start, end and UTC offset. A window such as 23:00–08:0
 
 ## Take the complete backup
 
+In System → Updates & backups, select **Check backup space** for a read-only view of volumes and ledger copies. Each volume and hard-linked file is counted once. Keep the newest daily backup, all daily backups on or after the retention cutoff date and the three most recent pre-upgrade copies. Older copies are only candidates for removal. The preview grants no permission to delete them. Keep copies if recovery or delivery evidence is missing. Do not subtract potential savings from the space required for an upgrade. Preserve migration safeguards, handoff references, unique data and dependent snapshot objects.
+
+The offline demo lists two pre-upgrade copies and one migration safeguard. Without a confirmed rollback set, the amount you can reclaim stays unknown.
+
+Only allocated space for identified ledger files is included. Manual recovery points and other dependencies may be missing. Without proof of an independent restorable copy, reclaimable space remains unknown. Check permissions, mounts and installation records, then select **Check again**.
+
 In Updates & backups check the last successful backup and its location. Copy the entire dated directory with ledger.db, backup.json, snapshot-objects and any Wiki bundles. Keep secrets separately using your normal secure backup procedure. Test the copy in an isolated data directory.
+
+<span id="backup-rotation"></span>
+
+## Which copies survive rotation
+
+A successful daily backup triggers a check. With 14 days of retention, a copy made on the 1st stays through the 15th and first becomes eligible on the 16th. A managed Host upgrade backup keeps at least the latest three. Linux requires a local publication record, matching ledger and companion bytes in the new recovery point, and no unresolved work. Upgrade copies also require the same original version, a successful handoff and no current rollback reference. Legacy, moved, linked, busy and unverifiable copies stay. Other platforms skip expiry.
+
+Without a separate external receipt for each copy, expiry only produces a preview, even with no hold, an empty outbox and a successful upgrade handoff. The audit field `digest` identifies the publication. Only a trusted delivery operator who has verified that both sync and delivery are complete or explicitly unnecessary can supply a short-lived receipt for that digest in `backup-rotation/` under the data directory. The Host issues none by default. Receipts cannot enable a policy or expand its scope. Expiry, withdrawal or replacement of a receipt during rotation stops removal. Staged files await verification. Withdraw earlier receipts before starting new external work.
+
+The operator publishes `<digest>.external.json` atomically as a regular file owned by the service account, mode 0600, with one link and at most 1024 bytes. Use compact JSON with exactly these fields in order, `version`, `digest`, `sync`, `delivery`, `confirmedAt`, `validUntil`. Use the number 1 for the version and the exact audit digest. Each status must be `complete` or `not_required`. The latter requires a verified absence of that dependency. Use UTC ISO timestamps with milliseconds and a trailing Z. Validity lasts at most 24 hours from confirmation. The Host checks when planning, before and after staging and before each removal. Missing evidence yields a null estimate and counts toward `externalUnknown` in the rescan.
+
+Use local directories managed exclusively by the service account. Before external upload, sync, relocation or a restore exercise, create an empty `backup-rotation.hold` in the data directory and let any active rotation stop. Expiry switches to preview. Repeating a backup on the same day still replaces that day's copy. Have the owner remove the hold only after external dependencies clear. The next successful backup checks again. Giving up a recovery point outside the policy requires separate explicit owner confirmation.
+
+Read `backup-rotation/audit.jsonl` under the data directory by batch for retention reasons, planned allocation, unlinked bytes, available space changes and the next check. Other writes affect the difference. Keep interrupted `.retiring` entries and receipts together. Reconcile any intent missing a result. From a source checkout run `node scripts/rotation-preview.ts <report> <budget-in-bytes>` with `daily-latest.json` or `upgrade-latest.json` from the same directory. This compares the recorded class only. Account for shared upgrade objects separately. Incomplete inventories have unknown capacity. Reserve the full peak for installation, verification and rollback.
 
 <span id="step-restore"></span>
 
@@ -200,3 +230,29 @@ Check the sign-in close button and the code field above the phone keyboard. Prog
 Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.
 
 Update the Host and Console together. If the old Host cannot confirm report freshness, update it before checking again. If **Install and Authorize** gets no reply, stay on the page and select **Check Again** to read the installation record too. Wait for a pending job. If no record matches, verify the original machine before taking any action. A success record alone cannot restart authorization.
+
+## Estimate upgrade space
+
+Run `tycho doctor --storage` on the target machine. Add `--daily-dir <absolute-directory>` for the configured daily backup directory. The command inspects metadata as the current user without opening databases, hashing files or contacting the Host. Use the installed CLI to locate the program volume. The scan covers up to 1,024 entries and ten levels across worktrees, execution caches, pending output, the ledger and upgrade files. It skips links. A truncated scan has no complete allocation total. Windows reports unknown allocation when block counts are unavailable.
+
+Try this synthetic example from the repository root. It needs no installation or local inventory.
+
+```sh
+node scripts/demo-storage.ts | node cli/main.ts doctor --storage --stdin
+```
+
+The 40 GiB disk has 1 GiB reserved and 6 GiB available. The upgrade adds 5 GiB, verification needs 6 GiB and rollback needs 8 GiB. The volume’s `shortfall` is 2 GiB. Expand that volume or change the backup destination and measure again.
+
+For a local estimate, pipe JSON containing only `plan` into `tycho doctor --storage --stdin`. Replace the example numbers with additional bytes for this attempt. Use 0 for confirmed reuse and `null` for unknown costs. Without a plan you get inventory only.
+
+```json
+{"plan":{"package":1073741824,"backup":2147483648,"daily":0,"unpack":1073741824,"migration":0,"writes":1073741824,"verify":1073741824,"restore":3221225472}}
+```
+
+Charge `package` to the release volume or, by default, the data volume. Count the upgrade copy and required objects in `backup`, the full daily set in `daily` and extraction in `unpack`, each on its own destination volume. The data volume carries the migration copy and concurrent writes (`migration`, `writes`). Use the larger of the verification and recovery increments (`verify`, `restore`) there. Include any verification files that survive into rollback in the recovery increment as well. Check `missing` for costs or destinations. A null value means unknown. Exit code 0 means the report was generated.
+
+To evaluate one machine offline, include `sample` as in the demo. This skips local collection and excludes `--daily-dir`. Input is limited to 512 KiB. Supply a millisecond timestamp `at` within the past 120 seconds. Each of up to 16 volumes has a unique decimal string `device`, a `roles` array and byte counts for `total`, `reserved` and `available`. Assign each destination once using `data`, `release`, `upgrade`, `daily` or `versions`. Use `fault` set to `permission` for denied access and set `incomplete` to true if the inventory changed.
+
+Supply up to 2,048 entries in `files`. The volume and file number `ino` identify physical files. Supply allocated bytes in `allocated` and logical length in `size`. Check `byKind` for usage, `shared` for hard links and `unattributed` for the rest of the used space. Only matching lengths and verified SHA-256 digests on distinct daily, upgrade, retry or migration copies on one volume contribute to logical `overlap`. Archive `members` (2,048 total) provide content evidence only. Same-volume copies cannot survive loss of that disk. Separate volumes may share hardware.
+
+Review `points` for dates and retention reasons. Preserve handoffs, rollback chains, active work, sole copies and pending uploads. Check dependencies and companion files before relying on recovery. Both `reclaimable` and `nextCleanup` remain unknown. The preview does not reserve space, remove files or change retention.

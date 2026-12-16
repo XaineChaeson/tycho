@@ -11,6 +11,7 @@ import type { Holder } from '../service/lock.ts';
 import { AUTOSTART_ENV, autostartFor, autostartOutput, handoverSystemdNodeService } from './autostart.ts';
 import type { ServiceSpec } from './autostart.ts';
 import { doctor } from './doctor.ts';
+import { storageDoctor } from './storage.ts';
 import { observeWorkerHost } from '../node/service-observation.ts';
 import { observeServices } from './service-observation.ts';
 import { serviceObservationText } from '../shared/service-manager.ts';
@@ -50,6 +51,7 @@ const HELP = `tycho：个人工作流编排服务
   tycho service status [--json]
                              开机自启与系统服务运行状态；--json 只读结构化输出
   tycho doctor [--fix]       自检；--fix 修掉安装器自己写的、已经过期的东西
+  tycho doctor --storage [--stdin] [--daily-dir <绝对目录>]  只读查看本机占用，按升级计划估算各盘缺口
   tycho update [--to <版本> | --from <发布包或解开的目录>]
                              默认从公开 GitHub 接口取稳定发行版，需授权时转用本机 gh 登录；--to 可选预发行版
   tycho restore --from <备份文件或目录>
@@ -96,7 +98,10 @@ const USAGE: Record<string, string> = {
   stop         停止服务（同 tycho stop）
   status       开机自启与系统服务运行状态；--json 只读结构化输出`,
   doctor: `tycho doctor [--fix]
-  自检；--fix 修掉安装器自己写的、已经过期的东西（自启定义、路径与安装记录）。`,
+  自检；--fix 修掉安装器自己写的、已经过期的东西（自启定义、路径与安装记录）。
+  tycho doctor --storage [--stdin] [--daily-dir <绝对目录>]
+  只读查看本机占用。--stdin 从标准输入读取 JSON 预算 plan，可附单机样本 sample 替代本机盘点。
+  详见运维指南。输出为字节，null 表示未知。不会清理或预留空间。`,
   update: `tycho update [--to <版本> | --from <发布包或解开的目录>]
              [--expect-version <版本>] [--expect-sha256 <摘要>] [--automatic]
              [--allow-ledger-migration]
@@ -761,7 +766,9 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
     return 0;
   }
   if (command === 'doctor') {
-    const { fix } = parse(args, { fix: false });
+    const { fix, storage, stdin, 'daily-dir': daily } = parse(args, { fix: false, storage: false, stdin: false, 'daily-dir': true });
+    if ((storage && fix) || ((stdin || daily) && !storage)) throw new UsageError('空间预览请单独用 tycho doctor --storage，详细用法见 tycho doctor --help');
+    if (storage) return storageDoctor(cli, stdin === true, typeof daily === 'string' ? daily : undefined);
     // A repair may rewrite an autostart definition: that is the install lock's business.
     return fix === true ? withPrefixLock(cli, () => doctor(cli, dataDirFor(cli), { fix: true })) : doctor(cli, dataDirFor(cli), { fix: false });
   }

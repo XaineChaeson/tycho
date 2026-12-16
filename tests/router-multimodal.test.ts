@@ -198,7 +198,7 @@ rl.on('line', (line) => {
       return item;
     });
     send({ id: m.id, result: { turn: { id: turnId } } });
-    send({ method: 'item/completed', params: { threadId: 'thr-mm', turnId, item: { type: 'agentMessage', text: JSON.stringify(inspected) } } });
+    send({ method: 'item/completed', params: { threadId: 'thr-mm', turnId, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: JSON.stringify(inspected) } } });
     send({ method: 'turn/completed', params: { threadId: 'thr-mm', turn: { id: turnId, status: 'completed' } } });
     return;
   }

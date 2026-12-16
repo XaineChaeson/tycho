@@ -5,13 +5,14 @@
 //    Tab B's model without auto-sending; manual resend commits once (201, X-Tycho-Model-Cas: verified).
 // 2. Concurrent first-selection PUT /chat-model on a brand-new Domain Lead (zero pre-existing
 //    router_segment) atomically establishes v1 for exactly one writer and rejects the other with 409.
+import './worker-model-turn-cases';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const BARE_ULID_RE = /\b01[0-9A-HJKMNP-TV-Z]{24}\b/;
@@ -181,6 +182,21 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     let metaGate: Promise<void> | null = new Promise<void>((resolve) => {
       releaseMetaGate = resolve;
     });
+    const metaPath = `/api/projects/${encodeURIComponent(stage.wave2.chatId)}/conversation?meta_only=1`;
+    const metaUrl = new URL(metaPath, stage.url).href;
+    const metaReads = new Map<Request, string>();
+    pageA.on('request', (req) => {
+      if (!metaGate || req.method() !== 'GET' || req.url() !== metaUrl) return;
+      const source = req.headers()['x-test-cas-refresh'] === 'review' ? 'review' : 'background';
+      metaReads.set(req, `${source}-${metaReads.size + 1}`);
+      console.log('CAS', metaReads.get(req), 'start');
+    });
+    pageA.on('requestfinished', (req) => {
+      if (metaReads.has(req)) console.log('CAS', metaReads.get(req), 'finished');
+    });
+    pageA.on('requestfailed', (req) => {
+      if (metaReads.has(req)) console.log('CAS', metaReads.get(req), req.failure()?.errorText === 'net::ERR_ABORTED' ? 'aborted' : 'failed');
+    });
     await pageA.route('**/conversation?meta_only=1*', async (route) => {
       if (metaGate) await metaGate;
       await route.continue();
@@ -291,13 +307,37 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     await pageA.setViewportSize({ width: 1440, height: 900 });
     await pageA.emulateMedia({ colorScheme: 'light' });
     await pageA.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-    const refreshedPromise = pageA.waitForResponse((r) => r.url().includes('/conversation?meta_only=1') && r.ok());
-    await refusal.getByRole('button', { name: '刷新核对' }).click();
+    const refreshButton = refusal.getByRole('button', { name: '刷新核对' });
+    // The picker is closed, so invalidating its disabled query only yields microtasks.
+    // Mark the fetch during native click dispatch, before any queued SSE task can run.
+    await refreshButton.evaluate((button, path) => {
+      button.addEventListener('click', (event) => {
+        const original = window.fetch;
+        window.fetch = (input, init) => {
+          if (event.eventPhase !== Event.NONE && input === path && (init?.method ?? 'GET') === 'GET') {
+            const headers = new Headers(init?.headers);
+            headers.set('x-test-cas-refresh', 'review');
+            return original(input, { ...init, headers });
+          }
+          return original(input, init);
+        };
+        window.addEventListener('click', () => { window.fetch = original; }, { once: true });
+      }, { once: true });
+    }, metaPath);
+    const refreshRequest = pageA.waitForRequest((req) => req.method() === 'GET'
+      && req.url() === metaUrl && req.headers()['x-test-cas-refresh'] === 'review');
+    await refreshButton.click();
+    const request = await refreshRequest;
     metaGate = null;
     releaseMetaGate();
-    const refreshedBody = (await (await refreshedPromise).json()) as { model_selection_version?: number; model_selection?: { model?: string } };
+    const refreshed = await request.response();
+    expect(refreshed).toBeTruthy();
+    expect(refreshed!.ok()).toBe(true);
+    expect(await refreshed!.finished()).toBeNull();
+    const refreshedBody = (await refreshed!.json()) as { model_selection_version?: number; model_selection?: { model?: string } };
     expect(refreshedBody.model_selection_version).toBe(1);
     expect(refreshedBody.model_selection?.model).toBe('fixture-A');
+    console.log('CAS', metaReads.get(request), 'body v1');
 
     // Picker now shows Tab B's model; draft + attachment remain intact; STILL zero auto-resend!
     await expect(pickerA).toContainText('fixture-A');
@@ -339,6 +379,7 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     expect(messagePackets[0]!.status).toBe(409);
     expect(messagePackets[1]!.requestBody.expected_model_version).toBe(1);
     expect(messagePackets[1]!.status).toBe(201);
+    console.log('CAS', metaReads.get(request), 'picker verified, manual send v1 accepted');
 
     // Scenario 2 (Gap 2 in real HTTP stack): brand-new Domain Lead with zero pre-existing router_segment.
     const sameOrigin = { origin: new URL(stage.url).origin };
@@ -408,5 +449,68 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
   } finally {
     host.stdin.end();
     await exit;
+  }
+});
+
+test('model and optional effort commit together from defaults on all three composers', async ({ page }, info) => {
+  const child = spawn(process.execPath, ['console/e2e/subscription-stage.mjs', '--choices'], {
+    cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(child, 'close');
+  try {
+    let stage: { url: string; login: string; project: string; task: string; lead: string } | undefined;
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith('{')) { stage = JSON.parse(line); break; }
+    }
+    if (!stage) throw new Error('Missing choice stage');
+    await page.goto(stage.url + stage.login);
+    await page.getByRole('button', { name: '进入', exact: true }).click();
+    await page.waitForSelector('[data-ui="v1"]');
+    const root = stage.url + '/#/agents/' + stage.project;
+    const writes: Request[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/chat-model')) writes.push(request);
+    });
+    const picker = page.getByRole('button', { name: /选择执行器和模型/ });
+    const row = page.getByRole('button', { name: 'choice-28', exact: true });
+    const high = page.getByRole('button', { name: 'high', exact: true });
+    for (const [role, path, width, height] of [
+      ['root', '/chat', 1440, 900],
+      ['lead', '/chat?lead=' + stage.lead, 1920, 1080],
+      ['worker', '/work?view=list&task=' + stage.task + '&tab=live', 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto(root + path);
+      await expect(picker).toBeEnabled();
+      const before = writes.length;
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
+        await picker.click();
+        await row.scrollIntoViewIfNeeded();
+        await row.press('Enter');
+        await expect(row).toHaveAttribute('aria-expanded', 'true');
+        await page.keyboard.press('Tab');
+        await expect(page.getByRole('button', { name: '默认强度', exact: true })).toBeFocused();
+        await expect(high).toBeInViewport({ ratio: 1 });
+        expect(writes).toHaveLength(before);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+        await page.screenshot({ path: info.outputPath('compute-choice-' + role + '-' + theme + '.png'), animations: 'disabled' });
+        if (theme === 'light') {
+          await page.keyboard.press('Escape');
+          await expect(picker).toBeFocused();
+        } else await high.click();
+      }
+      await expect(picker).toContainText('choice-28 · high');
+      expect(writes).toHaveLength(before + 1);
+      expect(writes[before]!.postDataJSON()).toMatchObject({
+        expected_model_version: 0, selection: { executor: 'gemini', model: 'choice-28', effort: 'high' },
+      });
+      await page.reload();
+      await expect(picker).toContainText('choice-28 · high');
+    }
+  } finally {
+    child.stdin.end();
+    await closed;
   }
 });

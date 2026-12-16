@@ -1,3 +1,5 @@
+import { backupSpace } from './backup-space.ts';
+import { machineOutputView } from './node-space.ts';
 import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
 import { executorRepairRoutes } from './http-executor-repair.ts';
@@ -156,11 +158,11 @@ import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
-import type { UsageQuery } from './usage.ts';
+import { usageQuery, taskPageQuery } from './usage-tasks.ts';
 import type { Machines } from './machines.ts';
 import { consoleTaskIntent } from './dispatch-intent.ts';
 import { executorOf, taskCreationIntent } from './review.ts';
-import { createLandingTask } from './land.ts';
+import { createLandingTask, landingNeedsGitHubToken } from './land.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
@@ -576,26 +578,6 @@ async function readText(request: IncomingMessage): Promise<string> {
   }
 }
 
-const USAGE_RANGE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
-
-// The range the usage page asks for: two instants and the reader's offset from UTC in minutes,
-// so that its days are the reader's (docs/design/usage.md §4).
-function usageQuery(url: URL): UsageQuery {
-  const from = url.searchParams.get('from') ?? '';
-  const to = url.searchParams.get('to') ?? '';
-  const tz = Number(url.searchParams.get('tz') ?? '0');
-  for (const [name, value] of [['from', from], ['to', to]] as const) {
-    if (Number.isNaN(Date.parse(value))) throw new InputError(`${name} 应为一个时刻`);
-  }
-  if (!Number.isInteger(tz) || Math.abs(tz) > 14 * 60) throw new InputError('tz 应为与 UTC 相差的分钟数');
-  // The page asks for 90 days at most; a year bounds what one read of the ledger sums.
-  if (Date.parse(to) - Date.parse(from) > USAGE_RANGE_MAX_MS || Date.parse(to) < Date.parse(from)) throw new InputError('时间范围应在一年以内，且开始早于结束');
-  const projectId = url.searchParams.get('project');
-  const loginIds = [...new Set(url.searchParams.getAll('login').filter(Boolean))].sort();
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz,
-    ...(projectId ? { projectId } : {}), ...(loginIds.length ? { loginIds } : {}) };
-}
-
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
   return parseObject(await readText(request));
 }
@@ -1000,6 +982,17 @@ export function createHttp(options: HttpOptions) {
     }
     const path = join(options.dataDir, 'ledger.db');
     await replyWithReport(response, (signal) => reports.readUsage(path, query, signal));
+  }
+
+  async function usageTasks({ response, url, request, outside, visitor }: Asked & { visitor: Visitor }) {
+    const query = taskPageQuery(url);
+    if (query.projectId) ledger.getProject(query.projectId);
+    await replyWithReport(response, async signal => {
+      const page = await reports.readTasks(join(requireDataDir(), 'ledger.db'), query, signal);
+      const current = auth.authenticate(request.headers.cookie, outside);
+      if (!current || current.fromMemory || current.id !== visitor.id) throw new HttpError(401, '请重新登录');
+      return page;
+    });
   }
 
   async function usagePerformance(response: ServerResponse, url: URL): Promise<void> {
@@ -3880,21 +3873,7 @@ export function createHttp(options: HttpOptions) {
         auto_update: options.nodes.reportedAutoUpdate?.(machine.id) ?? null,
         service_manager: options.nodes.reportedServiceManager(machine.id),
         bounded_output:options.nodes.boundedOutput(machine.id)?1:null,
-        output: (() => {
-          const report = options.nodes.reportedOutput(machine.id);
-          if (!report) return null;
-          const unknown_sources = report.references.items.filter((ref) => {
-            try {
-              const runId = ref.run_dir.split('/')[3];
-              if (!runId) return true;
-              const run = ledger.runOutputCaptureMeta(runId);
-              return !run || run.source !== ref.source || run.node_id !== machine.nodeId || run.machine_id !== machine.id;
-            } catch {
-              return true;
-            }
-          }).length;
-          return { ...report, unknown_sources };
-        })(),
+        output: machineOutputView(ledger, machine, options.nodes.reportedOutput(machine.id), options.nodes.connected(machine.id)),
       },
     };
   };
@@ -4097,15 +4076,9 @@ export function createHttp(options: HttpOptions) {
     if (task.review_of_json !== null) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
-    // If this run is bound to an explicit repository source, decide strictly from THAT
-    // repository URL so a GitLab/non-GitHub repo in a mixed-source project never receives
-    // the host GitHub token (or feeds it to non-GitHub hosts via GIT_ASKPASS).
-    if (snapshot.source?.kind === 'repo') {
-      return strictGitHubRepo(snapshot.source.url) !== null;
-    }
-    return ledger.projectSources(task.project_id).some(
-      (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
-    );
+    if (task.landing_json !== null) return landingNeedsGitHubToken(task, ledger.projectSources(task.project_id), snapshot.source);
+    if (snapshot.source?.kind === 'repo') return strictGitHubRepo(snapshot.source.url) !== null;
+    return ledger.projectSources(task.project_id).some((source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null);
   }
 
   function nodeFetchIssue(run: RunRow, machineId: string): string | null {
@@ -5113,6 +5086,10 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { confirmed: true });
       },
     },
+    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response }) => {
+      const view = await backupSpace(options.releases.dataDir, options.settings.get('backup.dir'), options.releases.intent()?.handoff?.backup?.file);
+      sendJson(response, 200, view);
+    } },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },
     {
       method: 'GET', path: '/api/settings', outside: true,
@@ -5811,6 +5788,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => usage(response, url) },
+    { method: 'GET', path: '/api/usage/tasks', outside: true, handle: usageTasks },
     { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);

@@ -21,11 +21,12 @@ export function roundInstruction(snapshot: {
   project_files?: readonly { name: string }[];
 }): RoundInstruction {
   const brief = typeof snapshot?.brief === 'string' ? snapshot.brief : '';
-  // Only the dispatch sections precede scope and reference material. A heading
-  // inside a later Wiki excerpt must not become the acceptance criteria.
-  const goal = /^## (?:目标|被审目标|Goal|Reviewed Goal)\r?\n\r?\n/m.exec(brief); // i18n-ignore: frozen Brief headings
-  const sections = goal ? brief.slice(goal.index + goal[0].length).split(/^## /m, 2) : [];
-  const acceptance = sections[1]?.match(/^(?:验收标准|Acceptance Criteria|Acceptance)\r?\n\r?\n([\s\S]*)/); // i18n-ignore: frozen Brief headings
+  // Only the optional recovery notice may precede the dispatch sections.
+  // A later Wiki excerpt can itself contain both headings.
+  const sections = brief.split(/^## /m, 4);
+  const start = /^现场提示\r?\n/.test(sections[1] ?? '') ? 2 : 1; // i18n-ignore: frozen Brief heading
+  const goal = sections[start]?.match(/^(?:目标|被审目标|Goal|Reviewed Goal)\r?\n\r?\n([\s\S]*)/); // i18n-ignore: frozen Brief headings
+  const acceptance = goal && sections[start + 1]?.match(/^(?:验收标准|Acceptance Criteria|Acceptance)\r?\n\r?\n([\s\S]*)/); // i18n-ignore: frozen Brief headings
   let truncated = false;
   const excerpt = (s?: string) => {
     const value = s?.trim();
@@ -35,7 +36,7 @@ export function roundInstruction(snapshot: {
     return value.slice(0, 1024) + '…';
   };
   return {
-    goal: excerpt(typeof snapshot?.goal === 'string' ? snapshot.goal : sections[0]),
+    goal: excerpt(typeof snapshot?.goal === 'string' ? snapshot.goal : goal?.[1]),
     acceptance: excerpt(typeof snapshot?.acceptance === 'string' ? snapshot.acceptance : acceptance?.[1]),
     inputs: frozenInputs(snapshot?.inputs),
     files: Array.isArray(snapshot?.project_files) ? snapshot.project_files.flatMap(file =>
