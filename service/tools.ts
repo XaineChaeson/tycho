@@ -1869,7 +1869,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'route_to_lead',
-      description: '将命中的专业方向需求分诊路由给指定的分管负责人异步处理（若目标分管处于休眠状态会自动原地唤醒，并发执行不阻塞总负责人）。',
+      description: '异步委派分管，休眠时自动唤醒。转交本机请求时仅把本轮单条原文完整填入 instruction，夹带私事请主人单发。',
       inputSchema: object({
         lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         instruction: described('交给该分管负责人的清晰需求、上下文约束与期望交付物'),
