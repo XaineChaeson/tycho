@@ -6,7 +6,7 @@ import { codexRouterEnv } from './codex-env.ts';
 import { join, win32 } from 'node:path';
 import { createResultReader, batchResult } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
-import { checkTierText, codexLines, codexSettings } from './tier.ts';
+import { checkTierText, codexLines, codexSettings, codexSpeedSettings } from './tier.ts';
 import { codexEmailIdentity, codexSecretStrings, decodeCodexOAuthLease, isCodexOAuthLease, isCodexOAuthSecret, materializeCodexWorkerHome } from './codex-auth.ts';
 import { readCommand } from './shell.ts';
 import type { Adapter, AmbientPolicy, DiagnosticLevel, FileChange, InstallPlace, ModelInfo, NormalizedEvent, QuotaReading, QuotaStep, QuotaWindow, Reading, ReadingError, Tier, ToolCall, Turn, Usage } from './types.ts';
@@ -49,13 +49,12 @@ export const CODEX_AMBIENT: AmbientPolicy = {
   speedNeutralArgs: ['-c', 'service_tier="default"', '-c', 'features.fast_mode=false', '-c', 'features.ultrafast_mode=false'],
   pinned: [
     '服务速度与计费档：命令行会话层写死 service_tier="default" 与 features.fast_mode/ultrafast_mode=false，压过宿主 ~/.codex/config.toml 的 user 层与仓库 .codex/config.toml 的 project 层（实测 0.172.0：值从 "ultrafast" 变 "default"，来源从 user 层变 sessionFlags 层）；托管登录另在隔离 CODEX_HOME 的 config.toml 里剥掉这三个键（顶层与 [features] 小节）',
-    '机器自有登录下模型、推理强度、MCP 服务器、沙箱与审批等仍按机器自己的 config.toml 生效：tycho 只钉速度与计费档，不替机器决定它自己选的东西；档位文本里显式写的 service_tier 仍然后写胜出',
+    '机器自有登录的模型、推理强度、MCP、沙箱与审批等仍受本机配置影响。任务档位里显式写的 service_tier 可以覆盖同名配置。加速还受功能开关、模型和账号权限限制，不能凭配置判断实际速度或费用。',
   ],
 };
 
 // The neutral arguments every entry point gives the CLI before the tier's own `-c` arguments: a
-// later `-c` for the same key wins, so an explicit `service_tier` in the tier text still takes
-// effect while the host's interactive setting never does.
+// later Worker flags override individual keys, but a service tier alone cannot enable a feature.
 export function codexAmbientArgs(): readonly string[] {
   return CODEX_AMBIENT.speedNeutralArgs ?? [];
 }
@@ -624,7 +623,7 @@ export const codexAdapter: Adapter = {
       return 'Codex 负责人目前只支持档位中的 model 和 model_reasoning_effort';
     }
   },
-  tierForm: { ...KEY_VALUE_LINES, fields: ['model', 'effort'], efforts: TIER_EFFORTS },
+  tierForm: { ...KEY_VALUE_LINES, fields: ['model', 'effort'], efforts: TIER_EFFORTS, speedSettings: codexSpeedSettings },
   // A login adopted from what a machine reports signed in runs on the machine's own model,
   // with the strength each tier is for.
   ownLoginTiers: { light: { effort: 'medium' }, standard: { effort: 'high' } },

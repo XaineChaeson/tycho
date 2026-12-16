@@ -112,7 +112,7 @@ export type NormalizedEvent =
       maxRetries?: number;
     }
   // What this line adds to the round's use, one entry per model.
-  | { kind: 'usage'; usage: Usage[] }
+  | { kind: 'usage'; usage: Usage[]; speed?: 'standard' | 'fast' }
   // How much of one of the account's quota windows is used, 0 to 1, and when that window
   // starts over. Only from an executor that reports it while it runs. It is about the
   // target, not the Run: the Runner keeps it out of the Run's log.
