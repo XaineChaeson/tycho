@@ -257,3 +257,35 @@ test('top listings probe only warm candidates in batches and never hide work on 
   ledger.setTaskThreadState(warm, { archived: true }, USER);
   assert.deepEqual(ids((await json(await get(summary))).tasks), before.filter(id => id !== warm));
 });
+
+// The tree can still be moving after the parent was accepted and explicitly archived.
+test('an archived parent retains its own finished run alongside a live descendant across leads', async t => {
+  const { f, get } = await consoleApp(t);
+  const { ledger, projectId } = f;
+  const { task, run } = f.runningRun();
+  ledger.settleRun(run.id, 0, { status: 'done', summary: '已核对' }, { sessionRef: 'parent' });
+  ledger.acceptTask(task.id, '通过', USER, { withoutReview: true });
+  ledger.setTaskThreadState(task.id, { archived: true }, USER);
+  const lead = ledger.createLead(projectId, { name: '审校', charter: '核对文字' }, USER);
+  const sub = ledger.createTask({ projectId, leadId: lead.id, parentId: task.id, title: '分组', goal: '核对' }, USER);
+  const child = ledger.createTask({ projectId, parentId: sub.id, title: '校字', goal: '核对', acceptance: '一致' }, USER);
+  ledger.queueTask(child.id, USER);
+  const listing = async () => json(await get('/api/tasks?top=1'));
+  const active = await listing();
+  assert.deepEqual(active.tasks.map((row: any) => [row.state, row.thread_lifecycle, row.summary.dot, row.run_spans.at(-1).state]),
+    [['done', 'archived', 'running', 'ended']]);
+  assert.deepEqual(new Set(ids(active.children)), new Set([sub.id, child.id]));
+  assert.equal(active.children.find((row: any) => row.id === child.id).lead_id, lead.id);
+  ledger.holdTask(child.id, '暂缓', USER);
+  const stopped = await listing();
+  const detail = await json(await get('/api/tasks/' + task.id));
+  for (const row of [stopped.tasks[0], detail.task]) {
+    assert.deepEqual([row.state, row.summary.leaf, row.summary.dot, row.attention_owner], ['done', false, 'held', 'none']);
+  }
+  assert.equal((await json(await get('/api/tasks/ended'))).total, 0);
+  ledger.setTaskThreadState(task.id, { archived: false }, USER);
+  const restored = (await listing()).tasks[0];
+  assert.deepEqual([restored.state, restored.thread_archived_at, restored.summary.dot], ['done', null, 'held']);
+  ledger.abandonTask(child.id, '完成核对', USER);
+  assert.deepEqual(ids((await json(await get('/api/tasks/ended'))).works), [task.id]);
+});
