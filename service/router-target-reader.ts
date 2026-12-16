@@ -1,5 +1,6 @@
-import type { NodeExecutorReport } from '../shared/node-protocol.ts';
+import type { NodeExecutorReport, NodeExecutorStatus } from '../shared/node-protocol.ts';
 import type { ChatIssue, RouterModel } from '../shared/router-model.ts';
+import { modelGroups } from './model-options.ts';
 import { routerModelPlan, freshRouterFacts } from './router-model.ts';
 import { hostExecutorAvailable, quotaTarget, rankedLogins } from './router-quota-target.ts';
 import { LEGACY_ROUTER_EXECUTOR } from '../adapters/router-executor.ts';
@@ -72,14 +73,8 @@ export function subscriptionPicker(
       return { issue: hasCandidate ? 'chat.issue.install' : 'chat.issue.subscription', problem: '这台机器未安装 ' + group.executor };
     if (status?.unusable)
       return { issue: hasCandidate ? 'chat.issue.upgrade' : 'chat.issue.subscription', problem: '这台机器上的执行器暂不可用，请检查版本和探测结果' };
-    const member = candidates.find(({ login }) =>
-      (!login.machine || login.machine === machine) &&
-      (login.machine
-        ? !quotaUsedUp((status?.quota?.windows ?? []).filter(w => !w.resets_at || Date.parse(w.resets_at) > now))
-        : status?.credential?.adopted !== false) &&
-      subscriptionMemberFits(ledger, login, group.id, selection ? '' : tier, status) &&
-      (!selection || (projectId && machine && !routerModelPlan(ledger, projectId, login, tier, selection, machine, report).problem)),
-    )?.login;
+    const member = eligible(machine, status, selection ? '' : tier).find(login =>
+      !selection || (projectId && !routerModelPlan(ledger, projectId, login, tier, selection, machine, report, false, !remote).problem));
     if (member) return { member };
     if (!members.some(login => !login.machine || login.machine === machine))
       return { problem: '这台机器没有获项目允许的同账号登录' };
@@ -87,7 +82,16 @@ export function subscriptionPicker(
       ? '当前运行位置没有支持所选模型和推理强度的可用订阅成员，请核对授权和模型目录'
       : '当前运行位置没有已获授权、身份已核实且支持所选档位的可用订阅成员' };
   }
-  return { group, at };
+  function eligible(machine: string | null | undefined, status?: NodeExecutorStatus, key = '') {
+    if (!group) return [];
+    return candidates.map(c => c.login).filter(login =>
+      (!login.machine || login.machine === machine) &&
+      (login.machine
+        ? !quotaUsedUp((status?.quota?.windows ?? []).filter(w => !w.resets_at || Date.parse(w.resets_at) > now))
+        : status?.credential?.adopted !== false) &&
+      subscriptionMemberFits(ledger, login, group.id, key, status));
+  }
+  return { group, at, eligible };
 }
 
 export function readRouterMachine(
@@ -152,7 +156,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       sources: ledger.projectSources(projectId),
       defaultId: leadId ? ledger.findLeadRouting(leadId)?.default_source_id : null,
     };
-    const machine = location.mode === 'machine' ? location.machineId : facts.hostId;
+    const machine = location.mode === 'machine' ? location.machineId : location.mode === 'host' ? facts.hostId : undefined;
     if (picker) {
       const { member, problem, issue } = location.mode === 'queue'
         ? { member: undefined, problem: location.reason, issue: undefined }
@@ -182,7 +186,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       );
     const compatible = (candidate: Login) => {
       if (candidate.machine && candidate.machine !== machine) return false;
-      if (selection && routerModelPlan(ledger, projectId, candidate, choice.tier, selection, machine, report).problem)
+      if (selection && routerModelPlan(ledger, projectId, candidate, choice.tier, selection, machine, report, false, location.mode === 'host').problem)
         return false;
       const status = report?.executors.find((item) => item.executor === candidate.executor);
       if ((location.mode === 'machine' || report) && !status?.installed) return false;
@@ -304,7 +308,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       return reports.get(id)!;
     }
     const target = resolve(projectId, leadId, choice, selection, reportedExecutors);
-    const machine = browse && target.mode === 'queue' ? undefined : target.machineId ?? ledger.hostMachine();
+    const machine = target.mode === 'queue' ? undefined : target.machineId ?? ledger.hostMachine();
     const login = target.account_id
       ? logins.get(target.account_id)
       : !choice.account && machine && target.mode === 'host'
@@ -312,29 +316,24 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
         : undefined;
     const report = machine && (selection || includeModels) ? reportedExecutors(machine) : null;
     const modelPlan = (candidate: Login | undefined, requested: RouterModel | null, list: boolean) =>
-      routerModelPlan(ledger, projectId, candidate, choice.tier, requested, machine, report, list);
+      routerModelPlan(ledger, projectId, candidate, choice.tier, requested, machine, report, list, target.mode === 'host');
     const plan = selection || includeModels ? modelPlan(login, selection, includeModels) : undefined;
+    if (plan && !machine && target.mode === 'host' && !choice.account && !login && !selection) {
+      plan.issue = 'chat.issue.host';
+      plan.problem = t(plan.issue);
+    }
     const problem = target.problem ?? (selection ? (plan?.problem ?? null) : null);
-    const groups: { executor: string; models: import('../shared/adapter-types.ts').ModelInfo[] }[] = [];
-    if (browse && plan && machine && target.mode !== 'queue') {
-      const fallback = isSubscription(choice.account) && !login ? resolve(projectId, leadId, choice, null, reportedExecutors) : undefined;
-      const available = login ?? (fallback?.account_id ? logins.get(fallback.account_id) : undefined);
-      const pool =
-        choice.source === 'global' && !isSubscription(choice.account)
-          ? alternatives(projectId, choice, machine).map((r) => r.login)
-          : available
-            ? [available]
-            : [];
+    const groups = modelGroups();
+    if (browse && plan && target.mode !== 'queue') {
+      const sub = subscriptionPicker(ledger, logins, { reportedExecutors }, projectId, choice);
+      const pool = sub
+        ? sub.eligible(machine, report?.executors.find(e => e.executor === sub.group?.executor))
+        : choice.source === 'global'
+          ? alternatives(projectId, choice, machine).map(row => row.login)
+          : login ? [login] : [];
       for (const candidate of pool) {
         const view = candidate === login && !selection ? plan : modelPlan(candidate, null, true);
-        if (!view.models.length) continue;
-        let group = groups.find((g) => g.executor === candidate.executor);
-        if (!group) groups.push((group = { executor: candidate.executor, models: [] }));
-        for (const model of view.models) {
-          const same = group.models.find((m) => m.id === model.id);
-          if (!same) group.models.push(model);
-          else same.efforts = [...new Set([...(same.efforts ?? []), ...(model.efforts ?? [])])];
-        }
+        for (const model of view.models) groups.add(candidate.executor, model);
       }
     }
     return {
@@ -350,7 +349,7 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
               ...plan,
               ...(!login && 'issue' in target && target.issue ? { issue: target.issue } : {}),
               executor: login?.executor,
-              ...(browse ? { groups } : {}),
+              ...(browse ? { groups: groups.list() } : {}),
               problem: problem ?? plan.problem,
             },
           }

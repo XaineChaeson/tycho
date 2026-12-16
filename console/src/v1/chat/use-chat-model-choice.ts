@@ -2,7 +2,8 @@
 // staleTime cache validation against the conversation's saved selection, and probe dedup.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import type { ModelOption, RouterModel, RouterModelView } from '@shared/router-model';
+import { useModelOptions } from './use-model-options';
+import type { RouterModel, RouterModelView } from '@shared/router-model';
 import { api, ApiError, messageOf, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, POLL_MS } from '@/lib/queries';
@@ -27,7 +28,6 @@ export function useChatModelChoice({ url, topic, savedProp, modelVersion, onComm
   const { t } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const ready = savedProp !== undefined || initial !== undefined;
@@ -75,7 +75,6 @@ export function useChatModelChoice({ url, topic, savedProp, modelVersion, onComm
   // A catalog is for browsing. Only the conversation proves what the next input will use.
   const view = ready && query.isSuccess && !query.isFetching ? query.data : undefined;
   const selection = view?.selection;
-  const current = selection?.executor ?? view?.executor;
   const saved = savedProp !== undefined ? savedProp : (query.data ?? initial)?.selection;
   const savedLabel = saved
     ? [saved.executor, saved.model, saved.effort].filter(Boolean).map((x) => humanizeDisplayPath(x!)).join(' · ')
@@ -84,12 +83,8 @@ export function useChatModelChoice({ url, topic, savedProp, modelVersion, onComm
     : saved === null ? t('chat.reset')
     : [saved?.executor, saved?.model, saved?.effort].filter(Boolean).map((x) => humanizeDisplayPath(x!)).join(' · ') || t('router.choice.unknown');
 
-  const groups = open ? view?.groups ?? [] : [];
-  const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
-  const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
-  const marked = selection?.model ? chosen : undefined;
-  const draft = browse?.model;
-  const expanded = draft && group?.models.includes(draft) ? draft : undefined;
+  const options = useModelOptions(open, view);
+  const { group, expanded, setBrowse } = options;
 
   const recover = Boolean(query.isError || (view && (view.problem !== null || !group)));
   const checking = Boolean(query.isFetching && query.data?.problem);
@@ -167,19 +162,13 @@ export function useChatModelChoice({ url, topic, savedProp, modelVersion, onComm
     savedLabel,
     view,
     selection,
-    groups,
-    group,
-    chosen,
-    marked,
-    expanded,
-    setBrowse,
+    ...options,
     select,
     recheck,
     recover,
     checking,
     action,
     notice: notice(),
-    effortSelected: (model: ModelOption, effort: string) => model === chosen && effort === selection?.effort,
     resetDisabled: !view,
     resetPressed: selection === null,
   };

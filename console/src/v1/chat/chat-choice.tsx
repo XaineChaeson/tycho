@@ -118,12 +118,12 @@ interface ModelChoiceShellProps {
   label: string;
   groups: readonly ModelGroup[];
   group: ModelGroup | undefined;
-  chosen: ModelOption | undefined;
   marked: ModelOption | undefined;
   expanded: ModelOption | undefined;
   onBrowse: (next: { executor: string; model?: ModelOption } | undefined) => void;
   onSelect: (value: RouterModel | null) => Promise<void>;
-  effortSelected: (model: ModelOption, effort: string) => boolean;
+  effortSelected: (model: ModelOption, effort?: string) => boolean;
+  incompatible: boolean;
   notice: string | null;
   resetDisabled: boolean;
   resetPressed: boolean | undefined;
@@ -150,12 +150,12 @@ function ModelChoiceShell({
   label,
   groups,
   group,
-  chosen,
   marked,
   expanded,
   onBrowse,
   onSelect,
   effortSelected,
+  incompatible,
   notice,
   resetDisabled,
   resetPressed,
@@ -178,6 +178,15 @@ function ModelChoiceShell({
         <legend className="w-full border-t border-[var(--border-subtle)] px-2.5 pt-2 text-xs wrap-anywhere text-[var(--fg-secondary)]">
           {expanded ? t('chat.chooseEffortFor', { model: humanizeDisplayPath(model.id) }) : t('router.choice.effort')}
         </legend>
+        {incompatible && (
+          <span role="status" className="w-full px-2.5 text-xs text-[var(--fg-secondary)]">{t('chat.effortIncompatible')}</span>
+        )}
+        {!model.requiresEffort && (
+          <button type="button" className={option} aria-pressed={effortSelected(model)}
+            onClick={() => void onSelect({ executor: group!.executor, model: model.id })}>
+            {t('chat.defaultEffort')}
+          </button>
+        )}
         {model.efforts?.map((effort) => (
           <button
             key={effort}
@@ -187,6 +196,7 @@ function ModelChoiceShell({
             onClick={() => void onSelect({ executor: group!.executor, model: model.id, effort })}
           >
             {effort}
+            {effort === model.defaultEffort && <span className="text-xs">{t('chat.reportedDefault')}</span>}
           </button>
         ))}
       </fieldset>
@@ -287,16 +297,16 @@ function ModelChoiceShell({
                   className={option + ' justify-between'}
                   type="button"
                   aria-pressed={m === marked}
-                  aria-expanded={m.requiresEffort && m === expanded}
+                  aria-expanded={m.efforts?.length ? m === expanded : undefined}
                   onClick={() => {
-                    if (m.requiresEffort) onBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
+                    if (m.efforts?.length) onBrowse({ executor: group.executor, model: m === expanded ? undefined : m });
                     else void onSelect({ executor: group.executor, model: m.id });
                   }}
                 >
                   {humanizeDisplayPath(m.id)}
                   {m === marked && <Check size={15} aria-hidden />}
-                  {m.requiresEffort && (
-                    <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
+                  {!!m.efforts?.length && (
+                    <span aria-hidden className="ml-auto flex shrink-0 items-center gap-1 text-xs text-[var(--accent)]">
                       {t('chat.chooseEffort')}
                       <ChevronDown size={14} className={m === expanded ? 'rotate-180' : ''} aria-hidden />
                     </span>
@@ -306,7 +316,7 @@ function ModelChoiceShell({
               </Fragment>
             ))}
           </div>
-          {!expanded && !!chosen?.efforts?.length && effortOptions(chosen)}
+          {!expanded && !!marked?.efforts?.length && effortOptions(marked)}
           {isTask && notice && (
             <div role="status" className="px-2.5 text-xs leading-5 wrap-anywhere text-[var(--fg-secondary)]">{notice}</div>
           )}
@@ -376,12 +386,12 @@ function TopicChatChoice({
       savedLabel={state.savedLabel}
       groups={state.groups}
       group={state.group}
-      chosen={state.chosen}
       marked={state.marked}
       expanded={state.expanded}
       onBrowse={state.setBrowse}
       onSelect={state.select}
       effortSelected={state.effortSelected}
+      incompatible={state.incompatible}
       notice={state.notice}
       resetDisabled={state.resetDisabled}
       resetPressed={state.resetPressed}
@@ -414,12 +424,12 @@ function TaskChatChoice({
       label={state.label}
       groups={state.groups}
       group={state.group}
-      chosen={state.chosen}
       marked={state.marked}
       expanded={state.expanded}
       onBrowse={state.setBrowse}
       onSelect={state.select}
       effortSelected={state.effortSelected}
+      incompatible={state.incompatible}
       notice={state.notice}
       resetDisabled={state.resetDisabled}
       resetPressed={state.resetPressed}

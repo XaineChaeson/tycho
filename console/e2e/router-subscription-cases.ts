@@ -120,15 +120,14 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     }
     await picker.click();
     await page.getByRole('button', { name: 'fixture-next', exact: true }).click();
-    await expect(picker).toContainText('fixture-next');
-    await picker.click();
+    await expect(picker).not.toContainText('fixture-next');
     await page.getByRole('button', { name: 'low', exact: true }).click();
-    await expect(picker).toContainText('low');
+    await expect(picker).toContainText('fixture-next · low');
     await picker.click();
     await expect(page.getByText(/换模型后请重新选择推理强度/)).toBeVisible();
     await page.keyboard.press('Escape');
     await page.reload();
-    await expect(picker).toContainText('low');
+    await expect(picker).toContainText('fixture-next · low');
     await page.setViewportSize({ width: 1440, height: 900 });
     const input = page.locator('[data-slot="v1-chat-composer"] textarea');
     await input.fill('请核对模型和推理强度');
@@ -156,12 +155,11 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     await page.goto(url + '/#/agents/' + project + '/work?view=list&task=' + stage.task + '&tab=live');
     await picker.click();
     await page.getByRole('button', { name: 'fixture-next', exact: true }).click();
-    await expect(picker).toContainText('fixture-next');
-    await picker.click();
+    await expect(picker).not.toContainText('fixture-next');
     await page.getByRole('button', { name: 'low', exact: true }).click();
-    await expect(picker).toContainText('low');
+    await expect(picker).toContainText('fixture-next · low');
     await page.reload();
-    await expect(picker).toContainText('low');
+    await expect(picker).toContainText('fixture-next · low');
     await shot('worker');
     await picker.click();
     await page.getByRole('button', { name: '跟随默认', exact: true }).click();
@@ -200,6 +198,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
         }
       }
       await model.click();
+      await sheet.getByRole('button', { name: '默认强度', exact: true }).click();
       await expect(picker).toContainText('fixture-next');
       await picker.click();
       await expect(model).toBeVisible();

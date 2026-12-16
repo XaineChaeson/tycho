@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { matchesTaskPin } from './task-machine-pin.ts';
-import { ADAPTERS } from '../adapters/all.ts';
-import { tooOld, versionOf } from '../adapters/version.ts';
+import { prepareModel, modelEnvironment, freshModelFacts } from './model-options.ts';
 import { machineAllowed, type Login, type Machine } from '../runner/snapshot.ts';
 import type { RouterModel, WorkerInputKind, WorkerPendingRound } from '../shared/router-model.ts';
-import type { Executors } from '../adapters/types.ts';
 import { resolveTier } from '../shared/tiers.ts';
+import type { Executors } from '../adapters/types.ts';
 import { parseTaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { type Db } from './db.ts';
 import { InputError, ModelConflict } from './errors.ts';
@@ -13,10 +12,9 @@ import type { Reported } from './executor-status.ts';
 import { ulid } from './ids.ts';
 import type { Ctx, Ledger, TaskRow } from './ledger.ts';
 import { parseSelection } from './router-model-store.ts';
-import { prepareRoute, type CatalogFor } from './task-route.ts';
+import type { CatalogFor } from './task-route.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
-import { inForce } from './settings.ts';
 import {
   createWorkerModelStorage,
   EMPTY_PENDING_ROUND,
@@ -434,18 +432,15 @@ export type WorkerLogin = Login & { routeIndex?: number; workerChoice?: RouterMo
 // Keep each grant intact until both its constraints and the request have matched.
 // A later entry for the same physical login may be the first usable one.
 export function workerEntry(login: Login, tier: string | null, executors: Executors) {
-  const resolve = prepareRoute(login, tier, executors);
+  const resolve = prepareModel(login, tier, executors);
   return (pin: TaskRouteEntry, catalog: CatalogFor, selection: RouterModel | null): WorkerLogin | undefined => {
     if (selection && (login.executor !== selection.executor || !selection.model ||
       (pin.model !== undefined && pin.model !== selection.model) ||
       (pin.effort !== undefined && selection.effort !== undefined && pin.effort !== selection.effort))) return;
     const entry = selection ? { ...pin, ...selection } : pin;
-    const effective = resolve(entry, catalog);
-    if (!effective || (!entry.model && !entry.effort)) return effective;
-    const value = resolveTier(tier, effective)?.value;
-    const actual = value && executors[login.executor]?.tierForm?.parse(value.text);
-    if (!actual?.model || (entry.model && actual.model !== entry.model) || (entry.effort && actual.effort !== entry.effort)) return;
-    return { ...effective, workerChoice: { model: actual.model, effort: actual.effort } };
+    if (!entry.model && !entry.effort) return resolveTier(tier, login) ? login : undefined;
+    const resolved = resolve(entry, catalog);
+    return resolved && { ...resolved.effective, workerChoice: resolved.actual };
   };
 }
 
@@ -469,26 +464,9 @@ export function workerLogins(task: TaskRow, candidates: Login[], executors: Exec
 // Build the machine checks once per read. The next HTTP request, dispatch or
 // pre-start check must observe a new report and a new freshness window.
 export function workerMachineChecks(ledger: Ledger, reported?: Reported) {
-  const now = Date.now();
-  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
-  const fresh = (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
-  return (login: Login, machine: string): ((selection: RouterModel) => boolean) => {
-    const status = reported?.(machine, login.executor);
-    const adapter = ADAPTERS[login.executor];
-    if (!adapter || !status?.installed || status.unusable || !fresh(status.asked_at) ||
-      !status.version || !versionOf(status.version) || (adapter.minVersion && tooOld(adapter.minVersion, status.version)))
-      return () => false;
-    if (login.machine || login.poolId) return () => status.logged_in === true;
-    if (status.credential?.adopted === false) return () => false;
-    if (login.provider && adapter.provider?.models(login.provider)) return () => true;
-    if (!fresh(ledger.loginState(login.id).models_at)) return () => false;
-    if (adapter.listModels?.({ token: 'present' }).kind !== 'command') return () => true;
-    const models = new Map(status.models?.list.filter(m => !m.hidden).map(m => [m.id, m]));
-    return ({ model, effort }) => {
-      const item = model && models.get(model);
-      return !!item && (!effort || !!item.efforts?.includes(effort));
-    };
-  };
+  const fresh = freshModelFacts(ledger);
+  return (login: Login, machine: string) =>
+    modelEnvironment(ledger, login, fresh, reported?.(machine, login.executor)).accepts;
 }
 
 export function parseTaskLabels(raw: string | null | undefined): string[] {

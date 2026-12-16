@@ -84,6 +84,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await expect(page.getByText(/仅改选不会改动已排队轮次；当前轮次尚无补充输入，若在启动前发送首条补充，将按新选择执行/)).toBeVisible();
     await expect(page.locator('[data-slot="worker-effect-summary"]')).toContainText('沿用默认（未发补充前）');
     await page.getByRole('button', { name: 'model-B', exact: true }).click();
+    await page.getByRole('button', { name: '默认强度', exact: true }).click();
 
     await expect(picker).toContainText('claude · model-B');
     const w0Effect = inspector.locator('[data-slot="worker-round-effect"]');
@@ -102,6 +103,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await expect(inspector.locator('[data-slot="queued-input-model"]').first()).toHaveText('claude · model-B');
     await picker.click();
     await page.getByRole('button', { name: 'model-A', exact: true }).click();
+    await page.getByRole('button', { name: '默认强度', exact: true }).click();
     await expect(w0Effect).toContainText('队头输入：claude · model-B（不受此项影响）');
 
     // Re-type draft on W0 for rapid-switch verification below.

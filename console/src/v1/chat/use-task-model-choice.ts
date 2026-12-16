@@ -2,7 +2,8 @@
 // (`expected_model_version` + `409 MODEL_SELECTION_STALE` refresh), and effective round summary.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import type { ModelOption, RouterModel, RouterModelReceipt, RouterModelView, WorkerPendingRound } from '@shared/router-model';
+import { useModelOptions } from './use-model-options';
+import type { RouterModel, RouterModelReceipt, RouterModelView, WorkerPendingRound } from '@shared/router-model';
 import { useMounted } from '@/hooks/use-mounted';
 import { api, ApiError, messageOf, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -45,7 +46,6 @@ export function useTaskModelChoice({ url, initial, workerContext }: TaskModelCho
   const client = useQueryClient();
   const mounted = useMounted();
   const [open, setOpen] = useState(false);
-  const [browse, setBrowse] = useState<{ executor: string; model?: ModelOption }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const queryKey = ['chat-choice', url, undefined] as const;
@@ -66,11 +66,8 @@ export function useTaskModelChoice({ url, initial, workerContext }: TaskModelCho
     .map((x) => humanizeDisplayPath(x!))
     .join(' · ') || defaultLabel;
 
-  const groups = open ? view?.groups ?? [] : [];
-  const group = groups.find((g) => g.executor === (browse?.executor ?? current)) ?? groups[0];
-  const chosen = group?.executor === current ? group?.models.find((m) => m.id === view?.requested.model) : undefined;
-  const draft = browse?.model;
-  const expanded = draft && group?.models.includes(draft) ? draft : undefined;
+  const options = useModelOptions(open, query.isError || query.isFetching ? undefined : view);
+  const { group, expanded, setBrowse } = options;
 
   const queuedRound = workerContext ? (workerContext.queuedRound ?? view?.worker_effect?.queued_round ?? null) : null;
   const activeRound: ActiveWorkerRoundView | null = (() => {
@@ -128,7 +125,7 @@ export function useTaskModelChoice({ url, initial, workerContext }: TaskModelCho
     : null;
 
   async function select(value: RouterModel | null) {
-    if (pending) return;
+    if (pending || query.isError || query.isFetching || !view) return;
     setPending(true);
     setError('');
     const expectedVersion = view?.model_selection_version ?? workerContext?.modelVersion;
@@ -180,19 +177,13 @@ export function useTaskModelChoice({ url, initial, workerContext }: TaskModelCho
     label,
     view,
     selection,
-    groups,
-    group,
-    chosen,
-    marked: chosen,
-    expanded,
-    setBrowse,
+    ...options,
     select,
     activeRound,
     roundDiffers,
     roundNoticeText,
     notice: notice(),
-    effortSelected: (model: ModelOption, effort: string) => model === chosen && effort === view?.requested.effort,
-    resetDisabled: false,
-    resetPressed: undefined,
+    resetDisabled: !view || query.isError || query.isFetching,
+    resetPressed: selection === null,
   };
 }

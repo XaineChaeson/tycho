@@ -10,7 +10,7 @@
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 - 接替以设备登记、绑定集合、操作者、范围、决策和目录为准，提交前复核。项目机器与放置各走独立 L2。保留旧机不撤权，失效 UID 零项目也可清理。禁止复制权限、登录和信任。[接替](docs/design/ledger-v72.md)
 
-- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 三入口共用 model-options，按登录逐项核模型、强度和目标再去重。无节点主机核命令与托管目录。目录限单次，强度同交，requiresEffort 必选。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 负责人答复遵循驱动的 `replyMode`。分阶段的回合只用已确认正文结算，进度走过程，草稿不能补终稿。重连、重新排队按尝试隔离。托管前核节点能力，收取时再核每轮的阶段标记。[答复契约](docs/design/project-sessions.md#答复的阶段与完成)
 
@@ -45,7 +45,7 @@
 - **主线只合 PR。** 受管树原分支提交，`git push origin HEAD:refs/heads/<远端分支>` 开 PR，回执报远端分支与全提交；跨分支续跑认同源绑定、双向登记、租约与新分支证，只快进改 HEAD，缺证留现场。目录原地交付。PR 形状/仓配归 `shared/pull-request.ts`。全 PR/MR+全 SHA 且仓配/无源 `landing_json` 纯远端合入空目录免检出免锁，保源标识、删改/错仓/撤权拒、单次结算与 GitHub 令牌隔离，无源不借默认源。旧 bundle 不建扫。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- shared/tiers.ts 定义轻量 light、标准 standard（任务默认）。逐档继承，缺轻量取标准。话题与任务选模按版本提交，冲突留草稿与附件，受理冻结输入、建轮核批次。过程按尝试隔离，先收尾再发终稿。[会话](docs/design/ledger-v72.md)
+- shared/tiers.ts 定义 light、standard（任务默认），逐档继承，缺轻量取标准。话题与任务选模按版本提交，冲突留草稿与附件，受理冻结输入、建轮核批次。过程按尝试隔离，先收尾再发终稿。[会话](docs/design/ledger-v72.md)
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - 总控、分管共用 service/agent-placement.ts。machine 走反向通道，账本仅 Host 持有。controller 只能由主人授权，配置必经 L2，外部入站降只读，能力缺失排队。[放置](docs/design/domain-leads.md#53-统一放置模型v70)
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
