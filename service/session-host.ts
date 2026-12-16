@@ -1,3 +1,4 @@
+import { hostMemory, type HostMemory } from './host-memory.ts';
 import { routerInterruptLine } from '../shared/node-protocol.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
@@ -37,6 +38,8 @@ import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
+import { initialMaterial, neverStarted, requestRejectedOutcome, resumeRefused, transientOutcome, type Outcome } from './session-outcome.ts';
+import { catalogMemory } from './catalog-delivery.ts';
 import type { RouterMaterial } from './router-material.ts';
 import { renderMessageOriginSectionFor, renderSteeredMessageOrigins } from './message-origin.ts';
 import type { Ledger, RouterScope } from './ledger.ts';
@@ -195,6 +198,7 @@ export { RouterUnavailable };
 type Barrier = 'degraded' | 'recovering';
 
 export interface SessionHostOptions {
+  memory?: HostMemory;
   ledger: Ledger;
   dataDir: string;
   // No project ID asks about the service default. Projects and domain leads may supply their own binding.
@@ -214,6 +218,7 @@ export interface SessionHostOptions {
   toolDefinitions?: (projectId: string, leadId?: string | null, scope?: Partial<Scope>) => ReturnType<Tools['list']>;
   // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
   // tell a context whose resident pages no longer hold and the catalog a turn carries.
+  materialLimit?: () => number;
   knowledge?: (projectId: string, leadId?: string | null, remoteLead?: Scope) => RouterMaterial;
   // The resident page citations in force for a scope, and nothing else, for the rotation check
   // that runs before every message. Absent means the one read `knowledge` answers is asked both
@@ -403,6 +408,7 @@ interface Proc {
   poisoned: boolean;
   runtime?: RouterModel;
   initSeen: boolean;
+  startupOutput?: boolean;
   gone: boolean;
   // It can no longer be driven, whether or not it is still running.
   broken: boolean;
@@ -422,21 +428,6 @@ interface Proc {
   // Null when that turn reported no size; undefined before it ended.
   opening?: number | null;
 }
-
-type Outcome =
-  // `auth`: the CLI was refused for its login, which no later turn will fare better with.
-  // `quota`: the login's quota is used up for now.
-  // `transientNetwork`: the CLI's own result line says the link to the provider broke. Decided
-  // only where neither `auth` nor `quota` holds, so a dead credential or an exhausted quota is
-  // never mistaken for something worth retrying (shared/transient-error.ts).
-  // `requestRejected`: the CLI's own result line says the provider refused the request itself.
-  // The request would be refused again, but the session it was asked in need not be resumed.
-  | { kind: 'result'; text: string; isError: boolean; incomplete?: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
-  | { kind: 'not_sent' }
-  | { kind: 'exit' }
-  | { kind: 'no_init' }
-  | { kind: 'wrong_tools' }
-  | { kind: 'broken' };
 
 interface Exchange {
   proc: Proc;
@@ -490,11 +481,8 @@ interface Turn {
 export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
   // Claude refuses to start nested inside a session it can recognize. The two names set
   // below are dropped whatever their case, which is how Windows reads them.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_)/.test(name) && !OWN_ENV.has(name.toUpperCase()),
-    ),
-  );
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_)/.test(name) && !OWN_ENV.has(name.toUpperCase())));
   // The marker is for a Router process: asking the CLI a question starts none. The token
   // is the account's own login, and goes nowhere but this environment.
   return {
@@ -560,43 +548,8 @@ function renderTurn({ message, attached }: Pick<Turn, 'message' | 'attached'>): 
 // An internal event or a trigger has no reader of its own; the reply goes where the owner looks.
 const replyChannel = (message: MessageRow): string => (fromOwner(message.channel) ? message.channel : 'console');
 
-// Whether a turn ended as a resume the CLI itself refused: the process was resumed, no init was
-// ever seen, no tool was admitted, nobody interrupted it, and it ended on its own — by exiting,
-// or by a failed result line of its own. Only that is put back. A line that broke or a CLI that
-// stayed silent is a failure like any other, whatever it did with the message.
-function resumeRefused(outcome: Outcome | undefined, turn: Turn, running: Proc | undefined): boolean {
-  if (!outcome || !running?.resumed || running.initSeen || turn.interrupted || turn.admitted > 0) return false;
-  return outcome.kind === 'exit' || (outcome.kind === 'result' && outcome.isError && !outcome.quota);
-}
-
-// Whether a new process ran and ended by itself, with an exit code, before its init: the CLI
-// refused how it was started (a switch it does not know, a settings file it rejects), the same for
-// every project and every later start. A start the system refused (a working directory that went
-// away since it was looked at) has no exit code and never gets this far: launch starts it again in
-// the empty directory.
-function neverStarted(outcome: Outcome | undefined, turn: Turn, running: Proc | undefined): boolean {
-  return outcome?.kind === 'exit' && running !== undefined && typeof running.exitCode === 'number'
-    && !running.resumed && !running.initSeen && !turn.interrupted && turn.admitted === 0;
-}
-
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');
-
-// Whether a turn's own ending says the provider's link broke, and not the login or the quota.
-// `no_init` is a process that never got as far as answering at all, which is what an unreachable
-// provider looks like from here; a result line says it in its own words. An interrupted turn is
-// the owner's doing and never counts.
-function transientOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interrupted'>): boolean {
-  if (outcome === undefined || turn.interrupted) return false;
-  return outcome.kind === 'no_init' || (outcome.kind === 'result' && outcome.transientNetwork);
-}
-
-// Whether the turn's own result line says the provider refused the request itself — `agy`'s
-// `INVALID_ARGUMENT (code 400)`, which the bridge reports as `error_kind: 'request_rejected'`.
-// An interrupted turn is the owner's doing and never counts.
-function requestRejectedOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interrupted'>): boolean {
-  return outcome?.kind === 'result' && outcome.requestRejected && !turn.interrupted;
-}
 
 // Every project's Router, run side by side (docs/design/project-sessions.md §3): one driver per
 // project, one message at a time in each; the barriers, a stop and the clearing of what is left
@@ -623,6 +576,7 @@ export function createSessionHost(options: SessionHostOptions) {
   const toolDrainMs = (): number => resolveMs(options.toolDrainMs, TOOL_DRAIN_MS);
   const stopGraceMs = (): number => resolveMs(options.stopGraceMs, STOP_GRACE_MS);
   const pollMs = options.pollMs ?? 1000;
+  const memory = options.memory ?? hostMemory(log);
   const routerDir = join(options.dataDir, 'router');
   const toolNamesOf = (d?: Driver): string[] =>
     d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
@@ -634,17 +588,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const mountedNames = mountedTools?.map(tool => tool.name) ?? toolNamesOf(d);
     return { mountedTools, mountedNames, toolset_hash: digest(JSON.stringify(mountedTools ?? mountedNames)) };
   };
-  // A native session keeps its delivered catalog across process and Host restarts.
-  const catalogKey = (session: string, catalog: string) => digest(JSON.stringify([session, catalog]));
-  function hasCatalog(context: ContextRow, catalog: string): boolean {
-    return !!context.session_ref && heldDir(context).catalog_digest === catalogKey(context.session_ref, catalog);
-  }
-  function rememberCatalog(context: ContextRow, catalog: string): void {
-    if (!context.session_ref || hasCatalog(context, catalog)) return;
-    const key = catalogKey(context.session_ref, catalog);
-    ledger.setContextCatalog(context.id, context.session_ref, key);
-    context.launch_json = JSON.stringify({ ...heldDir(context), catalog_digest: key });
-  }
+  const catalogs = catalogMemory(ledger, options.materialLimit ?? (() => Number.MAX_SAFE_INTEGER));
 
   // With no code directory, or one that is gone, the Router reads nothing: none of its own files
   // are in reach of its file tools.
@@ -1034,8 +978,19 @@ export function createSessionHost(options: SessionHostOptions) {
     });
   }
 
-  function inputFailed(current: Proc, err: Error): void {
-    if (!current.broken && !current.gone) giveUp(current, `写入负责人输入失败：${String(err)}`);
+  function inputFailed(current: Proc, err: NodeJS.ErrnoException): void {
+    if (current.broken || current.gone) return;
+    const d = current.driver;
+    const why = `写入负责人输入失败：${redact(String(err), current.secret)}`;
+    // EPIPE can precede stderr and close. Keep the original init deadline and let the
+    // child exit on its own. Reaping here would manufacture the evidence we need.
+    if (err.code === 'EPIPE' && d.exchanging?.proc === current && d.turn && initialMaterial(d.turn, current)) {
+      current.broken = true;
+      d.acceptingTools = false;
+      log(why);
+      return;
+    }
+    giveUp(current, why);
   }
 
   function onInit(current: Proc, event: Record<string, any>): void {
@@ -1185,8 +1140,10 @@ export function createSessionHost(options: SessionHostOptions) {
     } catch {
       return;
     }
-    const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    if (!current.initSeen && ['assistant', 'user', 'stream_event'].includes(event.type)) current.startupOutput = true;
+    if (current.broken && d.exchanging?.proc === current) endExchange(d, { kind: 'broken' });
+    const mine = d.exchanging?.proc === current ? d.exchanging : undefined;
     const parsed = current.lead.parseLine(line);
     mine?.onRawLine?.(parsed, event);
     const figures = quotaFigures(parsed);
@@ -1252,7 +1209,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const d = current.driver;
     if (current.gone) return;
     current.gone = true;
-    current.exitCode = code;
+    current.exitCode = current.reaped || stopped || current.child.killed ? null : code;
     if (d.proc === current) d.proc = undefined;
     log(`负责人进程退出，退出码 ${code}：${current.stderr.trim()}`);
     closeControl(current);
@@ -1286,7 +1243,7 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function launchPrompt(d: Driver, access: AgentLocalAccess) {
-    try { return routerPromptForLocale(d.leadId, access, log); }
+    try { return routerPromptForLocale(d.leadId, access, log, options.toolDefinitions ? toolMount(d).mountedNames : undefined); }
     catch (err) { bindingUnavailable(String(err), d); return undefined; }
   }
 
@@ -1622,7 +1579,7 @@ export function createSessionHost(options: SessionHostOptions) {
       resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
     // A node may have reconnected during credential lookup or context preparation.
-    if (!hostSelected(d)) return;
+    if (!hostSelected(d) || !memory.ready(true)) return;
     if (!checkedExecutor(d, spec, localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin))) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
@@ -1679,7 +1636,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // there to work on the message (onInit), so the first turn of a process has the same
       // limit as every later one, whatever the machine's pace.
       if (!current.initSeen) {
-        opened.initTimer = setTimeout(() => endExchange(d, { kind: 'no_init' }), options.initTimeoutMs());
+        opened.initTimer = setTimeout(() => endExchange(d, { kind: current.broken ? 'broken' : 'no_init' }), options.initTimeoutMs());
       } else {
         startTurnClock(d, opened);
       }
@@ -1947,7 +1904,7 @@ export function createSessionHost(options: SessionHostOptions) {
       ].join('\n'));
     }
     if (referenceSection !== null) sections.push(referenceSection);
-    const originSection = renderMessageOriginSectionFor(current.message, { ledger, isMachineConnected: options.isMachineConnected });
+    const originSection = renderMessageOriginSectionFor(current.message, { ledger, isMachineConnected: options.isMachineConnected }, current.attached.length > 0);
     const body = [originSection, baseText, ...sections].filter((part): part is string => Boolean(part && part !== '')).join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
     return { text, imageBlocks };
@@ -1955,7 +1912,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
     const knowledge = knowledgeOf(d.projectId, d.leadId, { projectId: d.projectId, leadId: d.leadId, ...turnBatchPolicyOf(current) });
-    let deliveredMaterial: string | undefined;
+    let deliveredMaterial: Material | undefined;
     if (d.materialDue && d.proc) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
@@ -1970,7 +1927,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const outcome = await recordedExchange(d, current, 'material', material.text, { onBlock: block => onBlock(current, block) });
       if (outcome.kind !== 'result' || outcome.isError) return outcome;
       d.materialDue = false;
-      deliveredMaterial = material.text;
+      deliveredMaterial = material;
     }
     if (current.interrupted) return { kind: 'not_sent' };
     current.sent = true;
@@ -1978,13 +1935,9 @@ export function createSessionHost(options: SessionHostOptions) {
     // Read at the moment of sending: a turn carries the catalog in force when it went out,
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
-    let prefix = '';
-    if ('failed' in knowledge) prefix = `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`;
-    else if (d.proc && knowledge.catalog !== '' && deliveredMaterial?.includes(knowledge.catalog)) {
-      rememberCatalog(d.proc.context, knowledge.catalog);
-    } else if (!('failed' in knowledge) && d.proc && knowledge.catalog !== '' && !hasCatalog(d.proc.context, knowledge.catalog)) {
-      prefix = `${knowledge.catalog}\n`;
-    }
+    const fit = d.proc && !('failed' in knowledge) ? catalogs.plan(d.proc.context, knowledge, deliveredMaterial) : undefined;
+    const prefix = 'failed' in knowledge ? `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`
+      : fit?.text ? fit.text + '\n' : '';
     // The Local Lead runs beside the host's files, so it is the one that may get image bytes.
     const { text: turnText, imageBlocks } = renderTurnBody(current, { prefix, images: true });
     const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
@@ -2002,7 +1955,7 @@ export function createSessionHost(options: SessionHostOptions) {
         for (const item of tracker.ingest(events, raw)) leadProcess.recordNativeEvent(reqScope, item, { attemptSeq, streamDelta: raw.type === 'stream_event' });
       },
     });
-    if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
+    if (outcome.kind === 'result' && !outcome.isError && reqProc && d.proc === reqProc && !current.interrupted && fit && !('failed' in knowledge)) catalogs.confirm(reqProc.context, knowledge, fit);
     return outcome;
   }
 
@@ -2187,7 +2140,7 @@ export function createSessionHost(options: SessionHostOptions) {
       armIdle(d);
       return;
     }
-    if (!finished && neverStarted(outcomeSeen, current, running)) {
+    if (!finished && !unknownSteers && !stopped && neverStarted(outcomeSeen, current, running)) {
       requeueTurn(message, attached, '负责人没有起来：进程没有初始化就自己结束了');
       publishTurn(message, attached);
       bindingUnavailable(`负责人起不来：执行器没有初始化就退出了（${running!.stderr.trim().slice(-REASON_CHARS) || '没有输出'}）。常见的原因是它太老、不认负责人的启动参数，或者登录失效；按它的原话处理后，到“设置 › 负责人”点“重启负责人”`, d);
@@ -2397,7 +2350,7 @@ export function createSessionHost(options: SessionHostOptions) {
             context = undefined;
           }
           const prompt = launchPrompt(d, remoteLocalAccess);
-          if (!prompt) return;
+          if (!prompt || (placement.machineUid === ledger.hostMachineUid() && !memory.ready(true))) return;
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
@@ -2436,10 +2389,8 @@ export function createSessionHost(options: SessionHostOptions) {
             };
             ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material, text: hide(material.text) });
           }
-          const catalog = 'failed' in knowledge
-            ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
-            : knowledge.catalog;
-          const catalogPrefix = catalog !== '' && !material?.text.includes(catalog) && !hasCatalog(context, catalog) ? catalog : '';
+          const fit = 'failed' in knowledge ? undefined : catalogs.plan(context, knowledge, material);
+          const catalogPrefix = 'failed' in knowledge ? '[tycho] 知识目录不可用，不能据此判断授权。' : fit?.text ?? '';
           // The same body a Local Lead is handed: the owner's message, the files the message
           // carries by id, mime and size, and the owner's `/` and `@` references by their exact
           // identifiers. `images: false`: the bytes are here, not on the machine running this
@@ -2555,7 +2506,7 @@ export function createSessionHost(options: SessionHostOptions) {
             const phased = registeredAdapter(routerExecutorOf(spec.executor))?.lead?.replyMode === 'phased';
             const finalBody = phased ? res.finalText ?? '' : (res.finalText ?? draftText).trim();
             if (res.ok && (!phased || finalBody.trim())) {
-              if (!('failed' in knowledge)) rememberCatalog(context, catalog);
+              if (fit && !('failed' in knowledge) && d.remoteTurn === remoteTurn && !remoteTurn.settledAs && !res.notDelivered) catalogs.confirm(context, knowledge, fit);
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
               retries.forget({ message: taken.message, attached: remoteTurn.attached });
@@ -2743,7 +2694,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // Before taking one: a process that cannot start must not cost a message.
       if (!d.proc) {
         if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
-        await ensureProcess(d);
+        await memory.prepare(() => ensureProcess(d));
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
         if (!d.proc || heldBack()) return;
@@ -3115,6 +3066,10 @@ export function createSessionHost(options: SessionHostOptions) {
     const opened = d.exchanging;
     if (opened) {
       const live = opened.proc;
+      if (live.broken) {
+        endExchange(d, { kind: 'broken' });
+        return true;
+      }
       // The session answered; what follows is this interrupt, not a bad resume.
       if (live.initSeen) live.confirmed = true;
       opened.killTimer = setTimeout(() => giveUp(live, '中断后等不到回合结束'), options.interruptGraceMs());
@@ -3410,7 +3365,7 @@ export function createSessionHost(options: SessionHostOptions) {
         if (!stopped && !halted && mayStart()) await launchSpec();
       } finally {
         if (!stopped) {
-          timer = setInterval(kick, pollMs);
+          timer = setInterval(() => { memory.sample(); kick(); }, pollMs);
           timer.unref();
         }
         started.resolve();

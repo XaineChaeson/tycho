@@ -31,7 +31,9 @@ The six agent tabs wrap when space runs short. In Chat, use the panel icon at th
 
 Open **Wiki** to switch vaults in the header. With just one vault, its name appears in place of the selector. Long names shorten to keep **Add vault** in reach.
 
-Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
+Scroll up while the reply streams. Select text in a single message by touching and holding on a phone or dragging on desktop. The toolbar stays beside the visible selection as you scroll or the messages reflow. Press Esc to dismiss the toolbar and keep the selection.
+
+Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
 
 In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
 

@@ -24,7 +24,16 @@ async function dailyBytes(path: string) {
   } finally { await handle.close(); }
 }
 
-export async function backupSpace(data: string, daily: string, handoff?: string): Promise<BackupSpace> {
+interface RecoverySource {
+  kinds: BackupKind[];
+  volume: number | null;
+  bytes: number | null;
+  allocated: number | null;
+  disposition: 'retain';
+  reason: 'rollback' | 'recovery_unverified' | 'shared';
+}
+
+export async function backupSpace(data: string, daily: string, handoff?: string) {
   const parent = join(data, 'host-updates');
   const upgrades = join(parent, 'backups');
   const roots: [HostRole, string][] = [['ledger', data]];
@@ -33,7 +42,8 @@ export async function backupSpace(data: string, daily: string, handoff?: string)
     at: Date.now(), volumes: [], counts: { daily: 0, migration: 0, upgrade: 0, rollback: 0 },
     allocated: 0, shared: 0, incomplete: false, rollback: 'unknown', reclaimable: null,
   };
-  const seen = new Set<string>();
+  const seen = new Map<string, RecoverySource>();
+  const volumes = new Map<bigint, number>();
   let bytes = 0n;
   async function include(file: string, kind: BackupKind, expected?: bigint) {
     const st = await lstat(file, { bigint: true });
@@ -43,10 +53,22 @@ export async function backupSpace(data: string, daily: string, handoff?: string)
       result.rollback = 'located';
     }
     result.counts[kind]++;
-    if (!st.ino || !st.dev || st.blocks <= 0n) result.allocated = null;
+    if (!st.ino || !st.dev) { result.incomplete = true; return; }
+    if (st.blocks <= 0n || process.platform === 'win32') result.allocated = null;
     const key = st.dev + '/' + st.ino;
-    if (seen.has(key)) return;
-    seen.add(key);
+    const prior = seen.get(key);
+    if (prior) {
+      if (!prior.kinds.includes(kind)) prior.kinds.push(kind);
+      prior.reason = 'shared';
+      return;
+    }
+    if (!volumes.has(st.dev)) volumes.set(st.dev, volumes.size + 1);
+    seen.set(key, {
+      kinds: [kind], volume: volumes.get(st.dev)!, disposition: 'retain',
+      bytes: Number.isSafeInteger(Number(st.size)) ? Number(st.size) : null,
+      allocated: process.platform !== 'win32' && st.blocks > 0n && Number.isSafeInteger(Number(st.blocks * 512n)) ? Number(st.blocks * 512n) : null,
+      reason: st.nlink > 1n ? 'shared' : kind === 'rollback' ? 'rollback' : 'recovery_unverified',
+    });
     if (st.nlink > 1n) result.shared++;
     bytes += st.blocks * 512n;
   }
@@ -86,5 +108,5 @@ export async function backupSpace(data: string, daily: string, handoff?: string)
   if (handoff && result.rollback !== 'located') result.incomplete = true;
   result.volumes = await volumesOf(roots);
   result.allocated = result.incomplete || result.allocated === null || bytes > BigInt(Number.MAX_SAFE_INTEGER) ? null : Number(bytes);
-  return result;
+  return { ...result, sources: [...seen.values()] };
 }

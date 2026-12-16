@@ -209,7 +209,8 @@ Codex 负责人用 app-server。新建与续接共用同一规则。先按 threa
 设计没写死、实现时定下的细节，按“谁依赖它”留在这里：
 
 - **账本（版本 20）。** 会话段 `router_segment`（每个项目同时一段 `current`，唯一索引保证）；执行器上下文 `router_context`（每个项目同时一个 `open`，唯一索引保证）。上下文的 `live_at` 是“它的进程可能还在跑”：起进程前写上，只有按标记扫描确认没有残留才清掉；停服、升级回退和启动清点扫描所有 `live_at` 不空或还开着的上下文的标记。消息的段在被取走时才定，所以“新话题”之前排着的消息自然进新段。
-- **一次只放回一种消息：续接被拒。** 条件只认结构上看得见的：续接的进程没出现初始化、没接纳任何工具、没被打断，并且是它自己结束的（退出，或自己给出失败的结果行）。这时这一回合没有任何操作被执行，消息放回队列（`message.requeue`），换新上下文后再送。线路坏了、进程不出声、初始化超时都是一般的通信故障，和其余没完成的回合一样按原规则待核实。
+- **新上下文启动失败。** 本机负责人首次写恢复材料遇到断管，沿用原初始化期限收齐退出码和脱敏原因。只有进程自行退出、未初始化、无执行输出和工具活动、未发正式请求、未被打断，才把原消息放回队列并停摆。断管本身、主动清理、送达不明都不能作证。断管后到期仍无退出证据则待核实，不触发瞬态重试。
+- **续接被拒。** 续接进程未初始化、无执行输出和工具活动、没被打断，且自己结束（退出或给出失败结果行），才把消息放回队列（`message.requeue`），换新上下文后再送。续接写入失败不能据此重投。单纯等不到初始化仍按既有瞬态故障规则处理。
 - **恢复材料的上限**是设置项 `router.materialKb`（默认 64 KiB），管整份材料。近期问答和要求依据各最多占四分之一。为续读提示和实际入选的依据预留位置，再拟合分管概况、拍板记录、常驻 Wiki、未结束任务、可续接线程与按需目录。待核实请求单独检索。要求依据最多选取一页（最多 50 条），单段原文超过 4096 字节或放不下时留编号。用 `list_open_requests(evidence=true)` 查本话题全部已处理及待核实的主人消息，按编号倒序，`next_before` 填入 `before`。原话或正式答复用同一工具的 `read_id` 分段读，`next_offset` 填入 `offset`。这两种返回每页至多 12 KiB，先脱敏再切分。无参数的 `list_open_requests` 仍按原顺序分页查项目内本职责未关联操作的主人要求，`list_unverified_requests` 仍可查待核实请求和已提交操作。
 - **空闲退出**是设置项 `router.idleMs`（默认 30 分钟）。服务启动和“重启总控”只检查能不能启动（把停摆原因先说出来），不预先起进程；进程在项目有消息时才起。
 - **总控的登录身份和额度。** 总控用的登录在账本里总有一个稳定的身份：绑定账号时是那个账号；不绑定时是“主机这台机器上 Claude 的登录”，编号和机器自己的登录同一个格式——主机已经作为节点接入时用它接入的机器名，否则用它的主机名（就是它接入时默认会用的名字），这样主机作为节点跑 Worker 时共用同一份 `login_state`。额度用完记在这个登录上，和 Worker 走同一段歇息计算（`quota.restMs`、`quota.maxRestMs`、执行器报的恢复时刻），重启服务也还在；继承登录可按项目授权、档位和原运行位置挑选独立额度的候补，显式固定登录等待恢复。零工具活动、零已提交操作且插话送达可确认时，本轮在原聊天接续一次，次数随每条输入的重排记录持久化。其他情况保留原输入待核实。换账号时用账本材料重建原生上下文。
@@ -408,7 +409,17 @@ DeepSeek Harness（dsh）只接派发任务。macOS 上的 0.2.2-rc.5 隔离实�
 
 ## 逐消息已验证来源设备（「本机」）
 
+总控向同项目分管原样转交单条控制台请求时，`lead.route` 在写内部消息的事务内核总控在途调用、整批唯一原消息及 owner 收件，记绑定两端的摘要。原文相等只限制披露范围，绝不按内容找消息。内部事件仍按分管权限执行。仅目标分管单独处理该事件时，按在途调用回查这条链，设备提示和派发指向原收件。原文、来源、目标分管或调用不符时不得借用。旧转述、合批、外来事件和附件均不补证。
+
+任务的 `origin_message_id` 记最初的控制台收件号，变更仍记分管内部消息和工具调用。建轮事务复核两端调用、转交摘要、派发依据及原设备现权。派发依据和目标分管的任务恢复只回读已核验转交的原话。异端补充单记来源，不移动任务。显式目标仍走独立授权。
+
 - **四概念分离**：每条消息与 Worker 补充输入分别记录**来源设备（`sender_origin`）**、**执行目标（`machine` / `machine_uid`）**、**操作者（`actor`）**与**话题/段（`segment_id`）**，互不混用。来源快照在收件事务中由服务端按已验证会话直接写入[账本 v72](ledger-v72.md) `message.origin_json` 与 `input.origin_json`（仅在旧行 `origin_json IS NULL` 时只读回退读取历史 `change.detail_json`，新行不再写旁路），后续消息永不覆盖既有消息的来源，也不信任客户端请求头、IP、主机名或消息体声明；已验证来源只表达发送设备事实，绝不代替项目执行授权（`enforceOriginExecutionTarget` 对未授权来源返 `ORIGIN_MACHINE_NOT_AUTHORIZED`，`allowFallbackToDefault: false`）。
 - **真派发硬执行与当前桌面权限重验**：`create_task` 提供最小可选布尔参数 `run_on_origin`（默认 `false`），由 `service/tools.ts` 调用 `resolveCreateTaskTarget` 在套用负责人 `default_machine_id` / `default_pool_id` **之前**执行服务端硬校验，且只从受信任回合上下文 `ctx.messageId` / `ctx.messageIds` 查账本来源（严格 schema 拒绝任何模型自报来源字段，绝不对用户文本做关键词猜测）。显式 `machine_id` / `pool_id` 始终优先；未显式指定且未传 `run_on_origin: true` 的普通任务沿用原有默认机/池规则。当 `run_on_origin: true` 时，`resolveOriginForProject` 同时按 `desktop_client` 当前行核实该桌面安装仍未撤销且当前开启本机执行、关联 `machine_uid`/`node_id` 未漂移且非算力池节点——即使在历史消息之后关闭了该桌面端的本机执行或解除绑定、而同机独立 CLI 节点仍在线，历史消息也会立即判为 `console_only` 并拒绝 `run_on_origin`（零建单、绝不回退默认机或 Host），同时完全不影响显式 `@机器` 使用独立 CLI 节点的权限。仅在来源为 `ready` 时锁定对应 `machine_id` 与 `machine_uid` 落账并交由 `dispatcher` / `createRun` 在真实派发前复验。
 - **全链路透传、混合 Steer 隔离与实时恢复重验**：`service/message-origin.ts` 在项目总控、领域分管、排队、实时改向（`renderSteeredMessageOrigins`）、重启恢复（`router-chat-recovery.ts`）、Worker 输入冻结（`context.json` + `followup.md`）与 SSE 实时事件（`hydrateMessageEvent`）中逐条按最新账本、`desktop_client` 现行状态与在线态解析来源。单轮混合多来源（如桌面 A + 浏览器或桌面 B）时，`forwardedOriginOf` 结合触发消息与全批次 `ctx.messageIds` 显式标为 `kind: 'mixed'`（`machine_uid: undefined`），绝不沿用头消息来源串台；恢复回注历史桌面消息时实时经 `resolveOriginForProject` 按 `desktop_client` 与 `machine_uid` 核验（原登记已停用、撤销、已删或被同名新机替代时标注失效，绝不照抄旧 `machine_name`）；消息正文原文保持不变。对于 `console_only`、`unauthorized_project`、`offline`、`revoked_or_superseded`、`mixed` 以及浏览器/IM/历史/触发器来源，禁止回退到 Host、默认机器或同名替换机。
 - **派发前强校验与真实连通态**：当任务或修改显式绑定 `machine_uid` 时，直接落账 WP0 原生 `task.machine_uid`（不再写任何 `change('task.machine_pin')` 旁路），`service/dispatcher.ts` 在派发前通过 `matchesTaskPin` 核验该 `machine_uid` 仍活跃且在项目授权范围内，绝不落到删除后新建的同名机器；`ledger.createRun` 接收真实 `isMachineConnected`（由 `dispatcher` 注入 `options.connected`），保证冻结的 Worker 输入来源如实反映目标节点离线状态。
+
+### 派发依据与方法选择
+
+`create_task`、`update_task`、`continue_task` 接受可选的 `method_advice`（方法建议）和 `owner_message_ids`（本次工具调用已受理的主人消息编号数组）。仅单条可信主人来信默认转交，多条须显式选，空数组不转交。混有无关内容时负责人应排除整条。附件仍在创建和续接时由 `file_ids` 单选或多选。外来请求、合入、独立审阅均不追加主人原话。任务分工写目标、范围与验收。方法限制须有主人明确要求、项目规则、平台授权或实际环境依据。负责人自己的权限与技术偏好不改变执行端权限。冲突有风险先核实。
+
+`service/dispatch-basis.ts` 在任务变更事务核未结束的调用、在处理的消息、方向、受理来源、项目与分管。显式越界拒绝。变更详情的 `dispatch_basis` v1 记修订、消息编号与摘要、脱敏建议。建轮按变更顺序复核，排队补充只取实际入批，已修改或撤回的补充不带旧依据。旧任务不反推主人要求，冻结历史不补写。原话按消息去重，`previous_message_id` 表示前一条依据，只有明确更正才替代对应要求。正文、附件、引用和建议均不能授权。不会解析方法关键词或更改执行器权限。

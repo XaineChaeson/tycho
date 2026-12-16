@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { inRange, type Login, type LoginStore } from '../runner/snapshot.ts';
+import { projectMachines, projectStorage } from './fleet-storage.ts';
+import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { forwardedOriginOf, resolveCreateTaskTarget } from './message-origin.ts';
 import { resolveAttachments } from './task-project-files.ts';
@@ -55,15 +56,15 @@ import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { blockedBy, candidateLogins, loginStandings } from './pick.ts';
 import type { Reported } from './executor-status.ts';
-import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shared/wiki.ts';
+import { routerWikiTools } from './router-wiki-tools.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
-import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { historyEvidenceInputSchema } from './history-evidence.ts';
 import { requestSchema, readRequestEvidence, requestView } from './router-request-evidence.ts';
 import { OPEN_REQUESTS_PAGE } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import { runErrorView } from './run-view.ts';
 import { canReadLeadSkills, leadSkillTool, type SkillContext } from './lead-skills.ts';
+import { dispatchArguments, dispatchContext } from './dispatch-basis.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
@@ -214,7 +215,7 @@ const MESSAGE_PROJECT_ASYNC_HINT =
   + PROJECT_MESSAGE_CLOSURE;
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
-interface RouterTool {
+export interface RouterTool {
   name: string;
   description: string;
   inputSchema: Schema | ((here: Scope) => Schema);
@@ -293,6 +294,7 @@ interface ToolOptions {
     // it already does. Absent: nothing configured, the same as an empty account.
     global_router?: { account: string; tier: string };
   };
+  catalogTriggerMaxChars?: () => number;
   openRequestsPage?: () => number;
   maxProjectFiles?: () => number;
   maxProjectFilesMb?: () => number;
@@ -305,8 +307,7 @@ interface ToolOptions {
 const DEFAULT_LOG_TAIL = 50;
 const DEFAULT_READ_FILE_CHARS = 32_000;
 const MAX_READ_FILE_CHARS = 65_536;
-const TASK_PROJECT_FILES_LIMIT = 20;
-const TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
+const TASK_PROJECT_FILES_LIMIT = 20, TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
 // list_tasks: one page, and what the Router reads without noticing more than this.
 const LIST_TASKS_LIMIT = 50;
 const LIST_TASKS_MAX = 200;
@@ -428,7 +429,7 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, actionCards, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, actionCards, dispatchPolicy, catalogTriggerMaxChars, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
   const effectiveOpenRequestsPage = (): number => Math.max(1, Math.floor(openRequestsPage?.() ?? OPEN_REQUESTS_PAGE));
   const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
@@ -592,19 +593,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return undefined;
   }
 
-  const allowedMachinesOf = (scope: Scope, inventory = machines.list()) => {
-    const range = ledger.projectMachines(scope.projectId);
-    const names = range.machines.map(({ name }) => name);
-    const allows = (id: string): boolean => (names.length === 0 && range.gone > 0 ? false : inRange(names, id));
-    return inventory.filter((machine) => {
-      if (machine.leftAt !== undefined) return false;
-      if (machine.poolId !== undefined) {
-        const pool = ledger.nodePools?.getPool(machine.poolId);
-        return pool !== undefined && poolAllowedForProject(pool, scope.projectId);
-      }
-      return machine.scope === undefined ? allows(machine.id) : machine.scope.project_id === scope.projectId;
-    });
-  };
+  const allowedMachinesOf = (scope: Scope, inventory = machines.list()) => projectMachines(ledger, inventory, scope.projectId);
 
   // The two fleet reads (list_machines, list_pools) live in service/tool-fleet.ts; here they are
   // handed the same facts every other tool is: the scope's own machines and the live readers.
@@ -702,38 +691,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     description: TIERS.map((tier) => `${tier.id}（${tier.label}）`).join(' / '),
   };
 
-  // The four Wiki tools, spoken through the one implementation the Worker's MCP also uses
-  // (service/library.ts, docs/design/knowledge-and-skills.md §4). The Router and a project's Lead
-  // hold both grants. A round that must not write — a review — is given `read` alone where the
-  // round is known, at the token the Worker's MCP speaks with (service/http.ts). The project
-  // comes from the round itself, never from an argument, so no argument can widen the scope.
-  const wikiTools = createLibrary(ledger);
-  const wikiToolByName = new Map(wikiTools.map((tool) => [tool.name, tool]));
-  const ROUTER_WIKI_GRANTS: readonly WikiTokenGrant[] = ['read', 'write'];
-  const wikiCaller = (ctx: Ctx, here: Scope): Caller => ({
-    ctx, projectId: here.projectId, source: 'router', proposedBy: 'router',
-    // An external inbound turn reads only inside this project's own directories; every other turn
-    // reads the mounted vault on demand when it names a page or a directory itself.
-    readScope: here.origin === 'external' ? 'project' : 'vault',
-  });
-  const wikiRow = (name: WikiToolName): RouterTool => {
-    const tool = wikiToolByName.get(name);
-    if (tool === undefined) throw new Error(`Wiki 工具 ${name} 没有实现：service/library.ts`);
-    return {
-      name, description: tool.description, inputSchema: tool.inputSchema,
-      async run(args, ctx, here) {
-        const answer = await callLibrary(wikiTools, name, args, wikiCaller(ctx, here), ROUTER_WIKI_GRANTS);
-        const text = answer.content.map((block) => block.text).join('\n');
-        // A refusal is the service's own answer, said as one rather than as a result.
-        if (answer.isError) throw new InputError(text);
-        return text;
-      },
-    };
-  };
-
   const tools: RouterTool[] = [
-    leadSkillTool(ledger),
-    {
+    leadSkillTool(ledger), {
       name: 'invite_machine',
       description:
         `为任务申请临时机器接入名额（需项目开启“允许派生机器”）。一次性材料在下一轮启动时通过环境变量 ${JOIN_MATERIALS_ENV} 传给执行者，主机地址在 ${HOST_URL_ENV}；任务结束后机器自动注销。`,
@@ -833,7 +792,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'create_task',
       description: '为独立目标创建任务并排队。选择机器或池、档位及技能。跨模型独立复核默认关闭，可设置审阅焦点，或用 review_of 显式复核就绪产物。',
       inputSchema: (here) => object(
-        {
+        { ...dispatchArguments,
           title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), machine_uid: described('可选：核验目标机器当前登记 UID'), run_on_origin: { type: 'boolean', description: '可选：仅当用户明确要求在「本条消息来源设备（本机）」执行且未显式指定 machine_id/pool_id 时传 true；服务端仅按可信回合上下文核验当前本机许可、项目授权与在线态并固定 UID，不可执行时拒绝创建且不回退默认机' },
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
@@ -938,7 +897,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description:
         '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录、算力档位或软偏好的执行器；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
       inputSchema: (here) => object(
-        {
+        { ...dispatchArguments,
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, expected_revision: { type: 'integer' },
           task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here), machine_uid: { type: 'string', nullable: true },
           pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
@@ -1050,9 +1009,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'list_machines',
       description:
-        '列出本项目可用的机器，含在线状态、磁盘与输出余量、处理建议、环境备注及临时机器状态。需要核对机器自有技能时传 include_local_skills。',
-      inputSchema: object({ include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' } }),
-      run: (args, _ctx, here) => fleet.listMachines(here, args.include_local_skills === true),
+        '列出本项目可用的机器，含在线状态、磁盘与输出余量、处理建议、环境备注及临时机器状态。核对技能传 include_local_skills。只读盘点传 storage_preview，单独返回本项目各机的观测时间、文件分类、保留理由与候选缓存。候选量不保证可释放，跨机不可相加。',
+      inputSchema: object({
+        include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' },
+        storage_preview: { type: 'boolean', description: '只看存储盘点，省略技能与其他机器信息' },
+      }),
+      run: (args, _ctx, here) => args.storage_preview === true
+        ? json(projectStorage(ledger, machines.list(), nodes, here, Date.now()))
+        : fleet.listMachines(here, args.include_local_skills === true),
     },
     {
       name: 'list_pools',
@@ -1304,7 +1268,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'continue_task',
       description: '为同一个目标和授权追加材料或指令。ready、held、done 立即重排，running、queued 将增量送入下一轮。符合复用条件时沿用原作者会话。目标、范围或验收定义变化须用 update_task 更新修订，独立审阅打回用 rework_task。',
       inputSchema: object(
-        {
+        { ...dispatchArguments,
           task_id: STRING,
           note: described('发给现有任务的增量材料、新决策或补充指令。定义变更用 update_task。'),
           title: described('可选：为同一任务更新标题'),
@@ -1612,7 +1576,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // The four Wiki tools (shared/wiki.ts), in the order the MCP offers them: the same
     // descriptions and schemas, the one implementation in service/library.ts, this round's
     // project and this round's grants.
-    ...WIKI_TOOL_NAMES.map((name) => wikiRow(name)),
+    ...routerWikiTools(ledger, catalogTriggerMaxChars),
     {
       name: 'list_project_files',
       description: '列出本项目里的全部文件与可视化产物（图片、文档、HTML/SVG 交互产物），返回 id、文件名、MIME、大小、摘要与是否支持预览。',
@@ -1620,7 +1584,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       run(_args, _ctx, here) {
         const projectId = requireProjectScope(here);
         const rows = ledger.listProjectFiles(projectId);
-        return json({ files: rows.map(toProjectFileSummary) });
+        return JSON.stringify({ files: rows.map(toProjectFileSummary) });
       },
     },
     {
@@ -1653,7 +1617,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const text = bytes.toString('utf8');
         const truncated = text.length > limit;
         const content = truncated ? text.slice(0, limit) : text;
-        return json({ file: summary, content, truncated });
+        return JSON.stringify({ file: summary, content, truncated });
       },
     },
     {
@@ -1899,7 +1863,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'route_to_lead',
-      description: '将命中的专业方向需求分诊路由给指定的分管负责人异步处理（若目标分管处于休眠状态会自动原地唤醒，并发执行不阻塞总负责人）。',
+      description: '异步委派分管，休眠时自动唤醒。转交本机请求时仅把本轮单条原文完整填入 instruction，夹带私事请主人单发。',
       inputSchema: object({
         lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         instruction: described('交给该分管负责人的清晰需求、上下文约束与期望交付物'),
@@ -2219,7 +2183,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
         const invalid = problem(schemaOf(tool, effectiveHere), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
-        const primary = await tool.run((args ?? {}) as Args, ctx, effectiveHere);
+        const primary = await tool.run((args ?? {}) as Args, dispatchContext(name, (args ?? {}) as Args, ctx, effectiveHere, ledger), effectiveHere);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
         if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.

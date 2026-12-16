@@ -29,6 +29,20 @@ Live threads count each task by its own status. A finished parent stays finished
 
 Project leads, domain leads and Workers share the same project and machine permissions for team skills. They read manuals and reference cards at the version selected for the turn. If a Windows task lacks a command-line executor, request installation from dispatch diagnostics. Automatic recovery resumes that task once, only if you selected it and the original machine passes a fresh check after a successful repair.
 
+When a delivery worker exits with a nonzero code and leaves a receipt, Tycho keeps the receipt and holds the task. Queued follow-ups do not trigger a retry. Check the original commit, remote branch and external actions before continuing.
+
+In run diagnostics, compare the frozen speed setting (`tier_speed`) with speeds reported in usage events (`reported_speeds`). Reasoning effort does not establish speed or eligibility. Acceleration stays off without eligibility. Check the provider’s bill for charges.
+
+Under low memory, the host slows or pauses new local starts while existing conversations and node polling continue. With a tight output budget, light runs can keep a shorter diagnostic tail and still reserve the full result allowance.
+
+The project storage preview shows old checkouts, pending deliveries and eligible caches across machines. It explains what must be kept and never deletes files.
+
+When the project lead forwards one desktop request verbatim to a domain lead in the same project, “this computer” still means the sending device. Tycho checks access at task creation and before each run. Follow-ups from another device keep the original target. Loss of access blocks execution. The brief separates your words, corrections and attachment IDs from the lead’s explanation and suggested approach.
+
+Compare startup and resume context in the Memory view. Leads can page through large indexes by version. Nodes can reuse verified snapshot files for the same task and registration within the authorized scope. Each run keeps a complete snapshot. If a lead stops during startup, only requests confirmed as unstarted stay queued. Check uncertain delivery in the original topic.
+
+Bold text ending in a closing parenthesis stays bold before a Chinese character as replies stream in. The quote and side question toolbar follows the visible selection as messages reflow or scroll.
+
 Use `tycho doctor --storage` for a read-only inventory. Supply a plan to estimate verification and rollback shortfalls per volume. Linux keeps the boundary day for daily backups and at least the latest three upgrade copies. Uncertain recovery, sync or delivery evidence keeps a copy in place. To resume an interrupted release, verify the original authorization, candidate run and package digest.
 
 Upgrade nodes that share a managed clone together. Eligible remote PR and MR merges can skip a local checkout.

@@ -12,6 +12,7 @@ import { CONFIG_ROUTE_MANIFEST } from '../service/config-route-manifest.ts';
 import { createDesktopDevices } from '../service/desktop-devices.ts';
 import { taskRepairScope } from '../service/executor-repair-scope.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
+import { renderMessageOriginSectionFor } from '../service/message-origin.ts';
 import { createMachines } from '../service/machines.ts';
 import { createNodes } from '../service/nodes.ts';
 import { createSettings } from '../service/settings.ts';
@@ -693,4 +694,104 @@ test('O-01 governance alignment: POST /api/desktop/devices/:id/revoke is governe
   assert.equal(retired.revokedMachineId, machZ.id);
   assert.equal(desktopDevicesRef.listForMachineUid(machZ.uid).length, 0);
   assert.ok(f.ledger.desktopStore.get('local', deskZ.installId)?.revoked_at);
+});
+// A route may carry a receipt, never the sender's privileges or a neighbouring turn.
+test('F15/F57: an admitted single owner route pins the source receipt and retains only its constraints', async t => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const token = randHex(32);
+  const cli = ledger.joinMachine({ id: 'origin', host: 'origin', nodeId: randHex(16), platform: 'win32',
+    tokenHash: createHash('sha256').update(token).digest('hex'), source: null, ephemeral: false }, USER);
+  ledger.setProjectMachines(projectId, [cli.uid], USER);
+  const leadId = ledger.createLead(projectId, { name: '核验' }, USER).id;
+  const sibling = ledger.createLead(projectId, { name: '旁观' }, USER).id;
+  let online = true;
+  const nodes = { ...createNodes({ ledger, ...NODES_TUNED }), connected: (id: string) => online && id === cli.id };
+  const app = await consoleApp(t, { f, nodes });
+  const { installId } = await bindAndLinkDesktop(app.url, app.cookie, { label: '发送端', nodeId: cli.nodeId, nodeToken: token });
+  const tools = createTools({ ledger, dataDir: f.dir, runner: app.runner, logins: memoryLogins({}),
+    machines: createMachines({ ledger }), accept: noAccept, nodes });
+  const text = '只在本机核对平台，禁止写文件。';
+  async function send(body: string) {
+    const res = await app.post('/api/messages', { project_id: projectId, text: body });
+    assert.equal(res.status, 201);
+    return ((await res.json()) as { id: string }).id;
+  }
+  let seq = 0;
+  function admit(messageId: string, name: string, messageIds = [messageId]) {
+    const id = 'call-' + ++seq;
+    ledger.startRouterCall({ id, projectId, messageId, messageIds, contextId: null, name, request: null });
+    return { actor: 'router', messageId, messageIds, toolCallId: id };
+  }
+  const original = await send(text);
+  const unrelated = await send('不相关的私事');
+  assert.equal(ledger.takeNextTurn(projectId)?.message.id, original);
+  async function route(instruction: string, ids = [original]) {
+    const ctx = admit(original, 'route_to_lead', ids);
+    const result = await tools.call('route_to_lead', { lead_id: leadId, instruction }, ctx, { projectId });
+    assert.ok(!result.isError, result.content[0]!.text);
+    ledger.finishRouterCall(ctx.toolCallId, 'returned', result.content[0]!.text);
+    return JSON.parse(result.content[0]!.text).message_id as string;
+  }
+  const valid = await route(text);
+  const turn = ledger.takeNextTurn(projectId, undefined, leadId)!;
+  assert.equal(turn.message.id, valid);
+  assert.equal(turn.message.channel, 'internal');
+  const deps = { ledger, isMachineConnected: nodes.connected };
+  assert.match(renderMessageOriginSectionFor(turn.message, deps)!, /run_on_origin=true/);
+  assert.equal(renderMessageOriginSectionFor(turn.message, deps, true), null);
+  const create = (ctx: ReturnType<typeof admit>, target = leadId, extra = {}) => tools.call('create_task',
+    { title: '查平台', goal: '查平台', method_advice: '可读环境', run_on_origin: true, ...extra },
+    ctx, { projectId, leadId: target, origin: 'internal' });
+  const refused = async (ctx: ReturnType<typeof admit>, target = leadId, extra = {}) => {
+    const before = f.count('task');
+    const res = await create(ctx, target, extra);
+    assert.equal(res.isError, true, res.content[0]!.text);
+    assert.equal(f.count('task'), before);
+  };
+  await refused(admit(valid, 'create_task'), sibling);
+  await refused(admit(original, 'create_task'));
+  await refused(admit(valid, 'create_task', [original]));
+  await refused(admit(valid, 'create_task', [valid, unrelated]));
+  await refused(admit(valid, 'get_task'));
+  const expired = admit(valid, 'create_task');
+  ledger.finishRouterCall(expired.toolCallId, 'returned', '');
+  await refused(expired);
+  await refused(admit(valid, 'create_task'), leadId, { owner_message_ids: [original] });
+  online = false;
+  await refused(admit(valid, 'create_task'));
+  online = true;
+  const ctx = admit(valid, 'create_task');
+  const result = await create(ctx);
+  assert.ok(!result.isError, result.content[0]!.text);
+  ledger.finishRouterCall(ctx.toolCallId, 'returned', result.content[0]!.text);
+  const task = ledger.getTask(result.content[0]!.text.match(/任务已创建并排队：([0-9A-Z]+)/)![1]!);
+  assert.equal(task.origin_message_id, original);
+  assert.equal(task.machine_uid, cli.uid);
+  assert.deepEqual(ledger.taskOwnerRequests(task.id, { leadId }).map(m => m.text), [text]);
+  for (const other of [null, sibling]) assert.deepEqual(ledger.taskOwnerRequests(task.id, { leadId: other }), []);
+  assert.deepEqual(ledger.taskOwnerRequests(task.id, { leadId, origin: 'external' }), []);
+  ledger.finishMessage(valid, 'processed');
+  for (const id of [await route('转述：' + text), await route(text, [original, unrelated])]) {
+    ledger.takeNextTurn(projectId, undefined, leadId);
+    await refused(admit(id, 'create_task'));
+    ledger.finishMessage(id, 'processed');
+  }
+  ledger.finishMessage(original, 'processed');
+  const login = { id: 'routed', name: 'routed', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
+  ledger.putAccount(login, USER, testCredentialRef(login.id));
+  const run = () => ledger.createRun(task.id, {
+    expectedRevision: task.revision, login, isMachineConnected: nodes.connected,
+    machine: { id: cli.id, host: cli.host, uid: cli.uid, nodeId: cli.nodeId },
+    snapshot: { brief: '核对', timeout_ms: 60_000 },
+  }, USER);
+  const disable = (enabled: boolean) => ledger.updateDesktopClient(installId, { execution_opt_in: enabled },
+    enabled ? 'desktop_client.enable_execution' : 'desktop_client.disable_execution', {}, USER);
+  disable(false);
+  assert.throws(run, /原消息的本机执行权限已失效/);
+  disable(true);
+  f.force("UPDATE message SET text='其他文字' WHERE id=?", original);
+  assert.throws(run, /原消息的本机执行权限已失效/);
+  assert.deepEqual(ledger.taskOwnerRequests(task.id, { leadId }), []);
+  assert.equal(ledger.listRuns(task.id).length, 0);
 });

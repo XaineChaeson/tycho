@@ -29,6 +29,9 @@ export function createOutputPool(options: {root: string; nodeId: string; now?: (
  }
  async function capacity(policy:OutputPolicy,external:OutputExternalUsage,needed?:number):Promise<OutputCapacity>{
   policy=normalizeOutputPolicy(policy);outputInteger(external.bytes,'externalUsage.bytes');
+  // A reference page can omit active leases. Only the full inventory can establish metadata-only use.
+  let complete = needed === undefined && !external.bytes && external.issue === undefined;
+  let receipts = 0, pending = 0;
   const target=needed??cost(policy.raw_bytes,policy.result_bytes);const tombstones:Array<{source:string;bytes:number;other:boolean}>=[];
   let used=0,reserved=META,otherReserved=0,issue=external.issue===undefined?undefined:(external.issue||'legacy输出占用尚未核实');
   try {
@@ -36,17 +39,36 @@ export function createOutputPool(options: {root: string; nodeId: string; now?: (
    for(const source of await sources()){
     const dir=join(at,source);const held=await heldAt(at,source);if(!held)throw new InventoryFault('节点输出预留消失');const other=held.lease.nodeId!==options.nodeId;
     let bytes=await logicalBytes(dir);
-    if(await outputMarker(dir,'release.json',source)&&!await outputMarker(dir,'released.json',source)){const m=await manifestAt(dir,source);await collect(source);bytes=await logicalBytes(dir);}
+    const releasing=await outputMarker(dir,'release.json',source);
+    if(releasing&&!await outputMarker(dir,'released.json',source)){await manifestAt(dir,source);await collect(source);bytes=await logicalBytes(dir);}
     used+=bytes;if(bytes>held.lease.reserved_bytes)throw new InventoryFault('节点输出占用超过原预留，停止新准入');
-    if(await outputMarker(dir,'released.json',source)){const clean=(await namesSafe(dir)).every(name=>['lease.json','release.json','released.json'].includes(name));const charge=clean?3*META:held.lease.reserved_bytes;reserved+=charge;if(other)otherReserved+=charge;if(clean)tombstones.push({source,bytes,other});continue;}
+    if(await outputMarker(dir,'released.json',source)){
+     const names=await namesSafe(dir);
+     const clean=names.every(name=>['lease.json','release.json','released.json'].includes(name));
+     if(!clean || names.length!==3 || !releasing || other) complete=false;
+     const charge=clean?3*META:held.lease.reserved_bytes;reserved+=charge;if(other)otherReserved+=charge;
+     if(clean)tombstones.push({source,bytes,other});
+     continue;
+    }
+    pending++;
+    if(other) complete=false;
     const m=await manifestAt(dir,source);const queued=(m as Manifest&{queued_bytes?:unknown}).queued_bytes??0;outputInteger(queued,'queued_bytes');used+=queued as number;if(bytes+(queued as number)>held.lease.reserved_bytes)throw new InventoryFault('节点输出文件与队列超过预留');
     reserved+=held.lease.reserved_bytes;if(other)otherReserved+=held.lease.reserved_bytes;
    }
-   if(!issue)for(const entry of tombstones){if(policy.store_bytes-reserved-external.bytes>=target)break;const dir=join(at,entry.source);await namesSafe(dir);await rm(dir,{recursive:true});reserved-=3*META;if(entry.other)otherReserved-=3*META;used-=entry.bytes;}
+   receipts=tombstones.length;
+   if(!issue)for(const entry of tombstones){if(policy.store_bytes-reserved-external.bytes>=target)break;const dir=join(at,entry.source);await namesSafe(dir);await rm(dir,{recursive:true});reserved-=3*META;if(entry.other)otherReserved-=3*META;used-=entry.bytes;receipts--;}
    if(!Number.isSafeInteger(used)||!Number.isSafeInteger(reserved)||!Number.isSafeInteger(reserved+external.bytes))throw new InventoryFault('节点输出容量计数超限');
   }catch(error){issue=inventoryIssue(error, 'output 容量清点');}
+  // root() caches successful initialization. A missing or changed owner cannot support a new preview.
+  if(complete && !issue){
+   try{
+    const owner=await json<typeof ROOT_OWNER>(join(await root(),'owner.json'));
+    complete=owner.version===ROOT_OWNER.version && owner.format===ROOT_OWNER.format && Object.keys(owner).length===2;
+   }catch{complete=false;}
+  }
   const free=Math.max(0,policy.store_bytes-reserved-external.bytes);
-  return {limit_bytes:policy.store_bytes,used_bytes:used,reserved_bytes:reserved,external_bytes:external.bytes,other_node_reserved_bytes:otherReserved,free_bytes:issue?0:free,available_runs:issue?0:Math.floor(free/cost(policy.raw_bytes,policy.result_bytes)),...(issue?{issue}:{})};
+  return {limit_bytes:policy.store_bytes,used_bytes:used,reserved_bytes:reserved,external_bytes:external.bytes,other_node_reserved_bytes:otherReserved,free_bytes:issue?0:free,available_runs:issue?0:Math.floor(free/cost(policy.raw_bytes,policy.result_bytes)),...(issue?{issue}:{}),
+   ...(complete && !issue && {inventory:{node_id:options.nodeId,pending,released:receipts,used_bytes:used,reserved_bytes:reserved}})};
  }
  async function released(source:string):Promise<boolean>{return outputMarker(join(await root(),source),'released.json',source);}
  async function collect(source:string):Promise<void>{

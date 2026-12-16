@@ -4,7 +4,7 @@ import { replacementStore } from './machine-replacement-store.ts';
 import { retireRepairJobs } from './executor-repair-index.ts';
 import { repairStore } from './executor-repair-store.ts';
 import { leadStopStore } from './lead-stops.ts';
-import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
+import { type Receipt, recognizedReceipt, receiptExitConflict, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
 export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
 export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
@@ -19,8 +19,8 @@ export { machineEnds, materialEnd } from './machine-endings.ts';
 export type { MachineRetainedFact, MachineSupersededFact } from './machine-endings.ts';
 
 import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
-import { hostInstanceId } from './host-instance-id.ts';
-import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
+import { captureLimits } from './resource-admission.ts';
+import {captureOf,captureEvidence,boundOutputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
 import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
@@ -50,7 +50,9 @@ import {
 } from './compute-provider-factory.ts';
 import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
 import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
-import { attachWorkerInputOrigins, requireOriginDispatch } from './message-origin.ts';
+import { freezeDispatch, writeDispatchChange } from './dispatch-basis.ts';
+import { routeDigest } from './lead-route.ts';
+import { requireOriginDispatch } from './message-origin.ts';
 import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import {
   isNodeTransport,
@@ -86,8 +88,7 @@ import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/ty
 import { insertUsage, keepDroppedRuns, normalizeRunUsage, recentLoginTelemetry, usageReport, type LoginTelemetry, type UsageOwner, type UsageQuery, type UsageReport } from './usage.ts';
 import { competenceReport, type CompetenceQuery } from './competence.ts';
 import type { CompetenceReport } from '../shared/competence.ts';
-import type { CommitNews, Ctx, DbHooks } from './db.ts';
-import { Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
+import { type CommitNews, type Ctx, type DbHooks, Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
 
 import { createDegraded } from './degraded.ts';
 import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
@@ -1219,7 +1220,7 @@ type RetryHistory = { early_failover?: EarlyFailover; resume_failed?: boolean; s
 const retryHistory = (run: Pick<RunRow, 'error_json'>): RetryHistory => JSON.parse(run.error_json ?? '{}') as RetryHistory;
 
 
-function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): Settlement {
+function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions, review = false): Settlement {
   if (opts.workerNotStarted !== undefined && !stopIntent && opts.kind === undefined) {
     return { exitKind: 'failed', state: 'held', reason: opts.workerNotStarted };
   }
@@ -1230,14 +1231,15 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
     return { exitKind: 'interrupted', state: 'held', reason: opts.reason ?? '已中断' };
   }
   if (opts.kind === 'lost') return { exitKind: 'lost', state: 'continue' };
-  if (opts.kind === 'quota' || opts.kind === 'auth') return { exitKind: opts.kind, state: 'requeue' };
+  // A frozen review can change logins without applying its verdict. A delivery may already have external effects.
+  const conflict = exitCode !== null && exitCode !== 0 && recognizedReceipt(receipt);
+  if ((opts.kind === 'quota' || opts.kind === 'auth') && (!conflict || review)) return { exitKind: opts.kind, state: 'requeue' };
+  if (conflict) return { exitKind: 'failed', state: 'held', reason: receiptExitConflict(exitCode, opts.reason) };
   // A round that lost the network ends as a failure of its own: it must never be read as a
   // receipt-less success (an executor can exit 0 while its own output says the link broke), and
   // it must never be requeued like a used-up quota, because the account is not what failed.
   if (opts.kind === 'network') return { exitKind: 'failed', state: 'held', reason: opts.reason ?? STARTUP_NETWORK_REASON };
-  if (exitCode !== 0) {
-    return { exitKind: 'failed', state: 'held', reason: opts.reason ?? `进程退出码 ${exitCode}` };
-  }
+  if (exitCode !== 0) return { exitKind: 'failed', state: 'held', reason: opts.reason ?? `进程退出码 ${exitCode}` };
   switch (receipt?.status) {
     case 'done':
       return { exitKind: 'completed', state: 'ready' };
@@ -1261,7 +1263,7 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
 
 // Receipt use is a business fact; capture evidence only governs byte custody.
 function receiptWasUsed(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): receipt is Receipt {
-  return exitCode === 0 && receipt !== null && (receipt.status === 'done' || receipt.status === 'waiting' || receipt.status === 'failed')
+  return exitCode === 0 && recognizedReceipt(receipt)
     && !stopIntent && opts.kind === undefined && opts.workerNotStarted === undefined;
 }
 
@@ -1873,7 +1875,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     worker.onInputEntryQueued(task.id, prevState);
     desktop.writeInputOrigin(id, senderOrigin);
     moveTask(task.id, 'queued');
-    writeChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model: selection ?? undefined, revision: task.revision, ...detail });
+    writeDispatchChange(db, 'task.rework', ctx, { taskId: task.id }, { input_id: id, worker_model: selection ?? undefined, revision: task.revision, ...detail });
     return id;
   }
 
@@ -4331,9 +4333,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
 
-    setContextCatalog(id: string, sessionRef: string, digest: string): void {
-      write(() => db.run(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
-        WHERE id = ? AND session_ref = ?`, digest, id, sessionRef));
+    setContextCatalog(id: string, sessionRef: string, digest: string, prior: string | null): boolean {
+      return write(() => !!db.get(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
+        WHERE id = ? AND session_ref = ? AND state = 'open' AND json_extract(launch_json, '$.catalog_digest') IS ? RETURNING id`, digest, id, sessionRef, prior));
     },
 
     hasInboundReplySource(projectId: string): boolean {
@@ -4513,10 +4515,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : `[来自项目总负责人的分诊委派]\n${instruction}`;
 
         const msgId = tellProjectRouter(
-          projectId,
-          `lead_route:${leadId}:${ulid()}`,
-          ctx.actor || 'router',
-          bodyText,
+          projectId, `lead_route:${leadId}:${ctx.toolCallId ?? ulid()}`, ctx.actor || 'router', bodyText,
           {
             routed_by: 'project_router',
             lead_id: leadId,
@@ -4527,6 +4526,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           { leadId },
         );
         writeChange(db, 'lead.route', ctx, {}, {
+          owner_digest: routeDigest(db, ctx, projectId, msgId, instruction),
           project_id: projectId, lead_id: leadId, lead_name: activeLead.name, message_id: msgId,
           ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
         });
@@ -5246,7 +5246,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const tt = readTaskTimeouts();
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, { ...tt, [id]: timeoutOverride });
         }
-        writeChange(db, 'task.create', ctx, { taskId: id }, {
+        writeDispatchChange(db, 'task.create', ctx, { taskId: id }, {
           ...(origin === null ? {} : { trigger_fire_id: origin }),
           ...(fields.onReady === undefined ? {} : { on_ready: fields.onReady }),
           ...(timeoutOverride === null ? {} : { timeout_ms: timeoutOverride }),
@@ -5425,7 +5425,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           writeSetting(TASK_TIMEOUTS_SETTING_KEY, nextTt);
         }
         if (next.scope !== task.scope) pruneTaskImports(db, task, next.scope, ctx);
-        writeChange(db, 'task.update', ctx, { taskId }, {
+        writeDispatchChange(db, 'task.update', ctx, { taskId }, {
           fields: Object.keys(patch), revision,
           ...(changingPolicy ? { independent_review: !!nextReview, review_focus: nextFocus, owner_accept_required: !!nextOwner } : {}),
           ...(sourceMoved ? { source: { from: task.source_json === null ? null : JSON.parse(task.source_json), to: source } } : {}),
@@ -6854,7 +6854,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const { id, selection } = worker.insertQueuedInput({ taskId, text: note, actor: ctx.actor, messageId: ctx.messageId ?? null, kind: 'continue', createdAt: nowIso(), ...options });
         desktop.writeInputOrigin(id, options?.senderOrigin);
-        writeChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined, active: true });
+        writeDispatchChange(db, 'task.continue', ctx, { taskId }, { input_id: id, worker_model: selection ?? undefined, active: true });
         tellRouter(`input:${id}`, ctx.actor, `任务“${task.title}”收到后续指令，本轮结束后自动续跑，不用回复`, {
           task_id: taskId,
           input_id: id,
@@ -7067,6 +7067,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         dispatchNow?: number;
         loginVersion?: string;
         failoverOf?: string;
+        compactOutput?: boolean;
         sameExecutor?: SameExecutor; isMachineConnected?: (machineId: string) => boolean;
         placedBy?: PlacedBy;
         executionDecision?: {
@@ -7228,17 +7229,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...snapshotObjects.freeze(fields.snapshot), worker_model: workerModel ?? undefined,
+          ...freezeDispatch(db,task,snapshotObjects.freeze(fields.snapshot),inputs,{id:machine.id,uid:machine.uid!},
+            { ledger:api, isMachineConnected:fields.isMachineConnected ?? (mid => mid === machine.id) },taskPolicy.origin), worker_model: workerModel ?? undefined,
           worker_route_index: routed.routeIndex,
           login_version: workerModel || routed.routeIndex !== undefined ? api.loginConfigVersion(loginId) : undefined,
           policy: snapshotPolicy,
-          review_of: review?.task_id ?? null, output_capture: (() => {
-            const publisher=hostInstanceId(dirname(path));
-            if (!('id' in publisher)) throw new InputError(publisher.problem);
-            return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
-          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: fields.isMachineConnected ?? ((mid) => mid === machine.id) }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
-          independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
-          owner_accept_required: task.owner_accept_required === 1,
+          review_of: review?.task_id ?? null,
+          output_capture: { version: 1, source: boundOutputSource(dirname(path), id, taskId, machine.uid!, machine.nodeId),
+            ...captureLimits(tuned('node.runOutputLimitMb'), tuned('node.resultLimitMb'), fields.compactOutput) },
+          quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          independent_review: Boolean(task.independent_review), review_focus: task.review_focus, owner_accept_required: task.owner_accept_required === 1,
           placement_pool_id: machine.poolId ?? null,
           login_identity_keys: failoverIdentityKeys(loginId),
           early_failover_of: failover?.runId,
@@ -7301,8 +7301,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const previousCapture=captureOf(run);
         if(previousCapture){
-          const publisher=hostInstanceId(dirname(path));if(!('id' in publisher))throw new InputError(publisher.problem);
-          snapshot.output_capture={...previousCapture,source:outputSource(publisher.id,run.id,run.task_id,current.uid!,current.nodeId)};
+          snapshot.output_capture = { ...previousCapture, source: boundOutputSource(dirname(path), run.id, run.task_id, current.uid!, current.nodeId) };
           writeChange(db,'run.capture_release',RUNNER,{taskId:run.task_id,runId:run.id},{source:previousCapture.source,machine_id:run.machine_id,node_id:run.node_id,machine_uid:(JSON.parse(run.snapshot_json) as {machine_uid?:string}).machine_uid,reason:'rehosted_before_start'});
         }
         snapshot.machine = machineConfig(current);
@@ -7533,7 +7532,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const readyBefore = workReady(task);
-        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts);
+        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts, task.review_of_json !== null);
         const delivery: Delivery | null = effectiveReceipt === null ? null : deliveryOf(effectiveReceipt);
         if (outcome.state === 'ready' && task.review_of_json !== null) {
           const verdict = verdictOf(effectiveReceipt);
@@ -7843,8 +7842,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               moveTask(task.id, 'queued');
               break;
             }
-            const isOrdinary = task.review_of_json === null && notRestoring;
-            const hasQueuedInput = outcome.exitKind === 'interrupted' && isOrdinary
+            // Missing output alone is not an instruction to interrupt and continue.
+            const hasQueuedInput = outcome.exitKind === 'interrupted' && (stopIntent || !evidence || evidence.complete)
+              && task.review_of_json === null && notRestoring
               && db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
             if (hasQueuedInput) {
               worker.onInputEntryQueued(task.id, 'ready');

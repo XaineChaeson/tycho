@@ -83,16 +83,42 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/files"
           cat "$RUNNER_TEMP/files"
           cd console
-          bash ../scripts/ci-loopback.sh --browser env PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/report.json" \
+          bash ../scripts/ci-loopback.sh --browser env TYCHO_CONTEXT_SHOTS="$RUNNER_TEMP/context-shots" PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/report.json" \
             npx --no-install playwright test --workers=1 --forbid-only --reporter=list,json "${files[@]}"
           node ../scripts/ci-shards.ts report "$RUNNER_TEMP/report.json"
           echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
+      - name: Keep synthetic context views for review
+        if: "!cancelled() && github.job == 'browser2' && github.event_name == 'pull_request'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-views
+          path: ${{ runner.temp }}/context-shots/*.png
+          retention-days: 1
+          if-no-files-found: error
+      - name: Keep synthetic reply screenshots and source comparison for review
+        if: "!cancelled() && github.job == 'browser2' && github.event_name == 'pull_request'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: reply-views
+          path: console/e2e/.results/*/reply-*
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
       - name: Keep synthetic account and machine screenshots for review
         if: "!cancelled() && github.job == 'browser3' && github.event_name == 'pull_request'"
         uses: actions/upload-artifact@v4
         with:
           name: compute-views
           path: console/e2e/.results/*/compute-*.png
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+      - name: Keep synthetic selection toolbar screenshots for review
+        if: "!cancelled() && github.job == 'browser1' && github.event_name == 'pull_request'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: quote-views
+          path: console/e2e/.results/*/quote-*.png
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
@@ -187,7 +213,7 @@ jobs:
         shell: pwsh
         run: |
           . ./scripts/ci-windows-test.ps1
-          npm test -- tests/executor-status-registry.test.ts tests/executor-repair.test.ts tests/executor-repair-rework.test.ts tests/executor-m04-gaps.test.ts tests/executor-recovery.test.ts tests/source-classification.test.ts tests/shared-contracts.test.ts tests/executor-resume.test.ts tests/node-executors.test.ts tests/thread-worktree.test.ts tests/worktree-lock-atomicity.test.ts
+          npm test -- tests/context-delivery.test.ts tests/snapshot-reuse.test.ts tests/wiki-dispatch.test.ts tests/executor-status-registry.test.ts tests/executor-repair.test.ts tests/executor-repair-rework.test.ts tests/executor-m04-gaps.test.ts tests/executor-recovery.test.ts tests/source-classification.test.ts tests/shared-contracts.test.ts tests/executor-resume.test.ts tests/node-executors.test.ts tests/thread-worktree.test.ts tests/worktree-lock-atomicity.test.ts
 
   desktop-rust:
     name: Desktop Rust Tests

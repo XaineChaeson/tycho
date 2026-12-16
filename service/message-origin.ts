@@ -19,6 +19,7 @@ import { InputError } from './errors.ts';
 import type { Ctx, Ledger, MachineRecord, TaskRow } from './ledger.ts';
 import type { Db } from './db.ts';
 import type { InputRow, MessageRow } from './messages.ts';
+import { routedRequests } from './lead-route.ts';
 
 export { renderWorkerInputOriginLine };
 
@@ -199,7 +200,7 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
       case 'ready':
         lines.push(`- 对应本机节点：machine_id="${resolved.machine_id}"，machine_uid="${resolved.machine_uid}"（在线且已授权本项目）`);
         lines.push(
-          `- 派发规则：仅当本条消息明确指代“本机/这台电脑”且未指定其他目标机器或算力池时，调用 create_task 传 run_on_origin=true（不填其他机器或池），由服务端按可信上下文校验并固定 machine_id="${resolved.machine_id}"（machine_uid="${resolved.machine_uid}"）。若消息已显式指定其他机器/算力池（如 @machine 或机器名），显式目标始终优先。本来源绝不覆盖同一话题中其他消息的来源。`,
+          `- 派发规则：显式机器或池优先。仅本条指定“本机/这台电脑”且未另选目标时，create_task 传 run_on_origin=true，不填机器或池。服务端复核上述登记，禁止回退或套用其他消息来源。`,
         );
         break;
       case 'console_only':
@@ -314,8 +315,8 @@ export function enforceOriginExecutionTarget(
 // explicit machine_id/pool_id always wins; `runOnOrigin` resolves strictly from trusted `ctx`
 // (never model-claimed origin or text keyword guessing) and refuses without default fallback.
 export function resolveCreateTaskTarget(
-  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient' | 'readMessageOrigins'>,
-  ctx: Pick<Ctx, 'messageId' | 'messageIds'>,
+  ledger: Pick<Ledger, 'listMachines' | 'machineRange' | 'machineAllowedInRange' | 'getDesktopClient' | 'readMessageOrigins' | 'getMessage'>,
+  ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { dispatch?: { routedId?: string; lead: string | null } },
   projectId: string,
   input: {
     machineId?: string;
@@ -336,6 +337,14 @@ export function resolveCreateTaskTarget(
   }
   if (input.runOnOrigin) {
     const { origin, messageId } = forwardedOriginProof(ledger, ctx);
+    if (messageId && origin?.kind === 'desktop') {
+      const m = ledger.getMessage(messageId);
+      const lead = ctx.dispatch?.routedId ? null : ctx.dispatch?.lead ?? null;
+      if (m.project_id !== projectId || (m.lead_id ?? null) !== lead || m.direction !== 'in' ||
+          m.channel !== 'console' || !m.origin_json || (ctx.messageId && ctx.messageIds && !ctx.messageIds.includes(ctx.messageId))) {
+        throw new InputError('本机来源不属于当前项目和负责人，禁止回退');
+      }
+    }
     const check = enforceOriginExecutionTarget(
       origin,
       projectId,
@@ -369,9 +378,11 @@ export function requireOriginDispatch(
   if (id == null) return;
   // The compatibility reader may recover display data from an old audit entry.
   // Execution requires the original, project-scoped receipt itself.
-  const message = db.get<{ origin_json: string }>(`SELECT origin_json FROM message WHERE id = ? AND direction = 'in'
+  const message = db.get<{ origin_json: string; lead_id: string | null }>(`SELECT origin_json, lead_id FROM message WHERE id = ? AND direction = 'in'
     AND channel = 'console' AND project_id = ? AND json_valid(origin_json)`, id, task.project_id);
-  const origin = message && parseVerifiedOriginSnapshot(JSON.parse(message.origin_json));
+  const scoped = message && (message.lead_id === task.lead_id ||
+    (task.lead_id && message.lead_id === null && routedRequests(db, task.id, task.lead_id, true).some(m => m.id === id)));
+  const origin = scoped ? parseVerifiedOriginSnapshot(JSON.parse(message.origin_json)) : undefined;
   const check = enforceOriginExecutionTarget(origin, task.project_id, { ownerIntentRunOnOrigin: true }, { ledger, isMachineConnected });
   if (!check.ok) {
     if (check.state === 'offline') throw new InputError(check.message);
@@ -420,10 +431,15 @@ function shouldRenderOriginBlock(resolved: ResolvedMessageOrigin, text?: string)
 }
 
 export function renderMessageOriginSectionFor(
-  message: Pick<MessageRow, 'id' | 'channel' | 'created_at' | 'project_id'> & { text?: string },
-  deps: OriginResolverDeps,
+  message: Pick<MessageRow, 'id' | 'channel' | 'created_at' | 'project_id' | 'lead_id'> & { text?: string },
+  deps: OriginResolverDeps & { ledger: Pick<Ledger, 'routedOwnerId'> },
+  batched = false,
 ): string | null {
-  const snapshot = deps.ledger.readMessageOrigins([message.id]).get(message.id) ?? fallbackOriginForRow(message);
+  if (message.channel === 'internal' && batched) return null;
+  const source = message.channel === 'internal' && message.project_id && message.lead_id
+    ? deps.ledger.routedOwnerId(message.project_id, message.lead_id, message.id) : undefined;
+  const id = source ?? message.id;
+  const snapshot = deps.ledger.readMessageOrigins([id]).get(id) ?? fallbackOriginForRow(message);
   const resolved = resolveOriginForProject(snapshot, message.project_id, deps);
   if (!shouldRenderOriginBlock(resolved, message.text)) return null;
   return renderOriginPromptBlock(resolved);
@@ -520,12 +536,13 @@ export function forwardedOriginOf(
 
 function forwardedOriginProof(
   ledger: Pick<Ledger, 'readMessageOrigins'>,
-  ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { triggerMessageId?: string },
+  ctx: Pick<Ctx, 'messageId' | 'messageIds'> & { triggerMessageId?: string; dispatch?: { routedId?: string } },
 ): { origin?: VerifiedOriginSnapshot; messageId?: string } {
-  if (ctx.triggerMessageId) {
-    const triggered = ledger.readMessageOrigins([ctx.triggerMessageId]).get(ctx.triggerMessageId);
+  const source = ctx.dispatch?.routedId ?? ctx.triggerMessageId;
+  if (source) {
+    const triggered = ledger.readMessageOrigins([source]).get(source);
     return {
-      messageId: ctx.triggerMessageId,
+      messageId: source,
       origin: triggered
         ? { ...triggered, via: 'router' }
         : { kind: 'unknown', channel: 'console', captured_at: new Date().toISOString(), via: 'router' },

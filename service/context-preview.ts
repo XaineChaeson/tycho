@@ -8,6 +8,8 @@ import type { HttpOptions } from './http.ts';
 import { HttpError } from './http-response.ts';
 import { skillNativeSync } from './project-knowledge.ts';
 import { redactRecoveryText } from './router-call-text.ts';
+import { renderMessageOriginSectionFor } from './message-origin.ts';
+import { fitCatalog } from './catalog-delivery.ts';
 import { routerKnowledgeMaterial, routerMaterial } from './router-material.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { isSubscription } from './router-subscriptions.ts';
@@ -41,7 +43,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   const project = ledger.getProject(projectId);
   const role = query.get('role') ?? 'lead';
   if (role !== 'router' && role !== 'lead' && role !== 'worker') throw new HttpError(400, '角色只能选总控、分管或执行者');
-  const leadId = role === 'worker' ? null : query.get('lead_id');
+  const leadId = query.get('lead_id');
   const requestedMachine = query.get('machine_id');
   const requestedExecutor = query.get('executor');
   if (requestedExecutor !== null && !Object.hasOwn(ADAPTERS, requestedExecutor)) throw new HttpError(400, '没有这个执行器');
@@ -113,6 +115,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     blocks.push({ id, label, bytes, tokens: estimateContextTokens(bytes) });
     legacy.push(text);
   }
+  const delivery: Record<string, unknown> = { projection: 'owner', excludes: ['request_body', 'attachments', 'native_context'] };
   let limit: number;
   let budgetedBytes: number;
   if (role !== 'worker') {
@@ -130,13 +133,30 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     });
     legacyBlock('wiki_resident', labels.resident_wiki, knowledge.residentText);
     legacyBlock('wiki_catalog', 'Wiki 目录与技能目录', knowledge.catalog);
-    append('charter', routerPromptForLocale(leadId) + '\n\n');
+    const names = options.tools.namesFor?.(scope) ?? options.tools.list(scope).map(tool => tool.name);
+    const system = routerPromptForLocale(leadId, scopePlacement.local_access, undefined, names);
+    append('charter', system);
     const materialPieces: Piece[] = [];
     const material = routerMaterial(ledger, projectId, limit, { leadId, knowledge, catalogTriggerMaxChars, hide: hideKnown,
       openRequestsPage: settings.get('router.openRequestsPage'), recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
       onPiece: (kind, text) => materialPieces.push({ kind, text }),
     });
     budgetedBytes = Buffer.byteLength(material.text);
+    const fit = material.catalogFit;
+    const catalogText = materialPieces.find(p => p.kind === 'wiki_catalog')?.text.slice(1) ?? '';
+    const next = ledger.peekNextMessage(projectId, leadId);
+    const origin = next && next.project_id === projectId && (next.lead_id ?? null) === leadId
+      ? renderMessageOriginSectionFor(next, { ledger, isMachineConnected: id => nodes.connected(id) }) : null;
+    const node = placement?.mode === 'machine';
+    const cold = Buffer.byteLength(system) + budgetedBytes + (node ? 2 : 0);
+    Object.assign(delivery, { access: scopePlacement.local_access, catalog_mode: fit?.mode,
+      catalog_bytes: Buffer.byteLength(knowledge.catalog), catalog_sent_bytes: Buffer.byteLength(catalogText),
+      deferred_pages: fit?.mode === 'full' ? 0 : pages.filter(p => p.mode !== 'resident').length,
+      cold_bytes: cold, rebuild_bytes: cold, unchanged_resume_bytes: node ? Buffer.byteLength(system) : 0,
+      boot_resume_bytes: Buffer.byteLength(system), system_bytes: Buffer.byteLength(system),
+      missing_baseline_prefix_bytes: knowledge.catalog ? Buffer.byteLength(fitCatalog(knowledge, limit - 7).text) + (node ? 6 : 7) : 0,
+      next_device: origin ? clean(origin) : null, next_device_bytes: origin ? Buffer.byteLength(origin) + 2 : 0,
+      tool_table_bytes: Buffer.byteLength(JSON.stringify(options.tools.list(scope))) });
     let offset = 0;
     for (const piece of materialPieces) {
       const text = material.text.slice(offset, offset + piece.text.length);
@@ -150,11 +170,11 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
             reason: '本轮可用 read_skill 按版本读取技能及引用的操作卡。' });
         }
       } else append(piece.kind, text);
-      if (piece.kind === 'resident_wiki' || piece.kind === 'wiki_catalog') {
+      if (piece.kind === 'resident_wiki' || (piece.kind === 'wiki_catalog' && fit?.mode === 'full')) {
         for (const page of pages.filter(p => (p.mode === 'resident') === (piece.kind === 'resident_wiki'))) describePage(page);
       }
     }
-    for (const name of options.tools.namesFor?.(scope) ?? options.tools.list(scope).map(tool => tool.name)) {
+    for (const name of names) {
       items.tools_and_runtime.push({ name, group: TOOL_DECLARATIONS[name]?.actionKind });
     }
   } else {
@@ -167,11 +187,14 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       { file: 'AGENTS.md', reason: '执行器按实际工作目录发现仓库指令。' });
     if (machine) {
       const { wiki, skills, entries, report, local } = await workerMaterial(ledger, {
-        projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: [],
+        projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: lead?.wiki_prefixes ?? [],
         verifiedDelivery: nodes.reportedCapabilities?.(machine.id).worker_skill_delivery === 1,
         managed: query.get('machine_login') !== 'true', preview: true,
       }, limits, () => nodes.reportedSkills?.(machine.id));
       if (!wiki || !ledger.composerMachines(projectId).some(m => m.uid === machine.uid)) throw new HttpError(404, '项目未授权这台机器');
+      Object.assign(delivery, { wiki_mcp_planned: wiki.mcp, wiki_snapshot_files: wiki.files.length,
+        wiki_snapshot_bytes: wiki.files.reduce((n, f) => n + Buffer.byteLength(f.text), Buffer.byteLength(wiki.index ?? '')),
+        phase: 'cold', resume: '续接按上轮冻结知识核对，补充指令和变更说明在 followup.md。' });
       const projection = wiki.projection!;
       projection.pages.forEach(describePage);
       if (wiki.sections || skills.sections) append('charter', '\n\n');
@@ -208,7 +231,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       items.tools_and_runtime.push({ executor, instructions: instructionsOf(executor, '', version),
         memory: memoryOf(executor, ADAPTERS[executor]!.memory, false, version) });
     }
-    items.tools_and_runtime.push({ name: 'tycho-wiki', description: wikiMcpInstructions(),
+    if (delivery.wiki_mcp_planned) items.tools_and_runtime.push({ name: 'tycho-wiki', description: wikiMcpInstructions(),
       reason: 'Wiki MCP 在支持它的执行器上随轮次挂载，具体授权随派发冻结。' });
   }
   let offset = 0;
@@ -222,7 +245,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   const layers = (Object.keys(labels) as Kind[]).filter(k => role === 'worker' || k !== 'task_brief').map(kind => {
     const text = pieces.filter(p => p.kind === kind).map(p => p.text).join('');
     const size = Buffer.byteLength(text);
-    return { kind, label: labels[kind], ...(kind === 'wiki_catalog' ? { description: '目录供按需查阅。可通过已挂载的 search_wiki 检索、read_wiki 读取正文。' } : {}),
+    return { kind, label: labels[kind], ...(kind === 'wiki_catalog' ? { description: role === 'worker' && !delivery.wiki_mcp_planned ? '未安排 Wiki 工具。仅可读简报和本轮所附文件。' : '目录供按需查阅。可通过已挂载的 search_wiki 检索、read_wiki 读取正文。' } : {}),
       preview_text: text, items: cleanMetadata(items[kind]), chars: chars(text), bytes: size,
       est_tokens: estimateContextTokens(size), pct: bytes ? 100 * size / bytes : 0 };
   });
@@ -236,7 +259,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     perspective: { role: role === 'router' ? 'lead' : role, machine_id: machine?.id ?? null, machine_label: machine ? clean(machine.note || machine.host) : null,
       placement: requestedMachine !== null ? 'requested' : role === 'worker' ? (machine ? 'machine' : 'unavailable') : placement?.mode ?? 'host',
       executor, available_machines: cleanMetadata(available), available_executors: EXECUTOR_IDS.filter(id => (role === 'worker' || ADAPTERS[id]!.canRoute) && (!machine?.scope?.executors || machine.scope.executors.includes(id))).map(id => ({ id, installed: statuses?.find(s => s.executor === id)?.installed ?? null })) },
-    budget, summary: budget, layers, assembled_prompt_preview: assembled, sections,
+    delivery, budget, summary: budget, layers, assembled_prompt_preview: assembled, sections,
     limit_bytes: limit, limit_label: role === 'worker' ? 'wiki.briefLimitKb' : 'router.materialKb', blocks, diagnostics: cleanMetadata(diagnostics), native_sync: cleanMetadata(native_sync), text,
     total: { bytes: legacyBytes, tokens: estimateContextTokens(legacyBytes), over_limit: legacyBytes > limit } };
 }

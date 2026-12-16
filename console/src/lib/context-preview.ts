@@ -30,6 +30,11 @@ export type PreviewLayer = LayerItems & {label: string; preview_text: string; by
 export type PreviewKind = PreviewLayer['kind'];
 export interface AssembledContext extends ContextPreview {
   project: {name: string; lead_name: string | null};
+  delivery?: {
+    cold_bytes?: number; unchanged_resume_bytes?: number; next_device_bytes?: number; deferred_pages?: number;
+    catalog_mode?: 'full' | 'partial' | 'none' | 'empty'; catalog_bytes?: number; catalog_sent_bytes?: number;
+    access?: 'readonly' | 'controller'; wiki_mcp_planned?: boolean; wiki_snapshot_files?: number;
+  };
   perspective: {
     machine_label: string | null;
     placement: string;

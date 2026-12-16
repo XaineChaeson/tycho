@@ -44,6 +44,21 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
   }
 
   return {
+    // Read only owners of the bounded poll page. A renamed or re-enrolled node cannot
+    // inherit observations from another registration with the same display name.
+    storageOwners(ids: readonly string[], project: string, lead: string | null, machine: string, node: string) {
+      type Owner = { id: string; task: string; state: string; closed_at: string | null; thread_pinned: number;
+        thread_archived_at: string | null; active: number; standalone: number; dropped: string | null };
+      return db.all<Owner>(`SELECT r.id, t.id AS task, t.state, t.closed_at, t.thread_pinned, t.thread_archived_at,
+          EXISTS(SELECT 1 FROM run WHERE task_id=t.id AND state!='ended') AS active,
+          (t.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM task WHERE parent_id=t.id)
+            AND NOT EXISTS(SELECT 1 FROM approval WHERE task_id=t.id AND state='open')) AS standalone,
+          r.code_dropped_at AS dropped
+        FROM run r JOIN task t ON t.id=r.task_id
+        WHERE r.id IN (SELECT value FROM json_each(?)) AND t.project_id=? AND (? IS NULL OR t.lead_id=?)
+          AND r.machine_id=? AND r.node_id=?`, JSON.stringify(ids), project, lead, lead, machine, node);
+    },
+
     activeRunsOnLogin(loginId: string): number {
       return db.get<{ n: number }>(
         `SELECT COUNT(*) AS n FROM run WHERE state != 'ended' AND login_id = ?`,

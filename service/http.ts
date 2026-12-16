@@ -1,4 +1,4 @@
-import { backupSpace } from './backup-space.ts';
+import { storagePreview } from './fleet-storage.ts';
 import { machineOutputView } from './node-space.ts';
 import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
@@ -41,6 +41,7 @@ import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, WORK_GROUPS, workGroup } from '../shared/labels.ts';
 import { grantsOf } from '../shared/grants.ts';
+import { authorizedSnapshot } from './snapshot-delivery.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -4019,17 +4020,16 @@ export function createHttp(options: HttpOptions) {
   // The snapshot travels to the machine, not from it: it fetches the files and reports
   // what it wrote (nodes.md §3, §6's last line). Where the round's code comes from is one
   // of those files (`source.json`); nothing binary travels beside them.
-  function nodeSnapshot({ response, params, node }: Asked & { node: MachineRecord }): void {
+  function nodeSnapshot({ request, response, params, node }: Asked & { node: MachineRecord }): void {
     requireNodeSteady();
     const runId = params[0]!;
     const held = ledger.getRun(runId);
-    if (!held) throw new InputError(`没有这一轮：${runId}`);
     if (!isThisMachine(held, node)) throw new HttpError(403, '这一轮不在这台机器上');
     const issue = nodeFetchIssue(held, node.id);
     if (issue) throw new HttpError(409, issue);
     const snapshot = options.roundSnapshot(runId);
     if (!snapshot) throw new InputError(`这一轮 ${runId} 没有可下的快照`);
-    sendJson(response, 200, { protocol: NODE_PROTOCOL, ...snapshot });
+    sendJson(response, 200, { protocol: NODE_PROTOCOL, ...authorizedSnapshot(ledger, held, node, snapshot, request.headers['x-tycho-reuse']?.toString()) });
   }
 
   // Only a project round whose code source is a repository on github.com receives the
@@ -4084,7 +4084,7 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return null;
     }
-    if (isExternalSnapshot(snapshot)) return null;
+    if (isExternalSnapshot(snapshot) || snapshot.wiki?.mcp === false) return null;
     const readOnly = task.review_of_json !== null;
     return {
       projectId: task.project_id,
@@ -5062,8 +5062,8 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { confirmed: true });
       },
     },
-    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response }) => {
-      const view = await backupSpace(options.releases.dataDir, options.settings.get('backup.dir'), options.releases.intent()?.handoff?.backup?.file);
+    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response, url }) => {
+      const view = await storagePreview(options, url.searchParams.get('project'));
       sendJson(response, 200, view);
     } },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },

@@ -11,6 +11,8 @@
 //   - the poll's cursor being dropped or a response that finished writing being read as a
 //     connection that went away — either one makes the host hand over commands the machine
 //     already has, and the round stalls behind a re-sent one.
+import './guard.ts';
+import { snapshotCache } from '../runner/snapshot-transfer.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -159,6 +161,22 @@ test('快照只给这一轮所在的那台机器，取到的就是发出去的�
   assert.equal(answer.run_dir, `.tycho/tasks/${b.taskId}/runs/${run.id}`);
   assert.ok(answer.files.some((file) => file.path === 'brief.md' && file.text.includes('节点跑一轮')));
 
+  const load = snapshotCache();
+  const hits: number[] = [];
+  const fetchRound = () => load(b.taskId, async offer => {
+    const response = await fetch(`${b.base}/api/node/runs/${run.id}/snapshot`, {
+      headers: { Authorization: `Bearer ${b.token}`, 'X-Tycho-Reuse': offer ?? '' },
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    const pack = await response.json() as typeof answer;
+    hits.push(pack.files.filter(file => 'reuse' in file).length);
+    return pack;
+  });
+  assert.deepEqual((await fetchRound()).files, answer.files);
+  assert.deepEqual((await fetchRound()).files, answer.files);
+  assert.equal(hits[0], 0);
+  assert.ok(hits[1]! > 0);
+
   // Another machine's token is not this round's: the Run was created on one machine.
   const stranger = b.host.nodes.register({ node_id: 'dddddddddddddddd', name: 'stranger', platform: 'test', hostname: 'stranger.local' });
   const strangerMachine = b.host.nodes.approve(stranger.code, USER)!;
@@ -170,6 +188,7 @@ test('快照只给这一轮所在的那台机器，取到的就是发出去的�
   // A revoked machine reads nothing at all.
   b.host.ledger.deleteMachine(b.machine.id, USER, { confirmed: true });
   const revoked = await nodeGet(b.base, b.token, `/api/node/runs/${run.id}/snapshot`);
+  await assert.rejects(fetchRound(), /401|403/);
   assert.equal(revoked.status, 401);
 });
 

@@ -13,6 +13,14 @@ Revisions with `scripts/browser-preflight.ts` stop Console E2E and site browser 
 
 Use Ego Lite in a separate task space for local web checks. Close only pages you opened. Use CUA Driver only for native controls or steps the web interface cannot complete. Stop on keychain, credential or permission prompts. Report missing tools and untested steps. Avoid downloads and personal profiles. Test a specific browser only when the user explicitly requests it for this run.
 
+## A task is on hold despite a completion receipt
+
+Check the original run’s exit code, receipt and adoption decision separately. Codex prints `Reading additional input from stdin...` when reading input. If that is the only message, the reason for a nonzero exit is unknown. A turn ending and a complete output capture alone cannot establish success.
+
+- After a normal exit with an adopted completion receipt, an ordinary task awaits acceptance or continues with queued input.
+- If the process exits with a nonzero code and reports done, failed or waiting, the task stays on hold. Use the commit and file references to investigate. The receipt does not authorize acceptance or an automatic retry, even with a queued follow-up. An independent review can switch logins after a quota or authentication failure and continue on the same frozen artifacts. Its earlier verdict has no effect.
+- If the machine has yet to confirm the original run, wait for reconciliation after reconnect. If incomplete output put the task on hold, preserve the evidence and check pushed commits, PR status and other external actions. Resume the original task only after identifying the remaining work.
+
 <span id="step-host"></span>
 
 ## The host or its lead stopped
@@ -31,6 +39,18 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 Under Accounts & Machines → Machine nodes, select **Show first** to reach the first warning. Expand the capacity line for the sample time, reservation and volumes. Leads can use `list_machines` for machines their project may use.
 
+Ask your lead “Which files take up space on each machine, and what must we keep?” The lead calls `list_machines` with `{"storage_preview":true}` for tasks within the current project and lead scope. Nodes start at most one background survey per minute. Check each machine’s observation time (`at`) and status first. Offline machines, missing reports, future timestamps and samples over two minutes old provide no current estimate. Partial surveys show observations without totals. If a poll arrives late or repeats a sequence number in the same node session, the host keeps the newer output capacity and withholds the storage preview until a fresh report arrives.
+
+| Finding | What to check |
+| --- | --- |
+| `retain` | Keep active work, recovery snapshots, deliverables awaiting confirmation and old output. |
+| `candidate` | Only caches of accepted, standalone tasks past retention with archived threads and clear process and output checks qualify. The existing retention process rechecks eligibility. |
+| `unknown` | Old checkouts, managed worktrees, shared links and unresolved dependencies may still matter. Names and age cannot establish safety. |
+
+Even an empty output pool reserves space. When a full inventory confirms that only the root record and completed release records for this node remain, they still count against capacity and eligible caches can appear. A partial transfer, undelivered legacy output, a reservation from another registration or missing evidence prevents a candidate estimate. Older nodes without inventory evidence and files with unknown allocation also leave the estimate unknown.
+
+Signed-in owners can use `GET /api/backup/space?project=PROJECT_ID` to compare project machines with daily backups, upgrade copies, rollback references and migration safeguards on the Host. These service-wide backup details stay out of the lead tool. Volume numbers apply to one machine and sample. Hard links count once per volume. Compare logical `bytes` with `allocated` blocks, which may be unknown on Windows. Machines can share storage. Never add machine reports, Host totals and output budgets together. Candidate allocation (`candidate_allocated`) cannot guarantee a space saving. A `null` value means unknown. The preview never removes files.
+
 In the offline demo, compare the GPU machine’s low disk space with the Mac’s exhausted output budget. The readings are simulated.
 
 - With 68 MiB available on the output disk and 113 MiB reserved per round, check the disk or switch machines even if the output budget covers six rounds. Existing reservations may consume further space. Available bytes exclude system reserves. Zero free inodes prevents file creation.
@@ -46,7 +66,7 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
-An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Only a valid report with zero available runs indicates insufficient space for one reservation. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
+An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Zero on a valid report refers to the default reservation. A light run may still fit with a shorter diagnostic tail. For local starts, also check the host log for low memory warnings and recovery. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
 
 For a node upgrade wait, compare each machine’s report with the host version. Check missing reports on the original node. If command receipt or independent supervision is unverified, keep the run directory, check the original receipt and wait for the run to finish. Do not resend while delivery is uncertain. If automatic updates are off or failed, verify the installation and release package. Refreshing reads the report only. If registration or access changed, return to the task. Confirm dispatch separately after versions match.
 

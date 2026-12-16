@@ -73,6 +73,8 @@ export function machineOutputView(ledger: Pick<Ledger, 'runOutputCaptureMeta'>, 
   }).length;
   const problems = spaceProblems(connected, report.capacity, Date.now());
   const capacity = { ...report.capacity };
+  delete capacity.sample;
+  delete capacity.inventory;
   if (capacity.issue) capacity.issue = problems[0];
   const invalidFile = problems.includes('json') ? corruptOutputFile(report.capacity.issue) : undefined;
   return { capacity, unknown_sources, problems, ...(invalidFile && { invalidFile }) };

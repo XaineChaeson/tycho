@@ -19,6 +19,7 @@ const fixture = (worker: boolean, executor: string | null) => {
       ? [{ slug: 'review', name: '复核手册', exposure: 'round_snapshot', effective_mode: 'snapshot_file', source_name: '技能仓库', snapshot_bytes: 343 }] : [] },
   ];
   return { project: {name:'研究助手'}, role: worker ? 'worker' : 'router', perspective: perspectives(worker ? 'desk' : null, executor ?? 'codex'),
+    delivery: worker ? {wiki_mcp_planned:false, wiki_snapshot_files:1} : {cold_bytes:23, unchanged_resume_bytes:0, deferred_pages:12},
     budget: { total_chars: 8, total_bytes: 23, budget_bytes: 512, budgeted_bytes: 12, est_tokens: 8, used_ratio: 12 / 512 },
     layers, assembled_prompt_preview: raw, sections: [
       { kind: 'charter', label: '身份与职责', start_char: 0, end_char: 4 },
@@ -38,6 +39,7 @@ test('reads real layer sizes, retains Unicode boundaries, copies only the exact 
   });
   const reader = await screen.findByRole('button', {name: '完整组装 Prompt 原文'});
   expect(screen.getByRole('link', {name: '值班记录'})).toHaveAttribute('href', expect.stringContaining('commit=aa123456'));
+  expect(screen.getByText(/12 页按需读取/)).toBeInTheDocument();
   await user.click(reader);
   const sheet = await screen.findByRole('dialog', {name: '完整组装 Prompt 原文'});
   expect(within(sheet).getByText('规则🌙')).toBeInTheDocument();
@@ -50,6 +52,7 @@ test('reads real layer sizes, retains Unicode boundaries, copies only the exact 
   const select = await screen.findByRole('combobox', {name: '执行器'});
   await user.selectOptions(select, 'gemini');
   await waitFor(() => expect(reads.some(p => p.includes('role=worker') && p.includes('executor=gemini'))).toBe(true));
+  expect(await screen.findByText(/未安排 Wiki 工具/)).toBeInTheDocument();
   expect(await screen.findByText('复核手册')).toBeInTheDocument();
   expect(screen.getByText(/343 B/)).toBeInTheDocument();
 });
