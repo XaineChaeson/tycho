@@ -14,6 +14,8 @@ import type { AccountsAndMachines, Approval, ConfigProposalsPage, Conversation, 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
 export const PAGE = 'page';
+export const desktopDeviceKey = ['desktop-device'] as const;
+export const desktopDevicesListKey = ['desktop-devices'] as const;
 
 export const tasksQuery = {
   queryKey: ['tasks'],

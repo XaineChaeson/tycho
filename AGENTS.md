@@ -31,7 +31,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- [项目列表](docs/design/maintenance-contracts.md#组合交付细则)单次共读机器与登录，逐项目核权，侧栏不读机器。团队按人计负载，路由授权现读，显式映射。项目更新含 leads，前台首帧直刷，合并在途回读。共享刷新按范围替换活跃无缓存首读，含设备状态与列表。负责人与工具共用 router-binding.ts、resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实无副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。
+- [项目列表](docs/design/maintenance-contracts.md#组合交付细则)单次共读机器与登录，逐项目核权，侧栏不读机器。团队按人计负载，路由授权现读，显式映射。项目更新含 leads，前台首帧直刷，合并在途回读。共享刷新按范围替换活跃无缓存首读。设备状态与列表也响应桌面单独撤销，同轮按查询合并。负责人与工具共用 router-binding.ts、resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实无副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检核到修订号。企微用仓内 `channels/ws-client.ts` 长连。网关握手头区分大小写，Node 内置 WebSocket 不通。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
