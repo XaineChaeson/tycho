@@ -9,6 +9,7 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { once as onceEvent } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -279,25 +280,30 @@ test('an abnormally exiting worker fails only its own call, and the next call bu
   seedVault(f, vaultId, PAGES);
   const request = requestOf(f, vaultId, getActiveLocale());
   const runner = createWikiPatrolRunner();
-  t.after(() => runner.dispose());
-
+  // A synthetic exit drops the worker from the runner's active set while it can still open SQLite.
+  const spawned: Worker[] = [];
   const once = Worker.prototype.once;
-  let crashed = false;
   t.mock.method(Worker.prototype, 'once', function (this: Worker, event: string, listener: (...args: unknown[]) => void) {
-    const registered = once.call(this, event, listener);
-    // The first worker dies the way a killed thread does: an exit with no answer at all.
-    if (event === 'exit' && !crashed) {
-      crashed = true;
-      this.emit('exit', 1);
-    }
-    return registered;
+    if (event === 'message') spawned.push(this);
+    return once.call(this, event, listener);
   });
-  await assert.rejects(runner.runFromReadonlyDb(request), /wiki patrol scan failed/);
-  t.mock.restoreAll();
+  try {
+    const failed = assert.rejects(runner.runFromReadonlyDb(request), /wiki patrol scan failed/);
+    const first = spawned[0]!;
+    await onceEvent(first, 'online');
+    assert.equal(await first.terminate(), 1);
+    await failed;
+    assert.equal(first.threadId, -1, 'failed call must not leave a live worker behind');
 
-  const next = await runner.runFromReadonlyDb(request);
-  assert.equal(next.stats.scanned_pages, PAGES.length);
-  assert.deepStrictEqual(next.issues, analyseWiki(snapshotOf(vaultId, PAGES, getActiveLocale())).issues);
+    const next = await runner.runFromReadonlyDb(request);
+    assert.equal(spawned.length, 2);
+    assert.notEqual(spawned[1], first);
+    assert.equal(spawned[1]!.threadId, -1);
+    assert.equal(next.stats.scanned_pages, PAGES.length);
+    assert.deepStrictEqual(next.issues, analyseWiki(snapshotOf(vaultId, PAGES, getActiveLocale())).issues);
+  } finally {
+    await runner.dispose();
+  }
 });
 
 test('a patrol answers only for the index it was asked about', async (t) => {

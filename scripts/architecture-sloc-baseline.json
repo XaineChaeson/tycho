@@ -15,7 +15,7 @@
   "service/ledger-policy-store.ts": 1092,
   "service/ledger-policy.ts": 1112,
   "service/ledger.ts": 8487,
-  "service/main.ts": 1866,
+  "service/main.ts": 1863,
   "service/messages.ts": 1144,
   "service/nodes.ts": 1293,
   "service/pushes.ts": 987,

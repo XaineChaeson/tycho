@@ -10,7 +10,7 @@ import { ADAPTERS } from '../adapters/all.ts';
 import { isRouterExecutor } from '../adapters/access.ts';
 import { registry } from '../adapters/registry.ts';
 import { classifyBlockingLayer } from '../shared/dispatch-diagnostics.ts';
-import type { RecoveryIntent } from '../shared/executor-updates.ts';
+import type { ExecutorUpdateJobView, RecoveryIntent } from '../shared/executor-updates.ts';
 import { classifyTaskWaitCategory, type TaskWaitCategory } from '../shared/task-semantics.ts';
 import type { NodeExecutorReport, NodeExecutorStatus } from '../shared/node-protocol.ts';
 import type { HeldTaskClassificationFacts, RepairStore } from './executor-repair-store.ts';
@@ -485,6 +485,7 @@ export function recoverHeldTasksOnRecheck(options: {
   ledger: RecoveryEligibilityLedger & Pick<Ledger, 'getMachine' | 'resumeTask' | 'transaction' | 'repairStore' | 'executorUpdateJobs'>;
   machineId: string;
   report: NodeExecutorReport;
+  settlement?: Pick<ExecutorUpdateJobView, 'id' | 'attempt_id'>;
   ctx?: Ctx;
 }): { recovered: string[] } {
   const { ledger, machineId, report } = options;
@@ -507,6 +508,8 @@ export function recoverHeldTasksOnRecheck(options: {
     const recovered: string[] = [];
 
     for (const intent of intents) {
+      if (options.settlement && (intent.attempt_id !== options.settlement.id
+        || jobs.get(intent.attempt_id)?.attempt_id !== options.settlement.attempt_id)) continue;
       if (intent.auto_recover_on_recheck !== true || intent.blocked_layer !== 'executor_env_error') continue;
       if (intent.machine_uid !== machine.uid || intent.node_id !== machine.nodeId) continue;
       const status = statusByExecutor.get(intent.executor);
