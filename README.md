@@ -66,6 +66,8 @@ Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also 
 
 In chat replies, use `\(x_t\)` for inline math and put `\[x_t^2\]` on its own line for display math. Plain `[x_t]` stays text. Send `Retry formula` in the offline demo’s load test chat to see a formula take shape as the reply arrives.
 
+In `这是典型的**条件排序（Conditional Sort）**应用。`, the Chinese term and its English translation stay bold as the reply arrives. No extra space is needed. Quoting the reply keeps the original Markdown.
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:

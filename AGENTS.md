@@ -80,15 +80,15 @@
 
 同任务换布局保留补充框、选区、焦点及发送状态。关闭选模或执行过程不从新控件抢焦。同对话消息预览取末选附件，加载提示不占位，保留读屏、阅读位置及回焦。聊天图片复用附件输入，轨迹与回复左对齐，展开有序过程不重复平铺草稿。补全与发送共用项目机器范围及绑定规则。历史 Wiki 按授权提交读取。
 
-正文公式须成对，保留原文和 KaTeX 安全限制。
+右圆括号与汉字间双星可闭合。公式成对，保留原文及 KaTeX 安全限制。
 
 ## 软件与文档同 PR
 
-改用户操作或契约须同步两份根 README 及 `site/src/content/docs/{zh,en}/` 对应页。控制台选教程、指南、机制解释或双语首页，控制面选指南、解释或参考，安装部署选上手、远程接入、运维或 CLI。双语源码参考可共用生成器。路由、部署入口分别同步 `docs/design/console.md`、`docs/deploy.md`。配图取自隔离发行版控制台。
+改操作或契约须同步根 README 双语版及 `site/src/content/docs/{zh,en}/` 对应页。控制台选教程、指南、解释或首页，控制面选指南、解释或参考，安装部署选上手、远程接入、运维或 CLI。双语参考可共用生成器。路由、部署入口分别同步 `docs/design/console.md`、`docs/deploy.md`。配图取自隔离发行版控制台。
 
-跑 `DOCS_PR_BASE=origin/main npm run docs:check`。站点、控制台锁文件独立。`npm run docs:site` 生成 `site/dist/`，隔离 CI 以 `npm --prefix site run check` 核真实子路径，同流程预览或发布已验成品。旧书签见 `site/legacy-bookmarks.json`，运行包沿用原白名单。
+跑 `DOCS_PR_BASE=origin/main npm run docs:check`。站点、控制台各用独立锁。`npm run docs:site` 生成 `site/dist/`，隔离 CI 用 `npm --prefix site run check` 核真实子路径，再预览或发布该成品。旧书签见 `site/legacy-bookmarks.json`，运行包沿用白名单。
 
-[站点维护](CONTRIBUTING.md)要求现行说明可用，旧证据限标版历史段。
+[站点维护](CONTRIBUTING.md)须保证说明可用，旧证据仅入标版历史。
 
 适配器以 `manualResumePrefix` 声明续接前缀，任务详情按原机及会话可续状态展示。
 
