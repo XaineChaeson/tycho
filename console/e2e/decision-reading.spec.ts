@@ -1,10 +1,28 @@
 // A settled decision must stay readable when the same ledger record moves between readers.
+// A remounted preview can have a different control and body while the page settles.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
+
+function readPreview(toggle: Locator) {
+  return toggle.evaluate(button => {
+    // useId belongs to this mount. Resolve the relation and measure in one DOM read.
+    const id = button.getAttribute('aria-controls');
+    const body = id && button.ownerDocument.getElementById(id);
+    if (!button.isConnected || !body) throw new Error('当前决策按钮未关联正文');
+    return {
+      id, expanded: button.getAttribute('aria-expanded'),
+      height: body.getBoundingClientRect().height,
+      lineHeight: parseFloat(getComputedStyle(body).lineHeight),
+      first: body.querySelector('strong')?.textContent,
+      code: body.querySelector('li code')?.textContent,
+      last: Array.from(body.querySelectorAll('li')).at(-1)?.textContent,
+    };
+  });
+}
 
 test('chat, inbox and task show the recorded Markdown with a responsive six-line preview', async ({ browser }) => {
   const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -50,16 +68,16 @@ test('chat, inbox and task show the recorded Markdown with a responsive six-line
       mark(`${surface} 核对折叠状态`);
       const expand = page.getByRole('button', { name: '展开完整结论' });
       await expect(expand).toHaveAttribute('aria-expanded', 'false');
-      mark(`${surface} 定位正文`);
-      await expand.scrollIntoViewIfNeeded();
-      const body = page.locator('[id="' + await expand.getAttribute('aria-controls') + '"]');
-      const first = body.locator('strong').first();
-      await expect(first).toHaveText('保留已验证的版本');
-      await expect(body.locator('li code').first()).toHaveText('manifest');
-      const collapsed = (await body.boundingBox())!.height;
+      mark(`${surface} 定位正文 controls=${await expand.getAttribute('aria-controls')}`);
+      // Let Playwright check the live button's actionability without toggling it.
+      await expand.click({ trial: true });
+      const folded = await readPreview(expand);
+      expect(folded.expanded).toBe('false');
+      expect(folded.first).toBe('保留已验证的版本');
+      expect(folded.code).toBe('manifest');
+      const { height: collapsed, lineHeight } = folded;
       expect(collapsed).toBeLessThan(170);
-      const lineHeight = await body.evaluate(element => parseFloat(getComputedStyle(element).lineHeight));
-      mark(`${surface} 折叠高度=${collapsed} 行高=${lineHeight}`);
+      mark(`${surface} 折叠高度=${collapsed} 行高=${lineHeight} controls=${folded.id}`);
       expect(Math.round(collapsed / lineHeight)).toBe(6);
       if (shots && surface === 'chat') {
         const inline = page.locator('[data-attribution="ai"]').filter({ has: expand });
@@ -71,14 +89,18 @@ test('chat, inbox and task show the recorded Markdown with a responsive six-line
       await expand.click();
       const collapse = page.getByRole('button', { name: '收起', exact: true }).filter({ visible: true });
       await expect(collapse).toHaveAttribute('aria-expanded', 'true');
-      const expanded = (await body.boundingBox())!.height;
-      expect(expanded).toBeGreaterThan(collapsed + 15);
-      await expect(body.locator('li').last()).toContainText('记录交接时间');
+      const expanded = await readPreview(collapse);
+      expect(expanded.expanded).toBe('true');
+      expect(expanded.height).toBeGreaterThan(collapsed + 15);
+      expect(expanded.last).toContain('记录交接时间');
       if (shots && surface === 'inbox') await page.screenshot({ path: join(shots, 'decision-inbox-expanded.png') });
-      mark(`${surface} 展开高度=${expanded}，收起`);
+      mark(`${surface} 展开高度=${expanded.height} controls=${expanded.id}，收起`);
       await collapse.click();
       await expect(expand).toHaveAttribute('aria-expanded', 'false');
-      mark(`${surface} 已收起`);
+      const closed = await readPreview(expand);
+      expect(closed.expanded).toBe('false');
+      expect(closed.height).toBe(collapsed);
+      mark(`${surface} 已收起 高度=${closed.height} controls=${closed.id}`);
     }
     mark('关闭页面');
     await page.close();
