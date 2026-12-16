@@ -117,7 +117,10 @@ test('同账本自动升级正常交接，忙节点断线后按原轮与日志�
   }, '看管进程已记录 Worker 身份', MACHINE_TABLE_MS);
   const watch = readWatchEvidence(box);
   assert.ok(watch.pid && watch.at);
-  assert.equal(worker.pid, Number(readFileSync(touch, 'utf8')));
+  const marker = readFileSync(touch);
+  t.diagnostic(JSON.stringify({ workerPid: worker.pid, markerHex: marker.toString('hex') }));
+  assert.equal(worker.pid, Number(marker.toString('utf8')));
+  assert.deepEqual(marker, Buffer.from(`${worker.pid}\n`));
   const source = outputMetadata(nodeDir, box.relative)!.capture.source;
   const read = async (offset: number) => {
     const result = await client.execute({ id: 'check', kind: 'read_capture', run_dir: box.relative, source, stream: 'stdout', bytes: 65536, offset }) as CaptureRange;

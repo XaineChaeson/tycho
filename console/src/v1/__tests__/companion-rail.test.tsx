@@ -76,6 +76,10 @@ test.each([2, 6])('five workers and one technical hold count once with %i parent
   await screen.findByText('子项5');
   expect(rail().getByRole('tab', { name: /实时线程/ })).toHaveTextContent(/^实时线程6$/);
   expect(rail().getByText('在办与待处理 (6)')).toBeVisible();
+  for (const child of children.slice(0, 5)) {
+    expect(item(child.id)).toHaveTextContent('执行中');
+    expect(glyph(item(child.id))).toHaveAttribute('data-state', 'running');
+  }
   expect(item('子项5')).toHaveTextContent('技术受阻');
   expect(glyph(item('子项5'))).toHaveAttribute('data-state', 'held');
   expect(rail().queryByText(/待主人处理/)).toBeNull();

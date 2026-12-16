@@ -5,6 +5,7 @@
 //    Tab B's model without auto-sending; manual resend commits once (201, X-Tycho-Model-Cas: verified).
 // 2. Concurrent first-selection PUT /chat-model on a brand-new Domain Lead (zero pre-existing
 //    router_segment) atomically establishes v1 for exactly one writer and rejects the other with 409.
+import './worker-model-turn-cases';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -448,5 +449,68 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
   } finally {
     host.stdin.end();
     await exit;
+  }
+});
+
+test('model and optional effort commit together from defaults on all three composers', async ({ page }, info) => {
+  const child = spawn(process.execPath, ['console/e2e/subscription-stage.mjs', '--choices'], {
+    cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const closed = once(child, 'close');
+  try {
+    let stage: { url: string; login: string; project: string; task: string; lead: string } | undefined;
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith('{')) { stage = JSON.parse(line); break; }
+    }
+    if (!stage) throw new Error('Missing choice stage');
+    await page.goto(stage.url + stage.login);
+    await page.getByRole('button', { name: '进入', exact: true }).click();
+    await page.waitForSelector('[data-ui="v1"]');
+    const root = stage.url + '/#/agents/' + stage.project;
+    const writes: Request[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/chat-model')) writes.push(request);
+    });
+    const picker = page.getByRole('button', { name: /选择执行器和模型/ });
+    const row = page.getByRole('button', { name: 'choice-28', exact: true });
+    const high = page.getByRole('button', { name: 'high', exact: true });
+    for (const [role, path, width, height] of [
+      ['root', '/chat', 1440, 900],
+      ['lead', '/chat?lead=' + stage.lead, 1920, 1080],
+      ['worker', '/work?view=list&task=' + stage.task + '&tab=live', 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto(root + path);
+      await expect(picker).toBeEnabled();
+      const before = writes.length;
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
+        await picker.click();
+        await row.scrollIntoViewIfNeeded();
+        await row.press('Enter');
+        await expect(row).toHaveAttribute('aria-expanded', 'true');
+        await page.keyboard.press('Tab');
+        await expect(page.getByRole('button', { name: '默认强度', exact: true })).toBeFocused();
+        await expect(high).toBeInViewport({ ratio: 1 });
+        expect(writes).toHaveLength(before);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+        await page.screenshot({ path: info.outputPath('compute-choice-' + role + '-' + theme + '.png'), animations: 'disabled' });
+        if (theme === 'light') {
+          await page.keyboard.press('Escape');
+          await expect(picker).toBeFocused();
+        } else await high.click();
+      }
+      await expect(picker).toContainText('choice-28 · high');
+      expect(writes).toHaveLength(before + 1);
+      expect(writes[before]!.postDataJSON()).toMatchObject({
+        expected_model_version: 0, selection: { executor: 'gemini', model: 'choice-28', effort: 'high' },
+      });
+      await page.reload();
+      await expect(picker).toContainText('choice-28 · high');
+    }
+  } finally {
+    child.stdin.end();
+    await closed;
   }
 });

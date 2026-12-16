@@ -10,9 +10,9 @@
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 - 接替以设备登记、绑定集合、操作者、范围、决策和目录为准，提交前复核。项目机器与放置各走独立 L2。保留旧机不撤权，失效 UID 零项目也可清理。禁止复制权限、登录和信任。[接替](docs/design/ledger-v72.md)
 
-- 路由逐项核验模型、强度、目标机后按登录去重。目录限单次请求，requiresEffort 须选好强度再一起提交。Run 分别冻结原登录配置与有效档位，启动前复验冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批 external > owner > internal 授权，核 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- [三入口](docs/design/maintenance-contracts.md#派发与受理)共用 model-options，逐登录核模型、强度和目标机再去重。无节点主机核命令与托管目录。目录限单次请求，强度同交，requiresEffort 必选。Run 分别冻结原登录配置与有效档位，启动前复核冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批授权 external > owner > internal，核 pause_epoch、双硬熔断与 Host 单次结算。
 
-- 负责人答复遵循驱动的 `replyMode`。分阶段的回合只用已确认正文结算，进度走过程，草稿不能补终稿。重连、重新排队按尝试隔离。托管前核节点能力，收取时再核每轮的阶段标记。[答复契约](docs/design/project-sessions.md#答复的阶段与完成)
+- [负责人答复](docs/design/project-sessions.md#答复的阶段与完成)遵循驱动 `replyMode`。分阶段只结算已确认正文，进度走过程，草稿不能补终稿。重连、重排按尝试隔离。托管前核节点能力，收取时逐轮核阶段标记。
 
 - 内置项归 ADAPTERS，能力经 adapters/registry.ts 读取。权限摘要仅供展示，未核实的执行器或模式不回显、不标全权。按注册项核角色、只读、controller、steer、ambient、isolation，缺项拒绝。侧问和负责人各用声明的驱动。替身只进测试。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
@@ -31,11 +31,11 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 项目列表单次共读机器与登录，逐项目核授权，侧栏不读机器。团队按人统计负载，路由授权现读，显式映射；项目更新含 leads，前台首帧直刷、在途回读合并。负责人与工具共用 router-binding.ts 和 resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实零副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。[登录与交互](docs/design/maintenance-contracts.md#组合交付细则)
+- [项目列表](docs/design/maintenance-contracts.md#组合交付细则)单次共读机器与登录，逐项目核权，侧栏不读机器。团队按人计负载，路由授权现读，显式映射。项目更新含 leads，前台首帧直刷，合并在途回读。负责人与工具共用 router-binding.ts、resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实无副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
-- [派发和线程](docs/design/console.md#列表阅读顺序与三视图共享管线)共用三视图，撤权或切范围清缓存和确认窗。聊天按项目和负责人（主智能体用 root）读全待答，限读历史。失败不报空，撤权清卡，与收件箱同分类、逐卡共锁。「历史对话」关联可撤，不改归属。
+- [派发和线程](docs/design/console.md#列表阅读顺序与三视图共享管线)共用三视图，撤权或切范围清缓存、确认窗。聊天按项目和负责人（主智能体用 root）读全待答、限读历史。失败不报空，撤权清卡，与收件箱同分类、逐卡共锁。「历史对话」可解关联，归属不变。
 - **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -45,17 +45,17 @@
 - **主线只合 PR。** 受管树原分支提交，`git push origin HEAD:refs/heads/<远端分支>` 开 PR，回执报远端分支与全提交；跨分支续跑认同源绑定、双向登记、租约与新分支证，只快进改 HEAD，缺证留现场。目录原地交付。PR 形状/仓配归 `shared/pull-request.ts`。全 PR/MR+全 SHA 且仓配/无源 `landing_json` 纯远端合入空目录免检出免锁，保源标识、删改/错仓/撤权拒、单次结算与 GitHub 令牌隔离，无源不借默认源。旧 bundle 不建扫。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- shared/tiers.ts 定义轻量 light、标准 standard（任务默认）。逐档继承，缺轻量取标准。话题与任务选模按版本提交，冲突留草稿与附件，受理冻结输入、建轮核批次。过程按尝试隔离，先收尾再发终稿。[会话](docs/design/ledger-v72.md)
+- shared/tiers.ts 定义 light、standard（任务默认），逐档继承，缺轻量取标准。[话题与任务](docs/design/ledger-v72.md)选模按版本提交，冲突留草稿和附件，受理冻结输入，建轮核批次。过程按尝试隔离，收尾后发终稿。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
-- 总控、分管共用 service/agent-placement.ts。machine 走反向通道，账本仅 Host 持有。controller 只能由主人授权，配置必经 L2，外部入站降只读，能力缺失排队。[放置](docs/design/domain-leads.md#53-统一放置模型v70)
+- [总控与分管](docs/design/domain-leads.md#53-统一放置模型v70)共用 service/agent-placement.ts。machine 走反向通道，账本仅归 Host。仅主人可授权 controller，配置必经 L2，外部入站降只读，缺能力排队。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 
 - **隔离验收。** 仅主机本机签发，绑定项目、原登录、节点登记和线路版本。节点只报步骤，主机构造固定短词并先记账。禁止转发候选载荷、回传凭据或自动补发。见 [登录设计](docs/design/native-login.md#provider-probe)。
 
-- **配置与登录。** 设置只在控制台改，秘密保存在 secrets。账号保存以主机写入响应为准。登录与机器到派发才组合，本机登录仅在原机使用。用量在产生处记一次，额度和身份代次绑定。 [完整约束](docs/design/maintenance-contracts.md#配置与登录)
+- [配置与登录](docs/design/maintenance-contracts.md#配置与登录)仅在控制台改设置，秘密存 secrets。账号保存以主机写入响应为准。派发才组合登录与机器，本机登录限原机。用量在产生处记一次，额度绑定身份代次。
 
-- 负责人缺执行器、登录失效、绑定被删或档位文件缺失时停摆，服务和控制台照常，消息入账排队，修复后重启负责人。总控和分管启动时各自重读模板，失败回退本类上次有效原文，无有效副本则停摆。回合记录沿用进程启动版本。
+- 负责人缺执行器、登录失效、绑定被删或缺档位文件则停摆。服务和控制台照常，消息入账排队，修复后重启负责人。总控、分管启动各重读模板，失败用本类上次有效原文，无则停摆。回合记录沿用进程启动版。
 - **项目与渠道。** 每项目一个总控驱动，企微承载对话。外部副作用按项目 grants 和主人拍板。触发器只投消息，调度与去重入账。 [完整约束](docs/design/maintenance-contracts.md#项目与渠道)
 - **主人最新要求优先。** 等待、自行发起或撤销优先于 `needs_review` 和 `grants`，硬权限和审阅关不变。恢复与 `get_task` 共用 `taskOwnerRequests` 按项目因果回读主人原话。同话题问答与方案依据按分管隔离、有界续读。引用和相邻答复均不授权，不重放。附件按项目核对引用。交接按任务编号关联脱敏短标题，分开报告任务现状与工具收讫，未知明说，先核实。
 
@@ -70,13 +70,15 @@
 
 手机关闭区≥44×44，列表单独滚动。全局导航单树，抽屉触区≥44×44，短屏整栏滚动。新建分组或智能体跨840px保留表单，关闭回焦可见入口，迟到不抢焦。
 
-伴随栏、线程、派发共用当前等待说明。预约只认 waiting_timer，本地时刻含偏移，到点未证实不报执行。挂起按 hold_kind 和归属核实，不把技术等待推给主人，审批不双计。线程树按汇总分组以便展开，不重复计主人决定。实时线程与详情按单项状态，子项单计，历史只补已结束项。节点版本等待只认当前 waiting.outdated，跟版进度核目标，优先读结构化占用。处理入口复查原登记，只在机器行确认跟版，粗指针升级和确认区按钮高≥44px，改派请求须复查权限与任务且只拟草稿。待传输出受限只认当前 waiting.output_waiting，按任务绑定判断是否固定。长机名可换行，操作文字保持完整，整条链接共用触区与焦点。读数缺失或盘点异常不推断磁盘满。取消固定只拟原任务请求，须核原登记、来源、工作树和权限。无新增轮询。[维护约束](docs/design/maintenance-contracts.md)
+[伴随栏、线程、派发](docs/design/maintenance-contracts.md)共用当前等待说明，不增轮询。线程树按汇总分组展开，主人决定、审批不重计。实时线程和详情看单项状态，子项单计，历史只补终态。预约只认 waiting_timer，本地时间带偏移，到点未核实不报执行。挂起核 hold_kind 与归属，技术等待不推给主人。
+
+版本等待、待传输出受限分别只认当前 waiting.outdated、waiting.output_waiting。跟版进度核目标，优先读结构化占用。处理前核原登记，仅机器行确认跟版。粗指针升级和确认区按钮高≥44px。固定看任务绑定，缺读数或盘点异常不推断盘满。改派核权限和任务，只拟草稿。取消固定核原登记、来源、工作树及权限，只拟原任务请求。长机名可换行，操作文字完整，整条链接共用触区和焦点。
 
 工作区和全局 Wiki 顶栏按需换行，安全区只留一次。窄屏或粗指针入口≥40×40，伴随栏≥44×44。栏与面板组词时Esc不关，逐层回焦。
 
-仅切视图或开详情时复用同一范围的筛选结果。派发确认按原按钮回焦。手机派发列表标题与操作分行，泳道时间尺在纵向滚动区外，长历史轮次栏换行横滚，不盖状态。
+仅同范围切视图或开详情复用筛选结果。派发确认回焦原按钮。手机派发列表标题与操作分行，泳道时间尺置于纵滚区外，长历史轮次栏换行横滚，不盖状态。
 
-同任务切布局保留补充框、选区、焦点和发送状态。选模与执行过程关闭时，焦点已移到新控件就不再抢回。同对话消息预览取末选附件，加载提示不占位，保留读屏、阅读位置和回焦。聊天图片复用附件输入，轨迹与回复左对齐，展开有序过程时不重复平铺草稿。补全与发送共用项目机器范围和绑定规则。历史 Wiki 按授权提交读取。
+同任务换布局保留补充框、选区、焦点及发送状态。关闭选模或执行过程不从新控件抢焦。同对话消息预览取末选附件，加载提示不占位，保留读屏、阅读位置及回焦。聊天图片复用附件输入，轨迹与回复左对齐，展开有序过程不重复平铺草稿。补全与发送共用项目机器范围及绑定规则。历史 Wiki 按授权提交读取。
 
 正文公式须成对，保留原文和 KaTeX 安全限制。
 
@@ -105,7 +107,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 - 桌面登录与本机执行分别授权。按来源的任务记原消息，建轮事务按设备、登记、项目和原授权复查，失效不回退。撤销同事务吊销绑定、会话与节点令牌，提交后清缓存与连接。不影响独立 CLI。任务视图读路径仅在单次请求内共享桌面登记、机器与范围事实，批量取挂起分类事实，复用已读任务/输入行，空来源按需回读历史 change，严禁跨请求缓存或绕过派发/恢复复核。[设备](docs/design/ledger-v72.md)
 
 - 测试先行，文件头注明防什么，修 bug 先写失败测试。
-- `npm run preflight` 只作本地预验，云端分片须同树全过。清单见 `scripts/ci-shards.ts`，回退见 CONTRIBUTING。
+- `npm run preflight` 只作本地预验，云端分片须同树全过。server2 全历史检出，备份轮换单独隔离 PID，缺原版恢复证据即失败。清单见 `scripts/ci-shards.ts`，回退见 CONTRIBUTING。
 - [根测试](CONTRIBUTING.md#test-home-isolation)先导入 `tests/guard.ts`，仅测试可换进程 API。子孙含 `env: {}` 均继承测试身份。`service/home-paths.ts` 按首次身份保护起始及系统登记主目录，禁重建环境或显填默认路径绕过。`TYCHO_DATA`、`TYCHO_PREFIX` 各用临时目录。测试时安装脚本先拒缺省再算默认程序目录。目录刷新用替身。Node TCP、浏览器限回环，CI 另设纯回环网络空间，本机隔离端口。
 - 必过 `npm test`、`npm run typecheck`。全测经 `scripts/test.ts` 本机排队（含仅传 Node 选项，带值用 `--name=value`），端口被占说明后直跑，强杀包装进程可能遗留测试。`npm test -- tests/x.test.ts` 指定文件免排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互须核隔离 CI 的 Playwright 门禁。
 - 本机按 agent-computer-use 用 Ego Lite 独立任务空间操作、验收网页，只关自建页。CUA Driver 限原生窗口或网页接口办不到时用。钥匙串、凭据或授权提示即停，禁点击、重试。缺工具记未测项，禁下载浏览器、借个人配置。浏览器兼容性限用户当次点名项。旧脚本先查启动路径，见[验收分工](site/preview.md)。

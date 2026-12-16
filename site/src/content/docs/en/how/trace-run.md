@@ -50,6 +50,10 @@ In Chinese, a closing parenthesis immediately before `**` and a Han character im
 
 ## Check the topic before sending
 
+Use the model button beside a project chat, domain chat or task follow-up. **Pick effort** expands a model. Choose an effort to save both together. Choose **Default effort** to leave the effort unspecified when available. If only explicit levels appear, choose one. Models without effort controls save on click. Closing the panel discards unconfirmed changes.
+
+When a lead runs on the host, Tycho can check an authorized managed login, the host command and a current catalog even without a node registration. If verification fails, check the host installation, account and project scope, then check again. A remote target needs its own report.
+
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
 
 Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in **Chat history** to see its receipts and unsent draft.

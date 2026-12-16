@@ -1,5 +1,5 @@
 import { registeredExecutors, isRouterExecutor, registeredAdapter } from '../adapters/access.ts';
-import { tooOld, versionOf } from '../adapters/version.ts';
+import { versionOf } from '../adapters/version.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { ModelInfo, Tier } from '../shared/adapter-types.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
@@ -8,9 +8,9 @@ import { modelFields, type ChatIssue, type RouterModel, type RouterModelView } f
 import { resolveTier } from '../shared/tiers.ts';
 import { loginRefused, type Ledger } from './ledger.ts';
 import type { RouterLaunch } from './session-host.ts';
-import { routerTierProblem } from './router-quota-target.ts';
-import { inForce } from './settings.ts';
-import { routedLogin } from './task-route.ts';
+import { hostExecutorAvailable, routerTierProblem } from './router-quota-target.ts';
+import { freshModelFacts, includesChoice, modelEnvironment, modelOption, prepareModel } from './model-options.ts';
+export { freshModelFacts as freshRouterFacts } from './model-options.ts';
 
 export function requestedModel(executor: string, tier?: Tier | null) {
   const fields = registeredAdapter(executor)?.tierForm?.parse(tier?.text ?? '');
@@ -18,29 +18,18 @@ export function requestedModel(executor: string, tier?: Tier | null) {
 }
 
 // A blank router tier means native defaults. Render only the explicit fields in that case.
-export function routerModelTier(login: Login, tier: string, selection: RouterModel | null, models: ModelInfo[]) {
-  if (!selection) return resolveTier(tier, login)?.value;
+function prepareRouterModel(login: Login, tier: string) {
   const base: Login = tier ? login : { ...login, tiers: { standard: { kind: 'content', text: '' } } };
   const key = tier || 'standard';
-  const routed = routedLogin(base, { account: login.id, ...selection }, key, registeredExecutors([login.executor]), () => models);
-  const value = routed && resolveTier(key, routed)?.value;
-  if (!value || routerTierProblem(login.executor, key, value)) return;
-  const rendered = requestedModel(login.executor, value);
-  if (
-    (selection.model && selection.model !== rendered.model) ||
-    (selection.effort && selection.effort !== rendered.effort)
-  )
-    return;
-  return value;
+  const resolve = prepareModel(base, key, registeredExecutors([login.executor]));
+  return (selection: RouterModel, models: ModelInfo[]) => {
+    const result = resolve({ account: login.id, ...selection }, () => models);
+    if (result && !routerTierProblem(login.executor, key, result.value)) return result;
+  };
 }
 
-export function usesMachineCatalog(login: Login) {
-  return !login.machine && !login.provider && registeredAdapter(login.executor)?.listModels?.({ token: 'present' }).kind === 'command';
-}
-
-export function freshRouterFacts(ledger: Ledger, now = Date.now()) {
-  const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
-  return (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
+export function routerModelTier(login: Login, tier: string, selection: RouterModel | null, models: ModelInfo[]) {
+  return selection ? prepareRouterModel(login, tier)(selection, models)?.value : resolveTier(tier, login)?.value;
 }
 
 export function routerModelPlan(
@@ -52,6 +41,7 @@ export function routerModelPlan(
   machine: string | null | undefined,
   report?: NodeExecutorReport | null,
   includeModels = false,
+  host = false,
 ): RouterModelView {
   const inherited = login ? requestedModel(login.executor, resolveTier(tier, login)?.value) : {};
   const empty = { selection, inherited, requested: selection ?? inherited, models: [] };
@@ -60,7 +50,8 @@ export function routerModelPlan(
     ...(['chat.issue.scope', 'chat.issue.grant', 'chat.issue.target'].includes(issue)
       ? { inherited: {}, requested: selection ?? {} } : {}),
   });
-  if (!machine) return blocked('chat.issue.target');
+  const standalone = host && machine === undefined;
+  if (!machine && !standalone) return blocked(host ? 'chat.issue.host' : 'chat.issue.target');
   if (
     !login ||
     !isRouterExecutor(login.executor) ||
@@ -71,52 +62,43 @@ export function routerModelPlan(
     (login.machine && login.machine !== machine)
   )
     return blocked('chat.issue.grant');
-  const executor = registeredAdapter(login.executor)!;
-  const state = ledger.loginState(login.id);
-  if (loginRefused(state, ledger.accountCredentialRef(login.id))) return blocked('chat.issue.auth');
+  if (login.credential === 'rejected' || loginRefused(ledger.loginState(login.id), ledger.accountCredentialRef(login.id))) return blocked('chat.issue.auth');
   const status = report?.executors.find(row => row.executor === login.executor);
-  const fresh = freshRouterFacts(ledger);
-  if (
-    !ledger.composerMachines(project).some(row => row.id === machine && !row.poolId && !row.drainAt) ||
-    ledger.getMachine(machine)?.scope?.executors?.includes(login.executor) === false
-  ) return blocked('chat.issue.scope');
-  if (!report) return blocked('chat.issue.missing');
-  if (!fresh(report.at)) return blocked('chat.issue.stale');
-  if (!status) return blocked('chat.issue.executor');
-  if (!status.installed) return blocked('chat.issue.install');
-  if (!status.version || !versionOf(status.version)) return blocked('chat.issue.version');
-  if (status.unusable || (executor.minVersion && tooOld(executor.minVersion, status.version)))
-    return blocked('chat.issue.upgrade');
-  if (login.machine && status.logged_in !== true)
-    return blocked(status.logged_in === false ? 'chat.issue.signedOut' : 'chat.issue.login');
-  if (!login.machine && status.credential?.adopted === false) return blocked('chat.issue.credential');
-  const declared = login.provider && executor.provider?.models(login.provider);
-  if (!login.machine && !declared && !fresh(state.models_at)) return blocked('chat.issue.catalog');
-  const catalog = login.machine ? status.models?.list : ledger.routeCatalog(login, tier);
-  const local = status.models?.list;
-  const needsLocal = usesMachineCatalog(login);
+  const fresh = freshModelFacts(ledger);
+  if (standalone) {
+    const range = ledger.projectMachines(project);
+    if (range.machines.length || range.gone) return blocked('chat.issue.scope');
+    if (!hostExecutorAvailable(login.executor, ledger)) return blocked('chat.issue.host');
+  } else {
+    if (!machine || !ledger.composerMachines(project).some(row => row.id === machine && !row.poolId && !row.drainAt) ||
+      ledger.getMachine(machine)?.scope?.executors?.includes(login.executor) === false) return blocked('chat.issue.scope');
+    if (!report) return blocked('chat.issue.missing');
+    if (!fresh(report.at)) return blocked('chat.issue.stale');
+  }
+  const env = modelEnvironment(ledger, login, fresh, standalone ? 'host' :
+    status && { ...status, asked_at: report?.at });
+  if (env.issue) return blocked(env.issue);
+  const catalog = login.machine ? status?.models?.list : ledger.routeCatalog(login, tier);
+  const id = selection?.model ?? inherited.model;
+  const resolve = prepareRouterModel(login, tier);
   const models = (catalog ?? []).flatMap(item => {
-    if (!includeModels && item.id !== (selection?.model ?? inherited.model)) return [];
-    if (item.hidden || !modelFields(item.id, undefined).model) return [];
-    const peer = needsLocal ? local?.find(other => other.id === item.id && !other.hidden) : item;
-    if (!peer) return [];
-    const efforts = (item.efforts ?? []).filter(
-      effort =>
-        peer.efforts?.includes(effort) &&
-        modelFields(undefined, effort).effort &&
-        routerModelTier(login, tier, { model: item.id, effort }, [item]),
-    );
-    return routerModelTier(login, tier, { model: item.id }, [item]) ? [{ id: item.id, efforts }] : [];
+    if (!includeModels && item.id !== id) return [];
+    const option = modelOption(item, effort => {
+      const result = resolve({ model: item.id, effort }, [item]);
+      return !!result && env.accepts(result.actual);
+    });
+    return option ? [option] : [];
   });
   if (!catalog?.length || (includeModels && !models.length))
-    return blocked((login.machine || needsLocal) && !local?.length ? 'chat.issue.local' : 'chat.issue.empty');
-  const value = routerModelTier(login, tier, selection, models);
+    return blocked(login.machine && !catalog?.length ? 'chat.issue.local' : 'chat.issue.empty');
+  const result = selection && models.some(m => m.id === id && includesChoice(m, selection.effort))
+    ? resolve(selection, models) : undefined;
   return {
     ...empty,
     models,
-    version: status.version,
-    requested: value ? requestedModel(login.executor, value) : empty.requested,
-    problem: selection && !value ? '当前登录或机器不支持所选模型或推理强度，请重新选择或恢复默认' : null,
+    ...(status?.version && { version: status.version }),
+    requested: result?.actual ?? empty.requested,
+    problem: selection && !result ? '当前登录或机器不支持所选模型或推理强度，请重新选择或恢复默认' : null,
   };
 }
 

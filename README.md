@@ -6,6 +6,8 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
+[v1.7.4](https://xainechaeson.github.io/tycho/en/notes/releases/#v174) Choose a model and reasoning effort together in project chats, domain chats and task follow-ups. Check grouped accounts, usage and final answers. Estimate space for verification and rollback before upgrading.
+
 [v1.7.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v173) Managed upgrades hand off in-flight work without waiting for the whole site to go idle, machines support **Update now** and **Retry update**, and live threads explain scheduled wakes, node version waits and output-buffer limits with verified machine links and draft-only requests. Upgrading from v1.7.2 keeps ledger 72, node protocol 7 and Desktop 0.2.6.
 
 [v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The foreground team view requests updates sooner. On phones, dispatch titles sit above quick actions. Long round selectors scroll horizontally, and task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
@@ -44,7 +46,7 @@ On a phone, the six agent tabs wrap so you can reach **Settings** even with larg
 
 Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
 
-Use the model button by the composer in a chat or task thread to choose an available executor, model and reasoning effort. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. Open **Chat history** to find the previous topic’s draft and execution receipts. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
+Use the model button beside a project chat, domain chat or task follow-up. **Pick effort** expands a model. Choose an effort to save both together. Choose **Default effort** to leave the effort unspecified when available. If only explicit levels appear, choose one. Models without effort controls save on click. Closing the panel discards unconfirmed changes. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. Open **Chat history** to find the previous topic’s draft and execution receipts. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
 
 If model selection is unavailable in chat, open the picker to see why. Refresh the machine report or account models when offered. **Check again** reads existing records after a fix. Checking keeps your choice and draft and sends no message.
 
@@ -150,6 +152,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 ## Documentation
 
 Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).
+
+For the Linux backup rotation tests, use a full Git checkout with Python 3 and [run the suite in isolation](CONTRIBUTING.md). Missing v1.7.0 source fails the rollback check.
 
 For repository work, use Ego Lite for local web checks. Isolated CI runs the Console and documentation browser suites. [If a browser check stops locally](https://xainechaeson.github.io/tycho/en/how/diagnose/#browser-tests)
 

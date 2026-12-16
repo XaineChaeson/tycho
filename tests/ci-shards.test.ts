@@ -15,6 +15,7 @@ test('与默认入口同集，稳定、互斥，不吞新文件', () => {
   const first = plan();
   const server = first.server1.concat(first.server2, first.server3);
   assert.deepEqual([...server].sort(), files.sort());
+  assert.equal(first.server2[0], 'tests/backup-rotation.test.ts');
   assert.deepEqual(plan(), first);
   assert.ok([first.server1, first.server2, first.server3].every(group => group.length > 0));
   const specs = first.browser1.concat(first.browser2, first.browser3);
@@ -68,9 +69,40 @@ test('工作流保留隔离、原状态、截图和全量汇总', () => {
   assert.ok(yaml.includes('needs: [' + jobs.join(', ') + ']'));
   assert.match(yaml, /name: Server & Console \(Node 24\)\s+if: always\(\)/);
   assert.match(yaml, /ci-loopback\.sh npm test -- /);
+  assert.ok(yaml.includes("fetch-depth: ${{ github.job == 'server2' && '0' || '2' }}"));
   assert.match(yaml, /ci-loopback\.sh --browser /);
   assert.match(yaml, /github\.job == 'browser3'.+pull_request'[\s\S]*name: compute-views\s+path: console\/e2e\/\.results\/\*\/compute-\*\.png/);
   assert.doesNotMatch(yaml, /continue-on-error/);
+});
+
+test('轮换独占一次 PID 隔离，任一批失败都不能签发分片证明', () => {
+  const yaml = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const body = yaml.match(/name: Test server & CLI[\s\S]*?mapfile -t files[^\n]*\n([\s\S]*?)echo "proof=/)![1];
+  assert.match(body, /tests\/backup-rotation\.test\.ts/);
+  if (process.platform !== 'linux') return;
+  const probe = `
+    bash() {
+      echo "$*"
+      count=$((count+1))
+      if [[ $count == "$fail" ]]; then return 7; fi
+    }
+    files=("$@")
+    ${body}
+    echo proof
+  `;
+  const { server1, server2, server3 } = plan();
+  for (const [job, files] of Object.entries({ server1, server2, server3 })) {
+    const batches = job === 'server2' ? [files.slice(0, 1), files.slice(1)] : [files];
+    for (let fail = 0; fail <= batches.length; fail++) {
+      const result = spawnSync('bash', ['-e', '-c', probe, 'probe', ...files], {
+        env: { ...process.env, GITHUB_JOB: job, fail: String(fail) }, encoding: 'utf8',
+      });
+      assert.equal(result.status, fail ? 7 : 0, result.stderr);
+      const lines = batches.slice(0, fail || batches.length).map(batch => 'scripts/ci-loopback.sh npm test -- ' + batch.join(' '));
+      if (!fail) lines.push('proof');
+      assert.deepEqual(result.stdout.trim().split('\n'), lines);
+    }
+  }
 });
 
 test('定向选择纳入新增文件，删除、共享、未知和无基准扩大检查', () => {
