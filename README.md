@@ -157,6 +157,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 
 In an agent’s Memory view, compare startup and resume sizes. Leads can page through an oversized index by version. For a Worker, choose the task owner to see which pages come first, whether Wiki tools are planned, and how many Wiki files fit in the snapshot. The preview excludes the next message and cannot predict billing.
 
+Check the dispatch section of the round brief for forwarded requests, corrections and attachment IDs. A lead can suggest an approach. The Worker chooses how to proceed within your requirements, project rules and actual permissions.
+
 ## Documentation
 
 Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).

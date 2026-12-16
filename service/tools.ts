@@ -62,6 +62,7 @@ import { requestSchema, readRequestEvidence, requestView } from './router-reques
 import { OPEN_REQUESTS_PAGE } from './router-material.ts';
 import { readRunReport, reportFilesOf } from './reports.ts';
 import { runErrorView } from './run-view.ts';
+import { dispatchArguments, dispatchContext } from './dispatch-basis.ts';
 import { described, json, object, problem, STRING, type Args, type Schema, type ToolResult } from './tool-schema.ts';
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
@@ -303,8 +304,7 @@ interface ToolOptions {
 const DEFAULT_LOG_TAIL = 50;
 const DEFAULT_READ_FILE_CHARS = 32_000;
 const MAX_READ_FILE_CHARS = 65_536;
-const TASK_PROJECT_FILES_LIMIT = 20;
-const TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
+const TASK_PROJECT_FILES_LIMIT = 20, TASK_PROJECT_FILES_BYTES_LIMIT = 10 * 1024 * 1024;
 // list_tasks: one page, and what the Router reads without noticing more than this.
 const LIST_TASKS_LIMIT = 50;
 const LIST_TASKS_MAX = 200;
@@ -803,7 +803,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'create_task',
       description: '为独立目标创建任务并排队。选择机器或池、档位及技能。跨模型独立复核默认关闭，可设置审阅焦点，或用 review_of 显式复核就绪产物。',
       inputSchema: (here) => object(
-        {
+        { ...dispatchArguments,
           title: STRING, goal: STRING, acceptance: STRING, scope: STRING, operation_key: described('可选：幂等操作编号'), parent_id: described('可选：本项目父任务 id'), login_id: loginId(here), machine_id: machineId(here), machine_uid: described('可选：核验目标机器当前登记 UID'), run_on_origin: { type: 'boolean', description: '可选：仅当用户明确要求在「本条消息来源设备（本机）」执行且未显式指定 machine_id/pool_id 时传 true；服务端仅按可信回合上下文核验当前本机许可、项目授权与在线态并固定 UID，不可执行时拒绝创建且不回退默认机' },
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
@@ -908,7 +908,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description:
         '更新本项目任务的目标、范围、验收标准、目标机器、代码来源、登录、算力档位或软偏好的执行器；改内容字段递增修订，传 requeue=true 可将 ready 任务立即重新排队。任务有在跑轮次时不要改目标/范围/验收标准，请改用 continue_task。',
       inputSchema: (here) => object(
-        {
+        { ...dispatchArguments,
           independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, expected_revision: { type: 'integer' },
           task_id: STRING, goal: STRING, acceptance: STRING, scope: STRING, login_id: loginIdOrNone(here), machine_id: machineIdOrNone(here), machine_uid: { type: 'string', nullable: true },
           pool_id: { type: 'string', nullable: true, description: '可选：目标算力池 ID（传 null 或空字符串清空）' },
@@ -1274,7 +1274,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'continue_task',
       description: '为同一个目标和授权追加材料或指令。ready、held、done 立即重排，running、queued 将增量送入下一轮。符合复用条件时沿用原作者会话。目标、范围或验收定义变化须用 update_task 更新修订，独立审阅打回用 rework_task。',
       inputSchema: object(
-        {
+        { ...dispatchArguments,
           task_id: STRING,
           note: described('发给现有任务的增量材料、新决策或补充指令。定义变更用 update_task。'),
           title: described('可选：为同一任务更新标题'),
@@ -2189,7 +2189,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
         const invalid = problem(schemaOf(tool, effectiveHere), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
-        const primary = await tool.run((args ?? {}) as Args, ctx, effectiveHere);
+        const primary = await tool.run((args ?? {}) as Args, dispatchContext(name, (args ?? {}) as Args, ctx, effectiveHere), effectiveHere);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
         if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.

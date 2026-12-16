@@ -617,6 +617,7 @@ export type Snapshot = {
   model_idle_timeout_ms?: number;
   // Added by createRun in the transaction that binds them.
   inputs?: BoundInput[];
+  dispatch_basis?: { version: 1; messages: string[]; notes: Record<string, number>; length: number };
   // Added by createRun too: the login as the ledger held it in that transaction, and the
   // Run's machine. That machine is where the Run is, for as long as it lives; the login as
   // it is now only says whether that place may still be used.
@@ -902,13 +903,19 @@ function pendingInputTexts(snapshot: Snapshot): string[] {
       const body = item.text.trim();
       if (body === '') return '';
       const originLine = renderWorkerInputOriginLine(item.sender_origin);
-      return originLine ? `${originLine}\n${body}` : body;
+      const seq = snapshot.dispatch_basis?.notes[item.id];
+      const notice = seq ? '[负责人补充，变更 '+seq+'。方法偏好只作建议]\n' : '';
+      return notice + (originLine ? `${originLine}\n${body}` : body);
     })
     .filter((text) => text !== '');
 }
 
 function renderFollowup(snapshot: Snapshot, pending: readonly string[]): string {
   const parts = ['# 续接当前任务会话的后续指令', '', pending.join('\n\n---\n\n')];
+  if (snapshot.dispatch_basis) {
+    const basis = snapshot.resumed_definition_changed ? '先核对本轮 brief.md 的派发依据与更正。' : snapshot.brief.slice(0, snapshot.dispatch_basis.length);
+    parts.splice(2, 0, basis, '');
+  }
   if (snapshot.knowledge_update) parts.push('', snapshot.knowledge_update);
   if (snapshot.project_files && snapshot.project_files.length > 0) {
     parts.push('', projectFilesSection(snapshot.project_files).trimEnd());
