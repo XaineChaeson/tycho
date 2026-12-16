@@ -5,7 +5,7 @@ import { ChevronRight, Send } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageScroll } from '@/components/page-scroll';
 import { useSearchParams } from 'react-router';
-import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { canContinueTaskState, isTerminalTaskState, taskRecencyMs } from '@shared/task-semantics.ts';
 import { DispatchForm } from './task-inputs';
 import { TaskBrief } from './task-brief';
 import { TaskDecisions } from './task-decisions';
@@ -88,6 +88,7 @@ export function RunReports({ run, projectId }: { run: Run; projectId?: string })
 interface DetailProps {
   taskId: string;
   taskSummary?: Task;
+  onDiscardHistory?: () => void;
   projectId?: string;
   leadId?: string | null;
   accountsPage?: AccountsAndMachines;
@@ -191,7 +192,7 @@ export function DetailSurface({ sheet, taskId, title, onClose, children }: {
 }
 
 function Detail({
-  taskId, taskSummary, accountsPage, width = 480, maximized = false, activeTab: tab, agent,
+  taskId, taskSummary, onDiscardHistory, accountsPage, width = 480, maximized = false, activeTab: tab, agent,
   dispatch, sheet, projectId, leadId, onTabChange, onToggleMaximize, onClose,
 }: DetailProps) {
   const { t } = useI18n();
@@ -240,9 +241,17 @@ function Detail({
   const copy = useWorkCopy();
   // A reopened inspector may still have an earlier hold in cache. Until the
   // conflicting read succeeds, show only the listing and withhold its actions.
-  const staleDetail = taskSummary && taskDetail.data && taskSummary.state !== taskDetail.data.task.state
-    && (taskDetail.isFetching || taskDetail.isError || !taskDetail.isFetchedAfterMount);
+  const read = taskDetail.data?.task;
+  const unconfirmed = taskDetail.isError || !taskDetail.isFetchedAfterMount;
+  const conflict = read && taskSummary && taskSummary.state !== read.state;
+  const olderHold = read?.state === 'held' && taskSummary && isTerminalTaskState(taskSummary.state)
+    && taskRecencyMs(read) <= taskRecencyMs(taskSummary);
+  const staleDetail = olderHold || (conflict && (unconfirmed || taskDetail.isFetching))
+    || (!taskSummary && read?.state === 'held' && unconfirmed);
   const safeDetail = detailRevoked || staleDetail ? undefined : taskDetail.data;
+  useEffect(() => {
+    if (detailRevoked || (conflict && safeDetail)) onDiscardHistory?.();
+  }, [detailRevoked, conflict, safeDetail, onDiscardHistory]);
   const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));

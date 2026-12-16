@@ -204,7 +204,7 @@ function AgentConversation() {
   const { data: serviceState } = useQuery(stateQuery);
   const decisionAccessLost = isAccessDenied(meta.error) || isAccessDenied(teamRes.error);
   const leadUnavailable = !!activeLeadId && teamRes.isSuccess && (!activeLead || activeLead.state === 'retired');
-  const threads = useChatTasks(agentId, decisionAccessLost || leadUnavailable);
+  const threads = useChatTasks(agentId, activeLeadId, selectedTaskId, decisionAccessLost || leadUnavailable);
   const { liveTasks, tasksError: listError, inaccessible } = threads;
 
   const blocked = Array.from(liveTasks.values()).some(task => task.project_id === agentId
@@ -798,8 +798,8 @@ function AgentConversation() {
       {inaccessible && (selectedTaskId || companionOpen) ? (
         <p role="alert" className="p-3 text-xs">{workCopy('wait.unavailable')}</p>
       ) : selectedTaskId ? (
-        <TaskDetailPane key={selectedTaskId} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId ?? undefined} sheet={!canFitInspector}
-          taskSummary={liveTasks.get(selectedTaskId)} accountsPage={accountsPage}
+        <TaskDetailPane key={threads.scope} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId ?? undefined} sheet={!canFitInspector}
+          taskSummary={threads.taskSummary} onDiscardHistory={threads.clearHistory} accountsPage={accountsPage}
           width={effectiveInspectorW} maximized={inspectorMax}
           onToggleMaximize={() => setInspectorMax(previous => !previous)} onClose={() => selectTask(null)} />
       ) : companionOpen ? (canFitCompanion ? (

@@ -59,6 +59,128 @@ test('the previous hold cannot offer resume while a completed thread detail is r
   expect(screen.queryByRole('button', { name: '恢复执行' })).toBeNull();
 });
 
+test.each(['success', 'failure', 'revoked', 'late hold', 'reopened'])(
+  'a history-only completion displaces a cached pause through %s', async outcome => {
+    holdClock();
+    const held = row('archive', 'held', { hold_kind: 'owner_paused' });
+    const done = { ...parent('archive', 'held', true), updated_at: '2026-12-16T08:00:00Z' };
+    const runs = [{ ...done.run_spans![0], id: 'failed', exit_kind: 'failed' }, ...done.run_spans!];
+    const detail = (task: Task) => ({ task, work: task, runs: task === done ? runs : [], children: [],
+      approvals: [], inputs: [], releases: { packages: [], intent: null, last: null } });
+    let current: Task | undefined = held;
+    const fresh = deferred();
+    const { user, waiting, calls } = chat(path => {
+      if (path === '/api/tasks?top=1') return current ? { tasks: [current] } : { tasks: [], ended_counts: { p1: 1 } };
+      if (path.startsWith('/api/tasks/ended?')) return { works: [done], children: [], total: 1, next: null };
+      if (path === '/api/tasks/archive') return current ? detail(current) : fresh.promise;
+    });
+    const resume = () => screen.queryByRole('button', { name: '恢复执行' });
+    const state = () => glyph(slot('v1-inspector-topbar'));
+    await user.click(await screen.findByText('archive'));
+    expect(await screen.findByRole('button', { name: '恢复执行' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: '关闭检视器' }));
+    await screen.findByText('archive');
+    current = undefined;
+    changed();
+    await user.click(await screen.findByText('已结束的工作'));
+    await user.click(await screen.findByText('archive'));
+    await waitFor(() => expect(waiting('/api/tasks/archive')).toBeGreaterThan(0));
+    expect(state()).toHaveAttribute('data-state', 'done');
+    expect(resume()).toBeNull();
+    if (outcome === 'revoked' || outcome === 'failure') {
+      fresh.reject(refusal('读取失败', outcome === 'revoked' ? 403 : 500));
+      await screen.findByText(outcome === 'revoked' ? '无权查看或操作此线程' : '暂时无法读取线程');
+      if (outcome === 'revoked') expect(slot('v1-inspector-topbar')).toBeNull();
+    } else if (outcome === 'reopened') {
+      current = row('archive', 'running');
+      changed();
+      await waitFor(() => expect(state()).toHaveAttribute('data-state', 'running'));
+      fresh.resolve(detail(held));
+      await pass();
+      expect(state()).toHaveAttribute('data-state', 'running');
+    } else if (outcome === 'late hold') {
+      fresh.resolve(detail(held));
+      await waitFor(() => expect(waiting('/api/tasks/archive')).toBe(0));
+      await pass();
+      expect(state()).toHaveAttribute('data-state', 'done');
+    } else {
+      fresh.resolve(detail(done));
+      await waitFor(() => expect(document.querySelectorAll('article[data-round-id]')).toHaveLength(2));
+      await user.click(await capsule(1));
+      await waitFor(() => expect(document.querySelector('article[data-round-id="failed"]')).toHaveAttribute('data-round-selected', 'true'));
+    }
+    expect(resume()).toBeNull();
+    expect(calls.filter(call => call.path.startsWith('/api/tasks'))).toEqual([]);
+  },
+);
+
+test('a pending history selection cannot follow navigation or return with an old response', async () => {
+  holdClock();
+  const old = row('past', 'abandoned');
+  const slow = deferred();
+  const next = deferred();
+  let first = true;
+  const { user, waiting, calls } = chat(path => {
+    if (path === '/api/tasks?top=1') return { tasks: [], ended_counts: { p1: 1 } };
+    if (path.startsWith('/api/tasks/ended?')) return { works: [old], children: [], total: 1, next: null };
+    if (path === '/api/tasks/past') return first ? slow.promise : next.promise;
+  });
+  await user.click(await screen.findByText('已结束的工作'));
+  await user.click(await screen.findByText('past'));
+  await screen.findByRole('heading', { name: 'past' });
+  await waitFor(() => expect(waiting('/api/tasks/past')).toBeGreaterThan(0));
+  first = false;
+  for (const url of ['p1/chat?lead=a&thread=past', 'p2/chat?thread=past', 'p1/chat?thread=past']) {
+    await go('#/agents/' + url);
+    await waitFor(() => expect(slot('v1-inspector-topbar')).toBeTruthy());
+    expect(screen.queryByRole('heading', { name: 'past' })).toBeNull();
+  }
+  slow.resolve({ task: row('past', 'held', { hold_kind: 'owner_paused' }) });
+  await pass();
+  expect(screen.queryByRole('button', { name: '恢复执行' })).toBeNull();
+  expect(calls.filter(call => call.path.startsWith('/api/tasks'))).toEqual([]);
+});
+
+test('nine individual rows stay distinct through overlapping history and reconnect', async () => {
+  holdClock();
+  const finished = ['first', 'second', 'third', 'fourth', 'fifth'].map((id, i) => parent(id, 'held', i === 0 || i === 2));
+  const abandoned = row('withdrawn', 'abandoned');
+  const active = [row('accept', 'ready', { attention_owner: 'owner' }),
+    row('timer', 'waiting_timer', { wake_at: '2037-01-12T03:00:00Z', reason: '复查' })];
+  const child = row('blocked', 'held', { parent_id: 'third', hold_kind: 'technical_blocked', attention_owner: 'none' });
+  const { user, reads } = chat(path => {
+    if (path === '/api/tasks?top=1') return { tasks: [...active, ...finished.slice(0, 4)], children: [child], ended_counts: { p1: 5 } };
+    if (path.startsWith('/api/tasks/ended?')) return path.includes('after=')
+      ? { works: [finished[4], abandoned], children: [row('blocked', 'done')], next: null, total: 5 }
+      : { works: finished.filter(t => t.id !== 'third'), children: [], next: 'older', total: 5 };
+  });
+  await user.click(await screen.findByText('已结束的工作'));
+  await user.click(await screen.findByRole('button', { name: '加载更多' }));
+  await screen.findByText('withdrawn');
+  const check = () => {
+    expect(rail().getByRole('tab', { name: /实时线程/ })).toHaveTextContent(/^实时线程3$/);
+    expect(rail().getByText('待主人处理 (1)')).toBeVisible();
+    expect(rail().getByText('在办与待处理 (2)')).toBeVisible();
+    expect(rail().getAllByText(/^技术受阻/)).toHaveLength(1);
+    expect(item('accept')).toHaveTextContent('等你验收');
+    expect(item('timer')).toHaveTextContent(/已预约.*UTC.*系统唤醒.*复查/);
+    expect(glyph(item('timer'))).toHaveAttribute('data-tone', 'review');
+    expect(document.querySelectorAll('details[open] [data-task-open]')).toHaveLength(6);
+    for (const task of [...finished, abandoned]) expect(glyph(item(task.id))).toHaveAttribute('data-state', task.state);
+  };
+  check();
+  const old = shellStream();
+  const start = reads.length;
+  act(() => old.fail());
+  await pass(1100);
+  await waitFor(() => expect(reads.slice(start).some(p => p.includes('after=older'))).toBe(true));
+  expect(reads.slice(start)).toContain('/api/tasks?top=1');
+  expect(shellStream()).not.toBe(old);
+  act(() => old.emit('task', { id: 'first', state: 'held' }));
+  await pass();
+  check();
+});
+
 test.each([2, 6])('five workers and one technical hold count once with %i parents archived', async archived => {
   const tasks = Array.from({ length: 6 }, (_, i) => parent('完成' + i, i === 5 ? 'held' : 'running', i < archived));
   const children = tasks.map((task, i) => row('子项' + i, i === 5 ? 'held' : 'running', {
