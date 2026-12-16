@@ -172,7 +172,7 @@ export interface RunnerOptions {
   fits?: (machineId: string, executor: string, account: boolean) => boolean;
   // New-work admission, separate from executor facts used by check. The service supplies
   // this explicitly; older injected callers may already admit the candidates themselves.
-  outputReady?: (machineId: string) => boolean;
+  outputReady?: (machineId: string, spec?: import('../shared/node-output.ts').CaptureSpec, take?: boolean) => boolean;
   // What a machine last reported of one of its executors, or null: a round moved there before it
   // started is recorded and started with what it may read on that machine.
   reported?: Reported;
@@ -1725,7 +1725,7 @@ export function createRunner(options: RunnerOptions) {
             const skillMachines = snapshot.round_skills?.machine_ids;
             const preparedKnowledge = skillMachines === undefined ? skillRevisions(placed.machine_id ?? undefined) : undefined;
             const fitting = movable && target && rehostTask && availableTo(target, placed)
-              .filter((each) => (options.outputReady?.(each.id) ?? true)
+              .filter((each) => (options.outputReady?.(each.id, snapshot.output_capture) ?? true)
                 && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
                 && (skillMachines === undefined ? skillRevisions(each.id) === preparedKnowledge
                   : skillMachines === null || skillMachines.includes(each.id))
@@ -1741,7 +1741,7 @@ export function createRunner(options: RunnerOptions) {
                 settleRemoved(ledger.getRun(run.id));
                 return undefined;
               }
-              if (next) {
+              if (next && (options.outputReady?.(next.id, snapshot.output_capture, true) ?? true)) {
                 const nextInputs = inputsHere(next);
                 try {
                   return ledger.rehostRun(run.id, next, nextInputs);

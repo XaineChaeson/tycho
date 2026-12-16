@@ -39,7 +39,11 @@ Suppose the first entry for a login requires low effort and the second requires 
 
 ## Why an online machine can still be busy
 
+Local router and domain lead processes share a limit of two starts per second with workers on the host. Below 512 MiB of available memory, the host logs a warning and allows one start per second. Below 256 MiB it queues new local starts until memory reaches 512 MiB. Missing readings keep an existing pause in effect or limit starts to one per second. Running processes can still receive messages and nodes keep polling. Other eligible machines can take unpinned work.
+
 Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.
+
+The machine page counts reservations at the default size. When that size will not fit, light-tier tasks, reviews and authorized isolated external reads can retain just 1 MiB of diagnostics for a new run. Older diagnostic lines may be lost. Native result allowances, artifact files and existing reservations stay intact. For example, 32 MiB of logs and 16 MiB of results require about 113 MiB including staging and metadata. The shorter tail brings this to about 51 MiB, so a machine with 64 MiB left can still accept these runs. Machine and directory pins still apply.
 
 The recorded reason reflects the last dispatch attempt. Current availability can change first. Projects take turns at equal priority. Within a project, tasks are ordered by creation time, so an older task returning to the queue can go first.
 

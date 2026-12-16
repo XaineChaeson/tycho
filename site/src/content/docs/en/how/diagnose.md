@@ -46,7 +46,7 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
-An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Only a valid report with zero available runs indicates insufficient space for one reservation. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
+An output capacity wait means a machine cannot yet reserve output space for a new run. Missing readings and unfinished inventories leave capacity unknown. Check inventory errors before interpreting zero. Zero on a valid report refers to the default reservation. A light run may still fit with a shorter diagnostic tail. For local starts, also check the host log for low memory warnings and recovery. Check physical disk space, concurrency and node versions separately. Once capacity returns, check the original task for a start.
 
 For a node upgrade wait, compare each machine’s report with the host version. Check missing reports on the original node. If command receipt or independent supervision is unverified, keep the run directory, check the original receipt and wait for the run to finish. Do not resend while delivery is uncertain. If automatic updates are off or failed, verify the installation and release package. Refreshing reads the report only. If registration or access changed, return to the task. Confirm dispatch separately after versions match.
 

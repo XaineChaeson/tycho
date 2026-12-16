@@ -86,6 +86,8 @@ If two starts race after a crash, only one can take over the old lock. If Tycho 
 
 ## Why Tycho
 
+If new work waits on the host, check the host log for memory warnings. Tycho slows local starts below 512 MiB available and pauses them below 256 MiB. Existing conversations and node polling continue. A light run can use a shorter diagnostic tail when the pending output budget is tight. It still reserves the full native result allowance.
+
 Under Accounts & Machines → Machine nodes, compare free disk space with the pending output budget. Each round needs a reservation. Check the suggested action for low space, permission errors or an unverified lock. In System → Updates & backups, use **Check backup space** to inspect recovery points without changing them. The offline demo shows why reclaimable space can be unknown. [Diagnose a stalled task](https://xainechaeson.github.io/tycho/en/how/diagnose/#step-node)
 
 Desktop checks this computer for a node at sign-in and reconnect. An authorized link to the original node works immediately. For the first link or after unlinking, choose **Use this node for “this computer”** once. You can dismiss the dialog and continue chatting and managing tasks. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination. When Desktop receives a revocation notice, the composer shows “Device revoked” and the console refreshes the device status and any open device list.

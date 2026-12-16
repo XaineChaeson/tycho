@@ -10,7 +10,7 @@ import { machineRunReports } from './node-run-reports.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
-import {outputReport} from './node-output.ts';
+import { orderedOutput } from './node-output.ts';
 // The host side of the node channel: who is allowed in, who is connected right now, and
 // the one command each connected machine is carrying (docs/design/nodes.md §5.3, §8.2).
 //
@@ -1358,8 +1358,8 @@ export function createNodes(options: NodeOptions) {
       const previous = online.get(machineId);
       const executors = previous?.executors;
       const skills = asked.skills === undefined ? undefined : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
-      const output=outputReport(asked.output);
       const registration = ledger.getMachine(machineId);
+      const output = orderedOutput(asked.output, previous?.registrationUid === registration?.uid ? previous?.output : undefined);
       const serviceManager = serviceManagerReport(asked.service_manager);
       if (serviceManager !== undefined) {
         if (registration) serviceManagers.set(machineId, { uid: registration.uid, report: serviceManager });
@@ -1559,7 +1559,7 @@ export function createNodes(options: NodeOptions) {
     },
     reportedOutput: (machineId:string) => online.get(machineId)?.output ?? null,
     boundedOutput: (machineId:string) => online.get(machineId)?.boundedOutput === true,
-    outputReady: (machineId:string) => { const held=online.get(machineId);return !draining(machineId) && held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
+    admissionCapacity: (id: string) => !draining(id) && online.get(id)?.boundedOutput ? online.get(id)?.output?.capacity : undefined,
     reportedSkills(machineId: string): NodeSkillsReport | null {
       const client = online.get(machineId);
       return client?.skills && client.registrationUid && client.registrationUid === ledger.getMachine(machineId)?.uid ? client.skills ?? null : null;
