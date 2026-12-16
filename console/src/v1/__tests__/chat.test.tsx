@@ -61,7 +61,7 @@ function baseMocks(
       return { id: 'm-sent-1' };
     }
     if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
-    if (call.path === '/api/approvals') return { approvals: [] };
+    if (call.path.startsWith('/api/approvals?')) return { has_more: false, next_cursor: null, approvals: [] };
     if (call.path.startsWith(`/api/projects/${String(agent.id)}/file-catalog`)) return { items: [], next_cursor: null };
     if (call.path === `/api/projects/${String(agent.id)}/files`) return { files: [] };
     if (call.path === '/api/accounts') {
@@ -421,7 +421,7 @@ test('closed segments keep the companion control and can return to the writable 
     }
     return undefined;
   }));
-  await user.click(await screen.findByRole('button',{name:'历史话题'}));
+  await user.click(await screen.findByRole('button',{name:'历史对话'}));
   await user.click(await screen.findByRole('button',{name:/查看话题/}));
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
   const toggle = screen.getByRole('button', { name: '收起伴随栏' });
@@ -560,7 +560,7 @@ test('a legacy segment opens the read-only record for its agent and the response
   }));
   const identity = await screen.findByRole('link', { name: /当前响应.*订阅 A/ });
   expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
-  await user.click(screen.getByRole('button',{name:'历史话题'}));
+  await user.click(screen.getByRole('button',{name:'历史对话'}));
   await user.click(await screen.findByRole('button',{name:/早期记录/}));
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
   expect(await screen.findByRole('heading', { name: '早期记录（只读）' })).toBeInTheDocument();
@@ -574,7 +574,7 @@ test('closed tasks keep their decision records while only the active task accept
   }));
   const lead = { id: 'helper', name: '分管', state: 'active', open_decisions: 1, pending_messages: 0 };
   open('#/agents/reader/chat', baseMocks({ id: 'reader', name: '读者' }, [lead], [], call => {
-    if (call.path === '/api/approvals') return { approvals: [
+    if (call.path.startsWith('/api/approvals?') || call.path === '/api/overview') return { has_more: false, next_cursor: null, counts: { waiting: 1 }, approvals: [
       ...approvals, { ...approvals[0], id: 'old-lead-card', lead_id: 'helper' },
     ] };
     if (call.path === '/api/projects/reader/leads') return {
@@ -844,4 +844,42 @@ test('composer carries seen model_selection_version, preserves draft on 409 MODE
     text: '必须保留的草稿内容',
     expected_model_version: 1,
   });
+});
+
+test.each(['processing', 'unverified', 'processed'])('only a confirmed answer can be quoted (%s)', async state => {
+  const scope = { channel: 'console', project_id: 'p-direct', segment_id: 'seg-1', created_at: NOW_ISO };
+  const agent = { id: 'p-direct', name: '值班助手', sources: [], logins: [], machines: [], leads: [], active_leads: 0 };
+  open('#/v1/agents/p-direct/chat', baseMocks(agent, [], [
+    { ...scope, id: 'question', direction: 'in', text: '核对进度', state, external_id: 'ext' },
+    { ...scope, id: 'answer', direction: 'out', text: '答复内容', state: null, external_id: 'reply:question', final: Number(state === 'processed') },
+  ]));
+  const body = await screen.findByText('答复内容');
+  expect(Boolean(body.closest('[data-quotable]'))).toBe(state === 'processed');
+  if (state === 'unverified') expect(screen.getByText('回复没有写完')).toHaveAttribute('role', 'status');
+  expect(screen.getAllByText('答复内容')).toHaveLength(1);
+});
+
+test('a reopened live answer keeps its tool count and draft when commentary is expanded', async () => {
+  const common = { project_id: 'p-live', channel: 'console', segment_id: 'seg-1', created_at: NOW_ISO };
+  const messages = [
+    { ...common, direction: 'in', id: 'm', external_id: 'request', text: '核对进度', state: 'processing' },
+    { ...common, direction: 'out', id: 'r', external_id: 'reply:m', text: '三份记录都已核对。', state: null, final: 0 },
+  ];
+  const { user } = open('#/agents/p-live/chat', baseMocks({ id: 'p-live', name: 'Release' }, [], messages, call => {
+    if (call.path.startsWith('/api/messages?')) return { messages, changes: { m: {
+      tasks: [], changes: [], process: { count: 7, tool_count: 3, available: true },
+    } } };
+    if (call.path.startsWith('/api/messages/m/process')) return {
+      message_id: 'm', turn_message_id: 'm', available: true, first_seq: 1, next_seq: 2, dropped: 0, ended: false,
+      events: [{ seq: 1, event: { kind: 'tool.progress', text: '核对公开记录' } }],
+    };
+    if (call.path.startsWith('/api/messages/m/trajectory')) return { calls: [] };
+    return undefined;
+  }));
+  await screen.findByText('三份记录都已核对。');
+  const toggle = screen.getByRole('button', { name: /正在回复.*已 3 步/ });
+  await user.click(toggle);
+  await screen.findByText(/核对公开记录/, { selector: '[data-progress] span' });
+  expect(screen.getAllByText('三份记录都已核对。')).toHaveLength(1);
+  expect(toggle).toHaveTextContent('正在回复');
 });

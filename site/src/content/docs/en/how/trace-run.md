@@ -9,7 +9,15 @@ Open **List** to see the tasks already in scope. Status updates appear in place.
 
 If the last task leaves the list, new arrivals appear immediately. You can keep the previous task’s details open to check its receipt. Changing projects or filters starts a fresh list for that scope.
 
+In **Dispatch → List**, press Tab from a task title to **Accept**, then Enter to open the confirmation. Focus starts on **Cancel**. Press Esc or choose **Cancel** to return to the same button without submitting. If scrolling, filtering or a live update removes the button, focus stays in the list without scrolling back. Press Tab to continue from the first visible button. If the list disappears, the scope changes or access is revoked, focus returns to the selected view tab. An expired session takes you to sign-in.
+
 On a phone, tap a task title in the Dispatch list to open its details. Status and quick actions sit below the title. The timeline ruler stays above the scrolling lanes. For long histories, scroll the round selector horizontally below the status.
+
+## Read a Codex lead reply
+
+Select the step count to see public updates and tool activity. The reply can grow in several parts. Once the turn finishes, **Quote** uses the confirmed reply. Open the same topic in **Chat history** to read it again.
+
+If the connection breaks or the node cannot identify a final answer, the chat may show an unfinished draft or a request awaiting verification. Check the steps and any changes already made before retrying. Opening history sends no new request. You cannot quote an unfinished reply. If Tycho reports before dispatch that the hosting node cannot distinguish progress from an answer, upgrade that node first.
 
 ## Check a tool call
 
@@ -25,7 +33,7 @@ Expand individual calls in a task’s live stream too. Errors, file changes and 
 
 In a chat with a project or domain lead, **Follow default** means the next message uses the default settings, even if the default model has the same name as your previous choice. The button displays any model or effort you explicitly chose. If it says **Unconfirmed**, check the topic or reopen the picker. To see what actually ran, read the receipt on that message.
 
-Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in history to see its receipts and unsent draft.
+Changing the model keeps your draft in the current topic. If another tab switches the topic model before you click **Send**, Tycho rejects the stale send safely, preserves your draft, attachments, and references without auto-resending under the newer model, and offers **Refresh & review** so you can inspect the updated model before sending again. Starting a new topic opens an empty composer with **Follow default**. Open the previous topic in **Chat history** to see its receipts and unsent draft.
 
 <span id="step-graph"></span>
 
@@ -34,6 +42,14 @@ Changing the model keeps your draft in the current topic. If another tab switche
 Choose the dispatch graph, then select the build task. Each root and multi-child parent stays vertically centered across its subtree with symmetrical upward and downward branches, and shorter graphs center within the canvas. Graph, Swimlanes, and List share one task-fact, scope, filter, and ordering pipeline and default to **Open** (non-closed) threads, with virtualized list and large swimlane rows keeping project switches and filtering responsive while preserving each view’s native order and counts; a centered empty state shows the last-48h completion count and a one-click jump when nothing is open, and the top-bar **Open | Last 48h | All** switcher (synced with Filters) opens recent completions or footer pagination under List view. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
 
 <span id="step-timeline"></span>
+
+## Find a task from usage
+
+In **Accounts & Machines → Usage & Performance → Spend**, select the period, agent and account. Choose **View all tasks** beside the top ten. Each page lists 20 tasks by reported tokens, with more runs first for ties. Changing filters starts a new list. If the ranking changes between pages, a notice explains why the list restarted. Select a task to open its details. Use browser Back to find that task again, or **Back to ranking** to return to the filtered overview.
+
+In the [offline demo](/tycho/demo/?lang=en#/compute?tab=usage), select **View all tasks → Next**. Open task 21 and use browser Back. Focus returns to that task. The demo reads packaged samples only. Filter combinations without a sample are unavailable.
+
+“1 of 2 runs reported” means only one run contributed to the total. Add input, output, cache reads and cache writes for that run. Even a failed run can report usage. “Not reported” is distinct from a reported zero. Partial list prices cover only entries with prices. They cannot establish actual charges or quota percentages. Lead turns, quota reads and usage retained after project deletion have no task to open here.
 
 ## Compare wait and execution
 

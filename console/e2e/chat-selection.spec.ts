@@ -103,7 +103,7 @@ for (const role of ['root', 'lead']) test(role + ' keeps the topic across model 
     const delivered = readFileSync(stage.choiceProbe, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(delivered).toEqual([...seen, { resumed: false }]);
     expect(reads).toEqual([]);
-    await page.getByRole('button', { name: '历史话题' }).click();
+    await page.getByRole('button', { name: '历史对话' }).click();
     await page.getByRole('button', { name: /查看话题/ }).first().click();
     await expect(page).toHaveURL(new RegExp('segment=' + [...topics][0]));
     await checkHistory();

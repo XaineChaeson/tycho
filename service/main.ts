@@ -1273,7 +1273,7 @@ export async function startService(options: ServiceOptions) {
     // Only a WeCom message has a stream, so everything else falls through here.
     const observer: TurnObserver = {
       onQueued: (id, position) => wecom?.streamFor(id)?.update({ queue: `排队中，前面还有 ${position} 条` }),
-      onTurnStart: (id) => wecom?.streamFor(id)?.update({ queue: null }),
+      onTurnStart: (id) => wecom?.streamFor(id)?.update({ queue: null, body: '' }),
       onDraft: (id, text) => wecom?.streamFor(id)?.update({ body: text }),
       onTool: (id, tool) => wecom?.streamFor(id)?.tool(tool),
       // With no reply, no Outbox row will ever end the bubble.

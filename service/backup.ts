@@ -107,7 +107,7 @@ function dayName(at: Date): string {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 
-function isDay(name: string): boolean {
+export function isDay(name: string): boolean {
   const match = DAY_NAME.exec(name);
   return match !== null && dayName(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) === name;
 }

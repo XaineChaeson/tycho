@@ -240,6 +240,23 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
   return { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) };
 }
 
+// A retry may allocate a fresh outbound id while an older page is in flight.
+// Keep every final row, but only the newest draft in a scope that has no final.
+export function pruneReplyDrafts(rows: Map<string, Message>) {
+  const latest = new Map<string, Message>();
+  for (const row of rows.values()) {
+    if (row.direction !== 'out' || !row.external_id.startsWith(REPLY)) continue;
+    const key = [row.project_id, row.segment_id, row.lead_id, row.external_id].join('\0');
+    const prev = latest.get(key);
+    if (prev?.final === 1 || (prev && row.final === 0 && compareId(prev.id, row.id) > 0)) {
+      if (row.final === 0) rows.delete(row.id);
+    } else {
+      if (prev?.final === 0) rows.delete(prev.id);
+      latest.set(key, row);
+    }
+  }
+}
+
 function dedupeMessages(messages: Iterable<Message>): Message[] {
   const byId = new Map<string, Message>();
   for (const row of messages) {
@@ -260,6 +277,7 @@ function dedupeMessages(messages: Iterable<Message>): Message[] {
       ...(row.sender_origin === undefined && prev.sender_origin !== undefined ? { sender_origin: prev.sender_origin } : {}),
     });
   }
+  pruneReplyDrafts(byId);
   return [...byId.values()].sort((a, b) => compareId(a.id, b.id));
 }
 

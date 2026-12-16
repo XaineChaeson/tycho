@@ -36,14 +36,8 @@ export function activeSiteStatus(site: Site): {
   const tools = flattenSiteTools(site.rows);
   const runningTools = tools.filter((row) => row.status === 'running');
   const currentTool = runningTools.at(-1);
-  let activeProgress: Extract<TimelineRow, { kind: 'progress' }> | undefined;
-  for (let i = site.rows.length - 1; i >= 0; i -= 1) {
-    const row = site.rows[i]!;
-    if (row.kind === 'progress') {
-      activeProgress = row;
-      break;
-    }
-  }
+  const last = site.rows.at(-1);
+  const activeProgress = last?.kind === 'progress' ? last : undefined;
   return { runningTools, currentTool, activeProgress, retrying: site.retrying };
 }
 

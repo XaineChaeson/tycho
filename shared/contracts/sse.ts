@@ -3,6 +3,7 @@
 import type { NormalizedEvent } from '../adapter-types.ts';
 
 export interface SseDeltaPayload {
+  attempt_seq?: number;
   message_id: string;
   text: string;
   reply_to?: string;
