@@ -263,7 +263,7 @@ export function RouterTrajectory({
                 <h3 className="text-sm font-semibold">{t('proj.traj.processHeading')}</h3>
                 {processSite && (processSite.rows.length > 0 || processSite.diagnostics.length > 0) ? (
                   <ToolOutputLoaderContext.Provider value={outputLoader}>
-                    <SiteRows site={processSite} id={`lead-settled:${messageId}`} />
+                    <SiteRows ended site={processSite} id={`lead-settled:${messageId}`} />
                   </ToolOutputLoaderContext.Provider>
                 ) : (processData && !processData.available) || processUnsupported ? (
                   <Note>{t('proj.traj.processMissing')}</Note>

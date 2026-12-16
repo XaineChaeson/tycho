@@ -330,6 +330,12 @@ export default function activateDemo(INITIAL, locale) {
       try { body = JSON.parse(init.body); } catch {}
     }
 
+    if (parsed.pathname === '/api/backup/space') {
+      const view = db[pathWithQuery];
+      if (method !== 'GET' || parsed.search || view?.reclaimable !== null) return unsupported();
+      return jsonRes(deepClone(view));
+    }
+
     if (method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
       if (body.value !== 'en' && body.value !== 'zh-CN') return unsupported();
       const target = body.value === 'en' ? 'en' : 'zh';
@@ -684,6 +690,15 @@ export default function activateDemo(INITIAL, locale) {
 
     // Query parameters are part of the lookup key. An uncaptured variant must fail closed.
     if (method === 'GET') {
+      if (parsed.pathname === '/api/approvals' && parsed.search) {
+        const query = parsed.searchParams;
+        const state = query.get('state');
+        if (!['open', 'answered', 'closed'].includes(state) || !query.has('project_id') || !query.has('lead_id')
+          || [...query.keys()].some(key => !['project_id', 'lead_id', 'state', 'order'].includes(key))) return unsupported();
+        const approvals = db['/api/approvals'].approvals.filter(card => card.project_id === query.get('project_id')
+          && (card.lead_id ?? 'root') === query.get('lead_id') && card.state === state);
+        return jsonRes({ approvals, has_more: false, next_cursor: null });
+      }
       if (parsed.pathname === '/api/wiki/search') {
         if ([...parsed.searchParams.keys()].some(key => !['q', 'vault_id', 'limit'].includes(key))) return unsupported();
         const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();
@@ -715,6 +730,37 @@ export default function activateDemo(INITIAL, locale) {
           }
         }
         return jsonRes({ hits });
+      }
+      if (parsed.pathname === '/api/usage' || parsed.pathname === '/api/usage/tasks') {
+        const detail = parsed.pathname.endsWith('/tasks');
+        const p = parsed.searchParams;
+        const allowed = ['from', 'to', 'tz', 'project', 'login'];
+        if (detail) allowed.push('page', 'anchor', 'version');
+        if ([...p.keys()].some(k => !allowed.includes(k) || p.getAll(k).length !== 1 || !p.get(k).trim())) return unsupported();
+        const now = new Date();
+        const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        const days = [7, 30, 90].find(n =>
+          new Date(end.getFullYear(), end.getMonth(), end.getDate() - n).toISOString() === p.get('from'));
+        if (!days || end.toISOString() !== p.get('to') || String(-now.getTimezoneOffset()) !== p.get('tz')) return unsupported();
+        const sample = db['usage:' + JSON.stringify([days, p.get('project') || '', p.get('login') || ''])];
+        if (!sample) return unsupported();
+        if (!detail) {
+          // Align the sample's calendar days with the viewer's chart, even on an old build.
+          const report = deepClone(sample.report);
+          const shift = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.parse(report.to.slice(0, 10));
+          for (const cell of [...report.units, ...report.usage]) {
+            cell.day = new Date(Date.parse(cell.day) + shift).toISOString().slice(0, 10);
+          }
+          return jsonRes({ ...report, from: p.get('from'), to: p.get('to'), tz_offset_minutes: Number(p.get('tz')) });
+        }
+        const number = p.get('page') || '1';
+        const version = p.get('version');
+        const anchor = p.get('anchor');
+        if (!/^[1-9][0-9]{0,7}$/.test(number) || (version && !/^[a-f0-9]{64}$/.test(version)) || anchor?.length > 256) return unsupported();
+        const first = sample.pages[0];
+        const selected = anchor ? sample.pages.find(page => page.tasks.some(task => task.task_id === anchor))
+          : version && version !== first.version ? first : sample.pages[Number(number) - 1];
+        return jsonRes(selected || first);
       }
       if (parsed.pathname === '/api/usage/performance') {
         const params = parsed.searchParams;

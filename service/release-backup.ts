@@ -1,12 +1,13 @@
-import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { verifySnapshot } from './db.ts';
 import { backupSnapshotObjects } from './snapshot-object-backup.ts';
+import { acquireLock } from './lock.ts';
+import { sealCopy } from './backup-evidence.ts';
+import { rotatePublished } from './backup-rotation.ts';
 
-const MAX_PRE_UPGRADE_BACKUPS = 3;
-
-export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersion: string): Promise<string> {
+export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersion: string, allowed = () => false): Promise<string> {
   const sourcePath = join(dataDir, 'ledger.db');
   const backupsDir = join(dataDir, 'host-updates', 'backups');
   mkdirSync(backupsDir, { recursive: true });
@@ -14,30 +15,33 @@ export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersi
   const safeVersion = currentVersion.replace(/[^0-9A-Za-z._-]/g, '_');
   const target = join(backupsDir, `ledger-pre-upgrade-${stamp}-v${safeVersion}.db`);
   const partial = `${target}.partial`;
+  const unlock = acquireLock(join(dataDir, 'upgrade-backup.lock'), console.error);
   try {
-    const source = new DatabaseSync(sourcePath, { readOnly: true });
+    if ([target, partial].some(file => lstatSync(file, { throwIfNoEntry: false }))) throw new Error('已有同名升级备份，请核实');
+    return await publish();
+  } finally { unlock(); }
+
+  async function publish() {
     try {
-      await backup(source, partial, { rate: 2 ** 31 - 1 });
+      const source = new DatabaseSync(sourcePath, { readOnly: true });
+      try {
+        await backup(source, partial, { rate: 2 ** 31 - 1 });
+      } finally {
+        source.close();
+      }
+      verifySnapshot(partial);
+      await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
+      renameSync(partial, target);
     } finally {
-      source.close();
+      rmSync(partial, { force: true });
     }
-    verifySnapshot(partial);
-    await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
-    renameSync(partial, target);
-  } finally {
-    rmSync(partial, { force: true });
-  }
-  // Keep only the most recent pre-upgrade safety snapshots.
-  try {
-    const entries = readdirSync(backupsDir)
-      .filter((name) => name.startsWith('ledger-pre-upgrade-') && name.endsWith('.db'))
-      .sort()
-      .reverse();
-    for (const stale of entries.slice(MAX_PRE_UPGRADE_BACKUPS)) {
-      rmSync(join(backupsDir, stale), { force: true });
+    try {
+      const fresh = await sealCopy(dataDir, backupsDir, basename(target), currentVersion);
+      await rotatePublished({ data: dataDir, root: backupsDir, fresh, allowed, log: console.error,
+        policy: { kind: 'upgrade', next: null } });
+    } catch (err) {
+      console.error('暂停升级副本轮换：' + String(err));
     }
-  } catch {
-    // Best-effort pruning only.
+    return target;
   }
-  return target;
 }

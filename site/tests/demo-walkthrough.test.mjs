@@ -73,6 +73,14 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', { name: en ? 'List' : '列表', exact: true }).click();
       const rows = page.locator('[data-slot="v1-dispatch-row"] [data-task-open]');
       await rows.nth(1).waitFor();
+      // The sample delivery is under review. Exercise the same confirmation with a running row.
+      const action = page.locator('[data-slot="v1-dispatch-row"]').getByRole('button', { name: en ? 'Interrupt' : '中断', exact: true }).first();
+      await action.press('Enter');
+      const dialog = page.locator('dialog[open]');
+      await dialog.getByRole('button', { name: en ? 'Cancel' : '取消' }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.ok(await action.evaluate(button => document.activeElement === button));
       const viewport = page.viewportSize();
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await rows.first().locator('span[title]').first().evaluate(el => el.clientWidth > 200));
@@ -97,7 +105,14 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Recheck retries after an hour of canary traffic' : '等灰度流量积累一小时后复查重试率', {exact:true}).first().waitFor();
-      await page.goto(demo + '/agents/' + scene.projectId + '/chat');
+      const chat = demo + '/agents/' + scene.projectId + '/chat';
+      const rollout = scene.seedMap['/api/approvals'].approvals.find(card =>
+        card.project_id === scene.projectId && card.task_id && card.state === 'open');
+      assert.ok(rollout?.lead_id);
+      await page.goto(chat + '?lead=' + encodeURIComponent(rollout.lead_id));
+      await page.locator('[data-slot="v1-chat-pinned-decisions"] button').filter({ hasText: rollout.task_title }).click();
+      await page.locator('#approval-' + rollout.id + ':focus').waitFor();
+      await page.goto(chat);
       const attachment = page.getByRole('log').getByRole('button', { name: en ? 'load test results' : '压测结果' });
       const example = page.getByRole('log').locator('[data-slot="v1-msg-agent"]').filter({ hasText: en ? 'Retry formula' : '重试公式' });
       await example.locator('.katex-display').waitFor();
@@ -127,7 +142,7 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
       assert.equal(await page.locator('.triage-scroll').evaluate(el => el.scrollTop), 0);
       await page.getByRole('link', {name: en ? 'Daily companion' : '养生小天才', exact:true}).click();
-      const picker = page.getByRole('button', {name: en ? 'Topic history' : '历史话题'});
+      const picker = page.getByRole('button', {name: en ? 'Chat history' : '历史对话'});
       const previous = page.getByRole('button', {name: en ? /View topic/ : /查看话题/});
       const currentUrl = page.url();
       const composer = page.locator('[data-slot="v1-chat-composer"] textarea:enabled');
