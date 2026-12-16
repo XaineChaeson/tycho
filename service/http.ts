@@ -160,7 +160,7 @@ import type { UsageQuery } from './usage.ts';
 import type { Machines } from './machines.ts';
 import { consoleTaskIntent } from './dispatch-intent.ts';
 import { executorOf, taskCreationIntent } from './review.ts';
-import { createLandingTask } from './land.ts';
+import { createLandingTask, landingNeedsGitHubToken } from './land.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
@@ -4097,15 +4097,9 @@ export function createHttp(options: HttpOptions) {
     if (task.review_of_json !== null) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
-    // If this run is bound to an explicit repository source, decide strictly from THAT
-    // repository URL so a GitLab/non-GitHub repo in a mixed-source project never receives
-    // the host GitHub token (or feeds it to non-GitHub hosts via GIT_ASKPASS).
-    if (snapshot.source?.kind === 'repo') {
-      return strictGitHubRepo(snapshot.source.url) !== null;
-    }
-    return ledger.projectSources(task.project_id).some(
-      (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
-    );
+    if (task.landing_json !== null) return landingNeedsGitHubToken(task, ledger.projectSources(task.project_id), snapshot.source);
+    if (snapshot.source?.kind === 'repo') return strictGitHubRepo(snapshot.source.url) !== null;
+    return ledger.projectSources(task.project_id).some((source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null);
   }
 
   function nodeFetchIssue(run: RunRow, machineId: string): string | null {
