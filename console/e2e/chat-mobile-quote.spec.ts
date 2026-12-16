@@ -106,7 +106,7 @@ test('touch selection floats beside its excerpt, restores the quote and draft, a
   await page.close();
 });
 
-test('fine-pointer selection floats near the range, rejects crossing messages, and dismisses on Escape', async () => {
+test('fine-pointer selection floats near the range, rejects crossing messages, and dismisses on Escape', async ({}, info) => {
   const page = await browser.newPage({ baseURL: stage.url, storageState, viewport: { width: 1440, height: 900 } });
   await page.goto('/#/agents/' + stage.wave2.chatId + '/chat');
   const body = page.getByRole('log').locator('[data-quotable]').filter({ hasText: '采样窗口、版本和待查事项均已登记' });
@@ -115,12 +115,61 @@ test('fine-pointer selection floats near the range, rejects crossing messages, a
   const bar = page.getByRole('toolbar', { name: '引用所选片段' });
   await expect(bar).toBeVisible();
   await expect(bar).toHaveCSS('position', 'fixed');
-  const selected = await page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().top);
-  const box = (await bar.boundingBox())!;
-  expect(selected - box.y - box.height).toBeGreaterThanOrEqual(0);
-  expect(selected - box.y - box.height).toBeLessThan(16);
+  expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true);
+  const check = (sample: { text: string; gap: number }) => {
+    console.log('quote geometry', JSON.stringify(sample));
+    expect(sample.text).toBe('采');
+    expect(sample.gap).toBeGreaterThanOrEqual(0);
+    expect(sample.gap).toBeLessThan(16);
+  };
+  // Keep the first visible reading, even if fonts and the follow scroll are still pending.
+  const measure = () => bar.evaluate(el => {
+    const selection = getSelection()!;
+    const top = selection.getRangeAt(0).getBoundingClientRect().top;
+    const bottom = el.getBoundingClientRect().bottom;
+    return { width: innerWidth, text: selection.toString(), top, bottom, gap: top - bottom };
+  });
+  check(await measure());
+  await page.evaluate(() => document.fonts.ready);
+  const pane = page.locator('[data-scroll]').filter({ has: page.getByRole('log') });
+  const atEnd = () => pane.evaluate(box => box.scrollHeight - box.clientHeight - box.scrollTop);
+  await expect.poll(atEnd).toBe(0);
+  await page.screenshot({ path: info.outputPath('quote-1440.png') });
+
+  // Grow the transcript above the selection. Observe layout before PageScroll's
+  // follow write, then sample again in the resulting scroll event.
+  const [before, layout, scrolled] = await bar.evaluate(async el => {
+    const selection = getSelection()!;
+    const log = selection.anchorNode!.parentElement!.closest<HTMLElement>('[role="log"]')!;
+    const box = log.closest('[data-scroll]')!;
+    const sample = (phase: string) => {
+      const top = selection.getRangeAt(0).getBoundingClientRect().top;
+      const bottom = el.getBoundingClientRect().bottom;
+      return { phase, ms: performance.now(), text: selection.toString(), top, bottom, gap: top - bottom,
+        scrollY, scrollTop: box.scrollTop, height: box.scrollHeight, viewport: box.clientHeight };
+    };
+    await new Promise(requestAnimationFrame);
+    const start = sample('before');
+    const changed = await new Promise<ReturnType<typeof sample>>(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve(sample('layout'));
+      });
+      observer.observe(log, { box: 'border-box' });
+      log.style.paddingTop = '54px';
+    });
+    await new Promise(resolve => box.addEventListener('scroll', resolve, { once: true }));
+    return [start, changed, sample('scroll')] as const;
+  });
+  for (const sample of [before, layout, scrolled]) check(sample);
+  expect(layout.top - before.top).toBe(54);
+  expect(layout.scrollTop).toBe(before.scrollTop);
+  expect(scrolled.scrollTop - layout.scrollTop).toBe(54);
+  expect(scrolled.top).toBe(before.top);
+  console.log('quote split-time gap', layout.top - scrolled.bottom);
   await page.keyboard.press('Escape');
   await expect(bar).toHaveCount(0);
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('采');
   await selectExcerpt(body, '采样窗口');
   await expect(bar).toBeVisible();
   await body.evaluate(el => {
@@ -128,6 +177,12 @@ test('fine-pointer selection floats near the range, rejects crossing messages, a
     getSelection()!.setBaseAndExtent(el, 0, other, 0);
   });
   await expect(bar).toHaveCount(0);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect.poll(atEnd).toBe(0);
+  await selectExcerpt(body, '采');
+  await expect(bar).toBeVisible();
+  check(await measure());
+  await page.screenshot({ path: info.outputPath('quote-1920.png') });
   await page.close();
 });
 

@@ -96,6 +96,15 @@ jobs:
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
+      - name: Keep synthetic selection toolbar screenshots for review
+        if: "!cancelled() && github.job == 'browser1' && github.event_name == 'pull_request'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: quote-views
+          path: console/e2e/.results/*/quote-*.png
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
 
   browser2: *browser
   browser3: *browser

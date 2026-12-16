@@ -13,7 +13,8 @@ export interface SelectedExcerpt {
 }
 
 interface SelectionAction {
-  rect: DOMRect;
+  range: Range;
+  body: HTMLElement;
   selection: SelectedExcerpt;
 }
 
@@ -33,15 +34,9 @@ function readSelection(root: HTMLElement | null): SelectionAction | null {
   if (!source || (sourceKey !== 'router' && sourceKey !== 'owner' && sourceKey !== 'worker')) return null;
   const excerpt = trimQuoteExcerpt(sel.toString());
   if (!excerpt) return null;
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
-  if (!rect.width && !rect.height) return null;
-  const scrollBox = body.closest('[data-scroll]')?.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const top = Math.max(scrollBox?.top ?? 0, viewport?.offsetTop ?? 0);
-  const bottom = Math.min(scrollBox?.bottom ?? Infinity, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight));
-  if (rect.bottom <= top || rect.top >= bottom) return null;
   return {
-    rect,
+    range: sel.getRangeAt(0),
+    body,
     selection: { messageId: body.dataset.messageId, source, sourceKey, excerpt },
   };
 }
@@ -63,40 +58,37 @@ export function SelectionQuotePopover({ rootRef, onQuote, onSideAsk }: {
     };
     const hide = () => setAction(null);
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') hide(); };
-    const reposition = () => {
-      if (!toolbar.current) return;
-      capture();
-    };
     document.addEventListener('selectionchange', capture);
     document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', reposition, true);
-    window.addEventListener('resize', reposition);
-    const viewport = window.visualViewport;
-    viewport?.addEventListener('resize', reposition);
-    viewport?.addEventListener('scroll', reposition);
     return () => {
       document.removeEventListener('selectionchange', capture);
       document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', reposition, true);
-      window.removeEventListener('resize', reposition);
-      viewport?.removeEventListener('resize', reposition);
-      viewport?.removeEventListener('scroll', reposition);
     };
   }, [rootRef]);
 
   useLayoutEffect(() => {
     const bar = toolbar.current;
     if (!bar || !action) return;
+    const { body, range } = action;
+    const scrollBox = body.closest('[data-scroll]');
+    const viewport = window.visualViewport;
     const place = () => {
-      const { rect } = action;
-      const viewport = window.visualViewport;
+      // The transcript can reflow before its follow-to-bottom scroll. A DOMRect
+      // captured at selectionchange would be stale during either update.
+      const rect = range.getBoundingClientRect();
+      const clip = scrollBox?.getBoundingClientRect();
       const x = viewport?.offsetLeft ?? 0;
       const y = viewport?.offsetTop ?? 0;
+      const bottom = y + (viewport?.height ?? window.innerHeight);
+      if (!body.isConnected || (!rect.width && !rect.height)
+        || rect.bottom <= Math.max(clip?.top ?? 0, y) || rect.top >= Math.min(clip?.bottom ?? Infinity, bottom)) {
+        if (!bar.contains(document.activeElement)) setAction(null);
+        return;
+      }
       const edge = Number.parseFloat(getComputedStyle(bar).paddingLeft) || 0;
       const width = bar.offsetWidth;
       const height = bar.offsetHeight;
       const right = x + (viewport?.width ?? document.documentElement.clientWidth);
-      const bottom = y + (viewport?.height ?? window.innerHeight);
       const above = rect.top - height - edge;
       const top = above >= y + edge ? above : rect.bottom + edge;
       bar.style.top = Math.max(y + edge, Math.min(top, bottom - height - edge)) + 'px';
@@ -105,7 +97,20 @@ export function SelectionQuotePopover({ rootRef, onQuote, onSideAsk }: {
     place();
     const observer = new ResizeObserver(place);
     observer.observe(bar);
-    return () => observer.disconnect();
+    observer.observe(body);
+    if (scrollBox) observer.observe(scrollBox);
+    if (scrollBox?.firstElementChild) observer.observe(scrollBox.firstElementChild, { box: 'border-box' });
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    viewport?.addEventListener('resize', place);
+    viewport?.addEventListener('scroll', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+      viewport?.removeEventListener('resize', place);
+      viewport?.removeEventListener('scroll', place);
+    };
   }, [action]);
 
   if (!action) return null;
