@@ -150,6 +150,8 @@ dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/ds
 
 升级前用 `tycho doctor --storage` 查看各盘可用量和保留依据。加 `--stdin` 传入计划，提前估算验证和回退时各差多少空间。[试算 40 GiB 小盘](https://xainechaeson.github.io/tycho/zh/how/operate-host/#预估升级空间)。
 
+Linux 备份轮换测试需要完整 Git 历史和 Python 3，请按[贡献指南](CONTRIBUTING.md)单独隔离运行。缺少 v1.7.0 源码时回退检查会失败。
+
 参与仓库开发时，本机网页验收用 Ego Lite。控制台和文档的浏览器测试由隔离 CI 运行。[本机检查提示未运行时怎么办](https://xainechaeson.github.io/tycho/zh/how/diagnose/#browser-tests)
 
 换负责人后说「继续」时，即使尚未派单，负责人也能在同一话题里查回简短确认前的方案、后续更正和附件引用。已提交的操作和执行器收到的回执分别核对。[查看交接依据和读取范围](https://xainechaeson.github.io/tycho/zh/explain/memory/)

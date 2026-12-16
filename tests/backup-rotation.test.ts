@@ -1,7 +1,8 @@
 // Unknown external delivery, revocation and retries must never evict a recovery point.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import fs, { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync,
   statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -329,6 +330,52 @@ test('even with confirmed delivery and a new handoff, the only previous version 
   assert.equal(verifySnapshot(join(out, 'ledger.db')).get('schema_version'), '72');
 });
 
+test('a live peer with unreadable descriptors protects an otherwise eligible upgrade copy', linux, async t => {
+  const { dir } = fixture(t);
+  const publish = () => createPreUpgradeLedgerBackup(dir, '1.7.0', () => true);
+  const first = await publish();
+  const before = sha(first);
+  confirmExternal(dir, first);
+  settled(dir, first, 0);
+  const second = await publish();
+  settled(dir, second, 1);
+  const third = await publish();
+
+  // PR_SET_DUMPABLE affects only this child. Its pipe keeps the denial in place through the scan.
+  const peer = spawn('python3', ['-I', '-S', '-c', `
+import ctypes, sys
+if ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:
+    raise RuntimeError("PR_SET_DUMPABLE")
+print("ready", flush=True)
+sys.stdin.read()
+`]);
+  await once(peer, 'spawn');
+  const closed = once(peer, 'close');
+  try {
+    await once(peer.stdout, 'readable');
+    assert.equal(peer.stdout.read()?.toString(), 'ready\n');
+    const fd = `/proc/${peer.pid}/fd`;
+    assert.throws(() => readdirSync(fd), { code: 'EACCES' });
+    const fourth = await publish();
+    assert.equal(sha(first), before);
+    assert.ok([second, third, fourth].every(file => existsSync(file)));
+    const events = audit(dir);
+    assert.ok(events.some(e => e.name === basename(first) && e.action === 'held' &&
+      e.reason.includes('EACCES') && e.reason.includes(fd)), JSON.stringify(events));
+    assert.ok(!events.some(e => e.action === 'removed'));
+    t.diagnostic('F53 peer EACCES held, digest unchanged, latest three retained');
+  } finally {
+    peer.stdin.end();
+    assert.deepEqual(await closed, [0, null]);
+  }
+  const last = await publish();
+  assert.ok(!existsSync(first) && existsSync(second) && existsSync(last));
+  await publish();
+  assert.ok(!existsSync(first) && existsSync(second) && existsSync(last));
+  assert.deepEqual(audit(dir).filter(e => e.action === 'removed').map(e => e.name), [basename(first)]);
+  t.diagnostic('F53 peer exited, only first removed, re-entry did not remove another copy');
+});
+
 test('serializes upgrade publication, keeps three and the pinned rollback, and checks the original restore program', linux, async t => {
   const { dir } = fixture(t);
   const publish = () => createPreUpgradeLedgerBackup(dir, '1.7.0', () => true);
@@ -359,14 +406,12 @@ test('serializes upgrade publication, keeps three and the pinned rollback, and c
   assert.equal(removed[0].unlinked, statSync(last).blocks * 512);
   restoreBackup(join(dir, 'today'), last);
   assert.equal(verifySnapshot(join(dir, 'today', 'ledger.db')).get('schema_version'), '72');
-  // Never fetch a missing historical program from a test. Full-history CI has the frozen release.
+  // Missing history must fail the gate without fetching from inside the test.
   const revision = '6ce75d4143975aa814857c53923320fbb3eaefae';
-  try { execFileSync('git', ['cat-file', '-e', revision], { stdio: 'ignore' }); }
-  catch { t.diagnostic('v1.7.0 source unavailable; original restore untested'); return; }
   const original = join(dir, 'v1.7.0');
   mkdirSync(original);
   const archive = join(dir, 'original.tar');
-  execFileSync('git', ['archive', '--output', archive, revision]);
+  execFileSync('git', ['archive', '--output', archive, revision], { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
   execFileSync('tar', ['-xf', archive, '-C', original]);
   const target = join(dir, 'rollback');
   execFileSync(process.execPath, [join(original, 'service/restore.ts'), '--from', second], {
@@ -376,5 +421,6 @@ test('serializes upgrade publication, keeps three and the pinned rollback, and c
   assert.ok(verifySnapshot(path).has('restore'));
   using db = new DatabaseSync(path, { readOnly: true });
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-  t.diagnostic('F53 rollback ' + revision + ' integrity_check ok');
+  assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok');
+  t.diagnostic('F53 rollback ' + revision + ' integrity_check ok foreign_key_check 0');
 });
