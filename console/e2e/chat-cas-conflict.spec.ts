@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const BARE_ULID_RE = /\b01[0-9A-HJKMNP-TV-Z]{24}\b/;
@@ -181,6 +181,21 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     let metaGate: Promise<void> | null = new Promise<void>((resolve) => {
       releaseMetaGate = resolve;
     });
+    const metaPath = `/api/projects/${encodeURIComponent(stage.wave2.chatId)}/conversation?meta_only=1`;
+    const metaUrl = new URL(metaPath, stage.url).href;
+    const metaReads = new Map<Request, string>();
+    pageA.on('request', (req) => {
+      if (!metaGate || req.method() !== 'GET' || req.url() !== metaUrl) return;
+      const source = req.headers()['x-test-cas-refresh'] === 'review' ? 'review' : 'background';
+      metaReads.set(req, `${source}-${metaReads.size + 1}`);
+      console.log('CAS', metaReads.get(req), 'start');
+    });
+    pageA.on('requestfinished', (req) => {
+      if (metaReads.has(req)) console.log('CAS', metaReads.get(req), 'finished');
+    });
+    pageA.on('requestfailed', (req) => {
+      if (metaReads.has(req)) console.log('CAS', metaReads.get(req), req.failure()?.errorText === 'net::ERR_ABORTED' ? 'aborted' : 'failed');
+    });
     await pageA.route('**/conversation?meta_only=1*', async (route) => {
       if (metaGate) await metaGate;
       await route.continue();
@@ -291,13 +306,37 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     await pageA.setViewportSize({ width: 1440, height: 900 });
     await pageA.emulateMedia({ colorScheme: 'light' });
     await pageA.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-    const refreshedPromise = pageA.waitForResponse((r) => r.url().includes('/conversation?meta_only=1') && r.ok());
-    await refusal.getByRole('button', { name: '刷新核对' }).click();
+    const refreshButton = refusal.getByRole('button', { name: '刷新核对' });
+    // The picker is closed, so invalidating its disabled query only yields microtasks.
+    // Mark the fetch during native click dispatch, before any queued SSE task can run.
+    await refreshButton.evaluate((button, path) => {
+      button.addEventListener('click', (event) => {
+        const original = window.fetch;
+        window.fetch = (input, init) => {
+          if (event.eventPhase !== Event.NONE && input === path && (init?.method ?? 'GET') === 'GET') {
+            const headers = new Headers(init?.headers);
+            headers.set('x-test-cas-refresh', 'review');
+            return original(input, { ...init, headers });
+          }
+          return original(input, init);
+        };
+        window.addEventListener('click', () => { window.fetch = original; }, { once: true });
+      }, { once: true });
+    }, metaPath);
+    const refreshRequest = pageA.waitForRequest((req) => req.method() === 'GET'
+      && req.url() === metaUrl && req.headers()['x-test-cas-refresh'] === 'review');
+    await refreshButton.click();
+    const request = await refreshRequest;
     metaGate = null;
     releaseMetaGate();
-    const refreshedBody = (await (await refreshedPromise).json()) as { model_selection_version?: number; model_selection?: { model?: string } };
+    const refreshed = await request.response();
+    expect(refreshed).toBeTruthy();
+    expect(refreshed!.ok()).toBe(true);
+    expect(await refreshed!.finished()).toBeNull();
+    const refreshedBody = (await refreshed!.json()) as { model_selection_version?: number; model_selection?: { model?: string } };
     expect(refreshedBody.model_selection_version).toBe(1);
     expect(refreshedBody.model_selection?.model).toBe('fixture-A');
+    console.log('CAS', metaReads.get(request), 'body v1');
 
     // Picker now shows Tab B's model; draft + attachment remain intact; STILL zero auto-resend!
     await expect(pickerA).toContainText('fixture-A');
@@ -339,6 +378,7 @@ test('two-tab model conflict preserves draft & attachment without auto-resend, r
     expect(messagePackets[0]!.status).toBe(409);
     expect(messagePackets[1]!.requestBody.expected_model_version).toBe(1);
     expect(messagePackets[1]!.status).toBe(201);
+    console.log('CAS', metaReads.get(request), 'picker verified, manual send v1 accepted');
 
     // Scenario 2 (Gap 2 in real HTTP stack): brand-new Domain Lead with zero pre-existing router_segment.
     const sameOrigin = { origin: new URL(stage.url).origin };
