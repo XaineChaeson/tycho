@@ -22,17 +22,21 @@
 // of changes read again once per change, a conversation read again turn by turn (one read
 // per request), a conversation shown again starting from nothing, and walking from one
 // conversation to another reading every list of the console again.
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderHook } from '@testing-library/react';
+import { useEndedTasks } from '@/v1/work/use-ended-tasks';
+import { desktopDeviceQuery, desktopDevicesListQuery } from './desktop-device';
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from '@tanstack/react-query';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { session } from './api.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
-import { stateQuery, tasksQuery } from './queries.ts';
+import { accountsOnlyQuery, accountsQuery, approvalsQuery, PAGE, projectTeamQuery, stateQuery, taskQuery, tasksQuery } from './queries.ts';
 import { invalidateDomains } from './query-bus.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
-import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
+import { deferred, FakeEventSource, holdClock, pass, refusal, serve, sources, type Handler } from '@/test/harness';
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 const inbound = (id: string, text: string, state = 'processed'): Message => ({ id, direction: 'in', channel: 'console', external_id: `x-${id}`, text, state });
@@ -1361,4 +1365,166 @@ test('reconnect supersedes the initial thread read even before any listing is ca
   f.gather();
   expect(observer.getCurrentResult().data).toEqual(done);
   expect(reads).toBe(2);
+});
+
+// A revoked grant can invalidate history and live quota while both first reads are still pending.
+test('a scoped revocation after a project switch replaces only matching cold reads', async () => {
+  const f = fixture(call => call.path === '/api/messages?segment=s2&limit=50' ? { messages: [] } : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  const watch = (queryKey: string[], lasting = false) => {
+    const reads: ReturnType<typeof deferred<string>>[] = [];
+    const observer = new QueryObserver(f.client, {
+      queryKey, meta: { lasting }, queryFn: () => {
+        const gate = deferred<string>();
+        reads.push(gate);
+        return gate.promise;
+      },
+    });
+    onTestFinished(observer.subscribe(() => {}));
+    return { reads, data: () => observer.getCurrentResult().data };
+  };
+  const affected = [
+    [PAGE, 'project-leads', 'p1', 'team', 'live'], taskQuery('t1').queryKey,
+    [PAGE, 'ended-tasks', 'p1', 'root', 'needle'], tasksQuery.queryKey, approvalsQuery.queryKey,
+    accountsQuery.queryKey, accountsOnlyQuery.queryKey,
+  ].map(key => watch(key));
+  f.live.focusOn({ project: 'p2', segment: 's2' });
+  await vi.waitFor(() => expect(f.live.getState().loaded).toBe(true));
+  holdClock();
+  const untouched = [
+    watch([PAGE, 'ended-tasks', 'p2', 'root']), watch([PAGE, 'ended-tasks', 'p1', 'other']),
+    watch([PAGE, 'project-leads', 'p2']), watch([PAGE, 'task', 'frozen'], true), watch([PAGE, 'quota']),
+  ];
+  f.stream().emit('changed', { domains: ['tasks', 'approvals', 'leads', 'accounts', 'quota'], project_id: 'p1', lead_id: null });
+  f.gather();
+  expect(affected.map(q => q.reads.length)).toEqual([2, 2, 2, 2, 2, 2, 2]);
+  for (const q of affected) q.reads[1]!.resolve('revoked');
+  for (const q of untouched) q.reads[0]!.resolve('kept');
+  await pass();
+  for (const q of affected) q.reads[0]!.resolve('stale');
+  await pass();
+  for (const q of affected) expect(q.data()).toBe('revoked');
+  for (const q of untouched) {
+    expect(q.reads).toHaveLength(1);
+    expect(q.data()).toBe('kept');
+  }
+});
+
+test('reconnect replaces the initial account page and popover together even if the old machine list returns last', async () => {
+  const oldMachines = deferred();
+  const oldAccounts = deferred();
+  let accounts = 0;
+  let machines = 0;
+  const current = { logical_accounts: [], accounts: [], dispatch_config_version: 'current' };
+  const f = fixture(call => {
+    if (call.path === '/api/accounts') return ++accounts === 1 ? oldAccounts.promise : current;
+    if (call.path === '/api/machines') return ++machines === 1 ? oldMachines.promise : { machines: [], invites: [], pools: [] };
+  });
+  await f.started();
+  await f.connected();
+  f.gather();
+  const page = new QueryObserver(f.client, accountsQuery);
+  const widget = new QueryObserver(f.client, accountsOnlyQuery);
+  onTestFinished(page.subscribe(() => {}));
+  onTestFinished(widget.subscribe(() => {}));
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect([accounts, machines]).toEqual([2, 2]);
+  await vi.waitFor(() => {
+    for (const view of [page, widget]) expect(view.getCurrentResult().data).toMatchObject(current);
+  });
+  holdClock();
+  oldAccounts.resolve({ ...current, dispatch_config_version: 'old' });
+  oldMachines.resolve({ machines: [{ id: 'old' }] });
+  await pass();
+  for (const view of [page, widget]) expect(view.getCurrentResult().data).toMatchObject({ ...current, machines: [] });
+});
+
+// Deliberately let superseded HTTP responses finish, including those that ignore abort.
+test.each(['reconnect', 'machine event', 'domain save', 'project edit', 'project save'])('%s cannot revive a revoked device alongside fresh accounts and history', async mode => {
+  const projectOnly = mode.startsWith('project');
+  const device = '/api/desktop/device?project_id=p1';
+  const other = '/api/desktop/device?project_id=p2';
+  const list = '/api/desktop/devices';
+  const history = '/api/tasks/ended?limit=50&project=p1&lead=root';
+  const allowed = {
+    install_id: 'test-device', device_label: 'Test', platform: 'test', arch: 'test', app_version: '1',
+    execution_opt_in: true, machine_uid: 'uid-test', machine_id: 'test', machine_connected: true,
+    execution_state: 'ready', project_state: 'ready', project_authorized: true,
+    created_at: '2026-01-01T00:00:00Z', last_seen_at: '2026-01-01T00:00:00Z', revoked_at: null,
+  } as const;
+  const revoked = { ...allowed, project_authorized: false, project_state: 'unauthorized_project' };
+  const fresh = new Map<string, unknown>([
+    [device, { device: revoked }], [other, { device: null }], [list, { devices: [] }],
+    ['/api/accounts', { logical_accounts: [], accounts: [], dispatch_config_version: 'current' }],
+    ['/api/machines', { machines: [], invites: [], pools: [] }],
+    ['/api/projects/p1/leads', { leads: [] }], ['/api/tasks?top=1', { tasks: [] }],
+    ['/api/tasks/t1', { task: { id: 't1', state: 'done' } }], ['/api/approvals', { approvals: [] }],
+    [history, { works: [], children: [], next: null, total: 0 }],
+  ]);
+  const pending = new Map<string, ReturnType<typeof deferred>>();
+  const f = fixture(({ path }) => {
+    if (path === '/api/messages?segment=s2&limit=50') return { messages: [] };
+    if (!fresh.has(path) || pending.has(path)) return fresh.get(path);
+    const gate = deferred();
+    pending.set(path, gate);
+    return gate.promise;
+  });
+  await f.started();
+  await f.connected();
+  f.gather();
+  // Another project's visible cached data must survive its own pending refetch.
+  if (mode === 'project save') f.client.setQueryData(desktopDeviceQuery('p2').queryKey, { device: allowed, unsupported: false });
+  const { result } = renderHook(() => ({
+    device: useQuery(desktopDeviceQuery('p1')).data,
+    other: useQuery({ ...desktopDeviceQuery('p2'), refetchOnMount: 'always' }).data,
+    list: useQuery(desktopDevicesListQuery).data,
+    accounts: useQuery(accountsQuery).data,
+    widget: useQuery(accountsOnlyQuery).data,
+    team: useQuery(projectTeamQuery('p1')).data,
+    tasks: useQuery(tasksQuery).data,
+    detail: useQuery(taskQuery('t1')).data,
+    approvals: useQuery(approvalsQuery).data,
+    history: useEndedTasks('p1', 'root', '', true).query.data,
+  }), { wrapper: ({ children }) => createElement(QueryClientProvider, { client: f.client }, children) });
+  await vi.waitFor(() => expect(pending.size).toBe(fresh.size));
+  const domains = ['tasks', 'approvals', 'leads', 'accounts', projectOnly ? 'projects' : 'machines'] as const;
+  if (mode === 'reconnect') {
+    f.stream().fail();
+    await f.fire();
+    await f.connected();
+  } else if (mode.endsWith('save')) {
+    void invalidateDomains(f.client, domains, projectOnly ? { projectId: 'p1', leadId: null } : {});
+  } else {
+    f.live.focusOn({ project: 'p2', segment: 's2' });
+    await vi.waitFor(() => expect(f.live.getState().loaded).toBe(true));
+    f.stream().emit('changed', { domains, project_id: 'p1', lead_id: null });
+  }
+  f.gather();
+  const scopedOut = (path: string) => projectOnly && (path === list || path === other);
+  const counts = (path: string) => f.reads.filter(read => read === path).length;
+  expect(Object.fromEntries([...fresh.keys()].map(path => [path, counts(path)]))).toEqual(
+    Object.fromEntries([...fresh.keys()].map(path => [path, scopedOut(path) ? 1 : 2])),
+  );
+  await vi.waitFor(() => expect(result.current.device?.device).toMatchObject(revoked));
+  if (mode === 'project save') expect(result.current.other?.device?.project_authorized).toBe(true);
+  holdClock();
+  const old = { id: 'old' };
+  for (const [path, gate] of pending) {
+    gate.resolve(scopedOut(path) ? fresh.get(path) : {
+      device: allowed, devices: [allowed], accounts: [old], machines: [old], dispatch_config_version: 'old',
+      leads: [old], tasks: [old], task: old, approvals: [old], works: [old], children: [], next: null,
+    });
+  }
+  await pass();
+  expect(result.current).toMatchObject({
+    device: { device: revoked }, other: { device: null }, list: { devices: [] },
+    accounts: { dispatch_config_version: 'current', machines: [] }, widget: { dispatch_config_version: 'current' },
+    team: { leads: [] }, tasks: { tasks: [] }, detail: { task: { state: 'done' } }, approvals: [],
+    history: { pages: [{ works: [] }] },
+  });
 });

@@ -7,6 +7,9 @@
 //   2. Single quota severity threshold across all UI meters (< 20% failed, 20%-40% waiting, > 40% success).
 //   3. Single wire contract (`LogicalAccountSummary`) emitted by `/api/accounts` and consumed by
 //      Accounts, Dispatch Slots, Quota Popover, Overview Fleet Panel, Usage, and Competence views.
+import type { DispatchSlotName } from './dispatch-slots.ts';
+import type { TierId } from './tiers.ts';
+import type { QuotaLogin } from './usage.ts';
 import { remainingPercent, type LoginStatus } from './labels.ts';
 
 export type QuotaWindowFigure = LoginStatus['usage'][number];
@@ -126,6 +129,13 @@ export function mergeAccountTelemetry(list: readonly (AccountTelemetryFigure | u
 }
 
 export interface LogicalAccountSummary {
+  active_runs?: number;
+  // Response-local ordinal. Never persist it or use it as a login/permission key.
+  quota_group?: number;
+  global_slots?: Partial<Record<TierId, DispatchSlotName | 'mixed'>>;
+  quota_read?: Pick<QuotaLogin['read'], 'reading' | 'failure' | 'limited' | 'retry_at' | 'tried_at'>;
+  full?: boolean;
+  offline?: boolean;
   key: string;
   slot_key: string;
   fallback_slot_keys: string[];
@@ -157,7 +167,95 @@ export interface FleetMachineCounts {
   pool_members: number;
   pool_members_online: number;
   ephemeral_active: number;
+  ephemeral_online?: number;
   retired: number;
   total_active: number;
   total_online: number;
+}
+
+interface FleetMember {
+  pool_id?: string | null;
+  lifecycle?: string;
+  node: {
+    ephemeral?: boolean;
+    connected: boolean;
+    ends?: Partial<Record<'drain_at' | 'left_at' | 'destroyed_at' | 'retained_at' | 'superseded_at', string | null>> | null;
+  };
+}
+
+export function retiredMachine(machine: Pick<FleetMember, 'node' | 'lifecycle'>) {
+  const ends = machine.node?.ends;
+  return machine.lifecycle === 'retired' || Boolean(ends?.left_at || ends?.destroyed_at || ends?.retained_at || ends?.superseded_at);
+}
+
+export function computeFleetMachineCounts(
+  machines: readonly FleetMember[],
+): FleetMachineCounts {
+  let permanent = 0;
+  let permanent_online = 0;
+  let pool_members = 0;
+  let pool_members_online = 0;
+  let ephemeral_active = 0;
+  let ephemeral_online = 0;
+  let retired = 0;
+  let total_active = 0;
+  let total_online = 0;
+
+  for (const m of machines) {
+    if (retiredMachine(m)) {
+      retired += 1;
+      continue;
+    }
+    total_active += 1;
+    const online = m.node?.connected && m.lifecycle !== 'draining' && !m.node.ends?.drain_at;
+    if (online) total_online += 1;
+    if (!m.pool_id && !m.node?.ephemeral) {
+      permanent += 1;
+      if (online) permanent_online += 1;
+    } else if (m.pool_id) {
+      pool_members += 1;
+      if (online) pool_members_online += 1;
+    } else {
+      ephemeral_active += 1;
+      if (online) ephemeral_online += 1;
+    }
+  }
+
+  return {
+    permanent,
+    permanent_online,
+    pool_members,
+    pool_members_online,
+    ephemeral_active,
+    ephemeral_online,
+    retired,
+    total_active,
+    total_online,
+  };
+}
+
+// Login health and automatic dispatch policy are independent. A task may explicitly pin
+// a login, and its project can override either global tier.
+export function accountPresentation(row: {
+  needsRelogin: boolean;
+  resting: boolean;
+  restUntil: string | null;
+  unavailable?: boolean;
+  offline?: boolean;
+  summary?: LogicalAccountSummary;
+}, standard: DispatchSlotName, light: DispatchSlotName) {
+  const summary = row.summary;
+  const health = (summary?.offline ?? row.offline) ? 'offline'
+    : row.needsRelogin ? 'relogin'
+    : row.unavailable || summary?.standing === 'unavailable' ? 'unavailable'
+    : row.resting ? row.restUntil ? 'rest' : 'exhausted'
+    : summary?.full ? 'full' : 'ready';
+  const std = summary?.global_slots?.standard ?? standard;
+  const lite = summary?.global_slots?.light ?? light;
+  return { health, standard: std, light: lite, disabled: std === 'off' && lite === 'off' };
+}
+
+export function accountCounts(rows: readonly { identityVerified: boolean; memberLoginIds: readonly string[] }[]) {
+  const pending = rows.filter(row => !row.identityVerified).length;
+  return { verified: rows.length - pending, pending, logins: rows.reduce((sum, row) => sum + row.memberLoginIds.length, 0) };
 }

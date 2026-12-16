@@ -4,6 +4,8 @@ import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopBridgeState, DesktopClientView } from '@shared/client-device.ts';
 import { ApiError, messageOf, privateApi, privatePost } from './api';
+import { desktopDeviceKey, desktopDevicesListKey } from './queries';
+import { refreshDesktopDevices } from './query-bus';
 import { isTychoDesktop } from './utils';
 
 interface TychoDesktopDeviceWindow {
@@ -98,7 +100,7 @@ export function openDesktopExecutionDialog(): void {
   window.dispatchEvent(new CustomEvent(OPEN_DESKTOP_DIALOG_EVENT));
 }
 
-export const desktopDeviceKey = ['desktop-device'] as const;
+export { desktopDeviceKey };
 
 export function desktopDeviceQuery(projectId?: string) {
   return queryOptions<DesktopDeviceQueryResult>({
@@ -122,7 +124,7 @@ export function desktopDeviceQuery(projectId?: string) {
 }
 
 export const desktopDevicesListQuery = queryOptions<DesktopDevicesListResult>({
-  queryKey: ['desktop-devices'] as const,
+  queryKey: desktopDevicesListKey,
   queryFn: async ({ signal }) => {
     try {
       const res = await privateApi<{ devices?: DesktopClientView[] }>('/api/desktop/devices', { signal });
@@ -180,8 +182,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
       setFailed(false);
       setBridge(detail);
       if (detail && !inProgress.has(detail.stage)) {
-        void client.invalidateQueries({ queryKey: desktopDeviceKey });
-        void client.invalidateQueries({ queryKey: ['desktop-devices'] });
+        refreshDesktopDevices(client);
       }
     };
     window.addEventListener(DESKTOP_DEVICE_EVENT, onBridge);
@@ -256,7 +257,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
     try {
       await privatePost('/api/admissions/approve', { kind: 'machine', code });
       void client.invalidateQueries({ queryKey: desktopDeviceKey });
-      void client.invalidateQueries({ queryKey: ['desktop-devices'] });
+      void client.invalidateQueries({ queryKey: desktopDevicesListKey });
     } catch (err) {
       setActionError(messageOf(err));
     } finally {
@@ -300,7 +301,7 @@ export function useDesktopDeviceBridge(projectId?: string, monitor = false) {
       triggerDesktopDisableExecution();
       await Promise.all([
         client.invalidateQueries({ queryKey: desktopDeviceKey }),
-        client.invalidateQueries({ queryKey: ['desktop-devices'] }),
+        client.invalidateQueries({ queryKey: desktopDevicesListKey }),
       ]);
       return true;
     } catch (err) {

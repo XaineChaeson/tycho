@@ -1,4 +1,11 @@
 {
+  "compute.workspace.mixedSlots": "Mixed",
+  "compute.workspace.disabled": "Auto-dispatch off",
+  "compute.workspace.loginReady": "Login available",
+  "compute.workspace.full": "At capacity",
+  "compute.workspace.sharedQuota": "Shared quota",
+  "compute.workspace.readFailed": "Quota read failed",
+  "compute.workspace.retired": "{n} retired (excluded from totals)",
   "compute.workspace.loading": "Loading accounts and machines…",
   "compute.workspace.readError": "Unable to read accounts and machines. Check your connection and refresh.",
   "compute.workspace.filtered": "No accounts or logins match these filters",

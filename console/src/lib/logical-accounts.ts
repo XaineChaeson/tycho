@@ -1,4 +1,4 @@
-import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
+import { mergeAccountTelemetry, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
 // Single Source of Truth (SSOT) decoupling Account identity (billing / quota / dispatch priority)
 // from Compute Surfaces (centralized credentials, permanent machines, and NodePools).
 //
@@ -84,6 +84,9 @@ export interface ResolvedLogicalAccount {
   usage: UsageFigure[];
   telemetry: LoginTelemetry | null;
   status: LoginStatus | undefined;
+  summary?: LogicalAccountSummary;
+  unavailable?: boolean;
+  offline?: boolean;
   canRoute: boolean;
   needsRelogin: boolean;
   resting: boolean;
@@ -121,6 +124,19 @@ export function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): Us
     if (kind === '7d' && (w === '7d' || w.includes('7d') || w.includes('seven_day') || w.includes('week'))) return fig;
   }
   return null;
+}
+
+// Use the same slot identity even when the chrome only has the lightweight response.
+export function summarySlots(rows: readonly LogicalAccountSummary[] | undefined) {
+  const counts = new Map<string, number>();
+  for (const row of rows ?? []) counts.set(row.slot_key, (counts.get(row.slot_key) ?? 0) + 1);
+  return (row: LogicalAccountSummary) => {
+    const split = !row.has_central_account && counts.get(row.slot_key)! > 1;
+    return {
+      slotKey: split ? row.key : row.slot_key,
+      fallbackSlotKeys: split ? [row.slot_key, ...row.fallback_slot_keys] : row.fallback_slot_keys,
+    };
+  };
 }
 
 type SlotAccount = Pick<ResolvedLogicalAccount, 'slotKey' | 'memberLoginIds' | 'fallbackSlotKeys'>;
@@ -246,6 +262,7 @@ export function resolveLogicalAccounts(
 
   // Prefer the Host's partition. Filter members before choosing a representative so
   // restricted views never acquire a sibling's grant, status or telemetry.
+  const canonicalSlot = summarySlots(page.logical_accounts);
   const groups = page.logical_accounts?.map(a => a.member_login_ids) ?? page.login_groups ?? [];
   const byId = new Map<string, number>();
   groups.forEach((ids, i) => ids.forEach(id => byId.set(id, i)));
@@ -343,10 +360,15 @@ export function resolveLogicalAccounts(
     const sameExecRouteCount = scopedCountByExecRoute.get(`${c.executor}::${routeNorm}`) ?? 0;
 
     const summary = c.serverGroup === undefined ? undefined : page.logical_accounts?.[c.serverGroup];
-    const complete = summary && summary.member_login_ids.length === memberLoginIds.length;
+    const complete = summary && summary.member_login_ids.length === memberLoginIds.length
+      && summary.member_login_ids.every(id => memberLoginIds.includes(id)) ? summary : undefined;
     let slotKey: string;
     const fallbackSlotKeys: string[] = [];
-    if (c.centralAccount) {
+    if (complete && !allowed && !projectId) {
+      const canonical = canonicalSlot(complete);
+      slotKey = canonical.slotKey;
+      fallbackSlotKeys.push(...canonical.fallbackSlotKeys);
+    } else if (c.centralAccount) {
       slotKey = c.centralAccount.id;
     } else if (c.identityMixed) {
       slotKey = primaryScopedId;
@@ -412,26 +434,16 @@ export function resolveLogicalAccounts(
               ? (c.accountLabel ? `${providerLabel} · ${c.accountLabel}` : `${c.pools[0]!.pool_name} · ${providerLabel}`)
               : providerLabel);
 
-    // Freshest quota usage across central + permanent machines + pools.
-    // A partial selection cannot borrow the reading of an excluded member.
-    const usageSources: { usage: UsageFigure[] }[] = complete ? [{ usage: summary.usage }] : [];
-    const readings = summary && !complete ? undefined : options?.usageByAccount;
-    for (const account of c.centralAccounts) {
-      const override = readings?.get(account.id);
-      usageSources.push({ usage: override ? [...override] : [...(account.status?.usage ?? [])] });
-    }
-    for (const m of c.machines) {
-      const override = m.login.id ? readings?.get(m.login.id) : undefined;
-      usageSources.push({ usage: override ? [...override] : [...(m.login.status?.usage ?? [])] });
-    }
-    for (const p of c.pools) {
-      const override = readings?.get(p.id);
-      usageSources.push({ usage: override ? [...override] : [...(p.status?.usage ?? [])] });
-    }
-    // The Host already scoped each verified gateway member to its own local alias.
-    const scopedUsage = usageSources.map(({ usage }) => c.executor === 'dsh' && c.serverGroup !== undefined
-      ? usage : quotaWindowsForRoute(usage, c.route));
-    const usage = scopedUsage.length > 0 ? latestQuota(scopedUsage, (figures) => figures) : [];
+    // Never mix a second read into the Host snapshot. Rebuild partial selections
+    // from their own members only, even on an old Host that still sends aliases.
+    const usage = complete?.usage ?? (() => {
+      const sources = [...c.centralAccounts, ...c.machines.map(m => m.login), ...c.pools].map(member => {
+        const override = !summary && !allowed && !projectId && member.id ? options?.usageByAccount?.get(member.id) : undefined;
+        const figures = [...(override ?? member.status?.usage ?? [])];
+        return c.executor === 'dsh' && c.serverGroup !== undefined ? figures : quotaWindowsForRoute(figures, c.route);
+      });
+      return sources.length ? latestQuota(sources, figures => figures) : [];
+    })();
 
     // Summed telemetry across every absorbed surface (central + machines + pools).
     const telemetry = mergeAccountTelemetry(memberLoginIds.map((id) => telemetryMap[id]));
@@ -472,9 +484,10 @@ export function resolveLogicalAccounts(
         restUntil: p.status?.rest?.until ?? null,
       });
     }
-    const needsRelogin = !usableManaged.length && !permOnlineIds.length && !usablePool && surfaceStates.some(s => s.needsRelogin);
-    const resting = !needsRelogin && (surfaceStates.some((s) => s.resting) || quotaUsedUp(usage));
-    const restUntil = resting
+    const unavailable = complete ? complete.standing === 'unavailable' : !usableManaged.length && !permOnlineIds.length && !usablePool;
+    const needsRelogin = complete?.needs_relogin ?? (unavailable && surfaceStates.some(s => s.needsRelogin));
+    const resting = !needsRelogin && ((complete?.resting ?? surfaceStates.some((s) => s.resting)) || quotaUsedUp(usage));
+    const restUntil = complete ? complete.rest_until : resting
       ? (surfaceStates.map((s) => s.restUntil).filter((v): v is string => Boolean(v)).sort().at(-1) ?? null)
       : null;
 
@@ -545,6 +558,9 @@ export function resolveLogicalAccounts(
       usage,
       telemetry,
       status,
+      summary: !allowed && !projectId ? complete : undefined,
+      offline: !c.centralAccount && !c.machines.some(m => m.machine.node.connected) && !c.pools.some(p => p.online_members),
+      unavailable,
       canRoute: usableManaged.some(a => a.can_route) || c.machines.some(m => m.login.can_route && permOnlineIds.includes(m.machine.id)),
       needsRelogin,
       resting,

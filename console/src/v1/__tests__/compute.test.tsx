@@ -1242,6 +1242,8 @@ test('multi-member account expands a full-width colSpan sub-row grid with unbrok
 
 test('online denominator excludes destroyed pool tombstones and collapses 25 destroyed instances by default', async () => {
   const base = machinesFixture();
+  const member = base.machines.find(m => m.id === 'pool-node-live')!;
+  const draining = { ...member, id: 'pool-drain', uid: 'uid-drain', lifecycle: 'draining', node: { ...member.node, connected: true } };
   const tombstones = Array.from({ length: 25 }, (_, i) => ({
     id: `tombstone-${i}`,
     uid: `m-tomb-${i}`,
@@ -1299,9 +1301,9 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
   };
   const data = {
     ...base,
-    machines: [...base.machines, offlinePermanent, ...tombstones],
+    machines: [...base.machines, offlinePermanent, draining, ...tombstones],
   };
-  // Live machines = gpu-blocked (online), pool-node-live (online), workstation-offline (offline) => 2/3!
+  // A connected but draining member stays in the pool denominator only.
   // Retired/retained (pool-node-retained) + 26 destroyed tombstones are excluded from the denominator.
   const { user } = open('#/compute?tab=accounts', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
@@ -1316,7 +1318,7 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
     const onlineSummary = document.querySelector('[data-summary-online]');
     expect(onlineSummary).not.toBeNull();
     expect(onlineSummary).toHaveTextContent('常驻机在线 1/2');
-    expect(onlineSummary).toHaveTextContent('池节点在线 1/1');
+    expect(onlineSummary).toHaveTextContent('池节点在线 1/2');
   });
 
   await user.click(screen.getByRole('tab', { name: '算力池' }));
@@ -1326,6 +1328,8 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
     return el!;
   });
   expect(disclosure.open).toBe(false);
+  expect(document.querySelector('[data-pools-online-summary]')).toHaveTextContent('1/2');
+  expect(document.querySelector('[data-pool-online-ratio]')).toHaveTextContent('1/2');
   expect(within(disclosure).getByText('历史实例（27）')).toBeInTheDocument();
   expect(screen.queryByText(/ecs-dead-uuid-/)).toBeNull();
 });

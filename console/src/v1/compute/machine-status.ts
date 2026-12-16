@@ -1,4 +1,4 @@
-import { isActiveMachine } from '@/lib/machines';
+import { computeFleetMachineCounts, retiredMachine } from '@shared/logical-accounts.ts';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { humanizeDisplayPath, isBareUlid } from '../primitives';
 
@@ -37,17 +37,13 @@ export function isHistoricalPoolMachine(machine: Pick<Machine, 'node'>): boolean
 // Live machines exclude destroyed tombstones, retained retired nodes, and superseded records so
 // summary denominators (`在线 M/N`) reflect actual permanent + active pool capacity.
 export function isLiveMachine(machine: Pick<Machine, 'node' | 'lifecycle'>): boolean {
-  if (isHistoricalPoolMachine(machine)) return false;
-  return isActiveMachine(machine);
+  return !retiredMachine(machine);
 }
 
 export function liveMachineCounts(machines: readonly Machine[] | undefined): { online: number; total: number } | null {
   if (!machines) return null;
-  const live = machines.filter(isLiveMachine);
-  return {
-    online: live.filter((m) => Boolean(m.node?.connected)).length,
-    total: live.length,
-  };
+  const counts = computeFleetMachineCounts(machines);
+  return { online: counts.total_online, total: counts.total_active };
 }
 
 export function blockingReasonsForMachine(machine: Machine) {
@@ -60,15 +56,12 @@ export function blockingReasonsForMachine(machine: Machine) {
 }
 
 export function fleetBreakdown(page?: AccountsAndMachines) {
-  const live = (page?.machines ?? []).filter(isLiveMachine);
-  const count = (items: Machine[]) => ({
-    total: items.length,
-    online: items.filter(m => m.node.connected && !m.node.ends?.drain_at && m.lifecycle !== 'draining').length,
-  });
+  const c = page?.fleet_counts?.ephemeral_online !== undefined ? page.fleet_counts : computeFleetMachineCounts(page?.machines ?? []);
   return {
-    permanent: count(live.filter(m => !m.pool_id && !m.node.ephemeral)),
-    pool: count(live.filter(m => m.pool_id)),
-    temporary: count(live.filter(m => !m.pool_id && m.node.ephemeral)),
+    permanent: { online: c.permanent_online, total: c.permanent },
+    pool: { online: c.pool_members_online, total: c.pool_members },
+    temporary: { online: c.ephemeral_online!, total: c.ephemeral_active },
+    retired: c.retired,
   };
 }
 

@@ -225,8 +225,19 @@ export function ComputeSlotsTab({
         const reply = await put<{ login_id: string; max_runs: number | null }>(`/api/logins/${encodeURIComponent(id)}/max-runs`, { max_runs: cap });
         if (reply.login_id !== id || reply.max_runs !== cap) throw new Error(t('w3b.compute.readback'));
       }
+      // A read started before the last write cannot prove that the new slots took effect.
+      await client.cancelQueries({ queryKey: accountsQuery.queryKey, exact: true });
       const refreshed = await client.fetchQuery({ ...accountsQuery, staleTime: 0 });
-      const read = resolveLogicalAccounts(refreshed).flatMap(accountMembers);
+      const resolved = resolveLogicalAccounts(refreshed);
+      for (const tier of ['standard', 'light'] as const) {
+        if (resets[tier] && refreshed.dispatch_slots?.[tier]) throw new Error(t('w3b.compute.readback'));
+        for (const [key, position] of Object.entries(changes[tier] ?? {})) {
+          const row = resolved.find(account => account.slotKey === key);
+          if (!row || !refreshed.dispatch_slots?.[tier]?.[position].includes(key)
+            || (row.summary?.global_slots?.[tier] ?? position) !== position) throw new Error(t('w3b.compute.readback'));
+        }
+      }
+      const read = resolved.flatMap(accountMembers);
       for (const [id, cap] of capChanges) {
         if (!read.some(m => m.id === id && m.cap === cap)) throw new Error(t('w3b.compute.verify', { name: members.find(m => m.id === id)!.name }));
       }
@@ -234,8 +245,8 @@ export function ComputeSlotsTab({
       setNotice(t('v1b3.compute.slotsSaved'));
     } catch (err) {
       setError(messageOf(err));
-    } finally {
       await invalidateDomains(client, ['accounts']);
+    } finally {
       setBusy(null);
     }
   }
@@ -339,7 +350,8 @@ export function ComputeSlotsTab({
 
           <ComputeAccountsTab accountsPage={accountsPage}
             slotControl={acc => {
-              const assigned = changes[activeTier]?.[acc.slotKey] ?? slotOf(effective, acc.slotKey);
+              const savedPosition = (!resets[activeTier] && acc.summary?.global_slots?.[activeTier]) || slotOf(effective, acc.slotKey);
+              const assigned = changes[activeTier]?.[acc.slotKey] ?? savedPosition;
               return <fieldset aria-label={acc.name + ' ' + activeTier} role="radiogroup" className="compute-position">
                 {(['p1', 'p2', 'off'] as const).map(slot => (
                   <label key={slot}>
@@ -349,7 +361,7 @@ export function ComputeSlotsTab({
                         setResets(prev => ({ ...prev, [activeTier]: false }));
                         setChanges(prev => {
                           const next = { ...prev[activeTier], [acc.slotKey]: slot };
-                          if (slot === slotOf(saved, acc.slotKey)) delete next[acc.slotKey];
+                          if (slot === savedPosition) delete next[acc.slotKey];
                           return { ...prev, [activeTier]: next };
                         });
                       }} />

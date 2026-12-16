@@ -31,9 +31,9 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- [项目列表](docs/design/maintenance-contracts.md#组合交付细则)单次共读机器与登录，逐项目核权，侧栏不读机器。团队按人计负载，路由授权现读，显式映射。项目更新含 leads，前台首帧直刷，合并在途回读。负责人与工具共用 router-binding.ts、resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实无副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。
+- [项目列表](docs/design/maintenance-contracts.md#组合交付细则)单次共读机器与登录，逐项目核权，侧栏不读机器。团队按人计负载，路由授权现读，显式映射。项目更新含 leads，前台首帧直刷，合并在途回读。共享刷新按范围替换活跃无缓存首读。设备状态与列表也响应桌面单独撤销，同轮按查询合并。负责人与工具共用 router-binding.ts、resolveRouterTarget，逐轮核身份、授权、订阅成员、机器与线路。本机登录限原机。额度接续须证实无副作用，每条输入限一次。分页归 shared/history-page.ts，配色归 shared/agent-identity.ts。
 
-- **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
+- **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根 `package.json` 禁 `dependencies`。最低版只写 `engines.node`，安装、命令、自检核到修订号。企微用仓内 `channels/ws-client.ts` 长连。网关握手头区分大小写，Node 内置 WebSocket 不通。
 - [控制台](docs/design/console.md)用 React、TypeScript、Vite、shadcn/ui、TanStack Query，离线分发构建产物。列表与详情分读，按生命周期显示。宽屏正文左对齐，表格和代码可占整栏。石板灰、交互靛蓝、状态色归 tokens.css，公用纯函数归 shared。[交付约束](docs/design/maintenance-contracts.md#现场与交付)
 - [派发和线程](docs/design/console.md#列表阅读顺序与三视图共享管线)共用三视图，撤权或切范围清缓存、确认窗。聊天按项目和负责人（主智能体用 root）读全待答、限读历史。失败不报空，撤权清卡，与收件箱同分类、逐卡共锁。「历史对话」可解关联，归属不变。
 - **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
@@ -61,7 +61,7 @@
 
 - 内外监听共用路由表。门牌仅放行 outside，禁本机令牌。入站仅验签。内外会话隔离，外网 Secure 写入只认 publicUrl。门牌故障不影响本机。[远程接入](docs/guide/remote-access.md)
 - Console 凭据不进正常 URL 或日志。auth 管凭据、TTL 与消费，HTTP 管 fragment/form 和 pending Cookie。等待页兼容已批未领，旧 Host 仅 CLI 入口兼容。[登录](docs/design/phase1-design.md)
-- 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
+- 主人可调行为及默认值只在设置处定义，多处可读。架构查孤儿键。账本事务内读生效值，节点用 Host 下发值。控制台增删改对象，用量和歇息另记账。
 - 面向用户的文字用中文大白话；英文注释只写隐含原因。
 
 - 负责人调用与提交分证，变更与幂等结果同事务。原生过程有界，缺证明示，正文按授权补读。撤权清缓存，迟到不得污染新尝试。[工作轨迹](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
@@ -102,7 +102,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - `service/releases.ts` 跨平台校验产物名，合法 Unicode，禁控制及不可见格式字符，每名 ≤255 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
-- 用量逐页核权，按任务回位。账号、额度与槽位只按核实身份、订阅和规范线路合并。仅有组织编号可按线路共享账单窗口，不能认定本人、继承槽位或替代授权。未知单列，不凭邮箱、余额或重置秒推断。常驻机行与版本表按 UID 互通，接替和单独退役共用安全预览。额度优先托管刷新，机器错误带节点名。dsh 网关别名须同源才共享最新余额与槽位，钱包独立，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
+- 用量逐页核权，按任务回位。账号页与浮窗共读快照，额度组仅当次计数，登录与自动派发分列。按核实身份、订阅和规范线路合并账号、额度与槽位。仅凭组织编号可按线路共享账单窗口，不能认定本人、继承槽位或替代授权。未知单列，不凭邮箱、余额或重置秒推断。常驻机行与版本表按 UID 互通，接替与单独退役共用安全预览。额度优先托管刷新，机器报错带节点名。dsh 仅同源网关别名共享最新余额与槽位，钱包独立，归属不明禁派。凭据和派发状态逐登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
 - [桌面](docs/design/ledger-v72.md)分核登录、节点证明和项目授权。查 `.tycho/host` 与旧目录，显式目录不越界。同源唯一独立 CLI 验一次性证明，已授权复用，否则原处确认，不安装、不入网、不停机。Unix 托管优先 `node/bin/node`。来源任务记原消息，建轮事务复核设备、登记、项目和原授权，失效不回退。撤权同事务吊销绑定、会话和托管令牌，提交后清缓存连接，独立 CLI 不变。任务视图仅请求内共享登记、机器和范围，批取挂起分类，复用任务与输入，空来源按需回读 change。派发、恢复仍复核。
 
@@ -110,7 +110,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 - `npm run preflight` 仅本地预验，云端分片须同树全过。server2 全历史，备份轮换隔离 PID，缺原版恢复证据即失败。见 `scripts/ci-shards.ts`、CONTRIBUTING。
 - [根测试](CONTRIBUTING.md#test-home-isolation)先导入 `tests/guard.ts`，仅测试可换进程 API。子孙含 `env: {}` 均继承测试身份。`service/home-paths.ts` 按首次身份保护起始及系统登记主目录，禁重建环境或显填默认路径绕过。`TYCHO_DATA`、`TYCHO_PREFIX` 各用临时目录。测试时安装脚本先拒缺省再算默认程序目录。目录刷新用替身。Node TCP、浏览器限回环，CI 另设纯回环网络空间，本机隔离端口。
 - 必过 `npm test`、`npm run typecheck`。全测由 `scripts/test.ts` 排队（含仅传 Node 选项，值用 `--name=value`），占端口说明后直跑，强杀可能遗留测试。指定文件免排队。改 console/shared 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或交互核隔离 CI Playwright。
-- 本机按 agent-computer-use 用 Ego Lite 独立任务空间操作、验收网页，只关自建页。CUA Driver 限原生窗口或网页接口办不到时用。钥匙串、凭据或授权提示即停，禁点击、重试。缺工具记未测项，禁下载浏览器、借个人配置。浏览器兼容性限用户当次点名项。旧脚本先查启动路径，见[验收分工](site/preview.md)。
+- 本机按 agent-computer-use 在 Ego Lite 独立任务空间操作、验收网页，只关自建页。CUA Driver 限原生窗口或网页接口做不到时。遇钥匙串、凭据、授权提示即停，禁点击或重试。缺工具记未测，禁下载浏览器、借个人配置。兼容性只测本次点名项。旧脚本先核启动路径，见[验收分工](site/preview.md)。
 - [修随机失败、缩短慢测试文件及审阅](docs/test-stability.md)须在拥有者处查因、等真实事件，禁用重试、延长时限或加等待掩盖。时序复现用 `scripts/load.ts` 加压。
 - 前端测试等结果，无变化用 `holdClock()` 加 `pass()` 验证，禁等固定轮数。
 - 改适配器须用 `tests/fixtures/` 实录跑契约测试；升 CLI 先补实录。

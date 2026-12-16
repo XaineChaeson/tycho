@@ -1,4 +1,11 @@
 {
+  "compute.workspace.mixedSlots": "成员不同",
+  "compute.workspace.disabled": "自动派发已停用",
+  "compute.workspace.loginReady": "登录可用",
+  "compute.workspace.full": "并发已满",
+  "compute.workspace.sharedQuota": "共享额度",
+  "compute.workspace.readFailed": "额度读取失败",
+  "compute.workspace.retired": "已退役 {n} 台（不计入在线总数）",
   "compute.workspace.loading": "正在读取账号和机器…",
   "compute.workspace.readError": "暂时读不到账号和机器，请检查连接后刷新。",
   "compute.workspace.filtered": "没有符合当前条件的账号或登录",

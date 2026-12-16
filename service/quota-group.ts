@@ -141,27 +141,47 @@ export function groupLogins<T extends { login_id: string; executor: string; iden
 ) {
   const groups = new Map<string, T[]>();
   const verified = new Set<string>();
+  const bills = new Map<string, string[]>();
+  const accounts = new Map<string, string>();
   const billing: (QuotaPeer & { id: string })[] = [];
   for (const row of rows) {
     const state = stateOf(row.login_id);
     const key = !row.identityMixed && verifiedAccountKey(row.executor, state.identity, row.route);
     if (key) verified.add(row.login_id);
-    else if (!row.identityMixed && state.identity.organizationId?.trim() && registeredAdapter(row.executor)?.identity?.groupingPolicy === 'account') {
-      billing.push({ id: row.login_id, executor: row.executor, state, route: row.route });
-    }
     const bucket = key || JSON.stringify([row.login_id]);
+    if (!row.identityMixed && registeredAdapter(row.executor)?.identity?.groupingPolicy === 'account') {
+      const org = state.identity.organizationId?.trim();
+      if (org) {
+        const bill = quotaOwnerKey(row.executor, 'org', org, row.route ?? state.identity.routeLabel);
+        accounts.set(row.login_id, bucket);
+        const ids = bills.get(bill) ?? [];
+        ids.push(row.login_id);
+        bills.set(bill, ids);
+      }
+      // Match dispatch's same-cycle peak without letting an owner span different tenants.
+      if (org || key) billing.push({ id: row.login_id, executor: row.executor, route: row.route,
+        state: org ? { ...state, identity: { ...state.identity, quotaOwner: undefined } } : state });
+    }
     const group = groups.get(bucket);
     if (group) group.push(row);
     else groups.set(bucket, [row]);
   }
   const peers = quotaPeersOf(billing, now);
-  const sharedUsage = new Map(billing.map(p => [p.id, peers.of(p.executor, p.state, p.route).windows]));
-  return { groups: [...groups.values()], verified, sharedUsage };
+  const merged = new Map(billing.map(p => [p.id, peers.of(p.executor, p.state, p.route)]));
+  const sharedUsage = new Map([...merged].map(([id, quota]) => [id, quota.windows]));
+  const quotaGroups = new Map<string, number>();
+  let ordinal = 0;
+  for (const ids of bills.values()) {
+    if (new Set(ids.map(id => accounts.get(id))).size < 2) continue;
+    for (const id of ids) quotaGroups.set(id, ordinal);
+    ordinal++;
+  }
+  return { groups: [...groups.values()], verified, sharedUsage, quotaGroups, merged };
 }
 
 // The same source supplies the group's read status and both refresh actions.
 // A managed reader needing login still owns its status.
-export function quotaGroupReader(members: readonly QuotaLogin[]): QuotaLogin {
+export function quotaGroupReader<T extends Pick<QuotaLogin, 'machine' | 'read' | 'status'>>(members: readonly T[]): T {
   const managed = members.filter(row => row.machine === null);
   return managed.find(row => row.read.available)
     ?? managed.find(row => row.read.why === NEEDS_LOGIN_TEXT)

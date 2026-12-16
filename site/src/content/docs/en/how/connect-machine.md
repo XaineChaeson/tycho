@@ -15,6 +15,8 @@ Check the machine, project permissions and folder binding. A task with only a na
 
 Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
 
+When the composer shows “Device revoked”, the console refreshes device status and any open device list. Even if only Desktop reports the revocation, a late response to an earlier request cannot show the device as authorized again.
+
 Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In **Accounts & Nodes → Machine Nodes** verify the machine is online and reports its executors.
 
 <span id="step-login"></span>
@@ -43,7 +45,7 @@ Once the whole work has been closed for `retention.endedDays`, native nodes veri
 
 ## Replace a reinstalled machine and clean up stale registrations
 
-Under **Accounts & Nodes → Accounts**, the host counts verified identities by subscription and route. Expand the members to check managed, local and pool logins and set each concurrency limit. If several managed logins share a quota, choose the login to edit in the details view. Unverified logins appear separately and count only toward logins. Permanent machines and pool nodes have separate online totals.
+Under **Accounts & Nodes → Accounts**, the host counts verified identities by subscription and route. Expand the members to check managed, local and pool logins and set each concurrency limit. If several managed logins share a quota, choose the login to edit in the details view. Unverified logins appear separately and count only toward logins. Permanent machines, pool nodes and temporary machines each show online and total counts. Draining nodes only count toward totals. Retired nodes are listed separately.
 
 Select a name in the version table to find the matching registration. **View versions** takes you back. Even offline, the old machine offers replacement and **Retire only**. Check affected projects, folder and default sources, local logins, lead placements, running tasks and unsettled output. Retirement revokes the old registration and linked access. History and disk contents remain intact and the machine stays under your control.
 

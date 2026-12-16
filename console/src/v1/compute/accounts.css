@@ -470,6 +470,10 @@
     gap: 4px 12px;
   }
   .compute-position span {
+    display: grid;
+    place-items: center;
+    min-width: 40px;
+    min-height: 40px;
     padding: 5px 8px;
   }
 }
