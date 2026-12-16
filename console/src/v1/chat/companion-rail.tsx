@@ -11,7 +11,7 @@ import {
   Pin,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { isTerminalTaskState, taskRecencyMs } from '@shared/task-semantics.ts';
 import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
@@ -96,7 +96,7 @@ function SingleLineLiveStep({ task }: { task: Task }) {
 }
 
 // The transcript, rail and detail fallback must agree on the current row for each id.
-export function useChatTasks(agentId: string, scopeDenied: boolean) {
+export function useChatTasks(agentId: string, leadId: string | null, selectedId: string | null, scopeDenied: boolean) {
   const client = useQueryClient();
   const { data, error, isPending } = useQuery(tasksQuery);
   const denied = isAccessRevokedError(error);
@@ -114,7 +114,22 @@ export function useChatTasks(agentId: string, scopeDenied: boolean) {
     for (const task of data.tasks) rows.set(task.id, task);
     return rows;
   }, [data, inaccessible]);
-  return { liveTasks, inaccessible, tasksError: !!error, loadingTasks: isPending, hasMoreHistory: (data?.ended_counts?.[agentId] ?? 0) > 0 };
+  // Opening the inspector unmounts the rail. Keep only the clicked terminal row, never the page.
+  const [history, setHistory] = useState<{ scope: string; task: Task }>();
+  const scope = JSON.stringify([agentId, leadId, selectedId]);
+  const live = selectedId ? liveTasks.get(selectedId) : undefined;
+  const taskSummary = live ?? (!inaccessible && history?.scope === scope ? history.task : undefined);
+  const clearHistory = useCallback(() => setHistory(undefined), []);
+  useEffect(() => {
+    setHistory(prev => !inaccessible && !live && prev?.scope === scope ? prev : undefined);
+  }, [scope, inaccessible, live]);
+  function rememberHistory({ id, project_id, lead_id, title, state, updated_at }: Task) {
+    setHistory({ scope: JSON.stringify([agentId, leadId, id]), task: {
+      id, project_id, lead_id, title, state, updated_at, source: null, source_state: null, source_label: null,
+    } });
+  }
+  return { liveTasks, inaccessible, scope, taskSummary, rememberHistory, clearHistory,
+    tasksError: !!error, loadingTasks: isPending, hasMoreHistory: (data?.ended_counts?.[agentId] ?? 0) > 0 };
 }
 
 export function V1ChatCompanionRail({
@@ -199,7 +214,10 @@ export function V1ChatCompanionRail({
         <button
           type="button"
           data-task-open={task.id}
-          onClick={() => onSelectTask(task.id)}
+          onClick={() => {
+            if (!liveTasks.has(task.id)) threads.rememberHistory(task);
+            onSelectTask(task.id);
+          }}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
         >
           <V1StatusGlyph state={task.state} className="mt-0.5" />

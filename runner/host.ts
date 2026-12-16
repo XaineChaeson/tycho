@@ -70,6 +70,7 @@ export interface StartRequest {
   // Whether this round should fetch an ephemeral run-scoped Wiki MCP token for zero-config
   // Worker access to the authorized Git LLM Wikis.
   knowledgeMcp?: boolean;
+  skillDelivery?: import('../shared/node-protocol.ts').NodeStart['skill_delivery'];
   // How long this round may run. The Runner's own clock ends it too; a transport whose
   // machine has a process of its own can hand this over as a local backstop (nodes.md §4.2).
   timeoutMs?: number;

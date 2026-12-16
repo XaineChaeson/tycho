@@ -84,7 +84,7 @@ import { startGitSyncTimer } from './git-sync-timer.ts';
 import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkDue, watermarkMs } from './host-job-watermarks.ts';
 import { createRunInventory, startupTiming, waitForInventory } from './host-inventory.ts';
 import { createPoolReconciler } from './pool-reconcile.ts';
-import { routerKnowledgeMaterial, routerMaterial, routerRecoveryScope, routerWikiCitations } from './router-material.ts';
+import { routerKnowledgeReaders, routerMaterial, routerRecoveryScope } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
 import { backupConfig, DISPATCH_PRESETS_KEY, SETTINGS } from './settings.ts';
@@ -102,7 +102,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere, placementListener } from './executor-status.ts';
-import { recoverHeldTasksOnRecheck } from './executor-repair.ts';
+import { createRepairRecovery } from './executor-repair.ts';
 import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
@@ -1007,8 +1007,13 @@ export async function startService(options: ServiceOptions) {
       log,
     });
     teardown.unshift(['停下模型列表的定时查询', () => models.stop()]);
+    const recovery = createRepairRecovery(ledger, nodes, () => {
+      wakeDispatch('executor_probe');
+      publishChanged();
+    }, log);
     const executorUpdates = createExecutorUpdates({
       ledger, machines, nodes, notify,
+      onJobFinished: recovery.onJobFinished,
       onChanged: () => publishChanged(),
       upstreamTtlHours: () => settings.get('updates.upstreamTtlHours'),
       schedulerTickMinutes: () => settings.get('updates.schedulerTickMinutes'),
@@ -1022,15 +1027,7 @@ export async function startService(options: ServiceOptions) {
     const onPlacementReport = placementListener(wakeDispatch);
     nodes.onExecutors((machineId, report) => {
       onPlacementReport(machineId, report);
-      try {
-        const { recovered } = recoverHeldTasksOnRecheck({ ledger, machineId, report });
-        if (recovered.length > 0) {
-          wakeDispatch('executor_probe');
-          publishChanged();
-        }
-      } catch (err) {
-        log(`重检自动恢复任务失败：${String(err)}`);
-      }
+      recovery.recheck(machineId, report);
       if (recovering) return;
       const reportedExecutors = new Set<string>();
       for (const status of report.executors) {
@@ -1337,23 +1334,9 @@ export async function startService(options: ServiceOptions) {
       toolNames: tools.names,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       toolDefinitions: (projectId, leadId, scope) => tools.list({ ...scope, projectId, leadId }),
-      // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
-      // prefixes read, and the directory skills it may name in a Task. The prefixes order the
-      // reading; the vault's grant decides it.
-      knowledge: (projectId, leadId) => {
-        const lead = leadId ? ledger.findLead(leadId) : undefined;
-        return routerKnowledgeMaterial(ledger, projectId, {
-          pathPrefixes: lead?.wiki_prefixes ?? [],
-          catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
-        });
-      },
-      // The same question, answered from the page index alone: this one runs before every message.
-      residentCitations: (projectId, leadId) => {
-        const lead = leadId ? ledger.findLead(leadId) : undefined;
-        return routerWikiCitations(ledger.wiki, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
-      },
-      material: (projectId, leadId, turn, hide) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
-        leadId, ...routerRecoveryScope(ledger, turn, hide),
+      ...routerKnowledgeReaders(ledger, () => settings.get('wiki.catalogTriggerMaxChars')),
+      material: (projectId, leadId, turn, hide, knowledge) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
+        leadId, knowledge, ...routerRecoveryScope(ledger, turn, hide),
         openRequestsPage: settings.get('router.openRequestsPage'),
         recentResumableLimit: settings.get('router.materialRecentResumableLimit'),
         catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
@@ -1382,16 +1365,12 @@ export async function startService(options: ServiceOptions) {
     publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
       recoveringRun: runInventory.recoveringRun,
-      ledger,
-      dataDir,
-      runner,
-      logins,
-      machines,
-      executors: adapters,
+      ledger, dataDir, runner, logins, machines, executors: adapters,
       runTimeoutMs,
       modelIdleTimeoutMs: () => settings.get('run.modelIdleTimeoutMs'),
       wikiLimits: () => wikiLimits(settings),
       reportedSkills: nodes.reportedSkills,
+      supportsSkillDelivery: id => nodes.reportedCapabilities(id).worker_skill_delivery === 1,
       reportedIsolation: nodes.reportedIsolation,
       supportsIndependentReview: nodes.supportsIndependentReview,
       supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,

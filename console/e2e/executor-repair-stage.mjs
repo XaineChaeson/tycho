@@ -108,6 +108,7 @@ const host = await startService({
 
 const abort = new AbortController();
 let repairSucceeded = false;
+let appliedAttempt;
 
 function repairReport() {
   return {
@@ -122,21 +123,27 @@ function repairReport() {
 
 async function pollRepairNode() {
   let cursor;
+  // Like node/client.ts, polls carry the last probe. A new timestamp here can
+  // supersede the repair receipt before its job has settled.
+  let lastReport = repairReport();
   while (!abort.signal.aborted) {
     const cmd = await host.nodes.poll(repairMachine, {
       facts: { name: repairMachine, hostname: repairMachine, platform: 'win32', node_id: `node-${repairMachine}` },
       runs: [],
       cursor,
       capabilities: { lead_turns: true },
-      executors: repairReport(),
+      executors: lastReport,
     }, abort.signal).catch(() => null);
     if (!cmd) continue;
     cursor = cmd.id;
     if (cmd.kind === 'apply_executor_update') {
       assert.equal(cmd.repair, true, 'expected repair: true on apply_executor_update');
+      assert.equal(appliedAttempt, undefined, 'only one repair command');
+      appliedAttempt = cmd.attempt_id;
       repairSucceeded = true;
       const fresh = repairReport();
-      host.nodes.report(repairMachine, cmd.id, true, {
+      lastReport = fresh;
+      assert.ok(host.nodes.report(repairMachine, cmd.id, true, {
         ok: true,
         updated: true,
         executor: 'codex',
@@ -146,10 +153,10 @@ async function pollRepairNode() {
         before_version: null,
         after_version: 'codex-cli 0.168.0',
         report: fresh,
-      });
+      }), 'repair receipt accepted');
     } else if (cmd.kind === 'probe') {
-      const fresh = repairReport();
-      host.nodes.report(repairMachine, cmd.id, true, fresh);
+      lastReport = repairReport();
+      host.nodes.report(repairMachine, cmd.id, true, lastReport);
     } else {
       host.nodes.report(repairMachine, cmd.id, false, 'fixture ignores post-recovery command');
     }
@@ -203,11 +210,32 @@ console.log(JSON.stringify({
   taskNeedsOwnerId,
 }));
 
+function verifyRecovery() {
+  const jobs = host.ledger.executorUpdateJobs();
+  assert.equal(jobs.length, 1, 'neither intercepted 409 may start a job');
+  const [job] = jobs;
+  const machine = host.ledger.getMachine(repairMachine);
+  assert.equal(job.machine_uid, machine.uid);
+  assert.equal(job.node_id, machine.nodeId);
+  assert.ok(appliedAttempt);
+  assert.equal(job.attempt_id, appliedAttempt);
+  assert.equal(job.state, 'succeeded');
+  assert.equal(job.repair.task_id, taskEnvId);
+  assert.equal(job.repair.auto_recover_on_recheck, true);
+  const resumes = taskId => host.ledger.listChanges({ taskId }).filter(change => change.action === 'task.resume').length;
+  const counts = [resumes(taskEnvId), resumes(taskEnvNoOptInId)];
+  console.error('repair stage: verified machine and attempt, resumes', counts);
+  assert.deepEqual(counts, [1, 0]);
+  assert.equal(host.ledger.repairStore.pending(taskEnvId), undefined);
+  assert.equal(host.ledger.getTask(taskEnvNoOptInId).state, 'held');
+}
+
 process.stdin.resume();
 process.stdin.on('end', async () => {
+  try { verifyRecovery(); } catch (err) { console.error(err); process.exitCode = 1; }
   try { host.ledger.setProjectPaused(projectId, true, owner); } catch { /* ignore */ }
   abort.abort();
   await host.stop().catch(() => {});
   rmSync(dataDir, { recursive: true, force: true });
-  process.exit(0);
+  process.exit(process.exitCode ?? 0);
 });

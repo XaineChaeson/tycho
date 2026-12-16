@@ -1,3 +1,4 @@
+import { asSkillsReport } from './node-skills-report.ts';
 import {
   commandDeliveryPhase, commandTrace, NodeAway, NodeCommandTimeout, NodeRefused, type CommandWaiter, type Delivery,
 } from './node-delivery.ts';
@@ -31,10 +32,10 @@ import type { QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, isGatewayOwner, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
-import type { NodeCapabilities, NodeOutputReport, NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeCapabilities, NodeOutputReport, NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
-import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
+import { NODE_CONFIG_NAMES_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
 import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId, poolLoginId } from '../shared/node-pools.ts';
 import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
@@ -113,7 +114,8 @@ interface Waiting {
   poll: symbol;
 }
 
-interface Online extends Pick<NodeCapabilities, 'task_cache_prune' | 'phased_reply'> {
+interface Online extends Pick<NodeCapabilities, 'task_cache_prune' | 'phased_reply' | 'worker_skill_delivery'> {
+  registrationUid?: string;
   boundedOutput: boolean;
   output?: NodeOutputReport;
   // When this poll arrived, and when its answer went out: the same moment until it is held.
@@ -618,78 +620,6 @@ export function createNodes(options: NodeOptions) {
     executorsHeard?.(machineId, report);
   }
 
-  // What the machine reported about its skill mirror and any non-mirror local skills.
-  // Malformed entries are dropped rather than failing the poll.
-  function asSkillsReport(value: unknown, logLine: (line: string) => void): NodeSkillsReport | undefined {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      logLine('上报的技能状态不是对象，已忽略');
-      return undefined;
-    }
-    const raw = value as Partial<NodeSkillsReport>;
-    const digest = typeof raw.digest === 'string' ? raw.digest.slice(0, MAX_FACTS_CHARS) : '';
-    const cleanLine = (text: unknown, max: number): string | null => {
-      if (typeof text !== 'string') return null;
-      const cleaned = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
-      return cleaned.slice(0, max);
-    };
-    const synced = Array.isArray(raw.synced)
-      ? raw.synced.map((each) => cleanLine(each, MAX_FACTS_CHARS)).filter((each): each is string => Boolean(each)).slice(0, NODE_LOCAL_SKILLS_MAX)
-      : [];
-    // A slug the machine's own executor directory already owns: the mirror kept the local copy and
-    // says why, and the console shows that beside the host's same-named skill. Only the reason and
-    // the slug travel; the machine's source text and absolute paths never do.
-    let skipped: { slug: string; reason: string }[] | undefined;
-    if (Array.isArray(raw.skipped)) {
-      const seen = new Set<string>();
-      const kept: { slug: string; reason: string }[] = [];
-      for (const item of raw.skipped) {
-        if (kept.length >= NODE_LOCAL_SKILLS_MAX) break;
-        if (item === null || typeof item !== 'object') continue;
-        const entry = item as Partial<{ slug: string; reason: string }>;
-        const slug = cleanLine(entry.slug, MAX_FACTS_CHARS);
-        if (!slug || seen.has(slug)) continue;
-        seen.add(slug);
-        kept.push({ slug, reason: cleanLine(entry.reason ?? '', NODE_LOCAL_SKILL_DESC_MAX) ?? '' });
-      }
-      skipped = kept;
-    }
-    let localSkills: NodeLocalSkillSummary[] | undefined;
-    if (Array.isArray(raw.local_skills)) {
-      const seen = new Set<string>();
-      const kept: NodeLocalSkillSummary[] = [];
-      for (const item of raw.local_skills) {
-        if (kept.length >= NODE_LOCAL_SKILLS_MAX) break;
-        if (item === null || typeof item !== 'object') continue;
-        const entry = item as Partial<NodeLocalSkillSummary>;
-        const slug = cleanLine(entry.slug, MAX_FACTS_CHARS);
-        if (!slug || seen.has(slug)) continue;
-        const name = cleanLine(entry.name, MAX_FACTS_CHARS) || slug;
-        const description = cleanLine(entry.description ?? '', NODE_LOCAL_SKILL_DESC_MAX) ?? '';
-        seen.add(slug);
-        kept.push({ slug, name, description });
-      }
-      localSkills = kept;
-    }
-    const cleanSlugs = (value: unknown): string[] => Array.isArray(value)
-      ? [...new Set(value.map((slug) => cleanLine(slug, MAX_FACTS_CHARS)).filter((slug): slug is string => slug !== null))].slice(0, NODE_LOCAL_SKILLS_MAX)
-      : [];
-    const native = raw.native && typeof raw.native === 'object' && !Array.isArray(raw.native)
-      ? Object.fromEntries(Object.entries(raw.native).slice(0, 16).flatMap(([executor, entry]) =>
-        entry && typeof entry === 'object'
-          ? [[executor, { linked: cleanSlugs(entry.linked).filter((slug) => synced.includes(slug)), local: cleanSlugs(entry.local) }]]
-          : []))
-      : undefined;
-    const error = typeof raw.error === 'string' ? cleanLine(raw.error, MAX_EXECUTOR_CHARS) ?? undefined : undefined;
-    return {
-      digest,
-      synced,
-      ...(native === undefined ? {} : { native }),
-      ...(skipped === undefined ? {} : { skipped }),
-      ...(localSkills !== undefined ? { local_skills: localSkills } : {}),
-      ...(error !== undefined ? { error } : {}),
-    };
-  }
-
   // Everything this host learns from one report of a machine's executors, in the order the two
   // depend on each other: a login it reports signed in is adopted first, and a quota it read
   // under that login is kept after. Called wherever a report arrives — a poll or an answer to
@@ -1054,10 +984,12 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
-  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq' | 'phased_reply'>> & NodeCapabilities {
+  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq' | 'phased_reply' | 'worker_skill_delivery'>> & NodeCapabilities {
     const client = online.get(machineId);
     const version = releases.get(machineId)?.report.version;
     return {
+      ...(client?.registrationUid && client.worker_skill_delivery === 1 && connected(machineId) && client.registrationUid === ledger.getMachine(machineId)?.uid &&
+        { worker_skill_delivery: 1 as const }),
       lead_turns: client?.leadTurns === true, ...(client?.phased_reply === 1 && { phased_reply: 1 as const }), controller_turns: client?.controllerTurns === true,
       independent_review: client?.independentReview === true, task_cache_prune: client?.task_cache_prune === true,
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
@@ -1465,6 +1397,7 @@ export function createNodes(options: NodeOptions) {
         lastIsolationBoot.delete(registration.uid);
       }
       online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
+        registrationUid: registration?.uid, worker_skill_delivery: capabilities.worker_skill_delivery === 1 ? 1 : undefined,
         githubHttpsFetch, phased_reply: capabilities.phased_reply === 1 ? 1 : undefined, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
@@ -1627,7 +1560,10 @@ export function createNodes(options: NodeOptions) {
     reportedOutput: (machineId:string) => online.get(machineId)?.output ?? null,
     boundedOutput: (machineId:string) => online.get(machineId)?.boundedOutput === true,
     outputReady: (machineId:string) => { const held=online.get(machineId);return !draining(machineId) && held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
-    reportedSkills: (machineId: string): NodeSkillsReport | null => online.get(machineId)?.skills ?? null,
+    reportedSkills(machineId: string): NodeSkillsReport | null {
+      const client = online.get(machineId);
+      return client?.skills && client.registrationUid && client.registrationUid === ledger.getMachine(machineId)?.uid ? client.skills ?? null : null;
+    },
     // Validated v7 execution isolation self-report for this machine, or null if absent/offline.
     // Never treated as Host trust; always paired with `machine.externalIsolationTrust` via `authorizeExecution`.
     reportedIsolation(machineId: string): NodeIsolationCapabilities | null {

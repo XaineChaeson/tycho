@@ -148,6 +148,15 @@ export function createAgentPlacement(
   const reason = '项目总控运行位置或本机执行权配置变更';
 
   return {
+    // Tool discovery must not build a second team view or count a lead's workload.
+    activeLeadPlacement(projectId: string, leadId: string): AgentPlacement | undefined {
+      const row = db.get<AgentPlacementColumns>(
+        `SELECT placement_mode, placement_machines_json, offline_policy, local_access FROM project_lead
+         WHERE project_id = ? AND id = ? AND state = 'active' AND paused_at IS NULL`, projectId, leadId,
+      );
+      return row && placementOf(row);
+    },
+
     // What a scope is configured with, project or lead, through one read. A lead id that names
     // nothing, or a lead of another project, is refused here rather than silently read as the
     // project's own placement.

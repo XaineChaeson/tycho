@@ -601,7 +601,8 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   assert.equal(internalTurn.origin, 'internal');
   assert.doesNotMatch(f.ledger.getMessage(internal.message_id!).text, /只读边界/);
   const internalScope = scopeOfTurn(f.projectId, internalTurn);
-  assert.deepEqual(tools.namesFor(internalScope), tools.namesFor({ projectId: f.projectId }));
+  assert.deepEqual(tools.namesFor(internalScope), tools.namesFor({ projectId: f.projectId }).filter(name => name !== 'read_skill'));
+  assert.equal((await tools.call('read_skill', {}, ROUTER, internalScope)).isError, true);
   const written = await tools.call('create_task', { title: '内部触发的任务', goal: '同步排期' }, ROUTER, internalScope);
   assert.equal(written.isError, undefined, written.content[0]!.text);
   host.interrupt();
