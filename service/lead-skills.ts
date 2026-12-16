@@ -13,11 +13,8 @@ export interface SkillContext {
 function leadTarget(ledger: Ledger, scope: Scope): SkillTarget | undefined {
   const { projectId, leadId, remote } = scope;
   if (scope.origin === 'external' || scope.crossProject) return;
-  if (leadId) {
-    const lead = ledger.findLead(leadId);
-    if (lead?.project_id !== projectId || lead.state !== 'active' || lead.paused_at) return;
-  }
-  const placement = ledger.agentPlacement(projectId, leadId);
+  const placement = leadId == null ? ledger.agentPlacement(projectId) : ledger.activeLeadPlacement(projectId, leadId);
+  if (!placement) return;
   if (!remote) {
     if (placement.placement_mode !== 'host' && placement.offline_policy !== 'fallback_host') return;
     return { projectId, machineId: ledger.hostMachine() ?? null, machineUid: ledger.hostMachineUid() };
