@@ -51,6 +51,7 @@ import {
 import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
 import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
 import { freezeDispatch, writeDispatchChange } from './dispatch-basis.ts';
+import { routeDigest } from './lead-route.ts';
 import { requireOriginDispatch } from './message-origin.ts';
 import type { VerifiedOriginSnapshot } from '../shared/client-device.ts';
 import {
@@ -4514,10 +4515,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : `[来自项目总负责人的分诊委派]\n${instruction}`;
 
         const msgId = tellProjectRouter(
-          projectId,
-          `lead_route:${leadId}:${ulid()}`,
-          ctx.actor || 'router',
-          bodyText,
+          projectId, `lead_route:${leadId}:${ctx.toolCallId ?? ulid()}`, ctx.actor || 'router', bodyText,
           {
             routed_by: 'project_router',
             lead_id: leadId,
@@ -4528,6 +4526,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           { leadId },
         );
         writeChange(db, 'lead.route', ctx, {}, {
+          owner_digest: routeDigest(db, ctx, projectId, msgId, instruction),
           project_id: projectId, lead_id: leadId, lead_name: activeLead.name, message_id: msgId,
           ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
         });

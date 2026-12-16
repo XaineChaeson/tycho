@@ -1939,7 +1939,7 @@ export function createSessionHost(options: SessionHostOptions) {
       ].join('\n'));
     }
     if (referenceSection !== null) sections.push(referenceSection);
-    const originSection = renderMessageOriginSectionFor(current.message, { ledger, isMachineConnected: options.isMachineConnected });
+    const originSection = renderMessageOriginSectionFor(current.message, { ledger, isMachineConnected: options.isMachineConnected }, current.attached.length > 0);
     const body = [originSection, baseText, ...sections].filter((part): part is string => Boolean(part && part !== '')).join('\n\n');
     const text = prefix === '' ? body : `${prefix}\n---\n\n${body}`;
     return { text, imageBlocks };

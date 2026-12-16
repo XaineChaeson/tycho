@@ -2189,7 +2189,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
         const invalid = problem(schemaOf(tool, effectiveHere), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
-        const primary = await tool.run((args ?? {}) as Args, dispatchContext(name, (args ?? {}) as Args, ctx, effectiveHere), effectiveHere);
+        const primary = await tool.run((args ?? {}) as Args, dispatchContext(name, (args ?? {}) as Args, ctx, effectiveHere, ledger), effectiveHere);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
         if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.

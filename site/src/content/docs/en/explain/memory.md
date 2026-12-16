@@ -62,3 +62,7 @@ Suppose you ask for a read-only count on a specific machine. The lead suggests s
 Check the dispatch section at the start of `brief.md` for message IDs, task revisions and change numbers. On resume, check `followup.md` too. Missing or redacted evidence grants no permission. Only files delivered this round have IDs in the evidence. Other attachments are counted.
 
 Leads can put suggestions in `method_advice` on `create_task`, `update_task` and `continue_task`. A single trusted owner message in the current turn is forwarded by default. For multiple messages, select relevant IDs with `owner_message_ids`. Pass an empty array to withhold unrelated or private content. Select attachments separately with `file_ids` on creation or continuation.
+
+For “check only on this computer,” send a separate desktop message to the delegated lead or ask the project lead to forward it verbatim. Keep private material out of that message. The project lead puts the full message in `instruction` on `route_to_lead`. The receiving lead handles that handoff alone in the same project and sets `run_on_origin=true` without naming a machine or pool. The brief retains the original message ID. A follow-up from another device records its own sender and leaves the execution target in place.
+
+Paraphrases, batches, attachments and historical quotes cannot establish device identity. Console-only access, missing permission, disconnection or revocation blocks local dispatch without fallback. Check the desktop link and project access. If needed, send a fresh request from a linked device.

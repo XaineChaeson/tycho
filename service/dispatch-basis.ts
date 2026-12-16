@@ -5,7 +5,8 @@ import { OWNER_CHANNELS } from '../shared/triggers.ts';
 import { isExternalSnapshot, type Snapshot } from '../runner/snapshot.ts';
 import { type Ctx, type Db, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
-import type { TaskRow } from './ledger.ts';
+import type { Ledger, TaskRow } from './ledger.ts';
+import { routedOwner } from './lead-route.ts';
 import { attachWorkerInputOrigins, workerInputOriginFor, type OriginResolverDeps } from './message-origin.ts';
 import { parseAttachmentIds } from './project-files.ts';
 import { redactRecoveryText } from './router-call-text.ts';
@@ -18,7 +19,7 @@ export const dispatchArguments = {
 
 type CallContext = Ctx & { dispatch?: {
   tool: string; project: string; lead: string | null; ids: string[]; explicit: boolean;
-  advice?: string; hide?: (value: string) => string;
+  advice?: string; hide?: (value: string) => string; routedId?: string;
 } };
 type Owner = { id: string; text: string; channel: string; attachments_json: string | null; at: string };
 type Task = Pick<TaskRow, 'id'|'revision'|'project_id'|'lead_id'|'review_of_json'|'landing_json'>;
@@ -28,7 +29,7 @@ const messageHash = (row: Owner) => hash([row.id, row.text, row.at, row.channel,
 
 export function dispatchContext(name: string, args: Args, ctx: Ctx, scope: {
   projectId: string; leadId?: string | null; origin?: string; redact?: (value: string) => string;
-}): CallContext {
+}, ledger: Pick<Ledger, 'routedOwnerId'>): CallContext {
   if (!['create_task', 'update_task', 'continue_task'].includes(name)) return ctx;
   const explicit = args.owner_message_ids !== undefined;
   const active = [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))];
@@ -37,8 +38,12 @@ export function dispatchContext(name: string, args: Args, ctx: Ctx, scope: {
     throw new InputError('只能选择本轮同一作用域的主人消息');
   }
   const hide = scope.redact;
-  return { ...ctx, dispatch: { tool: name, project: scope.projectId, lead: scope.leadId ?? null, explicit, hide,
-    ids: scope.origin === 'owner' ? active.filter(id => ids.includes(id)) : [], advice: args.method_advice ? redactRecoveryText(args.method_advice, hide) : undefined } };
+  const routedId = scope.origin === 'internal' && scope.leadId && ctx.actor === 'router' && ctx.toolCallId &&
+    ctx.messageId && active.length === 1 && active[0] === ctx.messageId && !explicit
+    ? ledger.routedOwnerId(scope.projectId, scope.leadId, ctx.messageId, { id: ctx.toolCallId, name, active: true }) : undefined;
+  return { ...ctx, dispatch: { tool: name, project: scope.projectId, lead: scope.leadId ?? null, explicit, hide, routedId,
+    ids: routedId ? [routedId] : scope.origin === 'owner' ? active.filter(id => ids.includes(id)) : [],
+    advice: args.method_advice ? redactRecoveryText(args.method_advice, hide) : undefined } };
 }
 
 function owner(db: Db, task: Task, callId: string, head: string, tool: string, id: string, active: boolean) {
@@ -53,7 +58,10 @@ function owner(db: Db, task: Task, callId: string, head: string, tool: string, i
          AND e.message_id IN (SELECT value FROM json_each(r.message_ids_json)))
        AND (?=0 OR (r.finished_at IS NULL AND m.state='processing' AND h.state='processing'))`,
     callId, tool, head, id, task.project_id, task.lead_id ?? null, Number(active));
-  return row && (OWNER_CHANNELS as readonly string[]).includes(row.channel) ? row : undefined;
+  if (row && (OWNER_CHANNELS as readonly string[]).includes(row.channel)) return row;
+  if (!task.project_id || !task.lead_id || id === head) return;
+  const routed = routedOwner(db, task.project_id, task.lead_id, head, { id: callId, name: tool, active });
+  if (routed?.id === id) return routed;
 }
 
 const actions: Record<string, string> = {
