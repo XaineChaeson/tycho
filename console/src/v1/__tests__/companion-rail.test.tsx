@@ -1,7 +1,7 @@
 // A flat thread list must not count the same work under its completed ancestors.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { deferred, go, open, P1_CONVERSATION, refusal, shellStream } from '@/test/harness';
+import { deferred, go, holdClock, open, pass, P1_CONVERSATION, refusal, shellStream } from '@/test/harness';
 import type { Task } from '@/lib/types';
 import '../chat/index';
 
@@ -181,4 +181,200 @@ test('history only supplements the current listing, including across overlap, re
   changed();
   await waitFor(() => expect(item('最新')).toBeNull());
   expect(item('旧项')).toBeNull();
+});
+
+function roundTrip() {
+  const run = (round: number, state: string) => {
+    const executor = round === 1 ? 'claude' : 'codex';
+    const model = round === 1 ? 'fixture-a' : 'fixture-b';
+    return {
+      id: 'step-' + round, task_id: 'child', task_revision: Math.min(2, round), executor, state,
+      host: 'lab-' + round, created_at: now, started_at: now, ended_at: state === 'ended' ? now : null,
+      exit_kind: state === 'ended' ? (round === 2 ? 'lost' : 'completed') : null,
+      model: { name: model, source: 'reported' }, worker_receipt: { executor, requested: { model }, confirmed: { model } },
+      ...(round === 1 ? { prefer_executor: 'codex', placed_by: 'order' } : {}),
+      instruction: round === 1
+        ? { goal: '初轮目标', acceptance: '初轮验收', inputs: [{ id: 'i', text: '初轮补充' }], files: ['first.csv'] }
+        : { goal: '次轮目标', acceptance: '次轮验收', inputs: [{ id: 'i', text: '次轮补充' }], files: ['second.csv'] },
+    };
+  };
+  let stage = 'held';
+  let retried = false;
+  let denied = false;
+  const snapshot = deferred();
+  const next = { executor: 'codex', model: 'fixture-next' };
+  const service = chat(path => {
+    const archived = stage === 'done';
+    const root = parent('root', stage === 'held' ? 'held' : 'running', true);
+    if (archived) root.summary = { leaf: false, dot: 'done', counts: { done: 2 }, text: '' };
+    const runs = [run(1, 'ended'), run(2, 'ended')];
+    if (retried) runs.push(run(3, stage === 'running' ? 'running' : 'ended'));
+    const child = {
+      ...row('child', stage, { parent_id: root.id, lead_id: 'a' }), revision: 3, goal: '当前定义',
+      latest_run: runs.at(-1), hold_kind: stage === 'held' ? 'technical_blocked' : null,
+      attention_owner: stage === 'ready' ? 'owner' : 'none', thread_lifecycle: archived ? 'archived' : 'warm',
+    };
+    const queued = stage === 'queued' && !retried
+      ? { selection: { executor: 'codex', model: 'fixture-b' }, input_count: 0, source: 'retry', locked: true } : null;
+    const base = { work: root, approvals: [], children: [], inputs: [], releases: { packages: [], intent: null, last: null } };
+    if (path === '/api/tasks?top=1') return { tasks: [root], children: [child] };
+    if (path === '/api/tasks/child') {
+      if (denied) throw refusal('无权读取', 403);
+      return { ...base, task: child, runs, queued_round: queued, worker_model: next };
+    }
+    if (path === '/api/tasks/root') return { ...base, task: root, children: [child],
+      runs: [{ ...run(1, 'ended'), task_id: 'root', id: 'root-run', instruction: null }] };
+    if (path === '/api/tasks/child/chat-model') return {
+      selection: next, requested: next, inherited: {}, models: [], groups: [], worker_effect: { queued_round: queued },
+    };
+    if (path === '/api/tasks/child/dispatch-diagnostics') return null;
+    if (path === '/api/runs/step-1/snapshot') return snapshot.promise;
+    if (path === '/api/runs/step-1/events') return { events: [
+      { kind: 'tool.start', id: 'first', name: 'read', title: '初轮读文件', category: 'read' },
+    ] };
+    if (path.endsWith('/events')) return { events: [] };
+  });
+  return {
+    ...service, snapshot,
+    set(value: string) {
+      stage = value;
+      if (stage === 'running') retried = true;
+    },
+    deny() { denied = true; changed(); },
+  };
+}
+
+const slot = (name: string) => document.querySelector<HTMLElement>('[data-slot="' + name + '"]')!;
+const card = (round: number) => document.querySelector<HTMLElement>('article[data-round-id="step-' + round + '"]')!;
+const capsule = (round: number) => screen.findByRole('button', { name: new RegExp('查看第 ' + round + ' 轮') });
+
+test('a slow detail cannot turn the latest summary into a fictitious first round', async () => {
+  holdClock();
+  const pending = deferred();
+  const latest = { id: 'last', state: 'ended', created_at: now, ended_at: now, host: 'last-node' };
+  const task = { ...parent('waiting', 'held', true), latest_run: latest };
+  const { user, waiting } = chat(path => {
+    if (path === '/api/tasks?top=1') return { tasks: [task] };
+    if (path === '/api/tasks/waiting') return pending.promise;
+  });
+  await user.click(await screen.findByText('已结束的工作 (1)'));
+  await user.click(await screen.findByText('waiting'));
+  await waitFor(() => expect(waiting('/api/tasks/waiting')).toBeGreaterThan(0));
+  await pass();
+  expect(glyph(slot('v1-inspector-topbar'))).toHaveAttribute('data-state', 'done');
+  expect(slot('round-turn-card')).toBeNull();
+  pending.resolve({ task, runs: [{ ...latest, id: 'first' }, latest], children: [], inputs: [], approvals: [],
+    releases: { packages: [], intent: null, last: null } });
+  expect(await capsule(2)).toHaveAttribute('data-round-id', 'last');
+});
+
+test('historical diff events never become the running retry pulse', async () => {
+  holdClock();
+  const { user, set } = roundTrip();
+  set('running');
+  await user.click(await screen.findByText('child'));
+  await user.click(await capsule(1));
+  await within(card(1)).findByText('初轮读文件');
+  await user.click(screen.getByRole('tab', { name: '变更 Diff' }));
+  await pass();
+  expect(slot('v1-cockpit-pulse')).toBeNull();
+  expect(slot('v1-run-identity')).toHaveTextContent('lab-3');
+  await user.click(screen.getByRole('tab', { name: '实时流' }));
+  expect(slot('v1-cockpit-pulse')).not.toHaveTextContent('初轮读文件');
+});
+
+test('reading R1 keeps the live retry identity and frozen choices separate from the next input', async () => {
+  const { user, set } = roundTrip();
+  set('running');
+  await user.click(await screen.findByText('child'));
+  await user.click(await capsule(1));
+  await waitFor(() => expect(card(1)).toHaveAttribute('data-round-selected', 'true'));
+  expect(slot('v1-run-identity')).toHaveTextContent('Worker 执行中');
+  expect(slot('v1-run-identity')).toHaveTextContent('lab-3');
+  expect(slot('v1-run-identity')).not.toHaveTextContent('fixture-a');
+  expect(slot('worker-round-effect')).toHaveTextContent('fixture-b');
+  expect(card(1)).toHaveTextContent('fixture-a');
+  expect(card(1)).not.toHaveTextContent('fixture-b');
+});
+
+test('leaving the child inspector does not select its historical round or tab on the archived parent', async () => {
+  const { user } = roundTrip();
+  await user.click(await screen.findByText('child'));
+  await user.click(await capsule(1));
+  await user.click(screen.getByRole('tab', { name: '派发诊断' }));
+  await user.click(screen.getByRole('button', { name: '关闭检视器' }));
+  await user.click(await screen.findByText('已结束的工作 (1)'));
+  await user.click(await screen.findByText('root'));
+  await screen.findByRole('heading', { name: 'root' });
+  expect(window.location.hash).not.toContain('step-1');
+  expect(screen.queryByText('找不到链接指定的轮次。')).toBeNull();
+  expect(screen.getByRole('tab', { name: '实时流' })).toHaveAttribute('aria-selected', 'true');
+  expect(glyph(slot('v1-inspector-topbar'))).toHaveAttribute('data-state', 'done');
+});
+
+test('R1 and R2 keep separate instructions, files and placement while the child is blocked', async () => {
+  const { user } = roundTrip();
+  await screen.findByText('child');
+  expect(item('child')).toHaveTextContent('技术受阻');
+  await user.click(item('child'));
+  for (const round of [1, 2]) {
+    await user.click(await capsule(round));
+    const selected = card(round);
+    await user.click(within(selected).getByRole('button', { name: /展开指令/ }));
+    const label = round === 1 ? '初轮' : '次轮';
+    for (const field of ['目标', '验收', '补充']) expect(selected).toHaveTextContent(label + field);
+    expect(selected).toHaveTextContent(round === 1 ? 'first.csv' : 'second.csv');
+    expect(selected).not.toHaveTextContent(round === 1 ? /次轮|second.csv|fixture-b/ : /初轮|first.csv|fixture-a/);
+    expect(selected).not.toHaveTextContent(/当前定义|fixture-next/);
+  }
+  await user.click(screen.getByRole('tab', { name: '派发诊断' }));
+  expect(slot('round-placement')).toHaveTextContent('第 2 轮派发记录');
+  expect(slot('round-placement')).toHaveTextContent('派发依据未记录');
+  await user.click(await capsule(1));
+  expect(slot('round-placement')).toHaveTextContent('当时偏好 codex · 实际执行器 claude');
+  expect(slot('round-placement')).toHaveTextContent('改选原因未记录');
+  expect(slot('v1-run-identity')).toHaveTextContent('技术受阻');
+});
+
+test('the inspected child keeps R1 across retry, reconnect, acceptance, archival and reopening until access is revoked', async () => {
+  holdClock();
+  const { user, set, snapshot, deny, waiting } = roundTrip();
+  await user.click(await screen.findByText('child'));
+  await user.click(await capsule(1));
+  set('queued');
+  changed();
+  await waitFor(() => expect(slot('worker-round-effect')).toHaveTextContent('重试轮次'));
+  expect(slot('worker-round-effect')).toHaveTextContent('fixture-b');
+  expect(slot('worker-round-effect')).toHaveAttribute('data-locked', 'true');
+  const old = shellStream();
+  act(() => old.fail());
+  set('running');
+  await pass(1000);
+  await capsule(3);
+  expect(shellStream()).not.toBe(old);
+  expect(card(1)).toHaveAttribute('data-round-selected', 'true');
+  expect(card(3)).toHaveTextContent('fixture-b');
+  expect(card(3)).not.toHaveTextContent('fixture-next');
+  expect(slot('v1-run-identity')).toHaveTextContent('lab-3');
+  set('ready');
+  changed();
+  await waitFor(() => expect(glyph(slot('v1-inspector-topbar'))).toHaveAttribute('data-state', 'ready'));
+  expect(slot('v1-run-identity')).toHaveTextContent('验收');
+  set('done');
+  changed();
+  await waitFor(() => expect(glyph(slot('v1-inspector-topbar'))).toHaveAttribute('data-state', 'done'));
+  expect(screen.queryByRole('button', { name: '恢复执行' })).toBeNull();
+  set('queued');
+  changed();
+  await waitFor(() => expect(glyph(slot('v1-inspector-topbar'))).toHaveAttribute('data-state', 'queued'));
+  await user.click(screen.getByRole('button', { name: '派发 Brief 与本轮输入' }));
+  await user.click(screen.getByRole('button', { name: /冻结输入 · 第 1 轮/ }));
+  await waitFor(() => expect(waiting('/api/runs/step-1/snapshot')).toBeGreaterThan(0));
+  deny();
+  await screen.findByText('无权查看或操作此线程');
+  snapshot.resolve({ snapshot: { brief: '迟到原文' } });
+  old.emit('task', { id: 'child', state: 'held' });
+  await pass();
+  expect(document.body).not.toHaveTextContent(/初轮补充|迟到原文|first.csv|fixture-a|fixture-b/);
+  expect(slot('v1-thread-cockpit')).toBeNull();
 });

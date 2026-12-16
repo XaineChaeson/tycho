@@ -84,6 +84,12 @@ function inView(
   });
 }
 
+function withoutInspector(params: URLSearchParams) {
+  const next = new URLSearchParams(params);
+  for (const key of ['thread', 'task', 'run', 'tab']) next.delete(key);
+  return next;
+}
+
 export default function V1AgentChatPage() {
   const { agentId } = useV1Agent();
   return <AgentConversation key={agentId} />;
@@ -155,10 +161,8 @@ function AgentConversation() {
     setSideAskQuote(null);
     setProblem(null);
     setParams((prev) => {
-      const next = new URLSearchParams(prev);
+      const next = withoutInspector(prev);
       next.delete('segment');
-      next.delete('task');
-      next.delete('thread');
       if (nextLeadId) next.set('lead', nextLeadId);
       else next.delete('lead');
       return next;
@@ -168,10 +172,8 @@ function AgentConversation() {
   const selectTask = useCallback((taskId: string | null) => {
     setInspectorMax(false);
     setParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete('task');
+      const next = withoutInspector(prev);
       if (taskId) next.set('thread', taskId);
-      else next.delete('thread');
       return next;
     }, { replace: true });
   }, [setParams]);

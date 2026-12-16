@@ -80,7 +80,9 @@ Switch to the swimlane timeline. Parent and child tasks nest hierarchically in c
 
 ## Check the original instructions and executor
 
-Select a segment in Swimlanes or use R1 and R2 in the task header. Choose **Show prompt** in the live stream to check the revision, goal, acceptance criteria, follow-ups and attachment names at dispatch. If the second run changed March to April, the first still shows March. A retried input can appear in multiple snapshots. Check the status and receipt to see whether an attempt ran.
+Select a title in **Live Threads** in chat. Once the details load, choose R1 or R2 in the header. You can also select a segment in Swimlanes. Choose **Show prompt** in the live stream to check the revision, goal, acceptance criteria, follow-ups and attachment names at dispatch. If the second run changed March to April, the first still shows March. A retried input can appear in multiple snapshots. Check the status and receipt to see whether an attempt ran.
+
+If R3 is retrying when you select R1, the header still shows the machine, model and elapsed time for R3. Check the receipt on the R1 card for its model. Viewing the R1 diff hides live steps until you return to the live stream. Close the inspector and select another task in chat to open its latest run.
 
 **Dispatch brief and run inputs** shows the current revision first. For a short or missing summary, open that run’s frozen inputs. Headings in reference material never fill gaps. Changing the next follow-up’s model leaves past runs intact.
 

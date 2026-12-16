@@ -40,7 +40,7 @@ On a phone, tap the top-left menu to switch agents. On short screens, scroll fro
 
 Select a pending decision at the top of chat to jump to its card. The count covers the current lead. If other leads also need an answer, the agent total appears alongside it. For tasks waiting on a machine upgrade, use the **Live Threads** panel.
 
-**Live Threads** counts each task by its own status. When a child keeps running after its parent finishes, only the child counts. Expand **Completed work** to find finished and archived tasks. Pinned completions and snoozed tasks have separate groups.
+**Live Threads** counts each task by its own status. When a child keeps running after its parent finishes, only the child counts. Expand **Completed work** to find finished and archived tasks. Pinned completions and snoozed tasks have separate groups. When you review an earlier run, the header still shows the machine and model for the current run.
 
 On a phone, the six agent tabs wrap so you can reach **Settings** even with large text. Open the companion from the chat header or switch vaults at the top of **Wiki**.
 
