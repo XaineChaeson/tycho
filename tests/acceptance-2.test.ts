@@ -4,6 +4,7 @@
 // continuation started twice or not at all across a crash, and the old Run's result
 // being taken after all.
 // End to end: real ledger, fake CLI, fake instances, HTTP; a crash on each side of the commit.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -93,7 +94,7 @@ for (const when of ['before', 'after'] as const) {
   });
 
   test(`${SENTENCE}（停止中重启，run.stopping ${point}崩溃）`, options, async (t) => {
-    const { remote, start, crashAt, wreck, queued, launched } = stage(t);
+    const { remote, start, stop, crashAt, wreck, queued, launched, runsOf } = stage(t);
     const first = await start();
     const task = queued(first);
     const run = await launched(first, task);
@@ -102,23 +103,46 @@ for (const when of ['before', 'after'] as const) {
     const response = await client.post(`/api/tasks/${task.id}/interrupt`);
     await crashed;
     assert.equal(response.status, 503);
-    assert.equal(remote.called('stop.sh'), 0, '底线“写库失败停止副作用”：停止意图没落库就发了信号');
     await wreck(first);
+    assert.equal(remote.called('stop.sh'), 0, '崩溃的服务不应发出停止信号');
     remote.finish(run.id, { status: 'done', summary: '抢在停止前写完', artifacts: [{ kind: 'commit', ref: 'c0ffee' }, { kind: 'report', ref: 'report.md' }] });
-    Object.assign(remote.runOf(run.id), { pid_alive: true, marked: true });
+    // A leftover process also calls for cleanup, even without a stop intent.
+    const stopping = when === 'after';
+    if (stopping) Object.assign(remote.runOf(run.id), { pid_alive: true, marked: true });
 
+    // §5.6: start can return while this machine is still being checked.
+    const check = stopping ? 'stop.sh' : 'state.sh';
+    const restartAt = remote.calls.length;
+    const release = remote.hold(check);
     const service = await start({ dispatchIntervalMs: 60_000, watchIntervalMs: 60_000 });
-    const settled = service.ledger.getRun(run.id);
-    if (when === 'before') {
-      // The stop was never recorded and the answer said so; the Worker's result stands.
-      assert.equal(settled.exit_kind, 'completed');
-      assert.equal(service.ledger.getTask(task.id).state, 'ready');
-      return;
+    try {
+      const firstCheck = await until(() => remote.calls.slice(restartAt).find(call =>
+        call.runId === run.id && (call.script === 'state.sh' || call.script === 'stop.sh')), '重启后核实原轮');
+      assert.equal(firstCheck.script, check, '只有已提交停止意图才应先补停');
+      const pending = service.ledger.getRun(run.id);
+      assert.equal(pending.state, stopping ? 'stopping' : 'running');
+      assert.equal(pending.exit_kind, null, '机器尚未答复就结算了');
+    } finally {
+      release();
     }
-    assert.equal(settled.exit_kind, 'interrupted', '§11 第二组：成功回执覆盖了停止意图');
-    assert.equal(service.ledger.getTask(task.id).state, 'held');
-    assert.ok(remote.called('stop.sh', run.id) >= 1, '§5.6：重启后没有先完成停止');
-    assert.match(settled.receipt_json ?? '', /抢在停止前写完/, '回执要留作历史');
+    await until(() => service.ledger.getRun(run.id).state === 'ended', `原轮 ${run.id} 结算`);
+    function checkSettlement(current: typeof service) {
+      const settled = current.ledger.getRun(run.id);
+      assert.equal(settled.state, 'ended');
+      assert.equal(settled.exit_kind, stopping ? 'interrupted' : 'completed', '§11 第二组：结算须以已提交的停止意图为准');
+      assert.equal(current.ledger.getTask(task.id).state, stopping ? 'held' : 'ready');
+      assert.match(settled.receipt_json ?? '', /抢在停止前写完/, '回执要留作历史');
+      const changes = current.ledger.listChanges({ taskId: task.id });
+      assert.deepEqual(changes.filter(c => c.action === 'run.stopping').map(c => c.run_id), stopping ? [run.id] : []);
+      assert.deepEqual(changes.filter(c => c.action === 'run.settle').map(c => c.run_id), [run.id]);
+      assert.equal(changes.some(c => c.action === 'run.settle_late'), false);
+      assert.deepEqual(runsOf(current, task).map(r => r.id), [run.id]);
+      assert.equal(remote.called('start.sh'), 1, '重启不应重发启动');
+      assert.equal(remote.called('stop.sh'), stopping ? 1 : 0);
+    }
+    checkSettlement(service);
+    await stop(service);
+    checkSettlement(await start());
   });
 
   test(`${SENTENCE}（机器失联超过宽限期，结算旧 Run ${point}崩溃）`, options, async (t) => {
