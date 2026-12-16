@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
+import type { GatewayCardDraft } from '@shared/provider-form.ts';
 import type { ActionCardRecord } from '@shared/config-parity.ts';
 import { humanizeDisplayPath } from '@/v1/primitives';
 import { useActionCardCopy } from './action-card-copy';
@@ -6,6 +7,7 @@ import { useActionCardCopy } from './action-card-copy';
 export interface FormProps {
   actions: (primary?: ReactNode) => ReactNode;
   card: ActionCardRecord;
+  gateway?: GatewayCardDraft;
   submit: (body: Record<string, unknown>) => void;
   complete: (body: Record<string, unknown>) => void;
 }
