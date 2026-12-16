@@ -199,7 +199,7 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
       case 'ready':
         lines.push(`- 对应本机节点：machine_id="${resolved.machine_id}"，machine_uid="${resolved.machine_uid}"（在线且已授权本项目）`);
         lines.push(
-          `- 派发规则：仅当本条消息明确指代“本机/这台电脑”且未指定其他目标机器或算力池时，调用 create_task 传 run_on_origin=true（不填其他机器或池），由服务端按可信上下文校验并固定 machine_id="${resolved.machine_id}"（machine_uid="${resolved.machine_uid}"）。若消息已显式指定其他机器/算力池（如 @machine 或机器名），显式目标始终优先。本来源绝不覆盖同一话题中其他消息的来源。`,
+          `- 派发规则：显式机器或池优先。仅本条指定“本机/这台电脑”且未另选目标时，create_task 传 run_on_origin=true，不填机器或池。服务端复核上述登记，禁止回退或套用其他消息来源。`,
         );
         break;
       case 'console_only':

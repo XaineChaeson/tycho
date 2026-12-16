@@ -4335,9 +4335,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
 
-    setContextCatalog(id: string, sessionRef: string, digest: string): void {
-      write(() => db.run(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
-        WHERE id = ? AND session_ref = ?`, digest, id, sessionRef));
+    setContextCatalog(id: string, sessionRef: string, digest: string, prior: string | null): boolean {
+      return write(() => !!db.get(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
+        WHERE id = ? AND session_ref = ? AND state = 'open' AND json_extract(launch_json, '$.catalog_digest') IS ? RETURNING id`, digest, id, sessionRef, prior));
     },
 
     hasInboundReplySource(projectId: string): boolean {

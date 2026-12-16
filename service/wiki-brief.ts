@@ -288,7 +288,7 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean, diagno
   const sections = kept.join('\n');
   return {
     sections, files, ...(projection ? { projection } : {}), ...(adjusted ? { warning } : {}),
-    ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits) } : {}),
+    ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits, hasWikiMcp) } : {}),
   };
 }
 
@@ -300,6 +300,7 @@ function wikiDiagnostics(
   sections: string,
   files: readonly WikiFile[],
   limits: Limits,
+  hasWikiMcp: boolean,
 ): ContextFitDiagnostics {
   const entries: ContextFitDiagnostic[] = rows.map((row) => {
     const { ref } = row.page;
@@ -311,7 +312,7 @@ function wikiDiagnostics(
       if (row.page.clipped) reason = '正文超出单条上限，已由 Tycho 截断后随快照送出';
     } else if (!keptRows.has(row)) {
       mode = 'dropped';
-      reason = '说明预算不够，这一页没有进入本轮输入；可用 list_wiki/read_wiki 按需读';
+      reason = '说明预算不够，这一页没有进入本轮输入。' + (hasWikiMcp ? '可用 list_wiki/read_wiki 按需读。' : '未确认工具可用。');
     } else if (row.folded) {
       mode = 'folded_to_catalog';
       reason = '常驻正文超出说明上限，已转为目录行';
@@ -320,6 +321,7 @@ function wikiDiagnostics(
       reason = '正文超出单条上限，已由 Tycho 截断';
     } else {
       mode = row.resident ? 'resident' : 'catalog';
+      if (!row.resident && !hasWikiMcp) reason = '只列目录，未附正文。须确认本轮有 Wiki 工具才可读取。';
     }
     const fitted = row.snapshotBytes !== undefined ? row.snapshotBytes
       : row.resident ? size(row.body) : keptRows.has(row) ? size(row.line) : 0;

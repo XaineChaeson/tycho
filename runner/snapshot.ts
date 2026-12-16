@@ -356,6 +356,7 @@ export interface RoundWikiFile {
 }
 
 export interface RoundWiki {
+  mcp?: boolean;
   sections: string;
   files: RoundWikiFile[];
   pins: { vault_id: string; effective_commit: string }[];
@@ -372,14 +373,13 @@ export interface RoundSkills {
 
 // The Wiki the round is granted, said once: which vaults and at which frozen commit. What a page
 // says is the Wiki material's own section (service/wiki-brief.ts), which the brief carries above.
-function wikiVaultsSection(wikiVaults: readonly SnapshotWikiVault[] = []): string {
+export function wikiVaultsSection(wikiVaults: readonly SnapshotWikiVault[] = [], mcp = false): string {
   if (wikiVaults.length === 0) return '';
   return `## 已授权域知识（Git LLM Wiki，冻结版本）\n\n`
     + wikiVaults.map((v) => `- **${v.name}**（\`wiki:${v.vault_id}/...\`，冻结提交 \`${v.commit.slice(0, 8)}\`${v.path_prefixes && v.path_prefixes.length > 0 ? `，目录范围 \`${v.path_prefixes.join('`, `')}\`` : ''}）`).join('\n')
-    + `\n\n> 内置 \`${WIKI_MCP}\` MCP 会在受支持的执行器（Claude Code / Codex）上按本轮自动挂载（无需本机额外配置），`
-    + `它提供四个工具：\`list_wiki\` 列出本项目可读的 Wiki 知识库与常驻页面索引，\`search_wiki\` 按文字检索（只给摘要与引用，正文用 \`read_wiki\` 读），`
-    + `\`read_wiki\` 按 \`wiki:<vault_id>/<页面编号或路径>[@commit]\` 读一篇页面，\`write_wiki\` 按页级 CAS 提交修订或把页面标记为废弃（需要 write 授权，只读轮次没有）。`
-    + `主机本机的入口是 \`/api/wiki/mcp\`；接入的机器是 \`/api/node/wiki/mcp\`，请求头带节点令牌与 \`X-Tycho-Wiki-Token\`。连不上时工具会如实回答知识服务不可用，不要改去读本机的旧记忆文件。\n\n`;
+    + (mcp ? `\n\n> 仅本轮已挂载 ${WIKI_MCP} 时用 list_wiki、search_wiki 查目录，read_wiki 按引用读，write_wiki 需写授权。`
+      : '\n\n> 本轮未安排 Wiki 工具。')
+    + '无工具时只读本轮简报与所附 wiki/ 快照。未附正文或服务不可用要明说，不读旧记忆。\n\n';
 }
 
 function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
@@ -553,6 +553,8 @@ export type Snapshot = {
   // The Wiki input this round was given, frozen: the brief's sections, the on-demand page
   // files of this snapshot, and the commits it was pinned to (docs/design/knowledge-and-skills.md
   // §4.1). What was delivered, not what was read. Absent in a round from before the Wiki cutover.
+  material_grant?: string;
+  knowledge_update?: string;
   wiki?: RoundWiki;
   // The skills this round was given, as files of this snapshot (docs/design/knowledge-and-skills.md
   // §4.1). Absent when the round carried none, and in every round from before the cutover.
@@ -906,6 +908,7 @@ function pendingInputTexts(snapshot: Snapshot): string[] {
 
 function renderFollowup(snapshot: Snapshot, pending: readonly string[]): string {
   const parts = ['# 续接当前任务会话的后续指令', '', pending.join('\n\n---\n\n')];
+  if (snapshot.knowledge_update) parts.push('', snapshot.knowledge_update);
   if (snapshot.project_files && snapshot.project_files.length > 0) {
     parts.push('', projectFilesSection(snapshot.project_files).trimEnd());
   }
@@ -926,7 +929,7 @@ export function roundPrompt(snapshot: Snapshot): string {
   if (pending.length > 0 && snapshot.resumed_definition_changed) {
     return `任务定义已更新，请结合 ${MATERIALS_PLACEHOLDER}/brief.md 与 ${MATERIALS_PLACEHOLDER}/followup.md 中的新指令继续完成${extras}，末尾附 \`\`\`receipt\`\`\` 回执（如需回传文件放 ${ARTIFACTS_PLACEHOLDER}/）。`;
   }
-  return `请结合 ${MATERIALS_PLACEHOLDER}/brief.md 与 ${MATERIALS_PLACEHOLDER}/context.json 继续完成任务，末尾附 \`\`\`receipt\`\`\` 回执（如需回传文件放 ${ARTIFACTS_PLACEHOLDER}/）。`;
+  return `${snapshot.knowledge_update ?? ''}请结合 ${MATERIALS_PLACEHOLDER}/brief.md 与 ${MATERIALS_PLACEHOLDER}/context.json 继续完成任务，末尾附 \`\`\`receipt\`\`\` 回执（如需回传文件放 ${ARTIFACTS_PLACEHOLDER}/）。`;
 }
 
 // What a round of a snapshot is started as: cold start reads brief.md, while a resumed
@@ -959,6 +962,8 @@ export function prepareSnapshot(
   options: { history?: unknown[]; sessionRef?: string; resumedDefinitionChanged?: boolean; timeoutMs: number; modelIdleTimeoutMs?: number; checkSite?: CheckSite; source?: SnapshotSource;
     // The Wiki input the dispatcher fitted for this machine (service/wiki-brief.ts): the brief
     // sections and the page files. The snapshot records the result, not the budget it was fitted to.
+    materialGrant?: string;
+    previousKnowledge?: Snapshot;
     wiki?: RoundWiki;
     // The skills the dispatcher fitted for this machine (service/skill-catalog.ts): the brief
     // sections and skill texts this snapshot carries.
@@ -992,8 +997,19 @@ export function prepareSnapshot(
   const knowledge = `${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
-  const vaultsSection = wikiVaultsSection(wikiVaults);
+  const vaultsSection = wikiVaultsSection(wikiVaults, options.wiki?.mcp)
+    + (options.wiki?.files.some(file => !options.wiki!.sections.includes(file.path)) ? '快照页索引见 wiki/index.json。\n\n' : '');
+  const previous = options.previousKnowledge;
+  const changes = previous ? [
+    ...(JSON.stringify([previous.wiki, previous.wiki_vaults ?? []]) !== JSON.stringify([options.wiki, wikiVaults]) ? ['Wiki'] : []),
+    ...(JSON.stringify(previous.round_skills) !== JSON.stringify(options.skills) ? ['技能'] : []),
+  ] : [];
+  const update = previous && (previous.wiki?.sections || previous.round_skills?.sections || knowledge || changes.length)
+    ? (changes.length ? changes.join('、') + ' 已变化，旧版及撤下项失效。' : '')
+      + '仅用本轮 brief.md 的知识和入口。' + (options.wiki?.mcp ? '已挂载时可用 read_wiki。' : '无 Wiki 工具，仅查所附快照。') : '';
   return {
+    ...(options.materialGrant ? { material_grant: options.materialGrant } : {}),
+    ...(update ? { knowledge_update: update } : {}),
     brief: binding
       ? renderReviewBrief(task, binding, options.checkSite, history, source, knowledge, projectFiles)
       : renderBrief(task, options.checkSite, history, source, knowledge, options.spawn === true, projectFiles, vaultsSection),
@@ -1168,6 +1184,10 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   for (const { path, text } of snapshot.round_skills?.files ?? []) files.push({ path, text });
   // A page this round was pinned to and could not read through a Wiki MCP (§4.1).
   for (const { path, text } of snapshot.wiki?.files ?? []) files.push({ path, text });
+  if (snapshot.wiki?.files.some(file => !snapshot.wiki!.sections.includes(file.path))) {
+    const index = snapshot.wiki.files.map(({ vault_id, page_id, commit_sha, path }) => ({ vault_id, page_id, commit_sha, path }));
+    files.push({ path: 'wiki/index.json', text: JSON.stringify(index) });
+  }
   // Project files (text or binary) attached to the Task for reference.
   for (const { path, text, encoding } of snapshot.project_files ?? []) {
     files.push(encoding ? { path, text, encoding } : { path, text });

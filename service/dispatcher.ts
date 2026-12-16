@@ -28,6 +28,7 @@ import { loginRefused, neverStarted, workerNeverRan, type Ctx, type Ledger, type
 import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable, type PlacementGroup, type Wait } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { buildTaskDiagnosticsExtras } from './executor-repair.ts';
+import { materialGrant } from './snapshot-delivery.ts';
 import { workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
@@ -456,29 +457,25 @@ export function createDispatcher(options: DispatcherOptions) {
     const checkSite: CheckSite | undefined = left === 'lost' || left === 'quota' || left === 'auth'
       ? left
       : resumedAfterRun(ledger.listChanges({ taskId: task.id })) ? 'resumed' : undefined;
-    const wikiVaults = task.project_id === null || independent
-      ? []
-      : ledger.wiki.listProjectVaults(task.project_id)
-          .filter((v) => v.effective_commit !== null)
-          .map((v) => ({
-            vault_id: v.id,
-            name: v.name,
-            commit: v.effective_commit!,
-            ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
-          }));
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
-    const { wiki, skills } = await workerMaterial(ledger, {
+    const { wiki, skills, entries } = await workerMaterial(ledger, {
       projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
-      pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent,
+      pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent, external: origin === 'external',
     }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
+    const wikiVaults = wiki && task.project_id ? ledger.wiki.listProjectVaults(task.project_id).flatMap(v => {
+      const pin = wiki.pins.find(p => p.vault_id === v.id);
+      return pin ? [{ vault_id: v.id, name: v.name, commit: pin.effective_commit,
+        ...(v.effective_path_prefixes.length ? { path_prefixes: v.effective_path_prefixes } : {}) }] : [];
+    }) : [];
     const projectFiles = snapshotAttachments(ledger, task, options.dataDir, log,
       options.maxProjectFiles?.() ?? DEFAULT_TASK_PROJECT_FILES_LIMIT,
       options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT);
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
+      ...(wiki && task.project_id && origin !== 'external' ? { materialGrant: materialGrant(task.project_id, task.lead_id, entries, wikiVaults) } : {}),
       ...(wiki ? { wiki } : {}),
       skills,
-      ...(sessionRef ? { sessionRef } : {}),
+      ...(sessionRef && last ? { sessionRef, previousKnowledge: JSON.parse(last.snapshot_json) as Snapshot } : {}),
       ...(resumedDefinitionChanged ? { resumedDefinitionChanged: true } : {}),
       timeoutMs: ledger.taskTimeoutMs(task.id) ?? login.timeoutMs ?? options.runTimeoutMs(),
       ...(options.modelIdleTimeoutMs ? { modelIdleTimeoutMs: options.modelIdleTimeoutMs() } : {}),

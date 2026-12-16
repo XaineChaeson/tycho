@@ -1811,7 +1811,7 @@ export function createRunner(options: RunnerOptions) {
         // Which round of its Task this is: the machine lets no earlier one start after it.
         const round = ledger.listRuns(run.task_id).findIndex(({ id }) => id === run.id) + 1;
         const launchTask = ledger.getTask(run.task_id);
-        const wantsKnowledgeMcp = !externalIsolated && launchTask.project_id !== null;
+        const wantsKnowledgeMcp = !externalIsolated && launchTask.project_id !== null && snapshot.wiki?.mcp !== false;
         const started = await hostOf(placed).start({
           runDir: dir,
           ...(snapshot.output_capture?{source:snapshot.output_capture.source}:{}),

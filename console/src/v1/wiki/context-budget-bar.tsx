@@ -12,7 +12,7 @@ const colors: Record<PreviewKind | 'system', string> = {
 export function WikiContextBudgetBar({ preview }: { preview: AssembledContext }) {
   const {t, locale} = useI18n();
   const copy = useWikiCopy();
-  const {budget, layers} = preview;
+  const {budget, layers, delivery} = preview;
   // A lead's first charter section is the system message. Later charter sections are startup material.
   const first = preview.sections[0];
   const sections = layers.flatMap<{kind: PreviewKind | 'system'; bytes: number; chars: number; label: string}>(layer => {
@@ -46,5 +46,19 @@ export function WikiContextBudgetBar({ preview }: { preview: AssembledContext })
       {budget.used_ratio > 1 && <V1Badge tone="failed">{t('v1b3.wiki.budgetOver')}</V1Badge>}
       {clipped.length > 0 && <V1Badge tone="waiting">{copy('inspector.adjusted', {n:clipped.length})}</V1Badge>}
     </div>
+    {delivery && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--fg-secondary)] tabular-nums">
+      {delivery.cold_bytes !== undefined && <span>{copy('inspector.phaseBytes', {
+        cold: n(delivery.cold_bytes), warm: n(delivery.unchanged_resume_bytes ?? 0),
+      })}</span>}
+      {delivery.access === 'controller' && <span>{copy('inspector.controller')}</span>}
+      {!!delivery.next_device_bytes && <span>{copy('inspector.deviceBytes', {n:n(delivery.next_device_bytes)})}</span>}
+      {!!delivery.deferred_pages && <span>{copy('inspector.deferred', {n:n(delivery.deferred_pages)})}</span>}
+      {delivery.catalog_mode === 'partial' && <span>{copy('inspector.catalog', {
+        sent:n(delivery.catalog_sent_bytes ?? 0), total:n(delivery.catalog_bytes ?? 0),
+      })}</span>}
+      {delivery.catalog_mode === 'none' && <span>{copy('inspector.none')}</span>}
+      {delivery.wiki_mcp_planned !== undefined && <span>{copy(delivery.wiki_mcp_planned ? 'inspector.mcp' : 'inspector.files',
+        {n:n(delivery.wiki_snapshot_files ?? 0)})}</span>}
+    </div>}
   </section>;
 }

@@ -905,6 +905,7 @@ export async function startService(options: ServiceOptions) {
       serviceManager: nodes.reportedServiceManager,
       localSkills: (machineId) => nodes.reportedSkills(machineId)?.local_skills ?? null,
       routerExecutorsFor: (projectId) => [binding(projectId).executor],
+      catalogTriggerMaxChars: () => settings.get('wiki.catalogTriggerMaxChars'),
       openRequestsPage: () => settings.get('router.openRequestsPage'),
       maxProjectFiles: () => settings.get('dispatch.maxProjectFiles'),
       maxProjectFilesMb: () => settings.get('dispatch.maxProjectFilesMb'),
@@ -1340,18 +1341,14 @@ export async function startService(options: ServiceOptions) {
       // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
       // prefixes read, and the directory skills it may name in a Task. The prefixes order the
       // reading; the vault's grant decides it.
-      knowledge: (projectId, leadId) => {
-        const lead = leadId ? ledger.findLead(leadId) : undefined;
-        return routerKnowledgeMaterial(ledger, projectId, {
-          pathPrefixes: lead?.wiki_prefixes ?? [],
-          catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
-        });
-      },
-      // The same question, answered from the page index alone: this one runs before every message.
-      residentCitations: (projectId, leadId) => {
-        const lead = leadId ? ledger.findLead(leadId) : undefined;
-        return routerWikiCitations(ledger.wiki, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
-      },
+      knowledge: (projectId, leadId) => routerKnowledgeMaterial(ledger, projectId, {
+        pathPrefixes: leadId ? ledger.findLead(leadId)?.wiki_prefixes : [],
+        catalogTriggerMaxChars: settings.get('wiki.catalogTriggerMaxChars'),
+      }),
+      residentCitations: (projectId, leadId) => routerWikiCitations(ledger.wiki, projectId, {
+        pathPrefixes: leadId ? ledger.findLead(leadId)?.wiki_prefixes : [],
+      }),
+      materialLimit: () => settings.get('router.materialKb') * 1024,
       material: (projectId, leadId, turn, hide) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
         leadId, ...routerRecoveryScope(ledger, turn, hide),
         openRequestsPage: settings.get('router.openRequestsPage'),

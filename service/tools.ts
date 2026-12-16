@@ -55,9 +55,8 @@ import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { blockedBy, candidateLogins, loginStandings } from './pick.ts';
 import type { Reported } from './executor-status.ts';
-import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shared/wiki.ts';
+import { routerWikiTools } from './router-wiki-tools.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
-import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { historyEvidenceInputSchema } from './history-evidence.ts';
 import { requestSchema, readRequestEvidence, requestView } from './router-request-evidence.ts';
 import { OPEN_REQUESTS_PAGE } from './router-material.ts';
@@ -212,7 +211,7 @@ const MESSAGE_PROJECT_ASYNC_HINT =
   + PROJECT_MESSAGE_CLOSURE;
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
-interface RouterTool {
+export interface RouterTool {
   name: string;
   description: string;
   inputSchema: Schema | ((here: Scope) => Schema);
@@ -291,6 +290,7 @@ interface ToolOptions {
     // it already does. Absent: nothing configured, the same as an empty account.
     global_router?: { account: string; tier: string };
   };
+  catalogTriggerMaxChars?: () => number;
   openRequestsPage?: () => number;
   maxProjectFiles?: () => number;
   maxProjectFilesMb?: () => number;
@@ -426,7 +426,7 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, actionCards, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, actionCards, dispatchPolicy, catalogTriggerMaxChars, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
   const effectiveOpenRequestsPage = (): number => Math.max(1, Math.floor(openRequestsPage?.() ?? OPEN_REQUESTS_PAGE));
   const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
@@ -700,37 +700,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     type: 'string' as const,
     enum: [...TIER_IDS],
     description: TIERS.map((tier) => `${tier.id}（${tier.label}）`).join(' / '),
-  };
-
-  // The four Wiki tools, spoken through the one implementation the Worker's MCP also uses
-  // (service/library.ts, docs/design/knowledge-and-skills.md §4). The Router and a project's Lead
-  // hold both grants. A round that must not write — a review — is given `read` alone where the
-  // round is known, at the token the Worker's MCP speaks with (service/http.ts). The project
-  // comes from the round itself, never from an argument, so no argument can widen the scope.
-  const wikiTools = createLibrary(ledger);
-  const wikiToolByName = new Map(wikiTools.map((tool) => [tool.name, tool]));
-  const ROUTER_WIKI_GRANTS: readonly WikiTokenGrant[] = ['read', 'write'];
-  const wikiCaller = (ctx: Ctx, here: Scope): Caller => ({
-    ctx, projectId: here.projectId, source: 'router', proposedBy: 'router',
-    // An external inbound turn reads only inside this project's own directories; every other turn
-    // reads the mounted vault on demand when it names a page or a directory itself.
-    readScope: here.origin === 'external' ? 'project' : 'vault',
-  });
-  const wikiRow = (name: WikiToolName): RouterTool => {
-    const tool = wikiToolByName.get(name);
-    if (tool === undefined) throw new Error(`Wiki 工具 ${name} 没有实现：service/library.ts`);
-    return {
-      name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      async run(args, ctx, here) {
-        const answer = await callLibrary(wikiTools, name, args, wikiCaller(ctx, here), ROUTER_WIKI_GRANTS);
-        const text = answer.content.map((block) => block.text).join('\n');
-        // A refusal is the service's own answer, said as one rather than as a result.
-        if (answer.isError) throw new InputError(text);
-        return text;
-      },
-    };
   };
 
   const tools: RouterTool[] = [
@@ -1613,7 +1582,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // The four Wiki tools (shared/wiki.ts), in the order the MCP offers them: the same
     // descriptions and schemas, the one implementation in service/library.ts, this round's
     // project and this round's grants.
-    ...WIKI_TOOL_NAMES.map((name) => wikiRow(name)),
+    ...routerWikiTools(ledger, catalogTriggerMaxChars),
     {
       name: 'list_project_files',
       description: '列出本项目里的全部文件与可视化产物（图片、文档、HTML/SVG 交互产物），返回 id、文件名、MIME、大小、摘要与是否支持预览。',
@@ -1621,7 +1590,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       run(_args, _ctx, here) {
         const projectId = requireProjectScope(here);
         const rows = ledger.listProjectFiles(projectId);
-        return json({ files: rows.map(toProjectFileSummary) });
+        return JSON.stringify({ files: rows.map(toProjectFileSummary) });
       },
     },
     {
@@ -1654,7 +1623,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const text = bytes.toString('utf8');
         const truncated = text.length > limit;
         const content = truncated ? text.slice(0, limit) : text;
-        return json({ file: summary, content, truncated });
+        return JSON.stringify({ file: summary, content, truncated });
       },
     },
     {

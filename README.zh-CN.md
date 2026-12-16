@@ -156,6 +156,8 @@ DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选�
 
 dsh 经核实是官方 npm 全局安装时，内置更新跟随 `@deepseek-ai/dsh@latest`。桌面版内置的 dsh 请在 DeepSeek Harness 桌面应用里更新。[节点操作指南](https://xainechaeson.github.io/tycho/zh/how/connect-machine/#更新-dsh)
 
+在智能体的「记忆」页核对新建与续接分别增加多少材料。目录放不下时，负责人按版本分段读。选 Worker 后还可指定任务归属，查看该分管优先的页面、计划挂载的 Wiki 工具和实际附带的快照文件数。预览不含待发正文，不能据此推算费用。
+
 ## 使用文档
 
 升级前用 `tycho doctor --storage` 查看各盘可用量和保留依据。加 `--stdin` 传入计划，提前估算验证和回退时各差多少空间。[试算 40 GiB 小盘](https://xainechaeson.github.io/tycho/zh/how/operate-host/#预估升级空间)。

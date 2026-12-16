@@ -8,6 +8,12 @@
 // machine already mirrors into its own executor skill directories is one line and no second copy,
 // the rest is the text, a skill scoped to one project reaches no other project's rounds, and the
 // Wiki and the skills share one brief budget and say so when they are shortened.
+import './guard.ts';
+import { readFileSync } from 'node:fs';
+import { writeSnapshot } from '../runner/snapshot.ts';
+import { workerMaterial } from '../service/worker-material.ts';
+import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -91,7 +97,7 @@ function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: rea
     executors: { claude: claudeAdapter },
     ...(limits ? { wikiLimits: limits } : {}),
     // What a machine's client reports of its own skill mirror: the slugs it holds natively.
-    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: 'mirror', synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
+    ...(mirror === undefined ? {} : { reportedSkills: (machineId: string) => ({ digest: buildMachineSkillsManifest({ machineId, skillsDir: f.ledger.skillsDirPath(), registry: f.ledger.skillRegistry() }).digest, synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
     intervalMs: 10,
     watchIntervalMs: 7,
     log: () => {},
@@ -168,6 +174,21 @@ test('a brief that does not fit folds and says so instead of being cut or pointi
   assert.doesNotMatch(snapshot.brief, /wiki\/[0-9a-f]{64}\.md/);
 });
 
+test('without MCP a real frozen project page can be opened from the indicated file', async t => {
+  const f = fixture(t);
+  const room = 'projects/' + f.projectId + '/';
+  const repo = writeRepo(t, [{path:room + 'page.md', title:'按需', body:'PAGE_ON_DISK', fields:['loading: on_demand']}]);
+  await grantVault(f, repo.dir, { prefixes: [room] });
+  const { wiki } = await workerMaterial(f.ledger, { projectId:f.projectId, projectName:'试跑', machineId:'machine',
+    executor:'dsh', pathPrefixes:[], managed:true }, DEFAULT_WIKI_LIMITS, () => null);
+  assert.equal(wiki!.mcp, false);
+  const path = wiki!.files[0]!.path;
+  assert.ok(wiki!.sections.includes(path));
+  const dir = join(f.dir, 'frozen');
+  writeSnapshot({ brief:wiki!.sections, wiki, history:[], tier:'standard', tier_value:{kind:'content',text:''}, timeout_ms:1 }, dir);
+  assert.equal(readFileSync(join(dir, path), 'utf8').trim(), 'PAGE_ON_DISK');
+});
+
 test('a publication while a round runs leaves that snapshot frozen, and the next round reads the new commit on the same session', async (t) => {
   const { f, dispatcher, launched, queued, snapshotOf, finish } = setup(t);
   const repo = writeRepo(t, [{ path: 'global/z.md', title: '规则页', body: 'FIRST_RULE', fields: ['loading: resident', 'projects: ["*"]'] }]);
@@ -188,6 +209,7 @@ test('a publication while a round runs leaves that snapshot frozen, and the next
   await dispatcher.tick();
   const nextSnapshot = snapshotOf(launched[1]!);
   assert.deepEqual(nextSnapshot.wiki!.pins.find(({ vault_id }) => vault_id === vault.id), { vault_id: vault.id, effective_commit: next });
+  assert.match(nextSnapshot.knowledge_update!, /Wiki 已变化/);
   assert.match(nextSnapshot.wiki!.sections, /SECOND_RULE/);
   assert.doesNotMatch(nextSnapshot.wiki!.sections, /FIRST_RULE/);
   assert.equal(nextSnapshot.session_ref, 'session-v1', '同一任务继续用热会话');

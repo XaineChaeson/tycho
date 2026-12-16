@@ -42,3 +42,11 @@ The assembled prompt preserves the host’s original text, including native Chin
 ## Why one run can show several actions
 
 Structural patrol checks the index without a model. Consolidation checks evidence in each room and records a decision per candidate. Projects own their scheduled prompts. Each trigger keeps its rule revision across edits. When multiple inputs share a turn, the recorded actions belong to the batch. Missing calls and verified identical content appear separately.
+
+## Reading a large index
+
+In Memory, select a router or lead to compare startup, rebuild and warm resume sizes. The material limit covers recovery text and the index prefix together. System instructions, verified device details, messages and attachments are separate. A login change, lost session or resident edit can require a rebuild. The redacted preview assumes an owner turn and cannot confirm what a client read.
+
+To page through a changed or oversized index, pass the version in the notice to `list_wiki` as `catalog_version`. Copy `next_offset` into `offset` until it returns null. If permissions or the version changed, restart with `catalog_version="current"`. Discard withdrawn entries.
+
+For a Worker, select the task owner, target machine and executor. A lead’s preferred paths affect ordering only. If planned tools fail to mount, use the current brief and any attached project-only pages. Report missing bodies as unread. On resume check `followup.md` for changes and current access. Each round remains independently replayable even when the node reuses verified files.

@@ -113,11 +113,11 @@ export function createClientTransport(options: { origin: string; token: string; 
 
   const post = <T>(path: string, body: unknown, timeoutMs = DEFAULT_REQUEST_MS, signal?: AbortSignal, held = false): Promise<T> => call<T>(path, body, timeoutMs, signal, held);
 
-  async function get<T>(path: string, timeoutMs = DEFAULT_REQUEST_MS): Promise<T> {
+  async function get<T>(path: string, timeoutMs = DEFAULT_REQUEST_MS, reuse?: string): Promise<T> {
     const clock = within(timeoutMs);
     try {
       const response = await doFetch(`${base}${path}`, {
-        headers: { Authorization: `Bearer ${options.token}` },
+        headers: { Authorization: `Bearer ${options.token}`, ...(reuse ? { 'X-Tycho-Reuse': reuse } : {}) },
         signal: clock.signal,
       });
       const text = await response.text();

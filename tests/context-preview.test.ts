@@ -8,6 +8,7 @@
 //     catalog line, a snapshot file, a natively synced skill or a clipped one — or hiding how the
 //     chosen machine's own report stands for a skill in scope.
 import './guard.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -42,7 +43,7 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
   const app = await consoleApp(t, { f: fixtureOnce, nodes: {
     ...hub,
-    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: 'd', synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
+    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: buildMachineSkillsManifest({ machineId: id, skillsDir: ledger.skillsDirPath(), registry: ledger.skillRegistry() }).digest, synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
   } });
   // A vault of its own with one resident page and one on-demand page.
   const repo = join(app.f.dir, 'context-wiki');
@@ -106,9 +107,8 @@ test('the preview refuses a role, a lead or a machine that does not belong to th
   assert.equal((await preview(app, `role=lead&lead_id=${app.foreignLead.id}`)).status, 404, '别的项目的分管不给看');
   assert.equal((await preview(app, `role=lead&lead_id=${app.lead.id}&machine_id=lab-1`)).status, 200);
   assert.equal((await preview(app, 'role=worker')).status, 200);
-  const ignored = await preview(app, 'role=worker&lead_id=' + app.foreignLead.id);
-  assert.equal(ignored.status, 200);
-  assert.equal((await ignored.json() as ContextPreview).lead_id, null);
+  const denied = await preview(app, 'role=worker&lead_id=' + app.foreignLead.id);
+  assert.equal(denied.status, 404);
   assert.equal((await preview(app, 'role=worker&machine_id=nope')).status, 404);
   // A machine this project may not dispatch to is not a machine its round runs on.
   holdMachine(app.f.ledger, testMachine('lab-2'));
@@ -120,7 +120,7 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   const response = await preview(app, `role=worker&machine_id=lab-1&lead_id=${app.lead.id}&executor=claude`);
   assert.equal(response.status, 200);
   const view = await response.json() as ContextPreview;
-  assert.deepEqual([view.role, view.machine_id, view.lead_id], ['worker', 'lab-1', null]);
+  assert.deepEqual([view.role, view.machine_id, view.lead_id], ['worker', 'lab-1', app.lead.id]);
   assert.equal(view.limit_label, 'wiki.briefLimitKb');
   assert.equal(view.limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.equal(view.total.bytes, Buffer.byteLength(view.text, 'utf8'), '预览正文就是它自己量过的字节');
@@ -154,7 +154,8 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
   put(sourceRepo, 'skills/publish/SKILL.md', `---\nname: Publish\ndescription: publish changes\n---\nToken: ${secret}`);
   git(sourceRepo, 'add', '.');
   git(sourceRepo, 'commit', '-qm', 'publish skill');
-  await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  const created = await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  assert.deepEqual(created.sync?.synced_slugs, ['publish'], created.sync?.error ?? '本地技能源同步');
   app.f.ledger.putSkillBinding('publish', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   for (const query of ['', 'role=lead&lead_id=' + app.lead.id, 'role=worker&executor=codex', 'role=worker&executor=dsh']) {
     const response = await preview(app, query);
@@ -181,7 +182,7 @@ test('the inspector projects a real fresh prompt, scoped pages and the evidenced
     } else {
       assert.equal(body.project.lead_id, query ? app.lead.id : null);
       const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id });
-      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + material.text);
+      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id, 'readonly', undefined, body.layers.find(layer => layer.kind === 'tools_and_runtime')!.items.map(item => String(item.name))) + material.text);
     }
   }
   assert.equal(existsSync(join(app.f.dir, 'wiki-pinned')), false);

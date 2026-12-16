@@ -37,6 +37,7 @@ import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
+import { catalogMemory } from './catalog-delivery.ts';
 import type { RouterMaterial } from './router-material.ts';
 import { renderMessageOriginSectionFor, renderSteeredMessageOrigins } from './message-origin.ts';
 import type { Ledger, RouterScope } from './ledger.ts';
@@ -214,6 +215,7 @@ export interface SessionHostOptions {
   toolDefinitions?: (projectId: string, leadId?: string | null, scope?: Partial<Scope>) => ReturnType<Tools['list']>;
   // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
   // tell a context whose resident pages no longer hold and the catalog a turn carries.
+  materialLimit?: () => number;
   knowledge?: (projectId: string, leadId?: string | null) => RouterMaterial;
   // The resident page citations in force for a scope, and nothing else, for the rotation check
   // that runs before every message. Absent means the one read `knowledge` answers is asked both
@@ -634,17 +636,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const mountedNames = mountedTools?.map(tool => tool.name) ?? toolNamesOf(d);
     return { mountedTools, mountedNames, toolset_hash: digest(JSON.stringify(mountedTools ?? mountedNames)) };
   };
-  // A native session keeps its delivered catalog across process and Host restarts.
-  const catalogKey = (session: string, catalog: string) => digest(JSON.stringify([session, catalog]));
-  function hasCatalog(context: ContextRow, catalog: string): boolean {
-    return !!context.session_ref && heldDir(context).catalog_digest === catalogKey(context.session_ref, catalog);
-  }
-  function rememberCatalog(context: ContextRow, catalog: string): void {
-    if (!context.session_ref || hasCatalog(context, catalog)) return;
-    const key = catalogKey(context.session_ref, catalog);
-    ledger.setContextCatalog(context.id, context.session_ref, key);
-    context.launch_json = JSON.stringify({ ...heldDir(context), catalog_digest: key });
-  }
+  const catalogs = catalogMemory(ledger, options.materialLimit ?? (() => Number.MAX_SAFE_INTEGER));
 
   // With no code directory, or one that is gone, the Router reads nothing: none of its own files
   // are in reach of its file tools.
@@ -1286,7 +1278,7 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function launchPrompt(d: Driver, access: AgentLocalAccess) {
-    try { return routerPromptForLocale(d.leadId, access, log); }
+    try { return routerPromptForLocale(d.leadId, access, log, options.toolDefinitions ? toolMount(d).mountedNames : undefined); }
     catch (err) { bindingUnavailable(String(err), d); return undefined; }
   }
 
@@ -1954,7 +1946,7 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
-    let deliveredMaterial: string | undefined;
+    let deliveredMaterial: Material | undefined;
     if (d.materialDue && d.proc) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
@@ -1969,7 +1961,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const outcome = await recordedExchange(d, current, 'material', material.text, { onBlock: block => onBlock(current, block) });
       if (outcome.kind !== 'result' || outcome.isError) return outcome;
       d.materialDue = false;
-      deliveredMaterial = material.text;
+      deliveredMaterial = material;
     }
     if (current.interrupted) return { kind: 'not_sent' };
     current.sent = true;
@@ -1978,13 +1970,9 @@ export function createSessionHost(options: SessionHostOptions) {
     // and only when it is not the one the process already has. A knowledge read that fails
     // does not stop the turn: it goes without, and says so.
     const knowledge = knowledgeOf(d.projectId, d.leadId);
-    let prefix = '';
-    if ('failed' in knowledge) prefix = `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`;
-    else if (d.proc && knowledge.catalog !== '' && deliveredMaterial?.includes(knowledge.catalog)) {
-      rememberCatalog(d.proc.context, knowledge.catalog);
-    } else if (!('failed' in knowledge) && d.proc && knowledge.catalog !== '' && !hasCatalog(d.proc.context, knowledge.catalog)) {
-      prefix = `${knowledge.catalog}\n`;
-    }
+    const fit = d.proc && !('failed' in knowledge) ? catalogs.plan(d.proc.context, knowledge, deliveredMaterial) : undefined;
+    const prefix = 'failed' in knowledge ? `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`
+      : fit?.text ? fit.text + '\n' : '';
     // The Local Lead runs beside the host's files, so it is the one that may get image bytes.
     const { text: turnText, imageBlocks } = renderTurnBody(current, { prefix, images: true });
     const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
@@ -2002,7 +1990,7 @@ export function createSessionHost(options: SessionHostOptions) {
         for (const item of tracker.ingest(events, raw)) leadProcess.recordNativeEvent(reqScope, item, { attemptSeq, streamDelta: raw.type === 'stream_event' });
       },
     });
-    if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
+    if (outcome.kind === 'result' && !outcome.isError && reqProc && d.proc === reqProc && !current.interrupted && fit && !('failed' in knowledge)) catalogs.confirm(reqProc.context, knowledge, fit);
     return outcome;
   }
 
@@ -2436,10 +2424,8 @@ export function createSessionHost(options: SessionHostOptions) {
             };
             ledger.recordMaterial(context.id, { at: new Date().toISOString(), ...material, text: hide(material.text) });
           }
-          const catalog = 'failed' in knowledge
-            ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
-            : knowledge.catalog;
-          const catalogPrefix = catalog !== '' && !material?.text.includes(catalog) && !hasCatalog(context, catalog) ? catalog : '';
+          const fit = 'failed' in knowledge ? undefined : catalogs.plan(context, knowledge, material);
+          const catalogPrefix = 'failed' in knowledge ? '[tycho] 知识目录不可用，不能据此判断授权。' : fit?.text ?? '';
           // The same body a Local Lead is handed: the owner's message, the files the message
           // carries by id, mime and size, and the owner's `/` and `@` references by their exact
           // identifiers. `images: false`: the bytes are here, not on the machine running this
@@ -2555,7 +2541,7 @@ export function createSessionHost(options: SessionHostOptions) {
             const phased = registeredAdapter(routerExecutorOf(spec.executor))?.lead?.replyMode === 'phased';
             const finalBody = phased ? res.finalText ?? '' : (res.finalText ?? draftText).trim();
             if (res.ok && (!phased || finalBody.trim())) {
-              if (!('failed' in knowledge)) rememberCatalog(context, catalog);
+              if (fit && !('failed' in knowledge) && d.remoteTurn === remoteTurn && !remoteTurn.settledAs && !res.notDelivered) catalogs.confirm(context, knowledge, fit);
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
               retries.forget({ message: taken.message, attached: remoteTurn.attached });

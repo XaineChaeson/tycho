@@ -586,3 +586,9 @@ Windows 上，Codex 桌面应用与 Antigravity 桌面应用只提供诊断线�
 - **Windows 私有运行时**：`desktop/src-tauri/src/node_runtime.rs` 在无全局 Node、无全局 CLI、无命令行窗口（`CREATE_NO_WINDOW`）的 Windows 环境下，凭 HMAC `proof` 从主机 `/api/desktop/runtime/{info,package}` 读取 `engines.node` 最低版本并下载 SHA-256 校验后的发布包，缺失合格 Node 时对照官方 `SHASUMS256.txt` 校验并经 `System32\tar.exe` 仅解包私有 `node.exe` 至 `%USERPROFILE%\.tycho\app\node\`，再用 `TYCHO_NO_MODIFY_PATH=1` 调用 `cli/main.ts install-self` 完成隔离安装。
 - **节点发现与归属**。桌面端 0.2.8 与支持节点证明的主机配套使用，账本仍为 v72，节点协议仍为 7。先更新主机。在 macOS 上，桌面端准备托管节点时先检查程序目录里的 `node/bin/node`，版本不合适再查旧位置 `node/node` 和系统路径。命令行默认数据目录是 `~/.tycho/host`。如果服务用 `--data-dir` 或自定义 `TYCHO_DATA`，桌面进程也要设置相同的 `TYCHO_DATA`。图形启动器未必继承终端环境。地址按协议、主机和端口核对，别名或迁移后的地址须先核实，不能按机器名认领。重试先点「重新检测」，不要再接入。 未指定数据目录时同时查桌面旧目录和命令行默认目录，只查本机范围。保留 `desktop-nodes/<hostHash>` 的托管目录，旧版 `reuse_external` 标记只供兼容。多个候选、读取失败、同机异址都不启动入网。独立 CLI 不启动或停止进程，不改文件。首次加入仍走协议 7 的六位码放行，启动子进程后仍等主机确认在线。
 - **证明与撤销**。`bind/complete` 可携带 `node_id`、`node_proof`。用令牌 SHA-256 的十六进制文本作密钥，对 `tycho-cli-v1:<ticket>:<install_id>:<node_id>` 作 HMAC-SHA256，桌面托管节点的检测改用独立的 `tycho-managed-v1` 前缀。主机核对未注销、非池、非临时的原登记。若发现结果与原关联冲突，当前会话记为未核实，逐消息来源不带机器，核对恢复后才可继续。发现只回显状态。已有授权复用原绑定，关联操作另取一次性票据交 `link-existing`。原安装已有不同绑定时拒绝覆盖。核实独立归属后，在既有绑定审计记 `external_cli_uid`，撤销按原登记保留独立服务。未核实的旧绑定保留原撤销语义。解除关联使未消费的操作票据失效。
+
+### 快照文件按摘要复用（协议 7）
+
+节点可在 `GET /api/node/runs/:id/snapshot` 带 `X-Tycho-Reuse: 1`，其后用点分隔最多 32 个先前对象摘要。主机照常生成并核对当前清单。符合条件时返回 `reuse_scope`，只把同作用域、同路径、同编码和内容的对象改成 `{path,reuse,bytes}`。摘要取上述作用域、路径、编码和原字符串组成的 JSON 数组的 SHA-256。项目、分管、任务、登记、登录代次、来源、工作区、权限和暂停代次参与隔离。外部、复核及无授权指纹的旧轮不启用。凭据通道与此无关。
+
+仅缓存简报、随轮技能正文、Wiki 页与项目附件。节点内存至多 32 个任务、合计 16 MiB 计量载荷，按任务替换，进程退出即失效。未协商一律全包。引用未通过长度或摘要校验则去掉请求头重取一次，重新核权，断线或拒绝不读旧件。每轮仍写完整独立目录，逐件回报摘要。主机原始快照与审计不依赖缓存。
