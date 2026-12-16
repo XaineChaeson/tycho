@@ -5,7 +5,14 @@ import 'katex/dist/katex.min.css';
 export default function Formula({ source, display = false }: { source: string; display?: boolean }) {
   const host = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
-    if (host.current) katex.render(source, host.current, { displayMode: display, throwOnError: false });
+    const element = host.current;
+    if (!element) return;
+    try {
+      katex.render(source, element, { displayMode: display, throwOnError: false });
+    } catch {
+      // Deep nesting can exhaust the stack outside KaTeX's parse-error handling.
+      element.textContent = source;
+    }
   }, [source, display]);
   return <span ref={host} />;
 }

@@ -62,7 +62,8 @@ The browser policy probes and publication scripts stay in CI. Ctrl+C stops the q
 
 For full acceptance use the checks below and the PR workflow. `node scripts/ci-shards.ts`
 prints the exact file lists. Linux workers split the default root glob three ways and
-run three single-worker browser groups. Update the spec digest and scenario floors
+run three single-worker browser groups with at least 55, 61 and 87 scenarios
+respectively. Update the spec digest and scenario floors
 with reviewed changes to that list. Only the static job needs full Git history.
 Each browser runner builds locally to avoid waiting on or trusting another job's
 executable output. The Server & Console check requires all eight results from one

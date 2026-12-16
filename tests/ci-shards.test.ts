@@ -3,7 +3,7 @@ import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -45,6 +45,21 @@ test('浏览器少文件、少场景、跳过或重试均不可通过', () => {
   assert.throws(() => checkBrowser(report, ['a.spec.ts'], 3));
   for (const key of ['skipped', 'unexpected', 'flaky']) {
     assert.throws(() => checkBrowser({ ...report, stats: { ...report.stats, [key]: 1 } }, ['a.spec.ts'], 2));
+  }
+});
+
+test('第一组入口齐全但少了新增的公式场景时，报告仍须失败', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ty-report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'report.json');
+  const suites = plan().browser1.map(file => ({ file }));
+  assert.ok(suites.some(s => s.file === 'chat-image-activity.spec.ts'));
+  for (const expected of [55, 54]) {
+    writeFileSync(path, JSON.stringify({ suites, stats: { expected, skipped: 0, unexpected: 0, flaky: 0 } }));
+    const result = spawnSync(process.execPath, ['scripts/ci-shards.ts', 'report', path], {
+      env: { ...process.env, GITHUB_JOB: 'browser1' }, encoding: 'utf8',
+    });
+    assert.equal(result.status, expected === 55 ? 0 : 1, result.stderr);
   }
 });
 

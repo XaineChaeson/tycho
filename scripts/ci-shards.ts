@@ -42,7 +42,7 @@ const browsers = {
     'wave2f-thread-cockpit', 'wave2g-lightbox-multiround-stream', 'config-parity',
   ].map(name => name + '.spec.ts'),
 };
-const floors = { browser1: 54, browser2: 61, browser3: 87 };
+const floors = { browser1: 55, browser2: 61, browser3: 87 };
 
 export function plan() {
   const files = globSync('tests/*.test.ts').map(file => file.replaceAll('\\', '/')).sort();
