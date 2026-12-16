@@ -961,6 +961,11 @@ test('through a whole service: start catches up, the button works, a stop waits'
   assert.equal(view.counts.daily, 1);
   assert.equal(view.reclaimable, null);
   assert.ok(!JSON.stringify(view).includes(dir));
+  const scoped = await client.get('/api/backup/space?project=' + task.project_id);
+  assert.equal(scoped.status, 200);
+  const inventory = await scoped.json() as { machines: unknown[]; host: { sources: unknown[] } };
+  assert.ok(Array.isArray(inventory.machines) && inventory.host.sources.length > 0);
+  assert.ok(!JSON.stringify(inventory).includes(dir));
   await stop(service);
 
   const restored = join(dataDir, 'restored');

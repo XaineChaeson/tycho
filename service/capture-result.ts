@@ -1,4 +1,5 @@
 // Run result custody: bytes stay on the Node; this ledger record only authorizes their disposition.
+import { hostInstanceId } from './host-instance-id.ts';
 import {createHash} from 'node:crypto';
 import type {CaptureSpec, ResultReference} from '../shared/node-output.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
@@ -7,6 +8,11 @@ export interface CaptureEvidence {source:string;ref?:ResultReference;complete:bo
 export interface CaptureDisposition extends CaptureEvidence {version:1;disposition:'adopted'|'not_adopted';reason?:string;legacy?:true}
 export function captureOf(run:{snapshot_json:string}):CaptureSpec|undefined {
  try{const snapshot=JSON.parse(run.snapshot_json) as {output_capture?:unknown};return snapshot.output_capture===undefined?undefined:normalizeCaptureSpec(snapshot.output_capture);}catch(error){throw new InputError((error as Error).message);}
+}
+export function boundOutputSource(dataDir: string, run: string, task: string, machineUid: string, nodeId: string) {
+ const publisher = hostInstanceId(dataDir);
+ if (!('id' in publisher)) throw new InputError(publisher.problem);
+ return outputSource(publisher.id, run, task, machineUid, nodeId);
 }
 export function outputSource(service:string,run:string,task:string,machineUid:string,nodeId:string):string {
  if(!service||!run||!task||!machineUid||!nodeId)throw new InputError('无法绑定这一轮的输出来源');

@@ -1,3 +1,4 @@
+import { hostMemory, type HostMemory } from './host-memory.ts';
 import { routerInterruptLine } from '../shared/node-protocol.ts';
 import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
@@ -195,6 +196,7 @@ export { RouterUnavailable };
 type Barrier = 'degraded' | 'recovering';
 
 export interface SessionHostOptions {
+  memory?: HostMemory;
   ledger: Ledger;
   dataDir: string;
   // No project ID asks about the service default. Projects and domain leads may supply their own binding.
@@ -490,11 +492,8 @@ interface Turn {
 export function routerEnv(marker?: string, token?: string): NodeJS.ProcessEnv {
   // Claude refuses to start nested inside a session it can recognize. The two names set
   // below are dropped whatever their case, which is how Windows reads them.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_)/.test(name) && !OWN_ENV.has(name.toUpperCase()),
-    ),
-  );
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_)/.test(name) && !OWN_ENV.has(name.toUpperCase())));
   // The marker is for a Router process: asking the CLI a question starts none. The token
   // is the account's own login, and goes nowhere but this environment.
   return {
@@ -623,6 +622,7 @@ export function createSessionHost(options: SessionHostOptions) {
   const toolDrainMs = (): number => resolveMs(options.toolDrainMs, TOOL_DRAIN_MS);
   const stopGraceMs = (): number => resolveMs(options.stopGraceMs, STOP_GRACE_MS);
   const pollMs = options.pollMs ?? 1000;
+  const memory = options.memory ?? hostMemory(log);
   const routerDir = join(options.dataDir, 'router');
   const toolNamesOf = (d?: Driver): string[] =>
     d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
@@ -1622,7 +1622,7 @@ export function createSessionHost(options: SessionHostOptions) {
       resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
     // A node may have reconnected during credential lookup or context preparation.
-    if (!hostSelected(d)) return;
+    if (!hostSelected(d) || !memory.ready(true)) return;
     if (!checkedExecutor(d, spec, localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin))) return;
     if (context) {
       await launch(d, context, true, spec, effectiveWorkDir.dir);
@@ -2397,7 +2397,7 @@ export function createSessionHost(options: SessionHostOptions) {
             context = undefined;
           }
           const prompt = launchPrompt(d, remoteLocalAccess);
-          if (!prompt) return;
+          if (!prompt || (placement.machineUid === ledger.hostMachineUid() && !memory.ready(true))) return;
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
@@ -2743,7 +2743,7 @@ export function createSessionHost(options: SessionHostOptions) {
       // Before taking one: a process that cannot start must not cost a message.
       if (!d.proc) {
         if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
-        await ensureProcess(d);
+        await memory.prepare(() => ensureProcess(d));
         // No process, as when a barrier came up meanwhile: a message taken now would
         // have nowhere to go and end up unverified.
         if (!d.proc || heldBack()) return;
@@ -3410,7 +3410,7 @@ export function createSessionHost(options: SessionHostOptions) {
         if (!stopped && !halted && mayStart()) await launchSpec();
       } finally {
         if (!stopped) {
-          timer = setInterval(kick, pollMs);
+          timer = setInterval(() => { memory.sample(); kick(); }, pollMs);
           timer.unref();
         }
         started.resolve();

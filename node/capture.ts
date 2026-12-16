@@ -1,6 +1,7 @@
 // Node-side custody and process facts. Storage and provider parsers remain their owners'.
 import { SURVEY_MAX_AGE_MS, type NodeRole } from '../shared/storage-space.ts';
 import { volumesOf } from '../service/volume-space.ts';
+import { randomBytes } from 'node:crypto';
 import { cost } from './output-files.ts';
 import {existsSync,lstatSync,readFileSync,rmSync} from 'node:fs';
 import { lstat, mkdir, rename, writeFile } from 'node:fs/promises';
@@ -46,6 +47,11 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  let survey: Promise<void> | undefined;
  let sampling: Promise<void> | undefined;
  let revision = 0;
+ // A new lease invalidates advertised headroom, not the separate legacy usage
+ // required by the pool's serialized recheck for concurrent prepares.
+ let leaseEpoch = 0;
+ const session = randomBytes(16).toString('hex');
+ let sequence = 0;
  let legacyStarts = 0;
  const confirmedClosed = new Set<string>();
  const startedWithoutOutput = new Set<string>();
@@ -54,6 +60,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  let latest: {
   started: number;
   revision: number;
+  leaseEpoch: number;
   after: string | undefined;
   usage: OutputExternalUsage;
   legacy: NodeOutputReport['legacy']['items'];
@@ -125,6 +132,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   if (!force && started < nextSurveyAt) return Promise.resolve();
   nextSurveyAt = started + SURVEY_INTERVAL_MS;
   const scanRevision = revision;
+  const scanEpoch = leaseEpoch;
   const scanPolicy = policy;
   const at = Date.now();
   const scanAfter = after;
@@ -146,10 +154,12 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     } catch { /* Unknown ownership remains charged. */ }
    }
    const capacity = await pool.capacity(scanPolicy, old.usage);
-   if (scanRevision !== revision || legacyStarts > 0) return;
+   // A zero-length legacy stream still needs a disposition, even off the current page.
+   if (old.refs.length) delete capacity.inventory;
+   if (scanRevision !== revision || scanEpoch !== leaseEpoch || legacyStarts > 0) return;
    if (legacyAfter >= old.refs.length) legacyAfter = 0;
    latest = {
-    started, revision: scanRevision, after: scanAfter, usage: old.usage, legacy: old.refs, capacity,
+    started, revision: scanRevision, leaseEpoch: scanEpoch, after: scanAfter, usage: old.usage, legacy: old.refs, capacity,
     references: { ...references, items: references.items.filter(({ phase }) => phase !== 'released' && phase !== 'release_pending') },
    };
    // Publish admission independently. A slow mount must not hold the survey queue.
@@ -270,17 +280,18 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   async prepare(run_dir: string, spec: CaptureSpec) {
    const reserved = await pool.reserve({ run_dir, spec }, policy, () => fresh()
     ? latest!.usage : { bytes: latest?.usage.bytes ?? 0, issue: capacityUnknown().issue });
+   leaseEpoch += 1;
    changed();
    return reserved;
   },
   report() {
    const snapshot = latest;
-   const current = fresh();
+   const current = fresh() && snapshot?.leaseEpoch === leaseEpoch;
    const references = snapshot && snapshot.after === after && snapshot.references !== reportedReferences
     ? snapshot.references : undefined;
    const items = snapshot?.legacy.slice(legacyAfter, legacyAfter + PAGE_SIZE) ?? [];
    return {
-    capacity: current ? snapshot!.capacity : capacityUnknown(),
+    capacity: { ...(current ? snapshot!.capacity : capacityUnknown()), sample: { session, sequence: ++sequence } },
     pending: !current && survey !== undefined,
     references: references ?? { items: [] },
     legacy: { items },

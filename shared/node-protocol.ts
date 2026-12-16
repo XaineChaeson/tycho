@@ -48,7 +48,12 @@ import type { ExecutorIdentity } from './logins.ts';
 export const NODE_PROTOCOL = 7;
 import type {CaptureSpec,OutputPolicy,OutputCapacity,OutputReference} from './node-output.ts';
 export type OutputRelease={kind:'capture';source:string}|{kind:'legacy';run_dir:string};
-export interface NodeOutputReport {capacity:OutputCapacity;references:{items:OutputReference[];next?:string};legacy:{items:{run_dir:string;verify_closed?:true}[]}}
+export interface NodeOutputReport {
+  capacity: OutputCapacity;
+  references: { items: OutputReference[]; next?: string };
+  legacy: { items: { run_dir: string; verify_closed?: true }[] };
+  storage?: import('./storage-survey.ts').StorageSurvey;
+}
 export interface NodePrepareCapture {id:string;kind:'prepare_capture';run_dir:string;spec:CaptureSpec}
 export interface NodeReadCapture {id:string;kind:'read_capture';run_dir:string;source:string;stream:'stdout'|'stderr';offset:number;bytes:number}
 export interface NodeReadResult {id:string;kind:'read_result';run_dir:string;source:string;offset:number;bytes:number}

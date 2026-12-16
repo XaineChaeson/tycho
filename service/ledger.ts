@@ -19,8 +19,8 @@ export { machineEnds, materialEnd } from './machine-endings.ts';
 export type { MachineRetainedFact, MachineSupersededFact } from './machine-endings.ts';
 
 import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
-import { hostInstanceId } from './host-instance-id.ts';
-import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
+import { captureLimits } from './resource-admission.ts';
+import {captureOf,captureEvidence,boundOutputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
 import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
@@ -7068,6 +7068,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         dispatchNow?: number;
         loginVersion?: string;
         failoverOf?: string;
+        compactOutput?: boolean;
         sameExecutor?: SameExecutor; isMachineConnected?: (machineId: string) => boolean;
         placedBy?: PlacedBy;
         executionDecision?: {
@@ -7233,11 +7234,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           worker_route_index: routed.routeIndex,
           login_version: workerModel || routed.routeIndex !== undefined ? api.loginConfigVersion(loginId) : undefined,
           policy: snapshotPolicy,
-          review_of: review?.task_id ?? null, output_capture: (() => {
-            const publisher=hostInstanceId(dirname(path));
-            if (!('id' in publisher)) throw new InputError(publisher.problem);
-            return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
-          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: fields.isMachineConnected ?? ((mid) => mid === machine.id) }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          review_of: review?.task_id ?? null,
+          output_capture: { version: 1, source: boundOutputSource(dirname(path), id, taskId, machine.uid!, machine.nodeId),
+            ...captureLimits(tuned('node.runOutputLimitMb'), tuned('node.resultLimitMb'), fields.compactOutput) },
+          quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs: attachWorkerInputOrigins(inputs, taskId, task.project_id, { id: machine.id, uid: machine.uid }, { ledger: api, isMachineConnected: fields.isMachineConnected ?? ((mid) => mid === machine.id) }), login: held, machine: machineConfig(machine), machine_uid: machine.uid,
           independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
           owner_accept_required: task.owner_accept_required === 1,
           placement_pool_id: machine.poolId ?? null,
@@ -7302,8 +7302,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const previousCapture=captureOf(run);
         if(previousCapture){
-          const publisher=hostInstanceId(dirname(path));if(!('id' in publisher))throw new InputError(publisher.problem);
-          snapshot.output_capture={...previousCapture,source:outputSource(publisher.id,run.id,run.task_id,current.uid!,current.nodeId)};
+          snapshot.output_capture = { ...previousCapture, source: boundOutputSource(dirname(path), run.id, run.task_id, current.uid!, current.nodeId) };
           writeChange(db,'run.capture_release',RUNNER,{taskId:run.task_id,runId:run.id},{source:previousCapture.source,machine_id:run.machine_id,node_id:run.node_id,machine_uid:(JSON.parse(run.snapshot_json) as {machine_uid?:string}).machine_uid,reason:'rehosted_before_start'});
         }
         snapshot.machine = machineConfig(current);
