@@ -170,7 +170,7 @@ test('the bridge pins the entry across PATH changes, checks ACP before input and
   const root = mkdtempSync(join(tmpdir(), 'acp-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, 'bridge.json');
-  for (const mode of ['side', 'side-extra', 'side-call', 'no-receipt', 'missing', 'extra', 'wrong-model', 'wrong-reasoning_effort']) {
+  for (const mode of ['side', 'side-extra', 'side-call', 'no-receipt', 'missing', 'extra', 'wrong-model', 'wrong-reasoning_effort', 'mixed-config', 'wrong-session', 'side-permission', 'side-duplicate']) {
     const side = mode.startsWith('side');
     writeFileSync(join(root, 'scenario'), mode);
     writeFileSync(join(root, 'calls'), '');
@@ -183,7 +183,7 @@ test('the bridge pins the entry across PATH changes, checks ACP before input and
     const calls = readFileSync(join(root, 'calls'), 'utf8');
     assert(calls.startsWith('initialize\n'), mode);
     if (mode !== 'no-receipt') assert(calls.includes(side ? 'session/new' : 'session/resume'), mode);
-    assert.equal(calls.includes('session/prompt'), mode === 'side' || mode === 'side-call', mode);
+    assert.equal(calls.includes('session/prompt'), ['side', 'side-call', 'side-permission'].includes(mode), mode);
     assert(!result.stderr.includes(secret) && !result.stdout.includes(secret), mode);
     if (mode === 'side') {
       assert.equal(result.status, 0);
@@ -277,7 +277,7 @@ test('a removed absolute entry or a corrupt payload cannot trigger credential ac
 });
 
 // Only the handshake and scripted edge cases are synthetic. The ACP events come from the stdio fixture.
-for (const mode of ['recorded-error', 'conflict', 'receipts', 'cancelled']) {
+for (const mode of ['recorded-error', 'conflict', 'receipts', 'cancelled', 'foreign', 'permission', 'ambiguous']) {
   test('isolated ACP double keeps activity and receipts separate: ' + mode, async t => {
     const root = mkdtempSync(join(tmpdir(), 'acp-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -294,6 +294,7 @@ for (const mode of ['recorded-error', 'conflict', 'receipts', 'cancelled']) {
     const results = [];
     for await (const line of createInterface({ input: bridge.stdout })) {
       const event = JSON.parse(line);
+      assert(!line.includes('unmounted_private_name'));
       if (event.type === 'user') receipts.push(event.message.content[0].content?._meta?.['tycho.dev/call-id']);
       if (event.type === 'result') results.push(event);
       if (event.type === 'system' || event.type === 'result' && results.length === 1) {
@@ -306,6 +307,19 @@ for (const mode of ['recorded-error', 'conflict', 'receipts', 'cancelled']) {
     assert.equal(results[0].is_error, true);
     assert.equal(results[0].error_kind, undefined);
     assert.deepEqual(receipts.filter(Boolean), mode === 'receipts' ? ['00000000000000000000000001'] : []);
-    assert.equal(results[0].tool_activity, true);
+    assert.equal(results[0].tool_activity, mode === 'ambiguous' ? undefined : true);
   });
 }
+
+test('the driver freezes its tool scope before reading a credential', () => {
+  const driver = dshManagedLeadDrivers(entry, () => true).lead;
+  const valid = ['get_project'];
+  const plan = driver.buildLaunch({ ...leadInput(B), tools: valid });
+  valid.push('added_later');
+  assert.deepEqual((plan.config as { tools: string[] }).tools, ['get_project']);
+  let reads = 0;
+  for (const tools of ['x' as unknown as string[], [], ['echo', 'echo'], [''], ['bad name'], ['mcp__tycho__echo']]) {
+    assert.throws(() => driver.buildLaunch({ ...leadInput(B), tools, get token() { reads++; return secret; } }));
+  }
+  assert.equal(reads, 0);
+});

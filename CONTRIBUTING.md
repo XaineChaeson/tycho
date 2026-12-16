@@ -51,6 +51,30 @@ npm run login-link
 
 ## Verification Checklist Before Opening a PR
 
+Run `npm run preflight` after `npm ci` for fast local feedback. Install the locked
+Console dependencies too if editing the Console. Set `DOCS_PR_BASE` to override
+`origin/main`. The command considers commits, the index, working files and untracked
+files. It runs root static checks and matching unit tests with at most two concurrent
+commands, one under CPU or memory pressure. Missing history, deletions, moves,
+shared or unknown paths add a broader contract suite. Without a base, documentation
+checks cover current content only. Same-name matching cannot establish full coverage.
+The browser policy probes and publication scripts stay in CI. Ctrl+C stops the queue.
+
+For full acceptance use the checks below and the PR workflow. `node scripts/ci-shards.ts`
+prints the exact file lists. Linux workers split the default root glob three ways and
+run three single-worker browser groups with at least 55, 61 and 87 scenarios
+respectively. Update the spec digest and scenario floors
+with reviewed changes to that list. The static job and server2 need full Git history.
+Server2 runs `tests/backup-rotation.test.ts` alone in a fresh loopback and PID
+namespace before starting its other files in a second namespace. The Linux
+fixture uses Python 3 to make its own child’s file descriptors unreadable.
+The rollback check extracts commit `6ce75d4143975aa814857c53923320fbb3eaefae`
+locally and fails if it is absent. Neither batch can fail and still produce a proof.
+Each browser runner builds locally to avoid waiting on or trusting another job's
+executable output. The Server & Console check requires all eight results from one
+commit and tree. For local rollback use the original commands below. To restore
+serial CI, revert the parallel CI change in a PR. No data migration is involved.
+
 Run all relevant checks before submitting:
 
 ```bash
@@ -69,6 +93,12 @@ npm run check:hygiene
 # 4. If you touched desktop/, run Rust tests
 cd desktop/src-tauri && cargo test
 ```
+
+### Browser verification
+
+Use Ego Lite in a separate task space for local web checks. Review each screenshot and close only your own pages. Use CUA Driver only for native controls or steps the web interface cannot perform. Stop on keychain, credential or authorization prompts. Report missing tools and untested steps. Never download a browser or try a personal profile as a fallback. Check older revisions before running scripts.
+
+The Console E2E and publication suites run in isolated Linux CI with Playwright Chromium. Local default invocations fail before the build or test runner. A compatibility check requires an explicit user request for that browser on that occasion. Record CI checkout and local evidence separately.
 
 ### Test home isolation
 
@@ -95,7 +125,7 @@ Update both root READMEs and the matching English and Chinese articles in `site/
 | Dispatch, ledger, executors, review or MCP | Update the corresponding how-to, explanation or reference in both languages, or the shared reference generator. Keep defaults and grants aligned with their registrations. |
 | Install, deployment or upgrade | Update the first-run tutorial, remote access, operations or CLI reference. Keep `docs/deploy.md` aligned with entry-point changes. |
 
-Install the locked `console/` and `site/` dependencies. Run `DOCS_PR_BASE=origin/main npm run docs:check`, `npm run docs:site` and `npm --prefix site run check`. The shared publication workflow uploads the verified `site/dist/` for PR previews or Pages. The release archive has its own allowlist. See [local preview and publication](site/preview.md).
+Install the locked `console/` and `site/` dependencies. Run `DOCS_PR_BASE=origin/main npm run docs:check` and `npm run docs:site` locally. The isolated CI job runs `npm --prefix site run check`. The shared publication workflow uploads the verified `site/dist/` for PR previews or Pages. The release archive has its own allowlist. See [local preview and publication](site/preview.md).
 
 Add dated historical evidence inside paired, standalone HTML comments spelled `<!-- historical -->` and `<!-- /historical -->`. Only the named Role retrospective with its historical front matter is exempt as a whole.
 

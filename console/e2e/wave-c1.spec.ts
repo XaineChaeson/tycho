@@ -4,9 +4,9 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type Request } from '@playwright/test';
+import type { Project } from '../src/lib/types';
 
-test.use({channel: !process.env.CI && process.platform !== 'linux' ? 'msedge' : undefined});
 let host: ChildProcess;
 let stage: {url:string; login:string; agentId:string};
 let session: Awaited<ReturnType<BrowserContext['storageState']>>;
@@ -32,6 +32,52 @@ test.beforeAll(async ({browser}) => {
 test.afterAll(async () => {
   if (host && host.exitCode === null) { const closed = once(host,'close'); host.stdin?.end(); await closed; }
 });
+
+// A reload can restore the selected machine from session storage even if the PUT failed.
+async function savePlacement(page: Page) {
+  const projects = stage.url + '/api/projects';
+  const writes: Request[] = [];
+  const record = (req: Request) => {
+    if (req.method() === 'PUT' && req.url() === projects + '/' + stage.agentId) writes.push(req);
+  };
+  const state = () => page.evaluate(id => {
+    const bar = document.querySelector('[data-slot="agent-settings-save-bar"]');
+    return {
+      draft: sessionStorage.getItem('tycho.agent.settings.' + id) !== null,
+      bar: !!bar, alert: !!bar?.querySelector('[role="alert"]'), dialog: !!document.querySelector('dialog[open]'),
+    };
+  }, stage.agentId);
+  const before = await state();
+  const bar = page.locator('[data-slot="agent-settings-save-bar"]');
+  async function inspect() {
+    const req = writes[0];
+    const response = req?.existingResponse();
+    const body = req?.postDataJSON();
+    const receipt = await response?.json().catch(() => null);
+    const read = await page.request.get(projects).catch(() => null);
+    const saved = (await read?.json().catch(() => null))?.projects?.find((p: Project) => p.id === stage.agentId);
+    const matches = (p?: Project) => p?.id === stage.agentId && p.placement_mode === 'machine' && p.local_access === 'controller'
+      && p.placement_machines?.length === 1 && p.placement_machines[0] === body?.placement_machines?.[0];
+    const result = {
+      puts: writes.length, status: response?.status() ?? null, failed: !!req?.failure(),
+      error: receipt?.error?.match(/恢复|写入|权限|登录|机器|冲突|项目/)?.[0] ?? (receipt?.error ? 'other' : null),
+      accepted: matches(receipt?.project), read: read?.status() ?? null, persisted: matches(saved), before, after: await state(),
+    };
+    console.log('placement save', JSON.stringify(result));
+    return result;
+  }
+  page.on('request', record);
+  try {
+    await bar.locator('button').last().click();
+    await expect(bar).toHaveCount(0);
+  } catch (error) {
+    await inspect().catch(() => console.log('placement save inspection unavailable'));
+    throw error;
+  } finally {
+    page.off('request', record);
+  }
+  expect(await inspect()).toMatchObject({puts:1, status:200, accepted:true, read:200, persisted:true, after:{draft:false}});
+}
 
 test('owner handles live actions in chat, changes runtime and reads remote evidence', async ({browser}) => {
   const page = await browser.newPage({storageState:session,viewport:{width:1440,height:900}});
@@ -102,8 +148,7 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await fields.getByLabel(/build-linux-01/).check();
     await fields.getByLabel('本机操作权').selectOption('controller');
     await expect(fields).toContainText('外部来件一律只读');
-    await save.click();
-    await expect(page.locator('[data-slot="agent-settings-save-bar"]')).toHaveCount(0);
+    await savePlacement(page);
     await page.reload();
     await expect(fields.getByLabel('本机操作权')).toHaveValue('controller');
     await expect(fields.getByLabel(/build-linux-01/)).toBeChecked();
@@ -165,7 +210,7 @@ for (const theme of ['light','dark'] as const) {
 }
 
 test('mobile runtime fields fit at native minimum font size 20', async ({playwright}) => {
-  const browser = await playwright.chromium.launch({channel: !process.env.CI && process.platform !== 'linux' ? 'msedge' : undefined, args:['--blink-settings=minimumFontSize=20']});
+  const browser = await playwright.chromium.launch({ args:['--blink-settings=minimumFontSize=20']});
   try {
     const page = await browser.newPage({storageState:session,viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await page.goto(stage.url + '/#/agents/' + stage.agentId + '/settings?section=runtime');

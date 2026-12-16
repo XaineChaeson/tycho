@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerMessageEvidence } from './router-model-store.ts';
+import { RouterUnavailable } from './router-commands.ts';
 import { type LeadRoute, type LeadRouteStamp, LeadRouteError, leadRouteErrorMessage } from '../shared/lead-route.ts';
 import { requestedModel, runtimeReceipt, watchRoute, whilePreparing } from './router-model.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
@@ -23,7 +24,7 @@ import { leadHomePrefix, type LeadDriver } from '../adapters/lead-launch.ts';
 import {
   leadCauseOf as causeOf,
   leadContextSize as contextSize,
-  leadExchangeAuditText as exchangeAuditText,
+  INCOMPLETE_REPLY, leadExchangeAuditText as exchangeAuditText,
   leadQuotaFigures as quotaFigures,
   leadSteerLine as steerLine,
   leadTurnUsage as turnUsage,
@@ -173,11 +174,7 @@ export interface RouterLaunch {
   tier?: Tier;
 }
 
-// Why the Router cannot be started as things stand, in words for the owner: what is
-// missing and where to put it right. Not a failure of the service.
-export class RouterUnavailable extends Error {
-  override name = 'RouterUnavailable';
-}
+export { RouterUnavailable };
 
 // §2: what holds a start back without stopping the Host. The start goes ahead by itself
 // once it is over.
@@ -423,7 +420,7 @@ type Outcome =
   // never mistaken for something worth retrying (shared/transient-error.ts).
   // `requestRejected`: the CLI's own result line says the provider refused the request itself.
   // The request would be refused again, but the session it was asked in need not be resumed.
-  | { kind: 'result'; text: string; isError: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
+  | { kind: 'result'; text: string; isError: boolean; incomplete?: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
   | { kind: 'not_sent' }
   | { kind: 'exit' }
   | { kind: 'no_init' }
@@ -445,6 +442,7 @@ interface Exchange {
 }
 
 interface Turn {
+  releaseEnd?: PromiseWithResolvers<void>;
   message: MessageRow;
   // The internal events taken with the first one (see takeNextTurn): the same turn's input, and
   // finished, requeued or left unverified with it. Empty for an owner's or trigger message.
@@ -1111,7 +1109,9 @@ export function createSessionHost(options: SessionHostOptions) {
       if (used.length > 0) quietly('记录负责人回合的用量', () => ledger.recordUsage({ context_id: current.context.id }, used));
       // A bad --resume reports this on its own, with no turn to attach it to.
       if (mine) {
-        const said = current.launch.routeCurrent ? hider([current.secret, current.token])(String(event.result ?? '')) : String(event.result ?? '');
+        const phased = current.lead.replyMode === 'phased';
+        const said = phased && typeof event.result !== 'string' ? '' : current.launch.routeCurrent ? hider([current.secret, current.token])(String(event.result ?? '')) : String(event.result ?? '');
+        const incomplete = phased && (event.error_kind === 'incomplete_reply' || (!event.is_error && !said.trim()));
         const auth = causeOf(parsed, 'auth');
         const quota = !auth && hardQuotaResult(event);
         // The executor's bridge says in its own field whether the provider refused the request
@@ -1120,12 +1120,12 @@ export function createSessionHost(options: SessionHostOptions) {
         const requestRejected = event.is_error === true && event.error_kind === 'request_rejected';
         if (requestRejected) current.poisoned = true;
         endExchange(d, {
-          kind: 'result', text: said, isError: event.is_error === true,
+          kind: 'result', text: said, isError: event.is_error === true || incomplete, incomplete,
           auth, quota, requestRejected,
           // The result line is read with the registered lead driver, which classifies the wording
           // the same way every executor's output is classified; the executor's own sentence is
           // read too, for a bridge that reports the outage in words the category no longer names.
-          transientNetwork: event.is_error === true && !auth && !quota && !requestRejected
+          transientNetwork: event.is_error === true && !incomplete && !auth && !quota && !requestRejected
             && (causeOf(parsed, 'network') || isTransientNetworkError(said)),
         });
       }
@@ -1616,27 +1616,20 @@ export function createSessionHost(options: SessionHostOptions) {
     }, opened.turnLimitMs);
   }
 
+  function writeDraft(message: MessageRow, text: string): void {
+    const row = ledger.writeOutbound({
+      channel: replyChannel(message), thread: message.thread, text, final: false, replyTo: message.id,
+    });
+    publish('delta', {
+      message_id: row.id, attempt_seq: message.attempt_seq, text: row.text, reply_to: message.id,
+      project_id: message.project_id, segment_id: message.segment_id, lead_id: message.lead_id ?? null,
+    });
+  }
+
   function flushDraft(current: Turn): void {
     current.unflushed = 0;
     current.flushedAt = Date.now();
-    quietly('写入流式中间稿', () => {
-      const row = ledger.writeOutbound({
-        channel: replyChannel(current.message),
-        thread: current.message.thread,
-        text: current.draft,
-        final: false,
-        replyTo: current.message.id,
-      });
-      // Which request, project, lead and segment it answers: several projects/leads stream at once.
-      publish('delta', {
-        message_id: row.id,
-        text: row.text,
-        reply_to: current.message.id,
-        project_id: current.message.project_id,
-        segment_id: current.message.segment_id,
-        lead_id: current.message.lead_id ?? null,
-      });
-    });
+    quietly('写入流式中间稿', () => writeDraft(current.message, current.draft));
     observe((observer) => observer.onDraft(current.message.id, current.draft));
   }
 
@@ -1798,7 +1791,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const outcome = turn.interrupted ? 'interrupted' : result.kind === 'result'
       ? result.isError ? 'failed' : 'completed'
       : result.kind === 'not_sent' ? 'not_sent' : 'exited';
-    const reply = result.kind === 'result' && !result.isError ? routerTurnText(result.text || turn.draft, hide) : null;
+    const reply = outcome === 'completed' && result.kind === 'result' ? routerTurnText(proc.lead.replyMode === 'phased' ? result.text : result.text || turn.draft, hide) : null;
     quietly('记录负责人回合结果', () => ledger.finishRouterExchange(id, outcome, reply));
     return result;
   }
@@ -2067,7 +2060,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (!running?.launch.routeCurrent) await settlePending();
       if (outcome.kind === 'result' && !outcome.isError && !current.interrupted) {
         current.settledAs = 'processed';
-        replied = finishProcessed(current, outcome.text || current.draft);
+        replied = finishProcessed(current, running?.lead.replyMode === 'phased' ? outcome.text : outcome.text || current.draft);
         d.remoteNotice = undefined;
         finished = true;
         retries.forget(current);
@@ -2098,6 +2091,7 @@ export function createSessionHost(options: SessionHostOptions) {
     } finally {
       if (!current.settledAs) current.settledAs = 'unverified';
       d.turn = undefined;
+      current.releaseEnd?.resolve();
       for (const entry of current.pendingSteers) {
         clearTimeout(entry.timer);
         entry.timer = undefined;
@@ -2156,7 +2150,8 @@ export function createSessionHost(options: SessionHostOptions) {
       const rejectedReason = requestRejectedOutcome(outcomeSeen, current)
         ? (current.admitted > 0 || unknownSteers ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
         : undefined;
-      const reason = outcomeSeen?.kind === 'result' && outcomeSeen.quota ? quotaReason ?? quotaUnsafe : transientReason ?? rejectedReason;
+      const reason = outcomeSeen?.kind === 'result' && outcomeSeen.quota ? quotaReason ?? quotaUnsafe
+        : outcomeSeen?.kind === 'result' && outcomeSeen.incomplete && !current.interrupted ? INCOMPLETE_REPLY : transientReason ?? rejectedReason;
       if (reason && outcomeSeen?.kind === 'result' && outcomeSeen.quota) d.remoteNotice = { kind: 'failed', message: reason };
       ledger.transaction(() => {
         ledger.finishMessage(message.id, 'unverified');
@@ -2172,8 +2167,9 @@ export function createSessionHost(options: SessionHostOptions) {
       });
       retries.forget(current);
     }
-    if (!finished) publishSettled(current, undefined, askReply, current.interrupted
-      ? { interrupted: true } : outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' } : undefined);
+    if (!finished) publishSettled(current, undefined, askReply, current.interrupted ? { interrupted: true }
+      : outcomeSeen?.kind === 'exit' ? { abnormalError: '负责人进程异常退出' }
+      : outcomeSeen?.kind === 'result' && outcomeSeen.incomplete ? { abnormalError: INCOMPLETE_REPLY } : undefined);
     observe((observer) => observer.onTurnEnd(message.id, finished ? 'processed' : 'unverified', replied));
     for (const each of attached) observe((observer) => observer.onTurnEnd(each.id, finished ? 'processed' : 'unverified', false));
     armIdle(d);
@@ -2395,7 +2391,6 @@ export function createSessionHost(options: SessionHostOptions) {
           // Lead, so no visual input is built — the file lines still name every one of them.
           const { text: inputText } = renderTurnBody(taken, { prefix: catalogPrefix, images: false });
           const wasResumed = Boolean(context.session_ref);
-          const outboundChannel = replyChannel(taken.message);
           const remoteTurn: RemoteTurnState = {
             message: taken.message,
             attached: taken.attached,
@@ -2496,15 +2491,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 if (d.remoteTurn !== remoteTurn || remoteTurn.ending || remoteTurn.routeCurrent?.() === false) return;
                 draftText = spec.route ? hide(chunk) : chunk;
                 if (draftText.trim() !== '') {
-                  const row = ledger.writeOutbound({ channel: outboundChannel, thread: taken.message.thread, text: draftText, final: false, replyTo: taken.message.id });
-                  publish('delta', {
-                    message_id: row.id,
-                    text: row.text,
-                    reply_to: taken.message.id,
-                    project_id: taken.message.project_id,
-                    segment_id: taken.message.segment_id,
-                    lead_id: taken.message.lead_id ?? d.leadId ?? null,
-                  });
+                  writeDraft(taken.message, draftText);
                   observe((o) => o.onDraft(taken.message.id, draftText));
                 }
               },
@@ -2518,12 +2505,11 @@ export function createSessionHost(options: SessionHostOptions) {
               ledger.setContextRef(context.id, res.sessionRef);
               context.session_ref = res.sessionRef;
             }
-            if (!wasResumed && !contextOpening.has(context.id) && res.ok) {
-              contextOpening.set(context.id, res.contextTokens ?? null);
-            }
+            if (!wasResumed && !contextOpening.has(context.id) && res.ok) contextOpening.set(context.id, res.contextTokens ?? null);
             if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
-            const finalBody = hide(res.finalText ?? draftText).trim();
-            if (res.ok) {
+            const phased = registeredAdapter(routerExecutorOf(spec.executor))?.lead?.replyMode === 'phased';
+            const finalBody = phased ? hide(res.finalText ?? '') : hide(res.finalText ?? draftText).trim();
+            if (res.ok && (!phased || finalBody.trim())) {
               if (!('failed' in knowledge)) rememberCatalog(context, catalog);
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
@@ -2542,11 +2528,8 @@ export function createSessionHost(options: SessionHostOptions) {
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
-              const canRetryResume = !isQuotaFailure && !res.interrupted
-                && res.notDelivered !== true
-                && !res.outcomeUnknown
-                && wasResumed
-                && res.initSeen === false
+              const canRetryResume = !res.ok && !isQuotaFailure && !res.interrupted && res.notDelivered !== true
+                && !res.outcomeUnknown && wasResumed && res.initSeen === false
                 && (res.toolsAdmitted ?? 0) === 0
                 && !remoteResumeRetried.has(taken.message.id);
               const target = isQuotaFailure ? options.quotaTarget?.(d.projectId, d.leadId) : undefined;
@@ -3334,14 +3317,13 @@ export function createSessionHost(options: SessionHostOptions) {
 
     isScopeBusy,
 
+    // Capture the turn itself. A driver can take more input before its drain loop returns.
+    localTurnEnds: () => everyDriver().flatMap(({ turn }) =>
+      turn ? [(turn.releaseEnd ??= Promise.withResolvers<void>()).promise] : []),
+
     status() {
       const running = procs();
       const first = running.at(0);
-      const turns = everyDriver().flatMap((d) => {
-        const id = d.turn?.message.id ?? d.remoteTurn?.message.id;
-        return id ? [id] : [];
-      });
-      const turn = restarting ? everyDriver().find((d) => d.turn)?.turn?.message.id : turns.at(0);
       const projects = everyDriver().map((d) => ({
         project_id: d.projectId,
         lead_id: d.leadId,
@@ -3365,13 +3347,14 @@ export function createSessionHost(options: SessionHostOptions) {
           hostLoginId = null;
         }
       }
+      const turns = projects.flatMap(p => p.turn ? [p.turn] : []);
       const resting_until = projects.find((project) => project.resting_until !== null)?.resting_until
         ?? restingIso(first?.loginId ?? hostLoginId);
       return {
         alive: running.length > 0 || everyDriver().some((d) => d.remoteActive === true),
         pid: first?.child.pid ?? null,
         // A turn under way, when there is one; `turns` has every project's.
-        turn: turn ?? null,
+        turn: (restarting ? everyDriver().find(d => d.turn)?.turn?.message.id : turns.at(0)) ?? null,
         turns,
         error: halted ?? defaultError ?? cleanup.failed() ?? null,
         error_detail: halted ? null : (defaultErrorDetail ?? null),

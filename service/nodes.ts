@@ -3,7 +3,7 @@ import {
 } from './node-delivery.ts';
 export { NodeAway, NodeCommandTimeout, NodeRefused } from './node-delivery.ts';
 import { probeEvidence, readInstallPlan } from '../shared/executor-updates.ts';
-import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
+import { asReleaseReport, awaitingRelease, recordReleasePoll, startsWork, yieldToReport } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { machineRunReports } from './node-run-reports.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
@@ -113,7 +113,7 @@ interface Waiting {
   poll: symbol;
 }
 
-interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
+interface Online extends Pick<NodeCapabilities, 'task_cache_prune' | 'phased_reply'> {
   boundedOutput: boolean;
   output?: NodeOutputReport;
   // When this poll arrived, and when its answer went out: the same moment until it is held.
@@ -1054,10 +1054,10 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
-  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq'>> & NodeCapabilities {
+  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq' | 'phased_reply'>> & NodeCapabilities {
     const client = online.get(machineId), machine = ledger.getMachine(machineId), version = releases.get(machineId)?.report.version;
     return {
-      lead_turns: client?.leadTurns === true, controller_turns: client?.controllerTurns === true,
+      lead_turns: client?.leadTurns === true, ...(client?.phased_reply === 1 && { phased_reply: 1 as const }), controller_turns: client?.controllerTurns === true,
       independent_review: client?.independentReview === true, task_cache_prune: client?.task_cache_prune === true,
       lead_route_v1: connected(machineId) && client?.leadRouteV1 === true && (!client.uid || (machine?.uid === client.uid && !machine.leftAt)),
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
@@ -1087,6 +1087,8 @@ export function createNodes(options: NodeOptions) {
     holder.resolve(command);
   }
 
+  const legacyBoundary = (id: string) => !online.get(id)?.facts.release_check &&
+    releases.get(id)?.report.upgrade?.state === 'waiting' && draining(id);
   function takeQueued(machineId: string): NodeCommand | undefined {
     const queue = queued.get(machineId);
     if (!queue) return;
@@ -1121,6 +1123,8 @@ export function createNodes(options: NodeOptions) {
           continue;
         }
       }
+      // Older clients repoll before acknowledging a read. Yield one empty answer at its report.
+      if (legacyBoundary(machineId) && yieldToReport(head, machineId, pending.values())) return;
       return queue.shift();
     }
     return undefined;
@@ -1166,10 +1170,11 @@ export function createNodes(options: NodeOptions) {
   // A lost cursor cannot prove that a start, handover or installer never ran.
   function notDelivered(delivery: Delivery, why: string): void {
     delivery.handedOut = false;
-    if (['start', 'lead_turn_start', 'handover_service', 'update_executor', 'apply_executor_update', 'executor_assist'].includes(delivery.command.kind)) {
+    if (['start', 'lead_turn_start', 'handover_service', 'check_release', 'update_executor', 'apply_executor_update', 'executor_assist'].includes(delivery.command.kind)) {
       traceDelivery(delivery, 'delivery_unknown');
       const error = new NodeCommandTimeout(delivery.command.kind === 'apply_executor_update' || delivery.command.kind === 'update_executor' || delivery.command.kind === 'executor_assist'
           ? '节点未确认收到执行器升级指令，不自动重发'
+          : delivery.command.kind === 'check_release' ? '换版检查收讫未知，不自动重发，请核对客户端实报'
           : delivery.command.kind === 'handover_service' ? `机器 ${delivery.machineId} 未确认收到 systemd 托管移交指令（${why}）：不自动重发，请确认节点状态`
           : `机器 ${delivery.machineId} 没有说收到这一轮的启动（${why}）：启动不重发，改问状态`,
         'handed_out',
@@ -1433,20 +1438,8 @@ export function createNodes(options: NodeOptions) {
         ? asked.capabilities as Partial<Record<keyof NodeCapabilities, unknown>>
         : {};
       const leadTurns = capabilities.lead_turns === true, controllerTurns = capabilities.controller_turns === true, independentReview = capabilities.independent_review === true, leadRouteV1 = capabilities.lead_route_v1 === true;
-      const version = asked.facts?.tycho_version;
-      const previousRelease = releases.get(machineId);
-      if (version !== undefined) {
-        const report = asReleaseReport({ version }, MAX_EXECUTOR_CHARS);
-        const previous = previousRelease?.report;
-        // Keep the follower's explanation and the time it actually reported the issue.
-        const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
-        releases.set(machineId, { report: keepUpgrade ? previous : { ...report, at: iso(at) }, legacy: null });
-      } else if (previousRelease?.legacy === 'pending' ||
-          (previousRelease?.legacy === 'connected' && !wasAway && previous?.facts?.node_id === asked.facts?.node_id)) {
-        previousRelease.legacy = 'connected';
-      } else {
-        releases.delete(machineId);
-      }
+      recordReleasePoll(releases, machineId, asked.facts,
+        !wasAway && previous?.facts?.node_id === asked.facts?.node_id, iso(at), MAX_EXECUTOR_CHARS);
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
       const expectedNodeId = registration?.nodeId ?? asked.facts?.node_id ?? '';
       let isolation: NodeIsolationCapabilities | undefined;
@@ -1472,7 +1465,7 @@ export function createNodes(options: NodeOptions) {
         lastIsolationBoot.delete(registration.uid);
       }
       online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
-        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, leadRouteV1, ...(registration ? { uid: registration.uid } : {}), controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+        githubHttpsFetch, phased_reply: capabilities.phased_reply === 1 ? 1 : undefined, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, leadRouteV1, ...(registration ? { uid: registration.uid } : {}), controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1553,6 +1546,7 @@ export function createNodes(options: NodeOptions) {
         return false;
       }
       traceDelivery(delivery, 'report accepted:true');
+      if (delivery.command.kind === 'check_release' || legacyBoundary(machineId)) finishWaiting(machineId, null);
       settle(delivery, (waiter) => {
         if (ok) waiter.resolve(result);
         else waiter.reject(new NodeRefused(error ?? '机器上的这一步失败了'));
@@ -1656,6 +1650,7 @@ export function createNodes(options: NodeOptions) {
     },
 
     releaseDraining: draining,
+    followFacts: (id: string) => connected(id) && !refused.has(id) ? online.get(id)?.facts : undefined,
     reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId)?.report ?? null,
 
     // Whether the client that is here now said it can drop a Task's code copy. False for a

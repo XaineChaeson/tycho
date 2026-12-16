@@ -139,7 +139,7 @@ rl.on('line', line => {
         },
       },
     });
-    send({ method: 'item/completed', params: { threadId: 'thr-usage-1', turnId: tid, item: { type: 'agentMessage', text: 'reply-' + turnCount } } });
+    send({ method: 'item/completed', params: { threadId: 'thr-usage-1', turnId: tid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'reply-' + turnCount } } });
     send({ method: 'turn/completed', params: { threadId: 'thr-usage-1', turn: { id: tid, status: 'completed' } } });
     return;
   }
@@ -300,7 +300,7 @@ rl.on('line', (line) => {
   if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 't1' } } });
     send({ method: 'turn/started', params: { threadId: 'thr-persist', turn: { id: 't1' } } });
-    send({ method: 'item/completed', params: { threadId: 'thr-persist', turnId: 't1', item: { type: 'agentMessage', text: 'ok-' + m.params.input[0].text } } });
+    send({ method: 'item/completed', params: { threadId: 'thr-persist', turnId: 't1', item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'ok-' + m.params.input[0].text } } });
     send({ method: 'turn/completed', params: { threadId: 'thr-persist', turn: { id: 't1', status: 'completed' } } });
     return;
   }

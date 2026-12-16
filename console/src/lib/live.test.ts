@@ -28,7 +28,8 @@ import { session } from './api.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
-import { stateQuery } from './queries.ts';
+import { stateQuery, tasksQuery } from './queries.ts';
+import { invalidateDomains } from './query-bus.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
 import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
@@ -1090,4 +1091,249 @@ test('live.send sends expected_model_version from seen snapshot and preserves dr
   expect(secondOk).toBe(true);
   expect(sentBodies).toHaveLength(2);
   expect(sentBodies[1]?.expected_model_version).toBe(1);
+});
+
+test('reconnect replaces a wake with the current listing and a late old stream cannot restore it', async () => {
+  const f = fixture(call => call.path === '/api/tasks?top=1' ? { tasks: [{ id: 'a', state: 'running' }] } : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  f.client.setQueryData(tasksQuery.queryKey, { tasks: [{ id: 'a', state: 'waiting_timer', wake_at: '2032-01-01T16:00:00Z' }] });
+  const observer = new QueryObserver(f.client, { ...tasksQuery, staleTime: Infinity });
+  onTestFinished(observer.subscribe(() => {}));
+  const old = f.stream();
+  old.fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  const fresh = { tasks: [{ id: 'a', state: 'running' }] };
+  await vi.waitFor(() => expect(f.client.getQueryData(tasksQuery.queryKey)).toEqual(fresh));
+  old.emit('task', { id: 'a', state: 'waiting_timer' });
+  f.stream().emit('task', { id: 'a', state: 'waiting_timer' });
+  f.gather();
+  expect(f.client.getQueryData(tasksQuery.queryKey)).toEqual(fresh);
+  expect(f.reads.filter(path => path === '/api/tasks?top=1')).toHaveLength(1);
+});
+
+// A second change can revoke inherited access while the first team response is in flight.
+async function teamFixture() {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  function team(project: string, variant = 'live', initial = true, lasting = false) {
+    const queryKey = ['page', 'project-leads', project, 'team', variant];
+    const reads: ReturnType<typeof deferred<string[]>>[] = [];
+    if (initial) f.client.setQueryData(queryKey, ['accept']);
+    const observer = new QueryObserver(f.client, {
+      queryKey, meta: { lasting }, staleTime: Infinity,
+      queryFn: () => {
+        const gate = deferred<string[]>();
+        reads.push(gate);
+        return gate.promise;
+      },
+    });
+    onTestFinished(observer.subscribe(() => {}));
+    return { reads, data: () => f.client.getQueryData(queryKey) };
+  }
+  return { ...f, team };
+}
+
+test('a visible team reads the first matching frame once, without advancing unrelated domains', async () => {
+  const f = await teamFixture();
+  const live = f.team('p1');
+  const all = f.team('p1', 'all');
+  const other = f.team('p2');
+  const conversation = ['page', 'conversation', 'p1', null, null];
+  const signIn = ['page', 'sign-in'];
+  f.client.setQueryData(conversation, {});
+  f.client.setQueryData(signIn, {});
+  f.stream().emit('changed', { project_id: 'p1', domains: ['projects', 'leads'] });
+  expect(live.reads).toHaveLength(1);
+  expect(all.reads).toHaveLength(1);
+  expect(f.client.getQueryState(conversation)?.isInvalidated).toBe(false);
+  expect(f.client.getQueryState(signIn)?.isInvalidated).toBe(false);
+  f.stream().emit('changed', { domain: 'leads', project_id: 'p2' });
+  f.stream().emit('changed', { domains: ['tasks', 'sign-in'], project_id: 'p1' });
+  expect(other.reads).toHaveLength(0);
+  f.gather();
+  expect(f.client.getQueryState(conversation)?.isInvalidated).toBe(true);
+  expect(f.client.getQueryState(signIn)?.isInvalidated).toBe(true);
+  expect(other.reads).toHaveLength(1);
+  expect(live.reads).toHaveLength(1);
+  expect(all.reads).toHaveLength(1);
+});
+
+test('unknown and empty frames coalesce subsequent team revocations and reject a late response', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  const lasting = f.team('p2', 'live', true, true);
+  const cold = ['page', 'project-leads', 'p3'];
+  f.client.setQueryData(cold, {});
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(1);
+  f.stream().emit('changed', { domain: 'leads,new-domain' });
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(1);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  expect(lasting.reads).toHaveLength(0);
+  expect(f.client.getQueryState(cold)?.isInvalidated).toBe(true);
+  team.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+  team.reads[0]!.resolve(['release']);
+  await team.reads[0]!.promise;
+  expect(team.data()).toEqual([]);
+});
+
+test('a save can finish its team read before the collected notification checks for a revocation', async () => {
+  const f = await teamFixture();
+  const settings = f.team('p1', 'all');
+  const live = f.team('p2');
+  const save = invalidateDomains(f.client, ['leads', 'projects'], { projectId: 'p1' });
+  f.stream().emit('changed', {});
+  expect(settings.reads).toHaveLength(1);
+  expect(live.reads).toHaveLength(1);
+  settings.reads[0]!.resolve(['accept', 'release']);
+  await save;
+  expect(settings.data()).toEqual(['accept', 'release']);
+  f.gather();
+  expect(live.reads).toHaveLength(1);
+  expect(settings.reads).toHaveLength(2);
+  settings.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(settings.data()).toEqual([]));
+});
+
+test('a refetch still pending at collection cannot overwrite later changes', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'all');
+  const save = invalidateDomains(f.client, ['leads', 'projects'], { projectId: 'p1' });
+  f.stream().emit('changed', {});
+  f.stream().emit('changed', { domains: ['projects', 'leads'], project_id: 'p1' });
+  expect(team.reads).toHaveLength(1);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[1]!.resolve([]);
+  await save;
+  expect(team.data()).toEqual([]);
+  team.reads[0]!.resolve(['release']);
+  await team.reads[0]!.promise;
+  expect(team.data()).toEqual([]);
+});
+
+test('an old team snapshot still loading at the first change cannot stand in for a fresh read', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'all', false);
+  expect(team.reads).toHaveLength(1);
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(2);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[0]!.resolve(['release']);
+  team.reads[1]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect(team.reads).toHaveLength(3);
+});
+
+test('background team waits for the ordinary collection window', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  onTestFinished(() => hidden.mockRestore());
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(0);
+  f.gather();
+  expect(team.reads).toHaveLength(1);
+});
+
+test('continuous team changes use one trailing read per window until quiet', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1');
+  const pending = f.team('p1', 'all');
+  f.stream().emit('changed', { domain: 'leads' });
+  expect(team.reads).toHaveLength(1);
+  f.advance(200);
+  f.stream().emit('changed', { domain: 'leads' });
+  f.advance(50);
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  f.advance(150);
+  f.stream().emit('changed', {});
+  f.advance(200);
+  f.stream().emit('changed', {});
+  expect(team.reads).toHaveLength(2);
+  f.advance(50);
+  f.gather();
+  expect(team.reads).toHaveLength(3);
+  team.reads[2]!.resolve([]);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+  f.advance(300);
+  f.stream().emit('changed', { domain: 'leads' });
+  expect(team.reads).toHaveLength(4);
+  expect(pending.reads).toHaveLength(3);
+  f.gather();
+  expect(team.reads).toHaveLength(4);
+  expect(pending.reads).toHaveLength(4);
+});
+
+test('reconnect supersedes a team request begun before the disconnect', async () => {
+  const f = await teamFixture();
+  const team = f.team('p1', 'live', false);
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect(team.reads).toHaveLength(2);
+  team.reads[1]!.resolve([]);
+  team.reads[0]!.resolve(['accept']);
+  await vi.waitFor(() => expect(team.data()).toEqual([]));
+});
+
+test('a retried reply replaces the previous attempt even when it receives a new outbound id', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const turn = (attempt_seq: number, state: string) => ({ ...inbound('01', '核对', state), attempt_seq });
+  const chunk = (attempt_seq: number) => ({ message_id: '02', reply_to: '01', text: '上一轮草稿', attempt_seq });
+  f.stream().emit('message', turn(1, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', turn(1, 'received'));
+  expect(f.texts()).not.toContain('上一轮草稿');
+  f.stream().emit('message', turn(2, 'processing'));
+  f.stream().emit('delta', chunk(1));
+  f.stream().emit('message', reply('03', '01', '第一段\n第二段', 1));
+  f.stream().emit('message', turn(2, 'processed'));
+  f.stream().emit('delta', chunk(1));
+  expect(f.texts()).toEqual(['核对', '第一段\n第二段']);
+});
+
+test('retrying a turn evicts stale final=0 drafts, replaces with fresh ULID final=1, and blocks late cross-ULID deltas', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  const scope = { project_id: 'p1', segment_id: 's1', lead_id: null };
+  // Attempt 1 streams a draft under ULID d1.
+  f.stream().emit('message', { ...inbound('m1', '问', 'processing'), ...scope });
+  f.stream().emit('delta', { message_id: 'd1', reply_to: 'm1', text: '旧尝试草稿', ...scope });
+  expect(f.live.getState().messages.get('d1')?.text).toBe('旧尝试草稿');
+  // Transient retry returns inbound message to state='received' -> evicts stale draft d1.
+  f.stream().emit('message', { ...inbound('m1', '问', 'received'), ...scope });
+  expect(f.live.getState().messages.has('d1')).toBe(false);
+  // Attempt 2 streams under new ULID d2, then finalizes under d3 (or same id) -> single final row.
+  f.stream().emit('message', { ...inbound('m1', '问', 'processing'), ...scope });
+  f.stream().emit('delta', { message_id: 'd2', reply_to: 'm1', text: '新尝试草稿', ...scope });
+  expect([...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1')).toHaveLength(1);
+  f.stream().emit('message', { ...reply('d3', 'm1', '最终完整定稿', 1), ...scope });
+  const settled = [...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1');
+  expect(settled).toHaveLength(1);
+  expect(settled[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
+  // Late delta from older ULID d1/d2 cannot revive or duplicate after final=1.
+  f.stream().emit('delta', { message_id: 'd2', reply_to: 'm1', text: '迟到旧草稿', ...scope });
+  const afterLate = [...f.live.getState().messages.values()].filter((m) => m.external_id === 'reply:m1');
+  expect(afterLate).toHaveLength(1);
+  expect(afterLate[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
 });

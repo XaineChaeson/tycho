@@ -170,7 +170,9 @@ test('worker catalog reads are bounded per request and do not cache a revoked pr
   assert.equal(settings.mock.callCount(), 1);
   assert.equal(report.mock.callCount(), 1);
   w.status.logged_in = false;
-  assert.deepEqual(view().groups, []);
+  const unavailable = view();
+  assert.deepEqual(unavailable.groups, []);
+  assert.equal(unavailable.issue, 'chat.issue.signedOut');
 });
 
 for (const mode of ['route', 'explicit'] as const) {

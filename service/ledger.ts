@@ -70,7 +70,7 @@ import {
 import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
 import { REVIEW_EXECUTOR_SQL, runMetaOfSnapshot } from './run-meta.ts';
 import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
-import { landingJson, parseLanding, type Landing } from './land.ts';
+import { decideLandingSettlement, landingGrantRefusal, landingJson, landingSourceRefusal, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource, Snapshot } from '../runner/snapshot.ts';
 import {
   isTerminalTaskState, READY_HANDOFF_GRACE_MS,
@@ -3159,16 +3159,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // edited since (same id, another address or path) is not a reason to stop: the next round goes
   // on with the snapshot the Task was pinned to, and the page shows the pin has changed. A round
   // already running is not affected either way.
-  function sourceRefusalOf(task: Pick<TaskRow, 'id' | 'project_id' | 'source_json'>): string | undefined {
+  function sourceRefusalOf(task: Pick<TaskRow, 'id' | 'project_id' | 'source_json'> & Partial<Pick<TaskRow, 'landing_json'>>): string | undefined {
     if (task.source_json === null || task.project_id === null) return undefined;
     const pinned = JSON.parse(task.source_json) as TaskSource;
     if (pinned.pinned.kind === 'folder' && pinned.pinned.machine_uid === PENDING_MACHINE_UID) {
       return `代码来源还在等主人选机器（${pinned.pinned.path}）：主人在项目页选好机器后，任务才能接着做`;
     }
     const sources = projectSourcesOf(task.project_id);
+    if (task.landing_json) { const refused = landingSourceRefusal(task, sources); if (refused !== undefined) return refused; }
     if (taskSourceState(sources, pinned) !== 'removed') return undefined;
     return `钉住的代码来源已经不在项目里了（${sourceLabelFor(pinned.pinned)}）：负责人用 update_task 改派到别的来源，或者主人在项目页把它加回来`;
   }
+  const landingGrantRefusalOf = (task: Pick<TaskRow, 'project_id' | 'lead_id' | 'landing_json' | 'created_by'>): string | undefined => landingGrantRefusal(task, (projectId, leadId) => policy.effectiveActionGrants(projectId, leadId, { allowSyntheticLead: true }).includes('merge') && api.effectiveProjectGrants(projectId, leadId).includes('integrate'));
 
   function readSetting<T>(key: string, fallback: T): T {
     const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', key);
@@ -4311,7 +4313,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     launchAuthorized(taskId: string, loginId: string, machine: Machine, snapshot: Snapshot): boolean {
       const task = loadTask(taskId);
       const login = currentLogin(loginId);
-      if (!login || loginRefusal(task, loginId) || !computeAcceptsDispatch(machine)) return false;
+      if (!login || loginRefusal(task, loginId) || !computeAcceptsDispatch(machine) || sourceRefusalOf(task) || landingGrantRefusalOf(task)) return false;
       if (snapshot.worker_model || snapshot.worker_route_index !== undefined || parseTaskPrefer(task.prefer_json)?.route) {
         const selected = snapshot.worker_model ?? null;
         const routed = routeLogins(task, [login], entry => entry.routeIndex === snapshot.worker_route_index, selected)[0];
@@ -4352,9 +4354,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const project = messages.getProject(projectId);
       const base = grantsOf(project.grants_json);
       if (!leadId) return base;
-      const lead = leads.findLead(leadId);
-      if (!lead || lead.project_id !== projectId || lead.grants_override === null) return base;
-      return [...lead.grants_override];
+      return leads.leadGrantOverride(projectId, leadId) ?? base;
     },
 
     // In-place Domain Lead metadata update by the Project Router lives in `service/leads.ts`
@@ -5357,8 +5357,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const next = { ...task, ...rest };
         const sourceJson = source === undefined ? task.source_json : source === null ? null : JSON.stringify(source);
         const nextSource = sourceJson === null ? null : (JSON.parse(sourceJson) as TaskSource);
-        if (source !== undefined && task.review_of_json !== null && sourceJson !== task.source_json) {
-          throw new InputError('审阅用的来源随被审的那一轮定下，不能改；要换就重新建审阅：这条审阅绑的是被审的那个提交，回执要对得上现场');
+        if (source !== undefined && sourceJson !== task.source_json) {
+          if (task.review_of_json !== null) throw new InputError('审阅用的来源随被审的那一轮定下，不能改；要换就重新建审阅：这条审阅绑的是被审的那个提交，回执要对得上现场');
+          if (task.landing_json !== null) throw new InputError('合入任务的来源随父任务与 PR 绑定，不能改派；来源变更请放弃后重新核实并入');
         }
         validatePlacement(task, nextLoginId, nextMachineId, nextSource, nextPoolId);
         // Moving the pin is a new revision of what the Task asks for, and it waits for any round
@@ -7150,7 +7151,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // names and no other. Only the ledger can make this judgement: it is the one read this
         // commit shares. What it does not say is a source: the revision check and sourceRefusalOf
         // above are what catch a pin moved or taken away while a machine was asked.
-        const sourceRefused = sourceRefusalOf(task);
+        const sourceRefused = sourceRefusalOf(task) ?? landingGrantRefusalOf(task);
         if (sourceRefused !== undefined) throw new InputError(sourceRefused);
         const pinned = task.source_json === null ? null : (JSON.parse(task.source_json) as TaskSource);
         const preparedSource = (fields.snapshot as { source?: SnapshotSource }).source;
@@ -7289,6 +7290,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         if (current.drainAt !== undefined || current.evidenceAt !== undefined || !computeAcceptsDispatch(current)) throw new InputError('机器已停止接收派发');
         const rehostTask = loadTask(run.task_id);
+        const rehostRefused = sourceRefusalOf(rehostTask) ?? landingGrantRefusalOf(rehostTask);
+        if (rehostRefused !== undefined) throw new InputError(rehostRefused);
         requireMachine(rehostTask, held, machine.id);
         requireLoginAllowed(rehostTask, run.login_id);
         requireMachineSlot(current, runId);
@@ -7802,6 +7805,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                   reviewWorkReady = { work: topWorkOf(reviewed.id), from: reviewed.id };
                 }
               }
+            } else if (parseLanding(task.landing_json) !== null) {
+              const landing = parseLanding(task.landing_json)!;
+              const verdict = decideLandingSettlement(landing, delivery?.commit, effectiveReceipt?.summary, api.listChanges({ taskId: landing.of }));
+              worker.onTaskLeftQueue(task.id);
+              if (verdict.kind === 'integrate') {
+                noteIntegrated({ taskId: landing.of }, { branch: null, commit: verdict.commit, source_commit: landing.commit, pr: landing.pr, landing_task_id: task.id }, RUNNER);
+                moveTask(task.id, 'done', { closed: true });
+              } else if (verdict.kind === 'already_integrated') moveTask(task.id, 'done', { closed: true });
+              else moveTask(task.id, 'held', { reason: verdict.reason });
             } else {
               const hasQueuedInput = db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
               if (hasQueuedInput) {
@@ -7874,30 +7886,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             const next = afterQuota(task, run, restUntil, outcome.exitKind);
             moveTask(task.id, next.state, next.state === 'held' ? { reason: next.reason } : {});
             break;
-          }
-        }
-        // A merge round's settlement is where the Task it lands learns the pull request went in
-        // (project-sessions, "负责人可以自己做的事"): the commit the receipt names is the commit on
-        // the main line, and the one landing_json holds was the reviewed one. Only a round that
-        // settled ready lands it: a short delivery, a pull request no one can tell, a delivery
-        // that names no one commit leaves the parent
-        // untouched, and the round that goes on after the stop settles it then. A receipt that
-        // does not say the merge happened leaves the parent untouched and settles this Task as it
-        // is. The commit is the one this settlement read (deliveryOf), never a second reading.
-        const landing = parseLanding(task.landing_json);
-        if (landing !== null && outcome.state === 'ready') {
-          if (delivery?.commit !== undefined) {
-            noteIntegrated({ taskId: landing.of }, {
-              branch: null,
-              commit: delivery.commit,
-              source_commit: landing.commit,
-              pr: landing.pr,
-              landing_task_id: task.id,
-            }, RUNNER);
-            moveTask(task.id, 'done', { closed: true });
-          } else {
-            const summary = typeof effectiveReceipt?.summary === 'string' ? effectiveReceipt.summary.trim() : '';
-            moveTask(task.id, 'held', { reason: summary || '未能并入主线' });
           }
         }
         // Read back, not assumed: the queue's guard may have sent a Task with no role to
@@ -9619,7 +9607,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // Why the Task may not run on its pin now, in the owner's words; undefined when it may.
     // The dispatcher and the Router's placement check read this one judgment.
-    sourceRefusal: (task: Pick<TaskRow, 'id' | 'project_id' | 'source_json'>): string | undefined => sourceRefusalOf(task),
+    sourceRefusal: (task: Pick<TaskRow, 'id' | 'project_id' | 'source_json'> & Partial<Pick<TaskRow, 'landing_json'>>): string | undefined => sourceRefusalOf(task),
+    landingGrantRefusal: (task: Pick<TaskRow, 'project_id' | 'lead_id' | 'landing_json' | 'created_by'>): string | undefined => landingGrantRefusalOf(task),
 
     // How the owner reads one source, with the machine it names (or that the machine is gone).
     sourceLabel: (source: Source): string => sourceLabelFor(source),
@@ -9949,7 +9938,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         | 'task.integrate'
         | 'release.launch'
         | 'config.proposal' | 'config.proposal.approve' | 'config.proposal.reject' | 'config.proposal.revert' | 'action_card.open' | 'action_card.begin' | 'action_card.complete' | 'action_card.cancel'
-        | 'machine.handover_service'
+        | 'machine.handover_service' | 'machine.release_check'
         | 'task.execution_denied'
         | 'task.execution_routed'
         | 'task.execution_suspended'

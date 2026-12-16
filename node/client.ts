@@ -50,6 +50,7 @@ import { readLookupEnv } from './lookup-env.ts';
 import type { LookupEnv } from './lookup-env.ts';
 import { appVersion, prefixOf } from '../cli/paths.ts';
 import { selectProcesses, stopProbeTree } from './hostprocess.ts';
+import { atReleaseBoundary, releaseBusyCounts, type PendingCommands } from './release-boundary.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
@@ -245,14 +246,8 @@ export function createClient(options: ClientOptions) {
   const skillsEnabled = options.skills?.enabled !== false && homeProjection !== 'none' && options.backend === undefined;
 
   function drainCounts(survey: Awaited<ReturnType<typeof surveyLocalRuns>>, rescan: number): ReleaseBusy {
-    const leads = leadTurns.activeCount();
-    const commands = inFlight.size;
-    const activeSignIns = signIns.report().filter(each => !signInEnded(each.state)).length;
-    return {
-      runs: survey.workers + survey.unknown + leads + rescan, commands, signIns: activeSignIns,
-      counts: { workers: survey.workers, unknown: survey.unknown, unowned: survey.unowned,
-        leads, rescan, commands, sign_ins: activeSignIns },
-    };
+    return releaseBusyCounts(survey, rescan, leadTurns.activeCount(),
+      signIns.report().filter(each => !signInEnded(each.state)).length, inFlight);
   }
 
   async function releaseBusy(): Promise<ReleaseBusy> {
@@ -348,6 +343,7 @@ export function createClient(options: ClientOptions) {
     }
   })();
 
+  const managed = options.release?.supervised === true && !options.backend && !options.oneShot;
   const pollFacts: NodeFacts = { ...options.facts, tycho_version: version, auto_update: follower !== null && prefixOf(releaseRoot) !== null };
 
   // Only an executor that is here, is not a version this program cannot work with, and either
@@ -805,6 +801,9 @@ export function createClient(options: ClientOptions) {
   const execute = serializeTaskStorage(dataDir, executeCommand);
   async function executeCommand(command: NodeCommand): Promise<unknown> {
     switch (command.kind) {
+      case 'check_release':
+        if (!managed || !follower || !pollFacts.auto_update) throw new Error('此节点未启用受管跟版');
+        return follower.request(command.nonce, command.target, command.expires_at);
       case 'prepare':
         return prepare(command);
       case 'start':
@@ -1073,8 +1072,7 @@ export function createClient(options: ClientOptions) {
   // the loop is not what owns the answer: this machine already answered the host for these
   // commands, and `run` returning is this client being gone (nodes.md §7 — a replacement
   // client must not work beside one still finishing what it took).
-  const inFlight = new Set<Promise<void>>();
-  const reads = new Set<Promise<void>>();
+  const inFlight: PendingCommands = new Map();
 
   // How often this machine looks at its own executors again (nodes.md §1.2): the host's
   // setting node.executorRefreshMs, told with every poll answer. Before the first answer there
@@ -1159,16 +1157,13 @@ export function createClient(options: ClientOptions) {
         // keep one report in flight for the entire lifetime of a Worker.
         const target = polledOnce && follower?.swapTarget();
         if (target && follower) {
-          const live = options.release?.supervised && !options.backend && !options.oneShot && !unconfirmed
-            && process.platform === 'darwin' && survey.workers > 0 && !survey.unknown && !survey.unowned;
-          if (live && reads.size && reads.size === inFlight.size) await Promise.allSettled(reads);
-          const busy = busyNow();
-          const carry = live && !unconfirmed && busy.runs === survey.workers && !busy.commands && !busy.signIns
-            && await canCarryWorkers(dataDir, procs, output.pool, target, survey.workers);
+          const { busy, carry } = await atReleaseBoundary(inFlight, busyNow, managed, () => !unconfirmed,
+            count => canCarryWorkers(dataDir, procs, output.pool, target, count));
           if ((releaseIdle(busy) || carry) && !signal.aborted && !options.stopped?.() && follower.swapTarget() === target) {
-            follower.swapNow(busy, !!carry);
+            follower.swapNow(busy, carry);
             return;
           }
+          void follower.afterPoll(busy);
         }
         refreshLocalSkills();
         const outputPage = output.report();
@@ -1177,7 +1172,7 @@ export function createClient(options: ClientOptions) {
           {
             cursor,
             runs: survey.runs,
-            facts: { ...pollFacts, release_retry: follower?.retryWindow() },
+            facts: { ...pollFacts, release_retry: follower?.retryWindow(), release_check: managed && pollFacts.auto_update ? follower?.nonce() : undefined },
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
             // it says is running: the host keeps the last one for the pages (nodes.md §1.2).
@@ -1192,7 +1187,7 @@ export function createClient(options: ClientOptions) {
               // A supervised single-turn manager is what a lead turn runs through here, so one can
               // carry a `local_access = 'controller'` command too. `false` with a backend: that path
               // is a bridge, and the host must fail closed rather than assume the grant travels.
-              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined, executor_repair: options.backend === undefined, lead_route_v1: options.backend === undefined,
+              lead_turns: options.backend === undefined, ...(options.backend === undefined && { phased_reply: 1 as const }), lead_route_v1: options.backend === undefined, controller_turns: options.backend === undefined, executor_repair: options.backend === undefined,
               // A read-only round's GitHub token serves its code fetch and is destroyed before the
               // Worker is started — by the watch process (node/watch.ts) for a round run here, and
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
@@ -1314,7 +1309,6 @@ export function createClient(options: ClientOptions) {
           }
         })().finally(() => {
           activePollCommands = Math.max(0, activePollCommands - 1);
-          reads.delete(job);
           inFlight.delete(job);
           if (handoverPending === job) handoverPending = null;
           // This command's round, if any, began after the look that came with its poll
@@ -1325,12 +1319,8 @@ export function createClient(options: ClientOptions) {
           }
         });
         if (command.kind === 'handover_service') handoverPending = job;
-        if (['state', 'list', 'read_output', 'read_capture', 'read_result'].includes(command.kind)) reads.add(job);
-        inFlight.add(job);
+        inFlight.set(job, command.kind);
       }
-      // What it is waiting for, from the rounds and the command this poll carried. Only a
-      // change is reported (node/follow.ts).
-      void follower?.afterPoll(busyNow());
     }
   }
 
@@ -1411,7 +1401,7 @@ export function createClient(options: ClientOptions) {
         // the moment it left the host's queue, and a report that never went out would leave
         // the host reading a round it never heard the end of. The watch process and the
         // Worker are not this client's to end (nodes.md §4.2) and are not waited on.
-        await Promise.allSettled([...inFlight]);
+        await Promise.allSettled(inFlight.keys());
         await output.drain();
         await options.backend?.close?.();
       }

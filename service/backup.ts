@@ -10,6 +10,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { backupWikis, type WikiBundle } from './wiki-backup.ts';
 import { backupSnapshotObjects } from './snapshot-object-backup.ts';
 import { verifySnapshot } from './db.ts';
+import { sealCopy } from './backup-evidence.ts';
+import { rotatePublished } from './backup-rotation.ts';
 import { InputError } from './errors.ts';
 import type { Ledger } from './ledger.ts';
 
@@ -74,12 +76,13 @@ export interface BackupHooks {
   afterPark?: () => Promise<void> | void;
   copyRun?: (from: string, to: string) => Promise<void>;
   removeExpired?: (path: string) => Promise<void>;
+  afterExpiryPark?: () => void;
 }
 
 export interface BackupOptions {
   dataDir: string;
   config: () => BackupConfig;
-  ledger: Pick<Ledger, 'getRestore'>;
+  ledger: Pick<Ledger, 'getRestore'> & Partial<Pick<Ledger, 'dispatchConditions'>>;
   recovering: () => boolean;
   // Called only on going from good to bad, with the time that failure began.
   onFailure?: (reason: string, lastOkAt: string | null, failedAt: string) => void;
@@ -104,7 +107,7 @@ function dayName(at: Date): string {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 
-function isDay(name: string): boolean {
+export function isDay(name: string): boolean {
   const match = DAY_NAME.exec(name);
   return match !== null && dayName(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) === name;
 }
@@ -327,22 +330,28 @@ export function createBackups({ dataDir, config, ledger, recovering, onFailure, 
       tool: 'backup',
     };
     await writeFile(join(partial, REPORT), JSON.stringify(report, null, 2));
+    const seal = await sealCopy(dataDir, dir, basename(partial), null).catch(err => {
+      log('日备不参与轮换：' + String(err));
+    });
     await hooks.beforeInstall?.();
     if (abandoned) throw new Error('服务停止，备份没有做完');
     await install(day, partial);
+    if (seal) await prune(new Date(at), { ...seal, name: day }).catch(err => log('暂停日备轮换：' + String(err)));
     return report;
   }
 
-  async function prune(now: Date): Promise<void> {
+  async function prune(now: Date, fresh: Awaited<ReturnType<typeof sealCopy>>): Promise<void> {
     const cutoff = dayName(new Date(now.getFullYear(), now.getMonth(), now.getDate() - keepDays));
-    const remove = hooks.removeExpired ?? ((path: string) => rm(path, { recursive: true, force: true, maxRetries: RM_RETRIES }));
-    // The newest stays whatever its age: an old backup beats having none.
-    for (const { name } of completed().slice(1)) {
-      if (name >= cutoff) continue;
-      await remove(join(dir, name)).catch((err: unknown) => {
-        log(`过期备份 ${name} 删不掉：${String(err)}`);
-      });
-    }
+    const next = new Date(nextMoment(clock.now())).toISOString();
+    await rotatePublished({ data: dataDir, root: dir, fresh, log,
+      policy: { kind: 'daily', cutoff, next, keepDays, isDay },
+      beforeRemove: hooks.removeExpired, afterPark: hooks.afterExpiryPark,
+      allowed() {
+        const current = config();
+        return !closed && !recovering() && !ledger.getRestore() && !ledger.dispatchConditions?.().degraded &&
+          current.dir === dir && current.keepDays === keepDays && Number.isSafeInteger(keepDays) && keepDays > 0;
+      },
+    });
   }
 
   function failed(at: string, err: unknown): BackupResult {
@@ -368,7 +377,6 @@ export function createBackups({ dataDir, config, ledger, recovering, onFailure, 
     try {
       const report = await backUp(day, at);
       lastError = null;
-      await prune(now);
       log(`备份完成：${join(dir, day)}`);
       return { ok: true, ...report };
     } catch (err) {

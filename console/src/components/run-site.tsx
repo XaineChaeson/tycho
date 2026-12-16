@@ -273,7 +273,7 @@ export function FileChanges({ changes, id }: { changes: FileChange[]; id: string
 // The rows of a round's process, in the order it did them.
 // Keys use executor call IDs (for tools & groups) and per-kind ordinal counters (for non-tool rows)
 // so a tool failure splitting a group never shifts another row's React key or disclosure state.
-export function SiteRows({ site, id, foldTrailingTextAt = -1 }: { site: Site; id: string; foldTrailingTextAt?: number }) {
+export function SiteRows({ site, id, foldTrailingTextAt = -1, ended }: { site: Site; id: string; foldTrailingTextAt?: number; ended?: boolean }) {
   const { t } = useI18n();
   const kindOrdinals = new Map<string, number>();
   const nextOrdinal = (kind: string): number => {
@@ -317,10 +317,12 @@ export function SiteRows({ site, id, foldTrailingTextAt = -1 }: { site: Site; id
           case 'progress': {
             const label = formatProgressInline(row, t);
             return (
-              <div key={key} data-progress className="flex min-w-0 items-center gap-2 py-0.5 text-xs text-muted-foreground tabular-nums">
-                <Dot tone="running" />
-                <span className="min-w-0 truncate" title={label}>
-                  {row.name ? `${row.name} · ${label}` : t('tsk.site.progressStandalone', { text: label })}
+              <div key={key} data-progress className="flex min-w-0 items-start gap-2 py-0.5 text-xs text-muted-foreground tabular-nums">
+                <span className="mt-1 flex shrink-0" aria-hidden="true">
+                  {ended ? <span className="size-1.5 rounded-full bg-[var(--fg-faint)]" /> : <Dot tone="running" />}
+                </span>
+                <span className={ended === undefined ? 'min-w-0 truncate' : 'min-w-0 wrap-anywhere'} title={label}>
+                  {row.name ? `${row.name} · ${label}` : t(ended ? 'tsk.site.progressSettled' : 'tsk.site.progressStandalone', { text: label })}
                 </span>
               </div>
             );

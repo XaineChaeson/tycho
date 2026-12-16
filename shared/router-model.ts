@@ -26,7 +26,7 @@ export interface RouterModelView {
   inherited: RouterModel;
   executor?: string;
   groups?: { executor: string; models: ModelOption[] }[];
-  models: ModelInfo[];
+  models: ModelOption[];
   version?: string;
   problem: string | null;
   worker_effect?: WorkerRoundEffect;

@@ -1,4 +1,4 @@
-// Isolated real-Host stage for Wave 2F Edge Playwright E2E and visual audit:
+// Isolated real-Host stage for Wave 2F Chromium Playwright E2E and visual audit:
 // Seeds realistic production-density threads across all lifecycle states:
 //   1. `runningQa`: pinned multi-round running thread with real `answerApproval` Q&A JSON input
 //      bound to Round 2 + live streaming tool calls (mirrors production screenshot bug).

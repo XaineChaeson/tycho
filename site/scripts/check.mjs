@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { globSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { chromium } from 'playwright';
+import { launchBrowser } from './browser.mjs';
 import { elements, attr } from './public-files.mjs';
 import { parse } from 'parse5';
 import { bookmarks } from './bookmarks.mjs';
@@ -14,7 +14,7 @@ import { RELEASE_DIRS, RELEASE_FILES } from '../../scripts/pack.ts';
 const site = resolve(import.meta.dirname, '..');
 const dist = resolve(process.env.TYCHO_DOCS_CHECK_DIST || join(site, 'dist'));
 const shots = process.env.TYCHO_DOCS_SHOTS;
-const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
+const browser = await launchBrowser();
 const server = await serve(dist);
 const base = server.url;
 const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });

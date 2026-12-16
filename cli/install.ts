@@ -279,8 +279,8 @@ const specFor = (system: System, layout: Layout, record: InstallRecord, version:
 async function waitForTurn(cli: Cli, service: Running): Promise<void> {
   try {
     const { drained, waitedMs } = await drain(service);
-    if (drained) cli.out(waitedMs < 1000 ? '负责人手头这一回合已经收尾，现在停服务。' : `等负责人把手头这一回合做完（${Math.round(waitedMs / 1000)} 秒），现在停服务。`);
-    else cli.out(`负责人这一回合等了 ${Math.round(waitedMs / 1000)} 秒还没做完，按上限不再等，照常停服务。`);
+    if (drained) cli.out(waitedMs < 1000 ? '负责人回合的收尾检查已完成，现在停服务。' : `等负责人把手头这一回合做完（${Math.round(waitedMs / 1000)} 秒），现在停服务。`);
+    else cli.out(`负责人回合尚未结束，已等 ${Math.round(waitedMs / 1000)} 秒。现在停服务，重启后请在原话题核对未完成的输入。`);
   } catch (err) {
     cli.out(`没能让服务先收尾手头的回合（${message(err)}），照常停它。`);
   }
@@ -354,7 +354,7 @@ async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, ver
         cli.out(`数据目录 ${dataDir} 上有机器客户端在跑（进程 ${client.pid}）${where}，但它没有说自己用的是哪个版本目录：这次不清理旧版本。`);
         synced.settled = false;
       } else if (within(client.programDir, layout.prefix)) {
-        cli.out(`数据目录 ${dataDir} 上的机器客户端（进程 ${client.pid}）${where}还在用 ${client.programDir}：没有停它，那个目录留着；它空闲时会自己换到主机这一版。`);
+        cli.out(`数据目录 ${dataDir} 上的机器客户端（进程 ${client.pid}）${where}还在用 ${client.programDir}，保留进程和目录。客户端按自己的跟版设置切换。`);
         synced.inUse.push(client.programDir);
       }
     }

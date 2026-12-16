@@ -1,4 +1,9 @@
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
+import { emptyComposerReferences, type ComposerRefKind, type ComposerReferences } from '../shared/composer-references.ts';
+
+const referenceGroups: Record<ComposerRefKind, keyof ComposerReferences> = {
+  skill: 'skills', knowledge: 'knowledge', wiki: 'wiki_pages', task: 'tasks', machine: 'machines', pool: 'pools',
+};
 
 export function buildDemoEngineSource(): string {
   return `// Tycho Interactive Static Demo Engine (runs the real React Console in-browser with zero backend)
@@ -196,12 +201,44 @@ export default function activateDemo(INITIAL, locale) {
     const inId = uid('msg_in');
     const inMsg = {
       id: inId, created_at: now, direction: 'in', channel: 'console',
-      external_id: externalId || ('demo:' + inId), actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
+      external_id: externalId || ('demo:' + inId), actor: 'owner', text, state: 'processing', final: 1,
       project_id: projectId, lead_id: leadId, segment_id: segId,
     };
+    // POST takes a flat list. Conversation rows omit empty references and group the rest.
+    if (body.references?.length) {
+      const groups = ${JSON.stringify(referenceGroups)};
+      inMsg.references = ${JSON.stringify(emptyComposerReferences())};
+      for (const ref of body.references) {
+        if (!Object.hasOwn(groups, ref.kind)) return unsupported();
+        inMsg.references[groups[ref.kind]].push(ref);
+      }
+    }
     appendMessage(projectId, inMsg);
 
     const outId = uid('msg_out');
+    function draft(text) {
+      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, lead_id: leadId, segment_id: segId, text });
+    }
+    function finish(text) {
+      inMsg.state = 'processed';
+      if (receipt) inMsg.router_receipt = receipt;
+      appendMessage(projectId, inMsg);
+      appendMessage(projectId, {
+        id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
+        external_id: 'reply:' + inId, actor: 'router', text, state: 'processed', final: 1,
+        project_id: projectId, lead_id: leadId, segment_id: segId,
+      });
+    }
+    if (!body.task_intent && text === (english ? 'Retry formula' : '重试公式')) {
+      db['/api/messages/' + inId + '/changes'] = { changes: [], tasks: [] };
+      const start = (english ? 'Total delay over six retries' : '六次重试的总等待时间') + '\\n\\\\[T_6=';
+      const end = '\\\\sum_{i=1}^{6}2^{i-1}d_1=d_1+2d_1+4d_1+8d_1+16d_1+32d_1=63d_1\\\\]\\n\\n'
+        + (english ? 'An incomplete fraction stays readable as source' : '分式缺少参数时保留源码') + ' \\\\(\\\\frac{\\\\)';
+      setTimeout(() => draft(start), 260);
+      setTimeout(() => finish(start + end), 2000);
+      return jsonRes({ id: inId }, 201);
+    }
+
     const newTaskId = uid('task_demo');
     const shortTitle = text.length > 26 ? text.slice(0, 26) + '…' : text;
     const replySteps = english ? [
@@ -212,9 +249,7 @@ export default function activateDemo(INITIAL, locale) {
       '已创建示例任务「' + shortTitle + '」。在项目任务列表查看进展和交付。需要独立复核时，可在任务中指定关注点。',
     ];
 
-    setTimeout(() => {
-      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, lead_id: leadId, segment_id: segId, text: replySteps[0] });
-    }, 260);
+    setTimeout(() => draft(replySteps[0]), 260);
 
     setTimeout(() => {
       const listing = db['/api/tasks?top=1'] || { tasks: [], children: [] };
@@ -253,15 +288,7 @@ export default function activateDemo(INITIAL, locale) {
         changes: [{ id: uid('chg'), kind: 'create_task', title: shortTitle }],
         tasks: [{ id: newTaskId, title: shortTitle, state: 'running', tier: newTask.tier }],
       };
-      const outMsg = {
-        id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
-        external_id: 'reply:' + inId, actor: 'router', text: replySteps[1], state: 'processed', final: 1,
-        project_id: projectId, lead_id: leadId, segment_id: segId,
-      };
-      inMsg.state = 'processed';
-      if(receipt)inMsg.router_receipt=receipt;
-      appendMessage(projectId, inMsg);
-      appendMessage(projectId, outMsg);
+      finish(replySteps[1]);
       emitSSE('task', { id: newTaskId, state: 'running' });
       emitSSE('changed', { at: Date.now() });
     }, 900);
@@ -301,6 +328,12 @@ export default function activateDemo(INITIAL, locale) {
     let body = {};
     if (init && typeof init.body === 'string') {
       try { body = JSON.parse(init.body); } catch {}
+    }
+
+    if (parsed.pathname === '/api/backup/space') {
+      const view = db[pathWithQuery];
+      if (method !== 'GET' || parsed.search || view?.reclaimable !== null) return unsupported();
+      return jsonRes(deepClone(view));
     }
 
     if (method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
@@ -657,6 +690,15 @@ export default function activateDemo(INITIAL, locale) {
 
     // Query parameters are part of the lookup key. An uncaptured variant must fail closed.
     if (method === 'GET') {
+      if (parsed.pathname === '/api/approvals' && parsed.search) {
+        const query = parsed.searchParams;
+        const state = query.get('state');
+        if (!['open', 'answered', 'closed'].includes(state) || !query.has('project_id') || !query.has('lead_id')
+          || [...query.keys()].some(key => !['project_id', 'lead_id', 'state', 'order'].includes(key))) return unsupported();
+        const approvals = db['/api/approvals'].approvals.filter(card => card.project_id === query.get('project_id')
+          && (card.lead_id ?? 'root') === query.get('lead_id') && card.state === state);
+        return jsonRes({ approvals, has_more: false, next_cursor: null });
+      }
       if (parsed.pathname === '/api/wiki/search') {
         if ([...parsed.searchParams.keys()].some(key => !['q', 'vault_id', 'limit'].includes(key))) return unsupported();
         const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();
@@ -688,6 +730,37 @@ export default function activateDemo(INITIAL, locale) {
           }
         }
         return jsonRes({ hits });
+      }
+      if (parsed.pathname === '/api/usage' || parsed.pathname === '/api/usage/tasks') {
+        const detail = parsed.pathname.endsWith('/tasks');
+        const p = parsed.searchParams;
+        const allowed = ['from', 'to', 'tz', 'project', 'login'];
+        if (detail) allowed.push('page', 'anchor', 'version');
+        if ([...p.keys()].some(k => !allowed.includes(k) || p.getAll(k).length !== 1 || !p.get(k).trim())) return unsupported();
+        const now = new Date();
+        const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        const days = [7, 30, 90].find(n =>
+          new Date(end.getFullYear(), end.getMonth(), end.getDate() - n).toISOString() === p.get('from'));
+        if (!days || end.toISOString() !== p.get('to') || String(-now.getTimezoneOffset()) !== p.get('tz')) return unsupported();
+        const sample = db['usage:' + JSON.stringify([days, p.get('project') || '', p.get('login') || ''])];
+        if (!sample) return unsupported();
+        if (!detail) {
+          // Align the sample's calendar days with the viewer's chart, even on an old build.
+          const report = deepClone(sample.report);
+          const shift = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.parse(report.to.slice(0, 10));
+          for (const cell of [...report.units, ...report.usage]) {
+            cell.day = new Date(Date.parse(cell.day) + shift).toISOString().slice(0, 10);
+          }
+          return jsonRes({ ...report, from: p.get('from'), to: p.get('to'), tz_offset_minutes: Number(p.get('tz')) });
+        }
+        const number = p.get('page') || '1';
+        const version = p.get('version');
+        const anchor = p.get('anchor');
+        if (!/^[1-9][0-9]{0,7}$/.test(number) || (version && !/^[a-f0-9]{64}$/.test(version)) || anchor?.length > 256) return unsupported();
+        const first = sample.pages[0];
+        const selected = anchor ? sample.pages.find(page => page.tasks.some(task => task.task_id === anchor))
+          : version && version !== first.version ? first : sample.pages[Number(number) - 1];
+        return jsonRes(selected || first);
       }
       if (parsed.pathname === '/api/usage/performance') {
         const params = parsed.searchParams;

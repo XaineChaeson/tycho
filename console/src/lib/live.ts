@@ -1,4 +1,4 @@
-import { messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
+import { draftFromDelta, messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
 import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // What the console keeps in step with the service while it is open: the conversation,
 // from a snapshot plus what the stream pushes, and the word that everything else has to
@@ -6,13 +6,13 @@ import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // screen is read again, the rest is marked stale). The stream is best effort: after a
 // break the page reads the snapshot again and says when it last heard anything; it keeps
 // no cursor.
-import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
+import type { Query, QueryClient } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, ApiError, messageOf, operationKey, postMessage } from './api.ts';
 import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
-import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
+import { collectDomainQueryKeys, refreshLiveQueries, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
@@ -63,20 +63,8 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
   if (!rawDomain) return null;
   const tokens = rawDomain.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
   if (tokens.length === 0) return null;
-  const resolved: QueryDomain[] = [];
-  for (const token of tokens) {
-    if (token === 'all' || token === 'allpage') return null;
-    if (!Object.hasOwn(SSE_DOMAIN_MAP, token)) return null;
-    const mapped = SSE_DOMAIN_MAP[token]!;
-    for (const domain of mapped) {
-      if (!resolved.includes(domain)) resolved.push(domain);
-    }
-  }
-  return resolved.length > 0 ? resolved : null;
-}
-
-function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
-  return domains.includes('quota') || domains.includes('accounts') ? [[PAGE, 'v1-quota']] : [];
+  if (tokens.some(token => !Object.hasOwn(SSE_DOMAIN_MAP, token))) return null;
+  return [...new Set(tokens.flatMap(token => SSE_DOMAIN_MAP[token]!))];
 }
 
 function loadTaskDrafts(): Map<string, string> {
@@ -302,9 +290,8 @@ export function createLive({
   const refusals = new Map<string, { message: string; code: string | null }>();
   // What was last shown of each conversation read since the console opened (bounded LRU).
   const kept = new Map<string, Pick<LiveState, 'messages' | 'changes'>>();
-  let gathering = false;
-  let pendingAll = false;
-  const pendingChanges = new Map<string, { keys: QueryKey[]; project?: string; lead?: string | null }>();
+  const pendingChanges = new Map<string, (query: Query) => boolean>();
+  let lastChange = -Infinity;
   let subscribedBefore = false;
   let openingSummary: Promise<void> = Promise.resolve();
 
@@ -358,32 +345,42 @@ export function createLive({
   // non-lasting invalidation so nothing ever stays stale.
   function invalidate(payload?: SseChangedPayload): void {
     const domains = resolveChangedDomains(payload?.domains?.join(',') ?? payload?.domain);
-    if (domains === null) pendingAll = true;
-    else {
-      const project = payload?.project_id ?? undefined;
-      const lead = payload?.lead_id;
-      const keys = [...collectDomainQueryKeys(domains, { projectId: project, leadId: lead }), ...v1DomainExtraKeys(domains)];
-      pendingChanges.set(JSON.stringify({ domains, project, lead }), { keys, project, lead });
+    const project = payload?.project_id ?? undefined;
+    const lead = payload?.lead_id;
+    const keys = domains && collectDomainQueryKeys(domains, { projectId: project, leadId: lead });
+    if (domains?.includes('quota') || domains?.includes('accounts')) keys?.push([PAGE, 'v1-quota']);
+    function matches(query: Query): boolean {
+      if (query.meta?.lasting === true) return false;
+      if (!keys) return true;
+      if (!keys.some(key => key.every((part, index) => part === query.queryKey[index]))) return false;
+      const [page, name, id] = query.queryKey;
+      if (!project || page !== PAGE || (name !== 'task' && name !== 'v1-dispatch-diagnostics')) return true;
+      const task = client.getQueryData<{ task: Task }>([PAGE, 'task', id])?.task;
+      return !task || (task.project_id === project && (lead === undefined || (task.lead_id ?? null) === lead));
     }
-    if (gathering) return;
-    gathering = true;
+    // The Host already gathered the first frame. Keep subsequent frames on the trailing
+    // read, even when an identical frame replaces this entry during a slow request.
+    const first = !pendingChanges.size;
+    const received = now();
+    // Replacing a refetch makes an outstanding save wait for its replacement.
+    // Leave it in the batch so later changes are still checked at collection.
+    const early = first && received - lastChange >= GATHER_MS && payload && !document.hidden
+      ? client.getQueryCache().findAll({ queryKey: [PAGE, 'project-leads'], type: 'active', predicate: matches })
+        .filter(query => query.state.data === undefined || query.state.fetchStatus === 'idle')
+      : [];
+    lastChange = received;
+    pendingChanges.set(JSON.stringify({ domains, project, lead }), query => !early.includes(query) && matches(query));
+    if (!first) return;
+    if (early.length) reread(query => early.includes(query));
     gather(() => {
-      gathering = false;
-      const full = pendingAll;
       const changes = [...pendingChanges.values()];
-      pendingAll = false;
       pendingChanges.clear();
-      void client.invalidateQueries({ predicate: (query) => {
-        if (query.meta?.lasting === true) return false;
-        if (full) return true;
-        const [page, name, id] = query.queryKey;
-        const detail = page === PAGE && (name === 'task' || name === 'v1-dispatch-diagnostics');
-        const task = detail ? client.getQueryData<{ task: Task }>([PAGE, 'task', id])?.task : undefined;
-        return changes.some(({ keys, project, lead }) =>
-          (!project || !task || (task.project_id === project && (lead === undefined || (task.lead_id ?? null) === lead)))
-          && keys.some((key) => key.every((part, index) => part === query.queryKey[index])));
-      } });
+      reread(query => changes.some(matches => matches(query)));
     });
+  }
+
+  function reread(predicate: (query: Query) => boolean): void {
+    refreshLiveQueries(client, predicate);
   }
 
   async function refreshChanges(id: string): Promise<void> {
@@ -432,8 +429,8 @@ export function createLive({
       // being opened was pushed to nobody.
       if (connecting && (priorReads || mine.checkingState)) {
         gather(() => {
-          if (mine === round) void client.invalidateQueries({ predicate: (query) => (!priorReads || priorReads.has(query)) && query.meta?.lasting !== true
-            && !(mine.checkingState && query.queryKey[0] === stateQuery.queryKey[0]) });
+          if (mine === round) reread(query => (!priorReads || priorReads.has(query)) && query.meta?.lasting !== true
+            && !(mine.checkingState && query.queryKey[0] === stateQuery.queryKey[0]));
         });
       } else if (connecting) invalidate();
       return true;
@@ -529,16 +526,9 @@ export function createLive({
     }
   }
 
-  // A draft says which request it answers, in which project, lead and segment: several projects'
-  // Routers and Domain Leads write at once, so nothing is guessed from whichever message is being handled.
-  function onDelta({ message_id: id, text, reply_to: replyTo, project_id: project, segment_id: segment, lead_id: lead }: SseDeltaPayload): void {
-    if (!id) return;
-    const known = state.messages.get(id);
-    if (known?.final === 1) return;
-    // The first draft of a reply arrives before any row for it has been pushed.
-    const row: Message = known ? { ...known, text }
-      : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null, lead_id: lead ?? null };
-    set({ messages: withBoundedMessage(state.messages, row, state.focus?.project ?? null, pages.protectedIds()) });
+  function onDelta(payload: SseDeltaPayload): void {
+    const row = draftFromDelta(state.messages, payload);
+    if (row) set({ messages: withBoundedMessage(state.messages, row, state.focus?.project ?? null, pages.protectedIds()) });
   }
 
   function onTask({ id, state: taskState }: SseTaskPayload): void {

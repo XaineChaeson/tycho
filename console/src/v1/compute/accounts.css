@@ -560,7 +560,10 @@
     min-block-size: 40px;
     min-inline-size: 40px;
   }
-  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule) {
+  [data-slot="v1-compute-page"] [data-slot="machine-release"] button {
+    min-block-size: var(--hit, 44px);
+  }
+  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule, [data-slot="v1-compute-usage"] a.grid) {
     display: inline-flex;
     align-items: center;
   }
@@ -596,4 +599,40 @@
     cursor: pointer;
     padding-inline: .25rem;
   }
+}
+
+.compute-account-table [data-cell="account"] > div > div {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.compute-account-table [data-cell="account"] button,
+.compute-account-table [data-cell="scope"],
+.machine-replacement form {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.machine-replacement form,
+.machine-replacement form .grid:not([class*="grid-cols"]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.machine-replacement > div { overscroll-behavior: contain; }
+@media (max-width: 40rem), (pointer: coarse) {
+  .machine-replacement :is(button, a, label:has(input), select, summary) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+    white-space: normal;
+  }
+}
+
+/* A browser text minimum can exceed the utility's fixed line box. */
+.machine-replacement :is(header, form, footer) :is(h2, p, label, select, span, li, button, summary, legend) {
+  line-height: 1.45;
+}
+.machine-replacement header > div { max-block-size: 24dvh; }
+.machine-replacement form :is(select, input[type="text"]) { min-inline-size: 0; max-inline-size: 100%; }
+.machine-replacement form select { padding-block: .25rem; }
+.machine-replacement form label:has(input) { align-items: center; }
+@media (pointer: coarse) {
+  .machine-replacement form select { white-space: nowrap; }
+  .compute-summary { line-height: 1.4; }
 }

@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import { launchOf } from '../node/launch.ts';
 import { registeredAdapter } from '../adapters/access.ts';
 import { routerRoleProblem } from '../adapters/router-executor.ts';
-import { RouterUnavailable } from './session-host.ts';
+
+export class RouterUnavailable extends Error {
+  override name = 'RouterUnavailable';
+}
 
 export function routerCommand(executor: string) {
   const problem = routerRoleProblem(executor);

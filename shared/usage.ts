@@ -56,6 +56,15 @@ export interface TaskUsage extends UsageFigures {
   rounds: number;
 }
 
+export const USAGE_TASK_PAGE_SIZE = 20;
+
+export interface UsageTaskPage {
+  tasks: (TaskUsage & { without_usage: number; priced: number })[];
+  total: number;
+  page: number;
+  version: string;
+}
+
 // Names as the page shows them now; a login or role no longer there keeps the name it was
 // used under.
 export interface UsageNames {

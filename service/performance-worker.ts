@@ -5,6 +5,8 @@ import {
   type PerformanceGap, type PerformanceLatency, type PerfV1,
 } from '../shared/performance.ts';
 import { performanceTime, type PerformanceQuery, type ReportRequest } from './performance.ts';
+import type { UsageTaskPage } from '../shared/usage.ts';
+import { readTaskPage } from './usage-tasks.ts';
 import { usageReport, type UsageReport } from './usage.ts';
 import {
   fragmentationSql, invalidSql, latencySql, MAX_LATENCY_GROUPS, messagesSql, phasesSql,
@@ -211,7 +213,7 @@ function read(db: DatabaseSync, query: PerformanceQuery): PerfV1 {
   };
 }
 
-function load(): PerfV1 | UsageReport {
+function load(): PerfV1 | UsageReport | UsageTaskPage {
   const { path, request, cancelled, timeout } = workerData as {
     path: string; request: ReportRequest; cancelled: Int32Array; timeout: number;
   };
@@ -229,6 +231,7 @@ function load(): PerfV1 | UsageReport {
     db.exec('PRAGMA query_only=ON; BEGIN');
     const report = request.kind === 'performance'
       ? read(db, request.query)
+      : request.kind === 'tasks' ? readTaskPage(db, request.query, check)
       : usageReport({
         all<T>(sql: string, ...params: SQLInputValue[]): T[] {
           check();

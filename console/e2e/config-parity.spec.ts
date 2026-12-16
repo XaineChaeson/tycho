@@ -41,7 +41,6 @@ const test = base.extend<{stage:Stage}>({
 // mandatory Chromium arguments without replacing this suite's setting.
 test.use({browser: async ({playwright}, use) => {
   const browser = await playwright.chromium.launch({
-    channel: !process.env.CI && ['win32', 'darwin'].includes(process.platform) ? 'msedge' : undefined,
     args: ['--blink-settings=minimumFontSize=20'],
   });
   try { await use(browser); } finally { await browser.close(); }
@@ -499,7 +498,7 @@ test('old proposals stay in history while new receipts scroll with the conversat
   await page.emulateMedia({colorScheme:'light'});
   await page.setViewportSize({width:1920,height:1080});
   if (shots) await page.screenshot({path:join(shots,'chat-timeline-settled-light.png')});
-  const topic = page.getByRole('button',{name:'历史话题'});
+  const topic = page.getByRole('button',{name:'历史对话'});
   await composer.getByRole('button',{name:'新对话',exact:true}).click();
   await page.getByRole('button',{name:'开启新对话',exact:true}).click();
   await expect(topic).toBeVisible();

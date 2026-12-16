@@ -218,7 +218,7 @@ function registerSyntheticV1Adapter(
     },
     checkRouterTier: tier => tier.text === TIER_HIGH.text || tier.text === TIER_LOW_Y.text ? undefined : "invalid tier",
     lead: {
-      verifyInstallation: () => true,
+      replyMode: 'legacy', verifyInstallation: () => true,
       locateCommand: () => [opts.cmdName],
       credentialEnvVar: () => 'FAKE_V1_API_KEY',
       buildLaunch(input) {

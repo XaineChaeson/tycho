@@ -28,6 +28,7 @@ export interface LeadLaunchContext {
 }
 
 export interface LeadDriver {
+  replyMode: 'phased' | 'legacy';
   locateCommand(): string[];
   // v1 needs fresh evidence for the resolved entry, interpreter and dependency closure.
   verifyInstallation?(argv: readonly string[]): boolean;

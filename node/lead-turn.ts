@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, executorIsolationCapability, requireLeadAccess, routerSteerCapability, registeredAdapter } from '../adapters/access.ts';
 import { leadHomePrefix } from '../adapters/lead-launch.ts';
-import { leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
+import { INCOMPLETE_REPLY, leadContextSize as contextSizeOf, leadTurnUsage as turnUsage, leadUserLine as userLine } from '../adapters/lead-stream.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { addUsage } from '../adapters/usage.ts';
 import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
@@ -218,7 +218,7 @@ interface ManagedTurn {
   turnId: string; projectId: string; leadId: string | null; attemptSeq?: number;
   localAccess: 'readonly' | 'controller'; executionDecision?: NodeLeadTurnStart['execution_decision'];
   routeStamp?: LeadRouteStamp; tierText?: string; marker: string; executor: string; executorVersion: string | null;
-  state: 'running' | 'completed' | 'failed' | 'interrupted'; started: boolean; draft: string; finalText: string;
+  state: 'running' | 'completed' | 'failed' | 'interrupted'; started: boolean; phasedReply: boolean; draft: string; finalText: string;
   sessionRef: string | null; contextTokens: number | null; confirmed?: RouterModel;
   initSeen: boolean; resumed: boolean; exitCode: number | null; exitObserved?: true; resultUnknown?: true;
   confirmedReceipts: Set<string>; assistantUsageSeen: boolean; usage: Usage[]; redact: (text: string) => string;
@@ -486,7 +486,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         : command.tier_text === undefined ? {} : { tierText: command.tier_text }),
       marker: command.marker, executor,
       executorVersion: typeof command.executor_version === 'string' && command.executor_version.trim() !== '' ? command.executor_version.trim() : null,
-      state: 'running', started: false, draft: '', finalText: '', sessionRef: command.session_ref ?? null, contextTokens: null,
+      state: 'running', started: false, phasedReply: lead.replyMode === 'phased', draft: '', finalText: '', sessionRef: command.session_ref ?? null, contextTokens: null,
       initSeen: false, resumed: Boolean(command.session_ref), exitCode: null, confirmedReceipts: new Set(),
       assistantUsageSeen: false, usage: [], redact, pid: null, abort, cleanupPaths: [], cleanupFns: [],
       steerRecords: new Map(), processBuffer: createNodeTurnProcessBuffer({ hide: redact }),
@@ -539,8 +539,14 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         if (turn.stopping) { finishTurn(turn, turn.stopping.state, turn.stopping); return; }
         if (outcome.session_ref !== undefined) turn.sessionRef = outcome.session_ref;
         if (outcome.context_tokens !== undefined) turn.contextTokens = outcome.context_tokens;
-        if (outcome.ok) finishTurn(turn, 'completed', { finalText: outcome.final_text ?? turn.draft });
-        else finishTurn(turn, 'failed', { error: outcome.error ?? '分管托管回合执行失败' });
+        if (outcome.ok && turn.phasedReply && !outcome.final_text?.trim()) {
+          turn.resultUnknown = true;
+          finishTurn(turn, 'failed', { error: INCOMPLETE_REPLY });
+        } else if (outcome.ok) {
+          finishTurn(turn, 'completed', { finalText: outcome.final_text ?? turn.draft });
+        } else {
+          finishTurn(turn, 'failed', { error: outcome.error ?? '分管托管回合执行失败' });
+        }
       }).catch((err: unknown) => {
         finishTurn(turn, turn.stopping?.state ?? 'failed', { error: turn.stopping?.error ?? (err instanceof Error ? err.message : String(err)) });
       });
@@ -686,11 +692,17 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
           const used = turnUsage(parsed);
           if (used.length > 0) turn.usage = addUsage(turn.usage, used);
-          const resultText = typeof event.result === 'string' ? event.result : turn.draft;
+          const resultText = typeof event.result === 'string' ? event.result : turn.phasedReply ? '' : turn.draft;
+          const incomplete = turn.phasedReply && (event.error_kind === 'incomplete_reply' || (!event.is_error && !resultText.trim()));
+          if (incomplete) turn.resultUnknown = true;
+          // What the bridge's own field says about the failure, kept as it stands: the Host reads
+          // it back by that name, not out of the sentence (service/session-host.ts).
           if (hardQuotaResult(event)) turn.errorKind = 'quota';
-          else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') turn.errorKind = event.error_kind;
-          terminal ??= event.is_error === true
-            ? { state: 'failed', text: resultText || stderrTail.trim() || '执行器返回错误' }
+          else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
+            turn.errorKind = event.error_kind;
+          }
+          terminal ??= event.is_error === true || incomplete
+            ? { state: 'failed', text: resultText || (incomplete ? INCOMPLETE_REPLY : stderrTail.trim() || '执行器返回错误') }
             : { state: 'completed', text: resultText };
           try { child.stdin.end(); } catch { /* ignore */ }
         }
@@ -732,7 +744,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
     const sliced = turn.processBuffer.sliceAfter(eventAfter);
     return {
-      turn_id: turn.turnId, state: turn.state, session_ref: turn.sessionRef, context_tokens: turn.contextTokens,
+      turn_id: turn.turnId, state: turn.state, ...(turn.phasedReply ? { phased_reply: 1 as const } : {}), session_ref: turn.sessionRef, context_tokens: turn.contextTokens,
       init_seen: turn.initSeen, resumed: turn.resumed, exit_code: turn.exitCode,
       ...(turn.draft ? { draft: turn.draft } : {}), ...(turn.finalText ? { final_text: turn.finalText } : {}),
       ...(turn.confirmed ? { confirmed: turn.confirmed } : {}), ...(turn.executorVersion ? { executor_version: turn.executorVersion } : {}),

@@ -8,7 +8,7 @@ const secret = process.env.TYCHO_DSH_API_KEY;
 const integrated = secret === 'fixture-only-secret';
 const mode = integrated ? 'integrated' : readFileSync('scenario', 'utf8');
 assert(integrated || secret === 'fixture-secret-never-log');
-const replay = ['recorded-error', 'conflict', 'receipts', 'cancelled'].includes(mode);
+const replay = ['recorded-error', 'conflict', 'receipts', 'cancelled', 'foreign', 'permission', 'ambiguous'].includes(mode);
 const recording = replay && JSON.parse(readFileSync(new URL('./fixtures/dsh/0.3.0-rc.2-macos/stdio.json', import.meta.url)));
 let label;
 let prompts = 0;
@@ -28,6 +28,7 @@ const send = frame => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...f
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   assert(!line.includes(secret));
+  if (id === 'permission') continue;
   if (!integrated) appendFileSync('calls', method + '\n');
   if (method === 'initialize') {
     send({ id, result: { agentCapabilities: { promptCapabilities: { image: true } },
@@ -48,12 +49,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.deepEqual(params._meta.tychoLead.tools, tools);
     if (mode.endsWith('extra')) tools.push('mcp__tycho__unexpected');
     if (mode === 'missing') tools.pop();
-    send({ id, result: { sessionId: 'session', _meta: { tychoLead: { tools } } } });
+    if (mode === 'side-duplicate') {
+      process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"sessionId":"session","_meta":{"tychoLead":{"tools":["unexpected"],"tools":[]}}}}\n');
+    } else send({ id, result: { sessionId: mode === 'wrong-session' ? 'other' : 'session', _meta: { tychoLead: { tools } } } });
   } else if (method === 'session/set_config_option') {
     const { configId, value } = params;
     assert.equal(value, configId === 'model' ? '["tycho","fixture-x"]' : 'high');
-    send({ id, result: { configOptions: [{ id: configId, currentValue: mode === 'wrong-' + configId ? 'wrong' : value }] } });
+    send({ id, result: { configOptions: [...(mode === 'mixed-config' ? [{ id: configId, currentValue: 'other' }] : []), { id: configId, currentValue: mode === 'wrong-' + configId ? 'wrong' : value }] } });
   } else if (method === 'session/prompt') {
+    if (mode === 'side-permission') send({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'session' } });
     if (mode === 'side-call') {
       send({ method: 'session/update', params: { sessionId: 'session',
         update: { sessionUpdate: 'tool_call', toolCallId: 'unexpected', title: 'echo' } } });
@@ -63,6 +67,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       const [start, end] = recording.toolFrames;
       const meta = { 'tycho.dev/call-id': '00000000000000000000000001' };
       if (prompts++ === 0) {
+        if (mode === 'ambiguous') {
+          send({ id, result: { stopReason: 'end_turn' }, error: { data: { tychoLeadCode: 'QUOTA', status: 402, toolActivity: false } } });
+          continue;
+        }
+        if (mode === 'foreign' || mode === 'permission') {
+          if (mode === 'foreign') update({ ...start, title: 'unmounted_private_name' });
+          else send({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'session' } });
+          send({ id, result: { stopReason: 'end_turn' } });
+          continue;
+        }
         update(start);
         if (mode === 'receipts') {
           update({ ...end, toolCallId: 'orphan', _meta: meta });

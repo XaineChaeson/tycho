@@ -99,8 +99,9 @@ function machinesFixture() {
           connected: true,
           bounded_output: 1,
           output: {
-            capacity: { limit_bytes: 1000, used_bytes: 400, reserved_bytes: 128, external_bytes: 0, free_bytes: 472, available_runs: 2 },
-            unknown_sources: 2,
+            capacity: { limit_bytes: 1000, used_bytes: 400, reserved_bytes: 128, external_bytes: 0, free_bytes: 472, available_runs: 2,
+              space: { at: Date.now(), per_run: 200, volumes: [{ roles: ['data', 'output'], available: 100, reserved: 16, inodes: 9 }] } },
+            problems: ['low'], unknown_sources: 2,
           },
           reported_runs: 1,
           reported_unknown: 1,
@@ -427,7 +428,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
   expect(within(screen.getByRole('row', {name:/限流 Gemini/})).getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
-  expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
+  expect(await screen.findByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & verify dispatch.presets UI is removed while slot controls stay editable:
   expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([
@@ -440,6 +441,36 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(await screen.findByRole('heading', { name: '配置调优提案' })).toBeInTheDocument();
   expect(screen.queryByText('派发预设')).toBeNull();
   expect(screen.queryByLabelText('预设标识')).toBeNull();
+});
+
+test('machine link confirms the exact client and retries only on the supported row', async () => {
+  const data = machinesFixture();
+  const machine = data.machines[0]!;
+  const route = '/api/machines/gpu-blocked/follow-release';
+  const release = { version:'1.7.0', at:'2026-12-01T12:00:00Z',
+    upgrade:{ state:'failed', target:'1.7.1', detail:'磁盘不足' } };
+  const { user, calls } = open('#/compute?tab=machines&machine=gpu-blocked', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { ...data, host_version:'1.7.1', machines:[
+      {...machine, node:{...machine.node, reported_unknown:0, release, auto_update:true, release_check:'fresh'}},
+      {...machine, uid:'other', id:'old', host:'旧设备', node:{...machine.node, reported_unknown:0, release, auto_update:true}},
+    ] };
+    if (call.path === route) return { state:'waiting', target:'1.7.1' };
+    if (call.path === '/api/node/joins') return { joins: [] };
+    return undefined;
+  });
+  const button = await screen.findByRole('button',{name:'重试升级'});
+  expect(screen.getByText(/旧客户端未提供/)).toBeVisible();
+  await user.click(button);
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('button',{name:'取消'})).toHaveFocus();
+  expect(dialog.getByText(/1\.7\.0.*1\.7\.1/)).toBeVisible();
+  expect(calls.some(call => call.path === route)).toBe(false);
+  await user.click(dialog.getByRole('button',{name:'重试升级'}));
+  await waitFor(() => expect(calls.filter(call => call.path === route)).toEqual([expect.objectContaining({
+    body:{confirm:true,uid:'m-blocked',ticket:'fresh',version:'1.7.0',target:'1.7.1'},
+  })]));
+  expect(await screen.findByText(/等待客户端重新报版/)).toBeVisible();
 });
 
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
@@ -459,6 +490,12 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   expect(screen.getByText(/接入审批和移除机器暂不可用/)).toBeInTheDocument();
 
   const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
+  expect(blockedRow.getByText(/输出盘余量不足一轮预留/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: /查看首台/ }));
+  expect(blockedRow.getByText(/输出盘可用 100/)).toHaveFocus();
+  await user.click(blockedRow.getByText(/输出盘可用 100/));
+  expect(blockedRow.getByText(/每轮预留 200/)).toBeVisible();
+  expect(blockedRow.getByText(/可用 inode 9/)).toBeVisible();
   expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
   expect(blockedRow.getByText('1 运行')).toBeVisible();
   expect(blockedRow.queryByRole('link', { name: '查看任务' })).toBeNull();
@@ -927,7 +964,7 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
       status: { active_runs: 0, rest: null, usage: [] } }],
   }));
   const { user, calls } = open('#/compute', call => {
-    if (call.path === '/api/accounts') return { ...accountsFixture(), accounts: [], dispatch_slots: { standard: { p1: [], p2: [], off: [] } } };
+    if (call.path === '/api/accounts') return { ...accountsFixture(), accounts: [], login_groups: [machines.flatMap(m => m.logins.map(l => l.id))], dispatch_slots: { standard: { p1: [], p2: [], off: [] } } };
     if (call.path === '/api/machines') return { machines, pools: [], invites: [] };
     if (call.path === '/api/quota') return { logins: [] };
     if (call.path === '/api/dispatch/slots' && call.method === 'PUT') return { ok: true };
@@ -1161,6 +1198,7 @@ test('multi-member account expands a full-width colSpan sub-row grid with unbrok
       return {
         ...accountsFixture(),
         accounts: [],
+        login_groups: [machines.flatMap(m => m.logins.map(login => login.id))],
         dispatch_slots: { standard: { p1: [], p2: [], off: [] }, light: { p1: [], p2: [], off: [] } },
       };
     }
@@ -1277,7 +1315,8 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
   await waitFor(() => {
     const onlineSummary = document.querySelector('[data-summary-online]');
     expect(onlineSummary).not.toBeNull();
-    expect(onlineSummary).toHaveTextContent('在线 2/3');
+    expect(onlineSummary).toHaveTextContent('常驻机在线 1/2');
+    expect(onlineSummary).toHaveTextContent('池节点在线 1/1');
   });
 
   await user.click(screen.getByRole('tab', { name: '算力池' }));

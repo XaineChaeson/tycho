@@ -6,7 +6,7 @@
 // The two routes it uses are frozen and carry no protocol version (shared/node-protocol.ts):
 // they are how a client the host has just refused for its protocol finds out what to install.
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -101,7 +101,7 @@ export function releaseIdle(busy: ReleaseBusy): boolean {
 export function releaseWaiting(target: string, busy: ReleaseBusy): string {
   if (busy.counts) {
     const c = busy.counts;
-    return `${releaseIdle(busy) ? '现在' : '等待空闲后'}换到 ${target}（活 Worker ${c.workers}，本机待核实 ${c.unknown}，分管 ${c.leads}，待重扫 ${c.rescan}，命令 ${c.commands}，登录 ${c.sign_ins}；归属待核实 ${c.unowned}）`;
+    return `${releaseIdle(busy) ? '现在' : '待本机核实后'}换到 ${target}（活 Worker ${c.workers}，本机待核实 ${c.unknown}，分管 ${c.leads}，待重扫 ${c.rescan}，命令 ${c.commands}${c.command_kinds?.length ? ' ' + c.command_kinds.slice(0, 4).join('、') : ''}，登录 ${c.sign_ins}，归属待核实 ${c.unowned}）${c.worker_gate === 'receipt' ? ' 有命令收讫未知，等待原轮结束' : c.worker_gate === 'evidence' ? ' 独立看管条件未核实，等待原轮结束' : c.worker_gate === 'local' ? ' 此客户端需等本机轮次结束' : ''}`;
   }
   if (busy.runs > 0) return `等 ${busy.runs} 轮跑完后换到 ${target}`;
   if (busy.signIns > 0) return '等机器上的登录结束';
@@ -210,6 +210,8 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
   const now = options.now ?? Date.now;
   const log = options.log;
 
+  let nonce = randomUUID();
+  let requested = false;
   let hostVersion: string | null = null;
   let target: string | null = null;
   let upgrade: NodeReleaseReport['upgrade'] = null;
@@ -284,10 +286,12 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     retry = reason;
     // One line, as the frozen report carries it: an installer's coloured output is not
     // something the host's page can take.
-    const last = detail.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().split('\n').at(-1)?.trim().slice(0, 300) || '没说原因';
+    const last = sanitizeReleaseMessage(detail, [options.token]).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().split('\n').at(-1)?.trim().slice(0, 300) || '没说原因';
     upgrade = { state: 'failed', target: target ?? hostVersion ?? own, detail: last };
     at = new Date(now()).toISOString();
     failedAt = now();
+    // A slow download or install must not spend the next check just before backoff ends.
+    lastCheck = failedAt;
     failedTarget = target;
     lastDetail = last;
     writeStatus();
@@ -360,8 +364,15 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
   // One decision, as the table in docs/design/nodes.md §1.4 spells it out. Returns 'same' only
   // when this client already runs the host's version — the one case a protocol refusal is not
   // about versions.
-  async function decide(): Promise<'same' | 'handled'> {
+  type Request = { target: string; expires: number };
+  function validate(request: Request, version: string): void {
+    if (stopped || swapped || version !== request.target || !isVersion(version)
+      || !Number.isSafeInteger(request.expires) || request.expires <= now()) throw new Error('换版确认已过期或目标已变化，请刷新机器状态');
+  }
+
+  async function decide(request?: Request): Promise<'same' | 'handled'> {
     const answer = await ask();
+    if (request) validate(request, answer.version);
     if (own === target) {
       upgrade = null;
       ready = false;
@@ -384,7 +395,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       awaitingCurrent = false;
       // The exact "what it is waiting for" is filled in after the next poll, from the rounds
       // that poll carried; this says the machine is on the target and waiting to be idle.
-      await sayWaiting(`等这台机器空闲后换到 ${target}`);
+      await sayWaiting(`已准备 ${target}，正在核对本机占用`);
       return 'handled';
     }
     // The host's role is installed in this same installation: installing would stop the
@@ -408,7 +419,8 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       return 'handled';
     }
     // Not before the next check: the same target that just failed is not retried in a loop.
-    if (failedTarget === target && failedAt !== null && now() - failedAt < checkEvery) {
+    if (!request && failedTarget === target && failedAt !== null && now() - failedAt < checkEvery) {
+      lastCheck = failedAt;
       ready = false;
       return 'handled';
     }
@@ -416,6 +428,16 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     let file: string | null = null;
     try {
       file = await download(target, answer.package);
+      if (request) {
+        // Revalidate the node token, package and local role after a potentially slow download.
+        const fresh = await askRelease({ origin: options.origin, token: options.token, version: own, upgrade,
+          ...(options.fetch && { fetch: options.fetch }) });
+        validate(request, fresh.version);
+        if (fresh.package?.sha256 !== answer.package.sha256 || fresh.package.bytes !== answer.package.bytes
+          || slotOf(readRecord(prefix), 'host') || readCurrent(prefix) !== current) {
+          throw new Error('发布包或本机安装已变化，请刷新后核对');
+        }
+      }
       const entry = join(prefix, 'versions', current ?? own, 'cli', 'main.ts');
       if (!existsSync(entry)) throw new Error(`这份安装里没有 ${entry}：换版本要由 current 那一版自己来做`);
       const ran = await runUpdate(entry, ['update', '--from', file, '--expect-version', target, '--expect-sha256', answer.package.sha256]);
@@ -428,7 +450,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       }
       ready = true;
       awaitingCurrent = false;
-      await sayWaiting(`等这台机器空闲后换到 ${target}`);
+      await sayWaiting(`已准备 ${target}，正在核对本机占用`);
       return 'handled';
     } catch (err) {
       ready = false;
@@ -440,11 +462,12 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     }
   }
 
-  function runCheck(): Promise<'same' | 'handled'> {
-    if (checking !== null) return checking;
+  function runCheck(request?: Request): Promise<'same' | 'handled'> {
+    if (checking !== null) return request ? checking : checking.catch(() => 'handled' as const);
     lastCheck = now();
-    checking = decide()
+    checking = decide(request)
       .catch((err: unknown) => {
+        if (request) throw err;
         // Asking is not working: keep whatever this client knew, and try again on the clock.
         log(`问主机该跑哪一版没成：${(err as Error).message}`);
         return 'handled' as const;
@@ -545,6 +568,17 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
       return checkOnStart();
     },
     afterPoll, retryWindow,
+    nonce: () => nonce,
+    async request(key: string, version: string, expires: number) {
+      const request = { target: version, expires };
+      validate(request, version);
+      if (requested || key !== nonce || !prefix || version === own) throw new Error('该次跟版确认已失效');
+      requested = true;
+      try { await runCheck(request); }
+      finally { nonce = randomUUID(); requested = false; }
+      if (hostVersion !== version || !upgrade || upgrade.target !== version) throw new Error('跟版结果待核实，请刷新机器状态');
+      return { state: upgrade.state, target: version };
+    },
     // The poll loop's own two steps, at the top of each round: ask whether this installation
     // is on the target, then — once the loop's last survey says nothing is running — leave.
     swapTarget,

@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { dshLeadFailure, dshLeadHandshake, dshLeadReady, dshRecord, dshSideAskReady, dshTurnTools } from '../adapters/dsh-lead.ts';
 import { dshCredential } from '../adapters/dsh-provider.ts';
 import { hider } from '../runner/redact.ts';
+import { parseStrictJson } from '../shared/lead-route.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 
 export interface DshLeadConfig {
@@ -120,10 +121,12 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
     emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: safe } } });
   }
   stdout.on('line', line => {
-    let frame: Result;
-    try { frame = dshRecord(JSON.parse(line)); } catch { return; }
+    const parsed = parseStrictJson(line);
+    if (!parsed.ok) return fail('执行器协议帧无效');
+    const frame = dshRecord(parsed.value);
     if (typeof frame.method === 'string') {
       if (frame.id !== undefined) {
+        if (frame.method === 'session/request_permission') turn?.tools.deny();
         send(frame.method === 'session/request_permission'
           ? { id: frame.id, result: { outcome: { outcome: 'cancelled' } } }
           : { id: frame.id, error: { code: -32601, message: 'Unsupported client request' } });
@@ -133,6 +136,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       if (!turn || frame.method !== 'session/update' || params.sessionId !== sessionId) return;
       const update = dshRecord(params.update);
       const receipt = turn.tools.observe(update);
+      if (turn.tools.rejected) return;
       const content = dshRecord(update.content);
       if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') {
         if (side) {
@@ -155,7 +159,8 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       return;
     }
     const waiter = typeof frame.id === 'number' ? calls.get(frame.id) : undefined;
-    if (frame.error !== undefined) waiter?.reject(dshRecord(frame.error));
+    if (Object.hasOwn(frame, 'result') === Object.hasOwn(frame, 'error')) waiter?.reject(new Error('执行器没有唯一的结果'));
+    else if (frame.error !== undefined) waiter?.reject(dshRecord(frame.error));
     else waiter?.resolve(dshRecord(frame.result));
   });
 
@@ -188,14 +193,13 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       : await rpc('session/new', workspace);
     sessionId = (side ? undefined : config.resume) ?? (typeof session.sessionId === 'string' ? session.sessionId : '');
     const ready = side ? dshSideAskReady(init, session) : dshLeadReady(init, session, config.tools);
-    if (!sessionId || !ready) throw new Error('生效工具清单未通过核对');
+    if (!sessionId || !ready || (session.sessionId !== undefined && session.sessionId !== sessionId)) throw new Error('生效工具清单未通过核对');
     const model = JSON.stringify([config.profile.provider, config.profile.model]);
     async function select(configId: string, value: string) {
       const ack = await rpc('session/set_config_option', { sessionId, configId, value });
-      if (!Array.isArray(ack.configOptions) || !ack.configOptions.some(option => {
-        const item = dshRecord(option);
-        return item.id === configId && item.currentValue === value;
-      })) throw new Error('执行器没有确认所选档位');
+      const matches = Array.isArray(ack.configOptions)
+        ? ack.configOptions.map(dshRecord).filter(item => item.id === configId) : [];
+      if (matches.length !== 1 || matches[0]!.currentValue !== value) throw new Error('执行器没有确认所选档位');
     }
     await select('model', model);
     if (config.profile.effort !== undefined) await select('reasoning_effort', config.profile.effort);
@@ -239,6 +243,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
       turn = current;
       try {
         const end = await rpc('session/prompt', { sessionId, prompt: blocks });
+        if (current.tools.rejected) throw new Error('实际工具超出授权范围');
         append(current, '', true);
         const cancelled = end.stopReason === 'cancelled';
         if (current.interrupted !== undefined) control(current.interrupted, cancelled);
@@ -249,7 +254,7 @@ async function run(config: DshLeadConfig | SideAsk): Promise<string | undefined>
         }
       } catch (error) {
         if (current.interrupted !== undefined) control(current.interrupted, false);
-        if (!done) emit({ type: 'result', ...dshLeadFailure(error, current.tools.observed) });
+        if (!done) emit({ type: 'result', ...dshLeadFailure(current.tools.rejected ? undefined : error, current.tools.observed) });
       } finally {
         turn = undefined;
       }

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
 
 test('refresh restores attachments, new topics isolate drafts, and the mobile header keeps quota and threads in reach', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(!process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch();
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3B_STAGE: '1', TYCHO_EXECUTION_STAGE: '1' },
@@ -46,7 +46,7 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     await expect(draft).toBeEditable();
     await expect(draft).toHaveValue('');
     await expect(attachment).toHaveCount(0);
-    await page.getByRole('button',{name:'历史话题'}).click();
+    await page.getByRole('button',{name:'历史对话'}).click();
     await page.getByRole('button',{name:/查看话题/}).first().click();
     await expect(page).toHaveURL(/segment=/);
     const old = new URLSearchParams(page.url().split('?')[1]).get('segment');

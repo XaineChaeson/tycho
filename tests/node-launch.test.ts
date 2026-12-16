@@ -263,6 +263,14 @@ test('看管进程：Windows 上只有 .cmd 包装的 Worker 照常起来，参�
   assert.deepEqual(JSON.parse(readFileSync(fake.dump, 'utf8')), NASTY);
 });
 
+const unexpectedWorkerLog = /exit 137\b|pid （没能启动）/;
+
+test('看管日志：忽略时间戳的毫秒，仍检出 exit 137 和启动失败的 pid 占位', () => {
+  assert.doesNotMatch('2026-12-15T17:18:37.137Z Worker 没能启动：找不到命令', unexpectedWorkerLog);
+  assert.match('第 1 轮结束：exit 137，留下的进程：none', unexpectedWorkerLog);
+  assert.match('第 1 轮已启动：pid （没能启动）', unexpectedWorkerLog);
+});
+
 test('看管进程：Worker 起不来就是这一轮没有开工，原话写进 stderr.log，不记成 137', async (t) => {
   const dataDir = scratch(t, 'tycho-launch-data-');
   const run = runId('launch-missing');
@@ -273,7 +281,7 @@ test('看管进程：Worker 起不来就是这一轮没有开工，原话写进 
   assert.equal(readLeft(box), 'none');
   assert.match(readFileSync(join(box.runDir, 'stderr.log'), 'utf8'), /^Worker 没能启动：.*tycho_launch_definitely_absent_5c1f/m);
   const log = readFileSync(join(box.runDir, 'watch.log'), 'utf8');
-  assert.doesNotMatch(log, /137|pid （没能启动）/);
+  assert.doesNotMatch(log, unexpectedWorkerLog);
   assert.match(log, /Worker 没能启动：/);
 });
 

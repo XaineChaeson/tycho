@@ -15,6 +15,44 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
 
+## v1.7.4
+
+In project chats, domain chats and task follow-ups, choose a model and its reasoning effort together. If **Default effort** is missing from the list, pick a level. The host checks each login against the target machine. Your choice applies to new messages. Queued messages keep their original settings.
+
+Accounts group by verified identity, subscription and route. Logins identified only by organization stay separate. Replace or retire a machine from its row. Usage lists tasks beyond the top ten and flags runs with missing reports.
+
+Codex leads keep progress separate from the final answer and isolate drafts across retries. Reopen a conversation to check the full answer. Pending decisions span history pages. Replies render paired inline and display math.
+
+Use `tycho doctor --storage` for a read-only inventory. Supply a plan to estimate verification and rollback shortfalls per volume. Linux keeps the boundary day for daily backups and at least the latest three upgrade copies. Uncertain recovery, sync or delivery evidence keeps a copy in place.
+
+Upgrade nodes that share a managed clone together. Eligible remote PR and MR merges can skip a local checkout.
+
+Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required. [Upgrade and roll back while preserving new writes](/tycho/en/how/operate-host/#patch-174)
+
+## v1.7.3
+
+**Direct managed handoff and node follow-up.** Managed same-ledger upgrades start handoff once authorized without waiting for the whole site to go idle. `release.drainTimeoutMs` now defaults to `0` while keeping saved settings; a positive value waits only for local lead turns active at handoff. Independently supervised Workers continue across a host restart, and uncertain in-flight inputs stay unverified in the original topic without automatic replay. Nodes drain in-flight read receipts before swapping, the host leaves a poll gap for older clients, and install-failure backoff counts from the failure time rather than slipping on reconnect. In **Accounts & Machines → Machine Nodes**, supported managed clients with automatic updates enabled offer **Update now** and **Retry update** bound to the original registration, version, target, one-shot ticket and deadline.
+
+**Clear wait reasons and safe next steps in live threads.** Chat cards, the companion panel, thread details and dispatch share wait explanations: scheduled wakes show browser local time, UTC offset and wake reason without claiming execution before confirmation; node version waits show current and target versions plus follow-up progress, jump to the verified machine registration (blocking renamed re-registration or revoked access), and offer draft-only reassignment requests; output-buffer capacity waits separate fixed and automatic targets and offer draft-only unpin requests for eligible repository tasks. Technical waits stay separate from owner decisions, approvals are not double-counted, and parent threads awaiting replies keep their expand control.
+
+Upgrading from v1.7.2 keeps ledger 72, node protocol 7 and Desktop 0.2.6 with no migration. [Read how to upgrade to v1.7.3 and preserve new writes on rollback](/tycho/en/how/operate-host/#patch-173).
+
+## v1.7.2
+
+**Team, dispatch and history.** In the foreground, the team view requests a refresh on the next frame after a change. Long dispatch lists and swimlanes render rows near the viewport. The host batches placement and report queries for past runs. Fewer queries may leave full page load time unchanged.
+
+**Find a task on your phone.** The dispatch list places status and quick actions below each title. The timeline ruler stays visible as you scroll through lanes. In a long history, swipe the selector below the status to choose a round.
+
+**Quick actions.** Losing access or changing scope closes pending confirmations. A submitted action may still take effect. Reopen the task and check the receipt before retrying.
+
+Upgrading from v1.7.1 requires no migration. [Keep new writes during an upgrade or rollback](/tycho/en/how/operate-host/#patch-172).
+
+## v1.7.1
+
+**Reading task lists and long threads.** The host checks why tasks are on hold in batches and reuses lookups within a single request. Each follow-up keeps its original device details. After you revoke access, reopening the task checks permissions again. Dispatch also rechecks access.
+
+**From v1.7.0.** Ledger 72, node protocol 7 and Desktop 0.2.6 stay the same. [Preserve new writes during upgrade and rollback](/tycho/en/how/operate-host/#patch-171).
+
 ## v1.7.0
 
 **Changes apply to future inputs.** Chat and task inputs keep the selection accepted with each request. If another window changes it, review the new choice before sending again. Your draft and attachments stay in place. Late replies from an earlier attempt cannot replace the final answer.

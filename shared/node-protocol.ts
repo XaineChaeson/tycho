@@ -191,6 +191,8 @@ export interface NodeDrainSample {
   rescan: number;
   commands: number;
   sign_ins: number;
+  command_kinds?: string[];
+  worker_gate?: 'local' | 'receipt' | 'evidence';
 }
 
 export interface NodeReleaseReport {
@@ -698,6 +700,8 @@ export const routerInterruptLine = (id: string): string =>
 export interface NodeLeadTurnStatusResult {
   turn_id: string;
   state: 'running' | 'completed' | 'failed' | 'interrupted' | 'missing';
+  // Older v7 nodes mixed commentary into drafts and reported the last item as final.
+  phased_reply?: 1;
   draft?: string;
   final_text?: string;
   session_ref?: string | null;
@@ -828,6 +832,7 @@ export interface NodeCapabilities {
   task_cache_prune?: boolean;
   github_https_fetch?: boolean;
   lead_turns?: boolean;
+  phased_reply?: 1;
   // The node can host a turn the owner granted direct local access to (`local_access =
   // 'controller'`), for a Project Router or a Domain Lead alike. A Host that needs one must see
   // this declared and otherwise fail closed rather than quietly run the turn read-only.
@@ -857,6 +862,7 @@ export type NodeCommand =
   | NodeProbe
   | NodeRetire
   | NodeHandoverService
+  | { id: string; kind: 'check_release'; nonce: string; target: string; expires_at: number }
   | NodeSignInCommand
   | NodeSignInCancel
   | NodeSignInCode
@@ -1155,6 +1161,8 @@ export const isEntryPublisherId = (value: unknown): value is string => typeof va
 export interface NodeFacts {
   tycho_version?: string;
   auto_update?: boolean;
+  // Single-use check on an installed, supervised follower. Absent on older clients.
+  release_check?: string;
   // Only a successful protocol poll may grant a bounded window before another download.
   release_retry?: { target: string; reason: 'missing' | 'download'; remaining_ms: number };
   node_id: string;

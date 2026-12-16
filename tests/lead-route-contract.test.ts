@@ -969,7 +969,7 @@ test('preserves legacy driver compatibility, enforces fail-closed anti-downgrade
     let seenRoute: LeadRoute | undefined;
     const bridged = bridgeLead(
       {
-        bridge: 'router-dsh.ts',
+        bridge: 'router-dsh.ts', replyMode: 'legacy',
         managedHomeTag: 'router',
         locateCommand: () => ['fixture-cmd'],
         parseLine: () => [],

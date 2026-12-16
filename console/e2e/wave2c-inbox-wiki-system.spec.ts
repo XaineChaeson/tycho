@@ -18,8 +18,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 
-const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
-test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 const SHOTS = process.env.TYCHO_WAVE2C_SHOTS ?? null;
 const DIR = fileURLToPath(new URL('.', import.meta.url));

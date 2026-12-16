@@ -2,12 +2,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import '../../tests/loopback-net-guard.ts';
 import '../../tests/guard.ts';
+import '../../tests/loopback-net-guard.ts';
 import { startService } from '../../service/main.ts';
 import { fakeRemote } from '../../tests/fake-remote.ts';
 import { claudeTier, codexTier, OUTPUT_AVAILABLE, seed, testMachine } from '../../tests/helpers.ts';
-import { until } from '../../tests/stage.ts';
+import { stageModelFetch, until } from '../../tests/stage.ts';
 
 const USER = { actor: 'owner' };
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-worker-model-stage-'));
@@ -55,6 +55,7 @@ const host = await startService({
   port: 0,
   consoleDir: resolve('console/dist'),
   connect: remote.connect,
+  modelFetch: stageModelFetch,
   reportedOutput: () => OUTPUT_AVAILABLE,
   reportedExecutors,
   watchIntervalMs: 25,

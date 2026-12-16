@@ -407,9 +407,74 @@ dialog.v1-drawer-dialog::backdrop {
   }
 }
 
-@container dispatch-list (inline-size < 540px) {
+@container dispatch-list (inline-size < max(540px, 34rem)) {
   [data-dispatch-col="agent"] {
     display: none;
+  }
+
+  [data-slot="v1-dispatch-row"] {
+    display: grid;
+    grid-template-columns: 40px auto auto minmax(0, 1fr) auto;
+    gap: 2px 6px;
+  }
+
+  [data-slot="v1-dispatch-row"] button {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
+
+  [data-slot="v1-dispatch-row"] > [data-slot="v1-status-glyph"] {
+    grid-column: 3;
+  }
+
+  [data-slot="v1-dispatch-row"] [data-task-open] {
+    grid-column: 4 / -1;
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  [data-slot="v1-dispatch-row"] [data-task-open] > :first-child {
+    flex: 1 0 min(100%, 13em);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-slot="v1-dispatch-row"] [data-slot="v1-micro-projection"] {
+    grid-column: 1 / 5;
+    min-width: 0;
+    width: auto;
+    justify-content: start;
+  }
+
+  [data-slot="v1-dispatch-row"] [data-slot="v1-micro-projection"] > :last-child {
+    width: auto;
+  }
+
+  [data-slot="v1-dispatch-row"] [data-slot="task-quick-actions"] {
+    grid-column: 5;
+    width: auto;
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse), (max-width: 540px) {
+  [data-slot="v1-quota-heatmap"] > div:first-child {
+    min-block-size: 40px;
+  }
+
+  [data-slot="v1-dispatch-page"] .v1-dialog button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  [data-slot="v1-quota-heatmap"] button,
+  [data-slot="v1-list-footer"] button,
+  [data-slot="v1-dispatch-row"] button {
+    min-inline-size: 40px;
+    min-block-size: 40px;
   }
 }
 

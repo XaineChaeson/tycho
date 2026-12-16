@@ -1,3 +1,5 @@
+import { backupSpace } from './backup-space.ts';
+import { machineOutputView } from './node-space.ts';
 import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
 import { executorRepairRoutes } from './http-executor-repair.ts';
@@ -12,6 +14,7 @@ import { routerPreferences, validateProjectRouter, parseRouterForm, subscription
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
+import { createFollowRelease } from './http-follow-release.ts';
 import { HttpError, parseNodePoll, parseObject, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
@@ -84,7 +87,7 @@ import type { WaitingLogin } from './dispatcher.ts';
 import type { Logins } from './logins.ts';
 import { accountNameProblem, loginName, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
-import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
+import { verifiedAccountKey, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, routerCallReceipt, type RouterCallTrace } from '../shared/trajectory.ts';
 import { debuglog } from 'node:util';
@@ -121,7 +124,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { dshGroupKey, quotaGroupReader, ownerKeysOf, quotaRouteOf } from './quota-group.ts';
+import { groupLogins, quotaGroupReader, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -136,7 +139,7 @@ import type {
 } from './compute-pool.ts';
 import { presentComputeInstance, presentComputeOperation, presentProviderDiagnostic } from './compute-pool-present.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
-import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, decisionInboxLane, type AttentionOwner } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -155,11 +158,11 @@ import type { AccountInput, Accounts, LoginSettingsInput } from './accounts.ts';
 import { absent, loginStatus } from './accounts.ts';
 import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
-import type { UsageQuery } from './usage.ts';
+import { usageQuery, taskPageQuery } from './usage-tasks.ts';
 import type { Machines } from './machines.ts';
 import { consoleTaskIntent } from './dispatch-intent.ts';
 import { executorOf, taskCreationIntent } from './review.ts';
-import { createLandingTask } from './land.ts';
+import { createLandingTask, landingNeedsGitHubToken } from './land.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
@@ -433,7 +436,7 @@ export interface HttpOptions {
   machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'> & Partial<Pick<Machines, 'getIsolationTrust' | 'setIsolationTrust'>>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'followFacts' | 'connection' | 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -575,26 +578,6 @@ async function readText(request: IncomingMessage, limit?: number): Promise<strin
   }
 }
 
-const USAGE_RANGE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
-
-// The range the usage page asks for: two instants and the reader's offset from UTC in minutes,
-// so that its days are the reader's (docs/design/usage.md §4).
-function usageQuery(url: URL): UsageQuery {
-  const from = url.searchParams.get('from') ?? '';
-  const to = url.searchParams.get('to') ?? '';
-  const tz = Number(url.searchParams.get('tz') ?? '0');
-  for (const [name, value] of [['from', from], ['to', to]] as const) {
-    if (Number.isNaN(Date.parse(value))) throw new InputError(`${name} 应为一个时刻`);
-  }
-  if (!Number.isInteger(tz) || Math.abs(tz) > 14 * 60) throw new InputError('tz 应为与 UTC 相差的分钟数');
-  // The page asks for 90 days at most; a year bounds what one read of the ledger sums.
-  if (Date.parse(to) - Date.parse(from) > USAGE_RANGE_MAX_MS || Date.parse(to) < Date.parse(from)) throw new InputError('时间范围应在一年以内，且开始早于结束');
-  const projectId = url.searchParams.get('project');
-  const loginIds = [...new Set(url.searchParams.getAll('login').filter(Boolean))].sort();
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz,
-    ...(projectId ? { projectId } : {}), ...(loginIds.length ? { loginIds } : {}) };
-}
-
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
   return parseObject(await readText(request));
 }
@@ -619,6 +602,7 @@ async function readJsonOrNone(request: IncomingMessage): Promise<Record<string, 
 }
 
 export function createHttp(options: HttpOptions) {
+  const followRelease = createFollowRelease(options);
   const library = createLibrary(options.ledger);
   const probe = createProviderProbe(options);
   // What the chat box may offer for a project, and the server's own reading of a posted
@@ -998,6 +982,17 @@ export function createHttp(options: HttpOptions) {
     }
     const path = join(options.dataDir, 'ledger.db');
     await replyWithReport(response, (signal) => reports.readUsage(path, query, signal));
+  }
+
+  async function usageTasks({ response, url, request, outside, visitor }: Asked & { visitor: Visitor }) {
+    const query = taskPageQuery(url);
+    if (query.projectId) ledger.getProject(query.projectId);
+    await replyWithReport(response, async signal => {
+      const page = await reports.readTasks(join(requireDataDir(), 'ledger.db'), query, signal);
+      const current = auth.authenticate(request.headers.cookie, outside);
+      if (!current || current.fromMemory || current.id !== visitor.id) throw new HttpError(401, '请重新登录');
+      return page;
+    });
   }
 
   async function usagePerformance(response: ServerResponse, url: URL): Promise<void> {
@@ -1851,8 +1846,7 @@ export function createHttp(options: HttpOptions) {
       if (st && reportedAuthState(st) === 'signed_in') {
         signedIn += 1;
         if (!probeMachineId) probeMachineId = member.id;
-        const owner = st.identity?.quotaOwner?.trim() || st.identity?.organizationId?.trim() || st.identity?.accountLabel?.trim();
-        if (owner) ownerKeys.add(owner);
+        ownerKeys.add(verifiedAccountKey(executor, st.identity) ?? JSON.stringify([member.uid]));
       }
     }
     if (!probeMachineId && online[0]) probeMachineId = online[0].id;
@@ -1860,7 +1854,9 @@ export function createHttp(options: HttpOptions) {
       member_count: members.length,
       online_members: online.length,
       signed_in_members: signedIn,
-      identity_mixed: ownerKeys.size > 1,
+      identity_mixed: ownerKeys.size > 1 || (signedIn > 0 && !ownerKeys.has(
+        verifiedAccountKey(executor, ledger.loginState(poolLoginId(poolId, executor)).identity) ?? '',
+      )),
       probeMachineId,
     };
   }
@@ -1929,166 +1925,6 @@ export function createHttp(options: HttpOptions) {
       reading: machineQuotaReads.has(key), tried_at: quota?.at ?? null, failure: quota?.error ? `${machine}：${quota.error}` : null,
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
-  };
-  const normalizeResetSecond = (raw: string | null | undefined, now: number): string | null => {
-    if (typeof raw !== 'string' || raw.trim() === '') return null;
-    const ms = Date.parse(raw);
-    if (!Number.isFinite(ms) || ms <= 86_400_000 || ms <= now) return null;
-    return new Date(Math.floor(ms / 1000) * 1000).toISOString();
-  };
-  const isBalanceQuotaWindow = (win: string): boolean =>
-    win.startsWith('balance:')
-    || win.startsWith('bonus_balance:')
-    || win.startsWith('api_balance:')
-    || win.startsWith('gateway_');
-  const quotaCycleFingerprint = (
-    row: { login_id: string; executor: string },
-    now: number,
-    route: string,
-  ): { key: string; plan: string | null } | undefined => {
-    const state = ledger.loginState(row.login_id);
-    const usage = state.usage ?? [];
-    const sevenDay = usage.find((w) => w.window === 'seven_day' && !isBalanceQuotaWindow(w.window));
-    const fiveHour = usage.find((w) => w.window === 'five_hour' && !isBalanceQuotaWindow(w.window));
-    const reset7 = normalizeResetSecond(sevenDay?.resets_at, now);
-    const reset5 = normalizeResetSecond(fiveHour?.resets_at, now);
-    const anchor = reset7 ? `7d:${reset7}` : reset5 ? `5h:${reset5}` : null;
-    if (!anchor) return undefined;
-    const plan = state.identity.planLabel?.trim().toLowerCase() || null;
-    return { key: JSON.stringify([row.executor.toLowerCase(), route, anchor]), plan };
-  };
-  const groupLogins = <T extends { login_id: string; executor: string; machine: string | null; isPool?: boolean; identityMixed?: boolean; route?: string | null }>(rows: T[], now: number = (options.now ?? Date.now)()): T[][] => {
-    // Two-pass account grouping (decoupling Account identity from Machine / NodePool surfaces):
-    // Pass 1A (explicit verified identity — hard invariant: two distinct explicit identities NEVER merge):
-    //   Keep owner and tenant together. A masked label is never an identity.
-    // Pass 1B (route-only gateway grouping for other keyless/route-identified executors):
-    //   When organizationId, quotaOwner, and accountLabel are all absent on scoped (machine/pool) logins
-    //   but an explicit effective route exists (e.g. `lan-gw` vs `deepseek-official`), group by (executor, route).
-    // Pass 2 (rolling quota-cycle fingerprint bridge for OSes where local credentials are OS-keyring locked,
-    //   e.g. Windows agy DPAPI or offline nodes):
-    //   An unlabeled scoped login whose active rolling window (`seven_day` / `five_hour`) has the exact same
-    //   non-expired reset second + route + non-conflicting plan bridges into the uniquely matching account group.
-    //   Mixed-identity pools (`identityMixed: true`), unlabeled logins with `resets_at: null`, wallet-only balances,
-    //   or differing reset timestamps stay strictly separate.
-    const isScoped = (row: T): boolean => row.machine !== null || row.isPool === true;
-    const routeOfRow = (row: T): string => (row.route ?? ledger.loginState(row.login_id).identity.routeLabel)?.trim().toLowerCase() ?? '';
-    const explicitKey = (row: T): string | undefined => {
-      if (row.identityMixed) return undefined;
-      const identity = ledger.loginState(row.login_id).identity;
-      const route = routeOfRow(row);
-      const gateway = dshGroupKey(row.executor, row.login_id, identity, route);
-      if (gateway !== undefined) return gateway;
-      const keys = ownerKeysOf(row.executor, identity, route);
-      return keys.length ? JSON.stringify(keys) : undefined;
-    };
-    const explicitGroups = new Map<string, { rows: T[]; isExplicit: boolean; plans: Set<string>; fps: Set<string>; routes: Set<string> }>();
-    const routeOnlyScoped: T[] = [];
-    const unlabeledMachines: T[] = [];
-    const order: string[] = [];
-
-    const registerRow = (groupKey: string, row: T, isExplicit: boolean) => {
-      let bucket = explicitGroups.get(groupKey);
-      if (!bucket) {
-        bucket = { rows: [], isExplicit, plans: new Set(), fps: new Set(), routes: new Set() };
-        explicitGroups.set(groupKey, bucket);
-        order.push(groupKey);
-      }
-      bucket.rows.push(row);
-      const route = routeOfRow(row);
-      if (route) bucket.routes.add(`${row.executor.toLowerCase()}::${route}`);
-      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
-      if (fp) {
-        bucket.fps.add(fp.key);
-        if (fp.plan) bucket.plans.add(fp.plan);
-      } else {
-        const plan = ledger.loginState(row.login_id).identity.planLabel?.trim().toLowerCase();
-        if (plan) bucket.plans.add(plan);
-      }
-    };
-
-    for (const row of rows) {
-      const match = explicitKey(row);
-      if (match !== undefined) {
-        registerRow(match, row, true);
-      } else if (!isScoped(row) || row.identityMixed) {
-        registerRow(row.login_id, row, false);
-      } else if (routeOfRow(row)) {
-        routeOnlyScoped.push(row);
-      } else {
-        unlabeledMachines.push(row);
-      }
-    }
-
-    // Pass 2A (unique-route bridge for keyless/partial-quotaOwner gateway logins):
-    // If a scoped login carries an explicit route (e.g. `lan-gw`) without a quotaOwner/accountLabel,
-    // bridge it into the uniquely matching explicit (executor, route) group; if 2+ distinct explicit
-    // owners share that route (ambiguous), fail closed; if 0 explicit owners exist, group route peers together.
-    const routeOnlyByKey = new Map<string, string>();
-    for (const row of routeOnlyScoped) {
-      const routeKey = `${row.executor.toLowerCase()}::${routeOfRow(row)}`;
-      const matchingExplicit: string[] = [];
-      for (const [key, bucket] of explicitGroups) {
-        if (!bucket.isExplicit) continue;
-        if (bucket.routes.has(routeKey)) matchingExplicit.push(key);
-      }
-      if (matchingExplicit.length === 1) {
-        registerRow(matchingExplicit[0]!, row, true);
-        continue;
-      }
-      if (matchingExplicit.length > 1) {
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      const existingKey = routeOnlyByKey.get(routeKey);
-      if (existingKey) {
-        registerRow(existingKey, row, false);
-      } else {
-        routeOnlyByKey.set(routeKey, row.login_id);
-        registerRow(row.login_id, row, false);
-      }
-    }
-
-    const plansCompatible = (groupPlans: ReadonlySet<string>, candidatePlan: string | null): boolean => {
-      if (!candidatePlan || groupPlans.size === 0) return true;
-      return groupPlans.has(candidatePlan);
-    };
-
-    const unlabeledByFp = new Map<string, string>();
-    for (const row of unlabeledMachines) {
-      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
-      if (!fp) {
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      // Try bridging into a uniquely matching explicit account group first.
-      const matchingExplicit: string[] = [];
-      for (const [key, bucket] of explicitGroups) {
-        if (!bucket.isExplicit) continue;
-        if (bucket.fps.has(fp.key) && plansCompatible(bucket.plans, fp.plan)) {
-          matchingExplicit.push(key);
-        }
-      }
-      if (matchingExplicit.length === 1) {
-        registerRow(matchingExplicit[0]!, row, true);
-        continue;
-      }
-      if (matchingExplicit.length > 1) {
-        // Ambiguous: fail closed and keep independent.
-        registerRow(row.login_id, row, false);
-        continue;
-      }
-      // No explicit group matches: group unlabeled machine logins sharing the exact same (fp.key, plan).
-      const fpBucketKey = `${fp.key}::${fp.plan ?? ''}`;
-      const existingKey = unlabeledByFp.get(fpBucketKey);
-      if (existingKey) {
-        registerRow(existingKey, row, false);
-      } else {
-        unlabeledByFp.set(fpBucketKey, row.login_id);
-        registerRow(row.login_id, row, false);
-      }
-    }
-
-    return order.map((key) => explicitGroups.get(key)!.rows);
   };
   // Every login the page shows, already in its group. The rows are raw (one login each) so that
   // the page can merge them and a refresh can pick the one member to ask.
@@ -2172,7 +2008,9 @@ export function createHttp(options: HttpOptions) {
       });
     }
     const stripMeta = ({ isPool: _p, identityMixed: _m, route: _r, ...clean }: QuotaGroupItem): QuotaLogin => clean;
-    return groupLogins(rows, now).map((group) => {
+    const { groups, sharedUsage } = groupLogins(rows, id => ledger.loginState(id), now);
+    for (const row of rows) row.status.usage = sharedUsage.get(row.login_id) ?? row.status.usage;
+    return groups.map((group) => {
       // Order centralized accounts first, then permanent machine logins, then pool logins.
       const ordered = [...group].sort((a, b) => {
         const rank = (item: QuotaGroupItem) => (!item.isPool && item.machine === null ? 0 : !item.isPool ? 1 : 2);
@@ -2325,7 +2163,7 @@ export function createHttp(options: HttpOptions) {
     const accounts = allAccounts.map((account) => accountView(account, viewBatch));
     const loginAliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
     const loginTelemetry = typeof ledger.recentLoginTelemetry === 'function' ? ledger.recentLoginTelemetry() : {};
-    const loginGroups = groupLogins([
+    const { groups, verified, sharedUsage } = groupLogins([
       ...allAccounts.map((account) => ({
         login_id: account.id,
         executor: account.executor,
@@ -2349,7 +2187,8 @@ export function createHttp(options: HttpOptions) {
           route: quotaRouteOf(login, ledger.loginState(login.id)),
         };
       }),
-    ], now).map((group) => group.map((row) => row.login_id));
+    ], id => ledger.loginState(id), now);
+    const loginGroups = groups.map(group => group.map(row => row.login_id));
     // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
     // connection status, and configured machine-login status — zero per-machine `run` scans.
     const machineLoginsByMachine = new Map<string, Login[]>();
@@ -2397,7 +2236,7 @@ export function createHttp(options: HttpOptions) {
       accounts,
       machines: lightMachines,
       pool_logins: poolViews,
-      login_groups: loginGroups,
+      login_groups: loginGroups, verified, sharedUsage,
       login_aliases: loginAliases,
       login_telemetry: loginTelemetry,
       nowMs: now,
@@ -2559,7 +2398,7 @@ export function createHttp(options: HttpOptions) {
     return createEffectiveRouterReader({
       target: (project, lead, choice) => readRouter(project, lead, choice, true),
       project: ledger.getProject,
-      lead: ledger.findLead,
+      lead: ledger.findLeadRouting,
       globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
       toolCount: (projectId, leadId) => tools.namesFor?.({ projectId, leadId }, inventory).length ?? tools.names.length,
       placement: ledger.agentPlacement,
@@ -4027,28 +3866,14 @@ export function createHttp(options: HttpOptions) {
         skill_projection: nativeSkillCounts(options.nodes.reportedSkills?.(machine.id)?.native),
         // What version it runs and what it is doing about being behind this host (§1.4).
         // Null: a client too old to report it.
-        release: options.nodes.reportedRelease(machine.id),
+        release: options.nodes.reportedRelease(machine.id), release_check: followRelease.ticket(machine),
         capabilities: options.nodes.reportedCapabilities?.(machine.id) ?? null,
         isolation: options.nodes.reportedIsolation?.(machine.id) ?? null,
         isolation_trust: machine.externalIsolationTrust ?? null,
         auto_update: options.nodes.reportedAutoUpdate?.(machine.id) ?? null,
         service_manager: options.nodes.reportedServiceManager(machine.id),
         bounded_output:options.nodes.boundedOutput(machine.id)?1:null,
-        output: (() => {
-          const report = options.nodes.reportedOutput(machine.id);
-          if (!report) return null;
-          const unknown_sources = report.references.items.filter((ref) => {
-            try {
-              const runId = ref.run_dir.split('/')[3];
-              if (!runId) return true;
-              const run = ledger.runOutputCaptureMeta(runId);
-              return !run || run.source !== ref.source || run.node_id !== machine.nodeId || run.machine_id !== machine.id;
-            } catch {
-              return true;
-            }
-          }).length;
-          return { ...report, unknown_sources };
-        })(),
+        output: machineOutputView(ledger, machine, options.nodes.reportedOutput(machine.id), options.nodes.connected(machine.id)),
       },
     };
   };
@@ -4251,15 +4076,9 @@ export function createHttp(options: HttpOptions) {
     if (task.review_of_json !== null) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
-    // If this run is bound to an explicit repository source, decide strictly from THAT
-    // repository URL so a GitLab/non-GitHub repo in a mixed-source project never receives
-    // the host GitHub token (or feeds it to non-GitHub hosts via GIT_ASKPASS).
-    if (snapshot.source?.kind === 'repo') {
-      return strictGitHubRepo(snapshot.source.url) !== null;
-    }
-    return ledger.projectSources(task.project_id).some(
-      (source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null,
-    );
+    if (task.landing_json !== null) return landingNeedsGitHubToken(task, ledger.projectSources(task.project_id), snapshot.source);
+    if (snapshot.source?.kind === 'repo') return strictGitHubRepo(snapshot.source.url) !== null;
+    return ledger.projectSources(task.project_id).some((source) => source.kind === 'repo' && strictGitHubRepo(source.url) !== null);
   }
 
   function nodeFetchIssue(run: RunRow, machineId: string): string | null {
@@ -4632,17 +4451,10 @@ export function createHttp(options: HttpOptions) {
     const machine = options.machines.get(id);
     if (!machine) throw new HttpError(404, `机器不存在：${id}`);
     if (!options.nodes.send) throw new HttpError(503, '这个服务不支持远程移交 systemd 托管');
-    if (!options.nodes.connected(machine.id)) {
-      throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法移交 systemd 托管`);
-    }
-    if (machine.ephemeral) {
-      throw new HttpError(409, `机器 ${machine.id} 是临时节点，不支持移交常驻 systemd 托管`);
-    }
-    if (machine.transport === 'ssh_bridge') {
-      throw new HttpError(409, `机器 ${machine.id} 是 SSH 桥接节点，不支持移交本地 systemd 托管`);
-    }
-    const sm = options.nodes.reportedServiceManager(machine.id);
-    const nodeService = sm?.services.find((service) => service.role === 'node');
+    if (!options.nodes.connected(machine.id)) throw new HttpError(409, `机器 ${machine.id} 当前不在线，无法移交 systemd 托管`);
+    if (machine.ephemeral) throw new HttpError(409, `机器 ${machine.id} 是临时节点，不支持移交常驻 systemd 托管`);
+    if (machine.transport === 'ssh_bridge') throw new HttpError(409, `机器 ${machine.id} 是 SSH 桥接节点，不支持移交本地 systemd 托管`);
+    const nodeService = options.nodes.reportedServiceManager(machine.id)?.services.find((service) => service.role === 'node');
     if (!nodeService) {
       throw new HttpError(409, `机器 ${machine.id} 尚未上报节点系统服务状态，暂无法移交 systemd 托管`);
     }
@@ -5274,6 +5086,10 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { confirmed: true });
       },
     },
+    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response }) => {
+      const view = await backupSpace(options.releases.dataDir, options.settings.get('backup.dir'), options.releases.intent()?.handoff?.backup?.file);
+      sendJson(response, 200, view);
+    } },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },
     {
       method: 'GET', path: '/api/settings', outside: true,
@@ -5691,6 +5507,11 @@ export function createHttp(options: HttpOptions) {
     ...executorRepairRoutes(options, repairs, readJson),
     { method: 'DELETE', path: '/api/invites/:id', outside: true, handle: revokeInvite },
     { method: 'POST', path: '/api/machines/:id/check', outside: true, handle: ({ response, params }) => checkMachine(response, accountId(params[0]!)) },
+    { method: 'POST', path: '/api/machines/:id/follow-release', outside: true, handle: async ({ request, response, params }) => {
+      const body = await readJson(request);
+      requireSteady('立即跟版');
+      sendJson(response, 202, await followRelease.request(accountId(params[0]!), body));
+    } },
     { method: 'POST', path: '/api/machines/:id/handover-service', outside: true, handle: ({ response, params }) => handoverMachineService(response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/machines/:id', outside: true, handle: ({ request, response, params }) => putMachine(request, response, accountId(params[0]!)) },
     ...machineReplacementRoutes({ auth, deleteMachine, accountId, ledger, nodes: options.nodes, readJson, requireSteady, kickSession: () => session.kick(), publishChanged: () => stream.publish('changed', {}), configProposals: options.configProposals, revokeDesktopBindings: options.revokeDesktopBindings, desktopDevices: options.desktopDevices, onDeviceRevoked }),
@@ -5967,6 +5788,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => usage(response, url) },
+    { method: 'GET', path: '/api/usage/tasks', outside: true, handle: usageTasks },
     { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);

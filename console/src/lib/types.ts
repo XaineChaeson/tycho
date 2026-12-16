@@ -69,6 +69,7 @@ export interface ProjectFileSummary {
 export type DraftAttachment = ProjectFileSummary & { catalogId?: string };
 
 export interface Message {
+  attempt_seq?: number;
   router_receipt?: import('@shared/router-model.ts').RouterModelReceipt;
   id: string;
   direction: 'in' | 'out';
@@ -339,6 +340,8 @@ export interface Task extends TaskSourceView {
   // The login the Task is pinned to; null lets the service pick one of its project's.
   login_id?: string | null;
   login_name?: string | null;
+  output_target?: 'origin' | 'folder' | 'fixed' | 'auto';
+  output_restricted?: boolean;
   // Optional target machine pinned on the Task; null lets the service choose.
   machine_id?: string | null;
   pool_id?: string | null;

@@ -22,6 +22,7 @@
 // runs in. The address the owner gave it is what a `git@github.com:` source authenticates with —
 // an SSH key and a host key tycho never relaxes — so the token has nothing to say to it, and the
 // two must not be mixed.
+import { workspaceProblem } from './workspace-problem.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -996,7 +997,7 @@ export async function prepareRunSource(
       },
     );
   } catch (error) {
-    return (error as Error).message;
+    return workspaceProblem(error);
   }
   try {
     recordTaskWorkspace(box, spec, acquired);

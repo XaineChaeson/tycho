@@ -151,14 +151,17 @@ function drivers(locateCommand: () => string[], preview?: ReadonlyMap<string, Pr
     return { provider: dshProvider.route(provider), model, effort, image: selected.multimodal === true, patches: [patch.text] };
   }
   const transport = bridgeLead({
-    bridge, managedHomeTag: 'router', locateCommand,
+    bridge, managedHomeTag: 'router', locateCommand, replyMode: 'legacy',
     credentialEnvVar: () => variable,
     parseLine(line) {
       const events = parseLeadStreamJson(line);
       if (!events.some(event => event.kind === 'diagnostic' && event.level === 'fatal')) return events;
       const result = dshRecord(JSON.parse(line));
-      if (result.error_kind !== 'transient_network' || result.tool_activity !== false) return events;
-      return events.map(event => event.kind === 'diagnostic' ? { ...event, cause: 'network' as const } : event);
+      // The shared stream parser also recognizes prose. This bridge only trusts explicit evidence.
+      const cause = result.api_error_status === 401 || result.api_error_status === 403 ? 'auth'
+        : result.error_kind === 'quota' && typeof result.tool_activity === 'boolean' ? 'quota'
+        : result.error_kind === 'transient_network' && result.tool_activity === false ? 'network' : 'other';
+      return events.map(event => event.kind === 'diagnostic' ? { ...event, cause } : event);
     },
   }, input => {
     if (input.access !== 'readonly') throw new LeadRouteError('invalid_structure');
@@ -174,7 +177,12 @@ function drivers(locateCommand: () => string[], preview?: ReadonlyMap<string, Pr
   const lead = {
     ...transport,
     buildLaunch(input: LeadLaunchContext) {
+      const scope = input.tools;
+      if (!Array.isArray(scope)) throw new LeadRouteError('invalid_structure');
+      const tools = Object.freeze([...scope]);
+      if (!validTools(tools)) throw new LeadRouteError('invalid_structure');
       const plan = transport.buildLaunch(input);
+      plan.config = { ...plan.config, tools };
       plan.env[variable] = credential(input.token, !!preview);
       return plan;
     },
@@ -211,7 +219,8 @@ function extension(value: unknown) {
 
 export function dshLeadHandshake(init: unknown): boolean {
   const meta = extension(init);
-  return meta.version === 1 && meta.receipts === true;
+  const version = dshRecord(init).protocolVersion;
+  return (version === undefined || version === 1) && meta.version === 1 && meta.receipts === true;
 }
 
 export function dshSideAskReady(init: unknown, session: unknown): boolean {
@@ -219,12 +228,16 @@ export function dshSideAskReady(init: unknown, session: unknown): boolean {
   return dshLeadHandshake(init) && Array.isArray(tools) && tools.length === 0;
 }
 
+function validTools(names: readonly string[]) {
+  return names.length > 0 && new Set(names).size === names.length
+    && names.every(name => typeof name === 'string' && /^[a-zA-Z0-9_]+$/.test(name) && !name.startsWith('mcp__'));
+}
+
 export function dshLeadReady(init: unknown, session: unknown, requested: readonly string[]): boolean {
   const tools = extension(session).tools;
   return dshLeadHandshake(init)
     && Array.isArray(tools)
-    && requested.length > 0
-    && new Set(requested).size === requested.length
+    && validTools(requested)
     && new Set(tools).size === requested.length
     && tools.length === requested.length
     && requested.every(name => tools.includes('mcp__tycho__' + name));
@@ -233,24 +246,34 @@ export function dshLeadReady(init: unknown, session: unknown, requested: readonl
 // ACP updates can prove activity, but a missing update cannot prove inactivity.
 // A terminal update consumes the pairing even if the receipt is missing or invalid.
 export function dshTurnTools(requested: readonly string[]) {
-  const pending = new Map<string, boolean>();
+  const allowed = new Set(requested.map(name => 'mcp__tycho__' + name));
+  const pending = new Map<string, string | undefined>();
+  const confirmed = new Set<string>();
+  let rejected = false;
   let observed: true | undefined;
   return {
     get observed() { return observed; },
+    get rejected() { return rejected; },
+    deny() { observed = true; rejected = true; },
     observe(update: Record<string, unknown>): string | undefined {
       const { sessionUpdate, toolCallId, status, title } = update;
       if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return;
       observed = true;
-      if (typeof toolCallId !== 'string' || !toolCallId) return;
+      if (typeof toolCallId !== 'string' || !toolCallId.trim()) { rejected = true; return; }
       if (sessionUpdate === 'tool_call') {
-        pending.set(toolCallId, !pending.has(toolCallId) && requested.some(name => title === 'mcp__tycho__' + name));
+        if (typeof title !== 'string' || !allowed.has(title)) { rejected = true; return; }
+        pending.set(toolCallId, !pending.has(toolCallId) && status !== 'failed' && status !== 'completed' ? title : undefined);
         return;
       }
+      const name = pending.get(toolCallId);
+      if (title !== undefined && title !== name) { pending.set(toolCallId, undefined); return; }
       if (status !== 'completed' && status !== 'failed') return;
-      const matched = pending.get(toolCallId);
-      pending.set(toolCallId, false);
+      pending.set(toolCallId, undefined);
       const receipt = dshRecord(update._meta)[ROUTER_RECEIPT];
-      if (matched && status === 'completed' && typeof receipt === 'string' && /^[0-9A-Z]{26}$/.test(receipt)) return receipt;
+      if (rejected || !name || status !== 'completed' || typeof receipt !== 'string'
+        || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(receipt) || confirmed.has(receipt)) return;
+      confirmed.add(receipt);
+      return receipt;
     },
   };
 }
@@ -274,11 +297,12 @@ export function dshLeadFailure(error: unknown, observed?: true): LeadFailure {
     || status === 401 || status === 403) {
     return { is_error: true, result: 'dsh authentication required', api_error_status: status === 403 ? 403 : 401, ...activity };
   }
-  if ((code === 'QUOTA' || code === 'ACCOUNT_QUOTA') && typeof data.toolActivity === 'boolean') {
+  if ((code === 'QUOTA' || code === 'ACCOUNT_QUOTA') && (status === undefined || status === 402 || status === 429)
+      && typeof data.toolActivity === 'boolean') {
     return { is_error: true, result: 'dsh 额度已用完', error_kind: 'quota', ...activity };
   }
   if ((code === 'TRANSPORT' || code === 'TIMEOUT' || code === 'SERVER') && toolActivity === false &&
-      (status === undefined || (typeof status === 'number' && status >= 500 && status < 600))) {
+      (status === undefined || (typeof status === 'number' && Number.isInteger(status) && status >= 500 && status < 600))) {
     return { is_error: true, result: 'dsh 暂时连不上网关', error_kind: 'transient_network', ...activity };
   }
   if (code === 'RATE_LIMIT') return { is_error: true, result: 'dsh 暂时限流', ...activity };

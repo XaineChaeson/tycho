@@ -8,10 +8,11 @@ export interface MachineNode {
   isolation?: import('@shared/node-protocol.ts').NodeIsolationCapabilitiesReport | null;
   isolation_trust?: import('@shared/node-protocol.ts').ParsedNodeTrustRecord | null;
   auto_update?: boolean | null;
+  release_check?: string | null;
   capabilities?: NodeCapabilities | null;
   service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;
   bounded_output?:1|null;
-  output?:{capacity:OutputCapacity;unknown_sources?:number}|null;
+  output?:{capacity:OutputCapacity;invalidFile?:string;problems?:import('@shared/storage-space.ts').SpaceProblem[];unknown_sources?:number}|null;
   node_id: string;
   platform: string | null;
   joined_at: string | null;
@@ -37,5 +38,5 @@ export interface MachineNode {
 export interface NodeRelease {
   version: string;
   at: string;
-  upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string };
+  upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string; sample?: import('@shared/node-protocol.ts').NodeDrainSample };
 }

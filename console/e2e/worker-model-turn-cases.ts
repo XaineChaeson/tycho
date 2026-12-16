@@ -65,12 +65,12 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await page.getByRole('button', { name: '进入', exact: true }).click();
     await page.waitForSelector('[data-ui="v1"]');
 
-    const taskUrl = (id: string) => `${stage.url}/#/agents/${encodeURIComponent(stage.projectId)}/work?task=${encodeURIComponent(id)}&tab=live`;
+    const taskUrl = (id: string) => `${stage.url}/#/agents/${encodeURIComponent(stage.projectId)}/work?view=list&task=${encodeURIComponent(id)}&tab=live`;
     const inspector = page.locator('[data-slot="v1-work-inspector"]');
     const picker = inspector.locator('button[aria-label^="选择执行器和模型"]');
     const composer = inspector.locator('textarea');
 
-    // 1. W0 queued task: selecting model-B/medium explicitly shows queued round stays default, and keeps typed draft.
+    // Changing the next input alone must leave the queued round at its default.
     await page.goto(taskUrl(stage.w0TaskId));
     await expect(picker).toContainText('下一条补充');
     await expect(picker).toContainText('沿用默认');
@@ -84,6 +84,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await expect(page.getByText(/仅改选不会改动已排队轮次；当前轮次尚无补充输入，若在启动前发送首条补充，将按新选择执行/)).toBeVisible();
     await expect(page.locator('[data-slot="worker-effect-summary"]')).toContainText('沿用默认（未发补充前）');
     await page.getByRole('button', { name: 'model-B', exact: true }).click();
+    await page.getByRole('button', { name: '默认强度', exact: true }).click();
 
     await expect(picker).toContainText('claude · model-B');
     const w0Effect = inspector.locator('[data-slot="worker-round-effect"]');
@@ -92,6 +93,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
 
     // Keyboard Esc returns focus to trigger without clearing draft.
     await picker.click();
+    await expect(page.getByRole('button', { name: 'model-B', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Escape');
     await expect(picker).toBeFocused();
     await expect(composer).toHaveValue(w0Draft);
@@ -102,6 +104,7 @@ test('Worker model picker shows effective turn, preserves draft/focus, labels qu
     await expect(inspector.locator('[data-slot="queued-input-model"]').first()).toHaveText('claude · model-B');
     await picker.click();
     await page.getByRole('button', { name: 'model-A', exact: true }).click();
+    await page.getByRole('button', { name: '默认强度', exact: true }).click();
     await expect(w0Effect).toContainText('队头输入：claude · model-B（不受此项影响）');
 
     // Re-type draft on W0 for rapid-switch verification below.
