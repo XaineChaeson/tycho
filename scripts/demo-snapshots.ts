@@ -1,8 +1,27 @@
 import { USAGE_TASK_PAGE_SIZE, type UsageTaskPage } from '../shared/usage.ts';
 import assert from 'node:assert/strict';
 import { localizeDemoLabels } from './demo-labels.ts';
+import { DEFAULT_OUTPUT_POLICY } from '../node/capture.ts';
+import { cost } from '../node/output-files.ts';
+import { spaceProblems } from '../service/node-space.ts';
+import type { OutputCapacity } from '../shared/node-output.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { ProjectKnowledgeAccess } from '../shared/collaboration.ts';
+
+function demoOutput(id: string, at: number) {
+  const mib = 1024 ** 2;
+  const { raw_bytes, result_bytes, store_bytes } = DEFAULT_OUTPUT_POLICY;
+  const per_run = cost(raw_bytes, result_bytes);
+  const free_bytes = (id === 'macbook-pro' ? 28 : 752) * mib;
+  const external_bytes = 16 * mib;
+  const capacity: OutputCapacity = {
+    limit_bytes: store_bytes, free_bytes, external_bytes, used_bytes: 178 * mib,
+    reserved_bytes: store_bytes - external_bytes - free_bytes, available_runs: Math.floor(free_bytes / per_run),
+    space: { at, per_run, volumes: [{ roles: ['data', 'output', 'tasks'], reserved: 16 * mib,
+      available: id === 'linux-gpu-01' ? 68 * mib : 28 * 1024 * mib, inodes: 38697 }] },
+  };
+  return { capacity, problems: spaceProblems(true, capacity, at), unknown_sources: 0 };
+}
 
 export async function completeDemoSnapshots(seedMap: Record<string, unknown>, apiGet: (path: string, required: boolean) => Promise<unknown>,
   projects: string[], requestId: string, vaultId: string, version: string, lang: 'en' | 'zh') {
@@ -118,6 +137,8 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
           connected: true,
           last_seen_at: now,
           protocol: NODE_PROTOCOL,
+          bounded_output: 1,
+          output: demoOutput(id, Date.parse(now)),
           release: { version: version, at: now, upgrade: null },
           auto_update: true,
           capabilities: { lead_turns: true, independent_review: true, github_https_fetch: true },

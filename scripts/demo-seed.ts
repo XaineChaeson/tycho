@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDemoWikiRepo, createPersonalDemoWiki } from './demo-wiki.ts';
+import type { BackupSpace } from '../shared/storage-space.ts';
 import type { NodeExecutorReport } from '../shared/node-protocol.ts';
 import { USAGE_TASK_PAGE_SIZE } from '../shared/usage.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
@@ -212,6 +213,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
         text: s('昨天散步了半小时。', 'Yesterday I walked for half an hour.'),
       });
       ledger.takeNextTurn(p3);
+      // Reopening the old topic must show one confirmed answer under the same reply key.
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。', 'You walked for half an hour yesterday.') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: false,
+        text: s('昨天散步了半小时。已记入', 'You walked for half an hour yesterday. I added it') });
+      ledger.writeOutbound({ channel: 'console', replyTo: yesterday.id, final: true,
+        text: s('昨天散步了半小时。已记入本周的活动记录。', 'You walked for half an hour yesterday. I added it to your weekly activity log.') });
       ledger.finishMessage(yesterday.id, 'processed');
       ledger.newTopic(p3, USER);
       const wellnessMsg = ledger.receiveMessage({
@@ -855,6 +863,12 @@ status: draft
       }
     }
 
+    // Disk facts belong to the scene, never to the machine building the site.
+    seedMap['/api/backup/space'] = {
+      at: Date.now(), volumes: [{ roles: ['ledger', 'upgrade'], available: 8 * 1024 ** 3, reserved: 512 * 1024 ** 2, inodes: null }],
+      counts: { daily: 0, upgrade: 2, migration: 1, rollback: 0 },
+      allocated: 768 * 1024 ** 2, shared: 1, incomplete: false, rollback: 'unknown', reclaimable: null,
+    } satisfies BackupSpace;
     await completeDemoSnapshots(seedMap, apiGet, [p1, p2, p3], reqMsg.id, demoVault.id, RELEASE_VERSION, lang);
     // Sample options come from the demo login. Never infer confirmation or billing capability.
     const models=Object.values(secondaryLogin.tiers).flatMap(tier=>{

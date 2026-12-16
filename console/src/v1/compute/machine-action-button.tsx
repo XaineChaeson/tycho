@@ -1,4 +1,4 @@
-import { useComputeCopy } from './copy';
+import { MachineSpace } from '../storage-space';
 import { AlertTriangle, LockKeyhole } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Link } from 'react-router';
@@ -16,20 +16,9 @@ function MachineTasksLink({ machine }: { machine: Machine }) {
 }
 
 export function MachineOutputDetails({ machine }: { machine: Machine }) {
-  const { t, locale } = useI18n();
   const copy = useConsoleCopy();
-  const capacity = machine.node.output?.capacity;
   if (!machine.node.output?.unknown_sources) return null;
-  const number = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
-  const mib = (bytes: number) => number.format(bytes / (1024 * 1024));
-  return <div className="grid gap-1 text-xs text-[var(--fg-secondary)]">
-    {capacity && <p>{t('mach.output.capacity', {
-      used: mib(capacity.used_bytes), reserved: mib(capacity.reserved_bytes), external: mib(capacity.external_bytes),
-      limit: mib(capacity.limit_bytes), available: capacity.available_runs, unknown: '',
-      other: capacity.other_node_reserved_bytes ? t('mach.output.otherReserved', { mib: mib(capacity.other_node_reserved_bytes) }) : '',
-    })}</p>}
-    <p>{copy('machine.checkOutputSource')}</p>
-  </div>;
+  return <p className="text-xs text-[var(--fg-secondary)]">{copy('machine.checkOutputSource')}</p>;
 }
 
 export function MachineOutputNotice({ machine, onInspect, expanded, panelId }: {
@@ -37,11 +26,7 @@ export function MachineOutputNotice({ machine, onInspect, expanded, panelId }: {
 }) {
   const { t } = useI18n();
   const count = machine.node.output?.unknown_sources ?? 0;
-  const copy = useComputeCopy();
-  const capacity = machine.node.output?.capacity;
-  const warning = (capacity?.issue || capacity?.available_runs === 0) ? <p role="status" className="col-span-full text-xs text-[var(--state-waiting)]">
-    {copy('compute.workspace.capacity')} {capacity.issue && humanizeDisplayPath(capacity.issue)}
-  </p> : null;
+  const warning = <MachineSpace node={machine.node} />;
   if (count <= 0) return warning;
   const label = <><AlertTriangle className="size-3.5 text-[var(--state-waiting)]" aria-hidden="true" />
     {t('mach.output.unverified', { count })}</>;

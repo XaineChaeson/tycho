@@ -333,6 +333,7 @@ test('mixed-batch origin (external > owner > internal), cross-project external r
   const fakeNodes = {
     connected: (id: string) => id === machine.id,
     supportsLeadTurns: (id: string) => id === machine.id,
+    reportedCapabilities: () => ({ phased_reply: 1 }),
     send: async (_machineId: string, command: any) => {
       if (command.kind === 'lead_turn_start') {
         const cred = remote.credentialForTurn(command.turn_id, machine.id)!;

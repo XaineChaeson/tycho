@@ -303,6 +303,12 @@ export default function activateDemo(INITIAL, locale) {
       try { body = JSON.parse(init.body); } catch {}
     }
 
+    if (parsed.pathname === '/api/backup/space') {
+      const view = db[pathWithQuery];
+      if (method !== 'GET' || parsed.search || view?.reclaimable !== null) return unsupported();
+      return jsonRes(deepClone(view));
+    }
+
     if (method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
       if (body.value !== 'en' && body.value !== 'zh-CN') return unsupported();
       const target = body.value === 'en' ? 'en' : 'zh';
@@ -657,6 +663,15 @@ export default function activateDemo(INITIAL, locale) {
 
     // Query parameters are part of the lookup key. An uncaptured variant must fail closed.
     if (method === 'GET') {
+      if (parsed.pathname === '/api/approvals' && parsed.search) {
+        const query = parsed.searchParams;
+        const state = query.get('state');
+        if (!['open', 'answered', 'closed'].includes(state) || !query.has('project_id') || !query.has('lead_id')
+          || [...query.keys()].some(key => !['project_id', 'lead_id', 'state', 'order'].includes(key))) return unsupported();
+        const approvals = db['/api/approvals'].approvals.filter(card => card.project_id === query.get('project_id')
+          && (card.lead_id ?? 'root') === query.get('lead_id') && card.state === state);
+        return jsonRes({ approvals, has_more: false, next_cursor: null });
+      }
       if (parsed.pathname === '/api/wiki/search') {
         if ([...parsed.searchParams.keys()].some(key => !['q', 'vault_id', 'limit'].includes(key))) return unsupported();
         const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();

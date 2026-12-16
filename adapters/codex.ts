@@ -474,6 +474,7 @@ export const codexAdapter: Adapter = {
   lead: bridgeLead({
     managedHomeTag: 'codex', bridge: 'router-codex.ts',
     locateCommand: () => [codexAdapter.probe!.command],
+    replyMode: 'phased',
     parseLine: parseLeadStreamJson,
   }, ({ env, token }) => codexRouterEnv(env, token)),
   upstreamNpmPackage: '@openai/codex',

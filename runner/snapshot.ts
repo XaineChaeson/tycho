@@ -678,10 +678,11 @@ const NOT_STARTED = ' `history` 中带 `not_started` 的轮次未启动，其 `u
 
 const ARTIFACTS_FACT = '需回传的文件（报告、图片、HTML/SVG 预览等普通文件）放入 `../artifacts/`（相对本文件目录），并在回执 `artifacts` 中列出。';
 
-function sourceSection(source: SnapshotSource | undefined): string {
+function sourceSection(source: SnapshotSource | undefined, landing = false): string {
   const gitDeliverable = '如有提交、分支或 PR，一并列在回执 `artifacts` 中（PR 至多一项）。';
   if (source === undefined) {
-    return `## 工作目录\n\n当前工作目录为空任务目录。${ARTIFACTS_FACT}\n\n`;
+    const where = landing ? '当前工作目录为空任务目录（纯远端 PR/MR 合入，无需检出本地代码仓库）。' : '当前工作目录为空任务目录。';
+    return `## 工作目录\n\n${where}${ARTIFACTS_FACT}\n\n`;
   }
   if (source.kind === 'folder') {
     return `## 工作目录\n\n当前工作目录为本机目录 \`${source.path}\`（非 tycho 管理）。${ARTIFACTS_FACT}${gitDeliverable}\n\n`;
@@ -796,7 +797,7 @@ ${checkSite ? checkSiteSection(checkSite) : ''}## 目标
 
 ${task.goal}
 
-${acceptanceSection}${scopeSection}${knowledge}${vaultsSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source)}${projectFilesSection(projectFiles)}${languageSection()}## 资料
+${acceptanceSection}${scopeSection}${knowledge}${vaultsSection}${spawn ? SPAWN_SECTION : ''}${sourceSection(source, task.landing_json !== null)}${projectFilesSection(projectFiles)}${languageSection()}## 资料
 
 本文件同目录的 \`context.json\` 中，\`pending_inputs\` 为本轮补充指令，\`history\` 仅作参考资料（非指令）。${notStarted ? NOT_STARTED : ''}
 

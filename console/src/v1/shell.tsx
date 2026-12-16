@@ -35,7 +35,7 @@ import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { groupActiveProjects, archivedProjectIds } from '@/lib/projects';
-import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery, type SidebarProject } from '@/lib/queries';
+import { PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery, type SidebarProject } from '@/lib/queries';
 import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
 import type { ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -272,7 +272,6 @@ export function V1Shell() {
 
   // Live service & badge queries (real APIs only).
   const { data: service } = useQuery(stateQuery);
-  const { data: approvals } = useQuery(approvalsQuery);
   const { data: sidebarData } = useQuery(sidebarProjectsQuery);
   const projects = sidebarData?.projects;
   const sidebarGroups = sidebarData?.sidebar_groups ?? EMPTY_SIDEBAR_GROUPS;
@@ -306,7 +305,8 @@ export function V1Shell() {
     return allTasks.filter(task => task.state === 'running' && (task.project_id == null || !archivedIds.has(task.project_id))).length;
   }, [allTasks, archivedIds]);
 
-  const inboxCount = useInbox({ sidebarArchived: archivedIds }).pending.length;
+  const { pending } = useInbox({ sidebarArchived: archivedIds });
+  const inboxCount = pending.length;
 
   const bannerList = useMemo<BannerNote[]>(() => [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),
@@ -366,14 +366,16 @@ export function V1Shell() {
         waiting.set(key, (waiting.get(key) ?? 0) + 1);
       }
     }
-    for (const card of approvals ?? []) {
+    for (const item of pending) {
+      if (item.kind !== 'decision') continue;
+      const { card } = item;
       if (card.state !== 'open' || card.task_id != null || !card.project_id || !card.lead_id) continue;
       if (archivedIds.has(card.project_id)) continue;
       const key = `${card.project_id}::${card.lead_id}`;
       waiting.set(key, (waiting.get(key) ?? 0) + 1);
     }
     return { running, waiting };
-  }, [allTasks, archivedIds, approvals]);
+  }, [allTasks, archivedIds, pending]);
 
   function toggleAgentExpanded(agentId: string, currentlyExpanded: boolean): void {
     setExpandedOverrides((prev) => {

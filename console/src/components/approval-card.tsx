@@ -3,7 +3,7 @@
 // Picking only marks the choice; nothing is sent until submit or override confirm.
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ArrowRight, Bot, Check, CheckCheck, Clock, ExternalLink, Pencil, RotateCcw, Sparkles } from 'lucide-react';
-import { useContext, useState, useSyncExternalStore } from 'react';
+import { useContext, useState } from 'react';
 import { Link } from 'react-router';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
 import { decisionAttribution, isTerminalTaskState, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
@@ -18,6 +18,8 @@ import { LiveContext } from '@/lib/live-context';
 import { approvalsQuery, overviewQuery, taskQuery } from '@/lib/queries';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { Approval, Overview, Question, TaskPage } from '@/lib/types';
+import { beginCardSubmit as beginSubmit, endCardSubmit as endSubmit, useCardSubmitting as useSubmitting } from '@/lib/decision-submit';
+import { updateChatApprovals, isAccessDenied } from '@/lib/chat-approvals';
 import { cn } from '@/lib/utils';
 import { humanizeDisplayPath } from '@/v1/primitives';
 import { useActionCardCopy } from './action-card-copy';
@@ -46,31 +48,6 @@ export function formatAutoProceedRemaining(autoProceedAt: string | null | undefi
 // Draft answers persist across route navigation while the console tab remains open.
 const drafts = new Map<string, Draft>();
 
-// One POST per decision at a time across concurrent mounts of the same card.
-const submitting = new Set<string>();
-const submittingListeners = new Set<() => void>();
-
-function subscribeSubmitting(listener: () => void): () => void {
-  submittingListeners.add(listener);
-  return () => { submittingListeners.delete(listener); };
-}
-
-function beginSubmit(approvalId: string): boolean {
-  if (submitting.has(approvalId)) return false;
-  submitting.add(approvalId);
-  for (const listener of submittingListeners) listener();
-  return true;
-}
-
-function endSubmit(approvalId: string): void {
-  if (!submitting.delete(approvalId)) return;
-  for (const listener of submittingListeners) listener();
-}
-
-function useSubmitting(approvalId: string): boolean {
-  return useSyncExternalStore(subscribeSubmitting, () => submitting.has(approvalId));
-}
-
 function mergeApproval(card: Approval, response: unknown): Approval {
   const given = (response as { approval?: unknown } | null | undefined)?.approval;
   if (given !== null && typeof given === 'object' && (given as { id?: unknown }).id === card.id) {
@@ -80,6 +57,15 @@ function mergeApproval(card: Approval, response: unknown): Approval {
 }
 
 function confirmInCaches(client: QueryClient, answered: Approval): void {
+  // A global read can also have captured the old form before the write committed.
+  for (const queryKey of [approvalsQuery.queryKey, overviewQuery.queryKey]) {
+    const filter = { queryKey, exact: true };
+    if (client.isFetching(filter)) {
+      void client.cancelQueries(filter);
+      void client.invalidateQueries(filter);
+    }
+  }
+  updateChatApprovals(client, answered);
   const open = answered.state === 'open';
   client.setQueryData<Approval[]>(approvalsQuery.queryKey, (cards) =>
     (cards === undefined ? cards : cards.map((card) => (card.id === answered.id ? { ...card, ...answered } : card))));
@@ -252,8 +238,14 @@ export function ApprovalCard({
     void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
   }
 
-  function calibrate(): void {
-    void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
+  async function handleFailure(error: unknown, reconcileConflict = false) {
+    if (isAbortError(error)) return;
+    setFailure(messageOf(error));
+    if (isAccessDenied(error)) {
+      updateChatApprovals(client, card, true);
+    } else if (reconcileConflict && error instanceof ApiError && error.status === 409) {
+      await invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {});
+    }
   }
 
   function confirm(settled: Approval, response: unknown): void {
@@ -287,9 +279,7 @@ export function ApprovalCard({
         decided_at: new Date().toISOString(),
       }, response);
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
-      if (error instanceof ApiError && error.status === 409) calibrate();
+      await handleFailure(error, true);
     } finally {
       endSubmit(card.id);
     }
@@ -302,8 +292,7 @@ export function ApprovalCard({
       const response = await post(`/api/approvals/${card.id}/review`, {});
       confirm({ ...card, reviewed_at: new Date().toISOString(), reviewed_by: 'console' }, response);
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
+      await handleFailure(error);
     } finally {
       endSubmit(card.id);
     }
@@ -364,9 +353,7 @@ export function ApprovalCard({
         reviewed_by: 'console',
       }, response);
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
-      if (error instanceof ApiError && error.status === 409) calibrate();
+      await handleFailure(error, true);
     } finally {
       endSubmit(card.id);
     }
@@ -379,8 +366,7 @@ export function ApprovalCard({
       const response = await post(`/api/approvals/${card.id}/close`, {});
       confirm({ ...card, state: 'closed', decided_at: new Date().toISOString() }, response);
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
+      await handleFailure(error, true);
     } finally {
       endSubmit(card.id);
     }
@@ -396,8 +382,7 @@ export function ApprovalCard({
       onActionComplete?.(card.id);
       reconcile();
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
+      await handleFailure(error);
     } finally {
       endSubmit(card.id);
     }
@@ -419,8 +404,7 @@ export function ApprovalCard({
       setDirectNote('');
       confirm({ ...card, state: 'closed', decided_at: new Date().toISOString() }, response);
     } catch (error) {
-      if (isAbortError(error)) return;
-      setFailure(messageOf(error));
+      await handleFailure(error);
     } finally {
       endSubmit(card.id);
     }
@@ -430,7 +414,7 @@ export function ApprovalCard({
   const titleHref = card.task_id
     ? `/dispatch?task=${encodeURIComponent(card.task_id)}`
     : card.project_id
-      ? `/agents/${encodeURIComponent(card.project_id)}/chat`
+      ? `/agents/${encodeURIComponent(card.project_id)}/chat` + (card.lead_id ? '?lead=' + encodeURIComponent(card.lead_id) : '')
       : null;
 
   const statusText = open
@@ -601,8 +585,8 @@ export function ApprovalCard({
   }
 
   const titleNode = titleHref ? (
-    <Link to={titleHref} className="text-inherit no-underline hover:text-[var(--accent)] hover:underline">
-      {headerTitle}
+    <Link to={titleHref} className="inline-flex min-w-10 max-w-full items-center wrap-anywhere text-inherit no-underline hover:text-[var(--accent)] hover:underline max-sm:min-h-10 pointer-coarse:min-h-10">
+      <span className="min-w-0 wrap-anywhere">{headerTitle}</span>
     </Link>
   ) : headerTitle;
 

@@ -23,6 +23,7 @@ export interface LeadLaunchContext {
 }
 
 export interface LeadDriver {
+  replyMode: 'phased' | 'legacy';
   locateCommand(): string[];
   managedHomeTag?: string;
   bridge?: string;

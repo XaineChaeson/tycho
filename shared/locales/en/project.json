@@ -1094,7 +1094,7 @@
   "chat.taskResumeOverrideQueued": "Override queued inputs & resume",
   "chat.empty": "No combination available. Check logins and machine reports.",
   "chat.reset": "Follow default",
-  "chat.history": "Topic history",
+  "chat.history": "Chat history",
   "chat.view": "View topic",
   "chat.linked": "Linked",
   "chat.early": "Earlier records",

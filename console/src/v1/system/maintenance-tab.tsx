@@ -1,3 +1,4 @@
+import { BackupPreview } from '../storage-space';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DatabaseBackup, Download, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
@@ -236,6 +237,7 @@ export function SystemMaintenanceTab() {
             </V1Button>
           </div>
 
+          <BackupPreview />
           {(stateError || overviewError) && <p role="alert">{messageOf(stateError || overviewError)}</p>}
           {settingsError && <p role="alert">{messageOf(settingsError)}</p>}
           {backupSetting && <details key={params.get('setting')} open={params.get('setting') === 'backup.dir'} data-dirty={backupDirty ? 'true' : undefined} className="text-xs">

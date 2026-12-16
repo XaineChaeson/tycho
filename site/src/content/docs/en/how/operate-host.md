@@ -73,6 +73,12 @@ In Notifications choose start, end and UTC offset. A window such as 23:00–08:0
 
 ## Take the complete backup
 
+In System → Updates & backups, select **Check backup space** for a read-only view of volumes and ledger copies. Each volume and hard-linked file is counted once. Keep the newest daily backup, all daily backups on or after the retention cutoff date and the three most recent pre-upgrade copies. Older copies are only candidates for removal. The preview grants no permission to delete them. Keep copies if recovery or delivery evidence is missing. Do not subtract potential savings from the space required for an upgrade. Preserve migration safeguards, handoff references, unique data and dependent snapshot objects.
+
+The offline demo lists two pre-upgrade copies and one migration safeguard. Without a confirmed rollback set, the amount you can reclaim stays unknown.
+
+Only allocated space for identified ledger files is included. Manual recovery points and other dependencies may be missing. Without proof of an independent restorable copy, reclaimable space remains unknown. Check permissions, mounts and installation records, then select **Check again**.
+
 In Updates & backups check the last successful backup and its location. Copy the entire dated directory with ledger.db, backup.json, snapshot-objects and any Wiki bundles. Keep secrets separately using your normal secure backup procedure. Test the copy in an isolated data directory.
 
 <span id="step-restore"></span>

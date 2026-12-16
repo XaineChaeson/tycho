@@ -529,3 +529,28 @@ test('the last batch reply takes the trajectory of the head even across a page b
   });
   expect(items.find((item) => item.kind === 'reply')).toMatchObject({ turnMessageId: 'm1', steps });
 });
+
+test('duplicate reply:<turn> rows in the same scope collapse to final=1 (or latest draft) without crossing lead scopes', () => {
+  const scopeA = { project_id: 'p1', segment_id: 's1', lead_id: null };
+  const scopeB = { project_id: 'p1', segment_id: 's1', lead_id: 'lead-2' };
+  const settled = items([
+    inbound('m1', '问', { ...scopeA, state: 'processed' }),
+    { ...reply('01A', 'm1', '旧草稿', 0), ...scopeA },
+    { ...reply('01B', 'm1', '正式定稿', 1), ...scopeA },
+  ]);
+  expect(shape(settled)).toEqual([['mine', '问'], ['reply', '正式定稿']]);
+
+  const twoDrafts = items([
+    inbound('m2', '问二', { ...scopeA, state: 'processing' }),
+    { ...reply('02A', 'm2', '第一次尝试草稿', 0), ...scopeA },
+    { ...reply('02B', 'm2', '第二次尝试草稿', 0), ...scopeA },
+  ]);
+  expect(shape(twoDrafts)).toEqual([['mine', '问二'], ['reply', '第二次尝试草稿']]);
+
+  // Distinct lead scopes keep their own rows intact.
+  const distinct = items([
+    { ...reply('03A', 'shared', '总控答复', 1), ...scopeA },
+    { ...reply('03B', 'shared', '分管答复', 1), ...scopeB },
+  ]);
+  expect(shape(distinct)).toEqual([['reply', '总控答复'], ['reply', '分管答复']]);
+});
