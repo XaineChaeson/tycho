@@ -7121,9 +7121,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         requireMachine(task, held, machine.id);
         requireOriginDispatch(db, task, machine, api, fields.isMachineConnected);
         if (machine.drainAt !== undefined || machine.evidenceAt !== undefined || !computeAcceptsDispatch(machine)) throw new InputError('机器已停止接收派发');
-        if (fields.loginVersion !== undefined && api.loginConfigVersion(loginId) !== fields.loginVersion) {
-          throw new InputError('登录或凭据在准备快照期间更新');
-        }
+        if (fields.loginVersion !== undefined && api.loginConfigVersion(loginId) !== fields.loginVersion) throw new InputError('登录或凭据在准备快照期间更新');
         const failover = api.earlyFailoverPlacement(task);
         if (fields.failoverOf !== failover?.runId || (failover &&
           (!failover.loginIds.includes(loginId) || failover.poolId !== (machine.poolId ?? null) || failover.excludeMachineUids?.includes(machine.uid!) || fields.snapshot.session_ref !== undefined))) {
@@ -10163,6 +10161,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     upsertAndBindDesktopClient: desktop.upsertAndBindDesktopClient,
     updateDesktopClient: desktop.updateDesktopClient,
     revokeDesktopClient: desktop.revokeDesktopClient,
+    // The update channel checks connectivity separately, including immediately before delivery.
+    requireRepairOrigin: (task: TaskRow, machine: MachineRecord): void =>
+      requireOriginDispatch(db, task, machine, api, id => id === machine.id),
     readMessageOrigins: desktop.readMessageOrigins,
     readTaskInputOrigins: desktop.readTaskInputOrigins,
 

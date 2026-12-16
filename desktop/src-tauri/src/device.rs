@@ -122,6 +122,8 @@ pub struct HostBoundDevice {
     pub machine_id: Option<String>,
     #[serde(default)]
     pub execution_state: Option<String>,
+    #[serde(default)]
+    pub candidate_state: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -724,7 +726,7 @@ fn probe_machine_id() -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = hidden_probe_command("ioreg")
+        if let Ok(output) = hidden_probe_command("/usr/sbin/ioreg")
             .args(["-rd1", "-c", "IOPlatformExpertDevice"])
             .output()
         {
@@ -903,31 +905,74 @@ pub fn find_managed_local_node(base_data_dir: &Path, raw_origin: &str) -> Option
     None
 }
 
-/// Checks whether this machine already has a joined, non-left Tycho node identity for `origin`:
-/// first checks Desktop's isolated per-Host directory, then falls back to read-only discovery
-/// of an existing standalone CLI node in `<baseDataDir>/nodes/<machineScope>/*`.
-pub fn find_existing_local_node(base_data_dir: &Path, raw_origin: &str) -> Option<LocalExistingNode> {
-    if let Some(managed) = find_managed_local_node(base_data_dir, raw_origin) {
-        return Some(managed);
+// Keep the old Desktop root for managed nodes. CLI defaults to ~/.tycho/host.
+// An explicit data root must never fall through to a different user's default profile.
+pub fn discover_local_node(base: &Path, raw: &str) -> Result<Option<LocalExistingNode>, &'static str> {
+    let origin = canonical_origin(raw).map_err(|_| "error")?;
+    let mut roots = vec![base.to_owned()];
+    if base == desktop_home_dir() && std::env::var_os("TYCHO_DATA").filter(|v| !v.is_empty()).is_none() {
+        roots.push(base.join("host"));
     }
-    let target_origin = canonical_origin(raw_origin).ok()?;
-    let scope_dir = machine_scope_dir(base_data_dir);
-    let entries = fs::read_dir(&scope_dir).ok()?;
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
+    discover_in_roots(base, &origin, roots)
+}
+
+fn discover_in_roots(base: &Path, origin: &str, roots: Vec<PathBuf>) -> Result<Option<LocalExistingNode>, &'static str> {
+    let managed = desktop_node_data_dir(base, origin).map_err(|_| "error")?;
+    let mut candidate = None;
+    let mut foreign = false;
+    let scope = local_machine_scope_name();
+    for root in roots.into_iter().chain([managed.clone()]) {
+        let external = root != managed;
+        let dir = root.join("nodes").join(&scope);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("error"),
         };
-        if let Some(found) = read_valid_node_in_dir(
-            &entry.path(),
-            &name,
-            &target_origin,
-            base_data_dir.to_path_buf(),
-            true,
-        ) {
-            return Some(found);
+        for entry in entries {
+            let entry = entry.map_err(|_| "error")?;
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !is_valid_hex(&id, 32) { continue; }
+            let at = entry.path();
+            if !entry.file_type().map_err(|_| "error")?.is_dir() { return Err("error"); }
+            if at.join("left").try_exists().map_err(|_| "error")? { continue; }
+            if !at.join("host").try_exists().map_err(|_| "error")? {
+                if at.join("token").try_exists().map_err(|_| "error")? { return Err("error"); }
+                if external && at.join("join.json").try_exists().map_err(|_| "error")? { return Err("pending_cli"); }
+                continue;
+            }
+            let host = fs::read_to_string(at.join("host")).map_err(|_| "error")?;
+            if canonical_origin(&host).map_err(|_| "error")? != origin {
+                foreign = true;
+                continue;
+            }
+            for file in ["host", "id", "token"] {
+                let meta = fs::symlink_metadata(at.join(file)).map_err(|_| "error")?;
+                if !meta.is_file() || meta.len() > 4096 { return Err("error"); }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    extern "C" { fn geteuid() -> u32; }
+                    // SAFETY: geteuid has no preconditions and returns the effective process owner.
+                    if meta.uid() != unsafe { geteuid() } { return Err("error"); }
+                }
+            }
+            let node = read_valid_node_in_dir(&at, &id, origin, root.clone(), external).ok_or("error")?;
+            if candidate.replace(node).is_some() { return Err("ambiguous"); }
         }
     }
-    None
+    if candidate.is_none() && foreign { return Err("other_host"); }
+    Ok(candidate)
+}
+
+pub fn find_existing_local_node(base: &Path, raw: &str) -> Option<LocalExistingNode> {
+    discover_local_node(base, raw).ok().flatten()
+}
+
+fn node_proof(token: &str, ticket: &str, install: &str, node: &str, external: bool) -> String {
+    let hash = sha256_hex(token.as_bytes());
+    let role = if external { "cli" } else { "managed" };
+    hmac_sha256_hex(hash.as_bytes(), format!("tycho-{role}-v1:{ticket}:{install}:{node}").as_bytes())
 }
 
 pub fn build_strict_host_client(timeout_secs: u64, app_version: &str) -> Result<Client, String> {
@@ -971,6 +1016,17 @@ pub fn complete_session_bind(
     device_label: &str,
     app_version: &str,
 ) -> Result<HostBoundDevice, HostApiError> {
+    bind_with_candidate(raw_origin, ticket, identity, device_label, app_version, None)
+}
+
+pub fn bind_with_candidate(
+    raw_origin: &str,
+    ticket: &str,
+    identity: &DeviceIdentity,
+    device_label: &str,
+    app_version: &str,
+    candidate: Option<&LocalExistingNode>,
+) -> Result<HostBoundDevice, HostApiError> {
     let origin = canonical_origin(raw_origin).map_err(HostApiError::local)?;
     if !is_valid_hex(ticket, 64) {
         return Err(HostApiError::local("绑定凭证格式无效"));
@@ -988,6 +1044,12 @@ pub fn complete_session_bind(
         "arch": arch,
         "app_version": app_version,
     });
+    payload["checked_local"] = serde_json::json!(true);
+    if let Some(node) = candidate.filter(|n| n.origin == origin) {
+        payload["managed"] = serde_json::json!(!node.is_external_cli);
+        payload["node_id"] = serde_json::json!(node.node_id);
+        payload["node_proof"] = serde_json::json!(node_proof(&node.node_token, ticket, &identity.install_id, &node.node_id, node.is_external_cli));
+    }
     // Send `install_secret` ONLY on initial registration; subsequent binds use HMAC `proof` only.
     if !identity.registered {
         if let Some(obj) = payload.as_object_mut() {
@@ -1025,6 +1087,7 @@ pub fn link_existing_machine(
     identity: &DeviceIdentity,
     node_id: &str,
     node_token: &str,
+    external: bool,
     app_version: &str,
 ) -> Result<HostBoundDevice, HostApiError> {
     let origin = canonical_origin(raw_origin).map_err(HostApiError::local)?;
@@ -1037,15 +1100,17 @@ pub fn link_existing_machine(
     let client = build_strict_host_client(15, app_version).map_err(HostApiError::local)?;
     let endpoint = format!("{origin}/api/desktop/device/link-existing");
     let proof = compute_desktop_proof(identity, "enable_execution", ticket);
+    let mut payload = serde_json::json!({
+        "ticket": ticket, "install_id": identity.install_id, "proof": proof, "node_id": node_id,
+    });
+    if external {
+        payload["node_proof"] = serde_json::json!(node_proof(node_token, ticket, &identity.install_id, node_id, true));
+    } else {
+        payload["node_token"] = serde_json::json!(node_token);
+    }
     let resp = client
         .post(&endpoint)
-        .json(&serde_json::json!({
-            "ticket": ticket,
-            "install_id": identity.install_id,
-            "proof": proof,
-            "node_id": node_id,
-            "node_token": node_token,
-        }))
+        .json(&payload)
         .send()
         .map_err(|e| HostApiError::local(format!("关联本机执行节点失败: {e}")))?;
     let status = resp.status().as_u16();
@@ -1238,6 +1303,25 @@ mod tests {
         // Marked as `left` -> ignored.
         fs::write(dir.join("left"), "2026-12-14T00:00:00Z\n").unwrap();
         assert!(find_existing_local_node(data.path(), "http://127.0.0.1:8787").is_none());
+    }
+
+    #[test]
+    fn cli_default_is_host_subdirectory_and_duplicates_fail_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let origin = "https://example.test";
+        for (index, root) in [home.path().join("host"), home.path().to_owned()].iter().enumerate() {
+            let id = format!("{index:032x}");
+            let dir = machine_scope_dir(root).join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("id"), &id).unwrap();
+            fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+            fs::write(dir.join("host"), "https://EXAMPLE.test:443/").unwrap();
+            if index == 0 {
+                assert!(discover_in_roots(home.path(), origin, vec![home.path().to_owned(), home.path().join("host")]).unwrap().unwrap().is_external_cli);
+            } else {
+                assert_eq!(discover_in_roots(home.path(), origin, vec![home.path().to_owned(), home.path().join("host")]).unwrap_err(), "ambiguous");
+            }
+        }
     }
 
     #[test]

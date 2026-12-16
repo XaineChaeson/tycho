@@ -168,6 +168,8 @@ export interface RepairTargetView {
 }
 
 export interface TaskRepairSuggestion {
+  scope_digest?: string;
+  access?: 'managed' | 'local' | 'none';
   project_id: string;
   machine_id: string;
   machine_uid: string;
@@ -414,6 +416,7 @@ export function slotKey(machineUid: string, executor: string): string {
 export type ExecutorUpdateMode = 'update' | 'install' | 'repair';
 export type ExecutorUpdateChannel = 'direct' | 'assisted_ssh';
 export interface RecoveryIntent {
+  readonly scope_digest?: string;
   readonly task_id: string;
   readonly project_id?: string;
   readonly expected_revision: number;

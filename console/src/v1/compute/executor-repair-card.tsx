@@ -1,6 +1,6 @@
 // Unified executor probe status labeler and repair/bootstrap card shared across
 // Compute fleet views, Machine executor lists, Router repair, and Task Diagnostics.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, RefreshCw, Terminal, Wrench } from 'lucide-react';
 import type { TaskRepairSuggestion } from '@shared/executor-updates.ts';
@@ -15,14 +15,14 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 // Never report a runtime/permission/timeout/launch/version failure or desktop-only app as "not installed".
 export function missingExecutorLabel(reported: Pick<MachineExecutor, 'installed' | 'probe_failure' | 'worker_issue' | 'desktop_present'> | undefined, t: Translate): string {
-  if (!reported || reported.installed) return t('mach.exec.notInstalled');
+  if (!reported || reported.installed) return t('mach.exec.notReported');
   if (reported.worker_issue === 'runtime') return t('mach.probe.runtimeMissing');
   if (reported.worker_issue === 'denied') return t('mach.probe.denied');
   if (reported.probe_failure === 'timeout') return t('mach.probe.timeout');
   if (reported.probe_failure === 'launch') return t('mach.probe.launchFailed');
   if (reported.probe_failure === 'version') return t('mach.probe.versionFailed');
   if (reported.worker_issue === 'gui' || reported.desktop_present) return t('mach.probe.desktopOnly');
-  return t('mach.exec.notInstalled');
+  return t(reported.probe_failure === 'missing' ? 'mach.exec.notInstalled' : 'mach.repair.unverified');
 }
 
 function channelLabel(item: Pick<TaskRepairSuggestion, 'action' | 'channel'>, t: Translate): string {
@@ -99,15 +99,18 @@ export function ExecutorRepairCard({
   suggestions,
   taskId,
   taskRevision,
+  projectName,
   onCompleted,
 }: {
   suggestions: readonly TaskRepairSuggestion[];
   taskId?: string | null;
   taskRevision?: number | null;
+  projectName?: string;
   onCompleted?: () => void;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const unresolved = useRef(new Map<string, string>());
   const [confirming, setConfirming] = useState<TaskRepairSuggestion | null>(null);
   const [autoRecover, setAutoRecover] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -130,6 +133,11 @@ export function ExecutorRepairCard({
     if (!target.plan_key || (target.action !== 'install' && target.action !== 'repair')) return;
     const key = `${target.machine_uid}::${target.executor}`;
     const optInRecover = Boolean(taskId && target.can_auto_recover && autoRecover);
+    // An unreadable response may follow a durable commit. Keep its request id until a definite answer.
+    const intent = JSON.stringify([key, target.project_id, target.action, target.channel, target.helper_machine_id,
+      target.plan_key, target.before_version, taskId, taskRevision, target.scope_digest, target.blocked_epoch, optInRecover]);
+    const requestId = unresolved.current.get(intent) ?? operationKey();
+    unresolved.current.set(intent, requestId);
     setBusyKey(key);
     setNotice(null);
     try {
@@ -143,8 +151,9 @@ export function ExecutorRepairCard({
           channel: target.channel === 'assisted_ssh' ? 'assisted_ssh' : 'direct',
           before_version: target.before_version ?? null,
           plan_key: target.plan_key,
-          access: 'none',
-          request_id: operationKey(),
+          access: target.access ?? 'none',
+          scope_digest: target.scope_digest,
+          request_id: requestId,
           auto_recover_on_recheck: optInRecover,
           ...(target.report_at ? { report_at: target.report_at } : {}),
           ...(typeof target.blocked_epoch === 'number' ? { blocked_epoch: target.blocked_epoch } : {}),
@@ -155,6 +164,7 @@ export function ExecutorRepairCard({
             : {}),
         },
       });
+      unresolved.current.delete(intent);
       if (!Array.isArray(res?.queued) || res.queued.length === 0) {
         setNotice({ kind: 'error', text: t('mach.repair.notSubmitted') });
         closeConfirm();
@@ -168,14 +178,16 @@ export function ExecutorRepairCard({
       await invalidateDomains(client, ['machines', 'tasks']);
       onCompleted?.();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
+      if (refused) unresolved.current.delete(intent);
+      if (refused && err.status === 409) {
         const code = typeof err.body.code === 'string' ? err.body.code : '';
         setNotice({
           kind: 'error',
           text: code === 'PLAN_STALE_OR_NOT_ELIGIBLE' ? t('mach.repair.planStale') : t('mach.repair.conflictActive'),
         });
       } else {
-        setNotice({ kind: 'error', text: err instanceof Error ? err.message : t('mach.repair.failed') });
+        setNotice({ kind: 'error', text: t(refused ? 'mach.repair.declined' : 'mach.repair.unknown') });
       }
       closeConfirm();
     } finally {
@@ -188,12 +200,16 @@ export function ExecutorRepairCard({
     setBusyKey(key);
     setNotice(null);
     try {
-      await post(`/api/machines/${encodeURIComponent(machineId)}/check`, {});
+      const result = await post<{ reachable?: boolean }>(`/api/machines/${encodeURIComponent(machineId)}/check`, {});
+      if (!result.reachable) {
+        setNotice({ kind: 'error', text: t('mach.repair.readFailed') });
+        return;
+      }
       setNotice({ kind: 'status', text: t('mach.repair.recheckDone', { machine: machineId }) });
       await invalidateDomains(client, ['machines', 'tasks']);
       onCompleted?.();
-    } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : t('mach.repair.readFailed') });
+    } catch {
+      setNotice({ kind: 'error', text: t('mach.repair.readFailed') });
     } finally {
       setBusyKey(null);
     }
@@ -217,7 +233,7 @@ export function ExecutorRepairCard({
         <Wrench className="mt-0.5 size-3.5 flex-none text-[var(--state-waiting)]" aria-hidden="true" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h3 className="text-xs font-semibold text-[var(--fg-primary)] text-balance">{t('mach.repair.cardTitle')}</h3>
-          <p className="text-[11px] leading-[1.5] text-[var(--fg-secondary)]">{t('mach.repair.cardDesc')}</p>
+          <p className="text-[11px] leading-[1.5] text-[var(--fg-secondary)]">{t(taskId ? 'mach.repair.cardDesc' : 'mach.repair.machineDesc')}</p>
         </div>
       </div>
 
@@ -239,7 +255,9 @@ export function ExecutorRepairCard({
         {suggestions.map((item) => {
           const itemKey = `${item.machine_uid}::${item.executor}`;
           const providerName = providerLabelOf(item.executor);
-          const canExecute = (item.action === 'install' || item.action === 'repair') && Boolean(item.plan_key);
+          const actionable = item.action === 'install' || item.action === 'repair';
+          const missingProof = actionable && !projectName && (!taskId || !item.scope_digest);
+          const canExecute = actionable && !missingProof && Boolean(item.plan_key);
           const isItemBusy = busyKey === itemKey || busyKey === `check:${item.machine_id}`;
           const actionText = item.action === 'repair'
             ? t('mach.repair.actionRepair')
@@ -264,7 +282,8 @@ export function ExecutorRepairCard({
                     </V1Badge>
                   </div>
                   <p className="text-[11px] leading-[1.45] text-[var(--fg-secondary)] break-words">{item.reason}</p>
-                  {item.login_required_after_install ? (
+                  {missingProof && <p role="status">{t('mach.repair.unverified')}</p>}
+                  {item.access === 'managed' ? <p>{t('mach.repair.managed')}</p> : item.login_required_after_install ? (
                     <p className="text-[11px] text-[var(--fg-tertiary)]">{t('mach.repair.loginAfterNote')}</p>
                   ) : null}
                 </div>
@@ -274,7 +293,7 @@ export function ExecutorRepairCard({
                     <V1Button
                       size="xs"
                       variant="primary"
-                      className="min-h-11 touch-manipulation sm:min-h-8"
+                      className="min-h-11 touch-manipulation"
                       disabled={Boolean(busyKey)}
                       onClick={() => openConfirm(item)}
                     >
@@ -284,7 +303,7 @@ export function ExecutorRepairCard({
                   <V1Button
                     size="xs"
                     variant="secondary"
-                    className="min-h-11 touch-manipulation sm:min-h-8"
+                    className="min-h-11 touch-manipulation"
                     disabled={Boolean(busyKey)}
                     onClick={() => void recheckMachine(item.machine_id)}
                   >
@@ -318,6 +337,7 @@ export function ExecutorRepairCard({
         busy={Boolean(busyKey)}
         onConfirm={() => { if (confirming) void runRepair(confirming); }}
       >
+        {projectName && <p className="wrap-anywhere text-sm">{t('mach.repair.chooseProject')} · {projectName}</p>}
         {confirming && taskId && confirming.can_auto_recover ? (
           <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--fg-primary)]">
             <input

@@ -3,7 +3,7 @@
 // and runtime bootstrap authorization through real isolated Host HTTP entry points.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
@@ -601,4 +601,57 @@ test('runtime bootstrap endpoints require valid runtime_bootstrap action ticket 
   assert.equal(revokeRes.status, 200);
   const afterRevoke = await app.get('/api/desktop/device');
   assert.equal(afterRevoke.status, 401);
+});
+
+test('CLI proof is read-only until consent, cannot switch a linked machine, and survives desktop revocation', async t => {
+  const { app, f } = await setupAppWithNodes(t);
+  const install_id = randHex(16), install_secret = randHex(32);
+  const node = (id: string) => {
+    const node_id = randHex(16), hash = createHash('sha256').update(randHex(32)).digest('hex');
+    const machine = f.ledger.joinMachine({ id, host: 'same-name', nodeId: node_id, tokenHash: hash,
+      platform: 'darwin', source: null, ephemeral: false }, USER);
+    return { hash, machine, proof(ticket: string) {
+      return { node_id, node_proof: createHmac('sha256', hash)
+        .update(`tycho-cli-v1:${ticket}:${install_id}:${node_id}`).digest('hex') };
+    } };
+  };
+  const a = node('laptop-a'), b = node('laptop-b');
+  const before = f.ledger.listMachines().length;
+  const bind = async () => {
+    const { ticket } = await (await app.post('/api/desktop/bind/challenge')).json() as {ticket: string};
+    const res = await app.post('/api/desktop/bind/complete', { ticket, install_id, install_secret, ...a.proof(ticket) });
+    assert.equal(res.status, 200);
+    return await res.json() as { device: { candidate_state?: string; execution_opt_in: boolean } };
+  };
+  const mint = async () => (await (await app.post('/api/desktop/device/action-ticket', { action: 'enable_execution' })).json() as {ticket: string}).ticket;
+  const link = (ticket: string, candidate = a) => app.post('/api/desktop/device/link-existing',
+    { ticket, install_id, install_secret, ...candidate.proof(ticket) });
+  const found = await bind();
+  assert.equal(found.device.candidate_state, 'offline');
+  assert.equal(found.device.execution_opt_in, false);
+  assert.equal((await app.post('/api/desktop/device/link-existing',
+    { ticket: await mint(), install_id, install_secret, ...a.proof(randHex(32)) })).status, 403);
+  const consent = await mint();
+  assert.equal((await link(consent)).status, 200);
+  assert.equal((await link(consent)).status, 401);
+  assert.equal((await link(await mint(), b)).status, 409);
+  assert.equal((await bind()).device.execution_opt_in, true);
+  assert.equal(f.ledger.getDesktopClient(install_id)?.machine_uid, a.machine.uid);
+  const changed = (await (await app.post('/api/desktop/bind/challenge')).json() as { ticket: string }).ticket;
+  const conflict = await app.post('/api/desktop/bind/complete', { ticket: changed, install_id, install_secret, ...b.proof(changed) });
+  assert.equal((await conflict.json() as { device: {candidate_state: string} }).device.candidate_state, 'conflict');
+  const blocked = await app.get('/api/desktop/device');
+  assert.equal((await blocked.json() as { device: {execution_state: string} }).device.execution_state, 'revoked_or_superseded');
+  assert.equal((await link(await mint(), b)).status, 409);
+  assert.equal((await app.post('/api/desktop/bind/complete', { ticket: changed, install_id, install_secret, ...a.proof(changed) })).status, 401);
+  assert.equal((await bind()).device.execution_opt_in, true);
+  const late = await mint();
+  assert.equal((await app.post('/api/desktop/device/disable')).status, 200);
+  assert.equal((await link(late)).status, 401);
+  assert.equal((await bind()).device.execution_opt_in, false);
+  assert.equal((await link(await mint())).status, 200);
+  assert.equal((await app.post(`/api/desktop/devices/${install_id}/revoke`)).status, 200);
+  assert.ok(f.ledger.getDesktopClient(install_id)?.revoked_at);
+  assert.equal(f.ledger.machineByNodeToken(a.hash)?.uid, a.machine.uid);
+  assert.equal(f.ledger.listMachines().length, before);
 });

@@ -1,5 +1,6 @@
 // Only upstream discovery and timers are ephemeral. The ledger owns approvals and
 // attempts, while the original node owns installer execution and completion evidence.
+import { matchesRepairReport, freshRepairReport, planMatchesAction, taskConsentValid, type RepairScopeLedger } from './executor-repair-scope.ts';
 import { repairTarget } from './executor-repair.ts';
 import {
   createLedgerHelperTrustStore,
@@ -14,8 +15,6 @@ import {
   EXECUTOR_UPDATE_HISTORY_MAX,
   EXECUTOR_UPDATE_OUTPUT_MAX_CHARS,
   cliReference,
-  executorInstallable,
-  executorRepairable,
   inMaintenanceWindow,
   installationsOverlap,
   versionOf,
@@ -70,7 +69,7 @@ const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
 );
 
 export interface ExecutorUpdatesOptions {
-  ledger: Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'composerMachines' | 'dispatchConditions' | 'getRestore'> & Partial<Pick<Ledger, 'jobWatermark' | 'noteJobWatermark' | 'scopePaused'>>;
+  ledger: RepairScopeLedger & Pick<Ledger, 'executorUpdateJobs' | 'saveExecutorUpdateJobs' | 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRunsMeta' | 'composerMachines' | 'dispatchConditions' | 'getRestore'> & Partial<Pick<Ledger, 'jobWatermark' | 'noteJobWatermark' | 'scopePaused'>>;
   machines: Pick<Machines, 'list'>;
   nodes: Pick<Nodes, 'connected' | 'reportedExecutors' | 'reportedRuns' | 'send' | 'noteExecutors'>;
   notify?: Pick<Notify, 'executorUpdated'>;
@@ -350,22 +349,21 @@ export function createExecutorUpdates({
   ): Promise<void> {
     const machine = permanentMachines().find((item) => item.id === job.machine_id);
     const checking = job.state !== 'waiting_idle';
-    const failChanged = (reason: Job['termination_reason'] = 'registration_changed') => {
-      recordJob({
-        ...job,
-        state: 'failed',
-        wait_reason: 'changed',
-        termination_reason: reason,
-        error: reason === 'registration_changed'
-          ? '机器登记已变化，原尝试已终止，请针对当前登记重新检查'
-          : '机器安装方式或版本已变化，请重新检查',
-        finished_at: isoNow(),
-      });
-    };
+    const failChanged = (reason: Job['termination_reason'] = 'registration_changed') => recordJob({
+      ...job,
+      state: 'failed',
+      wait_reason: 'changed',
+      termination_reason: reason,
+      error: reason === 'revoked' ? '原任务或登录授权已变，未下发，请重新核对'
+        : reason === 'registration_changed' ? '机器登记已变化，原尝试已终止，请针对当前登记重新检查'
+        : '机器安装方式或版本已变化，请重新检查',
+      finished_at: isoNow(),
+    });
     if (!machine || (job.machine_uid && machine.uid !== job.machine_uid) || (job.node_id && machine.nodeId !== job.node_id)) {
       return failChanged('registration_changed');
     }
 
+    if (!checking && !taskConsentValid(ledger, job, machine)) return failChanged('revoked');
     const assisted = job.channel === 'assisted_ssh' && job.assist !== undefined;
     if ((!assisted || checking) && !nodes.connected(machine.id)) {
       // Offline polls must never increment sent_status_queries.
@@ -382,7 +380,7 @@ export function createExecutorUpdates({
         if (facts.admission.unverified_by_machine[machine.id]) return wait(job, 'unknown');
         if (!current) return wait(job, 'unknown');
         if (current.update_supported === false || current.update_plan?.key !== job.plan?.key) return failChanged();
-        if (job.install_project && (current.installed || !repairTarget(ledger, job.install_project, machine.uid, job.executor, { allowAnyAdapter: true }))) {
+        if (job.install_project && (!planMatchesAction(current, isRepairMode, !job.repair?.intent_digest) || !repairTarget(ledger, job.install_project, machine.uid, job.executor, { allowAnyAdapter: true }))) {
           return failChanged();
         }
         if (job.target_version) {
@@ -426,6 +424,9 @@ export function createExecutorUpdates({
       if (stopped || hostBlock()) return false;
       const latest = permanentMachines().find((m) => m.id === machine.id);
       if (!latest || (job.machine_uid && latest.uid !== job.machine_uid) || (job.node_id && latest.nodeId !== job.node_id)) return false;
+      if (!checking && !taskConsentValid(ledger, job, latest)) return false;
+      if (!checking && !assisted && job.repair?.intent_digest
+        && !matchesRepairReport(ledger, job, nodes.reportedExecutors(latest.id), isRepairMode)) return false;
       if (job.install_project && !repairTarget(ledger, job.install_project, latest.uid, job.executor, { allowAnyAdapter: true })) return false;
       return true;
     };
@@ -629,7 +630,9 @@ export function createExecutorUpdates({
       if (selected && !selected.has(machine.id)) return false;
       if (!assisted && (!nodes.connected(machine.id) || facts.admission.unverified_by_machine[machine.id])) return false;
       if (assisted && !nodes.connected(input.assist!.helper_machine_id)) return false;
-      const status = nodes.reportedExecutors(machine.id)?.executors.find((item) => item.executor === executor);
+      const report = nodes.reportedExecutors(machine.id);
+      if (input.repairMeta && !assisted && !freshRepairReport(ledger, report?.at)) return false;
+      const status = report?.executors.find((item) => item.executor === executor);
       if (input.approvals !== undefined) {
         const approved = Array.isArray(input.approvals) && input.approvals[input.machineIds?.indexOf(machine.id) ?? -1];
         if (!Array.isArray(approved) || approved[0] !== machine.uid) return false;
@@ -637,10 +640,7 @@ export function createExecutorUpdates({
         if (approved[3] === 'install' || approved[3] === 'repair') {
           const project = approved[4];
           const isRepair = approved[3] === 'repair' || input.repair === true;
-          const allowedState = assisted
-            || (isRepair
-              ? (executorRepairable(status) || (status?.update_supported === true && Boolean(status.update_plan) && !status.installed && status.version === null))
-              : (executorInstallable(status) || (status?.update_supported === true && Boolean(status.update_plan) && !status.installed && status.version === null)));
+          const allowedState = (assisted && !status) || planMatchesAction(status, isRepair, !input.repairMeta);
           if (typeof project !== 'string' || !project || trigger !== 'manual' || input.machineIds?.length !== 1
             || outdatedOnly || !allowedState || !repairTarget(ledger, project, machine.uid, executor, { allowAnyAdapter: true })) return false;
           installProject = project;

@@ -4,7 +4,14 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open, refusal } from '@/test/harness';
-import { DESKTOP_DEVICE_EVENT, resetDesktopBindAttemptForTests } from '@/lib/desktop-device';
+import { DESKTOP_DEVICE_EVENT, resetDesktopBindAttemptForTests, safeName } from '@/lib/desktop-device';
+
+test('hide host labels containing a UUID, internal ID or local path', () => {
+  expect(safeName('ci-12345678-1234-4321-8abc-0123456789ab.local')).toBe('');
+  expect(safeName('01M99MACH11111111111111111')).toBe('');
+  expect(safeName('/home/example')).toBe('');
+  expect(safeName('工作机-02')).toBe('工作机-02');
+});
 
 const AGENT_ID = '01M99AGENT1111111111111111';
 const INSTALL_ID = '0123456789abcdef0123456789abcdef';
@@ -31,6 +38,7 @@ function clearDesktopGlobals() {
   delete w.__TYCHO_DESKTOP_VERSION__;
   delete w.__TYCHO_DESKTOP_DEVICE_STATE__;
   delete w.__TYCHO_DESKTOP_BIND__;
+  delete w.__TYCHO_DESKTOP_SCAN__;
   delete w.__TYCHO_DESKTOP_RESET_IDENTITY__;
   delete w.__TYCHO_DESKTOP_ENABLE_EXECUTION__;
   delete w.__TYCHO_DESKTOP_RETRY_EXECUTION__;
@@ -133,10 +141,11 @@ test('desktop auto-binds as console-only, runs in-place opt-in/approval/disable,
   await user.click(trigger);
   const dialog = document.querySelector('dialog[data-slot="desktop-execution-dialog"][open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
-  const reuseBtn = within(dialog!).getByRole('button', { name: '复用本机已有节点并启用' });
+  expect(within(dialog!).queryByRole('button', { name: /作为新节点加入|将这台电脑接入为节点/ })).toBeNull();
+  const reuseBtn = within(dialog!).getByRole('button', { name: '用这个节点指代「本机」' });
   await user.click(reuseBtn);
   await waitFor(() =>
-    expect(triggered).toContainEqual({ fn: 'enable', args: [TICKET_ENABLE, 'reuse', TICKET_BOOT] }),
+    expect(triggered).toContainEqual({ fn: 'enable', args: [TICKET_ENABLE, 'reuse', undefined] }),
   );
 
   // Simulate awaiting 6-digit confirmation -> approve in-place via existing /api/admissions/approve.
@@ -198,16 +207,48 @@ test('desktop auto-binds as console-only, runs in-place opt-in/approval/disable,
       },
     }));
   });
-  await user.click(await within(dialog!).findByRole('button', { name: '停用本机执行' }));
+  await user.click(await within(dialog!).findByRole('button', { name: '解除本机关联' }));
   const confirmDialogs = Array.from(document.querySelectorAll('dialog.v1-dialog[open]')) as HTMLDialogElement[];
   const confirmDialog = confirmDialogs.find((el) => el !== dialog)!;
   expect(confirmDialog).toBeDefined();
   expect(document.activeElement).toBe(within(confirmDialog).getByRole('button', { name: '取消' }));
-  await user.click(within(confirmDialog).getByRole('button', { name: '确认停用' }));
+  await user.click(within(confirmDialog).getByRole('button', { name: '确认解除' }));
   await waitFor(() =>
     expect(calls).toContainEqual({ path: '/api/desktop/device/disable', method: 'POST', body: {} }),
   );
   expect(triggered).toContainEqual({ fn: 'disable', args: [] });
+});
+
+test('late local discovery requests a fresh proof, never a join or implicit consent', async () => {
+  const w = window as unknown as Record<string, unknown>;
+  const bound: string[] = [];
+  w.__TYCHO_DESKTOP__ = true;
+  w.__TYCHO_DESKTOP_SCAN__ = () => {};
+  w.__TYCHO_DESKTOP_BIND__ = (ticket: string) => bound.push(ticket);
+  const { user, calls } = open('#/inbox', (call) => {
+    if (call.path === '/api/desktop/device') {
+      return { device: { device_label: 'Office', execution_state: 'console_only', execution_opt_in: false } };
+    }
+    if (call.path === '/api/desktop/bind/challenge') return { ticket: bound.length ? TICKET_ENABLE : TICKET_BIND };
+  });
+  await waitFor(() => expect(bound).toEqual([TICKET_BIND]));
+  const publish = (stage: string) => act(() => {
+    window.dispatchEvent(new CustomEvent(DESKTOP_DEVICE_EVENT, { detail: {
+      stage, bound: true, existing_node_detected: stage === 'candidate',
+    } }));
+  });
+  publish('console_only');
+  act(() => { window.dispatchEvent(new Event('tycho-desktop-rescan')); });
+  await waitFor(() => expect(bound).toEqual([TICKET_BIND, TICKET_ENABLE]));
+  publish('ambiguous');
+  await user.click(await screen.findByRole('button', { name: /Office/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('button', { name: '重新检测' })).toBeEnabled();
+  expect(dialog.queryByRole('button', { name: /接入为节点|用这个节点/ })).toBeNull();
+  publish('candidate');
+  expect(await dialog.findByRole('button', { name: /用这个节点/ })).toBeEnabled();
+  await user.click(dialog.getByRole('button', { name: '只聊天和管理' }));
+  expect(calls.filter(c => c.method === 'POST' && c.path.startsWith('/api/desktop/device/'))).toEqual([]);
 });
 
 test('browser session shows zero desktop chrome noise, warns calmly on "本机", and renders distinct per-message desktop badges', async () => {
@@ -311,7 +352,7 @@ test('older Host returning 404 degrades gracefully without alerts, and Security 
       throw refusal('not found', 404);
     }
     if (call.path === '/api/desktop/devices' && call.method === 'GET') {
-      return { devices };
+      return { devices: devices.map(d => ({ ...d, execution_state: 'offline', machine_id: MACHINE_UID })) };
     }
     if (call.path === `/api/desktop/devices/${INSTALL_ID}/revoke` && call.method === 'POST') {
       devices = [];
@@ -325,6 +366,7 @@ test('older Host returning 404 degrades gracefully without alerts, and Security 
 
   // Security tab lists bound desktop installation and revokes behind native V1ConfirmDialog.
   expect(await screen.findByText('WIN-LAPTOP')).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain(MACHINE_UID);
   await user.click(screen.getByRole('button', { name: '撤销绑定' }));
   const confirm = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(confirm).not.toBeNull();
@@ -435,7 +477,7 @@ test('manage_console_sessions action card lists bound desktop installations and 
             app_version: '0.2.6',
             execution_opt_in: true,
             machine_uid: MACHINE_UID,
-            machine_id: 'win-lost-pc',
+            machine_id: '/private/example',
             machine_connected: false,
             execution_state: 'offline',
             created_at: '2026-12-14T10:00:00Z',
@@ -455,6 +497,9 @@ test('manage_console_sessions action card lists bound desktop installations and 
   expect(select).toHaveTextContent(/桌面端 · WIN-LOST-PC · Windows/);
   expect(select.textContent).not.toContain(INSTALL_ID);
   expect(screen.getByRole('note')).toHaveTextContent(/单向生效/);
+  expect(screen.getByRole('note')).toHaveTextContent(/已核实的独立命令行节点/);
+  expect(screen.getByText(/已关联本机节点/)).toBeVisible();
+  expect(document.body.textContent).not.toContain('/private/example');
 
   await user.click(screen.getByRole('button', { name: '撤销桌面端绑定' }));
   await waitFor(() =>

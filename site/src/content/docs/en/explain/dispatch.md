@@ -13,7 +13,7 @@ The permission summary describes configuration. If the executor or mode is uncon
 
 ## Scope comes first
 
-After signing in to Desktop, enable local execution separately. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination.
+Desktop checks this computer for a node at sign-in and reconnect. An authorized link to the original node works immediately. For the first link or after unlinking, choose **Use this node for “this computer”** once. You can dismiss the dialog and continue chatting and managing tasks. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination.
 
 Check the original device and directories before replacement. Preview again if the bound devices change, even when their count stays the same. Project membership and agent placement need separate approvals. A reused name carries over no credentials, trust or control privileges.
 
@@ -123,6 +123,8 @@ If you stop a remote project router or domain lead, the Host remembers the reque
 Project permissions determine which login and node can participate. A maintainer approves one short echo check on the host for that registration, managed login, route revision and both tiers. The node sends step numbers. The host constructs synthetic messages and keeps credentials and raw gateway replies on the trusted side. No candidate prompt, tool or workspace content reaches the gateway. Worker credential access and lead eligibility stay unchanged. [Review and revoke a check](../../how/operate-host/#provider-probe)
 
 ## Executor repair slots and single-use recovery
+
+Task repair binds the set of permitted logins at confirmation. The host checks it again before delivery and after the probe. Replacing a login invalidates the old consent even when the new one supports the same CLI. Installing from the machine page never opts a task into recovery. Revoking desktop access, changing a login or placing the task on hold again invalidates consent. An unknown result triggers a status check on the original attempt. Resuming once requires both a successful receipt and a fresh check on that machine.
 
 Each machine registration (`machine_uid`) and executor shares one unified authorized submission path, one mutual-exclusion slot, and durable full-intent `request_id` binding across Direct HTTP (`POST /api/executors/updates/run`), L2 proposals (`executor.updates.run`), and authorized two-node SSH/SFTP assist (surviving job completion and Host restarts). Replaying the exact same canonical intent returns the original job read-only with zero re-registration, consumption, or dispatch, whereas mutating any parameter under the same `request_id` (swapping tasks, toggling recovery, changing revision/epoch/mode/plan/assist) or hitting an unverifiable legacy record fails closed with `409 REQUEST_ID_CONFLICT` and zero side effects. Any competing request fails with `409 ATTEMPT_IN_PROGRESS`, and stale plans, version mismatches, or zero-queued outcomes fail explicitly with `409 PLAN_STALE_OR_NOT_ELIGIBLE` rather than returning a fake success. Unregistered, empty, prototype-inherited, or non-worker executor names always fail closed—they can neither report as signed in nor dispatch work.
 

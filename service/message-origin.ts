@@ -203,8 +203,8 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
         );
         break;
       case 'console_only':
-        lines.push('- 本机执行状态：未开启本机执行（当前仅控制台模式）');
-        lines.push('- 派发规则：若本条消息要求在“本机/这台电脑”执行，禁止擅自改派到 Host、默认机器或其他机器；请说明当前设备尚未开启本机执行，引导用户在桌面端原地点击「允许本机执行」或明确改选其他已授权机器。若消息已显式指定其他机器/算力池，可按显式目标正常处理。');
+        lines.push('- 本机执行状态：这条消息没有可核验的本机节点关联');
+        lines.push('- 派发规则：若本条消息要求在“本机/这台电脑”执行，禁止擅自改派到 Host、默认机器或其他机器；请引导用户在桌面端核对这台电脑的节点，确认关联后重新发送。只有确实没有节点时才需要接入。也可明确改选其他已授权机器。若消息已显式指定其他机器/算力池，可按显式目标正常处理。');
         break;
       case 'unauthorized_project':
         lines.push(`- 本机执行状态：设备节点「${resolved.machine_id}」未获本项目授权`);
@@ -216,7 +216,7 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
         break;
       case 'revoked_or_superseded':
         lines.push('- 本机执行状态：发送时关联的机器登记已失效、已撤销或已被替换');
-        lines.push('- 派发规则：禁止把“本机”自动派发到 Host、默认机器或同名新登记的接替机；请提示用户重新确认并选择目标机器，或在桌面端重新启用本机执行。');
+        lines.push('- 派发规则：禁止把“本机”自动派发到 Host、默认机器或同名新登记的接替机；请提示用户重新确认并选择目标机器，或在桌面端重新核对节点关联后发送新消息。');
         break;
       case 'unidentified_client':
         lines.push('- 本机执行状态：无法识别对应可执行节点');
@@ -234,7 +234,7 @@ export function renderOriginPromptBlock(resolved: ResolvedMessageOrigin): string
         ? '混合多端回合（包含不同发送设备，无法归属为单一本机）'
         : '历史或未绑定设备来源（未知）';
   lines.push(`- 发送端：${clientDesc}`);
-  lines.push('- 派发规则：本条消息没有可核验的“本机”执行节点。若用户说“本机/这台电脑”，禁止猜测或回退到 Host、默认机器或最近用过的机器；请先请用户通过 @ 或明确机器名选择目标机器，或改用已开启本机执行的 Tycho 桌面端发送。若消息已显式指定目标机器/算力池，则按显式目标执行。');
+  lines.push('- 派发规则：本条消息没有可核验的“本机”执行节点。若用户说“本机/这台电脑”，禁止猜测或回退到 Host、默认机器或最近用过的机器；请先请用户通过 @ 或明确机器名选择目标机器，或改用已关联本机节点的 Tycho 桌面端发送。若消息已显式指定目标机器/算力池，则按显式目标执行。');
   return lines.join('\n');
 }
 
@@ -295,7 +295,7 @@ export function enforceOriginExecutionTarget(
     };
   }
   const reasonByState: Record<Exclude<OriginExecutionState, 'ready' | 'unauthorized_project'>, string> = {
-    console_only: '当前消息来源设备未开启本机执行（或已停用/解绑），禁止回退到 Host 或默认机器；请显式指定目标机器或在桌面端启用本机执行',
+    console_only: '这条消息没有有效的本机节点关联，禁止回退到 Host 或默认机器。请明确指定目标机器，或在桌面端确认关联后重新发送',
     offline: `当前消息来源设备关联节点「${resolved.machine_id ?? ''}」当前离线，禁止回退到 Host 或默认机器；请等待上线或显式指定其他在线机器`,
     revoked_or_superseded: '当前消息来源设备登记已撤销、已失效或已被替换，禁止回退到 Host、默认机器或同名新机；请重新确认并显式指定目标机器',
     unidentified_client: '当前消息没有已验证的可执行“本机”设备（浏览器/IM/历史/未知来源），禁止回退到 Host 或默认机器；请显式指定目标机器',

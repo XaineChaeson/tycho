@@ -14,7 +14,7 @@ import {
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { platformDisplayName, type DesktopBridgeState, type DesktopClientView } from '@shared/client-device.ts';
-import { OPEN_DESKTOP_DIALOG_EVENT, useDesktopDeviceBridge } from '@/lib/desktop-device';
+import { OPEN_DESKTOP_DIALOG_EVENT, safeName, useDesktopDeviceBridge } from '@/lib/desktop-device';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives.tsx';
@@ -28,6 +28,7 @@ const PREPARING_STAGES = new Set([
 ]);
 
 type ResolvedViewStage =
+  | 'candidate' | 'candidate_offline' | 'ambiguous' | 'invalid_node' | 'other_host' | 'pending_cli'
   | 'unsupported'
   | 'console_only'
   | 'checking_runtime'
@@ -49,6 +50,9 @@ function resolveDisplayStage(
   unsupported: boolean,
 ): ResolvedViewStage {
   if (unsupported) return 'unsupported';
+  if (bridge && ['ambiguous', 'invalid_node', 'other_host', 'pending_cli', 'unsupported'].includes(bridge.stage)) {
+    return bridge.stage as ResolvedViewStage;
+  }
   if (bridge && (PREPARING_STAGES.has(bridge.stage) || bridge.stage === 'awaiting_confirm' || bridge.stage === 'rejected' || bridge.stage === 'revoked' || bridge.stage === 'error')) {
     return bridge.stage as ResolvedViewStage;
   }
@@ -56,10 +60,9 @@ function resolveDisplayStage(
     if (device.execution_state === 'ready') return 'ready';
     if (device.execution_state === 'offline') return 'offline';
     if (device.execution_state === 'revoked_or_superseded') return 'revoked_or_superseded';
+    if (bridge?.stage === 'candidate' || bridge?.stage === 'candidate_offline') return bridge.stage;
     return 'console_only';
   }
-  if (bridge?.stage === 'ready') return 'ready';
-  if (bridge?.stage === 'offline') return 'offline';
   return 'console_only';
 }
 
@@ -88,6 +91,12 @@ function statusDotClass(stage: ResolvedViewStage): string {
 
 function statusLabelKey(stage: ResolvedViewStage): string {
   switch (stage) {
+    case 'candidate': return 'v1.desktop.candidate';
+    case 'candidate_offline': return 'v1.desktop.statusOffline';
+    case 'ambiguous': return 'v1.desktop.ambiguous';
+    case 'invalid_node': return 'v1.desktop.statusRevoked';
+    case 'other_host': return 'v1.desktop.otherHost';
+    case 'pending_cli': return 'v1.desktop.statusAwaiting';
     case 'unsupported': return 'v1.desktop.statusUnsupported';
     case 'ready': return 'v1.desktop.statusReady';
     case 'offline': return 'v1.desktop.statusOffline';
@@ -123,7 +132,7 @@ export function DesktopDeviceSidebarTrigger({ onOpen }: { onOpen: (trigger: HTML
   if (!inDesktop && !device) return null;
 
   const stage = resolveDisplayStage(device, bridge, unsupported);
-  const label = device?.device_label || bridge?.device_label || t('v1.desktop.defaultName');
+  const label = safeName(device?.device_label || bridge?.device_label) || t('v1.desktop.defaultName');
 
   return (
     <button
@@ -184,17 +193,17 @@ export function DesktopExecutionDialog({
     approveAdmission,
     rejectAdmission,
     disableExecution,
-  } = useDesktopDeviceBridge();
+  } = useDesktopDeviceBridge(undefined, true);
 
   const stage = resolveDisplayStage(device, bridge, unsupported);
   const busy = actionBusy || PREPARING_STAGES.has(stage);
-  const deviceLabel = device?.device_label || bridge?.device_label || t('v1.desktop.defaultName');
+  const deviceLabel = safeName(device?.device_label || bridge?.device_label) || t('v1.desktop.defaultName');
   const platformName = platformDisplayName(device?.platform ?? bridge?.platform ?? 'unknown');
   const arch = device?.arch ?? bridge?.arch ?? '';
-  const machineName = device?.machine_id ?? bridge?.machine_id ?? deviceLabel;
+  const machineName = safeName(device?.machine_id ?? bridge?.machine_id) || deviceLabel;
   const existingDetected = bridge?.existing_node_detected === true;
   const joinCode = bridge?.join_code ?? null;
-  const errorText = actionError ?? (stage === 'error' ? bridge?.error ?? null : null);
+  const errorText = actionError ? t('v1.desktop.unknownResult') : null;
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -258,7 +267,7 @@ export function DesktopExecutionDialog({
                 <h2 id={titleId} className="truncate text-sm font-semibold text-[var(--fg-primary)]">
                   {deviceLabel}
                 </h2>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-tertiary)]">
+                <div aria-live="polite" className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-tertiary)]">
                   <span>{arch && arch !== 'unknown' ? `${platformName} · ${arch}` : platformName}</span>
                   <V1Badge
                     tone={
@@ -298,53 +307,40 @@ export function DesktopExecutionDialog({
             </p>
           ) : null}
 
-          {stage === 'console_only' ? (
-            <div className="flex flex-col gap-3">
-              <p className="text-xs leading-5 text-[var(--fg-secondary)]">
-                {t('v1.desktop.consoleOnlyDesc')}
-              </p>
-              <div className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5 text-xs leading-5 text-[var(--fg-secondary)]">
-                <ShieldCheck className="mt-0.5 size-4 flex-none text-[var(--fg-secondary)]" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.desktop.securityNote')}</span>
-              </div>
-              {existingDetected ? (
-                <p className="text-xs leading-5 text-[var(--fg-primary)]">
-                  {t('v1.desktop.existingDetected')}
-                </p>
-              ) : null}
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                {existingDetected ? (
-                  <>
-                    <V1Button
-                      size="sm"
-                      variant="secondary"
-                      className="min-h-10 sm:min-h-7"
-                      disabled={busy}
-                      onClick={() => void enableExecution('join')}
-                    >
-                      {t('v1.desktop.joinNewBtn')}
-                    </V1Button>
-                    <V1Button
-                      size="sm"
-                      variant="primary"
-                      className="min-h-10 sm:min-h-7"
-                      disabled={busy}
-                      onClick={() => void enableExecution('reuse')}
-                    >
-                      {t('v1.desktop.reuseBtn')}
-                    </V1Button>
-                  </>
-                ) : (
-                  <V1Button
-                    size="sm"
-                    variant="primary"
-                    className="min-h-10 sm:min-h-7"
-                    disabled={busy}
-                    onClick={() => void enableExecution('join')}
-                  >
-                    {t('v1.desktop.enableBtn')}
+          {['ambiguous', 'other_host', 'invalid_node', 'pending_cli'].includes(stage) ? (
+            <div className="flex flex-col gap-3 text-xs leading-5 text-[var(--fg-secondary)]">
+              <p role="status">{t(`v1.desktop.${stage}Desc`)}</p>
+              <div className="flex flex-wrap justify-end gap-2">
+                {device?.execution_opt_in ? (
+                  <V1Button size="sm" variant="secondary" className="min-h-10" onClick={() => setConfirmDisable(true)}>
+                    {t('v1.desktop.disableBtn')}
                   </V1Button>
-                )}
+                ) : null}
+                <V1Button size="sm" className="min-h-10" onClick={() => void retryExecution()}>
+                  {t('v1.desktop.retryBtn')}
+                </V1Button>
+              </div>
+            </div>
+          ) : null}
+
+          {['console_only', 'candidate', 'candidate_offline'].includes(stage) ? (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm leading-6 text-[var(--fg-primary)]">
+                {t(stage === 'candidate_offline' ? 'v1.desktop.candidateOfflineDesc'
+                  : existingDetected ? 'v1.desktop.existingDetected' : 'v1.desktop.consoleOnlyDesc')}
+              </p>
+              <p className="flex items-start gap-2 text-xs leading-5 text-[var(--fg-secondary)]">
+                <ShieldCheck className="mt-0.5 size-4 flex-none" strokeWidth={1.65} aria-hidden="true" />
+                {t('v1.desktop.securityNote')}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                <V1Button size="sm" variant="secondary" className="min-h-10" onClick={onClose}>
+                  {t('v1.desktop.manageOnly')}
+                </V1Button>
+                <V1Button size="sm" variant="primary" className="min-h-10" data-slot={existingDetected ? "link-existing" : "join-node"} disabled={busy || !device || !bridge?.bound}
+                  onClick={() => void enableExecution(existingDetected ? 'reuse' : 'join')}>
+                  {t(existingDetected ? 'v1.desktop.reuseBtn' : 'v1.desktop.enableBtn')}
+                </V1Button>
               </div>
             </div>
           ) : null}
@@ -372,9 +368,9 @@ export function DesktopExecutionDialog({
                   <span className="font-mono text-2xl font-semibold tracking-[0.22em] text-[var(--fg-primary)] tabular-nums">
                     {joinCode}
                   </span>
-                  {bridge?.join_machine_name ? (
-                    <span className="text-[11px] text-[var(--fg-tertiary)]">
-                      {bridge.join_machine_name}
+                  {safeName(bridge?.join_machine_name) ? (
+                    <span className="wrap-anywhere text-[11px] text-[var(--fg-tertiary)]">
+                      {safeName(bridge?.join_machine_name)}
                     </span>
                   ) : null}
                 </div>
@@ -413,7 +409,7 @@ export function DesktopExecutionDialog({
                   variant="primary"
                   className="min-h-10 sm:min-h-7"
                   disabled={actionBusy}
-                  onClick={() => void enableExecution(existingDetected ? 'reuse' : 'join')}
+                  onClick={() => void retryExecution()}
                 >
                   {t('v1.desktop.reenableBtn')}
                 </V1Button>
@@ -533,7 +529,7 @@ export function DesktopExecutionDialog({
             <div className="flex flex-col gap-3">
               <div className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs leading-5 text-[var(--state-failed)]">
                 <AlertCircle className="mt-0.5 size-4 flex-none" aria-hidden="true" />
-                <span role="alert" className="wrap-anywhere">{errorText || t('v1.desktop.statusError')}</span>
+                <span role="alert" className="wrap-anywhere">{errorText || t('v1.desktop.unknownResult')}</span>
               </div>
               <div className="flex justify-end gap-2">
                 <V1Button

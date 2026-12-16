@@ -1,7 +1,8 @@
 // Centralized cross-domain TanStack Query invalidation bus (`QueryBus`).
 // Mutations declare which domain facts they changed instead of hand-coding scattered
 // `client.invalidateQueries(...)` lists that forget Overview, Sidebar, Decisions, or Accounts.
-import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
+import { desktopDeviceKey, desktopDevicesListQuery } from './desktop-device';
+import { matchQuery, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import {
   accountsOnlyQuery,
   accountsQuery,
@@ -82,7 +83,11 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'overview':
       return [overviewQuery.queryKey, UNASSIGNED_QUERY_KEY];
     case 'projects':
-      return [projectsQuery.queryKey, ...keysForDomain('projectRuntime', scope)];
+      return [
+        projectsQuery.queryKey,
+        scope.projectId ? [...desktopDeviceKey, scope.projectId] : desktopDeviceKey,
+        ...keysForDomain('projectRuntime', scope),
+      ];
     case 'projectRuntime':
       return [conversationKey(scope), ...keysForDomain('files', scope)];
     case 'approvals':
@@ -96,7 +101,8 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
     case 'accounts':
       return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':
-      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines']];
+      return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, [PAGE, 'node-joins'], [PAGE, 'executor-updates'], [PAGE, 'update-center-machines'],
+        desktopDeviceKey, desktopDevicesListQuery.queryKey];
     case 'quota':
       return [QUOTA_QUERY_KEY, accountsQuery.queryKey, accountsOnlyQuery.queryKey, overviewQuery.queryKey];
     case 'leads':
@@ -159,15 +165,20 @@ const replaceOnFirstRead = new Set<string>([
 function needsFreshSnapshot({ queryKey: [domain, name], state }: Query): boolean {
   return state.data === undefined && (
     domain === tasksQuery.queryKey[0] || domain === approvalsQuery.queryKey[0]
+    || domain === desktopDeviceKey[0] || domain === desktopDevicesListQuery.queryKey[0]
     || (domain === PAGE && typeof name === 'string' && replaceOnFirstRead.has(name))
   );
 }
 
-export function refreshLiveQueries(client: QueryClient, matches: (query: Query) => boolean): void {
+function cancelPendingSnapshots(client: QueryClient, matches: (query: Query) => boolean): void {
   void client.cancelQueries({
     type: 'active', fetchStatus: 'fetching',
     predicate: query => needsFreshSnapshot(query) && matches(query),
   });
+}
+
+export function refreshLiveQueries(client: QueryClient, matches: (query: Query) => boolean): void {
+  cancelPendingSnapshots(client, matches);
   void client.invalidateQueries({ predicate: matches });
 }
 
@@ -177,5 +188,6 @@ export async function invalidateDomains(
   scope: InvalidateScope = {},
 ): Promise<void> {
   const keys = collectDomainQueryKeys(domains, scope);
+  cancelPendingSnapshots(client, query => keys.some(queryKey => matchQuery({ queryKey }, query)));
   await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
 }

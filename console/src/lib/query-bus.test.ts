@@ -5,6 +5,16 @@ import { QueryClient } from '@tanstack/react-query';
 import { expect, test, vi } from 'vitest';
 import { collectDomainQueryKeys, invalidateDomains } from './query-bus';
 import { PAGE, accountsOnlyQuery, accountsQuery, sidebarProjectsQuery } from './queries';
+import { desktopDeviceQuery, desktopDevicesListQuery } from './desktop-device';
+
+test('a scope edit refreshes that project, a machine change refreshes all desktop bindings', () => {
+  const edited = collectDomainQueryKeys(['projects'], { projectId: 'edited' });
+  expect(edited).toContainEqual(desktopDeviceQuery('edited').queryKey);
+  expect(edited).not.toContainEqual(desktopDeviceQuery('other').queryKey);
+  const changed = collectDomainQueryKeys(['machines']);
+  expect(changed).toContainEqual(desktopDeviceQuery().queryKey.slice(0, 1));
+  expect(changed).toContainEqual(desktopDevicesListQuery.queryKey);
+});
 
 test('a key already under another collected key is not collected a second time', () => {
   // `allPage` is `[PAGE]`, which by prefix covers every `[PAGE, ...]` read.

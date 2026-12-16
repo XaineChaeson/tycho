@@ -3,6 +3,7 @@
 // one-way revocation (sessions + device + linked node token), and first-class v72 per-message /
 // per-input verified origin columns (`message.origin_json` / `input.origin_json`, with read-only
 // fallback to historical pre-v72 `change.detail_json` entries).
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   parseVerifiedOriginSnapshot,
   type DesktopClient,
@@ -34,6 +35,7 @@ export interface StoredConsoleSession {
   // whenever the session is removed on logout, revoke, or expiry.
   desktop_install_id?: string;
   desktop_bound_at?: string;
+  desktop_unverified?: boolean;
 }
 
 export interface StoreCtx {
@@ -148,6 +150,17 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
     ).map(toRecord);
 
   return {
+    // Keep the verifier inside the store. Neither a bearer nor its hash leaves the trust boundary.
+    verifyNodeProof(nodeId: string, installId: string, ticket: string, proof: string, managed: boolean): string | undefined {
+      const row = db.get<{ uid: string; token_hash: string }>(
+        `SELECT uid, token_hash FROM machine WHERE node_id = ? AND token_hash IS NOT NULL
+         AND left_at IS NULL AND pool_id IS NULL AND ephemeral = 0`, nodeId);
+      if (!row || !/^[a-f0-9]{64}$/.test(proof)) return undefined;
+      const expected = createHmac('sha256', row.token_hash)
+        .update(`tycho-${managed ? 'managed' : 'cli'}-v1:${ticket}:${installId}:${nodeId}`).digest();
+      return timingSafeEqual(expected, Buffer.from(proof, 'hex')) ? row.uid : undefined;
+    },
+
     // WP0 canonical public reads — strictly omit `public_key`!
     get: getPublic,
     listByMachineUid,
@@ -221,6 +234,7 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
       at: string,
       ctx: StoreCtx,
       hostId = record.host_id ?? DEFAULT_DESKTOP_HOST_ID,
+      discovery?: { uid?: string; managed: boolean },
     ): { ok: true; record: DesktopClientRecord } | { ok: false; reason: 'session_missing' | 'session_already_bound' | 'device_revoked' | 'duplicate_key' } {
       return write(() => {
         const sessions = listConsoleSessions();
@@ -288,6 +302,9 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
           ...currentSession,
           desktop_install_id: record.install_id,
           desktop_bound_at: at,
+          desktop_unverified: discovery
+            ? Boolean(record.machine_uid && discovery.uid !== record.machine_uid)
+            : currentSession.desktop_unverified,
           last_seen_at: at,
         };
         writeJsonSetting(db, CONSOLE_SESSIONS_KEY, nextSessions);
@@ -296,6 +313,7 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
           install_id: record.install_id,
           host_id: hostId,
           session_id: sessionId,
+          ...(discovery?.uid && !discovery.managed && discovery.uid === record.machine_uid ? { external_cli_uid: discovery.uid } : {}),
           device_label: record.device_label,
           platform: record.platform,
         });
@@ -356,7 +374,7 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
 
     // O-01: One-way atomic revocation in v72 `desktop_client` — permanently sets `revoked_at`
     // (locked forever by SQLite `desktop_no_rebind`), deletes ALL Console sessions bound to this
-    // installation, and voids the linked active machine's `node_token` so neither sessions nor
+    // installation, and voids the linked managed machine's `node_token` so neither sessions nor
     // local node credentials survive revocation.
     revokeDesktopClient(
       installId: string,
@@ -367,7 +385,12 @@ export function desktopStore(db: Db, write: <T>(fn: () => T) => T = (fn) => db.t
       return write(() => {
         const current = getDesktopClient(installId, hostId);
         if (!current) return undefined;
-        const linkedMachineUid = current.machine_uid;
+        // A verified CLI registration has an independent lifecycle, including after a Host restart.
+        // The immutable registration UID prevents inheritance by a replacement with the same name.
+        const external = current.machine_uid && db.get(
+          `SELECT 1 FROM change WHERE action IN ('desktop_client.link_machine', 'desktop_client.bind')
+           AND json_extract(detail_json, '$.external_cli_uid') = ? LIMIT 1`, current.machine_uid);
+        const linkedMachineUid = external ? null : current.machine_uid;
 
         if (current.revoked_at === null) {
           db.run(

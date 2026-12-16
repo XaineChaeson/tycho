@@ -121,6 +121,10 @@ Stop the host with `tycho stop`. Run `tycho restore --from <backup-directory>`, 
 
 Check the release notes and pre-upgrade backup before updating in System. After restart compare `tycho version`, service status and an existing thread. For an older ledger follow its exact migration instructions. A program downgrade alone cannot restore the old schema. Desktop device binding, in-app local execution, and per-message origin records live in ledger schema 72 (upgrading from v71 saves `ledger.before-v72.db`); older Host binaries refuse to open a v72 ledger, while a newer Desktop client degrades cleanly to console-only mode against an older Host.
 
+Use Desktop 0.2.8 with a Host that verifies node proofs. Update the Host first. When preparing a managed node on macOS, Desktop checks `node/bin/node` under the installation prefix, then the older `node/node` location and PATH for a compatible version. Ledger v72 and node protocol 7 stay unchanged. The CLI defaults to `~/.tycho/host`. If the service uses `--data-dir` or a custom `TYCHO_DATA`, give the desktop process the same `TYCHO_DATA`. A graphical launcher may not inherit terminal settings. Match scheme, hostname and port. Verify aliases or migrated addresses before reconnecting. Choose **Check again** before attempting another join.
+
+In an isolated upgrade test, link each desktop client to its own CLI node. In one topic on the same Host, send local tasks from A, B and A in order. After B sends, disconnect A’s node and check that B cannot take over A’s request. Reconnect A’s node before sending from A again. Alternating two separate profiles on one computer tests client identity. Cross-machine verification requires separate computers. Match each request to its original registration, one execution marker and one receipt. Revoke A, exit Desktop completely and restart with the same profile. Check that A stays unlinked, no node is added and B receives only its own tasks. Both independent CLI nodes should stay online.
+
 **Switching between v1.6.2 and v1.6.3**
 
 1. Stop accepting new work, let active turns finish and verify a full backup. If an upgrade is pending, check the original attempt. Leave the lock in place and wait before starting another installer.
@@ -197,6 +201,8 @@ Managed nodes pause new work while switching. Existing runs and delivered comman
 On macOS a local supervisor running a resident client directly can keep a Worker running after verifying compatible releases, independent watch and Worker identities, output reservations and applicable workspace leases. Keep the old version directory, Node executable and `watch-pins`. On Linux, Windows, service-managed nodes or when evidence is incomplete, only that node waits for its own runs. Hosted lead turns, sign-ins, commands and uncertain acknowledgements need local reconciliation. An incompatible protocol blocks new work. Check offline nodes upon reconnection. Third-party CLI updates keep their own policies and installation locks.
 
 ## Recover executor upgrades
+
+If a Windows installation receipt is missing, recheck the original machine. Investigate timeouts, permissions, missing runtimes or absent plans before trying again. Before rollback, reconcile outstanding installs and pending task recoveries and preserve the current ledger. Older hosts cannot verify the login set digest.
 
 Confirm the restored ledger in **System**, then check [executor upgrades](/tycho/en/how/connect-machine/#upgrade-executors) in **Machine Nodes**. Preserve the original node data and installer receipts. Before reverting the Host, disable scheduled upgrades and account for queued and running installations. Older releases cannot resume the queue. Use the original distribution channel to roll back a third-party CLI.
 

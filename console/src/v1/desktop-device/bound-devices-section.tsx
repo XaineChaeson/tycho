@@ -9,7 +9,7 @@ import { Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { messageOf, privatePost } from '@/lib/api';
-import { desktopDevicesListQuery } from '@/lib/desktop-device';
+import { desktopDevicesListQuery, safeName } from '@/lib/desktop-device';
 import { useI18n } from '@/lib/i18n';
 import { V1ConfirmDialog } from '../primitives.tsx';
 
@@ -69,24 +69,26 @@ export function BoundDesktopDevicesSection() {
       {devices.length > 0 ? (
         <ul className="divide-y divide-border border-y border-border">
           {devices.map((dev) => {
+            const label = safeName(dev.device_label) || t('v1.desktop.defaultName');
+            const machine = safeName(dev.machine_id) || label;
             const plat = platformDisplayName(dev.platform);
             const stateText = dev.execution_state === 'ready' && dev.machine_id
-              ? t('v1.desktop.securityLinked', { machine: dev.machine_id })
+              ? t('v1.desktop.securityLinked', { machine })
               : dev.execution_state === 'offline' && dev.machine_id
-                ? `${t('v1.desktop.statusOffline')} · ${dev.machine_id}`
+                ? `${t('v1.desktop.statusOffline')} · ${machine}`
                 : dev.execution_state === 'revoked_or_superseded'
                   ? t('v1.desktop.statusRevoked')
                   : t('v1.desktop.statusConsoleOnly');
             return (
               <li
                 key={dev.install_id}
-                data-desktop-client-row={dev.device_label}
+                data-desktop-client-row={label}
                 className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Laptop className="size-3.5 flex-none text-muted-foreground" strokeWidth={1.65} aria-hidden="true" />
-                    <span className="font-medium text-foreground wrap-anywhere">{dev.device_label}</span>
+                    <span className="font-medium text-foreground wrap-anywhere">{label}</span>
                     {dev.current ? <Badge tone="plain">{t('v1.desktop.securityCurrent')}</Badge> : null}
                     <Badge tone={dev.execution_state === 'ready' ? 'success' : 'plain'}>{stateText}</Badge>
                   </div>
@@ -110,7 +112,7 @@ export function BoundDesktopDevicesSection() {
         destructive
         busy={busy}
         error={revokeTarget ? actionError : null}
-        title={t('v1.desktop.securityRevokeTitle', { name: revokeTarget?.device_label ?? '' })}
+        title={t('v1.desktop.securityRevokeTitle', { name: safeName(revokeTarget?.device_label) || t('v1.desktop.defaultName') })}
         description={t('v1.desktop.securityRevokeDesc')}
         confirmLabel={t('v1.desktop.securityRevokeConfirm')}
         onClose={() => {

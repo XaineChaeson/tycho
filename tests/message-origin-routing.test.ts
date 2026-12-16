@@ -222,6 +222,8 @@ test('non-ready origins (console_only, unauthorized_project, offline, revoked/re
   assert.equal(consoleOnly.can_execute_here, false);
   const consoleOnlyPrompt = renderOriginPromptBlock(consoleOnly)!;
   assert.match(consoleOnlyPrompt, /禁止擅自改派到 Host、默认机器或其他机器/);
+  assert.doesNotMatch(consoleOnlyPrompt, /允许本机执行|开启本机执行/);
+  assert.match(consoleOnlyPrompt, /关联.*重新发送/);
 
   // 2. unauthorized_project (Project B excludes machA)
   const unauth = resolveOriginForProject(
