@@ -206,3 +206,29 @@ Check the sign-in close button and the code field above the phone keyboard. Prog
 Changing the upstream subscription or tier, or withdrawing project access during installation, stops follow-up authorization. Reload the editor if it lacks the inheritance source. Check the project settings and the original machine report. Installation may have finished. The owner can initiate sign-in again if needed.
 
 Update the Host and Console together. If the old Host cannot confirm report freshness, update it before checking again. If **Install and Authorize** gets no reply, stay on the page and select **Check Again** to read the installation record too. Wait for a pending job. If no record matches, verify the original machine before taking any action. A success record alone cannot restart authorization.
+
+## Estimate upgrade space
+
+Run `tycho doctor --storage` on the target machine. Add `--daily-dir <absolute-directory>` for the configured daily backup directory. The command inspects metadata as the current user without opening databases, hashing files or contacting the Host. Use the installed CLI to locate the program volume. The scan covers up to 1,024 entries and ten levels across worktrees, execution caches, pending output, the ledger and upgrade files. It skips links. A truncated scan has no complete allocation total. Windows reports unknown allocation when block counts are unavailable.
+
+Try this synthetic example from the repository root. It needs no installation or local inventory.
+
+```sh
+node scripts/demo-storage.ts | node cli/main.ts doctor --storage --stdin
+```
+
+The 40 GiB disk has 1 GiB reserved and 6 GiB available. The upgrade adds 5 GiB, verification needs 6 GiB and rollback needs 8 GiB. The volume’s `shortfall` is 2 GiB. Expand that volume or change the backup destination and measure again.
+
+For a local estimate, pipe JSON containing only `plan` into `tycho doctor --storage --stdin`. Replace the example numbers with additional bytes for this attempt. Use 0 for confirmed reuse and `null` for unknown costs. Without a plan you get inventory only.
+
+```json
+{"plan":{"package":1073741824,"backup":2147483648,"daily":0,"unpack":1073741824,"migration":0,"writes":1073741824,"verify":1073741824,"restore":3221225472}}
+```
+
+Charge `package` to the release volume or, by default, the data volume. Count the upgrade copy and required objects in `backup`, the full daily set in `daily` and extraction in `unpack`, each on its own destination volume. The data volume carries the migration copy and concurrent writes (`migration`, `writes`). Use the larger of the verification and recovery increments (`verify`, `restore`) there. Include any verification files that survive into rollback in the recovery increment as well. Check `missing` for costs or destinations. A null value means unknown. Exit code 0 means the report was generated.
+
+To evaluate one machine offline, include `sample` as in the demo. This skips local collection and excludes `--daily-dir`. Input is limited to 512 KiB. Supply a millisecond timestamp `at` within the past 120 seconds. Each of up to 16 volumes has a unique decimal string `device`, a `roles` array and byte counts for `total`, `reserved` and `available`. Assign each destination once using `data`, `release`, `upgrade`, `daily` or `versions`. Use `fault` set to `permission` for denied access and set `incomplete` to true if the inventory changed.
+
+Supply up to 2,048 entries in `files`. The volume and file number `ino` identify physical files. Supply allocated bytes in `allocated` and logical length in `size`. Check `byKind` for usage, `shared` for hard links and `unattributed` for the rest of the used space. Only matching lengths and verified SHA-256 digests on distinct daily, upgrade, retry or migration copies on one volume contribute to logical `overlap`. Archive `members` (2,048 total) provide content evidence only. Same-volume copies cannot survive loss of that disk. Separate volumes may share hardware.
+
+Review `points` for dates and retention reasons. Preserve handoffs, rollback chains, active work, sole copies and pending uploads. Check dependencies and companion files before relying on recovery. Both `reclaimable` and `nextCleanup` remain unknown. The preview does not reserve space, remove files or change retention.

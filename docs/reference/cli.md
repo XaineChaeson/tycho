@@ -46,6 +46,7 @@ tycho：个人工作流编排服务
   tycho service status [--json]
                              开机自启与系统服务运行状态；--json 只读结构化输出
   tycho doctor [--fix]       自检；--fix 修掉安装器自己写的、已经过期的东西
+  tycho doctor --storage [--stdin] [--daily-dir <绝对目录>]  只读查看本机占用，按升级计划估算各盘缺口
   tycho update [--to <版本> | --from <发布包或解开的目录>]
                              默认从公开 GitHub 接口取稳定发行版，需授权时转用本机 gh 登录；--to 可选预发行版
   tycho restore --from <备份文件或目录>

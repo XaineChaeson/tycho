@@ -143,6 +143,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 
 ## Documentation
 
+Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).
+
 For repository work, use Ego Lite for local web checks. Isolated CI runs the Console and documentation browser suites. [If a browser check stops locally](https://xainechaeson.github.io/tycho/en/how/diagnose/#browser-tests)
 
 When you say “continue” after a lead change, the lead can look up the proposal behind a short reply, later corrections and attachment references in the same topic, even before a task exists. The lead checks committed actions and tool acknowledgements separately. [How the lead recovers context](https://xainechaeson.github.io/tycho/en/explain/memory/)
