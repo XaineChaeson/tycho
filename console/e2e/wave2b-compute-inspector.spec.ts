@@ -9,6 +9,7 @@
 // - P1-2: Unbroken full host/pool names (scrollWidth <= clientWidth) on all 7 merged member cards at 390px dark touch + minimumFontSize=20
 // - P1-3: >= 40x40px coarse-pointer touch targets on every concurrency stepper button (- / +) across account rows and member cards.
 // - Executor upgrades: a node hold cannot disable unrelated machines or let a mobile batch button cover another column.
+import { computeFleetMachineCounts } from '../../shared/logical-accounts.ts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -145,12 +146,12 @@ test('node follow binds the confirmation to the linked machine on touch and desk
         const base = data.machines[0];
         const machines = ['east','west'].map((id,i) => ({
           ...base, id, uid:'uid-'+id, host:id, note:null, active_runs:i, pool_id:null, lifecycle:'active', logins:[],
-          node:{...base.node, connected:true, reported_runs:i, reported_unknown:0, ephemeral:false, auto_update:true,
+          node:{...base.node, ends:null, connected:true, reported_runs:i, reported_unknown:0, ephemeral:false, auto_update:true,
             release_check:'ticket-'+id, release:{ version:done && !i ? '1.7.1' : '1.7.0', at:new Date().toISOString(),
               upgrade:i ? {state:'waiting', target:'1.7.1', detail:'', sample:{workers:1,worker_gate:'local',commands:1,command_kinds:['state']}}
                 : done ? null : {state:'failed',target:'1.7.1',detail:'磁盘空间不足'} } },
         }));
-        await route.fulfill({json:{ ...data, host_version:'1.7.1', machines, pools:[] }});
+        await route.fulfill({json:{ ...data, host_version:'1.7.1', machines, fleet_counts:computeFleetMachineCounts(machines), pools:[] }});
       });
       await page.route('**/api/machines/*/follow-release', async route => {
         sent.push(route.request().postDataJSON());
@@ -160,6 +161,7 @@ test('node follow binds the confirmation to the linked machine on touch and desk
       await page.goto(stage.url+'/#/compute?tab=machines&machine=east');
       const east = page.locator('[data-machine-id="east"]');
       const west = page.locator('[data-machine-id="west"]');
+      await expect(page.locator('[data-machines-summary]')).toContainText('2/2');
       await expect(east).toHaveAttribute('data-link-target','');
       await expect(west.getByText(/state/)).toBeVisible();
       for (const [width,height] of [[1440,900],[1920,1080],[390,844]] as const) {
@@ -569,7 +571,7 @@ async function denseDirtyData(page: Page) {
       logins: [],
       node: {
         ...base.node,
-        connected: false,
+        connected: n === 1,
         ephemeral: true,
         reported_runs: 0,
         reported_unknown: 0,
@@ -940,6 +942,9 @@ for (const [width, height] of widths) {
         await tabs.filter({ hasText: '算力池' }).click();
         await expect(page).toHaveURL(/tab=pools/);
         await expect(page.locator('[data-pool-id]')).toHaveCount(2);
+        await expect(page.locator('[data-pools-online-summary]')).toContainText('1/3');
+        await expect(page.locator('[data-pool-id="pool-research"] [data-pool-online-ratio]')).toContainText('1/3');
+        await expect(page.locator('[data-pool-id="pool-prod"] [data-pool-online-ratio]')).toContainText('0/0');
         const disclosures = page.locator('[data-slot="pool-destroyed-history"]');
         await expect(disclosures).toHaveCount(2);
         for (const d of await disclosures.all()) {

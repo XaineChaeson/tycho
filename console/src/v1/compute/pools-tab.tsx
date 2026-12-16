@@ -7,7 +7,7 @@ import { stateQuery } from '@/lib/queries';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { IsolationTrustDialog } from './machine-isolation';
 import { useMachineActions } from './machine-actions';
-import { isLiveMachine } from './machine-status';
+import { fleetBreakdown } from './machine-status';
 import { PoolLifecycle } from './pool-lifecycle';
 import { PoolManagement } from './pool-management';
 import { RecoveryBanner, recoveryOf, type ReadQuery } from './recovery-banner';
@@ -21,8 +21,7 @@ export function ComputePoolsTab({ accounts }: { accounts: ReadQuery<AccountsAndM
   const recoveryState = recoveryOf(state, accounts);
   const unverified = recoveryState.kind !== 'confirmed';
   const pools = accounts.data?.pools ?? [];
-  const livePoolNodes = (accounts.data?.machines ?? []).filter(m => Boolean(m.pool_id) && isLiveMachine(m));
-  const onlinePoolNodes = livePoolNodes.filter(m => m.node.connected).length;
+  const { pool } = fleetBreakdown(accounts.data);
 
   async function handleSaveIsolationTrust(trust: ParsedNodeTrustRecord | null) {
     if (!isolationMachine || unverified) return;
@@ -50,9 +49,9 @@ export function ComputePoolsTab({ accounts }: { accounts: ReadQuery<AccountsAndM
             <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-primary)]">
               {t('v1b3.compute.poolsCountSummary', { count: pools.length })}
             </span>
-            {livePoolNodes.length > 0 ? (
+            {pool.total > 0 ? (
               <span data-pools-online-summary className="font-mono text-[11px] text-[var(--fg-tertiary)]">
-                {t('v1b3.compute.machinesCountSummary', { online: onlinePoolNodes, total: livePoolNodes.length })}
+                {t('v1b3.compute.machinesCountSummary', { online: pool.online, total: pool.total })}
               </span>
             ) : null}
           </div>

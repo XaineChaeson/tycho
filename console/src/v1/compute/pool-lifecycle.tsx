@@ -14,7 +14,7 @@ import {
   blockingReasonsForMachine,
   isDestroyedMachine,
   isHistoricalPoolMachine,
-  isLiveMachine,
+  liveMachineCounts,
   isRetainedMachine,
   machineLabel,
 } from './machine-status';
@@ -128,11 +128,9 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
               const observed = allMembers.filter(m => m.last_remote_state);
               const latest = observed.reduce<Machine | undefined>((recent, member) =>
                 !recent || (member.last_remote_confirmed_at ?? '') > (recent.last_remote_confirmed_at ?? '') ? member : recent, undefined);
-              const liveMembers = visibleMembers.filter(isLiveMachine);
-              const liveOnline = liveMembers.length > 0
-                ? liveMembers.filter((m) => m.node.connected).length
-                : pool.online_nodes;
-              const liveTotal = allMembers.length > 0 ? liveMembers.length : pool.total_nodes;
+              const counts = liveMachineCounts(allMembers.length ? allMembers : undefined);
+              const liveOnline = counts?.online ?? pool.online_nodes;
+              const liveTotal = counts?.total ?? pool.total_nodes;
 
               return (
                 <article
