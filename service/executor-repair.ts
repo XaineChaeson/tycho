@@ -52,6 +52,27 @@ import { routerPreferences } from './router-accounts.ts';
 import { freshRouterFacts } from './router-model.ts';
 import { isSubscription, reportedSubscription, routerSubscriptions, subscriptionChoice } from './router-subscriptions.ts';
 
+// A poll can publish a later probe while the repair command is still in flight.
+// Only recheck that job after settlement. Never republish an older probe to the fleet.
+export function createRepairRecovery(ledger: Ledger, nodes: Pick<Nodes, 'connected' | 'reportedExecutors'>,
+  onRecovered: () => void, log: (line: string) => void) {
+  function recheck(machineId: string, report: NodeExecutorReport, settlement?: ExecutorUpdateJobView) {
+    try {
+      const { recovered } = recoverHeldTasksOnRecheck({ ledger, machineId, report, settlement });
+      if (recovered.length) onRecovered();
+    } catch (err) {
+      log(`重检自动恢复任务失败：${String(err)}`);
+    }
+  }
+  function onJobFinished(job: ExecutorUpdateJobView, receipt?: NodeExecutorReport) {
+    if (job.state !== 'succeeded' || !job.repair?.auto_recover_on_recheck || !job.attempt_id
+      || !receipt || !nodes.connected(job.machine_id)) return;
+    const latest = nodes.reportedExecutors(job.machine_id);
+    if (latest && Date.parse(latest.at) > Date.parse(receipt.at)) recheck(job.machine_id, latest, job);
+  }
+  return { recheck, onJobFinished };
+}
+
 export {
   authoritativeHoldEvent,
   classifyHeldTask,

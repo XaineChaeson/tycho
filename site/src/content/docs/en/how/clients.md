@@ -55,9 +55,9 @@ For **Waiting for node upgrade**, choose **Review upgrade** beside the machine n
 
 The **Live Threads** count combines **Needs your attention** and **Active & Waiting**. The main chat includes work across leads. Select a lead to see just that lead’s tasks. Five running tasks and one technical issue count as six, even when their parents have already finished.
 
-Expand **Completed work** and select a title to inspect a finished or archived task. If a child is paused, open that child for the reason and available actions. Pinned completions stay in **Pinned Threads**. Unsnoozing a task only changes where it appears.
+Expand **Completed work** and select a title to inspect a finished or archived task. A previous pause won’t bring back **Resume** while details load. Once they load, select R1 or R2 to review that run. If a child is paused, open that child for the reason and available actions. Pinned completions stay in **Pinned Threads**. Unsnoozing a task only changes where it appears.
 
-Look under each task title in **Live Threads**. **Scheduled** shows the browser’s local date and time with the UTC offset at that instant. The next line explains who wakes the task and why. **Wake time reached** means the system has yet to confirm progress. If the time is unconfirmed, open the thread to check before dispatching again.
+Look under each task title in **Live Threads**. A purple clock marks a scheduled wake. **Scheduled** shows the browser’s local date and time with the UTC offset at that instant. The next line explains who wakes the task and why. **Wake time reached** means the system has yet to confirm progress. If the time is unconfirmed, open the thread to check before dispatching again.
 
 Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.
 

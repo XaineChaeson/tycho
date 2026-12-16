@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, type ComponentProps, type KeyboardEvent, type
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
-const TONE_TEXT: Record<Tone, string> = {
+const TONE_TEXT: Record<Tone | 'review', string> = {
+  review: 'text-[var(--state-review)]',
   running: 'text-[var(--state-running)]',
   waiting: 'text-[var(--state-waiting)]',
   failed: 'text-[var(--state-failed)]',
@@ -28,7 +29,7 @@ export function V1StatusGlyph({
   state: string;
   className?: string;
 }) {
-  const tone = toneOf(state);
+  const tone = state === 'waiting_timer' ? 'review' : toneOf(state);
   const ring = <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />;
   const disc = <circle cx="8" cy="8" r="6.75" fill="currentColor" />;
   const cutout = {
