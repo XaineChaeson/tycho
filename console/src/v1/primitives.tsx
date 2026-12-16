@@ -374,6 +374,13 @@ export function V1ConfirmDialog({
     }
   }, [open]);
 
+  // Disabling both buttons during a write can leave focus on the document.
+  useEffect(() => {
+    if (open && !busy && error && dialogRef.current?.open && document.activeElement === document.body) {
+      cancelRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, busy, error]);
+
   return (
     <dialog
       ref={dialogRef}

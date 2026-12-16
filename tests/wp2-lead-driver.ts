@@ -21,6 +21,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
 `;
 
 export const fakeLead: LeadDriver = {
+  replyMode: 'legacy',
   locateCommand: () => [process.execPath, '-e', child, '--'],
   buildLaunch({ argv, env, access, marker, tools }) {
     return { command: argv[0], args: [...argv.slice(1), access, marker, JSON.stringify(tools)], env, config: {} };

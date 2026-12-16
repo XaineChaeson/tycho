@@ -514,28 +514,30 @@ rl.on('line', (line) => {
     send({ id: msg.id, result: { turn: { id: tid } } });
     if (prompt.includes('CANCEL_ME')) {
       activeTurn = tid;
-      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: '准备执行可取消操作' } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, itemId: 'cancel', delta: '准备执行可取消操作' } });
       send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_cancel', type: 'commandExecution', command: 'sleep 30', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
       return;
     }
     if (prompt.includes('POST_CANCEL_RESUME')) {
       const ok = resumedFrom === 'codex-thread-1';
       const reply = ok ? '取消后同话题续接成功' : '取消后未续接原话题';
-      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: reply } });
-      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_post_cancel', type: 'agentMessage', text: reply } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, itemId: 'msg_post_cancel', delta: reply } });
+      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_post_cancel', phase: 'final_answer', type: 'agentMessage', text: reply } } });
       send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
       return;
     }
     if (prompt.includes('RESUME_CHECK')) {
       const remembered = lastPrompt.includes('CODEX_NATIVE_PARITY');
-      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: remembered ? '已续接原话题' : '未续接' } });
-      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_resume', type: 'agentMessage', text: remembered ? '已续接原话题' : '未续接' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, itemId: 'msg_resume', delta: remembered ? '已续接原话题' : '未续接' } });
+      send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_resume', phase: 'final_answer', type: 'agentMessage', text: remembered ? '已续接原话题' : '未续接' } } });
       send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
       return;
     }
     lastPrompt = prompt;
     send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'r_hidden', type: 'reasoning', text: 'CODEX_HIDDEN_REASONING_NEVER_LEAK' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: 'Codex 片段 A' } });
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, itemId: 'progress', delta: '公开进度' } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'progress', type: 'agentMessage', phase: 'commentary', text: '公开进度' } } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'first', type: 'agentMessage', phase: 'partial_answer', text: 'Codex ' } } });
     send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
     send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'cmd_read', type: 'commandExecution', command: readCmd, aggregatedOutput: readOutput, exitCode: 0, status: 'completed' } } });
     send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'cmd_fail', type: 'commandExecution', command: 'git status --short', aggregatedOutput: '', exitCode: null, status: 'inProgress' } } });
@@ -545,8 +547,8 @@ rl.on('line', (line) => {
     send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'ws_1', type: 'webSearch', query: 'codex parity' } } });
     send({ method: 'item/started', params: { threadId, turnId: tid, item: { id: 'mcp_tycho_1', type: 'mcpToolCall', server: 'tycho', tool: 'list_tasks', arguments: {} } } });
     send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'mcp_tycho_1', type: 'mcpToolCall', server: 'tycho', tool: 'list_tasks', result: { content: [{ type: 'text', text: '[]' }], _meta: { tycho_receipt: '01M9QWTD8P91DRQMB8EPJBSN5P' } }, error: null, status: 'completed' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, delta: 'Codex 片段 B' } });
-    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_final', type: 'agentMessage', text: 'Codex 单一终稿 F' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: tid, itemId: 'msg_final', delta: '单一' } });
+    send({ method: 'item/completed', params: { threadId, turnId: tid, item: { id: 'msg_final', phase: 'final_answer', type: 'agentMessage', text: '单一终稿 F' } } });
     send({ method: 'turn/completed', params: { threadId, turn: { id: tid, status: 'completed' } } });
     return;
   }
@@ -590,7 +592,12 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
   const localDir = join(f.dir, 'local-codex');
   mkdirSync(localDir, { recursive: true });
   const localLogs: string[] = [];
+  const delivered: string[] = [];
   const localHost = createSessionHost({
+    notify: {
+      finalReply: (_in, reply) => { if (reply) delivered.push(reply.text); },
+      unverified: () => {},
+    },
     ...ROUTER_TUNED,
     ledger: f.ledger,
     dataDir: localDir,
@@ -627,12 +634,19 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
   const localFinals1 = f.ledger.listMessages({ projectId: f.projectId, limit: 20 }).filter((m) => m.direction === 'out' && Boolean(m.final));
   assert.equal(localFinals1.length, 1);
   assert.equal(localFinals1[0]?.text, 'Codex 单一终稿 F');
+  assert.deepEqual(delivered, ['Codex 单一终稿 F']);
 
   // Verify native operation parity against Worker, zero hidden reasoning, zero Tycho MCP duplicate, redacted on-demand output!
   const localSnap = localProcess.snapshot({ messageId: localMsg1.id, projectId: f.projectId, leadId: null });
   assert.equal(localSnap.available, true);
   assert.equal(localSnap.ended, true);
   assert.equal(localSnap.final_reply_present, true);
+  assert.doesNotMatch(JSON.stringify(localSnap.events), /单一终稿|Codex |CODEX_HIDDEN/);
+  assert.match(JSON.stringify(localSnap.events), /公开进度/);
+  const drafts = localPublished.filter(p => p.event === 'delta').map(p => p.data.text);
+  assert.ok(drafts.length > 0);
+  assert.ok(drafts.every(text => 'Codex 单一终稿 F'.startsWith(String(text))));
+  assert.doesNotMatch(JSON.stringify(localFinals1), /公开进度|CODEX_HIDDEN/);
   const localToolStarts = localSnap.events.filter((e) => e.event.kind === 'tool.start');
   assert.deepEqual(
     localToolStarts.map((e) => {
@@ -689,6 +703,7 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
   const cancelledRow = await waitProcessed(localMsg3.id);
   assert.equal(cancelledRow.state, 'unverified', 'interrupted local turn must settle strictly as unverified');
   const finalsAfterCancel = f.ledger.listMessages({ projectId: f.projectId, limit: 30 }).filter((m) => m.direction === 'out' && Boolean(m.final));
+  assert.equal(delivered.length, 2);
   assert.equal(finalsAfterCancel.length, 2, 'interrupted turn must not emit a duplicate or stray final reply');
   const cancelledSnap = localProcess.snapshot({ messageId: localMsg3.id, projectId: f.projectId, leadId: null });
   assert.equal(cancelledSnap.ended, true);
@@ -806,6 +821,8 @@ test('Codex Local Lead, Remote Lead, and Worker parity through real router-codex
   const remoteRes = await app.get(`/api/messages/${remoteMsg.id}/process`);
   const remoteSnap = await remoteRes.json() as LeadProcessSnapshot;
   assert.equal(remoteRes.status, 200, JSON.stringify(remoteSnap));
+  assert.match(JSON.stringify(remoteSnap.events), /公开进度/);
+  assert.doesNotMatch(JSON.stringify(remoteSnap.events), /单一终稿|Codex |CODEX_HIDDEN/);
   assert.deepEqual(
     remoteSnap.events.filter((e) => e.event.kind === 'tool.start').map((e) => {
       const ev = e.event as Extract<typeof e.event, { kind: 'tool.start' }>;

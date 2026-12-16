@@ -82,7 +82,7 @@ async function serve() {
   let cursor, reply, sign = [], report = status(false);
   while (!abort.signal.aborted) {
     const cmd = await host.nodes.poll(machine, {
-      facts: facts(machine), runs: [], cursor, capabilities: { lead_turns: true }, executors: report, sign_ins: sign,
+      facts: facts(machine), runs: [], cursor, capabilities: { lead_turns: true, phased_reply: 1 }, executors: report, sign_ins: sign,
     }, abort.signal);
     if (!cmd) continue;
     cursor = cmd.id;
@@ -142,7 +142,7 @@ async function serve() {
       host.nodes.report(machine, cmd.id, true, { turn_id: cmd.turn_id, started: true, pid: null });
     } else if (cmd.kind === 'lead_turn_status') {
       host.nodes.report(machine, cmd.id, true, {
-        turn_id: cmd.turn_id, state: 'completed', final_text: reply, session_ref: 'fixture-session',
+        turn_id: cmd.turn_id, state: 'completed', phased_reply: 1, final_text: reply, session_ref: 'fixture-session',
       });
     } else host.nodes.report(machine, cmd.id, false, 'Unexpected fixture command');
   }

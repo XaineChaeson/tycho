@@ -97,8 +97,8 @@ function completeTurn(status, text) {
   if (finishTimer) { clearTimeout(finishTimer); finishTimer = null; }
   const tid = activeTurn;
   if (status === 'completed') {
-    write({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: tid, delta: text } });
-    write({ method: 'item/completed', params: { threadId: 'thr-1', turnId: tid, item: { type: 'agentMessage', text } } });
+    write({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: tid, itemId: 'answer', delta: text } });
+    write({ method: 'item/completed', params: { threadId: 'thr-1', turnId: tid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text } } });
     write({
       method: 'thread/tokenUsage/updated',
       params: {
@@ -1772,7 +1772,7 @@ rl.on('line', (line) => {
       // Complete initial context material exchange promptly.
       const mid = 'turn-mat';
       write({ id: m.id, result: { turn: { id: mid } } });
-      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: mid, item: { type: 'agentMessage', text: 'MAT_OK' } } });
+      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: mid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'MAT_OK' } } });
       write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: mid, status: 'completed' } } });
       return;
     }
@@ -1783,7 +1783,7 @@ rl.on('line', (line) => {
     write({ id: m.id, result: { turn: { id: tid } } });
     if (text.includes('SECOND_T')) {
       setTimeout(() => {
-        write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN2_OK' } } });
+        write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'TURN2_OK' } } });
         write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
         activeTurn = null;
       }, 30);
@@ -1800,7 +1800,7 @@ rl.on('line', (line) => {
         setTimeout(() => {
           const tid = activeTurn;
           activeTurn = null;
-          write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN1_OK' } } });
+          write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'TURN1_OK' } } });
           write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
         }, 60);
       }, 220);
@@ -1810,7 +1810,7 @@ rl.on('line', (line) => {
     setTimeout(() => {
       const tid = activeTurn;
       activeTurn = null;
-      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { type: 'agentMessage', text: 'TURN1_ONLY' } } });
+      write({ method: 'item/completed', params: { threadId: 'thr-t', turnId: tid, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'TURN1_ONLY' } } });
       write({ method: 'turn/completed', params: { threadId: 'thr-t', turn: { id: tid, status: 'completed' } } });
     }, 240);
     return;

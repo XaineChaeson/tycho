@@ -27,7 +27,7 @@ import { accepting, fixture, memoryLogins, RUN_LIMIT_MS, USER, type Fixture } fr
 
 const COMMIT = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
 const PR = 'https://github.com/o/r/pull/7';
-const REMOTE = 'https://example.test/r';
+const REMOTE = 'https://github.com/o/r.git';
 const PACKAGE = { name: 'tycho-1.2.3.tar.gz', sha256: 'a'.repeat(64), bytes: 10 };
 const BUNDLE = { name: 'work.bundle', sha256: 'b'.repeat(64), bytes: 20 };
 
