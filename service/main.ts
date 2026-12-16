@@ -902,7 +902,7 @@ export async function startService(options: ServiceOptions) {
       serviceManager: nodes.reportedServiceManager,
       localSkills: (machineId) => nodes.reportedSkills(machineId)?.local_skills ?? null,
       routerExecutorsFor: (projectId) => [binding(projectId).executor],
-      openRequestsPage: () => settings.get('router.openRequestsPage'),
+      catalogTriggerMaxChars: () => settings.get('wiki.catalogTriggerMaxChars'), openRequestsPage: () => settings.get('router.openRequestsPage'),
       maxProjectFiles: () => settings.get('dispatch.maxProjectFiles'),
       maxProjectFilesMb: () => settings.get('dispatch.maxProjectFilesMb'),
       // Read at each call, so a preset the owner registers now is usable in the next create_task.
@@ -1331,7 +1331,7 @@ export async function startService(options: ServiceOptions) {
       toolNames: tools.names,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
       toolDefinitions: (projectId, leadId, scope) => tools.list({ ...scope, projectId, leadId }),
-      ...routerKnowledgeReaders(ledger, () => settings.get('wiki.catalogTriggerMaxChars')),
+      materialLimit: () => settings.get('router.materialKb') * 1024, ...routerKnowledgeReaders(ledger, () => settings.get('wiki.catalogTriggerMaxChars')),
       material: (projectId, leadId, turn, hide, knowledge) => routerMaterial(ledger, projectId, settings.get('router.materialKb') * 1024, {
         leadId, knowledge, ...routerRecoveryScope(ledger, turn, hide),
         openRequestsPage: settings.get('router.openRequestsPage'),

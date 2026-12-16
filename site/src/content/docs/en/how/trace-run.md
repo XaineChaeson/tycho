@@ -46,7 +46,7 @@ Amp20=\frac{1}{20}\sum_{t=1}^{20} \left(\frac{High_t}{Low_t}-1\right)
 
 You can also write `\[x_t^2\]` on one line, put `$$` on separate lines above and below the formula, or use a `math` code fence. Plain `[x_t]` stays text. Use inline code or a plain code block to show the source. Escape dollar signs in prices such as `\$5` and `\$10` to avoid pairing them as math delimiters.
 
-In Chinese, a closing parenthesis immediately before `**` and a Han character immediately after it can leave the asterisks visible. Move the parentheses outside the bold text, as in `**条件排序**（Conditional Sort）应用`, or add a space, as in `**条件排序（Conditional Sort）** 应用`.
+In `这是典型的**条件排序（Conditional Sort）**应用。`, the entire term “条件排序（Conditional Sort）” appears in bold. After either `）` or `)`, the closing `**` can touch the next Han character. This works in live replies, final answers and history. To copy the original asterisks and math delimiters, quote the reply, expand the quote and copy its text.
 
 ## Check the topic before sending
 

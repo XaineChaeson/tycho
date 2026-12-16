@@ -75,6 +75,7 @@ export function requestEvidenceMaterial(
   const ordered = new Map([rows[0]!, ...uncertain, ...rows].map(row => [row.id, row]));
   const heading = '## 当前话题的主人要求与答复依据';
   const warning = '部分原文或记录未列出，核对完整依据前不要据此执行。';
+  const originals = new Map<string, ReturnType<typeof evidenceRow>>();
   const lines = [RULE, MORE];
   let room = Math.floor(materialBytes / 4) - Buffer.byteLength([heading, ...lines, warning].join('\n'));
   let omitted = rows.length > limit;
@@ -91,11 +92,13 @@ export function requestEvidenceMaterial(
     if (Buffer.byteLength(line) + 1 > room) break;
     if (item.text === null || item.previous?.text === null || item.more_committed) omitted = true;
     room -= Buffer.byteLength(line) + 1;
+    if (line === JSON.stringify(item) && item.text !== null) originals.set(item.id, item);
     lines.push(line);
   }
   if (lines.length === 2 && !omitted) return null;
   if (omitted) lines.push(warning);
-  return { heading, text: lines.join('\n'), omitted };
+  if ([...originals.values()].some(row => row.text && Buffer.byteLength(row.text) > 160)) lines.push('任务中 text_from 指向以上同编号原话。');
+  return { heading, text: lines.join('\n'), omitted, originals };
 }
 
 export function readRequestEvidence(

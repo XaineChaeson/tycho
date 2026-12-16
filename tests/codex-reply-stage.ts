@@ -37,13 +37,20 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     note('item/completed', {item:{...tool, status:'completed', exitCode:0, aggregatedOutput:'记录已确认'}});
   }
   if (process.argv[2] === 'progress') return done();
-  item('a', 'partial_answer', '三份记录都已核对。');
+  const complete = process.argv[2] === 'complete';
+  item('a', 'partial_answer', '三份记录都已核对。' + (complete ? '\n\n这是典型的**条件排序（Conditional Sort）' : ''));
+  let formatted = false;
   const watcher = watch(__dirname, finish);
   function finish() {
+    if (complete && !formatted && existsSync(__dirname+'/format')) {
+      formatted = true;
+      // Cross the draft flush threshold even when the browser reloads in under 200 ms.
+      item('middle', 'partial_answer', '**应用。\n\n排序键为 \\(x_t\\)。先把需要补签的记录放到前面，再按登记时间排列。同一时间登记的记录沿用原来的先后顺序。这样就能直接看到待办，也能回到清单逐条核对。');
+    }
     if (!existsSync(__dirname+'/release')) return;
     watcher.close();
     if (process.argv[2] === 'cut') return process.stdout.end('{"method":"turn/comple', () => process.exit(1));
-    item('b', 'final_answer', '第二项需要补签，另外两项已通过。');
+    item('b', 'final_answer', '\n\n第二项需要补签，另外两项已通过。');
     done();
   }
   finish();
@@ -69,6 +76,7 @@ try {
   session.kick();
   console.log(JSON.stringify({ url: app.url, login: await app.newLink(), project: f.projectId }));
   for await (const line of createInterface({input:process.stdin})) {
+    if (line === 'format') writeFileSync(join(f.dir, 'format'), '');
     if (line === 'release') writeFileSync(join(f.dir, 'release'), '');
   }
 } finally {

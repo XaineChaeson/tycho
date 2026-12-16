@@ -1,5 +1,7 @@
 export { type NodeIdentity, existingIdentity, identityOf, readToken, writeToken, clearToken, readPendingJoin, writePendingJoin, clearPendingJoin, leaveRequested, requestLeave, clearLeave, requestClientStop, clientStopRequestedFor, clearClientStop, factsOf } from './client-identity.ts';
 import { verifySkillReader } from './worker-knowledge.ts';
+import { writeSnapshotFile } from './snapshot-file.ts';
+import { snapshotCache } from '../runner/snapshot-transfer.ts';
 import { NodeHttpError, joinHost, DEFAULT_REQUEST_MS, createClientTransport } from './client-transport.ts';
 export { NodeHttpError, joinHost } from './client-transport.ts';
 import { canCarryWorkers } from './watch-runtime.ts';
@@ -31,7 +33,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, leadForCommand, type CustomLeadTurnRunner } from './lead-turn.ts';
@@ -498,10 +500,12 @@ export function createClient(options: ClientOptions) {
     return full;
   }
 
+  const fetchSnapshot = snapshotCache();
   async function prepare(command: { run_dir: string }): Promise<NodeFileHash[]> {
     const box = boxOf(dataDir, command.run_dir);
-    const runId = box.runId;
-    const answer = await get<NodeSnapshot>(`/api/node/runs/${encodeURIComponent(runId)}/snapshot`);
+    const answer = await fetchSnapshot(box.taskId, offer =>
+      get(`/api/node/runs/${encodeURIComponent(box.runId)}/snapshot`, DEFAULT_REQUEST_MS, offer));
+    if (boxOf(dataDir, answer.run_dir).runDir !== box.runDir) throw new Error('快照不属于当前轮次');
     const finalDir = join(box.runDir, 'snapshot');
     // The whole snapshot or none of it: written under another name and moved into place once
     // every file is there, so a prepare cut short leaves no snapshot/ a start would take — a
@@ -513,12 +517,7 @@ export function createClient(options: ClientOptions) {
     try {
       const written: NodeFileHash[] = [];
       for (const file of answer.files) {
-        const body = file.encoding === 'base64' ? Buffer.from(file.text, 'base64') : Buffer.from(file.text, 'utf8');
-        const at = resolve(snapshotDir, ...file.path.split('/'));
-        if (!at.startsWith(resolve(snapshotDir) + sep)) throw new Error(`快照里的路径不能用：${file.path}`);
-        mkdirSync(join(at, '..'), { recursive: true });
-        writeFileSync(at, body);
-        written.push({ path: file.path, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length });
+        written.push(writeSnapshotFile(snapshotDir, file));
       }
       await renameWithRetry(snapshotDir, finalDir);
       if (options.backend?.onPrepared) await options.backend.onPrepared(box, written);

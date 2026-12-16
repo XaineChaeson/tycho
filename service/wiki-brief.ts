@@ -57,7 +57,7 @@ interface WikiRow {
   line: string;
   folded: boolean;
   snapshotBytes?: number;
-  fileText?: string;
+  file?: WikiFile;
 }
 
 export interface PreviewPage {
@@ -76,6 +76,7 @@ interface FittedWiki {
   pins: { vault_id: string; effective_commit: string }[];
   sections: string;
   files: WikiFile[];
+  index?: string;
   warning?: string;
   diagnostics?: ContextFitDiagnostics;
 }
@@ -252,8 +253,8 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean, diagno
     // Page identifiers and Git paths are user-controlled; never use either as a local filename.
     const key = createHash('sha256').update(JSON.stringify([vault.id, ref.commit_sha, ref.path])).digest('hex');
     const path = 'wiki/' + key + '.md';
-    files.push({ path, text, vault_id: vault.id, page_id: ref.page_id, commit_sha: ref.commit_sha });
-    row.fileText = text;
+    row.file = { path, text, vault_id: vault.id, page_id: ref.page_id, commit_sha: ref.commit_sha };
+    files.push(row.file);
     row.snapshotBytes = size(text);
     row.line += '（快照 ' + path + '）';
   }
@@ -285,10 +286,37 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean, diagno
     remaining -= cost;
     for (const row of block.rows) keptRows.add(row);
   }
+  // Group rows hide all filenames. Fit each page together with its index entry,
+  // including UTF-8 escaping, brackets and commas, before giving skills the rest.
+  const entries: string[] = [];
+  if (folded) {
+    files.length = 0;
+    let remainingBytes = limits.snapshotBytes;
+    for (const row of rows) {
+      if (!row.file) continue;
+      const { path, vault_id, page_id, commit_sha, text } = row.file;
+      const entry = JSON.stringify({ vault_id, page_id, commit_sha, path });
+      const overhead = size(entry) + (entries.length ? 1 : 2);
+      const space = remainingBytes - overhead;
+      if (size(text) > space) {
+        if (space <= size(cutoff)) {
+          delete row.snapshotBytes;
+          continue;
+        }
+        row.file.text = fittedText(text, space);
+        row.snapshotBytes = size(row.file.text);
+        row.page.clipped = true;
+      }
+      remainingBytes -= overhead + size(row.file.text);
+      entries.push(entry);
+      files.push(row.file);
+    }
+  }
+  const index = entries.length ? '[' + entries.join(',') + ']' : '';
   const sections = kept.join('\n');
   return {
-    sections, files, ...(projection ? { projection } : {}), ...(adjusted ? { warning } : {}),
-    ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits) } : {}),
+    sections, files, ...(index ? { index } : {}), ...(projection ? { projection } : {}), ...(adjusted ? { warning } : {}),
+    ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits, hasWikiMcp, index) } : {}),
   };
 }
 
@@ -300,6 +328,7 @@ function wikiDiagnostics(
   sections: string,
   files: readonly WikiFile[],
   limits: Limits,
+  hasWikiMcp: boolean, index: string,
 ): ContextFitDiagnostics {
   const entries: ContextFitDiagnostic[] = rows.map((row) => {
     const { ref } = row.page;
@@ -311,7 +340,7 @@ function wikiDiagnostics(
       if (row.page.clipped) reason = '正文超出单条上限，已由 Tycho 截断后随快照送出';
     } else if (!keptRows.has(row)) {
       mode = 'dropped';
-      reason = '说明预算不够，这一页没有进入本轮输入；可用 list_wiki/read_wiki 按需读';
+      reason = '说明预算不够，这一页没有进入本轮输入。' + (hasWikiMcp ? '可用 list_wiki/read_wiki 按需读。' : '未确认工具可用。');
     } else if (row.folded) {
       mode = 'folded_to_catalog';
       reason = '常驻正文超出说明上限，已转为目录行';
@@ -320,6 +349,7 @@ function wikiDiagnostics(
       reason = '正文超出单条上限，已由 Tycho 截断';
     } else {
       mode = row.resident ? 'resident' : 'catalog';
+      if (!row.resident && !hasWikiMcp) reason = '只列目录，未附正文。须确认本轮有 Wiki 工具才可读取。';
     }
     const fitted = row.snapshotBytes !== undefined ? row.snapshotBytes
       : row.resident ? size(row.body) : keptRows.has(row) ? size(row.line) : 0;
@@ -331,7 +361,7 @@ function wikiDiagnostics(
   return {
     brief_bytes: size(sections),
     brief_limit_bytes: limits.briefBytes,
-    snapshot_bytes: files.reduce((sum, file) => sum + size(file.text), 0),
+    snapshot_bytes: files.reduce((sum, file) => sum + size(file.text), size(index)),
     snapshot_limit_bytes: limits.snapshotBytes,
     entries,
   };

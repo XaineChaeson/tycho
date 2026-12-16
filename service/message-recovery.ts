@@ -3,6 +3,7 @@ import { OWNER_CHANNELS, type ProjectMessageOrigin } from '../shared/triggers.ts
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { MessageRow } from './messages.ts';
+import { routedOwner, routedRequests } from './lead-route.ts';
 
 const EVIDENCE_INLINE = 4096;
 export type EvidenceScope = { projectId: string; segmentId: string; leadId: string | null };
@@ -120,17 +121,27 @@ export function messageRecovery(db: Db, write: <T>(fn: () => T) => T, loadMessag
       );
     },
 
+    routedOwnerId(project: string, lead: string, head: string, call?: { id: string; name: string; active: boolean }) {
+      return routedOwner(db, project, lead, head, call)?.id;
+    },
+
     // An operation commits work, not every constraint in the owner's request. Keep the
     // original messages reachable from their causal Task after a context is rebuilt.
     taskOwnerRequests(taskId: string, scope?: { leadId: string | null; origin?: ProjectMessageOrigin; pendingIds?: ReadonlySet<string> }): MessageRow[] {
       if (scope?.origin === 'external') return [];
-      return db.all<MessageRow>(
+      const direct = db.all<MessageRow>(
         `SELECT m.* FROM message m JOIN task t ON t.id = ? AND t.project_id = m.project_id
          WHERE m.direction = 'in'
            AND EXISTS (SELECT 1 FROM change c WHERE c.task_id = t.id AND c.message_id = m.id)
          ORDER BY m.id`, taskId,
       ).filter(row => (OWNER_CHANNELS as readonly string[]).includes(row.channel)
         && (!scope || (row.lead_id ?? null) === scope.leadId && !scope.pendingIds?.has(row.id)));
+      if (!scope?.leadId) return direct;
+      const rows = new Map(direct.map(m => [m.id, m]));
+      for (const m of routedRequests(db, taskId, scope.leadId)) {
+        if (!scope.pendingIds?.has(m.id)) rows.set(m.id, m);
+      }
+      return [...rows.values()].sort((a, b) => a.id < b.id ? -1 : a.id === b.id ? 0 : 1);
     },
 
     // The unfinished draft of a reply, dropped before its message is taken up again. A retried

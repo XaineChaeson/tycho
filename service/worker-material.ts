@@ -13,10 +13,13 @@ export async function workerMaterial(ledger: Ledger, scope: {
   projectId: string | null; projectName: string; machineId: string; executor: string | null; managed: boolean;
   pathPrefixes: readonly string[]; skipWiki?: boolean; external?: boolean; preview?: boolean; verifiedDelivery?: boolean;
 }, limits: WikiLimits, reportedSkills: () => NodeSkillsReport | null | undefined) {
+  const mcp = !!(scope.projectId && !scope.external && scope.executor && registeredAdapter(scope.executor)?.workerInject);
+  // prepare precedes token issue and the watch can still skip injection. Reserve the
+  // project-only fallback for both planned mounts and unsupported adapters.
   const wiki = scope.projectId === null || scope.skipWiki ? undefined : await fitWikiForRound(ledger.wiki, {
     projectId: scope.projectId, machineId: scope.machineId, pathPrefixes: scope.pathPrefixes,
     diagnostics: scope.preview, readOnly: scope.preview,
-  }, limits, true);
+  }, limits, false);
   const machine = ledger.getMachine(scope.machineId);
   const materials = !machine || scope.external ? [] : [...skillMaterials(ledger, {
     projectId: scope.projectId, machineId: machine.id, machineUid: machine.uid,
@@ -48,7 +51,7 @@ export async function workerMaterial(ledger: Ledger, scope: {
   const nativeSlugs = nativeSkillSlugs(report, scope.executor, scope.managed, manifest);
   for (const slug of nativeSlugs) if (!complete.has(slug)) nativeSlugs.delete(slug);
   const fit = () => fitSkillsForRound({ entries, delivery, projectName: scope.projectName, nativeSlugs, limits, diagnostics: scope.preview,
-    taken: { briefBytes: Buffer.byteLength(wiki?.sections ?? ''), snapshotBytes: (wiki?.files ?? []).reduce((sum, f) => sum + Buffer.byteLength(f.text), 0) } });
+    taken: { briefBytes: Buffer.byteLength(wiki?.sections ?? ''), snapshotBytes: (wiki?.files ?? []).reduce((sum, f) => sum + Buffer.byteLength(f.text), Buffer.byteLength(wiki?.index ?? '')) } });
   let skills = fit();
   const carried = materials.filter(m => m.entry.binding.project_ids !== null || !nativeSlugs.has(m.entry.slug));
   if (reader && carried.length && !skills.reader) {
@@ -60,7 +63,7 @@ export async function workerMaterial(ledger: Ledger, scope: {
   if (materials.length) {
     skills.citations = materials.map(m => 'skill:' + m.version);
   }
-  return { wiki, skills, entries, report, local: new Set(root?.local) };
+  return { wiki: wiki && { ...wiki, mcp }, skills, entries, report, local: new Set(root?.local) };
 }
 
 export function sameRoundSkills(held: RoundSkills | undefined, skills: RoundSkills) {

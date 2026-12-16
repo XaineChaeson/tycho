@@ -71,6 +71,15 @@ test('工作流保留隔离、原状态、截图和全量汇总', () => {
   assert.match(yaml, /ci-loopback\.sh npm test -- /);
   assert.ok(yaml.includes("fetch-depth: ${{ github.job == 'server2' && '0' || '2' }}"));
   assert.match(yaml, /ci-loopback\.sh --browser /);
+  assert.ok(plan().browser2.includes('chat-history-return.spec.ts'));
+  const uploads = yaml.split(/^\s*- name: /m).filter(step => step.includes("github.job == 'browser2'") && step.includes('actions/upload-artifact@'));
+  assert.equal(uploads.length, 2);
+  for (const step of uploads) {
+    assert.match(step, /github\.job == 'browser2' && github\.event_name == 'pull_request'/);
+    assert.match(step, /if-no-files-found: error/);
+  }
+  assert.ok(uploads.some(step => /name: context-views\s+path: .*\/context-shots\/\*\.png/.test(step)));
+  assert.ok(uploads.some(step => /name: reply-views\s+path: console\/e2e\/\.results\/\*\/reply-\*\s+include-hidden-files: true/.test(step)));
   assert.match(yaml, /github\.job == 'browser3'.+pull_request'[\s\S]*name: compute-views\s+path: console\/e2e\/\.results\/\*\/compute-\*\.png/);
   assert.doesNotMatch(yaml, /continue-on-error/);
 });
