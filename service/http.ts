@@ -1,4 +1,4 @@
-import { backupSpace } from './backup-space.ts';
+import { storagePreview } from './fleet-storage.ts';
 import { machineOutputView } from './node-space.ts';
 import { createMachineDirsHttp, machineReplacementRoutes } from './http-machine-replacement.ts';
 import { createDesktopDeviceHandlers, desktopDeviceRoutes } from './http-desktop-device.ts';
@@ -5062,8 +5062,8 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { confirmed: true });
       },
     },
-    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response }) => {
-      const view = await backupSpace(options.releases.dataDir, options.settings.get('backup.dir'), options.releases.intent()?.handoff?.backup?.file);
+    { method: 'GET', path: '/api/backup/space', outside: true, handle: async ({ response, url }) => {
+      const view = await storagePreview(options, url.searchParams.get('project'));
       sendJson(response, 200, view);
     } },
     { method: 'POST', path: '/api/backup', outside: true, handle: async ({ response }) => sendJson(response, 200, await options.backup.trigger()) },

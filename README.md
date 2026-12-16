@@ -160,6 +160,8 @@ Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global in
 
 ## Documentation
 
+Ask the project lead which machines hold old checkouts, pending deliverables or cache candidates. The [read-only storage preview](https://xainechaeson.github.io/tycho/en/how/diagnose/) shows when each machine was observed and why files are protected. A late or duplicate poll can leave the preview temporarily unavailable. The preview never deletes files.
+
 Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).
 
 For the Linux backup rotation tests, use a full Git checkout with Python 3 and [run the suite in isolation](CONTRIBUTING.md). Missing v1.7.0 source fails the rollback check.
