@@ -5,6 +5,7 @@
 //    Tab B's model without auto-sending; manual resend commits once (201, X-Tycho-Model-Cas: verified).
 // 2. Concurrent first-selection PUT /chat-model on a brand-new Domain Lead (zero pre-existing
 //    router_segment) atomically establishes v1 for exactly one writer and rejects the other with 409.
+import './worker-model-turn-cases';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';

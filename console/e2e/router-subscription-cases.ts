@@ -118,16 +118,48 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
         await expect(picker).toBeFocused();
       }
     }
-    await picker.click();
-    await page.getByRole('button', { name: 'fixture-next', exact: true }).click();
-    await expect(picker).not.toContainText('fixture-next');
-    await page.getByRole('button', { name: 'low', exact: true }).click();
+    const writes: unknown[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/chat-model'))
+        writes.push(request.postDataJSON());
+    });
+    const readChoice = async () => {
+      const response = await page.request.get(url + '/api/projects/' + project + '/chat-model');
+      expect(response.ok()).toBe(true);
+      const { topic, selection, model_selection_version: version } = await response.json();
+      return { topic, selection, version };
+    };
+    const before = await readChoice();
+    expect(before.selection).toBeNull();
+    const dialog = page.getByRole('dialog', { name: '选择执行器和模型', exact: true });
+    const nextModel = dialog.getByRole('button', { name: 'fixture-next', exact: true });
+    const expand = async () => {
+      await picker.click();
+      await expect(nextModel).toHaveAttribute('aria-expanded', 'false');
+      await nextModel.click();
+      await expect(nextModel).toHaveAttribute('aria-expanded', 'true');
+      // The modal hides its trigger from the accessibility tree until it closes.
+      await expect(page.locator('button[aria-label*="选择执行器和模型"]')).toHaveText('跟随默认');
+      expect(await readChoice()).toEqual(before);
+      expect(writes).toHaveLength(0);
+    };
+    await expand();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeFocused();
+    await expect(picker).toHaveText('跟随默认');
+    await expand();
+    await dialog.getByRole('button', { name: 'low', exact: true }).click();
+    await expect(dialog).toBeHidden();
     await expect(picker).toContainText('fixture-next · low');
+    const selection = { executor: 'gemini', model: 'fixture-next', effort: 'low' };
+    expect(writes).toEqual([{ topic: before.topic, expected_model_version: before.version, selection }]);
+    expect(await readChoice()).toEqual({ topic: before.topic, version: before.version + 1, selection });
     await picker.click();
     await expect(page.getByText(/换模型后请重新选择推理强度/)).toBeVisible();
     await page.keyboard.press('Escape');
     await page.reload();
     await expect(picker).toContainText('fixture-next · low');
+    expect(writes).toHaveLength(1);
     await page.setViewportSize({ width: 1440, height: 900 });
     const input = page.locator('[data-slot="v1-chat-composer"] textarea');
     await input.fill('请核对模型和推理强度');
@@ -141,6 +173,9 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     await expect(receipt).toContainText('fixture-next');
     await receipt.locator('summary').click();
     await expect(receipt).toContainText('low');
+    await expect(receipt.locator('dd').nth(0)).toHaveText('fixture-next · low');
+    await expect(receipt.locator('dd').nth(1)).toHaveText('fixture-next · low');
+    expect(writes).toHaveLength(1);
     for (const [width, height] of [
       [1440, 900],
       [1920, 1080],
