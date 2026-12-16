@@ -39,7 +39,7 @@
 - **项目文件**（v62）。API 与清扫共用 `service/project-files.ts`，界面读 `is_ephemeral`。草稿、验收截图临时，抽屉上传、固定、转存长期。保护在途引用，删元数据同事务登记逐件删盘重试。`from_artifact` 按项目和分管核成功轮当前登记、路径、长度和摘要，清退后拒绝。`file_ids` 选中的转存件随任务记账，冻结前按编号和摘要核齐，否则挂起。正文引用和普通附件仍可选。
 
 - 工具和诊断只展示原生事实；分组在控制台、截断在 Runner、成败在账本。区分诊断、正式报告、反馈及冻结的复核产物；渠道与报告入口按既有归属授权。 [完整约束](docs/design/maintenance-contracts.md#现场与交付)
-- 进程锁归 `service/lock.ts`，保留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。见[进程锁](docs/design/phase1-design.md)。
+- [进程锁](docs/design/phase1-design.md)归 `service/lock.ts`，留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。
 
 - **安装与升级。** 目标机维护者用 `publish-deploy` 绑定授权，续接核候选号与包摘要，缺证即停。同账本不等全站空闲，不停独立 Worker。默认立即交接，显式收尾限原本机负责人。收讫未知查原话题，不重放。核原安装和尝试，停服后切换。迁移须明示授权，回退保全新写入。[完整约束](docs/design/maintenance-contracts.md#安装与升级)
 - **主线只合 PR。** 受管树原分支提交，`git push origin HEAD:refs/heads/<远端分支>` 开 PR，回执报远端分支与全提交；跨分支续跑认同源绑定、双向登记、租约与新分支证，只快进改 HEAD，缺证留现场。目录原地交付。PR 形状/仓配归 `shared/pull-request.ts`。全 PR/MR+全 SHA 且仓配/无源 `landing_json` 纯远端合入空目录免检出免锁，保源标识、删改/错仓/撤权拒、单次结算与 GitHub 令牌隔离，无源不借默认源。旧 bundle 不建扫。
@@ -80,13 +80,13 @@
 
 正文公式须成对，保留原文和 KaTeX 安全限制。
 
-## 软件与文档同一 PR 交付
+## 软件与文档同 PR
 
-用户操作或契约变更同 PR 更新两份根 README 和 `site/src/content/docs/{zh,en}/` 对应页。控制台改教程、指南、机制解释或双语首页，控制面改指南、解释或参考，安装部署改上手、远程接入、运维或 CLI。源码参考可共用生成器更新双语。路由同步 `docs/design/console.md`，部署入口同步 `docs/deploy.md`。界面配图取自隔离的发行版控制台。
+改用户操作或契约须同步两份根 README 及 `site/src/content/docs/{zh,en}/` 对应页。控制台选教程、指南、机制解释或双语首页，控制面选指南、解释或参考，安装部署选上手、远程接入、运维或 CLI。双语源码参考可共用生成器。路由、部署入口分别同步 `docs/design/console.md`、`docs/deploy.md`。配图取自隔离发行版控制台。
 
-跑 `DOCS_PR_BASE=origin/main npm run docs:check`。站点、控制台各用独立锁文件。`npm run docs:site` 生成 `site/dist/`，隔离 CI 用 `npm --prefix site run check` 核真实子路径，同一工作流预览或发布已验成品。旧书签见 `site/legacy-bookmarks.json`，运行包沿用原白名单。
+跑 `DOCS_PR_BASE=origin/main npm run docs:check`。站点、控制台锁文件独立。`npm run docs:site` 生成 `site/dist/`，隔离 CI 以 `npm --prefix site run check` 核真实子路径，同流程预览或发布已验成品。旧书签见 `site/legacy-bookmarks.json`，运行包沿用原白名单。
 
-[站点维护](CONTRIBUTING.md)。历史证据限注明版本的历史段，当前说明须可用。
+[站点维护](CONTRIBUTING.md)要求现行说明可用，旧证据限标版历史段。
 
 适配器以 `manualResumePrefix` 声明续接前缀，任务详情按原机及会话可续状态展示。
 
@@ -104,18 +104,18 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 
 - 桌面登录与本机执行分别授权。按来源的任务记原消息，建轮事务按设备、登记、项目和原授权复查，失效不回退。撤销同事务吊销绑定、会话与节点令牌，提交后清缓存与连接。不影响独立 CLI。任务视图读路径仅在单次请求内共享桌面登记、机器与范围事实，批量取挂起分类事实，复用已读任务/输入行，空来源按需回读历史 change，严禁跨请求缓存或绕过派发/恢复复核。[设备](docs/design/ledger-v72.md)
 
-- 测试先行，文件开头写明防什么，修 bug 先写失败用例。
+- 测试先行，文件头注明防什么，修 bug 先写失败测试。
 - `npm run preflight` 只作本地预验，云端分片须同树全过。清单见 `scripts/ci-shards.ts`，回退见 CONTRIBUTING。
-- 根测试先导入 `tests/guard.ts`，仅测试替换进程 API。子孙进程含 `env: {}` 均继承测试身份。`service/home-paths.ts` 按首次身份保护起始及系统登记主目录，重建环境、显式填默认路径也不得绕过。`TYCHO_DATA` 和 `TYCHO_PREFIX` 各用临时目录。安装脚本按测试身份先拒绝缺省再算默认程序目录。目录刷新用替身。Node TCP 和浏览器限回环，CI 另用仅回环网络空间，本机隔离端口。[复测方法](CONTRIBUTING.md#test-home-isolation)
-- 必过 `npm test` 和 `npm run typecheck`。全量（含仅传 Node 选项，有值用 `--name=value`）由 `scripts/test.ts` 本机排队，端口被占说明后直跑，强杀包装进程可能遗留测试。指定文件 `npm test -- tests/x.test.ts` 不排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console` 和 `npm --prefix console run typecheck`。布局或前后端交互改动须核隔离 CI 的 Playwright 门禁。
-- 本机网页与视觉验收按 agent-computer-use 用 Ego Lite 任务独立空间，只关自建页。仅原生窗口或网页接口做不到时用 CUA Driver。遇钥匙串、凭据或授权提示立即停，不点击、不重试。缺工具记录未测项，不下载浏览器、不借个人配置。兼容性只测用户当次点名的浏览器。旧脚本先查启动路径，见[验收分工](site/preview.md)。
-- 修随机失败、缩短慢测试文件或审阅两类改动，按 [docs/test-stability.md](docs/test-stability.md) 在拥有者处查因、等真实事件，禁用重试、放宽时限或加等待掩盖。时序复现用 `scripts/load.ts` 加压。
-- 前端测试等结果；验证无变化用 `holdClock()` 加 `pass()`，不用固定轮数的等待。
+- [根测试](CONTRIBUTING.md#test-home-isolation)先导入 `tests/guard.ts`，仅测试可换进程 API。子孙含 `env: {}` 均继承测试身份。`service/home-paths.ts` 按首次身份保护起始及系统登记主目录，禁重建环境或显填默认路径绕过。`TYCHO_DATA`、`TYCHO_PREFIX` 各用临时目录。测试时安装脚本先拒缺省再算默认程序目录。目录刷新用替身。Node TCP、浏览器限回环，CI 另设纯回环网络空间，本机隔离端口。
+- 必过 `npm test`、`npm run typecheck`。全测经 `scripts/test.ts` 本机排队（含仅传 Node 选项，带值用 `--name=value`），端口被占说明后直跑，强杀包装进程可能遗留测试。`npm test -- tests/x.test.ts` 指定文件免排队。改 `console/` 或 `shared/` 先 `npm --prefix console ci`，再过 `npm run test:console`、`npm --prefix console run typecheck`。改布局或前后端交互须核隔离 CI 的 Playwright 门禁。
+- 本机按 agent-computer-use 用 Ego Lite 独立任务空间操作、验收网页，只关自建页。CUA Driver 限原生窗口或网页接口办不到时用。钥匙串、凭据或授权提示即停，禁点击、重试。缺工具记未测项，禁下载浏览器、借个人配置。浏览器兼容性限用户当次点名项。旧脚本先查启动路径，见[验收分工](site/preview.md)。
+- [修随机失败、缩短慢测试文件及审阅](docs/test-stability.md)须在拥有者处查因、等真实事件，禁用重试、延长时限或加等待掩盖。时序复现用 `scripts/load.ts` 加压。
+- 前端测试等结果，无变化用 `holdClock()` 加 `pass()` 验证，禁等固定轮数。
 - 改适配器须用 `tests/fixtures/` 实录跑契约测试；升 CLI 先补实录。
 - 账本升版须列新版表，用原程序建库导出上一版 schema 到 `tests/fixtures/ledger/`，迁移测试据此建旧账本。
 - 故障验收按设计 §11 七组公共结果，覆盖正常路径及提交前后崩溃。
 - 约定变更同步改代码、设计文档和 AGENTS.md。
-- 跑 `node scripts/check-architecture.ts`。受检运行时代码每文件最多 800 SLOC，存量超限文件只降不升；拆分保持依赖方向、无环与入口兼容。仓库指引目标 ≤24,000 字节，`docs:check` 在超 26,000 字节时失败。
+- 跑 `node scripts/check-architecture.ts`。受检运行时每文件 ≤800 SLOC，超限只降不升。拆分保依赖方向、无环和入口兼容。仓库指引（字节）目标 ≤24,000，超 26,000 则 `docs:check` 失败。
 
 [备份轮换](docs/design/maintenance-contracts.md#备份轮换)逐件核外部同步与交付，缺证保留，撤权即停，容量不授权。
 
@@ -128,7 +128,7 @@ Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，�
 | `service/` | main.ts 入口、ledger.ts 账本、host-inventory.ts 清点、session-host.ts 负责人、dispatcher.ts 派发 |
 | `adapters/` | Claude、Codex（codex-auth.ts 管 OAuth 租约与隔离目录）、dsh、Gemini（agy） |
 | `runner/` | 判定、输出、进程核实、node-channel.ts 反向通道、snapshot.ts 快照与 brief、conventions.ts 交付约定 |
-| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 按 source.json 与 workspace.json 备源，thread-worktree.ts 与 exclusive-file.ts/worktree-lock*.ts 临时文件落盘加硬链接建锁持租约、共用 `<target>.guard` 互斥并按次重验身份（禁 rename、禁按年龄删空/坏/非普通/无 start 活锁，非布尔 managed 与越界时间判坏）。保留旧检出，复核独立克隆清凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
+| `node/` | 加入、长轮询、follow.ts 跟版，cli.ts 退 75 从 current 重起。watch.ts 依 source.json、workspace.json 备源。thread-worktree.ts、exclusive-file.ts、worktree-lock*.ts 临时文件落盘后硬链接建锁持租约，共用 `<target>.guard` 互斥，逐次重验身份。禁 rename 和按年龄删空/坏/非普通/无 start 活锁。非布尔 managed、越界时间判坏。元数据锁到期保留复读结果，仅守卫明确报忙记 guard_busy，禁造 errno。保留旧检出，复核独立克隆清凭据，工作目录原地核实。hostprocess.ts 进程、runbox.ts 轮次、lead-turn.ts 远端负责人 |
 | `channels/` | 企微长连接、流式回复、卡片与控制台对话 |
 | `console/` | 源码 src/、基础件 src/components/ui/、冒烟 e2e/，dist/ 不入库 |
 | `shared/` | 两端共享纯数据和纯函数 |
