@@ -280,12 +280,14 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
     // 5. Draft preservation + keyboard focus + native confirmation dialog Esc restore + end-to-end auto-recovery!
-    const followUpInput = page.locator('textarea').first();
-    const hasDraftInput = await followUpInput.isVisible().catch(() => false);
+    // The editor unmounts on the diagnostics tab. A conditional check here used to skip the draft entirely.
+    const live = page.getByRole('tab', { name: '实时流', exact: true });
+    const diagnostics = page.getByRole('tab', { name: '派发诊断', exact: true });
+    const followUpInput = page.getByRole('textbox', { name: /向该线程补充/ });
     const draftText = '待修复后核对 Windows 节点执行日志';
-    if (hasDraftInput) {
-      await followUpInput.fill(draftText);
-    }
+    await live.click();
+    await followUpInput.fill(draftText);
+    await diagnostics.click();
 
     const repairBtn = card.getByRole('button', { name: '修复执行器' });
     await repairBtn.focus();
@@ -307,13 +309,17 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: '确认执行' })).toHaveCount(0);
     await expect(repairBtn).toBeFocused();
-    if (hasDraftInput) {
-      await expect(followUpInput).toHaveValue(draftText);
-    }
+    await live.click();
+    await expect(followUpInput).toHaveValue(draftText);
+    await captureShot(page, 'wp4-repair-draft-after-esc-1440-light');
+    await diagnostics.click();
+    await expect(repairBtn).toBeVisible();
 
     // 5b. Conflict (409 ATTEMPT_IN_PROGRESS) & stale plan (409 PLAN_STALE_OR_NOT_ELIGIBLE) MUST display explicit error alert and NEVER "已提交"!
+    const recoveryChoices: boolean[] = [];
     let interceptStage: 'conflict' | 'stale' | 'pass' = 'conflict';
     await page.route('**/api/executors/updates/run', (route) => {
+      recoveryChoices.push(route.request().postDataJSON().repair.auto_recover_on_recheck);
       if (interceptStage === 'conflict') {
         interceptStage = 'stale';
         return route.fulfill({
@@ -359,6 +365,9 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await expect(optInCheckbox).toBeChecked();
     await captureShot(page, 'wp4-repair-modal-checked-1440-light');
 
+    const start = performance.now();
+    const receipt = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/executors/updates/run' && response.request().method() === 'POST');
     await page.getByRole('button', { name: '确认执行' }).click();
     await expect(card.getByRole('status')).toContainText('已提交至 win-workstation');
 
@@ -368,10 +377,16 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
       return data.task?.state;
     }, { timeout: 10_000 }).toBe('queued');
 
+    expect((await receipt).status()).toBe(200);
+    expect(recoveryChoices).toEqual([false, false, true]);
+    console.log('repair-recovered-ms', Math.round(performance.now() - start));
     const siblingRes = await page.request.get(`${stage.url}/api/tasks/${stage.taskEnvNoOptInId}`);
     const siblingData = await siblingRes.json() as { task?: { state?: string } };
     expect(siblingData.task?.state, 'sibling held task without explicit opt-in MUST remain held').toBe('held');
 
+    await live.click();
+    await expect(followUpInput).toHaveValue(draftText);
+    await captureShot(page, 'wp4-repair-recovered-1440-light');
     const unexpectedConsoleErrors = consoleErrors.filter((msg) => !msg.includes('status of 409 (Conflict)'));
     expect(externalRequests, 'zero non-loopback requests allowed in isolated E2E').toEqual([]);
     expect(unexpectedConsoleErrors, 'browser console errors').toEqual([]);

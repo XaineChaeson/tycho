@@ -1230,3 +1230,39 @@ test('Windows diagnostics preserves a version failure and its plan only for a cu
   assert.equal(ledger.getTask(task.id).state, 'queued');
   assert.equal(ledger.getTask(sibling.id).state, 'held');
 });
+
+// Both times are recent. Two individually valid probes still cannot form one consent.
+test('Windows diagnostics rejects mixed probe times on the same registration', t => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const win = joinMachine(ledger, 'win-mixed', 'a1b2c3d4e5f60013');
+  ledger.setProjectMachines(projectId, [win.uid], USER);
+  for (const executor of ['codex', 'gemini']) {
+    ledger.putMachineLogin({ machine: win.id, executor, tiers: { standard: content('') } }, USER);
+  }
+  ledger.setProjectLogins(projectId, [], USER, 'all');
+  const task = ledger.createTask({ projectId, title: '混批探测', goal: 'g', acceptance: 'a' }, USER);
+  ledger.queueTask(task.id, USER);
+  ledger.holdTask(task.id, '机器 win-mixed 未检测到 codex', DISPATCHER);
+  const nodes = createNodes({ ledger, ...NODES_TUNED });
+  const report = brokenCodexReport(PLAN_KEY_A, null, 'codex-install');
+  report.executors.push({ ...report.executors[0]!, executor: 'gemini',
+    update_plan: { key: PLAN_KEY_B, method: 'agy-install', resources: null } });
+  nodes.poll(win.id, { runs: [], facts: { name: win.id, node_id: win.nodeId, platform: 'win32', hostname: 'fixture' }, executors: report });
+  let mixed = false;
+  let time = Date.parse(report.at);
+  const dispatcher = makeDispatcherFor(ledger, {
+    ...nodes,
+    reportedExecutors: () => mixed ? { ...report, at: new Date(--time).toISOString() } : report,
+  }, () => assert.fail());
+  const read = () => dispatcher.diagnostics(ledger.getTask(task.id)).repair_targets;
+  assert.deepEqual(read().map(row => row.plan_key).sort(), [PLAN_KEY_A, PLAN_KEY_B]);
+  mixed = true;
+  const refused = read();
+  assert.equal(refused.length, 2);
+  for (const row of refused) {
+    assert.equal(row.action, 'local_bootstrap');
+    assert.equal(row.plan_key, null);
+    assert.equal(row.report_at, null);
+  }
+});
