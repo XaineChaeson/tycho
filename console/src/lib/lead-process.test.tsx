@@ -464,3 +464,16 @@ describe('unified Harness public process projection', () => {
     incView.unmount();
   });
 });
+
+test('a later tool retires the progress headline, and settled progress no longer looks live', () => {
+  const site = projectSite([
+    { kind: 'tool.progress', text: '先查日志' },
+    { kind: 'tool.start', id: 'c1', category: 'run', name: 'Bash', title: 'git log' },
+    { kind: 'tool.end', id: 'c1', isError: false },
+  ], false);
+  expect(activeSiteStatus(site).activeProgress).toBeUndefined();
+  const view = wrapUi(<SiteRows site={site} id="history" ended />);
+  const progress = view.container.querySelector('[data-progress]');
+  expect(progress).toHaveTextContent('进度：先查日志');
+  expect(progress).not.toHaveTextContent('进行中');
+});

@@ -6,11 +6,16 @@
 import type { Ctx } from './db.ts';
 import { InputError } from './errors.ts';
 import type { Ledger, RunRow, TaskRow } from './ledger.ts';
-import { deliveryOf, sourceHeadOf } from './review.ts';
+import { deliveryOf, roundSourceOf, sourceHeadOf } from './review.ts';
+import { strictGitHubRepo } from '../shared/github-remote.ts';
+import { notGrantedText } from '../shared/grants.ts';
+import { canonicalPullRequestKey, comparePullRequestToRepo, isFullCommitSha, isMergedCommitRef, parsePullRequestUrl, type ParsedPullRequest } from '../shared/pull-request.ts';
+import { bindingKey, taskSourceState, type SnapshotSource, type Source, type TaskSource } from '../shared/sources.ts';
 
 // Basic PR/MR URL hygiene validated at merge time: http(s) URL with no whitespace or control
 // characters (so it cannot inject CLI flags or newlines into the merge brief).
 const PR_URL_HYGIENE = /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/;
+const COMMIT_ARG_HYGIENE = /^[^\s\u0000-\u001f\u007f]+$/;
 
 function checkPrUrl(url: string): string {
   const trimmed = url.trim();
@@ -63,6 +68,10 @@ export function landingOf<T extends { landing_json: string | null; state: string
 
 // The child Task that merges it: a writable report-delivering round.
 export function landingTask(task: { id: string; title: string }, pr: string, commit: string) {
+  const parsed = parsePullRequestUrl(pr);
+  const gitlabEmptyDirHint = parsed?.platform === 'gitlab'
+    ? `\n- 若当前为空任务目录且 glab 提示不在 Git 仓库内，改用：glab mr merge ${parsed.number} -R ${parsed.repoUrl} --sha ${commit}`
+    : '';
   return {
     parentId: task.id,
     landing: { of: task.id, pr, commit } satisfies Landing,
@@ -71,12 +80,149 @@ export function landingTask(task: { id: string; title: string }, pr: string, com
       `把任务 ${task.id} 审过的提交合进它的 PR 的基准分支。PR：${pr}`,
       `只合这个提交：${commit}。用机器上已登录的 gh 或 glab，并让平台核对提交号：`,
       `- GitHub：gh pr merge ${pr} --match-head-commit ${commit}`,
-      `- GitLab：glab mr merge ${pr} --sha ${commit}`,
+      `- GitLab：glab mr merge ${pr} --sha ${commit}${gitlabEmptyDirHint}`,
       '合并方式用仓库的默认设置。不要加 --admin 之类绕过分支保护的参数，不要强推，不要改 PR 上的提交。',
       '平台拒绝（要求的检查没过、要求的审阅没有、PR 的提交已经不是上面那个、有冲突）就停下，照原话报告，不要设法让它合进去。',
     ].join('\n'),
     acceptance: '合进去了：回执的 artifacts 里写 {"kind":"commit","ref":"<合入后基准分支上的提交号>"}，报告里写合并方式和基准分支。没合进去：报告里写平台的原话。',
   };
+}
+
+export interface PureRemoteLanding {
+  landing: Landing;
+  parsed: ParsedPullRequest;
+  repoUrl: string | null;
+}
+
+export function parseTaskSourceJson(json: string | null | undefined): TaskSource | null {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as Partial<TaskSource> | null;
+    if (
+      parsed
+      && typeof parsed.source_id === 'string'
+      && parsed.source_id.trim() !== ''
+      && parsed.pinned
+      && typeof parsed.pinned === 'object'
+      && (parsed.pinned.kind === 'repo' || parsed.pinned.kind === 'folder')
+    ) {
+      return parsed as TaskSource;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// Single authoritative structural predicate for whether a Task is provably a pure-remote PR/MR
+// landing that needs no local checkout or git worktree. Never guesses from natural language:
+// requires immutable `landing_json`, a full GitHub PR or GitLab MR URL, a full commit SHA, and
+// either no pinned source or a pinned repo whose canonical identity matches the PR/MR URL.
+// Folder sources always remain on their pinned machine and local directory.
+export function pureRemoteLandingOf(
+  task: Pick<TaskRow, 'landing_json' | 'review_of_json'>,
+  pin: TaskSource | null,
+): PureRemoteLanding | null {
+  if (task.review_of_json !== null) return null;
+  const landing = parseLanding(task.landing_json);
+  if (landing === null) return null;
+  if (!isFullCommitSha(landing.commit)) return null;
+  const parsed = parsePullRequestUrl(landing.pr);
+  if (parsed === null) return null;
+  if (pin === null) return { landing, parsed, repoUrl: null };
+  if (pin.pinned.kind !== 'repo') return null;
+  if (comparePullRequestToRepo(landing.pr, pin.pinned.url) !== 'match') return null;
+  return { landing, parsed, repoUrl: pin.pinned.url };
+}
+
+// Validates that a landing child task's pinned project source has not been removed or modified
+// and that its target PR/MR URL matches the pinned repository.
+export function landingSourceRefusal(
+  task: Pick<TaskRow, 'source_json'> & Partial<Pick<TaskRow, 'landing_json'>>,
+  projectSources: Source[],
+): string | undefined {
+  const landing = parseLanding(task.landing_json ?? null);
+  if (landing === null) return undefined;
+  const pin = parseTaskSourceJson(task.source_json);
+  if (pin === null) return undefined;
+  const state = taskSourceState(projectSources, pin);
+  if (state === 'removed') return '合入任务钉住的代码来源已从项目中移除，已拒绝执行合入';
+  if (state === 'changed') return '合入任务钉住的代码来源已在项目配置中变更，已拒绝执行合入';
+  if (pin.pinned.kind === 'repo' && comparePullRequestToRepo(landing.pr, pin.pinned.url) === 'mismatch') {
+    return '合入目标 PR 所属仓库与任务绑定的项目仓库不一致，已拒绝执行合入';
+  }
+  return undefined;
+}
+
+// Re-checks that a Router-created landing child still holds the strict project ∩ lead `integrate`
+// grant at dispatch, diagnostics, run creation, rehost, and launch time. Owner-created landings
+// are never gated by it.
+export function landingGrantRefusal(
+  task: Pick<TaskRow, 'project_id' | 'lead_id' | 'landing_json' | 'created_by'>,
+  canIntegrate: (projectId: string, leadId: string | null) => boolean,
+): string | undefined {
+  if (task.landing_json === null || task.created_by !== 'router') return undefined;
+  if (task.project_id === null || !canIntegrate(task.project_id, task.lead_id ?? null)) {
+    return notGrantedText('integrate');
+  }
+  return undefined;
+}
+
+// Determines whether a landing run may receive the host-managed GitHub token:
+// - If the run fell back to a managed repo checkout (`snapshotSource?.kind === 'repo'`), require
+//   strict github.com checkout without PR/repo mismatch so HTTPS fetch and credential pickup agree.
+// - Otherwise (pure-remote empty-dir or folder landing), require strict https://github.com PR URL
+//   matching either the pinned github.com repo or a github.com repo configured on the project,
+//   preventing host token leaks to GitLab, plaintext http://, or unrelated repositories.
+export function landingNeedsGitHubToken(
+  task: Pick<TaskRow, 'landing_json' | 'source_json'>,
+  projectSources: readonly Source[],
+  snapshotSource?: SnapshotSource,
+): boolean {
+  const landing = parseLanding(task.landing_json);
+  if (landing === null) return false;
+  if (snapshotSource?.kind === 'repo') {
+    return strictGitHubRepo(snapshotSource.url) !== null
+      && comparePullRequestToRepo(landing.pr, snapshotSource.url) !== 'mismatch';
+  }
+  const parsed = parsePullRequestUrl(landing.pr);
+  if (parsed?.platform !== 'github' || parsed.scheme !== 'https' || parsed.host !== 'github.com' || parsed.port !== '') {
+    return false;
+  }
+  const pin = parseTaskSourceJson(task.source_json);
+  if (pin?.pinned.kind === 'repo') {
+    return strictGitHubRepo(pin.pinned.url) !== null
+      && comparePullRequestToRepo(landing.pr, pin.pinned.url) === 'match';
+  }
+  return projectSources.some((source) =>
+    source.kind === 'repo'
+    && strictGitHubRepo(source.url) !== null
+    && comparePullRequestToRepo(landing.pr, source.url) === 'match');
+}
+
+export type LandingSettlement =
+  | { kind: 'integrate'; commit: string }
+  | { kind: 'already_integrated' }
+  | { kind: 'hold'; reason: string };
+
+export function decideLandingSettlement(
+  landing: Landing,
+  deliveryCommit: string | undefined,
+  receiptSummary: unknown,
+  parentChanges: readonly { action: string; detail_json: string | null }[],
+): LandingSettlement {
+  const commit = typeof deliveryCommit === 'string' ? deliveryCommit.trim() : '';
+  if (commit === '' || !isMergedCommitRef(commit)) {
+    const summary = typeof receiptSummary === 'string' ? receiptSummary.trim() : '';
+    return {
+      kind: 'hold',
+      reason: summary || (commit !== '' ? `回执提交号格式无效（${commit}），未能确认并入主线` : '未能并入主线'),
+    };
+  }
+  if (alreadyIntegratedCommit(parentChanges, landing.commit, landing.pr)) {
+    return { kind: 'already_integrated' };
+  }
+  return { kind: 'integrate', commit };
 }
 
 export interface LandableInfo {
@@ -141,28 +287,48 @@ function commitOfRun(run: RunRow, bound?: string, reviewedCommit?: string): stri
   return bound ?? delivery.commit ?? reviewedCommit ?? headCommit ?? null;
 }
 
-function pinnedSourceIdOf(task: Pick<TaskRow, 'source_json'>): string | undefined {
-  if (!task.source_json) return undefined;
-  try {
-    const parsed = JSON.parse(task.source_json) as { source_id?: unknown } | null;
-    return typeof parsed?.source_id === 'string' && parsed.source_id.trim() !== '' ? parsed.source_id : undefined;
-  } catch {
-    return undefined;
+function parentLandingSourceProblem(
+  ledger: LandingReadLedger,
+  task: Pick<TaskRow, 'project_id' | 'source_json'>,
+  run: RunRow,
+  pr: string,
+): string | null {
+  const parentPin = parseTaskSourceJson(task.source_json);
+  const runSource = roundSourceOf(run);
+  if (parentPin !== null) {
+    if (task.project_id !== null && ledger.projectSources) {
+      const state = taskSourceState(ledger.projectSources(task.project_id), parentPin);
+      if (state === 'removed') return '父任务钉住的代码来源已从项目中移除，不能自动合入';
+      if (state === 'changed') return '父任务钉住的代码来源已在项目配置中变更，请核实后再合入';
+    }
+    if (runSource !== null && runSource.binding_key !== bindingKey(parentPin.pinned)) {
+      return '该轮次使用的代码来源与任务当前钉住的来源不一致，请核实后再合入';
+    }
+    if (parentPin.pinned.kind === 'repo' && comparePullRequestToRepo(pr, parentPin.pinned.url) === 'mismatch') {
+      return 'PR 所属仓库与任务绑定的项目仓库不一致，已拒绝合入';
+    }
+    return null;
   }
+  if (runSource?.kind === 'repo' && comparePullRequestToRepo(pr, runSource.url) === 'mismatch') {
+    return 'PR 所属仓库与该轮次使用的仓库不一致，已拒绝合入';
+  }
+  return null;
 }
 
-function alreadyIntegratedCommit(
+export function alreadyIntegratedCommit(
   changes: readonly { action: string; detail_json: string | null }[],
   commit: string,
   pr: string,
 ): boolean {
+  const normalizedCommit = commit.trim().toLowerCase();
+  const normalizedPr = canonicalPullRequestKey(pr);
   return changes.some((change) => {
     if (change.action !== 'task.integrate') return false;
     if (!change.detail_json) return true;
     try {
       const detail = JSON.parse(change.detail_json) as { source_commit?: string | null; pr?: string | null };
-      if (detail.source_commit) return detail.source_commit === commit;
-      if (detail.pr) return detail.pr === pr;
+      if (detail.source_commit) return detail.source_commit.trim().toLowerCase() === normalizedCommit;
+      if (detail.pr) return canonicalPullRequestKey(detail.pr) === normalizedPr;
       return true;
     } catch {
       return true;
@@ -193,6 +359,10 @@ export function landableOf(ledger: LandingReadLedger, taskOrId: string | TaskRow
   const commit = commitOfRun(run, bound, product.reviewed?.commit);
   if (commit === null) {
     return { landable: false, pr, commit: null, already_integrated: false, active_landing_task_id: null, reason: '这一轮登记的产物里没有提交号' };
+  }
+  const sourceProblem = parentLandingSourceProblem(ledger, task, run, pr);
+  if (sourceProblem !== null) {
+    return { landable: false, pr, commit, already_integrated: false, active_landing_task_id: null, reason: sourceProblem };
   }
   const alreadyIntegrated = alreadyIntegratedCommit(ledger.listChanges({ taskId: task.id }), commit, pr);
   const activeLanding = task.project_id === null
@@ -238,8 +408,11 @@ export function resolveLandingTarget(
     throw new InputError('这一轮没有 PR：tycho 不把代码并进主机上的检出。让执行器把分支推上去、开一个 PR，再合那个 PR');
   }
   const bound = ledger.currentPass(taskId)?.reviewed?.commit;
-  const commit = commitOfRun(run, bound, product.reviewed?.commit);
-  if (commit === null) throw new InputError('这一轮没有记录提交号：需要提交号以核对 --match-head-commit / --sha，不合 ' + pr);
+  const commit = commitOfRun(run, bound, product.reviewed?.commit)?.trim() ?? null;
+  if (commit === null || commit === '') throw new InputError('这一轮没有记录提交号：需要提交号以核对 --match-head-commit / --sha，不合 ' + pr);
+  if (!COMMIT_ARG_HYGIENE.test(commit)) throw new InputError('这一轮记录的提交号格式无效（含空白或控制字符），已拒绝合入');
+  const sourceProblem = parentLandingSourceProblem(ledger, task, run, pr);
+  if (sourceProblem !== null) throw new InputError(sourceProblem);
   return { task, pr, commit };
 }
 
@@ -263,13 +436,17 @@ export function createLandingTask(
   return ledger.transaction(() => {
     const asked = landingOf(ledger.listTasks({ projectId }), taskId, commit);
     if (asked !== undefined) return { made: false, child: asked, pr, commit };
-    const parentSourceId = pinnedSourceIdOf(task);
-    const sourceId = parentSourceId !== undefined && (!ledger.projectSources || ledger.projectSources(projectId).some((source) => source.id === parentSourceId))
-      ? parentSourceId
-      : undefined;
+    const latest = ledger.getTask(taskId);
+    const product = ledger.currentProduct(taskId);
+    const latestRun = product.runId === null ? undefined : ledger.getRun(product.runId);
+    if (latestRun !== undefined) {
+      const problem = parentLandingSourceProblem(ledger, latest, latestRun, pr);
+      if (problem !== null) throw new InputError(problem);
+    }
+    const parentPin = parseTaskSourceJson(latest.source_json);
     const created = ledger.createTask({
       projectId,
-      ...(sourceId === undefined ? {} : { sourceId }),
+      sourceId: parentPin === null ? null : parentPin.source_id,
       ...landingTask(task, pr, commit),
     }, ctx);
     options?.beforeQueue?.(created);

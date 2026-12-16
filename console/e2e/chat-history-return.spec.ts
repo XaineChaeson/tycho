@@ -1,4 +1,5 @@
 // A long transcript must keep the way back in reach. Read-only previews must not retarget the owner's draft.
+import './codex-phased-reply-cases';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { once } from 'node:events';

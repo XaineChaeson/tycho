@@ -113,7 +113,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     } else if (text.includes('失效')) {
       send({ method: 'turn/completed', params: { threadId: 'thr-auth-1', turn: { id: turnId, status: 'failed', error: { codexErrorInfo: 'unauthorized' } } } });
     } else {
-      send({ method: 'item/completed', params: { threadId: 'thr-auth-1', turnId, item: { type: 'agentMessage', text: 'ok' } } });
+      send({ method: 'item/completed', params: { threadId: 'thr-auth-1', turnId, item: { id: 'answer', phase: 'final_answer', type: 'agentMessage', text: 'ok' } } });
       send({ method: 'turn/completed', params: { threadId: 'thr-auth-1', turn: { id: turnId, status: 'completed' } } });
     }
     return;
