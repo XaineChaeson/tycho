@@ -169,10 +169,58 @@ test('a KaTeX exception leaves literal text and the next update can still render
   await waitFor(() => expect(container.querySelector('annotation')).toHaveTextContent('x_t'));
 });
 
-test('closing punctuation next to CJK needs a Markdown emphasis boundary', () => {
-  const box = reply('这是典型的**条件排序（Conditional Sort）**应用。\n\n这是典型的**条件排序**（Conditional Sort）应用。');
-  expect(box.querySelector('p')?.textContent).toBe('这是典型的**条件排序（Conditional Sort）**应用。');
-  expect(box.querySelector('strong')?.textContent).toBe('条件排序');
+test('a closing parenthesis can finish bold before Han text without adding spaces', () => {
+  const box = reply([
+    '这是典型的**条件排序（Conditional Sort）**应用。',
+    '这是典型的**条件排序**（Conditional Sort）应用。',
+    '用**Sort (A)**排序，再用**分组（B）**汇总。**结果（C）**，见下文。',
+    '函数(x)**后文**照常。',
+  ].join('\n\n'));
+  expect(box.querySelector('p')?.textContent).toBe('这是典型的条件排序（Conditional Sort）应用。');
+  expect([...box.querySelectorAll('strong')].map(el => el.textContent)).toEqual([
+    '条件排序（Conditional Sort）', '条件排序', 'Sort (A)', '分组（B）', '结果（C）', '后文',
+  ]);
+});
+
+test('bold keeps inline structure and never reinterprets code, math, HTML or destinations', async () => {
+  const box = reply([
+    '看**含 *强调* 和 [示例](/help) 的 `代码`（A）**说明。',
+    '[按**排序（B）**查看](/a**b(c)**d)',
+    '算**公式（\\(a**b\\)）**后续。<img src=x> [错](javascript:bad)',
+    '`用**排序（A）**说明`', '~~~\n用**排序（B）**说明\n~~~',
+  ].join('\n\n'));
+  expect(box.querySelector('strong em')).toHaveTextContent('强调');
+  expect(box.querySelector('strong a')).toHaveAttribute('href', '/help');
+  expect(box.querySelector('strong code')).toHaveTextContent('代码');
+  expect(box.querySelector('a strong')?.parentElement).toHaveAttribute('href', '/a**b(c)**d');
+  await waitFor(() => expect(box.querySelector('strong annotation')).toHaveTextContent('a**b'));
+  expect(box.querySelectorAll('strong')).toHaveLength(3);
+  expect(box.querySelector('img, a[href^="javascript:"]')).toBeNull();
+  expect(box.querySelector('p > code')?.textContent).toBe('用**排序（A）**说明');
+  expect(box.querySelector('pre code')?.textContent?.trim()).toBe('用**排序（B）**说明');
+});
+
+test('ordinary stars, escapes, unrelated punctuation and separate blocks stay literal', () => {
+  for (const source of [
+    '2 * 3 ** 4', 'x*y（A）**中文', 'f(x)**指数', 'A**sort(B)**word', '前**例！**后',
+    '前**排序（A）\n\n**后文', '前**[排序（A）**后文](/help)', '前[**排序](/help)（A）**后文',
+    '前\\*\\*排序（A）**后文', '前**排序（A）\\*\\*后文', '前&#42;&#42;排序（A）**后文',
+  ]) {
+    expect(reply(source).querySelector('strong, em'), source).toBeNull();
+  }
+});
+
+test('streamed closing stars only complete the pair once and keep it as text arrives', () => {
+  const start = '这是典型的**条件排序（Conditional Sort）';
+  const { container, rerender } = render(<Markdown text={start} />);
+  expect(container.textContent).toBe(start);
+  rerender(<Markdown text={start + '*'} />);
+  expect(container.textContent).toBe(start + '*');
+  for (const tail of ['', '应', '应用。']) {
+    rerender(<Markdown text={start + '**' + tail} />);
+    expect(container.querySelector('strong')?.textContent).toBe('条件排序（Conditional Sort）');
+    expect(container.textContent).toBe('这是典型的条件排序（Conditional Sort）' + tail);
+  }
 });
 
 test('renders Mermaid code fence with card header and source toggle', () => {

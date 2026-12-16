@@ -87,6 +87,15 @@ jobs:
             npx --no-install playwright test --workers=1 --forbid-only --reporter=list,json "${files[@]}"
           node ../scripts/ci-shards.ts report "$RUNNER_TEMP/report.json"
           echo "proof=$GITHUB_JOB:$(git show -s --format=%H:%T)" >> "$GITHUB_OUTPUT"
+      - name: Keep synthetic reply screenshots and source comparison for review
+        if: "!cancelled() && github.job == 'browser2' && github.event_name == 'pull_request'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: reply-views
+          path: console/e2e/.results/*/reply-*
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
       - name: Keep synthetic account and machine screenshots for review
         if: "!cancelled() && github.job == 'browser3' && github.event_name == 'pull_request'"
         uses: actions/upload-artifact@v4

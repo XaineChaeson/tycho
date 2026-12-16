@@ -29,11 +29,12 @@ import { wikiTextSegments, type WikiLink } from '@/lib/wiki-link';
 import { slugifyWikiHeading } from '@shared/wiki.ts';
 
 import { ProjectFilePreview } from './project-file-preview';
+import { remarkHanBold } from './remark-han-bold';
 import { remarkTexDelimiters } from './remark-tex-delimiters';
 
 type HastElement = NonNullable<ExtraProps['node']>;
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkTexDelimiters];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkTexDelimiters, remarkHanBold];
 const Formula = lazy(() => import('./katex-formula'));
 
 const SAME_ORIGIN_PROJECT_IMAGE = /^\/api\/projects\/[^/]+\/files\/[^/]+\/raw(?:\?|$)/;
