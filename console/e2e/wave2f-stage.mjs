@@ -403,6 +403,14 @@ try {
   if (ledger.getTask(doneDeliverables.id).state === 'ready') {
     ledger.acceptTask(doneDeliverables.id, '6 张实拍与门禁核验通过', USER, { withoutReview: true });
   }
+  // A stopped follow-up keeps the whole tree open after the parent is archived.
+  ledger.setTaskThreadState(doneDeliverables.id, { archived: true }, USER);
+  const followUp = ledger.createTask({
+    projectId, parentId: doneDeliverables.id, title: '复核补充材料', goal: '核对补充说明', loginId: claudeLogin.id,
+  }, USER);
+  ids.followUp = followUp.id;
+  ledger.queueTask(followUp.id, USER);
+  ledger.holdTask(followUp.id, '等待补充说明', USER);
 
   // ---- 6. Ready Task awaiting Owner Acceptance (overview micro-projection) ----
   const readyOwner = ledger.createTask({

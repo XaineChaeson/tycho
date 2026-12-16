@@ -39,6 +39,7 @@ import { isAccessRevokedError, purgeRevokedQueryData } from './work/execution-ta
 import { MultiRoundStream, type StreamViewMode } from './work/multi-round-stream';
 import { TaskDiagnosticsPane } from './work/task-diagnostics-pane';
 import { ThreadCockpit } from './work/thread-cockpit';
+import { individualTask } from './task-presentation';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
 
@@ -237,11 +238,15 @@ function Detail({
   }, [detailRevoked, client, taskId]);
 
   const copy = useWorkCopy();
-  const safeDetail = detailRevoked ? undefined : taskDetail.data;
+  // A reopened inspector may still have an earlier hold in cache. Until the
+  // conflicting read succeeds, show only the listing and withhold its actions.
+  const staleDetail = taskSummary && taskDetail.data && taskSummary.state !== taskDetail.data.task.state
+    && (taskDetail.isFetching || taskDetail.isError || !taskDetail.isFetchedAfterMount);
+  const safeDetail = detailRevoked || staleDetail ? undefined : taskDetail.data;
   const candidate = detailRevoked ? undefined : (safeDetail?.task ?? taskSummary);
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
-  const task = outsideScope ? undefined : candidate;
+  const task = useMemo(() => candidate && !outsideScope ? individualTask(candidate) : undefined, [candidate, outsideScope]);
   useWakeBoundary(useMemo(() => task ? [task] : [], [task]));
   const urlTab = params.get('tab');
   const activeTab = tab ?? (urlTab === 'diff' || urlTab === 'live' || urlTab === 'diag' ? urlTab : null) ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
@@ -317,7 +322,7 @@ function Detail({
       },
     },
     {
-      revoked: detailRevoked || Boolean(outsideScope),
+      revoked: detailRevoked || Boolean(outsideScope || staleDetail),
       scopeKey: `${taskId}|${projectId ?? ''}|${leadId ?? ''}`,
     },
   );
@@ -684,7 +689,7 @@ function Detail({
             </PageScroll>
 
             {/* Follow-up / rework note footer */}
-            {task && taskDetail.data ? (
+            {task && safeDetail ? (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();

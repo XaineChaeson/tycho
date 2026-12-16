@@ -19,12 +19,12 @@ import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { isAccessDenied } from '@/lib/chat-approvals';
 import { jumpToDecision, useChatApprovals } from './use-chat-approvals';
-import { accountsOnlyQuery, settingsQuery, accountsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { accountsOnlyQuery, settingsQuery, accountsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import { FileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import { FileReferenceHandoff } from './file-reference-handoff';
-import type { Conversation, Message, Segment, Task, ProjectFileSummary } from '@/lib/types';
+import type { Conversation, Message, Segment, ProjectFileSummary } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { humanizeDisplayPath, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
@@ -33,7 +33,8 @@ import { ChatAttachment } from './attachment';
 import { RouterActivity } from './router-activity.tsx';
 import { RouterStoppedBanner } from './router-stopped-banner.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
-import { V1ChatCompanionRail } from './companion-rail.tsx';
+import { useChatTasks, V1ChatCompanionRail } from './companion-rail.tsx';
+import { useWorkCopy } from '../work/work-copy';
 import { CurrentChatLink } from './current-chat-link.tsx';
 import { ChatChoice,chatChoiceUrl,TopicHistory } from './chat-choice';
 import { V1ChatComposer } from './composer.tsx';
@@ -93,6 +94,7 @@ function AgentConversation() {
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
+  const workCopy = useWorkCopy();
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
@@ -197,17 +199,11 @@ function AgentConversation() {
 
   useEffect(() => () => live.focusOn(null), [live]);
 
-  const { data: listing, error: listError } = useQuery(tasksQuery);
   const { data: serviceState } = useQuery(stateQuery);
-
-
-  const liveTasks = useMemo(() => {
-    const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? [])]) {
-      map.set(item.id, item);
-    }
-    return map;
-  }, [listing?.tasks, listing?.children]);
+  const decisionAccessLost = isAccessDenied(meta.error) || isAccessDenied(teamRes.error);
+  const leadUnavailable = !!activeLeadId && teamRes.isSuccess && (!activeLead || activeLead.state === 'retired');
+  const threads = useChatTasks(agentId, decisionAccessLost || leadUnavailable);
+  const { liveTasks, tasksError: listError, inaccessible } = threads;
 
   const blocked = Array.from(liveTasks.values()).some(task => task.project_id === agentId
     && (!activeLeadId || task.lead_id === activeLeadId) && nodeWaitTargets(task).length);
@@ -224,7 +220,6 @@ function AgentConversation() {
     [messages, agentId, shownSegment, writable, activeLeadId,meta.data?.linked],
   );
 
-  const decisionAccessLost = isAccessDenied(meta.error) || isAccessDenied(teamRes.error);
   const canReadDecisions = writable && !archived && !decisionAccessLost
     && (!activeLeadId || (activeLead !== null && activeLead.state !== 'retired'));
   const decisions = useChatApprovals(agentId, activeLeadId, liveTasks, canReadDecisions, ready && rows.length > 0);
@@ -485,7 +480,8 @@ function AgentConversation() {
     if (selectedTaskId) selectTask(null);
     focusDraft();
   });
-  const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
+  const companion = <V1ChatCompanionRail key={JSON.stringify([agentId, activeLeadId])} agentId={agentId} leadId={activeLeadId}
+    threads={threads}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
     onClose={closeCompanion} />;
 
@@ -797,7 +793,9 @@ function AgentConversation() {
       </div>
 
       {/* On-Demand Task Inspector (when clicking a receipt card or companion workline) OR 340px Companion Rail */}
-      {selectedTaskId ? (
+      {inaccessible && (selectedTaskId || companionOpen) ? (
+        <p role="alert" className="p-3 text-xs">{workCopy('wait.unavailable')}</p>
+      ) : selectedTaskId ? (
         <TaskDetailPane key={selectedTaskId} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId ?? undefined} sheet={!canFitInspector}
           taskSummary={liveTasks.get(selectedTaskId)} accountsPage={accountsPage}
           width={effectiveInspectorW} maximized={inspectorMax}

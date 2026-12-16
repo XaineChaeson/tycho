@@ -181,7 +181,7 @@ export function ThreadCockpit({
         className="flex h-[34px] pointer-coarse:h-11 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5"
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
+          {task ? <V1StatusGlyph state={task.state} /> : null}
           <h2 className="min-w-0 truncate text-[13px] font-semibold text-[var(--fg-primary)]" title={task?.title}>
             {task?.title ?? t('common.loading')}
           </h2>

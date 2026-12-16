@@ -173,6 +173,25 @@ export default function activateDemo(INITIAL, locale) {
     return all.find(t => t.id === taskId) || null;
   }
 
+  // Simulated changes reach the same two reads as real task notifications.
+  function settleDemoTask(task, state) {
+    const ready = state === 'ready';
+    const facts = {
+      state, updated_at: new Date().toISOString(), attention_owner: ready ? 'owner' : 'none',
+      acceptance_handoff: ready ? 'owner' : null, display_bucket: ready ? 'attention_owner' : 'ended',
+    };
+    const detail = db['/api/tasks/' + task.id];
+    for (const row of new Set([task, detail?.task])) {
+      if (!row) continue;
+      Object.assign(row, facts);
+      if (!ready) delete row.thread_lifecycle;
+      if (row.summary?.leaf !== false) row.summary = { dot: state, leaf: true, counts: { [state]: 1 }, text: '' };
+    }
+    for (const run of detail?.runs ?? []) {
+      if (run.state === 'running') Object.assign(run, { state: 'ended', ended_at: facts.updated_at });
+    }
+  }
+
   function appendMessage(projectId, msg) {
     const scope = msg.lead_id ? '&lead=' + encodeURIComponent(msg.lead_id) : '';
     const keys = ['/api/messages?project=' + projectId + scope + '&limit=50', '/api/messages?limit=50'];
@@ -257,8 +276,12 @@ export default function activateDemo(INITIAL, locale) {
       const newTask = {
         ...deepClone(templateChild),
         id: newTaskId,
-        parent_id: DEFAULT_WORK,
+        parent_id: projectId === DEFAULT_PROJECT ? DEFAULT_WORK : null,
         project_id: projectId,
+        lead_id: leadId, lead_name: null,
+        thread_pinned: false, thread_archived_at: null, thread_lifecycle: 'active',
+        attention_owner: 'none', acceptance_handoff: null, display_bucket: 'running',
+        active_review: null, review_gate: null, accept_blocked: null,
         title: shortTitle,
         goal: text,
         tier: body.task_intent?.tier || 'standard',
@@ -268,14 +291,15 @@ export default function activateDemo(INITIAL, locale) {
         state: 'running',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        summary: { dot: 'running', line: english ? 'Running on linux-gpu-01' : 'Claude @ linux-gpu-01 正在执行…' },
+        summary: { dot: 'running', leaf: true, counts: { running: 1 }, text: '' },
       };
-      listing.children = [...(listing.children || []), newTask];
+      const group = newTask.parent_id ? 'children' : 'tasks';
+      listing[group] = [...(listing[group] || []), newTask];
       const templateDetailKey = Object.keys(db).find((k) => /^\\/api\\/tasks\\/[^/?]+$/.test(k) && db[k]?.task);
       const templateDetail = templateDetailKey ? deepClone(db[templateDetailKey]) : { task: newTask, work: findTaskListing(DEFAULT_WORK) || newTask, children: [], runs: [], approvals: [] };
       const newRunId = uid('run');
       templateDetail.task = newTask;
-      templateDetail.work = findTaskListing(DEFAULT_WORK) || newTask;
+      templateDetail.work = newTask.parent_id ? findTaskListing(newTask.parent_id) : newTask;
       templateDetail.children = [];
       templateDetail.approvals = [];
       if (Array.isArray(templateDetail.runs) && templateDetail.runs.length) {
@@ -297,13 +321,8 @@ export default function activateDemo(INITIAL, locale) {
     // snapshots, so nothing is proposed into a ledger library here.
     setTimeout(() => {
       const t = findTaskListing(newTaskId);
-      if (t) {
-        t.state = 'ready';
-        t.summary = { dot: 'waiting', line: english ? 'Tests passed · awaiting acceptance' : '执行与单测已通过，等待验收' };
-      }
-      if (db['/api/tasks/' + newTaskId]?.task) {
-        db['/api/tasks/' + newTaskId].task.state = 'ready';
-      }
+      if (t?.state !== 'running') return;
+      settleDemoTask(t, 'ready');
       emitSSE('task', { id: newTaskId, state: 'ready' });
       emitSSE('changed', { at: Date.now() });
     }, 3200);
@@ -455,7 +474,7 @@ export default function activateDemo(INITIAL, locale) {
             a.answers = body.answers || [english ? 'Confirmed' : '已确认'];
             a.answered_via = 'console';
             const t = findTaskListing(a.task_id);
-            if (t) { t.state = 'ready'; t.summary = { dot: 'waiting', line: english ? 'Decision confirmed · awaiting acceptance' : '已确认决策，待验收' }; }
+            if (t) settleDemoTask(t, 'ready');
           }
         }
       }
@@ -467,8 +486,7 @@ export default function activateDemo(INITIAL, locale) {
       const tid = decodeURIComponent(accMatch[1]);
       const t = findTaskListing(tid);
       if (!t) return unsupported();
-      if (t) { t.state = 'done'; t.summary = { dot: 'success', line: english ? 'Accepted and merged' : '已验收合并' }; }
-      if (db['/api/tasks/' + tid]?.task) db['/api/tasks/' + tid].task.state = 'done';
+      settleDemoTask(t, 'done');
       emitSSE('task', { id: tid, state: 'done' });
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ task: t || { id: tid, state: 'done' } });

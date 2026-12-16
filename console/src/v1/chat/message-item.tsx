@@ -424,7 +424,6 @@ export function V1MessageItem({
           {item.tasks.map((cap) => {
             const live = liveTasks.get(cap.id);
             const state = live?.state ?? cap.state;
-            const dotState = live?.summary?.dot ?? state;
             const title = live?.title || cap.title;
             const blocked = live && live.project_id === agentId && nodeWaitTargets(live).length > 0;
             const rawSummary = blocked ? null : live?.latest_run?.receipt?.summary;
@@ -435,7 +434,7 @@ export function V1MessageItem({
             const inner = (
               <div className="flex w-full min-w-0 max-w-full flex-col gap-1 px-3 py-2.5 text-left">
                 <div className="flex min-w-0 items-center gap-2">
-                  <V1StatusGlyph state={dotState} />
+                  <V1StatusGlyph state={state} />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--fg-primary)]">
                     {humanizeDisplayPath(title)}
                   </span>
