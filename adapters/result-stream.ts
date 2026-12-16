@@ -1,5 +1,12 @@
 import type { Reading } from './types.ts';
 
+// Older nodes can also send the CLI's stdin notice as their entire failure detail.
+export function exitDiagnostic(message: string, code: number | null): string {
+  const detail = message.replace(/^[ \t]*Reading additional input from stdin\.\.\.[ \t]*\r?$/gm, '').trim();
+  if (detail) return detail;
+  return code === null || code === 0 ? '执行器报告本轮失败，原因不明' : `进程退出码 ${code}，原因不明`;
+}
+
 export interface ResultLimits {
   recordBytes: number;
   stateBytes: number;

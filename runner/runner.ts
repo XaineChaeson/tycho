@@ -1,3 +1,4 @@
+import { exitDiagnostic } from '../adapters/result-stream.ts';
 import { executorIsolationCapability, workerRoleError } from '../adapters/access.ts';
 import {captureOf} from '../service/capture-result.ts';
 import {readCaptureResult} from './capture-result.ts';
@@ -180,7 +181,7 @@ export interface RunnerOptions {
   reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
   // Optional per-machine total concurrent active Run cap (`dispatch.maxRunsPerMachine`). 0 = unlimited.
   maxRunsPerMachine?: () => number;
-  // Invoked asynchronously after a Run settles cleanly (receipt present or exitCode === 0)
+  // Invoked asynchronously after the first settlement that used the reply
   // so the host can pull visual deliverables without blocking settlement.
   onRunSettled?: (run: RunRow, receipt: Receipt | null) => void | Promise<void>;
 }
@@ -346,9 +347,12 @@ function checkArtifacts(listed: readonly ArtifactOnMachine[]): { files: Artifact
   return { files: listed.map(({ name, sha256, bytes }) => ({ name, sha256, bytes })), problem: null };
 }
 
-function failureReason(reading: Reading): string | undefined {
+function failureReason(reading: Reading, exitCode: number | null): string | undefined {
   const error = reading.error;
   if (!error) return undefined;
+  if (error.kind === 'other' && !error.code && exitCode !== null && exitCode !== 0) {
+    return exitDiagnostic(error.message, exitCode);
+  }
   // A used-up quota or a refused login is settled as what it is, not as a failure: these
   // words only show where something else decided how the Run ended.
   if (error.code === 'upstream_history_incompatible') return `上游服务拒绝本轮推理历史：${error.message}`;
@@ -1143,7 +1147,7 @@ export function createRunner(options: RunnerOptions) {
     if(captured?.issue&&!stopping){if(opts.workerNotStarted!==undefined)opts={...opts,reason:opts.reason??opts.workerNotStarted};else if(opts.kind===undefined)opts={...opts,kind:'interrupted',reason:captured.issue+'；请核现场后改文件交付或调限，不自动重做已启动任务'};}
     // A failure with exit 0 must not reach the table's "exit 0, done" row.
     const receipt = reading.error && exitCode === 0 ? null : parseReceipt(reading.text);
-    const reason = stopReasons.get(run.id) ?? opts.reason ?? (stopping ? undefined : failureReason(reading));
+    const reason = stopReasons.get(run.id) ?? opts.reason ?? (stopping ? undefined : failureReason(reading, exitCode));
     // The quota running out under a Run is said to the ledger whatever else ended the Run:
     // the target rests either way. It is how the Run ended only where nothing else is: a
     // stop asked for, a loss and a later round of the Task keep their own endings.
@@ -1161,7 +1165,7 @@ export function createRunner(options: RunnerOptions) {
     // No poll follows, and with the group gone the file has stopped growing.
     await readProgress(run, diagnosticsDir ? BLOCKS_PER_POLL : Infinity, opts.kind !== 'lost').catch(() => {});
     const toolCalls = toolCallsOf(tailOf(run.id, run));
-    ledger.settleRun(run.id, exitCode, receipt, {
+    const result = ledger.settleRun(run.id, exitCode, receipt, {
       ...(captured?{captureResult:captured.evidence}:{outputProcessed:true as const}),
       ...opts,
       toolCalls,
@@ -1175,8 +1179,9 @@ export function createRunner(options: RunnerOptions) {
     });
     stopReasons.delete(run.id);
     options.onRunEnded?.(run.id);
-    if (options.onRunSettled && (receipt !== null || exitCode === 0)) {
-      const settled = ledger.getRun(run.id) ?? run;
+    if (options.onRunSettled && !result.late && exitCode === 0) {
+      const settled = ledger.getRun(run.id);
+      if (JSON.parse(settled.capture_result_json ?? '{}').disposition !== 'adopted') return;
       void Promise.resolve()
         .then(() => options.onRunSettled!(settled, receipt))
         .catch(() => {});

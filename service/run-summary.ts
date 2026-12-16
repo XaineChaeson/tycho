@@ -6,6 +6,16 @@ export interface Receipt {
   [key: string]: unknown;
 }
 
+export function recognizedReceipt(receipt: Receipt | null): receipt is Receipt {
+  return receipt !== null && (receipt.status === 'done' || receipt.status === 'failed' || receipt.status === 'waiting');
+}
+
+export function receiptExitConflict(code: number, reason?: string): string {
+  const exit = `进程退出码 ${code}`;
+  const detail = reason?.startsWith(exit) ? reason : `${exit}，${reason || '原因不明'}`;
+  return `${detail}。已收到回执但未采用，请先核对原轮交付和外部操作，再决定是否继续`;
+}
+
 export interface CompressedSummary {
   text: string;
   truncated: boolean;
