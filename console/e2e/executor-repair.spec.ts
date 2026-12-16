@@ -371,16 +371,28 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     await page.getByRole('button', { name: '确认执行' }).click();
     await expect(card.getByRole('status')).toContainText('已提交至 win-workstation');
 
+    const response = await receipt;
+    expect(response.status()).toBe(200);
+    expect(recoveryChoices).toEqual([false, false, true]);
+    const result = await response.json();
+    expect(result.replayed).toBe(false);
+    expect(result.queued).toHaveLength(1);
+    expect(result.queued[0]).toMatchObject({
+      machine_id: 'win-workstation',
+      repair: { task_id: stage.taskEnvId, auto_recover_on_recheck: true },
+    });
+    console.log('repair submission', response.status(), recoveryChoices, result.queued.length);
+
     await expect.poll(async () => {
       const res = await page.request.get(`${stage!.url}/api/tasks/${stage!.taskEnvId}`);
+      expect(res.status()).toBe(200);
       const data = await res.json() as { task?: { state?: string } };
       return data.task?.state;
     }, { timeout: 10_000 }).toBe('queued');
 
-    expect((await receipt).status()).toBe(200);
-    expect(recoveryChoices).toEqual([false, false, true]);
     console.log('repair-recovered-ms', Math.round(performance.now() - start));
     const siblingRes = await page.request.get(`${stage.url}/api/tasks/${stage.taskEnvNoOptInId}`);
+    expect(siblingRes.status()).toBe(200);
     const siblingData = await siblingRes.json() as { task?: { state?: string } };
     expect(siblingData.task?.state, 'sibling held task without explicit opt-in MUST remain held').toBe('held');
 
@@ -395,4 +407,5 @@ test('WP4 unified diagnostics, repair card, hold/inbox separation, dense fleet, 
     host.stdin.end();
     await closed;
   }
+  expect((await closed)[0], 'repair stage ledger checks').toBe(0);
 });
