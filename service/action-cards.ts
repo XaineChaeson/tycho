@@ -26,6 +26,8 @@ import { assertNoSecretMaterial } from './config-registry.ts';
 import { DegradedError, InputError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { HttpError } from './http-response.ts';
+import { accountCardTarget, confirmedGatewayPayload, gatewayDraft } from './gateway-card.ts';
+import type { GatewayCardDraft } from '../shared/provider-form.ts';
 import { ulid } from './ids.ts';
 import type { Ledger } from './ledger.ts';
 import type { LedgerConfigStore, StoredActionCardRow } from './ledger-config-store.ts';
@@ -68,7 +70,7 @@ export type ActionCardFlowVerifier = (card: ActionCardRecord, flowSessionId: str
 
 export type ActionCardsLedger = Pick<
   Ledger,
-  'configStore' | 'dispatchConditions' | 'noteAction' | 'transaction' | 'getProject' | 'receiveMessage'
+  'configStore' | 'dispatchConditions' | 'noteAction' | 'transaction' | 'getProject' | 'receiveMessage' | 'loginPool' | 'listAccounts' | 'defaultAccountName'
 >;
 
 export interface ActionCardsOptions {
@@ -212,7 +214,10 @@ export function createActionCards(options: ActionCardsOptions) {
     const createsAccount = existing.card_kind === 'account_create_api_key';
     const submit = (): ActionCardSubmitResult => {
       if (!options.onSubmit) throw new HttpError(503, '这个服务没有启用安全卡执行器，不能提交这张卡片');
-      return options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor) ?? {};
+      const card = sanitizeCard(existing);
+      const draft = createsAccount ? gatewayDraft(ledger, card.project_id, card.params) : undefined;
+      const payload = input.payload ?? {};
+      return options.onSubmit(card, draft ? confirmedGatewayPayload(draft, payload) : payload, input.actor) ?? {};
     };
 
     // Only the card's own shape may close it: a single-step card is submitted, an interactive one
@@ -295,7 +300,9 @@ export function createActionCards(options: ActionCardsOptions) {
       const titleInput = typeof input.title === 'string' && input.title.trim() !== '' ? input.title.trim() : null;
       assertNoSecretMaterial({ target: input.target, title: titleInput, reason }, 'request_action_card');
 
-      const { params, targetKey } = canonicalTarget(input.target);
+      const target = canonicalTarget(input.target);
+      const { params, targetKey } = input.cardKind === 'account_create_api_key'
+        ? canonicalTarget(accountCardTarget(ledger, input.projectId, target.params)) : target;
       const atMs = now();
       const at = new Date(atMs).toISOString();
       store().expireOverdueActionCards(at);
@@ -382,6 +389,7 @@ export function createActionCards(options: ActionCardsOptions) {
       card: ActionCardRecord;
       ticket: string;
       ticket_expires_at: string;
+      gateway?: GatewayCardDraft;
     } {
       requireWritable();
       if (!input.sessionId) throw new HttpError(401, '需要已登录的控制台会话');
@@ -402,6 +410,8 @@ export function createActionCards(options: ActionCardsOptions) {
       const ticketHash = sha256Hex(ticket);
       const ticketExpiresAt = new Date(Math.min(atMs + ACTION_CARD_TICKET_TTL_MS, Date.parse(existing.expires_at))).toISOString();
       const started = ledger.transaction(() => {
+        const gateway = existing.card_kind === 'account_create_api_key'
+          ? gatewayDraft(ledger, existing.project_id, parseParams(existing.params_json)) : undefined;
         const updated = store().beginActionCard({
           id,
           nowIso: at,
@@ -417,10 +427,10 @@ export function createActionCards(options: ActionCardsOptions) {
           ...(updated.project_id ? { project_id: updated.project_id } : {}),
           bound_session_id: input.sessionId,
         });
-        return updated;
+        return { card: sanitizeCard(updated), ...(gateway ? { gateway } : {}) };
       });
       options.onChanged?.();
-      return { card: sanitizeCard(started), ticket, ticket_expires_at: ticketExpiresAt };
+      return { ...started, ticket, ticket_expires_at: ticketExpiresAt };
     },
 
     submit(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; payload?: Record<string, unknown> }): Promise<{ card: ActionCardRecord; one_time_secret?: string; clear_session_cookie?: boolean }> {
