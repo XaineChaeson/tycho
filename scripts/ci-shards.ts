@@ -45,6 +45,8 @@ const browsers = {
 const floors = { browser1: 55, browser2: 61, browser3: 87 };
 
 export function plan() {
+  // The first file on server2 gets a private PID namespace and the original release history.
+  const rotation = 'tests/backup-rotation.test.ts';
   const files = globSync('tests/*.test.ts').map(file => file.replaceAll('\\', '/')).sort();
   const groups = Array.from({ length: 3 }, () => ({ weight: 0, files: [] as string[] }));
   const weighted = files.map(file => {
@@ -52,8 +54,10 @@ export function plan() {
     return { file, weight: 1 + statSync(file).size / 20000 + (slow.get(basename(file, '.test.ts')) ?? 0) };
   });
   for (const item of weighted.sort((a, b) => b.weight - a.weight)) {
-    const target = groups.reduce((a, b) => a.weight <= b.weight ? a : b);
-    target.files.push(item.file);
+    const dedicated = item.file === rotation;
+    const target = dedicated ? groups[1] : groups.reduce((a, b) => a.weight <= b.weight ? a : b);
+    if (dedicated) target.files.unshift(item.file);
+    else target.files.push(item.file);
     target.weight += item.weight;
   }
   assert.deepEqual(groups.flatMap(group => group.files).sort(), files);

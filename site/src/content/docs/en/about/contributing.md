@@ -5,6 +5,8 @@ description: Prepare a change, find its tests and open a pull request.
 
 Use the repository's contributing guide to install the development dependencies. The root project contains the server and CLI. The console has its own frontend project. For a documentation change, identify the entry point readers actually use and check both languages.
 
+Linux backup rotation tests require Python 3 and full Git history. CI checks open files in separate loopback and PID namespaces and restores a synthetic copy with the original v1.7.0 program from the local checkout. Missing source fails the check. Tests never fetch it over the network.
+
 <span id="step-prepare"></span>
 
 ## Prepare a pull request
