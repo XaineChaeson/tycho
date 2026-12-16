@@ -15,6 +15,18 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [The dispatch authorization study (Chinese)](/tycho/history/dispatch-authority/) covers revocation, replays and migration in an isolated candidate.
 
+## v1.7.5
+
+Dispatch and agent Threads use the same filtered tasks in the graph, swimlanes and list. **Open** excludes completed and abandoned tasks individually. If only a grandchild needs verification, all three views count one task. The graph flags an upstream task outside the filter. To trace the chain, clear search and member filters, choose **Last 48h** or **All**, and load more history as needed.
+
+The graph groups eight or more direct children by default. The summary includes running tasks and tasks awaiting verification further down the chain. If one parent, eight children and one grandchild all match and belong to one owner, the owner’s count stays at ten when you expand the group. The list total includes collapsed tasks. Group headings count top-level items separately.
+
+Review links follow the recorded task. A handoff preserves the parent link. A queued task’s pinned machine may differ from the previous run’s machine. Select the title to check the login, executor and machine for each run. A normal process exit with a waiting or failed receipt still shows waiting or failed. Filtering and folding never reassign, retry or settle work.
+
+Release maintainers can supply missing installers only after the original run ends, every attempt cancels the same desktop jobs without a runner or any steps, and all other required checks pass. Verify approved builds against independent hashes and check the frozen source and inventory before resuming.
+
+Desktop stays at 0.2.8. The release plan calls for verifying and reusing all five installers from v1.7.4. If you already run 0.2.8, refresh the Console after the Host upgrade. No Desktop reinstall is needed. No migration is needed from v1.7.4. [Upgrade and roll back while keeping new writes](/tycho/en/how/operate-host/#patch-175)
+
 ## v1.7.4
 
 In project chats, domain chats and task follow-ups, choose a model and its reasoning effort together. If **Default effort** is missing from the list, pick a level. The host checks each login against the target machine. Your choice applies to new messages. Queued messages keep their original settings.
