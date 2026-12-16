@@ -1,12 +1,15 @@
 import { isTerminalTaskState } from '@shared/task-semantics.ts';
 import type { Task } from '@/lib/types';
-import { buildLineageIndex, collectLineage, parseReviewedTaskId, type LineageIndex } from '../task-presentation';
+import { buildLineageIndex, collectLineage, parseReviewedTaskId, taskOwnerKey, summarizeMembers, type LineageIndex } from '../task-presentation';
 
 export const BATCH_COLLAPSE_THRESHOLD = 8;
 
 export interface BatchInfo {
   parentId: string;
   tasks: Task[];
+  directCount: number;
+  merge: boolean;
+  summary: ReturnType<typeof summarizeMembers>;
   expanded: boolean;
 }
 
@@ -21,6 +24,8 @@ export interface ForestNode {
   task?: Task;
   batch?: BatchInfo;
   reviewedId?: string;
+  parentId?: string;
+  sourceId?: string;
   project?: string | null;
   lead?: string | null;
   depth: number;
@@ -49,23 +54,6 @@ export interface RoutedEdge {
   points: [number, number][];
 }
 
-function hasSubtreeTarget(
-  children: ReadonlyMap<string, ForestNode[]>,
-  startNodes: readonly ForestNode[],
-  targetId: string,
-): boolean {
-  const stack = [...startNodes];
-  const visited = new Set<string>();
-  while (stack.length) {
-    const cur = stack.pop()!;
-    if (cur.id === targetId) return true;
-    if (visited.has(cur.id)) continue;
-    visited.add(cur.id);
-    for (const next of children.get(cur.id) ?? []) stack.push(next);
-  }
-  return false;
-}
-
 function collectSubtreeIds(
   children: ReadonlyMap<string, ForestNode[]>,
   startNodes: readonly ForestNode[],
@@ -86,22 +74,24 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
   let edges: ForestEdge[] = [];
   const byId = new Map<string, ForestNode>();
   const children = new Map<string, ForestNode[]>();
-  const ids = new Set(tasks.map(t => t.id));
+  const ids = new Map(tasks.map(t => [t.id, t.project_id]));
   const roots: ForestNode[] = [];
 
   for (const task of tasks) {
     const review = parseReviewedTaskId(task) ?? undefined;
     const node: ForestNode = { id: task.id, task, reviewedId: review, depth: 0, row: 0, rowStart: 1, rowSpan: 1 };
     byId.set(task.id, node);
-    const source = review && ids.has(review) && review !== task.id ? review : undefined;
-    const parent = task.parent_id && ids.has(task.parent_id) && task.parent_id !== task.id ? task.parent_id : undefined;
+    const source = review && ids.has(review) && ids.get(review) === task.project_id && review !== task.id ? review : undefined;
+    const parent = task.parent_id && ids.has(task.parent_id) && ids.get(task.parent_id) === task.project_id && task.parent_id !== task.id ? task.parent_id : undefined;
+    node.parentId = parent;
+    node.sourceId = source;
     if (!source && !parent && (task.parent_id || task.review_of_json || !task.project_id)) {
       // A filter or history cursor can hide the actual parent. Preserve the fragment
       // without drawing an invented dispatch from the project owner.
       roots.push(node);
       continue;
     }
-    const upstream = source ?? parent ?? `owner:${task.project_id ?? ''}:${task.lead_id ?? ''}`;
+    const upstream = source ?? parent ?? taskOwnerKey(task);
     if (!source && !parent && !byId.has(upstream)) {
       const owner: ForestNode = { id: upstream, project: task.project_id, lead: task.lead_name, depth: 0, row: 0, rowStart: 1, rowSpan: 1 };
       byId.set(upstream, owner);
@@ -120,20 +110,27 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
   const hiddenIds = new Set<string>();
   const collapseControls: { control: ForestNode; parent: ForestNode }[] = [];
 
-  for (const [parentId, directChildren] of [...children.entries()]) {
+  const originalChildren = new Map(children);
+  const originalNodes = new Map(byId);
+  for (const [parentId, directChildren] of originalChildren) {
     const parentNode = byId.get(parentId);
     if (!parentNode?.task) continue;
     if (directChildren.length < BATCH_COLLAPSE_THRESHOLD) continue;
     if (hiddenIds.has(parentId)) continue;
 
-    const batchTasks = directChildren.map(child => child.task!).filter(Boolean);
+    const direct = directChildren.map(child => child.task!).filter(Boolean);
+    const subtree = collectSubtreeIds(originalChildren, directChildren);
+    const batchTasks = Array.from(subtree, id => originalNodes.get(id)!.task!);
+    const batch = {
+      parentId, directCount: direct.length, tasks: batchTasks, summary: summarizeMembers(batchTasks),
+      merge: direct.every(task => !!task.is_landing || !!task.landing_json),
+    };
     const isExpanded = Boolean(
       expandedBatches?.has(parentId)
-      || (selectedTaskId && hasSubtreeTarget(children, directChildren, selectedTaskId)),
+      || (selectedTaskId && subtree.has(selectedTaskId)),
     );
 
     if (!isExpanded) {
-      const subtree = collectSubtreeIds(children, directChildren);
       for (const id of subtree) {
         hiddenIds.add(id);
         byId.delete(id);
@@ -141,7 +138,7 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
       const batchId = `batch:${parentId}`;
       const batchNode: ForestNode = {
         id: batchId,
-        batch: { parentId, tasks: batchTasks, expanded: false },
+        batch: { ...batch, expanded: false },
         depth: 0,
         row: 0,
         rowStart: 1,
@@ -154,7 +151,7 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
       const collapseId = `batch-collapse:${parentId}`;
       const collapseNode: ForestNode = {
         id: collapseId,
-        batch: { parentId, tasks: batchTasks, expanded: true },
+        batch: { ...batch, expanded: true },
         depth: 0,
         row: 0,
         rowStart: 1,
@@ -167,7 +164,7 @@ export function dispatchForest(tasks: readonly Task[], options?: DispatchForestO
   }
 
   if (hiddenIds.size > 0) {
-    edges = edges.filter(edge => !hiddenIds.has(edge.from) && !hiddenIds.has(edge.to));
+    edges = edges.filter(edge => byId.has(edge.from) && byId.has(edge.to));
   }
 
   // Keep active work at the top of each sibling group; within each tier, read dispatch chains before standalone leaves.

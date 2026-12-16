@@ -792,7 +792,7 @@ status: draft
     writeProjectFileBytes(dataDir, p1, file.id, bytes);
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
-      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph, then open the timeline to compare run durations. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft.")
+      text: s('退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务，切到「最近 48h」查看已关闭的上游。再打开泳道，核对各轮的等待和完成情况。试试在任务详情底部写下“核对周五的记录”，选中“周五”后缩窄窗口，输入“周六”替换它。打开选模面板，按 Esc 关闭，再按 Tab 回到补充框。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。', "The backoff fix and load test are ready. An independent reviewer is checking compatibility. Select the review in the dispatch graph. Choose Last 48h to include closed upstream tasks, then compare waiting and completed rounds in Swimlanes. In task details, type “Check Friday’s logs”, select “Friday”, narrow the window and type “Saturday” to replace it. Open the model picker, press Esc to close it, then Tab to return to the draft.")
         + s(`\n\n打开[压测结果](tycho-file://${file.id})，按 Esc 回到原处。`, `\n\nOpen the [load test results](tycho-file://${file.id}) and press Esc to return to this message.`)
         + s('\n\n首次重试等待 \\(d_1\\)，第二次翻倍。发送「重试公式」查看总和。\n',
             '\n\nThe first retry waits \\(d_1\\). The second doubles the delay. Send “Retry formula” to see the sum.\n')

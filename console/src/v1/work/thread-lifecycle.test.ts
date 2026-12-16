@@ -351,6 +351,15 @@ describe('ball ownership, pulse, round loop, deliverables, and micro-projection'
   });
 });
 
+test('verification distinguishes unreachable, unconfirmed, missing login and unreadable exit', () => {
+  const lost = { eligible_at: new Date(NOW + 60000).toISOString(), stopping: false, blocked: null };
+  const read = (facts: Task['lost']) => deriveTaskMicroProjection(makeTask({ state:'needs_verification', lost:facts }), copy, NOW).stage;
+  expect(read({...lost,cause:'unreachable'})).toBe('机器失联');
+  expect(read({...lost,cause:'unconfirmed'})).toBe('启动未确认');
+  expect(read({...lost,unverifiable:'unreadable'})).toBe('核实执行现场');
+  expect(read({...lost,missing_login:'gone'})).toBe('核实执行现场');
+});
+
 test('queued cards and the detail branch share the recorded reason and prefer concrete live evidence', () => {
   const reason = '机器 lab-a.local 未检测到 dsh';
   const task = makeTask({ state: 'queued', reason, waiting: { rest: null, full: [], no_machine: ['dsh 账号'] } });

@@ -2,6 +2,7 @@
 // Global Dispatch List, and Swimlanes: off-screen spacer discipline, getItemKey height isolation under
 // SSE prepend/reorder, dynamic scrollMargin tracking across preceding-section expansion/collapse,
 // history pagination, keyboard crossing mount boundaries, Esc focus return, real back/forward, and 390px mobile.
+import './dispatch-scope-cases';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';

@@ -138,7 +138,6 @@ export default function V1DispatchPage() {
       project: agentFilter,
       lead: '',
       allowEnded: statusFilter === 'all',
-      hasNarrowFilter: Boolean(executorFilter || machineFilter || trimmedSearch),
     },
     filterPredicate,
     groupListTasks: true,
@@ -329,7 +328,7 @@ export default function V1DispatchPage() {
                   aria-label={t('v1.dispatch.filterToggleAria')}
                   title={t('v1.dispatch.filterToggleAria')}
                   className={cn(
-                    'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+                    'inline-flex h-7 max-sm:min-h-10 max-sm:min-w-10 pointer-coarse:min-h-10 pointer-coarse:min-w-10 justify-center cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
                     activeFilterCount > 0
                       ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
                       : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',

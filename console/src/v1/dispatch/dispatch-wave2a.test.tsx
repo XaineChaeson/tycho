@@ -78,7 +78,7 @@ test('default dispatch opens in open-only mode across graph/swimlanes/list, stay
   expect(await screen.findByText('十二小时前完结任务')).toBeInTheDocument();
   expect(screen.getByText('六小时前放弃任务')).toBeInTheDocument();
   expect(screen.queryByText('八天前冷历史任务')).toBeNull();
-  expect(reads.some(path => path.startsWith('/api/tasks/ended'))).toBe(false);
+  expect(reads.some(path => path.startsWith('/api/tasks/ended?limit=50&from='))).toBe(true);
 
   // Switching between Graph / Swimlanes / List preserves the selected 48h scope and keeps drawer in sync.
   await user.click(screen.getByRole('tab', { name: '列表' }));
@@ -127,7 +127,7 @@ test('zero-active scope renders restrained empty state with 48h count and one-cl
   expect(within(topScope).getByRole('button', { name: '最近 48h' })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('open child under a closed parent keeps clean causal link in dispatch graph without dragging in closed siblings', async () => {
+test('open child under a closed parent marks the missing link in dispatch graph without dragging in closed siblings', async () => {
   open('#/dispatch?view=graph', (call) => {
     if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '核心平台', sources: [], logins: [], machines: [] }] };
     if (call.path === '/api/tasks?top=1') {
@@ -148,8 +148,10 @@ test('open child under a closed parent keeps clean causal link in dispatch graph
   });
 
   expect(await screen.findByText('仍在跑的子任务')).toBeInTheDocument();
-  // Direct parent stays as causal anchor while closed siblings stay hidden.
-  expect(screen.getByText('已完结父任务')).toBeInTheDocument();
+  expect(screen.queryByText('已完结父任务')).toBeNull();
+  expect(screen.getByText('派发任务不在当前视图')).toBeVisible();
+  expect(document.querySelectorAll('[data-node-kind="task"]')).toHaveLength(1);
+  expect(document.querySelector('path[data-edge-kind]')).toBeNull();
   expect(screen.queryByText('已完结历史兄弟一')).toBeNull();
   expect(screen.queryByText('已放弃历史兄弟二')).toBeNull();
 });

@@ -18,11 +18,11 @@ export function useToggleSet() {
 }
 
 export function taskForest(tasks: readonly Task[]) {
-  const ids = new Set(tasks.map(task => task.id));
+  const ids = new Map(tasks.map(task => [task.id, task.project_id]));
   const children = new Map<string, Task[]>();
   const roots: Task[] = [];
   for (const task of tasks) {
-    if (task.parent_id && ids.has(task.parent_id)) {
+    if (task.parent_id && ids.has(task.parent_id) && task.id !== task.parent_id && ids.get(task.parent_id) === task.project_id) {
       const siblings = children.get(task.parent_id) ?? [];
       siblings.push(task);
       children.set(task.parent_id, siblings);

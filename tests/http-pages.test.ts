@@ -243,7 +243,7 @@ test('a task whose machine is out of contact is moving work with the time it may
   const since = JSON.parse(f.run(run.id).error_json!).unreachable_since as string;
   const eligibleAt = new Date(Date.parse(since) + grace).toISOString();
   const lostOf = async () => (await json(await get(`/api/tasks/${task.id}`))).task.lost;
-  assert.deepEqual(await lostOf(), { since, eligible_at: eligibleAt, stopping: false, blocked: null, waiting: null, missing_login: null, unverifiable: null });
+  assert.deepEqual(await lostOf(), { cause: 'unreachable', since, eligible_at: eligibleAt, stopping: false, blocked: null, waiting: null, missing_login: null, unverifiable: null });
 
   const launching = f.ledger.createRun(f.queuedTask().id, f.login, USER);
   await post('/api/pause', { paused: true });
@@ -253,7 +253,7 @@ test('a task whose machine is out of contact is moving work with the time it may
   const moving = overview.moving.find((work: any) => work.id === task.id);
   assert.ok(moving, '失联中的任务归在推进');
   assert.equal(overview.counts.moving, overview.moving.length);
-  assert.deepEqual(moving.lost, { since, eligible_at: eligibleAt, stopping: false, blocked: 'paused', waiting: null, missing_login: null, unverifiable: null }, '暂停期间不会接续，要说出来');
+  assert.deepEqual(moving.lost, { cause: 'unreachable', since, eligible_at: eligibleAt, stopping: false, blocked: 'paused', waiting: null, missing_login: null, unverifiable: null }, '暂停期间不会接续，要说出来');
   assert.equal(overview.launching[0].id, launching.id);
 
   const listed = (await json(await get('/api/tasks?top=1'))).tasks.find((row: any) => row.id === task.id);
@@ -294,7 +294,7 @@ test('what holds a continuation back is read from what is true now: a restore no
   f.ledger.markRunUnknown(run.id, 'unconfirmed');
   f.force(`UPDATE run SET error_json = json_set(error_json, '$.unconfirmed_since', '2026-11-05T01:00:00.000Z') WHERE id = ?`, run.id);
   assert.deepEqual(await lostOf(other.id), {
-    since: '2026-11-05T01:00:00.000Z', eligible_at: '2026-11-05T01:07:00.000Z', stopping: false, blocked: null, waiting: null, missing_login: null, unverifiable: null,
+    cause: 'unconfirmed', since: '2026-11-05T01:00:00.000Z', eligible_at: '2026-11-05T01:07:00.000Z', stopping: false, blocked: null, waiting: null, missing_login: null, unverifiable: null,
   });
   // Out of contact again: that stretch decides, with its own beginning.
   f.ledger.markRunUnknown(run.id, 'unreachable');

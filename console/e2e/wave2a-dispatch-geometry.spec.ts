@@ -853,7 +853,7 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
       const batchToggle = graph.locator(`[data-batch-toggle="${stage.batchParentId}"]`);
       await expect(batchToggle).toBeVisible();
       await expect(batchToggle).toHaveAttribute('aria-expanded', 'false');
-      await expect(batchToggle).toContainText('16 个合入子任务');
+      await expect(batchToggle).toContainText('16 个子任务');
       await expect(graph.getByText(/PR #201/)).toHaveCount(0);
 
       await assertGraphGeometryG9G10(page, {

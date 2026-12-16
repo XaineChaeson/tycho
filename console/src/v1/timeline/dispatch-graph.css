@@ -163,6 +163,14 @@
   color: var(--fg-secondary);
 }
 
+.execution-graph .graph-node-meta.graph-context {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .execution-graph :is(.graph-node, .graph-owner):hover {
   border-color: var(--accent-border);
   border-inline-start-color: var(--graph-mark, var(--accent));

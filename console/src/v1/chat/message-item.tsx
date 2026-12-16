@@ -15,6 +15,7 @@ import { imageThumbnail } from '@/lib/file-reference';
 //   and receipt summary.
 // - Cross-agent / external messages display an explicit `外部 · 只读` badge, fold the raw body
 //   in `<details>`, use pure `智能体` vocabulary, and link to `#/v1/agents/:fromId/chat`.
+import { taskMachine } from '../task-presentation';
 import {
   AppWindow,
   ArrowUpRight,
@@ -429,7 +430,7 @@ export function V1MessageItem({
             const rawSummary = blocked ? null : live?.latest_run?.receipt?.summary;
             const summaryText = rawSummary ? stripMarkdownToPreview(rawSummary) : '';
             const executor = live?.assignment?.executor ?? live?.latest_run?.executor ?? null;
-            const machine = live?.assignment?.machine_name ?? null;
+            const machine = live && taskMachine(live);
 
             const inner = (
               <div className="flex w-full min-w-0 max-w-full flex-col gap-1 px-3 py-2.5 text-left">

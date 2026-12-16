@@ -1,6 +1,7 @@
 // Virtualized Live Dispatch Task List with container-query adaptive columns,
 // clean left-aligned title + right-aligned metadata (Agent, Executor/Login, Machine, Status/Duration),
 // inline streaming tool-call expansion, and native `<dialog>` write gates.
+import { taskMachine } from '../task-presentation';
 import { AlertTriangle, GitPullRequest, Pause, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { tierDisplayLabel } from '@shared/labels.ts';
@@ -137,7 +138,7 @@ export function DispatchTaskList({
     const agent = task.project_id ? agentById.get(task.project_id) : undefined;
     const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
     const loginLabel = displayLoginOf(task, t('v1.dispatch.deletedLogin'));
-    const machine = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? null;
+    const machine = taskMachine(task);
     const tier = task.assignment?.tier ?? task.tier ?? null;
     const failover = (task.assignment?.placed_by ?? task.latest_run?.placed_by ?? '').includes('failover');
     const pr = pullRequestReading(task.latest_run?.receipt);

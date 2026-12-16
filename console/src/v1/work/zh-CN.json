@@ -101,6 +101,7 @@
   "wait.reply": "等待答复",
   "wait.unknownOwner": "验收人待确认",
   "wait.verifying": "系统核实中",
+  "wait.unconfirmed": "启动未确认",
   "wait.unreachable": "机器失联",
   "wait.noMachine": "等待可用机器",
   "wait.resumeAfter": "系统最早可在 {time} 接续",

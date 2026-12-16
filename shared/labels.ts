@@ -360,6 +360,7 @@ export let ALL_PROJECTS_ARCHIVED_TEXT: string = t('sh.labels.allProjectsArchived
 // `missing_login` names the Run's login when the ledger never held it: nothing else applies then.
 // `unverifiable` is what a machine that answers said about why it cannot tell: no time applies.
 export interface Lost {
+  cause?: 'unreachable' | 'unconfirmed' | 'unverified';
   eligible_at: string | null;
   stopping: boolean;
   blocked: 'paused' | 'project_paused' | 'project_archived' | 'recovering' | 'no_machine' | 'limit' | null;

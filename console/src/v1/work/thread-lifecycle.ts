@@ -18,7 +18,8 @@ import {
 import type { Site } from '@/lib/timeline';
 import type { Run, Task, TaskPage } from '@/lib/types';
 import { formatDurationCompact, formatElapsedCompact, humanizeDisplayPath } from '../primitives';
-import { taskExecutionLabel } from '../task-presentation';
+import { roundStatus } from './round-status';
+import { individualTask, taskExecutionLabel } from '../task-presentation';
 import type en from './en.json';
 
 export type WorkCopyKey = keyof typeof en;
@@ -110,6 +111,7 @@ export interface DeliverableAnchorModel {
 }
 
 export interface TaskMicroProjection {
+  unblocked?: boolean;
   stage: string;
   appointment?: { time: string; actor: string; reason: string };
   owner: string | null;
@@ -264,7 +266,7 @@ export function deriveThreadLifecycle(
     activeStageId = 'running';
     activeTone = 'running';
   } else if (wait && (task.state === 'needs_verification' || task.state === 'waiting_timer'
-    || (task.state === 'queued' && wait.tone !== 'ended'))) {
+    || (task.state === 'queued' && !wait.unblocked))) {
     const queued = task.state === 'queued';
     activeStageId = queued || (!hasRuns && task.state === 'waiting_timer') ? 'queued' : 'running';
     activeTone = wait.tone;
@@ -324,7 +326,7 @@ export function deriveBallOwner(
     return { label: copy('wait.unknownState'), detail: null, elapsed: null, tone: 'ended', reviewTaskId: null };
   }
   const actorDetail = compactActorDetail(task, activeRun);
-  const runElapsed = activeRun
+  const runElapsed = activeRun && activeRun.state !== 'unknown'
     ? (activeRun.state === 'ended' && !activeRun.ended_at
       ? null
       : formatElapsedCompact(activeRun.started_at ?? activeRun.created_at, activeRun.ended_at, nowMs))
@@ -489,15 +491,6 @@ export function deriveLivePulse(
   };
 }
 
-function classifyRunStatus(run: Run): 'running' | 'done' | 'failed' | 'interrupted' | 'waiting' {
-  if (run.state === 'running' || run.state === 'launching' || run.state === 'stopping') return 'running';
-  if (run.state === 'unknown') return 'waiting';
-  if (run.receipt?.status === 'done' || run.exit_kind === 'completed') return 'done';
-  if (run.receipt?.status === 'waiting') return 'waiting';
-  if (run.exit_kind === 'interrupted') return 'interrupted';
-  return 'failed';
-}
-
 export function deriveRoundLoop(
   runs: readonly Run[],
   activeRunId: string | null,
@@ -544,9 +537,9 @@ export function deriveRoundLoop(
       run,
       round: index + 1,
       executor: run.executor ?? 'run',
-      status: classifyRunStatus(run),
+      status: roundStatus(run),
       selected: run.id === activeRunId,
-      elapsed: formatElapsedCompact(run.started_at ?? run.created_at, run.ended_at, nowMs),
+      elapsed: run.state === 'unknown' ? '—' : formatElapsedCompact(run.started_at ?? run.created_at, run.ended_at, nowMs),
     });
 
     const attached = reviewAfterRun.get(run.id) ?? [];
@@ -651,6 +644,7 @@ export function deriveDeliverableAnchors(
 }
 
 export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn, nowMs = Date.now()): TaskMicroProjection {
+  task = individualTask(task);
   const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
 
   if (task.state === 'running' || task.state === 'stopping') {

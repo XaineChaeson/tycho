@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, ChevronRight, GitFork, Layers, Network } from 'lucide-react';
-import { taskStateLabel } from '@shared/labels.ts';
-import { toneOf } from '@/components/bits';
+import { deriveTaskMicroProjection } from '../work/thread-lifecycle';
+import { useWorkCopy } from '../work/work-copy';
 import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { V1Empty, V1StatusGlyph } from '../primitives';
-import { collectLineage, taskElapsed, taskExecutionLabel } from '../task-presentation';
+import { collectLineage, taskElapsed, taskExecutionLabel, summarizeOwners, taskOwnerKey } from '../task-presentation';
 import { useToggleSet } from '../work/task-hierarchy';
 import {
   buildEdgeAdjacency,
@@ -47,19 +47,6 @@ function edgeLayerOrder(item: MeasuredEdge, isRelated: boolean, muted: boolean):
   return score;
 }
 
-function graphTone(task: Task, review: boolean) {
-  if (review || task.state === 'waiting_timer') return 'review';
-  if (task.state === 'queued') return 'waiting';
-  return toneOf(task.state);
-}
-
-function batchTone(tasks: readonly Task[]): string {
-  if (tasks.some(t => t.state === 'running' || t.state === 'stopping')) return 'running';
-  if (tasks.some(t => t.state === 'held' || t.state === 'needs_verification' || t.state === 'waiting_person' || t.state === 'queued')) return 'waiting';
-  if (tasks.every(t => t.state === 'done')) return 'success';
-  return 'ended';
-}
-
 function cardBorderToken(tone: string): string {
   if (tone === 'running' || tone === 'failed' || tone === 'review' || tone === 'waiting') {
     return `var(--state-${tone}-border)`;
@@ -82,7 +69,8 @@ function sameMeasuredEdges(
 }
 
 export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelectTask, complete }: ExecutionPanelProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
+  const workCopy = useWorkCopy();
   const copy = useTimelineCopy();
   const [expandedBatches, toggleBatch] = useToggleSet();
   const baseGraph = useMemo(
@@ -130,54 +118,39 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
   const minNeededWidth = 48 + (hasOwner ? 200 : 0) + taskCols * 220 + Math.max(0, graph.columns - 1) * 48;
   const compact = width > 0 && (width < 560 || (width < 1000 && minNeededWidth > width));
 
-  const ownerStats = useMemo(() => {
-    const outgoing = edgeAdjacency.downstream;
-    const stats = new Map<string, { count: number; tone: string }>();
-    for (const node of graph.nodes) {
-      if (node.task || node.batch) continue;
-      const visited = new Set<string>([node.id]);
-      const stack = [...(outgoing.get(node.id) ?? [])];
-      const taskIds = new Set<string>();
-      let hasRunning = false;
-      let hasFailed = false;
-      let hasWaiting = false;
-      const record = (item: Task) => {
-        taskIds.add(item.id);
-        const tTone = graphTone(item, !!item.review_of_json);
-        if (item.state === 'running' || item.state === 'stopping') hasRunning = true;
-        else if (tTone === 'failed') hasFailed = true;
-        else if (tTone === 'waiting') hasWaiting = true;
-      };
-      while (stack.length > 0) {
-        const curId = stack.pop()!;
-        if (visited.has(curId)) continue;
-        visited.add(curId);
-        const cur = graph.byId.get(curId);
-        if (cur?.task) record(cur.task);
-        else if (cur?.batch) cur.batch.tasks.forEach(record);
-        for (const nextId of outgoing.get(curId) ?? []) stack.push(nextId);
-      }
-      const tone = hasRunning ? 'running' : hasFailed ? 'failed' : hasWaiting ? 'waiting' : 'accent';
-      stats.set(node.id, { count: taskIds.size, tone });
-    }
-    return stats;
-  }, [graph, edgeAdjacency]);
+  const ownerStats = useMemo(() => summarizeOwners(tasks), [tasks]);
 
   const nodeDisplayById = useMemo(() => {
     const pendingLabel = t('proj.graph.actorPending');
-    const map = new Map<string, { execution: string; tone: string; parentTitle: string | undefined; reviewedTitle: string | undefined }>();
+    const map = new Map<string, {
+      execution: string; stage: string; tone: string; owner: string | null; running: boolean;
+      parentTitle?: string; reviewedTitle?: string; membership?: string;
+    }>();
     for (const node of graph.nodes) {
       if (!node.task) continue;
       const { task } = node;
+      const micro = deriveTaskMicroProjection(task, workCopy, now);
+      const parent = graph.byId.get(node.parentId ?? '')?.task;
+      const source = graph.byId.get(node.sourceId ?? '')?.task;
+      const upstream = source ?? parent;
+      const key = taskOwnerKey(task);
+      const showOwner = upstream ? taskOwnerKey(upstream) !== key : !!(task.parent_id || task.review_of_json);
+      const membership = showOwner ? [
+        scope === 'global' && agentById.get(task.project_id ?? '')?.name,
+        task.lead_id ? task.lead_name || workCopy('wait.unknownOwner') : t('v1.work.memberMain'),
+        !graph.byId.has(key) && copy('graph.ownerTasks', { count: ownerStats.get(key)!.count }),
+      ].filter(Boolean).join(' · ') : undefined;
       map.set(node.id, {
+        membership, stage: micro.stage, tone: micro.tone,
+        owner: micro.unblocked || micro.tone === 'running' && !micro.appointment && task.state !== 'ready'
+          ? null : micro.appointment?.time ?? micro.owner,
+        running: task.state === 'running' || task.state === 'stopping',
         execution: taskExecutionLabel(task) || (task.latest_run || task.run_spans?.length ? '—' : pendingLabel),
-        tone: graphTone(task, !!task.review_of_json),
-        parentTitle: task.parent_id ? graph.byId.get(task.parent_id)?.task?.title : undefined,
-        reviewedTitle: node.reviewedId ? graph.byId.get(node.reviewedId)?.task?.title : undefined,
+        parentTitle: parent?.title, reviewedTitle: source?.title,
       });
     }
     return map;
-  }, [graph, t]);
+  }, [graph, t, copy, workCopy, scope, agentById, ownerStats, now]);
 
   const measureEdges = useCallback(() => {
     const canvas = canvasRef.current;
@@ -222,13 +195,9 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
       const toBox = boxes.get(edge.to);
       if (!fromBox || !toBox) continue;
       const targetNode = graph.byId.get(edge.to);
-      const tone = targetNode?.task
-        ? graphTone(targetNode.task, edge.review)
-        : targetNode?.batch
-          ? batchTone(targetNode.batch.tasks)
-          : 'ended';
-      const running = targetNode?.task?.state === 'running'
-        || Boolean(targetNode?.batch?.tasks.some(item => item.state === 'running'));
+      const display = nodeDisplayById.get(edge.to);
+      const tone = display?.tone ?? targetNode?.batch?.summary.tone ?? 'ended';
+      const running = display?.running ?? Boolean(targetNode?.batch?.summary.running);
       const settled = !running && !edge.review && (tone === 'success' || tone === 'ended');
       const path = routeOrthogonalEdge(fromBox, toBox, allBoxes, colBounds, boxesByDepth);
       routed.push({
@@ -250,7 +219,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
         ? prev
         : { width: nextWidth, height: nextHeight, edges: routed }
     ));
-  }, [compact, graph]);
+  }, [compact, graph, nodeDisplayById]);
 
   useLayoutEffect(() => {
     const el = wrapRef.current;
@@ -294,19 +263,12 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     };
   }, [compact, graph.nodes.length, measureEdges]);
 
-  const mergePrefix = copy('graph.mergePrefix');
-  const isMergeBatch = (batchTasks: readonly Task[]) =>
-    batchTasks.length > 0 && batchTasks.every(item => Boolean(item.landing_json) || item.title.startsWith(mergePrefix));
-
-  function batchSummaryMeta(batchTasks: readonly Task[]): string {
-    const running = batchTasks.filter(item => item.state === 'running' || item.state === 'stopping').length;
-    const done = batchTasks.filter(item => item.state === 'done').length;
-    const other = batchTasks.length - running - done;
-    const parts: string[] = [];
-    if (running > 0) parts.push(copy('graph.batchRunning', { count: running }));
-    if (done > 0) parts.push(copy('graph.batchDone', { count: done }));
-    if (other > 0) parts.push(copy('graph.batchOther', { count: other }));
-    return parts.join(' · ') || copy('graph.batchExpandHint', { count: batchTasks.length });
+  function activity(stat: { running: number; verifying: number; held: number }) {
+    return [
+      stat.verifying && copy('graph.batchVerify', { count: stat.verifying }),
+      stat.running && copy('graph.batchRunning', { count: stat.running }),
+      stat.held && copy('graph.batchHeld', { count: stat.held }),
+    ].filter(Boolean).join(' · ');
   }
 
   function placementStyle(node: ForestNode): CSSProperties {
@@ -412,17 +374,17 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
             const placement = placementStyle(node);
 
             if (node.batch) {
-              const { parentId, tasks: batchTasks, expanded } = node.batch;
-              const merge = isMergeBatch(batchTasks);
-              const tone = batchTone(batchTasks);
+              const { parentId, merge, directCount, expanded, summary } = node.batch;
+              const { tone, done, other } = summary;
               const title = expanded
-                ? copy(merge ? 'graph.batchCollapseMerge' : 'graph.batchCollapse', { count: batchTasks.length })
-                : copy(merge ? 'graph.batchMergeTitle' : 'graph.batchTitle', { count: batchTasks.length });
-              const meta = batchSummaryMeta(batchTasks);
+                ? copy(merge ? 'graph.batchCollapseMerge' : 'graph.batchCollapse', { count: directCount })
+                : copy(merge ? 'graph.batchMergeTitle' : 'graph.batchTitle', { count: directCount });
+              const meta = [activity(summary), done && copy('graph.batchDone', { count: done }),
+                other && copy('graph.batchOther', { count: other })].filter(Boolean).join(' · ');
               return (
                 <button
                   type="button"
-                  key={node.id}
+                  key={'batch:' + parentId}
                   data-batch-toggle={parentId}
                   aria-expanded={expanded}
                   {...interaction}
@@ -436,14 +398,14 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                 >
                   <span className="graph-node-status text-[var(--graph-ink)]">
                     <Layers className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{meta}</span>
+                    <span className="min-w-0 wrap-anywhere">{meta}</span>
                     {expanded
                       ? <ChevronDown className="ms-auto size-3.5 shrink-0 text-[var(--fg-secondary)]" aria-hidden="true" />
                       : <ChevronRight className="ms-auto size-3.5 shrink-0 text-[var(--fg-secondary)]" aria-hidden="true" />}
                   </span>
                   <span className="graph-node-title">{title}</span>
                   {!expanded && (
-                    <span className="graph-node-meta">{copy('graph.batchExpandHint', { count: batchTasks.length })}</span>
+                    <span className="graph-node-meta">{copy('graph.batchExpandHint', { count: summary.count })}</span>
                   )}
                 </button>
               );
@@ -456,7 +418,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                 node.lead || t('v1.work.memberMain'),
               ].filter(Boolean).join(' · ');
               const stat = ownerStats.get(node.id);
-              const ownerTone = stat?.tone ?? 'accent';
+              const ownerTone = stat && (stat.running || stat.verifying || stat.held) ? stat.tone : 'accent';
               const ownerMark = ownerTone === 'accent' ? 'var(--accent)' : `var(--state-${ownerTone}-mark)`;
               const ownerBorder = ownerTone === 'accent' ? 'var(--accent-border)' : cardBorderToken(ownerTone);
               return (
@@ -481,12 +443,16 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                     )}
                   </span>
                   <span className="graph-owner-title">{ownerName}</span>
+                  {stat && activity(stat) && <span className="graph-owner-head">{activity(stat)}</span>}
                 </button>
               );
             }
 
             const display = nodeDisplayById.get(node.id)!;
-            const { execution, tone, parentTitle, reviewedTitle } = display;
+            const { execution, tone, stage, owner, membership, parentTitle, reviewedTitle } = display;
+            const detail = [membership, task.state === 'queued' && task.machine_id && taskExecutionLabel(task),
+              owner,
+            ].filter(Boolean).join(' · ');
             const elapsed = taskElapsed(task, now);
 
             return (
@@ -503,7 +469,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                   '--graph-mark': `var(--state-${tone}-mark)`,
                   '--graph-border': cardBorderToken(tone),
                 } as CSSProperties}
-                title={[task.title, execution, elapsed].join(' · ')}
+                title={[task.title, detail, execution, elapsed].filter(Boolean).join(' · ')}
                 aria-current={task.id === selected || undefined}
                 onClick={() => { setOwnerSelection(null); onSelectTask(task.id); }}
                 className="graph-node flex flex-col justify-center gap-1 px-3 py-2 text-left"
@@ -511,12 +477,15 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                 <span className="graph-node-status text-[var(--graph-ink)]">
                   <V1StatusGlyph state={task.state} className="size-3.5 shrink-0 text-[var(--graph-ink)]" />
                   {task.review_of_json && <GitFork className="size-3 shrink-0" aria-label={t('w3b.work.review')} />}
-                  <span className="truncate">{taskStateLabel(task.state, locale)}</span>
+                  <span className="truncate">{stage}</span>
                   {elapsed !== '—' && <span className="ms-auto shrink-0 text-[var(--fg-tertiary)] tabular-nums">{elapsed}</span>}
                 </span>
                 <span className="graph-node-title">{task.title}</span>
-                <span className="graph-node-meta">{execution}</span>
-                {compact && node.reviewedId && (
+                {detail && <span className="graph-node-meta graph-context">{detail}</span>}
+                {task.parent_id && !parentTitle && !node.reviewedId && (
+                  <span className="graph-node-meta">{t('proj.graph.dispatchParentOutside')}</span>
+                )}
+                {node.reviewedId && (compact || !reviewedTitle || (task.parent_id && !parentTitle)) && (
                   <span className="mt-1 grid gap-0.5 text-xs wrap-anywhere text-[var(--fg-secondary)]">
                     {task.parent_id && <span>{parentTitle ? t('proj.graph.dispatchedBy', { title: parentTitle }) : t('proj.graph.dispatchParentOutside')}</span>}
                     <span>{reviewedTitle ? t('proj.graph.reviewsTask', { title: reviewedTitle }) : t('proj.graph.reviewTargetOutside')}</span>

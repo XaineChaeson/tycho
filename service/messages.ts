@@ -182,18 +182,14 @@ export interface ApprovalRow {
   answer_revision?: number;
 }
 
-export interface TaskRunSpan {
-  id: string;
-  created_at: string;
-  started_at: string | null;
-  ended_at: string | null;
-  state: string;
-  exit_kind: string | null;
-  login_name: string | null;
-  host: string;
-}
+import { listRunSpans } from './run-spans.ts';
+export type { TaskRunSpan } from './run-spans.ts';
 
 export interface TaskSummary {
+  parent_id: string | null;
+  machine_id: string | null;
+  review_of_json: string | null;
+  is_landing: number;
   owner_accept_required: 0 | 1;
   id: string;
   created_at: string;
@@ -1268,6 +1264,10 @@ export function createMessages(
           : '1 = 1';
       return db.all<TaskSummary>(
         `SELECT task.id, task.created_at, task.closed_at, task.project_id, task.lead_id, task.title, task.state, task.reason, task.wake_at, task.source_json,
+                task.parent_id, task.machine_id, task.landing_json IS NOT NULL AS is_landing,
+                CASE WHEN task.review_of_json IS NOT NULL THEN json_object('task_id',
+                  CASE WHEN json_valid(task.review_of_json) THEN json_extract(task.review_of_json, '$.task_id') END)
+                END AS review_of_json,
                 task.tier, task.owner_accept_required, task.login_id, task.thread_pinned, task.thread_archived_at,
                 COALESCE(MAX(c.at), task.created_at) AS updated_at
          FROM task
@@ -1277,27 +1277,7 @@ export function createMessages(
       );
     },
 
-    listRunSpans(taskIds: readonly string[]): Map<string, TaskRunSpan[]> {
-      const grouped = new Map<string, TaskRunSpan[]>();
-      if (taskIds.length === 0) return grouped;
-      const unique = [...new Set(taskIds)];
-      for (let i = 0; i < unique.length; i += 400) {
-        const chunk = unique.slice(i, i + 400);
-        const marks = chunk.map(() => '?').join(', ');
-        // Served 100% from covering index `run_by_task_summary` — zero `snapshot_json` reads.
-        const rows = db.all<TaskRunSpan & { task_id: string }>(
-          `SELECT id, task_id, created_at, started_at, ended_at, state, exit_kind, login_name, host
-           FROM run WHERE task_id IN (${marks}) ORDER BY rowid`,
-          ...chunk,
-        );
-        for (const { task_id, ...span } of rows) {
-          const list = grouped.get(task_id);
-          if (list) list.push(span);
-          else grouped.set(task_id, [span]);
-        }
-      }
-      return grouped;
-    },
+    listRunSpans: (taskIds: readonly string[]) => listRunSpans(db, taskIds),
 
     // In dispatch order. All of them: the first may be waiting for a machine. None of a paused
     // project's or paused lead's (§5): they stay queued and come back with the resume.

@@ -99,7 +99,7 @@ export default function V1AgentWorkPage() {
     if (!kw) return undefined;
     return (fact: TaskFact): boolean => {
       const { task } = fact;
-      const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
+      const mach = fact.machine;
       return `${task.id} ${task.title} ${fact.executor} ${mach} ${task.lead_name ?? ''}`.toLowerCase().includes(kw);
     };
   }, [trimmedSearch]);
@@ -117,7 +117,6 @@ export default function V1AgentWorkPage() {
       project: agentId,
       lead: memberFilter === 'all' ? '' : memberFilter,
       allowEnded: true,
-      hasNarrowFilter: Boolean(trimmedSearch) || memberFilter !== 'all',
     },
     knownSubLeads: workspaceHasLeads || liveLeads.length > 0,
     memberFilter,
@@ -300,7 +299,7 @@ export default function V1AgentWorkPage() {
             <WorkScopeSwitch value={activePreset} onChange={selectScope} />
             <Sheet>
               <SheetTrigger asChild>
-                <V1Button size="xs" variant="ghost" aria-label={t('v1.dispatch.filterToggle')}>
+                <V1Button size="xs" variant="ghost" className="max-sm:min-h-10 pointer-coarse:min-h-10" aria-label={t('v1.dispatch.filterToggle')}>
                   <SlidersHorizontal className="size-3.5" aria-hidden="true" />
                   <span>{t('v1.dispatch.filterToggle')}</span>
                   {activeFilterCount > 0 ? (

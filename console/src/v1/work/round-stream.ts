@@ -8,7 +8,8 @@ import { formatElapsedCompact, humanizeDisplayPath, isBareUlid } from '../primit
 import { normalizeEscapedProse, parseTaskInput } from './task-input-parser';
 
 export type RoundTriggerKind = 'initial' | 'followup' | 'approval_reply' | 'review_rework';
-export type RoundStatusKind = 'running' | 'done' | 'failed' | 'interrupted' | 'waiting';
+import { roundStatus, type RoundStatusKind } from './round-status';
+export type { RoundStatusKind } from './round-status';
 
 export interface RoundTurnModel {
   run: Run;
@@ -28,15 +29,6 @@ export interface RoundTurnModel {
   receiptSummary: string | null;
   receiptPreview: string | null;
   isErrorReceipt: boolean;
-}
-
-function classifyStatus(run: Run): RoundStatusKind {
-  if (run.state === 'running' || run.state === 'launching' || run.state === 'stopping') return 'running';
-  if (run.state === 'unknown') return 'waiting';
-  if (run.receipt?.status === 'waiting') return 'waiting';
-  if (run.receipt?.status === 'done' || run.exit_kind === 'completed') return 'done';
-  if (run.exit_kind === 'interrupted') return 'interrupted';
-  return 'failed';
 }
 
 function previewFromInput(input: Pick<TaskInput, 'text'>): string {
@@ -123,8 +115,6 @@ export function deriveRoundTurnModels(
       triggerKind = 'approval_reply';
     } else if (prevRejectedReview) {
       triggerKind = 'review_rework';
-    } else if (prevRun?.receipt?.status === 'waiting') {
-      triggerKind = 'approval_reply';
     } else {
       triggerKind = 'followup';
     }
@@ -151,7 +141,7 @@ export function deriveRoundTurnModels(
       boundInputs.length > 0 || initialGoal || initialAcceptance || reviewNote || run.instruction?.files.length,
     );
 
-    const rawElapsed = run.state === 'ended' && !run.ended_at
+    const rawElapsed = run.state === 'unknown' || (run.state === 'ended' && !run.ended_at)
       ? null
       : formatElapsedCompact(run.started_at ?? run.created_at, run.ended_at, nowMs);
     const elapsed = rawElapsed && rawElapsed !== '—' ? rawElapsed : null;
@@ -168,7 +158,7 @@ export function deriveRoundTurnModels(
       run,
       round: index + 1,
       triggerKind,
-      status: classifyStatus(run),
+      status: roundStatus(run),
       executorLabel: cleanExecutorLabel(run),
       machineLabel: cleanMachineLabel(run),
       timestamp: run.started_at ?? run.created_at,

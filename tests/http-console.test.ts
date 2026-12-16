@@ -22,6 +22,16 @@ import { fixture, USER } from './helpers.ts';
 
 const json = async (response: Response): Promise<any> => response.json();
 
+test('a successful timer exit stays waiting in the narrow span, without the receipt body', async t => {
+  const { f, get } = await consoleApp(t);
+  const { run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, { status: 'waiting', summary: '定时等待', later: { at: new Date(Date.now() + 3600000).toISOString() } });
+  const span = (await json(await get('/api/tasks?top=1'))).tasks[0].run_spans[0];
+  assert.equal(span.exit_kind, 'completed');
+  assert.equal(span.receipt_status, 'waiting');
+  assert.equal('receipt_json' in span, false);
+});
+
 test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, and when they last changed', async (t) => {
   const { f, get } = await consoleApp(t);
   const { task, run } = f.runningRun();
@@ -31,12 +41,13 @@ test('GET /api/tasks?top=1 lists top-level Tasks with creation time, run_spans, 
   assert.deepEqual(body.tasks.map(({ id }: { id: string }) => id), [task.id]);
   assert.deepEqual(
     Object.keys(body.tasks[0]).sort(),
-    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'attention_owner', 'closed_at', 'created_at', 'display_bucket', 'id', 'lead_id', 'lead_name', 'login_id', 'login_name', 'owner_accept_required', 'project_id', 'reason', 'resumable', 'review_gate', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'title', 'updated_at', 'wake_at'],
+    ['accept_blocked', 'acceptance_handoff', 'active_review', 'assignment', 'attention_owner', 'closed_at', 'created_at', 'display_bucket', 'id', 'is_landing', 'lead_id', 'lead_name', 'login_id', 'login_name', 'machine_id', 'owner_accept_required', 'parent_id', 'project_id', 'reason', 'resumable', 'review_gate', 'review_of_json', 'run_spans', 'source', 'source_label', 'source_state', 'state', 'summary', 'thread_archived_at', 'thread_lifecycle', 'thread_pinned', 'tier', 'title', 'updated_at', 'wake_at'],
   );
   assert.equal(body.tasks[0].created_at, task.created_at);
   assert.equal(body.tasks[0].run_spans.length, 1);
   assert.equal(body.tasks[0].run_spans[0].id, run.id);
   assert.equal(body.tasks[0].run_spans[0].exit_kind, 'completed');
+  assert.equal(body.tasks[0].run_spans[0].receipt_status, 'done');
   assert.ok(body.tasks[0].run_spans[0].ended_at);
   assert.equal(body.children[0].id, child.id);
   assert.deepEqual(body.children[0].run_spans, []);
@@ -459,6 +470,8 @@ test('POST /api/tasks/:id/hold, overview parked_waiting/counts, taskPage landabl
     reviewOf: { taskId: implTask.id, runId: implRun.id, revision: implTask.revision, registration: regId },
   }, USER);
   f.ledger.queueTask(rev.id, USER);
+  const listedReview = (await json(await get('/api/tasks?top=1'))).tasks.find((row: { id: string }) => row.id === rev.id);
+  assert.deepEqual(JSON.parse(listedReview.review_of_json), { task_id: implTask.id });
   const pageInReview = await json(await get(`/api/tasks/${implTask.id}`));
   assert.equal(pageInReview.task.review_gate.kind, 'in_review');
   assert.equal(pageInReview.review.gate.kind, 'in_review');

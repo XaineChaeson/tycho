@@ -16,6 +16,7 @@ import { WorkOpenEmptyState, WorkRecentEmptyState } from './date-window';
 import type { useExecutionPipeline } from './execution-tasks';
 import { WorkInlineStream } from './inline-stream';
 import { ChildToggle, type useTaskHierarchy } from './task-hierarchy';
+import { EndedPageStatus } from './use-ended-tasks';
 import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
 import { useWorkCopy } from './work-copy';
 
@@ -214,7 +215,7 @@ export function ExecutionTaskRow(props: {
         </button>
 
         <ChildToggle task={task} hierarchy={hierarchy} />
-        <V1StatusGlyph state={task.summary?.dot ?? task.state} />
+        <V1StatusGlyph state={task.state} />
 
         <button
           type="button"
@@ -483,13 +484,8 @@ export function ExecutionViewBody(props: {
 
   return (
     <>
-      {viewMode !== 'list' && history.enabled && history.query.error ? (
-        <div
-          role="alert"
-          className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
-        >
-          <span>{messageOf(history.query.error)}</span>
-        </div>
+      {viewMode !== 'list' && history.enabled && (history.query.isPending || history.query.error || history.query.hasNextPage) ? (
+        <div className="flex flex-none justify-center px-4 py-2"><EndedPageStatus history={history} /></div>
       ) : null}
       {win.invalidDates ? (
         <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p>

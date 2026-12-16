@@ -58,13 +58,13 @@ export function traceLanes(tasks: readonly Task[], now: number): TraceLane[] {
   const remaining = new Map<string, number>();
   for (const row of rows) {
     const { task } = row;
-    if (task.parent_id && task.parent_id !== task.id && byId.has(task.parent_id)) {
+    if (task.parent_id && task.parent_id !== task.id && byId.has(task.parent_id) && byId.get(task.parent_id)!.task.project_id === task.project_id) {
       row.parentId = task.parent_id;
       remaining.set(task.parent_id, (remaining.get(task.parent_id) ?? 0) + 1);
       byId.get(task.parent_id)!.hasChildren = true;
     }
     const rev = parseReviewedTaskId(task);
-    if (rev && rev !== task.id && byId.has(rev)) {
+    if (rev && rev !== task.id && byId.has(rev) && byId.get(rev)!.task.project_id === task.project_id) {
       row.reviewedId = rev;
     }
   }
