@@ -5,6 +5,18 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-175"></span>
+
+## Upgrade from v1.7.4 to v1.7.5
+
+Desktop stays at 0.2.8. The release plan calls for verifying and reusing all five installers from v1.7.4. If you already run 0.2.8, refresh the Console after the Host upgrade. No Desktop reinstall is needed.
+
+Ledger 72 and node protocol 7 stay unchanged. No migration is needed. Verify the original installation attempt and receipt, official package digest, complete backup and rollback space. Once authorized, hand off without waiting for all projects to go idle. Independently supervised Workers keep running. Handoff starts immediately by default. A positive drain timeout applies only to local lead turns active at handoff. Confirm the old Host has exited before switching.
+
+Compare `tycho version` and `tycho status`, then check each node’s reported version. Reconcile original runs, outputs, sessions and queued inputs. If delivery is uncertain, check the original topic without resending.
+
+Before rolling back to v1.7.4, stop the service and confirm the new Host, leads and installers have exited. Save a separate copy of the current data directory and snapshot objects. Reconcile installation and run receipts, outstanding operations and new writes. Once compatibility is confirmed, switch only the program and start the verified v1.7.4 Host once with the current ledger, snapshots and sessions. Never overwrite new writes with an old backup. Stop and investigate any gaps first.
+
 <span id="patch-174"></span>
 
 ## Upgrade from v1.7.3 to v1.7.4

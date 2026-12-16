@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.7.4](https://xainechaeson.github.io/tycho/en/notes/releases/#v174) Choose a model and reasoning effort together in project chats, domain chats and task follow-ups. Check grouped accounts, usage and final answers. Estimate space for verification and rollback before upgrading. Check held receipts before resuming. Preview storage across machines and compare startup and resume context. Update the Host before installing Desktop 0.2.8.
+[v1.7.5](https://xainechaeson.github.io/tycho/en/notes/releases/#v175) Dispatch and Threads now count the same matching tasks across the graph, swimlanes and list. Open excludes completed and abandoned ancestors. Expanding a group keeps the owner’s total unchanged. Desktop 0.2.8 needs no reinstall.
 
 [v1.7.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v173) Managed upgrades hand off in-flight work without waiting for the whole site to go idle, machines support **Update now** and **Retry update**, and live threads explain scheduled wakes, node version waits and output-buffer limits with verified machine links and draft-only requests. Upgrading from v1.7.2 keeps ledger 72, node protocol 7 and Desktop 0.2.6.
 

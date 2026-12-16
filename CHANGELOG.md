@@ -7,6 +7,15 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.5]
+
+- Dispatch and agent Threads use the same filtered tasks in the graph, swimlanes and list. **Open** excludes completed and abandoned tasks individually. If only a grandchild needs verification, all three views count one task. The graph flags an upstream task outside the filter. To trace the chain, clear search and member filters, choose **Last 48h** or **All**, and load more history as needed.
+- The graph groups eight or more direct children by default. The summary includes running tasks and tasks awaiting verification further down the chain. If one parent, eight children and one grandchild all match and belong to one owner, the owner’s count stays at ten when you expand the group. The list total includes collapsed tasks. Group headings count top-level items separately.
+- Review links follow the recorded task. A handoff preserves the parent link. A queued task’s pinned machine may differ from the previous run’s machine. Select the title to check the login, executor and machine for each run. A normal process exit with a waiting or failed receipt still shows waiting or failed. Filtering and folding never reassign, retry or settle work.
+- Release maintainers can supply missing installers only after the original run ends, every attempt cancels the same desktop jobs without a runner or any steps, and all other required checks pass. Verify approved builds against independent hashes and check the frozen source and inventory before resuming.
+- Desktop stays at 0.2.8. The release plan calls for verifying and reusing all five installers from v1.7.4. If you already run 0.2.8, refresh the Console after the Host upgrade. No Desktop reinstall is needed.
+- Upgrading from v1.7.4 keeps ledger 72 and node protocol 7. No migration is needed. Verify the package, installation receipt, backups and free space. Independently supervised Workers continue through handoff. Compare `tycho version` and `tycho status`, then check each node’s reported version. Reconcile original runs, outputs, sessions and queued inputs. If delivery is uncertain, check the original topic without resending. Before rolling back to v1.7.4, stop the service and confirm the new Host, leads and installers have exited. Save a separate copy of the current data directory and snapshot objects. Reconcile installation and run receipts, outstanding operations and new writes. Once compatibility is confirmed, switch only the program and start the verified v1.7.4 Host once with the current ledger, snapshots and sessions. Never overwrite new writes with an old backup. Stop and investigate any gaps first.
+
 ## [1.7.4]
 
 - In project chats, domain chats and task follow-ups, choose a model and its reasoning effort together. If **Default effort** is missing from the list, pick a level. The host checks each login against the target machine. Your choice applies to new messages. Queued messages keep their original settings.
