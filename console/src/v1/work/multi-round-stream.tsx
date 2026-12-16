@@ -87,7 +87,11 @@ function RoundInstructionBlock({
   const copy = useWorkCopy();
   const [open, setOpen] = useState(false);
 
-  if (!model.instructionPreview && !model.hasExpandableInstruction) return null;
+  const { t } = useI18n();
+  const files = model.run.instruction?.files ?? [];
+  if (!model.hasExpandableInstruction) return (
+    <p className="text-xs text-[var(--fg-secondary)]">{copy('stream.missing')}</p>
+  );
 
   return (
     <div data-slot="round-instruction" className="min-w-0">
@@ -95,10 +99,10 @@ function RoundInstructionBlock({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="v1-round-preview-btn"
+        className="v1-round-preview-btn pointer-coarse:min-h-11"
       >
         <span className={cn('min-w-0 flex-1 text-[11.5px] leading-[17px] text-[var(--fg-secondary)] wrap-anywhere', open ? 'line-clamp-1 text-[var(--fg-tertiary)]' : 'line-clamp-2')}>
-          {model.instructionPreview}
+          {model.instructionPreview || copy('stream.summary')}
         </span>
         <span className="mt-0.5 inline-flex flex-none items-center gap-0.5 text-[10.5px] font-medium text-[var(--accent)] whitespace-nowrap">
           <span>{open ? copy('stream.collapseInstruction') : copy('stream.expandInstruction')}</span>
@@ -115,24 +119,26 @@ function RoundInstructionBlock({
           data-slot="round-instruction-full"
           className="mt-1.5 grid min-w-0 gap-2 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 py-2 text-xs"
         >
-          {model.boundInputs.length > 0 ? (
-            model.boundInputs.map((input) => (
-              <TaskInputBody key={input.id} text={input.text} projectId={projectId} collapsible={false} defaultExpanded />
-            ))
-          ) : model.initialGoal ? (
-            <div className="wide-reading min-w-0 grid gap-2 text-xs leading-relaxed text-[var(--fg-primary)]">
-              <Markdown text={sanitizeGoalMarkdown(model.initialGoal)} projectId={projectId} />
-              {model.initialAcceptance ? (
-                <div className="border-t border-[var(--border-subtle)] pt-1.5">
-                  <Markdown text={sanitizeGoalMarkdown(model.initialAcceptance)} projectId={projectId} />
-                </div>
-              ) : null}
-            </div>
-          ) : model.reviewNote ? (
-            <div className="wide-reading min-w-0 text-xs leading-relaxed text-[var(--fg-primary)]">
-              <Markdown text={model.reviewNote} projectId={projectId} />
-            </div>
-          ) : null}
+          <h4 className="font-medium text-[var(--fg-secondary)]">
+            {copy('stream.revision', { revision: model.run.task_revision ?? '—' })}
+          </h4>
+          {model.boundInputs.map((input) => (
+            <TaskInputBody key={input.id} text={input.text} projectId={projectId} collapsible={false} defaultExpanded />
+          ))}
+          {model.reviewNote && !model.boundInputs.length ? <Markdown text={model.reviewNote} projectId={projectId} /> : null}
+          <dl className="wide-reading grid min-w-0 gap-2 leading-relaxed text-[var(--fg-primary)] wrap-anywhere">
+            {[[t('tsk.brief.goal'), model.initialGoal], [t('task.acceptance'), model.initialAcceptance]].map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-[var(--fg-secondary)]">{label}</dt>
+                <dd>{value ? <Markdown text={sanitizeGoalMarkdown(value)} /> : copy('stream.unrecorded')}</dd>
+              </div>
+            ))}
+            {files.length > 0 ? <div>
+              <dt className="text-[var(--fg-secondary)]">{t('tsk.brief.files')}</dt>
+              <dd>{files.map(humanizeDisplayPath).join(' · ')}</dd>
+            </div> : null}
+          </dl>
+          {model.run.instruction?.truncated ? <p>{copy('stream.truncated')}</p> : null}
         </div>
       ) : null}
     </div>
