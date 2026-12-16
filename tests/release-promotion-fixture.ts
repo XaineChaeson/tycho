@@ -63,7 +63,9 @@ export function fixture(t: TestContext, mixed = true) {
   const remote = { id: 71, draft: true, tag_name: 'v' + auth.version, body: '', target_commitish: auth.commit, assets };
   const calls: string[] = [], writes: string[] = [];
   const flags = { visible: true, corrupt: false, interrupt: false, lostPatch: false, lostUpload: false, dirty: false,
-    changed: 'scripts/release-github.ts', main: mixed ? tool : auth.commit, latest: 'v1.7.3', failedGate: '', duplicate: false };
+    changed: ['scripts/release-github.ts', 'tests/release-promotion-fixture.ts', 'tests/release-supplement.test.ts',
+      'tests/release-promotion-github.test.ts', 'site/src/content/docs/en/how/operate-host.md'].join('\0'),
+    checkout: mixed ? tool : auth.commit, main: mixed ? tool : auth.commit, latest: 'v1.7.3', failedGate: '', duplicate: false };
   const pkg = { name: 'fixture', version: '1.7' };
   const json = JSON.stringify({ ...pkg, version: auth.version });
   writeFileSync(join(scratch, 'package.json'), json);
@@ -116,8 +118,8 @@ export function fixture(t: TestContext, mixed = true) {
     if (file === 'git') {
       switch (args[1]) {
         case 'status': return flags.dirty ? ' M scripts/release-github.ts' : '';
-        case 'rev-parse': return dest === 'HEAD' ? tool : tree;
-        case 'merge-base': assert.deepEqual(args.slice(-2), [auth.commit, tool]); return '';
+        case 'rev-parse': return dest === 'HEAD' ? flags.checkout : tree;
+        case 'merge-base': assert.deepEqual(args.slice(-2), [auth.commit, flags.checkout]); return '';
         case 'diff': return flags.changed + '\0';
         case 'show':
           assert(dest.startsWith(auth.commit + ':'));

@@ -27,3 +27,17 @@ test('lost dispatch and publication acknowledgements reconcile through the origi
   assert.deepEqual(calls.filter(c => !c.includes('.yml')), ['candidate', 'official', 'official', 'deploy', 'observe', 'official', 'observe']);
   t.diagnostic(JSON.stringify({ assets, digest: result.sha256, stages: result.stages }));
 });
+
+test('a recovered cloud run also binds the newer tool and requires both mainline gates', async t => {
+  const { resume, flags, writes, auth } = fixture(t, false);
+  flags.main = flags.checkout = 'b'.repeat(40);
+  flags.failedGate = flags.main;
+  await assert.rejects(resume({ verifyOnly: true }), /ci.yml/);
+  flags.failedGate = '';
+  const proof = await resume({ verifyOnly: true });
+  assert.equal(proof.inventory.source?.toolCommit, flags.checkout);
+  assert.equal(proof.inventory.source?.commit, auth.commit);
+  flags.changed = 'desktop/src-tauri/tauri.conf.json';
+  await assert.rejects(resume({ stageOnly: true }), /product changed/);
+  assert.deepEqual(writes, []);
+});

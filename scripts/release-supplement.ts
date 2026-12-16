@@ -45,7 +45,7 @@ export function checkTool(auth: Authorization, tool: string, main: string) {
   git('merge-base', '--is-ancestor', auth.commit, tool);
   // A later main may supply the promotion fix, never newer product inputs.
   const changes = git('diff', '--no-renames', '--name-only', '-z', auth.commit, tool).split('\0').filter(Boolean);
-  for (const path of changes) assert(/^(?:scripts\/(?:promote-release|release-[\w-]+)\.ts|tests\/release-[\w-]+\.ts|AGENTS\.md|README(?:\.zh-CN)?\.md|docs\/.+\.md|site\/src\/content\/docs\/.+\.md)$/.test(path),
+  for (const path of changes) assert(/^(?:scripts\/(?:promote-release|release-[\w-]+)\.ts|tests\/release-[\w-]+(?:\.test)?\.ts|AGENTS\.md|README(?:\.zh-CN)?\.md|docs\/.+\.md|site\/src\/content\/docs\/.+\.md)$/.test(path),
     'product changed after freeze: ' + path);
 }
 

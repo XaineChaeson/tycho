@@ -82,6 +82,8 @@ const refused: Record<string, (f: Fixture) => void> = {
   'wrong SHA': f => { f.run.head_sha = 'd'.repeat(40); },
   'wrong title': f => { f.run.display_title += 'x'; },
   'ambiguous dispatch': f => { f.flags.duplicate = true; },
+  'another attempt queued': f => { f.run.run_attempt++; f.run.status = 'queued'; },
+  'new attempt completed': f => { f.run.run_attempt++; },
   'pending original': f => { f.run.status = 'in_progress'; },
   'product gate': f => { f.flags.failedGate = f.auth.commit; },
   'tool gate': f => { f.flags.failedGate = f.flags.main; },

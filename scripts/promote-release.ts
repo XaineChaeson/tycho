@@ -16,7 +16,7 @@ export interface Authorization { version: string; commit: string; scope: string;
 export interface Candidate {
   id: number; hashes: Record<string, string>; bodySha256?: string;
   source?: { kind: 'cloud' | 'supplement'; commit: string; version: string; workflow: number; attempt: number;
-    repository: string; desktopTree: string; shellVersion: string; evidence?: object };
+    repository: string; toolCommit: string; desktopTree: string; shellVersion: string; evidence?: object };
 }
 export interface Options { verifyOnly?: boolean; stageOnly?: boolean; supplement?: Supplement; frozenSha256?: string }
 export const fingerprint = (candidate: Candidate) => sha(JSON.stringify(candidate));

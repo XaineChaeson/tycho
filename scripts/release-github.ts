@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { compareVersions } from '../shared/version.ts';
-import { assetHashes, product, verifyBundle, regular } from './release-bundle.ts';
+import { assetHashes, git, product, verifyBundle, regular } from './release-bundle.ts';
 import { checkTool, combine, inspectSupplement, trustFor, type Run } from './release-supplement.ts';
 import { writeRecord } from './release-state.ts';
 import type { Authorization, Candidate, Options, PromotionPorts } from './promote-release.ts';
@@ -101,20 +101,23 @@ async function source(auth: Authorization, options: Options, run: Run) {
   assert(trusted(run, auth) && run.status === 'completed' && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0,
     'untrusted or pending release run');
   const p = product(auth);
-  const identity = { commit: auth.commit, version: auth.version, workflow: run.workflow_id, attempt: run.run_attempt,
+  const pin = options.supplement && trustFor(options.supplement);
+  const toolCommit = pin?.toolCommit ?? git('rev-parse', 'HEAD').trim();
+  if (pin || toolCommit !== auth.commit) {
+    checkTool(auth, toolCommit, api('git/ref/heads/main').object.sha);
+    if (toolCommit !== auth.commit) await gates({ ...auth, commit: toolCommit }, false);
+  }
+  const identity = { toolCommit, commit: auth.commit, version: auth.version, workflow: run.workflow_id, attempt: run.run_attempt,
     repository: repo, desktopTree: p.tree, shellVersion: p.version };
-  if (!options.supplement) {
+  if (!pin || !options.supplement) {
     assert.equal(run.conclusion, 'success', 'candidate gates failed; inspect and re-run failed jobs on this run');
     return { p, source: { kind: 'cloud' as const, ...identity } };
   }
   const input = options.supplement;
-  const pin = trustFor(input);
   assert(run.id === pin.run && run.run_attempt === pin.runAttempt, 'wrong original attempt');
   const matching = runs(auth, true);
   assert(matching.length === 1 && matching[0].id === run.id && matching[0].workflow_id === run.workflow_id &&
     matching[0].run_attempt === run.run_attempt && matching[0].conclusion === run.conclusion, 'ambiguous original run');
-  checkTool(auth, pin.toolCommit, api('git/ref/heads/main').object.sha);
-  if (pin.toolCommit !== auth.commit) await gates({ ...auth, commit: pin.toolCommit }, false);
   const evidence = inspectSupplement(api, input, run, p);
   return { p, source: { kind: 'supplement' as const, ...identity, evidence } };
 }
@@ -138,6 +141,7 @@ async function candidate(work: string, auth: Authorization, options: Options = {
     assert(!readOnly, 'no existing candidate, refusing to dispatch');
     assert(!existsSync(dispatch), 'candidate dispatch unconfirmed; check the original workflow before recovery');
     assert.equal(api('git/ref/heads/main').object.sha, auth.commit, 'main moved before candidate dispatch');
+    assert.equal(git('rev-parse', 'HEAD').trim(), auth.commit, 'dispatch requires the product checkout');
     writeRecord(dispatch, { title: title(auth) });
     gh('workflow', 'run', workflow, '--ref', 'main', '-f', 'version=' + auth.version, '-f', 'commit=' + auth.commit);
     for (let i = 0; i < 30 && !found.length; i++) { await sleep(2000); found = runs(auth); }
