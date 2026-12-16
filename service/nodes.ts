@@ -113,7 +113,7 @@ interface Waiting {
   poll: symbol;
 }
 
-interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
+interface Online extends Pick<NodeCapabilities, 'task_cache_prune' | 'phased_reply'> {
   boundedOutput: boolean;
   output?: NodeOutputReport;
   // When this poll arrived, and when its answer went out: the same moment until it is held.
@@ -1054,11 +1054,11 @@ export function createNodes(options: NodeOptions) {
     throw new InputError(`机器名 ${base} 用得太多，换一个名字`);
   }
 
-  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq'>> & NodeCapabilities {
+  function reportedCapabilities(machineId: string): Required<Omit<NodeCapabilities, 'executor_repair' | 'attempt_seq' | 'phased_reply'>> & NodeCapabilities {
     const client = online.get(machineId);
     const version = releases.get(machineId)?.report.version;
     return {
-      lead_turns: client?.leadTurns === true, controller_turns: client?.controllerTurns === true,
+      lead_turns: client?.leadTurns === true, ...(client?.phased_reply === 1 && { phased_reply: 1 as const }), controller_turns: client?.controllerTurns === true,
       independent_review: client?.independentReview === true, task_cache_prune: client?.task_cache_prune === true,
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
     };
@@ -1465,7 +1465,7 @@ export function createNodes(options: NodeOptions) {
         lastIsolationBoot.delete(registration.uid);
       }
       online.set(machineId, { connection: !wasAway && previous ? previous.connection : poll,
-        githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+        githubHttpsFetch, phased_reply: capabilities.phased_reply === 1 ? 1 : undefined, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and

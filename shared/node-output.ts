@@ -7,6 +7,7 @@ export interface CaptureSpec { version: 1; source: string; raw_bytes: number; re
 export type OutputStream = 'stdout' | 'stderr';
 export interface OutputExternalUsage { bytes: number; issue?: string }
 export interface OutputCapacity {
+  space?: import('./storage-space.ts').NodeSpace;
   limit_bytes: number; used_bytes: number; reserved_bytes: number; external_bytes: number;
   free_bytes: number; available_runs: number; other_node_reserved_bytes?: number; issue?: string;
 }

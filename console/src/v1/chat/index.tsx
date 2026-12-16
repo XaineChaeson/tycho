@@ -17,8 +17,9 @@ import { ApiError, messageOf, post, put } from '@/lib/api';
 import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { isTerminalTaskState } from '@shared/task-semantics.ts';
-import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { isAccessDenied } from '@/lib/chat-approvals';
+import { jumpToDecision, useChatApprovals } from './use-chat-approvals';
+import { accountsOnlyQuery, settingsQuery, accountsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import { FileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
@@ -197,7 +198,6 @@ function AgentConversation() {
   useEffect(() => () => live.focusOn(null), [live]);
 
   const { data: listing, error: listError } = useQuery(tasksQuery);
-  const { data: approvals } = useQuery(approvalsQuery);
   const { data: serviceState } = useQuery(stateQuery);
 
 
@@ -214,25 +214,6 @@ function AgentConversation() {
   const accounts = useQuery({ ...accountsQuery, enabled: !!selectedTaskId || blocked,
     refetchInterval: selectedTaskId ? accountsQuery.refetchInterval : false, retry: false });
   const accountsPage = accounts.isSuccess ? accounts.data : undefined;
-  const projectApprovals = useMemo(() => (approvals ?? [])
-    .filter(card => card.project_id === undefined || card.project_id === agentId)
-    .map(card => {
-      const task = card.task_id && liveTasks.get(card.task_id);
-      return task && task.state !== card.task_state ? { ...card, task_state: task.state } : card;
-    }), [approvals, agentId, liveTasks]);
-  const scopedApprovals = useMemo(
-    () => (writable
-      ? projectApprovals.filter(card => (card.lead_id ?? null) === activeLeadId)
-      : []),
-    [projectApprovals, writable, activeLeadId],
-  );
-  const pending = projectApprovals.filter(card => card.state === 'open' && !isTerminalTaskState(card.task_state ?? ''));
-  const openApprovals = writable ? pending.filter(card => (card.lead_id ?? null) === activeLeadId) : [];
-  const pendingByLead = new Map<string | null, number>();
-  for (const card of pending) {
-    const lead = card.lead_id ?? null;
-    pendingByLead.set(lead, (pendingByLead.get(lead) ?? 0) + 1);
-  }
 
   const { draft, references, attachments, quotes, messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;
@@ -242,6 +223,14 @@ function AgentConversation() {
     () => inView(messages.values(), agentId, shownSegment, writable, activeLeadId,meta.data?.linked),
     [messages, agentId, shownSegment, writable, activeLeadId,meta.data?.linked],
   );
+
+  const decisionAccessLost = isAccessDenied(meta.error) || isAccessDenied(teamRes.error);
+  const canReadDecisions = writable && !archived && !decisionAccessLost
+    && (!activeLeadId || (activeLead !== null && activeLead.state !== 'retired'));
+  const decisions = useChatApprovals(agentId, activeLeadId, liveTasks, canReadDecisions, ready && rows.length > 0);
+  const { scopedApprovals, pendingByLead, pending: openApprovals } = decisions;
+  const decisionInbox = '/inbox?' + new URLSearchParams({ agent: agentId, type: 'decision' });
+  const readTranscript = useRef<() => void>(null);
 
   const conversation = useMemo(
     () => ({
@@ -273,7 +262,7 @@ function AgentConversation() {
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
     replying: rows.some(row => row.direction === 'out' && row.external_id === 'reply:' + turnId && row.final === 0 && row.text),
-    count: changes.get(turnId)?.steps?.count ?? 0,
+    count: Math.max(changes.get(turnId)?.steps?.count ?? 0, changes.get(turnId)?.process?.tool_count ?? 0),
     processCount: changes.get(turnId)?.process?.count ?? 0,
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
@@ -528,7 +517,7 @@ function AgentConversation() {
           root={rootRuntime}
           activeLeadId={activeLeadId}
           rootBusy={activeLeadId === null && busy}
-          pendingByLead={pendingByLead}
+          pendingByLead={decisionAccessLost ? new Map() : pendingByLead}
           onSelectLead={selectLead}
         />
 
@@ -546,15 +535,25 @@ function AgentConversation() {
         )}
 
         {/* Pinned Pending Decisions Strip (compact single-row utility bar on desktop and mobile) */}
-        {openApprovals.length > 0 ? (
+        {canReadDecisions && (decisions.denied || decisions.failed || decisions.historyFailed || decisions.loading) && (
+          <div role="status" className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-3 text-xs text-[var(--fg-secondary)]">
+            <span className="min-w-0 flex-1 py-1.5">{t(decisions.denied ? 'v1.chat.decisionDenied'
+              : decisions.failed ? 'v1.chat.decisionFailed' : decisions.loading ? 'v1.chat.decisionLoading'
+              : 'v1.chat.decisionHistoryFailed')}</span>
+            {!decisions.loading && <V1Button size="xs" className="min-h-10 min-w-10" onClick={decisions.retry}>{t('common.retry')}</V1Button>}
+            <Link to={decisionInbox} className="inline-flex min-h-10 items-center text-[var(--accent)]">{t('v1.chat.pinnedDecisionsInbox')}</Link>
+          </div>
+        )}
+        {ready && (openApprovals.length > 0 || (decisions.total ?? 0) > 0) ? (
           <div
-            role="status"
             data-slot="v1-chat-pinned-decisions"
             className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs sm:px-4"
           >
-            <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-[var(--state-waiting-soft)] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--state-waiting)]">
+            <span role="status" className="inline-flex max-w-[55%] flex-none flex-wrap items-center gap-x-1.5 rounded-xl bg-[var(--state-waiting-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--state-waiting)]">
               <span className="size-1.5 rounded-full bg-[var(--state-waiting-mark)]" aria-hidden="true" />
               <span>{t('v1.chat.pinnedDecisions', { count: openApprovals.length })}</span>
+              {decisions.total !== undefined && decisions.total > openApprovals.length &&
+                <span className="text-[var(--fg-secondary)]">{t('v1.chat.decisionTotal', { count: decisions.total })}</span>}
             </span>
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {openApprovals.map((card) => {
@@ -563,8 +562,8 @@ function AgentConversation() {
                   <button
                     key={card.id}
                     type="button"
-                    onClick={() => document.getElementById(`approval-${card.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    className="inline-flex max-w-[240px] flex-none cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg-primary)] transition-[background-color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+                    onClick={() => jumpToDecision(card.id, readTranscript.current)}
+                    className="inline-flex max-w-[min(240px,100%)] min-w-10 flex-none cursor-pointer max-sm:min-h-10 pointer-coarse:min-h-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg-primary)] transition-[background-color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                   >
                     <span className="truncate">{humanizeDisplayPath(card.task_title || speakerName)}</span>
                     {cd ? <span className="hidden flex-none text-[10.5px] text-[var(--state-waiting)] tabular-nums sm:inline">· {cd}</span> : null}
@@ -573,18 +572,18 @@ function AgentConversation() {
               })}
             </div>
             <Link
-              to="/inbox"
-              className="inline-flex flex-none items-center gap-0.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--fg-secondary)] no-underline hover:text-[var(--accent)] hover:underline"
+              to={decisionInbox}
+              className="inline-flex min-w-10 flex-none items-center justify-center gap-0.5 text-[11.5px] max-sm:min-h-10 pointer-coarse:min-h-10 font-medium whitespace-nowrap text-[var(--fg-secondary)] no-underline hover:text-[var(--accent)] hover:underline"
             >
-              <span>{t('v1.chat.pinnedDecisionsInbox')}</span>
-              <ArrowUpRight className="size-3" aria-hidden="true" />
+              <span className="max-sm:sr-only">{t('v1.chat.pinnedDecisionsInbox')}</span>
+              <ArrowUpRight className="size-3 max-sm:size-5" aria-hidden="true" />
             </Link>
           </div>
         ) : null}
 
         {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
         <div data-slot="v1-chat-transcript-frame" className="flex min-h-[min(220px,45dvh)] [@media(height<600px)]:min-h-20 min-w-0 flex-1 flex-col">
-        <PageScroll follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
+        <PageScroll readRef={readTranscript} follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
               <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">

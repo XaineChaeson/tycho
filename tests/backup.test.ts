@@ -940,6 +940,12 @@ test('through a whole service: start catches up, the button works, a stop waits'
   const { backup } = (await (await client.get('/api/state')).json()) as { backup: { configured: boolean; dir: string; last_ok_at: string | null; running: boolean } };
   assert.deepEqual([backup.configured, backup.dir, backup.running], [true, dir, false]);
   assert.ok(backup.last_ok_at);
+  const preview = await client.get('/api/backup/space');
+  assert.equal(preview.status, 200);
+  const view = await preview.json() as import('../shared/storage-space.ts').BackupSpace;
+  assert.equal(view.counts.daily, 1);
+  assert.equal(view.reclaimable, null);
+  assert.ok(!JSON.stringify(view).includes(dir));
   await stop(service);
 
   const restored = join(dataDir, 'restored');

@@ -9,14 +9,8 @@ import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type Ta
 import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
 import type { CheckSite, Snapshot, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
-import {
-  authorizeNodeExecution,
-  buildSnapshotWorkspace,
-  prepareSnapshot,
-  runMachineUid,
-  workspaceAuthDomainOf,
-  workspaceResumeCompatible,
-} from '../runner/snapshot.ts';
+import { authorizeNodeExecution, buildSnapshotWorkspace, prepareSnapshot, runMachineUid, workspaceAuthDomainOf, workspaceResumeCompatible } from '../runner/snapshot.ts';
+import { pureRemoteLandingOf } from './land.ts';
 import {
   parseExecutionRequestSnapshot,
   type ExecutionAuthorization,
@@ -619,7 +613,7 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     if (pin !== null) {
-      const refused = ledger.sourceRefusal({ id: task.id, project_id: task.project_id, source_json: JSON.stringify(pin) });
+      const refused = ledger.sourceRefusal({ id: task.id, project_id: task.project_id, source_json: JSON.stringify(pin), landing_json: task.landing_json });
       if (refused !== undefined) return refused;
     }
     const fix = fixOf(task, pin);
@@ -649,7 +643,7 @@ export function createDispatcher(options: DispatcherOptions) {
   // checked out at (the reviewed round's own). A first repository round names no commit: the
   // machine clones and works on the branch as it is.
   const snapshotSourceFor = (task: TaskRow, pin: TaskSource | null): SnapshotSource | undefined => {
-    if (pin === null) return undefined;
+    if (pin === null || pureRemoteLandingOf(task, pin) !== null) return undefined;
     const source = snapshotSourceOf(pin.pinned);
     if (source.kind !== 'repo') return source;
     const commit = parseReviewOf(task.review_of_json ?? null)?.reviewed?.commit;
@@ -677,7 +671,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function needsManagedFetch(task: TaskRow): boolean {
-    return requiresGitHubHttpsFetch(pinOf(task)?.pinned) && options.hasGitHubToken?.() === true;
+    return requiresGitHubHttpsFetch(snapshotSourceFor(task, pinOf(task))) && options.hasGitHubToken?.() === true;
   }
 
   function sourceFailoverAvailable(task: TaskRow, loginId: string, poolId: string, failedMachineUid: string): boolean {
@@ -1089,7 +1083,7 @@ export function createDispatcher(options: DispatcherOptions) {
         return hold('外部只读请求由 Host 结构化只读查询（host_typed_query_only）承接，不启动普通原生 Worker');
       }
     }
-    const stuck = ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
+    const stuck = ('conflict' in range ? range.conflict : undefined) ?? ledger.landingGrantRefusal(task) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
     if (stuck !== undefined) return hold(stuck);
     const binding = parseReviewOf(task.review_of_json);
     const fallback = fallbackOf(task);
@@ -1340,7 +1334,7 @@ export function createDispatcher(options: DispatcherOptions) {
         : task.wake_at && Date.parse(task.wake_at) > at ? 'wake_at'
         : ('conflict' in range ? range.conflict : undefined)
           ?? (task.login_id ? ledger.loginRefusal(task, task.login_id) : undefined)
-          ?? sourceStop(task, pinOf(task), range) ?? null;
+          ?? sourceStop(task, pinOf(task), range) ?? ledger.landingGrantRefusal(task) ?? null;
       const choice = blocked ? undefined : nextChoice(task, pool, statuses, at);
       const diagExtras = buildTaskDiagnosticsExtras({
         ledger, machines, connected: options.connected, reported: options.reported, task, executors: visible.map(l => l.executor), blockedBy: blocked ?? (choice ? null : 'no_candidate'), projectPaused: scopePaused, breakerOpen, latestRunError: runs.at(-1)?.error_json ?? null });

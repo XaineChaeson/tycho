@@ -178,7 +178,8 @@ export function ExecutionTaskRow(props: {
   menu?: ReactNode;
   onToggleExpand: () => void;
   onSelect: () => void;
-  onRequestAction: (task: Task, action: TaskQuickActionKind) => void;
+  onRequestAction: (task: Task, action: TaskQuickActionKind, trigger: HTMLButtonElement) => void;
+  actionRef?: (button: HTMLButtonElement | null) => void | (() => void);
 }) {
   const { task, selected, expanded, hierarchy, onRequestAction } = props;
   const { t } = useI18n();
@@ -260,17 +261,17 @@ export function ExecutionTaskRow(props: {
         {props.showQuickActions !== false ? (
           <div data-slot="task-quick-actions" className={cn('flex flex-none items-center opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100', isDispatch ? 'w-14 justify-end' : 'gap-1')}>
             {isRunning ? (
-              <V1Button size="xs" variant="danger" onClick={() => onRequestAction(task, 'interrupt')}>
+              <V1Button key={`interrupt-${task.id}`} ref={props.actionRef} size="xs" variant="danger" onClick={event => onRequestAction(task, 'interrupt', event.currentTarget)}>
                 <Square className="size-2.5" aria-hidden="true" />
                 <span>{t('v1.dispatch.actionInterrupt')}</span>
               </V1Button>
             ) : canResume ? (
-              <V1Button size="xs" variant="secondary" onClick={() => onRequestAction(task, 'resume')}>
+              <V1Button key={`resume-${task.id}`} ref={props.actionRef} size="xs" variant="secondary" onClick={event => onRequestAction(task, 'resume', event.currentTarget)}>
                 <Play className="size-2.5" aria-hidden="true" />
                 <span>{t('v1.dispatch.actionResume')}</span>
               </V1Button>
             ) : canAccept ? (
-              <V1Button size="xs" variant="primary" onClick={() => onRequestAction(task, 'accept')}>
+              <V1Button key={`accept-${task.id}`} ref={props.actionRef} size="xs" variant="primary" onClick={event => onRequestAction(task, 'accept', event.currentTarget)}>
                 <Check className="size-2.5" aria-hidden="true" />
                 <span>{t('v1.dispatch.actionAccept')}</span>
               </V1Button>
@@ -318,6 +319,7 @@ export function useTaskQuickAction(
   const mountedRef = useRef(true);
   const nextTokenRef = useRef(1);
   const activeTokenRef = useRef<number | null>(null);
+  const submittingRef = useRef<number | null>(null);
   const revokedRef = useRef(revoked);
   const scopeKeyRef = useRef(scopeKey);
   revokedRef.current = revoked;
@@ -356,7 +358,7 @@ export function useTaskQuickAction(
   }
 
   function closeAction(): void {
-    if (actionBusy) return;
+    if (actionBusy || !confirmAction || activeTokenRef.current !== confirmAction.token || submittingRef.current === confirmAction.token) return;
     activeTokenRef.current = null;
     setConfirmAction(null);
     setActionError(null);
@@ -368,11 +370,14 @@ export function useTaskQuickAction(
     if (
       !current
       || actionBusy
+      || submittingRef.current === current.token
       || revokedRef.current
       || current.scopeKey !== scopeKeyRef.current
       || activeTokenRef.current !== current.token
     ) return;
     const token = current.token;
+    // React may not have committed the disabled buttons before another activation.
+    submittingRef.current = token;
     setActionBusy(true);
     setActionError(null);
     setResumeConflict(false);
@@ -387,7 +392,7 @@ export function useTaskQuickAction(
         `/api/tasks/${encodeURIComponent(current.task.id)}/${archive ? 'thread' : current.action}`,
         payload,
       );
-      if (!mountedRef.current || revokedRef.current) return;
+      if (!mountedRef.current || revokedRef.current || activeTokenRef.current !== token) return;
       const projectId = projectIdOverride ?? current.task.project_id ?? undefined;
       await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
         taskId: current.task.id,
@@ -410,6 +415,7 @@ export function useTaskQuickAction(
         setActionError(messageOf(err));
       }
     } finally {
+      if (submittingRef.current === token) submittingRef.current = null;
       if (mountedRef.current && activeTokenRef.current === token) {
         setActionBusy(false);
       }
