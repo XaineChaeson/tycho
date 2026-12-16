@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerMessageEvidence } from './router-model-store.ts';
+import { RouterUnavailable } from './router-commands.ts';
 import { requestedModel, runtimeReceipt } from './router-model.ts';
 import { modelFields, type RouterModel } from '../shared/router-model.ts';
 import { routerTurnText } from './router-call-text.ts';
@@ -187,11 +188,7 @@ function routerInputs(tier: Tier | undefined, executor?: string): MachineInputs 
   };
 }
 
-// Why the Router cannot be started as things stand, in words for the owner: what is
-// missing and where to put it right. Not a failure of the service.
-export class RouterUnavailable extends Error {
-  override name = 'RouterUnavailable';
-}
+export { RouterUnavailable };
 
 // §2: what holds a start back without stopping the Host. The start goes ahead by itself
 // once it is over.
