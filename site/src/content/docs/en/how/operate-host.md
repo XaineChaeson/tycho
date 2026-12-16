@@ -9,11 +9,13 @@ Keep an operating host, a complete backup and a way to inspect pending work. Che
 
 ## Upgrade from v1.7.3 to v1.7.4
 
-Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required.
+Upgrading from v1.7.3 keeps ledger 72 and node protocol 7. No migration is required. Desktop moves from 0.2.6 to 0.2.8.
 
-Check the official digest, prior install receipt, full backup and space for unpacking, verification and rollback on each volume. Once authorized, hand off while independent Workers run. Check `tycho version`, `tycho status` and each node. Remote phased replies require `phased_reply: 1`. Upgrade older nodes first. Check the original runs, output and queued messages. Verify uncertain delivery in the original topic before taking further action.
+Check the official digest, prior install receipt, full backup and space for unpacking, verification and rollback on each volume. Once authorized, hand off while independent Workers run. Update the host first and verify the running version with `tycho version` and `tycho status`. Then install Desktop for your platform from the same release. Verify the original node registration. Confirm the first link to an existing CLI node without enrolling it again.
 
-Before rolling back to v1.7.3, stop the host, confirm the candidate host and lead processes have exited and save a separate copy of current data. Reconcile installation and run receipts, pending merges and phased replies. Check the model, effort and attachments of each queued message. If the old version cannot honor a choice or you lack proof of authorization, delivery or compatibility, stop and investigate. Do not substitute defaults or resend the message. Start the old host once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. Resolve discrepancies before restarting.
+Check the version each node reports. Busy nodes may need to finish local work before updating. Verify `phased_reply: 1` before using remote phased replies. Check the original runs, output and queued messages. Verify uncertain delivery in the original topic before taking further action.
+
+Before rolling back to v1.7.3, stop the host, confirm that the new host, leads and installers have exited, and save a separate copy of current data and snapshot objects. Reconcile installation and run receipts, pending merges, phased replies, device links and project permissions. Check the model, effort and attachments of each queued message. If the old version cannot honor a choice or you lack proof of authorization, delivery or compatibility, stop and investigate. Do not substitute defaults or resend the message. Start the old host once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. Resolve discrepancies before restarting.
 
 <span id="patch-173"></span>
 

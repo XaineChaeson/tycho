@@ -21,13 +21,21 @@ In project chats, domain chats and task follow-ups, choose a model and its reaso
 
 Accounts group by verified identity, subscription and route. Logins identified only by organization stay separate. Replace or retire a machine from its row. Usage lists tasks beyond the top ten and flags runs with missing reports.
 
+The Accounts page and quota popover use the same readings and count shared quota once. Check automatic dispatch separately for each tier. When adding a dsh account in chat, name a managed account authorized for the project to prefill the gateway address, protocol and models. Verify the route and enter a new key. Changing routes requires confirmation again.
+
 Codex leads keep progress separate from the final answer and isolate drafts across retries. Reopen a conversation to check the full answer. Pending decisions span history pages. Replies render paired inline and display math.
 
-Use `tycho doctor --storage` for a read-only inventory. Supply a plan to estimate verification and rollback shortfalls per volume. Linux keeps the boundary day for daily backups and at least the latest three upgrade copies. Uncertain recovery, sync or delivery evidence keeps a copy in place.
+Live threads count each task by its own status. A finished parent stays finished while a child runs or pauses. Completed runs no longer offer **Resume**. Dispatch diagnostics separate the original instructions and choices from the forecast for the next run.
+
+Project leads, domain leads and Workers share the same project and machine permissions for team skills. They read manuals and reference cards at the version selected for the turn. If a Windows task lacks a command-line executor, request installation from dispatch diagnostics. Automatic recovery resumes that task once, only if you selected it and the original machine passes a fresh check after a successful repair.
+
+Use `tycho doctor --storage` for a read-only inventory. Supply a plan to estimate verification and rollback shortfalls per volume. Linux keeps the boundary day for daily backups and at least the latest three upgrade copies. Uncertain recovery, sync or delivery evidence keeps a copy in place. To resume an interrupted release, verify the original authorization, candidate run and package digest.
 
 Upgrade nodes that share a managed clone together. Eligible remote PR and MR merges can skip a local checkout.
 
-Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required. [Upgrade and roll back while preserving new writes](/tycho/en/how/operate-host/#patch-174)
+Desktop 0.2.8 checks the local node at sign-in and reconnect. Confirm the first link to reuse an independent CLI node. Revoking the device leaves that node running. Tasks queued for the original sending device cannot silently switch machines.
+
+Upgrading from v1.7.3 keeps ledger 72 and node protocol 7. No migration is required. All five desktop artifacts require a fresh build. Update the Host first, then update Desktop from 0.2.6 to 0.2.8 and verify the device against its original node registration. [Upgrade and roll back while preserving new writes](/tycho/en/how/operate-host/#patch-174)
 
 ## v1.7.3
 
