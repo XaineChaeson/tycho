@@ -245,9 +245,17 @@ pub fn probe_node_version(node_bin: &Path) -> Option<(u64, u64, u64)> {
 }
 
 pub fn resolve_existing_node(prefix: &Path, min_node: (u64, u64, u64)) -> Option<PathBuf> {
-    let private = prefix.join("node").join(node_binary_name());
-    if private.is_file() && probe_node_version(&private).is_some_and(|v| v >= min_node) {
-        return Some(private);
+    let root = prefix.join("node");
+    // The Unix installer keeps Node under bin, while existing Desktop installs use the root.
+    let candidates = [
+        #[cfg(unix)]
+        root.join("bin").join(node_binary_name()),
+        root.join(node_binary_name()),
+    ];
+    for private in candidates {
+        if private.is_file() && probe_node_version(&private).is_some_and(|v| v >= min_node) {
+            return Some(private);
+        }
     }
     if std::env::var("TYCHO_DESKTOP_IGNORE_PATH_NODE").ok().as_deref() == Some("1") {
         return None;
@@ -532,7 +540,7 @@ where
 
     let ticket = bootstrap_ticket
         .filter(|t| is_valid_hex(t, 64))
-        .ok_or_else(|| HostApiError::local("缺少运行时下载凭证，请重新点击启用本机执行"))?;
+        .ok_or_else(|| HostApiError::local("缺少运行时下载凭证，请重新检测本机节点"))?;
     let info = fetch_runtime_info(raw_origin, ticket, identity, app_version)?;
     let min_node = parse_semver_triplet(&info.min_node)
         .ok_or_else(|| HostApiError::local(format!("主机声明的最低 Node 版本无效：{}", info.min_node)))?;
@@ -741,15 +749,13 @@ where
                 return Ok(NodeJoinOutcome::Rejected);
             }
             Some("missing") => {
-                secret = None;
-                reported_code = None;
                 let _ = fs::remove_file(identity_dir.join("join.json"));
-                continue;
+                return Err("放行请求已过期，请重新核对后再接入。".to_string());
             }
             Some("pending") => {
                 if secret.is_none() {
                     if let (Some(sec), Some(code)) = (answer.secret.clone(), answer.code.clone()) {
-                        let _ = write_pending_join(&identity_dir, &sec, &code, &origin);
+                        write_pending_join(&identity_dir, &sec, &code, &origin)?;
                         secret = Some(sec);
                         reported_code = Some(code.clone());
                         on_pending(code, machine_name.clone(), answer.expires_at.clone());
@@ -869,6 +875,25 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_installer_node_is_found_before_path_and_legacy_layout_still_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("node");
+        let installed = root.join("bin/node");
+        let legacy = root.join("node");
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        for file in [&installed, &legacy] {
+            fs::write(file, "#!/bin/sh\necho 24.12.0\n").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let resolve = || resolve_existing_node(tmp.path(), (24, 3, 0));
+        assert_eq!(resolve(), Some(installed.clone()));
+        fs::write(installed, "#!/bin/sh\necho 18.0.0\n").unwrap();
+        assert_eq!(resolve(), Some(legacy));
+    }
 
     #[test]
     fn parse_required_node_reads_engines_node_single_source() {
@@ -1029,6 +1054,20 @@ mod tests {
             }
             other => panic!("expected Approved, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn expired_claim_never_creates_another_request() {
+        let data = tempfile::tempdir().unwrap();
+        let (origin, server) = spawn_sequence_server(vec![
+            ("200 OK".into(), br#"{"state":"missing"}"#.to_vec()),
+        ]);
+        let (_, dir, _) = ensure_managed_node_identity(data.path(), &origin).unwrap();
+        write_pending_join(&dir, &"8".repeat(64), "111222", &origin).unwrap();
+        let outcome = perform_node_join(&origin, data.path(), "test", "0.2.7",
+            &AtomicBool::new(false), Duration::ZERO, |_, _, _| {});
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(outcome.unwrap_err().contains("过期"));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 // access, assist grant, task, revision, authoritative blocked_epoch, auto_recover_on_recheck)
 // with durable bounded ledger persistence, read-only exact replay, fail-closed 409 conflict on
 // any parameter mutation or unverifiable legacy record, and single-point M-04 recovery registration.
+import { taskRepairScope } from './executor-repair-scope.ts';
 import { createHash } from 'node:crypto';
 import type {
   ExecutorAssistAction,
@@ -150,6 +151,7 @@ export interface AuthorizedRepairInput {
   access?: 'managed' | 'local' | 'none' | null;
   request_id?: unknown;
   report_at?: string;
+  scope_digest?: string | null;
   task_id?: string | null;
   task_revision?: number | null;
   blocked_epoch?: number | null;
@@ -364,6 +366,9 @@ export function executeAuthorizedRepair(
       explicitBlockedEpoch,
     });
     if (replayedJob) {
+      if (input.scope_digest != null && input.scope_digest !== replayedJob.repair?.scope_digest) {
+        throw new RepairRequestConflictError('原请求的授权范围已变化，请重新核对');
+      }
       return {
         queued: [replayedJob],
         replayed: true,
@@ -373,12 +378,19 @@ export function executeAuthorizedRepair(
     }
   }
 
+  const scope = taskId ? taskRepairScope(ledger, taskId, input.project_id, target, input.executor) : undefined;
+  if (taskId && (!scope || scope.revision !== resolvedTaskRevision ||
+    scope.digest !== input.scope_digest || scope.epoch !== resolvedBlockedEpoch ||
+    (access !== 'none' && access !== scope.access))) {
+    throw new RepairPlanStaleError('原任务、机器或登录授权已变，请重新核对');
+  }
   const reported: NodeExecutorReport | null = nodes.reportedExecutors?.(target.id) ?? null;
   const repairMeta: ExecutorJobRepairMeta = {
     mode: input.mode,
     project_id: input.project_id,
     task_id: taskId,
     task_revision: resolvedTaskRevision,
+    ...(scope && { scope_digest: scope.digest }),
     explicit_task_revision: explicitTaskRevision ?? null,
     report_at: input.report_at ?? reported?.at ?? new Date().toISOString(),
     access,
@@ -432,8 +444,9 @@ export function executeAuthorizedRepair(
       machineUid: target.uid,
       nodeId: job.node_id ?? target.nodeId,
       executor: input.executor,
-      attemptId: job.attempt_id ?? job.id,
+      attemptId: job.id,
       autoRecoverOnRecheck: true,
+      expectedScope: scope?.digest,
       expectedRevision: explicitTaskRevision ?? taskRow?.revision,
       blockedEpoch: explicitBlockedEpoch,
       currentBrokenStatus: currentStatus,

@@ -8,6 +8,8 @@
 
 机器页按执行器显示托管账号能否覆盖和本机 CLI 的探针结果。机器列表的橙点和详情共用原因清单；已在线但 `systemd` 等系统服务单元未运行的机器只显示低噪非托管在线提示，不亮橙告警。算力池和侧栏的「需处理」仅计换版失败（`failed`）或协议不兼容（`protocol_mismatch`）的在役成员，协议兼容且 `auto_update: false` 的补丁/小版本差显示中性灰「随下次启动更新」；切到「算力池」Tab 不自动附加 `?versions=action`，也不在顶部重复铺横幅。空池仅在有排队任务时亮橙，无排队为中性灰；成员行「未收口任务」排除 `running`（安全退池闸门不变）并支持点击弹出直达 `#/task/:id` 的清单；退役历史支持「确认已销毁」与「保留外部实例（不再提醒）」。CLI 更新标签与表格读取同一常驻机矩阵。
 
+旧版诊断缺少任务授权摘要时只允许重新核对。机器管理的确认窗显示所选项目，不能授权恢复任务。
+
 机器节点的版本表在确认窗锁定机器登记、版本与安装计划。等待时说明谁占用、何时自动继续。回执待核实时禁用重复升级，断线、旧客户端及登记变化各给下一步。页面不直接展示安装路径、内部编号或更新器原始输出。任务诊断、机器页与路由设置统一复用 `console/src/v1/compute/executor-repair-card.tsx`：按 `policy_or_dispatch_error`、`source_error`、`executor_env_error`、`auth_error` 四层分流（取源或策略受阻绝不展示执行器修复卡片），探针状态统一走 `missingExecutorLabel` 如实区分缺少运行库/权限/超时/损坏/仅桌面应用，离线无受控协助时提供全宽可读可复制的 `local_minimal_bootstrap` 引导框，发起修复走原生 `<dialog>` `V1ConfirmDialog`（不暴露原始内部 UID，Esc 回焦且保草稿），弹窗内提供默认不勾选的独立开关 `auto_recover_on_recheck`（每次打开重置为关闭），请求透传真实 `before_version` / `report_at` / `blocked_epoch`，并将 `409 ATTEMPT_IN_PROGRESS`、`409 PLAN_STALE_OR_NOT_ELIGIBLE` 与空入队响应明确提示为未提交错误（绝不假报「已提交」）。收件箱「待你处理」只纳入真正需要主人介入的 `needs_owner_approval` 项，将 `owner_paused`、`env_waiting` 与 `technical_blocked` 隔离在外。
 
 ## 一句话
@@ -254,6 +256,10 @@ Markdown 正文在普通转义前按对识别 `\(…\)` 与 `\[…\]`，后者�
 
 页面测试（`*.test.tsx`）在替身服务上开整个控制台（`src/test/harness.tsx`），按可访问的角色和名字找元素，断言发出的请求和页面上的结果，不看类名和内部结构。改布局时能力不变，测试跟着新的名字和步骤走；删掉一条断言要有“这个能力不在了”的理由。浏览器冒烟在 `console/e2e/`。
 
+## Windows 机器的执行器安装
+
+「机器管理」在明确缺失或可修复且有计划时显示操作，展开才读项目列表，不增加轮询。主人选择授权项目后，机器页和派发诊断共用 `ExecutorRepairCard`，仅任务入口可选择恢复。重检须收到 `reachable` 为真，失败时提示重新核对。范围、登记、计划或任务修订变化时丢弃旧确认。
+
 ## 负责人设置
 
 在「执行与模型」里，账号和运行位置可以分开选。**跟随订阅**按执行器和已核实身份列出账号，同名时看末尾短码。要用原机的固定登录，展开「指定一份登录」。目标机同时缺工具和授权时，点一次**安装并授权**，核实安装成功后再由你本人确认授权。已有可用托管登录时无需逐机登录。点机名也能勾选或取消。编号表示机器优先级。用 Tab 或 Shift+Tab 逐台核对机名。名字太长、一屏放不下时，先看焦点框，再滚动查看全文。保存前，核对底部的未保存更改数。刚取消的机器留在已选项下方，按空格可重新勾选。
@@ -292,9 +298,10 @@ Markdown 正文在普通转义前按对识别 `\(…\)` 与 `\[…\]`，后者�
 
 ## 桌面端设备身份、原地启用与来源展示
 
-- **零密文 WebView 边界**：桌面端（`desktop/src-tauri`）继续拒绝远端页面调用任意 Tauri IPC，仅向已配置同源主机开放白名单 `tycho-desktop://` 意图（`bind`、`reset-identity`、`enable-execution`、`retry-execution`、`disable-execution`、`check-update`、`install-update`）。`install_secret`（Windows 下由 DPAPI 保护，重连与特权接口仅发 HMAC `proof`）、`join_secret` 与 `node_token` 只由原生进程持有并直连 Host，绝不进入 WebView JS、DOM 或日志。
-- **默认仅控制台、原地启用与单向撤销恢复**：`console/src/lib/desktop-device.ts` 在桌面端首次登录时通过 `POST /api/desktop/bind/challenge`（路由统一经 `service/http-desktop-device.ts` 的 `desktopDeviceRoutes` 挂载）自动触发一次静默绑定，旧 Host 返回 `404` 时静默降级为兼容仅控制台模式。侧栏触发入口与原生 `<dialog>` 弹窗（`console/src/v1/desktop-device/device-control.tsx`）仅在桌面端可见，支持原地展示六位放行码并直接调用 `/api/admissions/{approve,reject}`、原地复用已有本地节点、在遭遇单向撤销（`stage === 'revoked'` / `403 DEVICE_REVOKED`）时明确提示无法自动恢复并引导「重置本机身份并重新配对」（经 `tycho-desktop://reset-identity` 签发全新安装身份），以及经 `V1ConfirmDialog` 停用本机执行；移动端所有弹窗操作与关闭热区保持 `≥ 40×40` / `≥ 44×44`。
-- **输入框与逐消息来源标识**：`console/src/v1/desktop-device/origin-hint.tsx` 在桌面端输入框展示当前智能体视角下的本机执行状态（含已撤销提示）与一键开启/授权/重试/重置入口；在普通浏览器会话中仅当草稿提及「本机」且未选 `@机器/@池` 时展示非阻塞提示。主人消息气泡与 Worker 排队输入卡片仅对已验证的桌面端来源展示友好设备/节点名称徽章（右对齐于气泡底部，绝不暴露 26 位 ULID、`install_id`、`machine_uid` 或本地路径）。「系统 → 设备与安全」（`bound-devices-section.tsx`）与收件箱/对话内的 `manage_console_sessions` 安全卡（`console/src/components/action-card-direct.tsx` `SessionForm`，`op: 'revoke_desktop'` + `desktop_install_id`）共享同一单向远程撤销机制与主人口令/CSRF/票据/CAS 门禁，同步吊销关联会话（含自撤销 Cookie 清理与 SSE 断连）与节点令牌，绝不展示原始 `install_id`。
+- **零密文 WebView 边界**：桌面端（`desktop/src-tauri`）继续拒绝远端页面调用任意 Tauri IPC，仅向已配置同源主机开放白名单 `tycho-desktop://` 意图（`scan`、`bind`、`reset-identity`、`enable-execution`、`retry-execution`、`disable-execution`、`check-update`、`install-update`）。`install_secret`（Windows 下由 DPAPI 保护，重连与特权接口仅发 HMAC `proof`）、`join_secret` 与 `node_token` 只由原生进程持有并直连 Host，绝不进入 WebView JS、DOM 或日志。
+- **这台电脑**。侧栏和输入框共用一个设备弹窗。桌面端登录或重连时会核对这台电脑的节点。已关联的原节点可直接复用。首次使用或曾解除关联时，点「用这个节点指代『本机』」确认一次。只聊天和管理任务可以直接关闭提示。可见窗口按期检查本地登记变化，重连重新取绑定挑战。离线、待放行、多个候选、其他主机、失效和检测失败各自提示原因。检测失败只能重新检测，不能直接入网。桌面端只复用同一系统用户、同一主机地址下核实过的唯一节点。独立命令行节点无需下载运行时、重复放行或启动第二个进程。没有节点时才选「将这台电脑接入为节点」，按需准备运行环境，核对六位码后放行。拒绝不影响聊天。节点在线仍需项目、目录、登录和额度允许才能接单。
+- 项目授权变化后刷新对应项目的设备提示。机器变更后刷新本机状态和撤销列表。撤销卡区分节点关联与项目执行权限，说明已核实的独立命令行节点继续运行。未关联时收到的“本机”指令须在关联后重新发送。
+- **输入框与逐消息来源标识**：`console/src/v1/desktop-device/origin-hint.tsx` 在桌面端输入框展示当前智能体视角下的本机执行状态（含已撤销提示）与核对节点、项目授权、重试与重置入口；在普通浏览器会话中仅当草稿提及「本机」且未选 `@机器/@池` 时展示非阻塞提示。主人消息气泡与 Worker 排队输入卡片仅对已验证的桌面端来源展示友好设备/节点名称徽章（右对齐于气泡底部，绝不暴露 26 位 ULID、`install_id`、`machine_uid` 或本地路径）。「系统 → 设备与安全」（`bound-devices-section.tsx`）与收件箱/对话内的 `manage_console_sessions` 安全卡（`console/src/components/action-card-direct.tsx` `SessionForm`，`op: 'revoke_desktop'` + `desktop_install_id`）共享同一单向远程撤销机制与主人口令/CSRF/票据/CAS 门禁，同步吊销关联会话（含自撤销 Cookie 清理与 SSE 断连）与桌面托管节点令牌，绝不展示原始 `install_id`。
 
 ## 常驻机器接替与清理
 

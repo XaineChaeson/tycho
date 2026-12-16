@@ -30,7 +30,7 @@ export function usesMachineCatalog(login: Login) {
     registeredAdapter(login.executor)?.listModels?.({ token: 'present' }).kind === 'command';
 }
 
-export function freshModelFacts(ledger: Ledger, now = Date.now()) {
+export function freshModelFacts(ledger: Pick<Ledger, 'getTunables'>, now = Date.now()) {
   const maxAge = inForce(ledger.getTunables(), 'models.refreshMs');
   return (at?: string | null) => !!at && Math.abs(now - Date.parse(at)) < maxAge;
 }

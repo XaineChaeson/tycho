@@ -116,6 +116,12 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
     return found && found.leftAt === undefined ? found : undefined;
   }
 
+  function verifiedNode(raw: Record<string, unknown>, installId: string): MachineRecord | undefined {
+    if (!isValidInstallId(raw.node_id) || !isValidTicket(raw.ticket) || !isValidHmacProof(raw.node_proof)) return;
+    const uid = ledger.desktopStore.verifyNodeProof(raw.node_id, installId, raw.ticket, raw.node_proof, raw.managed === true);
+    if (uid) return activeMachineByUid(uid);
+  }
+
   function resolveClientState(
     record: DesktopClientRecord,
     projectId?: string,
@@ -135,7 +141,7 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       };
     }
     const machine = activeMachineByUid(record.machine_uid);
-    if (!machine) {
+    if (!machine || machine.nodeId !== record.node_id) {
       return {
         machine: undefined,
         connected: false,
@@ -386,11 +392,15 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         };
       }
 
+      const candidate = verifiedNode(raw, installId);
+      const inspected = raw.node_proof !== undefined || raw.checked_local === true;
       const bound = ledger.upsertAndBindDesktopClient(
         session.id,
         nextRecord,
         at,
         { actor: `console:${session.id}` },
+        nextRecord.host_id,
+        inspected ? { uid: candidate?.uid, managed: raw.managed === true } : undefined,
       );
       if (!bound.ok) {
         if (bound.reason === 'device_revoked') {
@@ -404,7 +414,13 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         }
         throw new DesktopAuthError(401, '控制台会话已失效，请重新登录');
       }
-      return { device: toView(nextRecord, { current: true }) };
+      const device = toView(bound.record, { current: true });
+      if (inspected && (raw.node_proof !== undefined || device.machine_uid)) {
+        device.candidate_state = !candidate ? 'invalid'
+          : device.machine_uid && device.machine_uid !== candidate.uid ? 'conflict'
+          : isMachineConnected(candidate.id) ? 'online' : 'offline';
+      }
+      return { device };
     },
 
     createActionTicket(
@@ -458,12 +474,17 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       );
       const nodeId = typeof raw.node_id === 'string' ? raw.node_id.trim() : '';
       const nodeToken = typeof raw.node_token === 'string' ? raw.node_token.trim() : '';
-      if (!nodeId || !nodeToken) {
+      if (session.desktop_unverified) throw new DesktopAuthError(409, '请先核对原设备并重新检测。');
+      const external = raw.node_proof !== undefined;
+      if (!nodeId || (!external && !nodeToken) || (external && raw.managed === true)) {
         throw new DesktopAuthError(400, '缺少节点身份或节点认证凭据');
       }
-      const machine = ledger.machineByNodeToken(sha256Hex(nodeToken));
+      const machine = external ? verifiedNode(raw, record.install_id) : ledger.machineByNodeToken(sha256Hex(nodeToken));
       if (!machine || machine.nodeId !== nodeId || machine.leftAt !== undefined || machine.ephemeral) {
         throw new DesktopAuthError(403, '节点凭据校验失败，或该机器登记已失效');
+      }
+      if (record.machine_uid && (record.machine_uid !== machine.uid || record.node_id !== nodeId)) {
+        throw new DesktopAuthError(409, '原设备关联已变化，请先核对并解除原关联。');
       }
       if (machine.poolId !== undefined) {
         throw new DesktopAuthError(
@@ -481,7 +502,8 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
           last_seen_at: iso(),
         },
         'desktop_client.link_machine',
-        { machine_uid: machine.uid, machine_id: machine.id, node_id: machine.nodeId ?? null },
+        { machine_uid: machine.uid, machine_id: machine.id, node_id: machine.nodeId ?? null,
+          ...(external ? { external_cli_uid: machine.uid } : {}) },
         { actor: `console:${session.id}` },
       );
       if (!updated) throw new DesktopAuthError(404, '未找到该桌面端登记');
@@ -505,6 +527,7 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
         {},
         ctx,
       );
+      forgetRevokedTickets([session.desktop_install_id], []);
       return { device: updated ? toView(updated, { current: true }) : null };
     },
 
@@ -551,7 +574,16 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       if (!installId) return null;
       const record = ledger.getDesktopClient(installId);
       if (!record || record.revoked_at !== null) return null;
-      return toView(record, { projectId, current: true });
+      const view = toView(record, { projectId, current: true });
+      if (session.desktop_unverified && record.machine_uid) {
+        view.execution_state = 'revoked_or_superseded';
+        view.machine_connected = false;
+        if (projectId) {
+          view.project_state = view.execution_state;
+          view.project_authorized = false;
+        }
+      }
+      return view;
     },
 
     listDesktopClients(currentInstallId?: string): DesktopClientView[] {
@@ -573,7 +605,7 @@ export function createDesktopDevices(options: DesktopDevicesOptions) {
       if (!record || record.revoked_at !== null) {
         return { kind: 'browser', channel: 'console', captured_at: at };
       }
-      const machineUid = record.execution_opt_in ? record.machine_uid : null;
+      const machineUid = record.execution_opt_in && !session.desktop_unverified ? record.machine_uid : null;
       const activeMachine = activeMachineByUid(machineUid);
       return {
         kind: 'desktop',

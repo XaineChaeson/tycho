@@ -46,6 +46,7 @@ function parsePendingIntent(
   }
   return {
     task_id: intent.task_id,
+    ...(intent.scope_digest !== undefined ? { scope_digest: intent.scope_digest } : {}),
     ...(typeof intent.project_id === 'string' && intent.project_id.trim() !== '' ? { project_id: intent.project_id.trim() } : {}),
     expected_revision: intent.expected_revision,
     blocked_epoch: intent.blocked_epoch,
@@ -115,6 +116,7 @@ export function repairStore(db: Db) {
       }
       const intent: RecoveryIntent = {
         task_id: row.id,
+        ...(input.scope_digest ? { scope_digest: input.scope_digest } : {}),
         ...(row.project_id ? { project_id: row.project_id } : {}),
         expected_revision: row.revision,
         blocked_epoch: nextEpoch,

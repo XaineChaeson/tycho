@@ -180,6 +180,8 @@ void pollStaticNode(runtimeMachine, [
   { executor: 'codex', installed: false, version: null, logged_in: null, probe_failure: 'launch', worker_issue: 'runtime', error: '缺少命令运行库，无法启动执行器' },
 ]);
 void pollStaticNode(desktopMachine, [
+  { executor: 'gemini', installed: false, version: null, logged_in: null, command_missing: true, probe_failure: 'missing',
+    desktop_present: true, update_supported: true, update_plan: { key: 'b'.repeat(64), method: 'agy-install', resources: null } },
   { executor: 'codex', installed: false, version: null, logged_in: null, probe_failure: 'missing', command_missing: true, desktop_present: true, error: '只检测到桌面应用' },
 ]);
 

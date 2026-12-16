@@ -13,7 +13,7 @@ Check the machine, project permissions and folder binding. A task with only a na
 
 ## Join from the machine
 
-On Windows, you can also install Tycho Desktop and choose **Enable local execution** inside the app after sign-in to prepare a private Node 24 and Tycho runtime, approve the 6-digit code in place, or reuse an existing local node without opening a terminal. The CLI flow continues to work unchanged.
+Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
 
 Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In **Accounts & Nodes → Machine Nodes** verify the machine is online and reports its executors.
 
@@ -108,6 +108,12 @@ When running on machines, select at least one candidate to enable saving. After 
 2. Check the machine, executor and account. For a single missing step, choose **Install Harness** or **Authorize on This Machine**. If both are missing and the node supports the flow, choose **Install and Authorize**. The status beside the target first shows that the request is being submitted. It shows **Installing** once the Host reports installation in progress. **Cancel Follow-up Authorization** prevents the sign-in window from opening. The submitted installation continues. If remote installation is unavailable, install the official tool as the node user.
 3. Keep the editor open and follow the sign-in prompt. After changing accounts or targets, refreshing the page or losing connectivity, recheck the machine. Rechecking reads the original attempt and version without resubmitting installation or sign-in. Retry manually after a confirmed failure.
 4. Wait for a fresh report confirming the selected account. Save and check the effective runtime. If another account is signed in, check who uses it before choosing **Replace Local Sign-in**. Canceling keeps the current form selection.
+
+## Windows has the desktop app but a task is blocked
+
+1. Open machine management and check Codex CLI or Antigravity CLI (`agy`). A desktop installation alone is insufficient. A scheduled task can inherit an old PATH, so recheck first.
+2. When the node confirms a missing command and offers a plan, choose **Install CLI**, select a project that permits the machine and confirm. The connected node can do this without a running worker. If the version check exits with an error, repair requires a verified installation location and a separate plan.
+3. Check the version, login and dispatch diagnostics. Project grants control managed logins. Confirm personal sign-in separately. To resume a blocked task once, start from its diagnostics and opt in at confirmation. Cancelling the dialog submits nothing.
 
 ## Controlled repair and optional SSH assist
 

@@ -5,6 +5,7 @@ import { providerLabelOf } from '@/lib/logical-accounts';
 import { executorLoginText, executorsEmptyText, machineExecutorRows } from '@/lib/machines';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { V1Button } from '../primitives';
+import { MachineRepair } from './machine-repair';
 import { missingExecutorLabel } from './executor-repair-card';
 
 export function MachineExecutors({ machine, logins, manage = false, busy, onSignIn }: {
@@ -38,6 +39,9 @@ export function MachineExecutors({ machine, logins, manage = false, busy, onSign
           {label}
           {manage && <span className="ml-2 text-[var(--fg-secondary)]">{localState}{managed && ' · ' + t('mach.managed.available')}</span>}
         </span>
+        {manage && reported && !reported.installed && machine.node.connected && !machine.pool_id
+          && !machine.node.ephemeral && /^win32\b/i.test(machine.node.platform ?? '') &&
+          <MachineRepair machine={machine} reported={reported} busy={busy} key={machine.uid} />}
         {showAction && <V1Button size="xs" variant="secondary" disabled={busy}
           aria-label={action + ' · ' + name} onClick={() => onSignIn(executor)}>{action}</V1Button>}
       </li>;

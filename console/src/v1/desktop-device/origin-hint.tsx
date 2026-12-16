@@ -4,7 +4,7 @@ import { AlertCircle, Laptop } from 'lucide-react';
 import { Link } from 'react-router';
 import { mentionsLocalDevice, type ResolvedMessageOrigin } from '@shared/client-device.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import { openDesktopExecutionDialog, useDesktopDeviceBridge } from '@/lib/desktop-device';
+import { openDesktopExecutionDialog, safeName, useDesktopDeviceBridge } from '@/lib/desktop-device';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -14,7 +14,7 @@ export function ComposerOriginHint({ agentId }: { agentId: string }) {
   if ((!inDesktop && !device) || unsupported) return null;
 
   const projectState = device?.project_state ?? device?.execution_state ?? 'console_only';
-  const machineName = device?.machine_id ?? bridge?.machine_id;
+  const machineName = safeName(device?.machine_id ?? bridge?.machine_id) || t('v1.desktop.defaultName');
 
   if (bridge?.stage === 'revoked') {
     return (
@@ -28,6 +28,15 @@ export function ComposerOriginHint({ agentId }: { agentId: string }) {
         <Laptop className="size-3 flex-none" strokeWidth={1.7} aria-hidden="true" />
         <span>{t('v1.desktop.statusDeviceRevoked')}</span>
         <span className="font-medium underline underline-offset-2">{t('v1.desktop.resetIdentityShort')}</span>
+      </button>
+    );
+  }
+
+  if (bridge && ['ambiguous', 'other_host', 'invalid_node', 'pending_cli', 'error', 'unsupported'].includes(bridge.stage)) {
+    return (
+      <button type="button" data-slot="composer-origin-hint" onClick={openDesktopExecutionDialog}
+        className="min-h-10 px-2 text-xs text-[var(--fg-secondary)] underline underline-offset-2 focus-visible:ring-2 sm:min-h-6">
+        {t('v1.desktop.checkDevice')}
       </button>
     );
   }
@@ -107,7 +116,7 @@ export function ComposerOriginHint({ agentId }: { agentId: string }) {
       className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-[11px] text-[var(--fg-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:min-h-6 sm:px-1.5"
     >
       <Laptop className="size-3 flex-none" strokeWidth={1.65} aria-hidden="true" />
-      <span>{t('v1.desktop.composerConsoleOnly')}</span>
+      <span>{t(bridge?.existing_node_detected ? 'v1.desktop.candidate' : 'v1.desktop.composerConsoleOnly')}</span>
       <span className="font-medium text-[var(--accent)]">{t('v1.desktop.composerEnableInline')}</span>
     </button>
   );
@@ -162,7 +171,7 @@ export function MessageOriginBadge({
   const { t } = useI18n();
   if (!origin || origin.kind !== 'desktop') return null;
 
-  const displayName = origin.machine_id || origin.device_label || t('v1.desktop.defaultName');
+  const displayName = safeName(origin.machine_id || origin.device_label) || t('v1.desktop.defaultName');
   const suffixKey = originStatusSuffixKey(origin);
   const suffix = suffixKey ? t(suffixKey) : null;
   const label = suffix ? `${displayName} · ${suffix}` : displayName;
