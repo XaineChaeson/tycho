@@ -10,18 +10,18 @@
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 - 接替以设备登记、绑定集合、操作者、范围、决策和目录为准，提交前复核。项目机器与放置各走独立 L2。保留旧机不撤权，失效 UID 零项目也可清理。禁止复制权限、登录和信任。[接替](docs/design/ledger-v72.md)
 
-- [三入口](docs/design/maintenance-contracts.md#派发与受理)共用 model-options，逐登录核模型、强度和目标机再去重。无节点主机核命令与托管目录。目录限单次请求，强度同交，requiresEffort 必选。Run 分别冻结原登录配置与有效档位，启动前复核冻结条目、授权、代次。默认两档 P1/P2/停用及执行器偏好。整批授权 external > owner > internal，核 pause_epoch、双硬熔断与 Host 单次结算。
+- [三入口](docs/design/maintenance-contracts.md#派发与受理)共用 model-options，逐项核模型、强度、目标机再按登录去重。无节点主机核命令和托管目录。目录限单次，requiresEffort 须同交强度。Run 分别冻结登录原配置和有效档位，启动复核条目、授权、代次。两档默认 P1/P2/停用及执行器偏好。整批 external > owner > internal，核 pause_epoch、双硬熔断、Host 单次结算。
 
-- [负责人答复](docs/design/project-sessions.md#答复的阶段与完成)遵循驱动 `replyMode`。分阶段只结算已确认正文，进度走过程，草稿不能补终稿。重连、重排按尝试隔离。托管前核节点能力，收取时逐轮核阶段标记。
+- [答复](docs/design/project-sessions.md#答复的阶段与完成)按驱动 replyMode，分阶段只结算已确认正文，进度记过程，草稿不补终稿。重连重排隔离尝试。托管前核能力，逐轮核阶段标记。
 
-- 内置项归 ADAPTERS，能力经 adapters/registry.ts 读取。权限摘要仅供展示，未核实的执行器或模式不回显、不标全权。按注册项核角色、只读、controller、steer、ambient、isolation，缺项拒绝。侧问和负责人各用声明的驱动。替身只进测试。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
+- 内置项归 ADAPTERS，经 adapters/registry.ts 核角色、只读、controller、steer、ambient、isolation，缺项拒绝。权限摘要仅展示，未核实的执行器或模式不回显、不标全权。侧问和负责人各按声明驱动，替身限测试。v7 先分流，外部须 Host 信任、新鲜探测及适配器和节点沙箱。新可写仓库线程按来源、代次持租约。[隔离](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
 - **Git Wiki 是唯一知识源。** `service/library.ts` 四工具由 `shared/wiki.ts` 判范围。授权前缀管默认上下文及写入。常规回合可显式读整库，外部按真实来源收窄含反链且只读。`submitUpdate` 核归属、凭据、锁区和外部限制，提交并记 wiki_commit，控制台可 revert。项目上下文复用派发拟合，按需返回诊断。[写入、审计和推送](docs/design/knowledge-and-skills.md)
 - 崩溃后核实账本、进程和外部现场，未知明示。机器销毁或失联按规则判旧执行不在后自动接续，仅记时间线。额度耗尽让账号歇息，换账号或等候。仅鉴权失效等无法自动恢复时停下找主人。不承诺恰好一次，接续先核现场。
 - **技能投影。** 共享 HOME 只接收启用且机器范围允许的全局技能。同名机器自有技能优先。项目限定技能与原生入口未确认的技能随授权轮次交付。已收镜像和原生入口分别报告。历史快照与列用于回放。详见 [目录技能](docs/design/knowledge-and-skills.md)。
-- 节点协议兼容旧看守。立即升级只提前检查已启用的受管跟版，核登记、能力、版本和期限，合并在途检查，收讫不明不重发。安装失败从失败时退避，同目标重连不顺延。连续读取给回执留空档，按目标客户端 poll 报版，常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限与定位沿用声明。[节点与执行器](docs/design/maintenance-contracts.md#节点与执行器)
+- 节点兼容旧看守。立即升级仅提前检查已启用的受管跟版，核登记、能力、版本、期限。合并在途检查，收讫不明不重发。从安装失败时退避，同目标重连不顺延。连续读留回执空档，按目标客户端 poll 报版，常驻池跟版保留接入参数。探针与 Worker 共用启动规则，权限、定位按声明。[节点](docs/design/maintenance-contracts.md#节点与执行器)
 - [托管线路 v1](docs/design/project-sessions.md#托管线路-v1-公共契约冻结接口) 只存标识。dsh 仅执行和复核。隔离桥先核工具，收讫凭专号，侧问零工具。[验收](docs/deploy.md#provider-probe)
-- 修复与升级共用原机互斥、完整意图与持久回执，先记后发。断网不耗查询，未知只查原机，旧编号不得重新执行。仅明确选择且原机重检通过才按原阻塞代次恢复一次。dsh 只跟官方原前缀。[维护约束](docs/design/maintenance-contracts.md#节点与执行器)
+- [修复与升级](docs/design/maintenance-contracts.md#节点与执行器)共用原机互斥、完整意图、持久回执，先记后发。断网不耗查询，未知只查原机，旧编号禁重做。明确选择且原机重检通过才按原阻塞代次恢复一次。dsh 只跟官方原前缀。
 - 项目机器提案始终经主人批准。节点按开机代次核实 PID，旧输出计费与释放分别核实。
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
 - 盘点跳过桌面元数据，异常记日志、报容量原因。空间预览只读脱敏，恢复依赖不明不估可释放量。排队记录与实时等待共用 admissionWait，按合格路径核待传输出容量。冷线程按[节点保留规则](docs/design/nodes.md#15-有界待传输出)清缓存保会话。
@@ -52,9 +52,9 @@
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 
-- **隔离验收。** 仅主机本机签发，绑定项目、原登录、节点登记和线路版本。节点只报步骤，主机构造固定短词并先记账。禁止转发候选载荷、回传凭据或自动补发。见 [登录设计](docs/design/native-login.md#provider-probe)。
+- [隔离验收](docs/design/native-login.md#provider-probe)限主机本机签发，绑定项目、原登录、节点登记、线路版本。节点只报步骤，主机构造固定短词先记账。禁转发候选载荷、回传凭据或自动补发。
 
-- [配置与登录](docs/design/maintenance-contracts.md#配置与登录)仅在控制台改设置，秘密存 secrets。账号保存以主机写入响应为准。派发才组合登录与机器，本机登录限原机。用量在产生处记一次，额度绑定身份代次。
+- [配置与登录](docs/design/maintenance-contracts.md#配置与登录)只在控制台改，秘密存 secrets，账号以主机写入响应为准。派发才组合登录与机器。用量原地记一次，额度绑定身份代次。
 
 - 负责人缺执行器、登录失效、绑定被删或缺档位文件则停摆。服务和控制台照常，消息入账排队，修复后重启负责人。总控、分管启动各重读模板，失败用本类上次有效原文，无则停摆。回合记录沿用进程启动版。
 - **项目与渠道。** 每项目一个总控驱动，企微承载对话。外部副作用按项目 grants 和主人拍板。触发器只投消息，调度与去重入账。 [完整约束](docs/design/maintenance-contracts.md#项目与渠道)
@@ -62,7 +62,7 @@
 
 - 内外监听共用路由表。门牌仅放行 outside，禁本机令牌。入站仅验签。内外会话隔离，外网 Secure 写入只认 publicUrl。门牌故障不影响本机。[远程接入](docs/guide/remote-access.md)
 - Console 凭据不进正常 URL 或日志。auth 管凭据、TTL 与消费，HTTP 管 fragment/form 和 pending Cookie。等待页兼容已批未领，旧 Host 仅 CLI 入口兼容。[登录](docs/design/phase1-design.md)
-- 主人可调行为只在设置登记处定义，使用者可多处读，不能另设默认值。架构检查孤儿键。账本在事务里读生效值，节点用 Host 下发值。对象在控制台增删改；用量和歇息单独记账。[配置与登录](docs/design/maintenance-contracts.md#配置与登录)
+- 主人可调项与默认值只在设置登记处定义，架构查孤儿键。账本事务内读生效值，节点用 Host 下发值。控制台增删改对象，用量和歇息单记。
 - 面向用户的文字用中文大白话；英文注释只写隐含原因。
 
 - 负责人调用与提交分证，变更与幂等结果同事务。原生过程有界，缺证明示，正文按授权补读。撤权清缓存，迟到不得污染新尝试。[工作轨迹](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)
@@ -91,7 +91,7 @@
 
 适配器以 `manualResumePrefix` 声明续接前缀，任务详情按原机及会话可续状态展示。
 
-安全卡穷举，建账号与结案同事务。结案审批只读，答复事务核终态，迟答返 409。
+安全卡穷举，建账号与结案同事务。dsh 预填逐步核项目授权和版本，换线清密钥重确认。回底按钮不遮新账号表单。结案审批只读，答复事务核终态，迟答返 409。
 
 Outbox 先记尝试再发、按次核回执，仅明确未送达自动重试，渠道内串行、跨渠道并行。收件箱批量确认限弹窗冻结的停重试通知，缺范围拒绝。可写详情与指派限可见项，未归属由主人选目标。已阅与撤销跨页共锁，E 与按钮等目标读回，中断只补读，按键不排队。键盘勾选缩栏仅列表内微滚保焦点及行可见，已见与触控不动。任务当前修订与轮次快照分读，历史输入取原快照。
 

@@ -214,12 +214,18 @@ jobs:
           node --version
       - run: npm ci --ignore-scripts
       - if: runner.os == 'Linux'
-        run: bash scripts/ci-loopback.sh npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
+        run: bash scripts/ci-loopback.sh npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-stdio.test.ts tests/dsh-router-protocol.test.ts tests/gateway-card.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
+      - name: Check Windows local Git migration and mirror
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . ./scripts/ci-windows-test.ps1
+          npm test -- --test-concurrency=1 '--test-name-pattern=a v65 ledger that simply opens|shared bare mirror pool' tests/migration-v66.test.ts tests/node-source-mirror.test.ts
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           . ./scripts/ci-windows-test.ps1
-          npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
+          npm test -- tests/lead-route-contract.test.ts tests/managed-route-integration.test.ts tests/host-lead-route.test.ts tests/remote-lead-route.test.ts tests/dsh-lead-route.test.ts tests/dsh-stdio.test.ts tests/dsh-router-protocol.test.ts tests/gateway-card.test.ts tests/dsh-release.test.ts tests/provider-probe.test.ts
 
   desktop-rust:
     name: Desktop Rust Tests

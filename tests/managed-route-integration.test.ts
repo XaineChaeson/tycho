@@ -16,9 +16,12 @@ import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { routerSubscriptions } from '../service/router-subscriptions.ts';
 import { runSideAsk } from '../service/side-ask.ts';
 import { launchAllowed } from '../service/router-context-launch.ts';
+import { createActionCards } from '../service/action-cards.ts';
+import { createCardHandlers } from '../service/config-actions/cards.ts';
+import { createSettings } from '../service/settings.ts';
 import { consoleApp } from './console-helpers.ts';
 import { NODES_TUNED, USER } from './helpers.ts';
-import { account, routes, secret, world } from './host-lead-route-fixture.ts';
+import { account, routes, secret, tier, world } from './host-lead-route-fixture.ts';
 import { until } from './session-host-fixture.ts';
 
 const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -52,6 +55,57 @@ function integrated(t: TestContext) {
   };
   return { ...h, launchLog, verify };
 }
+
+test('confirmed gateway settings do not transfer a grant, an effort choice or a warm session', async t => {
+  const h = integrated(t);
+  const { f, ledger, projectId, launch, reads, host, launchLog } = h;
+  const owner = { actor: 'console:owner', sessionId: 'fixture' };
+  let app: Awaited<ReturnType<typeof consoleApp>>;
+  const cards = createActionCards({ ledger, ...createCardHandlers({
+    ledger, settings: createSettings({ ledger }), accounts: () => app.accounts,
+  }) });
+  app = await consoleApp(t, { f, actionCards: cards });
+  ledger.setProjectLogins(projectId, [account], USER);
+  const id = cards.request({ projectId, actor: 'router', reason: 'fixture', cardKind: 'account_create_api_key',
+    target: { executor: 'dsh', source_account: account } }).card_id;
+  const { ticket, gateway } = cards.begin(id, owner);
+  const selected = gateway!.routes[0]!;
+  assert.deepEqual(selected.provider, routes.A.provider);
+  const provider = routes.B.provider;
+  const confirmed_gateway = { version: selected.version, baseURL: provider.baseURL, api: provider.api };
+  const submit = (api: unknown) => cards.submit(id, { ...owner, ticket, payload: {
+    executor: 'dsh', name: 'fixture gateway', provider, credential: secret, confirmed_gateway: { ...confirmed_gateway, api },
+  } });
+  await assert.rejects(submit(selected.provider.api));
+  const { card } = await submit(provider.api);
+  const created = ledger.listAccounts().find(row => row.name === 'fixture gateway')!;
+  assert.deepEqual(created.provider, provider);
+  assert(!ledger.loginPool({ project_id: projectId }).ids.includes(created.id));
+  ledger.setProjectLogins(projectId, [account, created.id], USER);
+  ledger.setProjectRouter(projectId, created.id, 'standard', USER);
+  await assert.rejects(launch(projectId, null));
+  assert.deepEqual(reads, []);
+  ledger.putAccount({ id: created.id, name: created.name, provider, executor: 'dsh', tiers: { standard: tier } },
+    USER, ledger.accountCredentialRef(created.id)!);
+  const spec = await launch(projectId, null);
+  assert.equal(spec.route?.stamp.login_id, created.id);
+  assert.deepEqual(spec.route?.provider, provider);
+  assert.deepEqual(reads, [created.id]);
+  await host.start(1);
+  assert.equal(await h.settled(card.receipt_message_id!), 'processed');
+  const next = ledger.receiveMessage({ projectId, channel: 'console', actor: 'console', externalId: 'warm', text: 'warm' });
+  assert.equal(await h.settled(next.id), 'processed');
+  assert(h.outbound().some(row => row.final && row.text.includes('B-new-3')));
+  assert.deepEqual(launchLog, ['new']);
+  const context = ledger.currentContext(projectId)!;
+  assert.deepEqual(JSON.parse(context.launch_json!).lead_route, spec.route!.stamp);
+  assert(!context.launch_json!.includes(secret));
+  ledger.setProjectLogins(projectId, [account], USER);
+  assert(!launchAllowed(spec));
+  const before = reads.length;
+  await assert.rejects(launch(projectId, null));
+  assert.equal(reads.length, before);
+});
 
 for (const domain of [false, true]) {
   test('same login through selection, ledger, bridge, warm input, rotation, restart and member change ' + (domain ? 'lead' : 'router'), async t => {

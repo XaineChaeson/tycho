@@ -42,3 +42,13 @@ export interface ProviderDraft {
   line: string;
   [field: string]: unknown;
 }
+
+// Only returned to the owner who began the card. Never a tool input or list field.
+export interface GatewayCardDraft {
+  name: string;
+  routes: {
+    source: string;
+    version: string;
+    provider: ProviderDraft & { line: 'custom'; baseURL: string; api: string; models: ProviderModelRow[] };
+  }[];
+}

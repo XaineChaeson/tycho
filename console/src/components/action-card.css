@@ -574,6 +574,14 @@
   }
 }
 
+/* A wrapped destination must remain readable right up to the scroll edge. */
+[data-scroll]:has([data-account-card]) + [data-scroll-jump] {
+  position: static;
+  align-self: flex-end;
+  flex-shrink: 0;
+  margin: .25rem .75rem;
+}
+
 .secure-card-form button[type="submit"] {
   justify-self: start;
   min-height: 40px;
