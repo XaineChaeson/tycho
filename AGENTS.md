@@ -41,6 +41,7 @@
 - 工具与诊断只列原生事实。速度设置与用量回报分列，不推断费用或资格。控制台分组、Runner 截断、账本定成败。区分诊断、正式报告、反馈与冻结复核产物。渠道与报告入口按原归属授权。[详](docs/design/maintenance-contracts.md#现场与交付)
 - [进程锁](docs/design/phase1-design.md)归 `service/lock.ts`，留 `.reclaim`，独占后重读，按次释放。区分缺失与损坏。身份不明不接管、不授权。macOS 另记 UTC，旧版升级两次核实原实例。
 
+- [桌面补件](docs/deploy.md)限无机零步取消，核双主线、受管原件与独立摘要，按清单续接。
 - **安装与升级。** 目标机维护者用 `publish-deploy` 绑定授权，续接核候选号与包摘要，缺证即停。同账本不等全站空闲，不停独立 Worker。默认立即交接，显式收尾限原本机负责人。收讫未知查原话题，不重放。核原安装和尝试，停服后切换。迁移须明示授权，回退保全新写入。[详](docs/design/maintenance-contracts.md#安装与升级)
 - **主线只合 PR。** 受管树原分支提交，`git push origin HEAD:refs/heads/<远端分支>` 开 PR，回执报远端分支与全提交；跨分支续跑认同源绑定、双向登记、租约与新分支证，只快进改 HEAD，缺证留现场。目录原地交付。PR 形状/仓配归 `shared/pull-request.ts`。全 PR/MR+全 SHA 且仓配/无源 `landing_json` 纯远端合入空目录免检出免锁，保源标识、删改/错仓/撤权拒、单次结算与 GitHub 令牌隔离，无源不借默认源。旧 bundle 不建扫。
 

@@ -184,6 +184,27 @@ The command waits for CI and Docs Pages on that main commit. Server Release pack
 
 Check `tycho version`, `tycho status`, recovery, an existing conversation, task receipts and node versions. Record the installation result separately. The publication checkpoint covers only the GitHub release. If the install was interrupted, reconcile the original attempt before taking further action.
 
+### Completing desktop builds when no runner picked up the job
+
+Server Release normally supplies `unified-release`. Use a supplement only after the original run has ended. Every attempt must show the same desktop jobs cancelled with no runner and zero steps. Authorization, planning, the other builds and the installation checks must have passed. Assembly and publication must have been skipped. The original run keeps its failure or cancellation. Stop if a build actually failed, work is pending, a required archive is missing or the original run recovered.
+
+Use a clean full checkout of current main on the trusted release machine with GitHub CLI and tar. Linux also needs unzip. The product commit must be the tool commit or its ancestor, with changes limited to release tooling, related tests and documentation. Both commits need successful main CI and Docs Pages runs. Keep evidence and state outside the checkout. Follow the [release handbook](https://github.com/XaineChaeson/tycho/blob/main/docs/deploy.md) to prepare the managed originals, separate approval file and its independently approved SHA-256. These Bash commands target GitHub publication only.
+
+```bash
+args=(--version "$VERSION" --commit "$PRODUCT_SHA" --scope publish --target github
+      --supplement "$ORIGINALS" --trust "$APPROVAL" --trust-sha256 "$APPROVAL_SHA256")
+node scripts/promote-release.ts "${args[@]}" --verify-only
+node scripts/promote-release.ts "${args[@]}" --stage-only
+```
+
+Verification uses temporary storage and leaves release state untouched. Staging takes the release lock and freezes provenance, notes and hashes for all 11 assets. Neither step dispatches, uploads, publishes or deploys. Compare both outputs, including `inventory` and `frozenSha256`. Save the approved fingerprint. Only after authorization, run the following command. Resume with the same arguments and originals.
+
+```bash
+node scripts/promote-release.ts "${args[@]}" --frozen-sha256 "$FROZEN_SHA256"
+```
+
+The tag targets the product commit. The tool fills only missing assets in its own draft, checks again before publication and downloads every official asset for verification. Preserve the original authorization, checkpoints and lock.
+
 ## Check an interrupted upgrade
 
 Run `tycho status`. Keep `release-intent.json` and `release.json` in the data directory. Compare them with `current`, `install.json` and `install.lock` in the program directory. Match the installation, run and attempt. Approval alone leaves takeover unconfirmed. If the installer PID and start time match the lock, let it continue. A timeout gives no authority to remove the lock, run a second installer or overwrite the ledger.
