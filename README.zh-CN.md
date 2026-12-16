@@ -6,6 +6,8 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
+[v1.7.4](https://xainechaeson.github.io/tycho/zh/notes/releases/#v174) 总控、分管和任务补充可一起选好模型与推理强度。可核对归并后的账号、全部任务用量和答复终稿，升级前可预估校验和回退空间。
+
 [v1.7.3](https://xainechaeson.github.io/tycho/zh/notes/releases/#v173) 受管升级无需等全站空闲即可交接在途工作，机器行支持「立即升级」和「重试升级」，实时线程清楚说明预约、节点版本和待传输出容量受限，并直达核实后的机器或仅拟草稿。从 v1.7.2 升级沿用账本 72、节点协议 7 和桌面端 0.2.6。
 
 [v1.7.2](https://xainechaeson.github.io/tycho/zh/notes/releases/#v172) 团队页在前台更早请求刷新。手机派发列表把标题和操作分行显示，长历史的轮次栏可以左右滑动。主机减少了读取历史时的重复查询。从 v1.7.1 升级无需迁移账本。

@@ -7,6 +7,16 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.4]
+
+- In project chats, domain chats and task follow-ups, choose a model and its reasoning effort together. If **Default effort** is missing from the list, pick a level. The host checks each login against the target machine. Your choice applies to new messages. Queued messages keep their original settings.
+
+- Accounts group by verified identity, subscription and route. Logins identified only by organization stay separate. Replace or retire a machine from its row. Usage lists tasks beyond the top ten and flags runs with missing reports.
+- Codex leads keep progress separate from the final answer and isolate drafts across retries. Reopen a conversation to check the full answer. Pending decisions span history pages. Replies render paired inline and display math.
+- Use `tycho doctor --storage` for a read-only inventory. Supply a plan to estimate verification and rollback shortfalls per volume. Linux keeps the boundary day for daily backups and at least the latest three upgrade copies. Uncertain recovery, sync or delivery evidence keeps a copy in place.
+- Eligible remote PR and MR merges can skip a local checkout. Upgrade all nodes sharing a managed clone for consistent worktree locking.
+- Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required. Remote phased replies require a capable node. Before rolling back to v1.7.3, stop the host, confirm the candidate host and lead processes have exited and save a separate copy of current data. Reconcile installation and run receipts, pending merges and phased replies. Check the model, effort and attachments of each queued message. If the old version cannot honor a choice or you lack proof of authorization, delivery or compatibility, stop and investigate. Do not substitute defaults or resend the message. Start the old host once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. Resolve discrepancies before restarting.
+
 ## [1.7.3]
 
 - **Managed upgrade handoff and node follow-up.** Managed same-ledger upgrades hand off without waiting for the whole site to go idle (`release.drainTimeoutMs` defaults to `0`, keeping saved values; positive values wait only for local lead turns active at handoff). Independently supervised Workers continue across a host restart. Nodes drain in-flight read receipts before swapping, the host leaves a poll gap for older clients, and install-failure backoff starts at failure time without reconnect deferral. In **Accounts & Machines → Machine Nodes**, supported managed clients with automatic updates enabled offer **Update now** and **Retry update** bound to the original registration, version, target, one-shot ticket and deadline. [#242](https://github.com/XaineChaeson/tycho/pull/242)

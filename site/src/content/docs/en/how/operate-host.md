@@ -5,6 +5,16 @@ description: "Keep an operating host, a complete backup and a way to inspect pen
 
 Keep an operating host, a complete backup and a way to inspect pending work. Check all three before changing the installed version.
 
+<span id="patch-174"></span>
+
+## Upgrade from v1.7.3 to v1.7.4
+
+Upgrading from v1.7.3 keeps ledger 72, node protocol 7 and Desktop 0.2.6. No migration is required.
+
+Check the official digest, prior install receipt, full backup and space for unpacking, verification and rollback on each volume. Once authorized, hand off while independent Workers run. Check `tycho version`, `tycho status` and each node. Remote phased replies require `phased_reply: 1`. Upgrade older nodes first. Check the original runs, output and queued messages. Verify uncertain delivery in the original topic before taking further action.
+
+Before rolling back to v1.7.3, stop the host, confirm the candidate host and lead processes have exited and save a separate copy of current data. Reconcile installation and run receipts, pending merges and phased replies. Check the model, effort and attachments of each queued message. If the old version cannot honor a choice or you lack proof of authorization, delivery or compatibility, stop and investigate. Do not substitute defaults or resend the message. Start the old host once with the current ledger, snapshots and sessions. Never overwrite new writes with an earlier backup. Resolve discrepancies before restarting.
+
 <span id="patch-173"></span>
 
 ## Upgrade from v1.7.2 to v1.7.3
