@@ -929,6 +929,7 @@ describe('node client home projection decides skill reporting and projection', (
     const { polls, projected } = await probe(t, { homeProjection: 'none' });
     assert.ok(polls.length > 0, '至少发出一次 poll');
     assert.ok(polls.every((poll) => !('skills' in poll)), 'none 时技能不上报');
+    assert.ok(polls.every(poll => poll.capabilities?.worker_skill_delivery === 1));
     assert.equal(existsSync(projected), false, 'none 时不投影');
   });
 

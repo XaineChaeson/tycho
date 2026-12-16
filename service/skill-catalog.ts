@@ -1,5 +1,5 @@
 import { ADAPTERS } from '../adapters/all.ts';
-import type { NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeSkillsManifest, NodeSkillsReport } from '../shared/node-protocol.ts';
 // Native <dataDir>/skills/ directory catalog, top-level Registry Map validation, and
 // Project x Machine effective context calculator. Zero runtime dependencies (Node 24 built-ins only).
 import { createHash } from 'node:crypto';
@@ -574,6 +574,7 @@ export function skillSections(
 
 export interface FittedSkills {
   citations?: string[];
+  native?: { slug: string; digest: string }[];
   reader?: boolean;
   // The brief's skill material, fitted to what the round's Wiki left of the budget.
   sections: string;
@@ -586,11 +587,20 @@ export interface FittedSkills {
   diagnostics?: ContextFitDiagnostics;
 }
 
-export function nativeSkillSlugs(report: NodeSkillsReport | null | undefined, executor: string | null, managed: boolean): Set<string> {
+export function nativeSkillRoot(report: NodeSkillsReport | null | undefined, executor: string | null, managed: boolean) {
   const support = executor === null || !Object.hasOwn(ADAPTERS, executor) ? null : ADAPTERS[executor]!.nativeSkills;
-  if (executor === null || support === null || (managed && !support.managed)) return new Set();
-  const projection = report?.native?.[executor];
-  return new Set([...(projection?.linked ?? []), ...(projection?.local ?? [])]);
+  if (executor === null || !support || (managed && !support.managed)) return;
+  return report?.native?.[executor];
+}
+
+// A local directory owns its name, never the team's version. The receipt covers the entire
+// authorized manifest, so a mismatch cannot prove even one of its linked items is current.
+export function nativeSkillSlugs(report: NodeSkillsReport | null | undefined, executor: string | null,
+  managed: boolean, manifest?: NodeSkillsManifest): Set<string> {
+  const root = nativeSkillRoot(report, executor, managed);
+  if (!root || !report?.digest || report.error !== undefined || report.digest !== manifest?.digest) return new Set();
+  return new Set(manifest.items.map(item => item.slug).filter(slug =>
+    root.linked.includes(slug) && report.synced.includes(slug) && !root.local.includes(slug)));
 }
 
 export interface FitSkillsInput {

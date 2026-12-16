@@ -3,7 +3,7 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, linkSync, unlinkSync, symlinkSync, renameSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSync, symlinkSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
@@ -12,13 +12,20 @@ import { leadSkillCatalog } from '../service/lead-skills.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createSessionHost, type RemoteLeadTurnRunner } from '../service/session-host.ts';
 import { routerKnowledgeReaders, routerKnowledgeMaterial, routerMaterial, routerRecoveryScope } from '../service/router-material.ts';
-import { syncNodeSkills } from '../node/skill-sync.ts';
+import { createNodes } from '../service/nodes.ts';
+import { asSkillsReport } from '../service/node-skills-report.ts';
+import { identityOf, writeToken } from '../node/client-identity.ts';
+import { runWatch } from '../node/watch.ts';
+import { boxOf, readNotStarted } from '../node/runbox.ts';
+import { prepareKnowledgeMcpInjection, verifySkillReader } from '../node/worker-knowledge.ts';
+import { checkNativeSkills, syncNodeSkills } from '../node/skill-sync.ts';
 import { buildMachineSkillsManifest, decodeTarGz, packAuthorizedSkillBundle } from '../service/skill-bundles.ts';
 import { createRunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
+import { workerSkillStartIssue } from '../service/worker-skills.ts';
 import { workerMaterial } from '../service/worker-material.ts';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
 import { setup as hostFixture, options as hostOptions } from './session-host-fixture.ts';
-import { fixture, holdMachine, ROUTER_TUNED, testMachine, USER, writeSkill } from './helpers.ts';
+import { fixture, holdMachine, runId, DONE, NODES_TUNED, ROUTER_TUNED, testMachine, USER, writeSkill } from './helpers.ts';
 
 test('Host and node routers, three machine leads, a Host lead and Workers share one authorized skill version', async t => {
   const f = fixture(t);
@@ -66,7 +73,7 @@ test('Host and node routers, three machine leads, a Host lead and Workers share 
     ...worker.keys()], { cwd: nativeDir, encoding: 'utf8' });
   assert.deepEqual(JSON.parse(bytes), [...worker.values()]);
   const native = await workerMaterial(ledger, { projectId, machineId, executor: 'claude', projectName: '试跑',
-    pathPrefixes: [], managed: false, skipWiki: true }, { briefBytes: 24000, snapshotBytes: 100000, entryBytes: 4096 },
+    pathPrefixes: [], verifiedDelivery: true, managed: false, skipWiki: true }, { briefBytes: 24000, snapshotBytes: 100000, entryBytes: 4096 },
     () => ({ digest: buildMachineSkillsManifest(input).digest, synced: slugs, native: { claude: { linked: slugs, local: [] } } }));
   assert.equal(native.skills.sections, '');
   assert.deepEqual(native.skills.files, []);
@@ -117,7 +124,7 @@ test('Host and node routers, three machine leads, a Host lead and Workers share 
   const sessions = leads.map(lead => start(lead.id));
   const limits = { briefBytes: 24000, snapshotBytes: 100000, entryBytes: 4096 };
   const fit = async (executor: string | null) => (await workerMaterial(ledger, {
-    projectId, machineId, executor, projectName: '试跑', pathPrefixes: [], managed: false,
+    projectId, machineId, executor, projectName: '试跑', pathPrefixes: [], verifiedDelivery: true, managed: false,
   }, limits, () => null)).skills;
   const snapshot = await fit(null);
   const live = await fit('claude');
@@ -131,7 +138,7 @@ test('Host and node routers, three machine leads, a Host lead and Workers share 
   const size = (files: typeof live.files) => files.reduce((n, file) => n + bytesOf(file.text), 0);
   assert.equal(snapshot.files.length, worker.size);
   const constrained = await workerMaterial(ledger, { projectId, machineId, executor: 'claude', projectName: '试跑',
-    pathPrefixes: [], managed: false, skipWiki: true }, { ...limits, briefBytes: 180, snapshotBytes: 230 }, () => null);
+    pathPrefixes: [], verifiedDelivery: true, managed: false, skipWiki: true }, { ...limits, briefBytes: 180, snapshotBytes: 230 }, () => null);
   assert.ok(!constrained.skills.reader);
   assert.ok(bytesOf(constrained.skills.sections) <= 180);
   assert.deepEqual(constrained.skills.files, snapshot.files.filter(f => f.path.startsWith('skills/alpha/')));
@@ -139,7 +146,7 @@ test('Host and node routers, three machine leads, a Host lead and Workers share 
   t.diagnostic(JSON.stringify({ snapshotIndex: bytesOf(snapshot.sections), liveMetadata: bytesOf(JSON.stringify(live)),
     fallbackMetadata: bytesOf(JSON.stringify(snapshot)), files: snapshot.files.map(file => [file.path, bytesOf(file.text)]) }));
   const external = await workerMaterial(ledger, { projectId, machineId, executor: 'claude', projectName: '试跑',
-    pathPrefixes: [], managed: false, external: true, skipWiki: true }, limits, () => null);
+    pathPrefixes: [], verifiedDelivery: true, managed: false, external: true, skipWiki: true }, limits, () => null);
   assert.equal(external.skills.sections, '');
   assert.deepEqual(external.skills.files, []);
   for (const [key, text] of worker) assert.equal(snapshot.files.find(file => file.path === 'skills/' + key)?.text, text);
@@ -431,4 +438,173 @@ test('SessionHost rotates a resumed machine context on card edits and revocation
   } finally {
     await session.stop();
   }
+});
+
+test('only a linked current global bundle can replace team material, regardless of unchanged summaries', async t => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const machineId = 'h1', skillsDir = ledger.skillsDirPath()!;
+  const dir = join(skillsDir, 'alpha');
+  mkdirSync(join(dir, 'references'), { recursive: true });
+  const book = '---\nname: 同名手册\ndescription: 使用 alpha\n---\n正文 [卡](references/check.md)\n';
+  const card = 'references/check.md';
+  writeFileSync(join(dir, 'SKILL.md'), book);
+  writeFileSync(join(dir, card), '甲');
+  ledger.putSkillBinding('alpha', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
+  const input = { machineId, skillsDir, registry: ledger.skillRegistry() };
+  const nativeDir = join(f.dir, 'native');
+  const mirrorDir = join(f.dir, 'mirror');
+  const sync = () => syncNodeSkills({ mirrorDir, linkDirs: [nativeDir], nativeDirs: { claude: nativeDir },
+    manifest: buildMachineSkillsManifest(input), fetchBundle: async slug => packAuthorizedSkillBundle({ ...input, slug })!.tarGz });
+  const current = await sync();
+  const auth = createRunKnowledgeAuth();
+  const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
+  let receipt: typeof current | null = current;
+  let capable = true;
+  const app = await consoleApp(t, { f, runKnowledgeAuth: auth, nodes: {
+    ...hub, reportedSkills: () => receipt,
+    reportedCapabilities: id => ({ ...hub.reportedCapabilities(id), ...(capable && { worker_skill_delivery: 1 as const }) }),
+  } });
+  const nodeToken = 'c'.repeat(64);
+  f.force("UPDATE machine SET token_hash=? WHERE id='h1'", createHash('sha256').update(nodeToken).digest('hex'));
+  const dataDir = join(f.dir, 'test-node');
+  writeToken(identityOf(dataDir), nodeToken);
+  const inspect = async (label: string, exposure: string) => {
+    const response = await app.get('/api/projects/' + projectId + '/context-preview?role=worker&executor=claude&machine_id=h1');
+    assert.equal(response.status, 200);
+    const view = await response.json() as Awaited<ReturnType<typeof import('../service/context-preview.ts').contextPreview>>;
+    const items = view.layers.find(layer => layer.kind === 'skills')!.items;
+    t.diagnostic(JSON.stringify({ label, items, sync: view.native_sync }));
+    assert.equal(items.filter(item => item.source !== 'machine_local').length, 1);
+    assert.equal(items.find(item => item.source !== 'machine_local')?.exposure, exposure);
+    assert.equal(items.some(item => item.source === 'machine_local'), !!receipt?.native?.claude?.local.includes('alpha'));
+    assert.equal(view.native_sync[0]?.state === 'synced', exposure === 'native_discovery');
+  };
+  const fit = async (label: string, report: typeof current | null, reader = false) => {
+    const { skills } = await workerMaterial(ledger, { projectId, machineId, executor: 'claude', projectName: '试跑',
+      pathPrefixes: [], managed: true, skipWiki: true, preview: true, verifiedDelivery: reader },
+      { briefBytes: 24000, snapshotBytes: 100000, entryBytes: 4096 }, () => report);
+    t.diagnostic(JSON.stringify({ label, manifest: buildMachineSkillsManifest(input).digest, report, skills }));
+    return skills;
+  };
+  const original = await fit('current', current, true);
+  assert.equal(original.sections, '');
+  assert.deepEqual(original.files, []);
+  assert.equal(original.diagnostics!.entries[0]!.effective_mode, 'native_synced');
+  assert.ok(checkNativeSkills(mirrorDir, nativeDir, original.native!));
+  await inspect('current-preview', 'native_discovery');
+  const cases: [string, typeof current | null, string, string][] = [
+    ['same-name', { ...current, native: { claude: { linked: [], local: ['alpha'] } } }, book, '甲'],
+    ['body-only', current, book.replace('正文', '新版正文'), '甲'],
+    ['card-only', current, book, '乙'],
+    ['synced-only', { digest: current.digest, synced: current.synced }, book, '甲'],
+    ['unknown', null, book, '甲'],
+    ['error', { ...current, error: '更新失败' }, book, '甲'],
+    ['unconfirmed', { ...current, synced: [] }, book, '甲'],
+    ['ambiguous', { ...current, native: { claude: { linked: ['alpha'], local: ['alpha'] } } }, book, '甲'],
+  ];
+  for (const [label, report, text, ref] of cases) await t.test(label, async () => {
+    writeFileSync(join(dir, 'SKILL.md'), text);
+    writeFileSync(join(dir, card), ref);
+    const live = await fit(label + '-reader', report, true);
+    const frozen = await fit(label + '-snapshot', report);
+    assert.match(live.sections, /host:alpha/);
+    assert.equal(live.reader, true);
+    assert.deepEqual(live.files, []);
+    assert.deepEqual(live.citations, frozen.citations);
+    assert.equal(frozen.diagnostics!.entries[0]!.effective_mode, 'snapshot_file');
+    assert.deepEqual(frozen.files.map(file => file.text), [text, ref]);
+    assert.match(frozen.sections, /skills\/alpha\/SKILL.md/);
+    receipt = report && asSkillsReport(report, assert.fail)!;
+    capable = true;
+    await inspect(label + '-preview', 'catalog_index');
+    capable = false;
+    await inspect(label + '-legacy', 'round_snapshot');
+    const { run } = f.runningRun();
+    const { diagnostics: _diagnostics, ...actual } = live;
+    f.setRunSnapshot(run.id, { ...JSON.parse(run.snapshot_json), machine_uid: ledger.getMachine(machineId)!.uid, round_skills: actual });
+    assert.equal(workerSkillStartIssue(ledger, f.run(run.id), machineId, true), null);
+    assert.ok(workerSkillStartIssue(ledger, f.run(run.id), machineId, false));
+    assert.ok(workerSkillStartIssue(ledger, f.run(run.id), 'elsewhere', true));
+    const cred = await fetch(app.url + '/api/node/runs/' + run.id + '/credential', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + nodeToken, 'Content-Type': 'application/json' }, body: '{}',
+    });
+    assert.equal(cred.status, 200);
+    assert.equal(await verifySkillReader(dataDir, app.url, undefined), false);
+    const { knowledge_token: token } = await cred.json() as { knowledge_token: string };
+    assert.equal(await verifySkillReader(dataDir, app.url, token), true);
+    const argv = ['claude'];
+    const mcp = prepareKnowledgeMcpInjection({ executor: 'claude', argv, dataDir, knowledgeToken: token,
+      scratchDir: join(f.dir, 'scratch', run.id), hostOrigin: app.url });
+    assert.ok(mcp.injected);
+    const config = JSON.parse(readFileSync(argv[argv.indexOf('--mcp-config') + 1]!, 'utf8')).mcpServers['tycho-wiki'];
+    const child = spawn(config.command, config.args, { env: config.env });
+    const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const read = async (reference?: string) => {
+      const version = live.citations![0]!.slice('skill:'.length);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: reference ? 2 : 1, method: 'tools/call',
+        params: { name: 'read_skill', arguments: { skill_id: 'host:alpha', version, reference } } }) + '\n');
+      const line = await replies.next();
+      assert.ok(!line.done);
+      const reply = JSON.parse(line.value).result;
+      assert.ok(!reply.isError);
+      return JSON.parse(reply.content[0].text).text;
+    };
+    try {
+      const received = [await read(), await read(card)];
+      assert.deepEqual(received, [text, ref]);
+      t.diagnostic(JSON.stringify({ label: label + '-stdio', received }));
+    } finally {
+      child.stdin.end();
+      mcp.cleanup();
+    }
+    writeFileSync(join(dir, card), ref + '修订');
+    assert.ok(workerSkillStartIssue(ledger, f.run(run.id), machineId, true));
+    writeFileSync(join(dir, card), ref);
+    ledger.settleRun(run.id, 0, DONE);
+    assert.equal(await verifySkillReader(dataDir, app.url, token), false);
+  });
+  await t.test('missing mirrored card is repaired before another report', async () => {
+    unlinkSync(join(mirrorDir, 'alpha', card));
+    assert.equal(checkNativeSkills(mirrorDir, nativeDir, original.native!), false);
+    const refreshed = await sync();
+    assert.deepEqual(refreshed.native?.claude?.linked, ['alpha']);
+    assert.equal(readFileSync(join(nativeDir, 'alpha', card), 'utf8'), '甲');
+  });
+  await t.test('local directory stays intact and distinct from the team version', async () => {
+    const own = join(f.dir, 'local');
+    mkdirSync(join(own, 'alpha'), { recursive: true });
+    writeFileSync(join(own, 'alpha/SKILL.md'), '本机自有');
+    const report = await syncNodeSkills({ mirrorDir, linkDirs: [own], nativeDirs: { claude: own },
+      manifest: buildMachineSkillsManifest(input), fetchBundle: async slug => packAuthorizedSkillBundle({ ...input, slug })!.tarGz });
+    assert.deepEqual(report.native?.claude, { linked: [], local: ['alpha'] });
+    assert.equal(readFileSync(join(own, 'alpha/SKILL.md'), 'utf8'), '本机自有');
+    assert.deepEqual((await fit('local-preserved', report)).files.map(file => file.text), [book, '甲']);
+  });
+});
+
+test('a claimed reader cannot start a Worker when the actual injection is missing', async t => {
+  const f = fixture(t);
+  const dataDir = join(f.dir, 'data'), runDir = 'tasks/trial/runs/' + runId('skill-watch');
+  const box = boxOf(dataDir, runDir);
+  mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
+  writeFileSync(join(box.runDir, 'snapshot', 'brief.md'), '试跑');
+  const result = await runWatch({ dataDir, runDir, round: 1, executor: 'claude', env: {}, credentialVariable: null,
+    argv: [process.execPath, '-e', 'process.exit(0)'], skillDelivery: { reader: true } });
+  assert.equal(result, 2);
+  assert.equal(readNotStarted(box)?.not_started_phase, 'executor');
+  assert.match(readFileSync(join(box.runDir, 'stderr.log'), 'utf8'), /未能挂载本轮团队技能读取工具/);
+});
+
+test('a fresh poll replaces delivery proof and never normalizes a different slug to the requested one', async t => {
+  const { ledger } = fixture(t);
+  const hub = createNodes({ ...NODES_TUNED, ledger, pollHoldMs: () => 0, log: () => {} });
+  const facts = { node_id: 'node-h1', name: 'h1', hostname: 'h1', platform: 'linux' };
+  const skills = { digest: 'received', synced: ['alpha'], native: { claude: { linked: [' alpha ', 'beta'], local: ['alpha'] } } };
+  await hub.poll('h1', { facts, runs: [], capabilities: { worker_skill_delivery: 1 }, skills });
+  assert.equal(hub.reportedCapabilities('h1').worker_skill_delivery, 1);
+  assert.deepEqual(hub.reportedSkills('h1')?.native?.claude, { linked: [], local: ['alpha'] });
+  await hub.poll('h1', { facts, runs: [] });
+  assert.equal(hub.reportedCapabilities('h1').worker_skill_delivery, undefined);
+  assert.equal(hub.reportedSkills('h1'), null);
 });

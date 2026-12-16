@@ -557,6 +557,7 @@ export function buildMachineSkillsManifest(input: {
   skillsDir: string | null;
   registry: SkillRegistryMap;
   machineId: string;
+  inspect?: (slug: string, bundle: CollectedSkillBundle) => void;
 }): NodeSkillsManifest {
   if (input.skillsDir === null || input.skillsDir.trim() === '') {
     return { digest: computeManifestDigest([]), items: [] };
@@ -571,11 +572,8 @@ export function buildMachineSkillsManifest(input: {
     }
     try {
       const bundle = collectSkillBundleFiles(join(input.skillsDir, skill.slug));
-      items.push({
-        slug: skill.slug,
-        digest: bundle.digest,
-        bytes: bundle.bytes,
-      });
+      input.inspect?.(skill.slug, bundle);
+      items.push({ slug: skill.slug, digest: bundle.digest, bytes: bundle.bytes });
     } catch {
       // Skip unreadable or oversized bundles without crashing the manifest.
     }

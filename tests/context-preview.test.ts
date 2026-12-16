@@ -8,6 +8,7 @@
 //     catalog line, a snapshot file, a natively synced skill or a clipped one — or hiding how the
 //     chosen machine's own report stands for a skill in scope.
 import './guard.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -43,7 +44,8 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
   const app = await consoleApp(t, { f: fixtureOnce, nodes: {
     ...hub,
-    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: 'd', synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
+    reportedCapabilities: id => ({ ...hub.reportedCapabilities(id), worker_skill_delivery: 1 }),
+    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: buildMachineSkillsManifest({ skillsDir: ledger.skillsDirPath(), registry: ledger.skillRegistry(), machineId: id }).digest, synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
   } });
   // A vault of its own with one resident page and one on-demand page.
   const repo = join(app.f.dir, 'context-wiki');

@@ -8,6 +8,9 @@
 // machine already mirrors into its own executor skill directories is one line and no second copy,
 // the rest is the text, a skill scoped to one project reaches no other project's rounds, and the
 // Wiki and the skills share one brief budget and say so when they are shortened.
+import './guard.ts';
+import { buildMachineSkillsManifest } from '../service/skill-bundles.ts';
+import { snapshotFiles } from '../runner/snapshot.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -65,7 +68,7 @@ async function grantVault(f: Fixture, repo: string, options: { projectId?: strin
   return vault;
 }
 
-function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[]; confirmed?: boolean }) {
+function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[]; confirmed?: boolean; reader?: boolean }) {
   const f = fixture(t);
   const launched: RunRow[] = [];
   const dispatcher = createDispatcher({ ...DISPATCH_TUNED,
@@ -91,7 +94,8 @@ function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: rea
     executors: { claude: claudeAdapter },
     ...(limits ? { wikiLimits: limits } : {}),
     // What a machine's client reports of its own skill mirror: the slugs it holds natively.
-    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: 'mirror', synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
+    supportsSkillDelivery: () => mirror?.reader !== false,
+    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: buildMachineSkillsManifest({ skillsDir: f.ledger.skillsDirPath(), registry: f.ledger.skillRegistry(), machineId: 'h1' }).digest, synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
     intervalMs: 10,
     watchIntervalMs: 7,
     log: () => {},
@@ -249,7 +253,7 @@ test('confirmed native skills do not enter the brief or snapshot', async (t) => 
   queued();
   await dispatcher.tick();
   const snapshot = snapshotOf(launched[0]!);
-  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS|dir-deploy/);
+  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS|dir-deploy|host:deploy/);
   assert.deepEqual(snapshot.round_skills?.files, []);
 });
 
@@ -323,4 +327,47 @@ test('the Wiki and the skills are held to one brief budget, and each says when i
   assert.match(snapshot.round_skills!.sections, /"skill_id":"host:long-skill","version":"[0-9a-f]{64}"/);
   assert.deepEqual(snapshot.round_skills!.files, []);
   assert.doesNotMatch(snapshot.brief, /LONG_STEPS/);
+});
+
+test('without a Wiki, loss of a native entry, reader or last skill reopens the session with the new files', async t => {
+  const mirror = { synced: ['alpha'], confirmed: true, reader: true };
+  const { f, dispatcher, queued, launched, snapshotOf, finish } = setup(t, undefined, mirror);
+  writeSkill(f, 'alpha', { body: '现场手册 [卡](references/check.md)' });
+  const dir = join(f.dir, 'skills/alpha');
+  mkdirSync(join(dir, 'references'));
+  writeFileSync(join(dir, 'references/check.md'), '现场卡');
+  f.ledger.putSkillBinding('alpha', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
+  queued();
+  const rounds: Snapshot[] = [];
+  async function next() {
+    if (launched.length) finish(launched.at(-1)!, 'old');
+    await dispatcher.tick();
+    assert.equal(launched.length, rounds.length + 1);
+    const current = snapshotOf(launched.at(-1)!);
+    rounds.push(current);
+    const files = snapshotFiles(current).filter(file => file.path.startsWith('skills/'));
+    t.diagnostic(JSON.stringify({ round: rounds.length, session: current.session_ref ?? null,
+      reader: !!current.round_skills?.reader, files: files.map(file => file.path), sections: current.round_skills?.sections }));
+    return { current, files };
+  }
+  assert.equal((await next()).current.round_skills?.sections, '');
+  assert.equal((await next()).current.session_ref, 'old');
+  mirror.confirmed = false;
+  const indexed = await next();
+  assert.match(indexed.current.brief, /host:alpha/);
+  assert.equal(indexed.current.session_ref, undefined);
+  assert.equal(indexed.current.round_skills?.reader, true);
+  mirror.reader = false;
+  const sent = await next();
+  assert.equal(sent.current.session_ref, undefined);
+  assert.equal(sent.files.length, 2);
+  assert.match(sent.files[0]!.text, /现场手册/);
+  assert.equal(sent.files[1]!.text, '现场卡');
+  assert.doesNotMatch(sent.current.brief, /read_skill/);
+  rmSync(dir, { recursive: true });
+  const empty = await next();
+  assert.equal(empty.current.session_ref, undefined);
+  assert.equal(empty.current.round_skills?.sections, '');
+  assert.deepEqual(empty.files, []);
+  assert.deepEqual(launched.map(snapshotOf), rounds);
 });

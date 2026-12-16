@@ -1706,7 +1706,9 @@ export function createRunner(options: RunnerOptions) {
             // (§8.7). The round did not start, and the next dispatch asks after that machine.
             const snapshot = snapshotOf(placed);
             const rehostTask = ledger.getTask(placed.task_id);
-            const movable = snapshot.source?.kind !== 'folder' && rehostTask?.machine_id === null && sourceRound(placed) === undefined;
+            // Reader versions include the registration and native links belong to that machine.
+            const movable = !snapshot.round_skills?.reader && !snapshot.round_skills?.native?.length &&
+              snapshot.source?.kind !== 'folder' && rehostTask?.machine_id === null && sourceRound(placed) === undefined;
             const inputsHere = (machine: Machine) => machineInputsHere(snapshot, adapters,
               snapshot.executor === undefined ? null : options.reported?.(machine.id, snapshot.executor) ?? null);
             // The skills one machine would give this round, as `id@revision`: a round moves only
@@ -1812,7 +1814,10 @@ export function createRunner(options: RunnerOptions) {
         const round = ledger.listRuns(run.task_id).findIndex(({ id }) => id === run.id) + 1;
         const launchTask = ledger.getTask(run.task_id);
         const wantsKnowledgeMcp = !externalIsolated && launchTask.project_id !== null;
+        const skills = snapshot.round_skills;
         const started = await hostOf(placed).start({
+          ...(!externalIsolated && (skills?.reader || skills?.native?.length) &&
+            { skillDelivery: { reader: skills.reader, native: skills.native } }),
           runDir: dir,
           ...(snapshot.output_capture?{source:snapshot.output_capture.source}:{}),
           taskId: run.task_id,

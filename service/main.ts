@@ -1368,16 +1368,12 @@ export async function startService(options: ServiceOptions) {
     publishConfigChange = () => stream.publish('changed', {});
     const dispatcher = createDispatcher({
       recoveringRun: runInventory.recoveringRun,
-      ledger,
-      dataDir,
-      runner,
-      logins,
-      machines,
-      executors: adapters,
+      ledger, dataDir, runner, logins, machines, executors: adapters,
       runTimeoutMs,
       modelIdleTimeoutMs: () => settings.get('run.modelIdleTimeoutMs'),
       wikiLimits: () => wikiLimits(settings),
       reportedSkills: nodes.reportedSkills,
+      supportsSkillDelivery: id => nodes.reportedCapabilities(id).worker_skill_delivery === 1,
       reportedIsolation: nodes.reportedIsolation,
       supportsIndependentReview: nodes.supportsIndependentReview,
       supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,

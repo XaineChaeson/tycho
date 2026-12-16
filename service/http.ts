@@ -176,7 +176,7 @@ import type { ExecutorUpdates } from './executor-updates.ts';
 import { eligibleMachines, isExternalSnapshot, roundPrompt, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
-import { workerSkillTools } from './worker-skills.ts';
+import { workerSkillStartIssue, workerSkillTools } from './worker-skills.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
 import { summarizeWork, workSummaries, type WorkSummary } from './work-summary.ts';
 import { traceRun } from './trace.ts';
@@ -3966,10 +3966,7 @@ export function createHttp(options: HttpOptions) {
         // per-entry machine list applies to any of them.
         const skillsDir = ledger.skillsDirPath();
         skillsManifest = skillsManifestCache.getForMachine({
-          skillsDir,
-          registry,
-          skillsDiskRevision: ledger.skillsDiskRevision(),
-          machineId: node.id,
+          skillsDir, registry, skillsDiskRevision: ledger.skillsDiskRevision(), machineId: node.id,
         });
       } catch {
         skillsManifest = undefined;
@@ -3979,7 +3976,9 @@ export function createHttp(options: HttpOptions) {
       ? ledger.getRun(command.run_id)
       : undefined;
     // Recheck the current poll as a client may downgrade after placement or staging.
-    const issue = startRun ? nodeFetchIssue(startRun, node.id) : null;
+    const issue = startRun ? nodeFetchIssue(startRun, node.id) ??
+      (command?.kind === 'start' && command.skill_delivery
+        ? workerSkillStartIssue(ledger, startRun, node.id, options.nodes.reportedCapabilities?.(node.id).worker_skill_delivery === 1) : null) : null;
     if (issue && command) {
       if (issue === reviewUpgradeRequired) options.nodes.report(node.id, command.id, false, null, issue);
       else options.nodes.report(node.id, command.id, true, {

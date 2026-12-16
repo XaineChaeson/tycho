@@ -114,6 +114,7 @@ export interface DispatcherOptions {
   supportsIndependentReview?: (machineId: string) => boolean;
   hasGitHubToken?: () => boolean;
   supportsGitHubHttpsFetch?: (machineId: string) => boolean;
+  supportsSkillDelivery?: (machineId: string) => boolean;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
   // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
   reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
@@ -463,7 +464,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
     const { wiki, skills } = await workerMaterial(ledger, {
       projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
-      pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent, external: origin === 'external',
+      verifiedDelivery: options.supportsSkillDelivery?.(machine.id), pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent, external: origin === 'external',
     }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
     const sessionRef = independent || origin === 'external' || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
       ? undefined
@@ -474,8 +475,7 @@ export function createDispatcher(options: DispatcherOptions) {
       options.maxProjectFilesMb?.() ?? DEFAULT_TASK_PROJECT_FILES_MB_LIMIT);
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
-      ...(wiki ? { wiki } : {}),
-      skills,
+      ...(wiki ? { wiki } : {}), skills,
       ...(sessionRef ? { sessionRef } : {}),
       ...(resumedDefinitionChanged ? { resumedDefinitionChanged: true } : {}),
       timeoutMs: ledger.taskTimeoutMs(task.id) ?? login.timeoutMs ?? options.runTimeoutMs(),

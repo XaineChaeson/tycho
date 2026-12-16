@@ -166,8 +166,9 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     items.task_brief.push({ file: 'brief.md', reason: '派发时填入任务目标、验收标准、冻结附件和回执要求。' },
       { file: 'AGENTS.md', reason: '执行器按实际工作目录发现仓库指令。' });
     if (machine) {
-      const { wiki, skills, entries, report, nativeSlugs } = await workerMaterial(ledger, {
+      const { wiki, skills, entries, report, local } = await workerMaterial(ledger, {
         projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: [],
+        verifiedDelivery: nodes.reportedCapabilities?.(machine.id).worker_skill_delivery === 1,
         managed: query.get('machine_login') !== 'true', preview: true,
       }, limits, () => nodes.reportedSkills?.(machine.id));
       if (!wiki || !ledger.composerMachines(projectId).some(m => m.uid === machine.uid)) throw new HttpError(404, '项目未授权这台机器');
@@ -181,13 +182,13 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       legacyBlock('wiki_resident', 'Wiki 正文与目录', wiki.sections);
       legacyBlock('skills', labels.skills, skills.sections);
       diagnostics.push(wiki.diagnostics!, skills.diagnostics!);
-      const local = new Set(report?.native?.[executor ?? '']?.local);
       const files = new Map(skills.files.map(f => [f.path, f]));
       for (const [i, skill] of entries.entries()) {
         const diagnostic = skills.diagnostics!.entries[i]!;
         const native = diagnostic.effective_mode === 'native_synced';
-        native_sync.push(skillNativeSync(report, machine.id, machine.host, skill.slug, skill.binding.project_ids !== null, executor));
-        if (native && local.has(skill.slug)) continue;
+        const sync = skillNativeSync(report, machine.id, machine.host, skill.slug, skill.binding.project_ids !== null, executor);
+        native_sync.push(!native && sync.state === 'synced'
+          ? { ...sync, state: 'unknown', reason: '未确认目标执行器可读当前团队版本。' } : sync);
         const file = files.get(skillFile(skill));
         const snapshotBytes = skills.files.reduce((n, f) => n + (f.path.startsWith('skills/' + skill.slug + '/') ? Buffer.byteLength(f.text) : 0), 0);
         const indexed = skills.reader && ['catalog', 'folded_to_catalog'].includes(diagnostic.effective_mode);
@@ -197,7 +198,6 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
           snapshot_path: file?.path ?? null, snapshot_bytes: snapshotBytes });
       }
       for (const slug of local) {
-        if (!nativeSlugs.has(slug)) continue;
         const skill = report?.local_skills?.find(s => s.slug === slug);
         items.skills.push({ slug, name: skill?.name ?? slug, source: 'machine_local', source_name: machine.note || machine.host,
           exposure: 'native_discovery', snapshot_bytes: 0, reason: '节点在这个执行器的原生技能目录发现本地技能。' });
