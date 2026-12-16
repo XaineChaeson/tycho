@@ -1,5 +1,14 @@
 import { localeMap, t } from './i18n.ts';
 
+// Format 1 budgets the retained streams and their replacements, result staging,
+// manifests, bounded queues and read pages together.
+export const OUTPUT_META = 16 * 1024;
+export const OUTPUT_PAGE = 256 * 1024;
+export const OUTPUT_QUEUE = 128 * 1024;
+export const OUTPUT_CHUNK = 64 * 1024;
+export const OUTPUT_FIXED = 8 * OUTPUT_META + 2 * OUTPUT_QUEUE + OUTPUT_CHUNK + 2 * OUTPUT_PAGE;
+export const outputCost = (raw: number, result: number) => 2 * raw + 3 * result + OUTPUT_FIXED;
+
 // Smallest envelope budget: fixed fields plus a worst-case 512-UTF16-unit escaped reason.
 export const MIN_OUTPUT_RESULT_BYTES = 4 * 1024;
 export interface OutputPolicy { store_bytes: number; raw_bytes: number; result_bytes: number; retention_ms: number }
@@ -7,6 +16,8 @@ export interface CaptureSpec { version: 1; source: string; raw_bytes: number; re
 export type OutputStream = 'stdout' | 'stderr';
 export interface OutputExternalUsage { bytes: number; issue?: string }
 export interface OutputCapacity {
+  sample?: { session: string; sequence: number };
+  inventory?: { node_id: string; pending: number; released: number; used_bytes: number; reserved_bytes: number };
   space?: import('./storage-space.ts').NodeSpace;
   limit_bytes: number; used_bytes: number; reserved_bytes: number; external_bytes: number;
   free_bytes: number; available_runs: number; other_node_reserved_bytes?: number; issue?: string;

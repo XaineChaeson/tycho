@@ -9,6 +9,7 @@ import { surveyLocalRuns, surveyRuns as readRunSurvey } from './run-survey.ts';
 export { busyRuns } from './run-survey.ts';
 
 import { serializeTaskStorage } from './task-storage-commands.ts';
+import { collectStorage, plannedStorage } from './storage-survey.ts';
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
 import { WORKDIR_ROOT_ENV } from './source.ts';
@@ -174,6 +175,7 @@ export function createClient(options: ClientOptions) {
   const log = options.log ?? ((line: string) => console.error(line));
   const procs = options.procs ?? selectProcesses();
   const output = captureController(dataDir, options.facts.node_id, procs, log);
+  const storage = plannedStorage(runs => collectStorage(dataDir, runs, options.workdirRoot));
   const { base, post, get, getBinary } = createClientTransport(options);
 
   // What this machine last read from its own executors (nodes.md §1.2). Asked when the
@@ -1167,8 +1169,7 @@ export function createClient(options: ClientOptions) {
         answer = await post<NodePollAnswer>(
           '/api/node/poll',
           {
-            cursor,
-            runs: survey.runs,
+            cursor, runs: survey.runs,
             facts: { ...pollFacts, release_retry: follower?.retryWindow(), release_check: managed && pollFacts.auto_update ? follower?.nonce() : undefined },
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
@@ -1190,13 +1191,12 @@ export function createClient(options: ClientOptions) {
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the
               // helper there for the fetch, exports none of the four names to the Worker, and takes
               // the helper away before starting it.
-              independent_review: true,
-              github_https_fetch: true,
+              independent_review: true, github_https_fetch: true,
               task_cache_prune: !options.backend,
               ...(options.backend === undefined && { worker_skill_delivery: 1 as const }),
             },
             bounded_output: 1,
-            output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
+            output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy, storage: options.backend ? undefined : storage(survey.runs) },
             ...(outputPage.pending ? { output_survey_pending: true } : {}),
             isolation: isolationProbe.wireReport(),
           } satisfies Omit<NodePollRequest, 'protocol'>,

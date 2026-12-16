@@ -84,10 +84,17 @@ export function createClientTransport(options: { origin: string; token: string; 
   async function call<T>(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal, held = false): Promise<T> {
     const clock = within(timeoutMs, signal);
     try {
+      let payload = JSON.stringify({ protocol: NODE_PROTOCOL, ...(body as object) });
+      // Leave the entire existing 1 MiB poll allowance available to mandatory reports.
+      if (path === '/api/node/poll' && Buffer.byteLength(payload) > 1024 * 1024) {
+        const poll = body as import('../shared/node-protocol.ts').NodePollRequest;
+        if (poll.output?.storage) payload = JSON.stringify({ ...poll, protocol: NODE_PROTOCOL,
+          output: { ...poll.output, storage: undefined } });
+      }
       const response = await doFetch(`${base}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.token}` },
-        body: JSON.stringify({ protocol: NODE_PROTOCOL, ...(body as object) }),
+        body: payload,
         // A stop ends the request it is waiting on: a poll held open would otherwise keep
         // this process alive until the hold runs out.
         signal: clock.signal,

@@ -3,7 +3,7 @@ import { matchesTaskPin } from './task-machine-pin.ts';
 import { createDispatchLoop, createDispatchQueue } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
-import { admissionWait, queuedReason, reviewerReasons } from './dispatch-reasons.ts';
+import { admissionWait, executionRecord, queuedReason, reviewerReasons } from './dispatch-reasons.ts';
 import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
@@ -87,7 +87,8 @@ export interface DispatcherOptions {
   // A folder source waits for its one machine, and an older client takes no work until it is
   // upgraded; both are said on the Task page (docs/design/code-sources.md §2).
   connected?: (machineId: string) => boolean;
-  outputReady?: (machineId:string)=>boolean;
+  outputReady?: (machineId: string, task?: TaskRow) => boolean;
+  startReady?: (machineId: string, take?: boolean) => boolean;
   releaseDraining?: (machineId: string) => boolean;
   protocolRefusal?: (machineId: string) => { version: number | null } | null;
   intervalMs?: number;
@@ -527,7 +528,7 @@ export function createDispatcher(options: DispatcherOptions) {
     }
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
-      .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
+      .filter(machine => !requireOutput || (options.startReady?.(machine.id) !== false && options.outputReady?.(machine.id, task) === true))
       .filter((machine) => machine.drainAt === undefined && ledger.computeAcceptsDispatch(machine) && (!machine.ephemeral || (options.capable?.(machine.id, login.executor) ?? true)));
   }
 
@@ -993,14 +994,10 @@ export function createDispatcher(options: DispatcherOptions) {
     placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
     expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization, batchFp?: { inputIdsHash: string; selectionHash: string },
   ): Promise<DispatchStep> {
-    const executionDecision = executionAuth === undefined ? undefined : {
-      decision: executionAuth.decision,
-      ...(executionAuth.reasons.length > 0 ? { reasons: executionAuth.reasons } : {}),
-      ...(executionAuth.profile ? { mechanism: executionAuth.profile.mechanism, bootId: executionAuth.profile.bootId } : {}),
-    };
+    const executionDecision = executionRecord(executionAuth);
     let run: RunRow;
     try {
-      run = ledger.createRun(task.id, { login, machine, snapshot, expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
+      run = ledger.createRun(task.id, { login, machine, snapshot, compactOutput: !options.outputReady?.(machine.id), expectedScope: task.scope, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
         failoverOf, placedBy, expectedPauseEpoch, ...(batchFp ? { expectedInputIdsHash: batchFp.inputIdsHash, expectedSelectionHash: batchFp.selectionHash } : {}), ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}), ...(options.connected ? { isMachineConnected: options.connected } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
@@ -1102,7 +1099,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const awaiting = readers.flatMap(login => offeredMachines(login, task, false));
     if (awaiting.length && awaiting.every(m => options.releaseDraining?.(m.id))) return wait('等待机器换到主机版本');
     if (preRequest.origin === 'external' && preRequest.nativeReadonlyTools === true) {
-      const hasIsolatedMachine = readers.some((login) => fittingMachines(login, task).length > 0);
+      const hasIsolatedMachine = readers.some((login) => fittingMachines(login, task, false).length > 0);
       if (!hasIsolatedMachine) {
         const allReasons = new Set<string>();
         for (const login of readers) {
@@ -1160,10 +1157,10 @@ export function createDispatcher(options: DispatcherOptions) {
       return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
     }
     if (!place) return wait(queuedReason(standing(task, readers, without), now(),
-      login => offeredMachines(login, task, false), login => fittingMachines(login, task, false), options));
+      login => offeredMachines(login, task, false), login => fittingMachines(login, task, false), options, task));
     const { login, machine, sameExecutor, placedBy } = place;
     if (options.connected?.(machine.id) === false) return wait('机器 ' + machine.id + ' 已离线');
-    if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
+    if (options.startReady?.(machine.id) === false || !options.outputReady?.(machine.id, task) || logins.get(login.id)?.credential === 'missing') return 'raced';
     // Re-authorize right before freezing snapshot and creating the Run: trust, bootId or probe
     // freshness may have changed while probing machines.
     const { request: finalRequest, auth: finalAuth } = authorizeMachineForTask(task, machine, login, source);
@@ -1214,11 +1211,12 @@ export function createDispatcher(options: DispatcherOptions) {
     } catch (err) {
       return hold(`派发失败：${(err as Error).message}`);
     }
-    if (!sending() || options.connected?.(machine.id) === false || !options.outputReady?.(machine.id)
+    if (!sending() || options.connected?.(machine.id) === false || !options.outputReady?.(machine.id, task)
       || options.releaseDraining?.(machine.id) || options.protocolRefusal?.(machine.id)) return 'raced';
     const latest = authorizeMachineForTask(task, machine, login, source).auth;
     if (workerRoleError(executors, login.executor, task.review_of_json != null)) return 'raced';
     if (latest.decision !== finalAuth.decision || latest.profile?.bootId !== finalAuth.profile?.bootId) return 'raced';
+    if (options.startReady?.(machine.id, true) === false) return 'raced';
     return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth, batchFp);
   }
 
@@ -1389,7 +1387,7 @@ export function createDispatcher(options: DispatcherOptions) {
       const open = new Set(statuses.filter(candidate => usable({ ...candidate, noMachine: false }, pick.now)).map(candidate => candidate.id));
       const available = pool.filter(login => open.has(login.id));
       const { outdated, outputWaiting } = admissionWait(available.flatMap(login => offeredMachines(login, task, false)),
-        available.flatMap(login => fittingMachines(login, task, false)), options);
+        available.flatMap(login => fittingMachines(login, task, false)), options, task);
       const choice = pickLogin(statuses, pick);
       if (!('wait' in choice)) {
         return offline === undefined && outdated.length === 0 && outputWaiting.length === 0

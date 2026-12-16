@@ -1,3 +1,4 @@
+import type { TaskRow } from './ledger.ts';
 import type { Login, Machine } from '../runner/snapshot.ts';
 import { otherOutText } from '../shared/review.ts';
 import { unusableHere, type Reported } from './executor-status.ts';
@@ -21,11 +22,12 @@ type AdmissionOptions = {
   connected?: (id: string) => boolean;
   protocolRefusal?: (id: string) => { version: number | null } | null;
   releaseDraining?: (id: string) => boolean;
-  outputReady?: (id: string) => boolean;
+  outputReady?: (id: string, task?: TaskRow) => boolean;
+  startReady?: (id: string) => boolean;
 };
 
 export function queuedReason(rows: Standing[], at: number, machines: (login: Login) => Machine[],
-  fitting: (login: Login) => Machine[], options: AdmissionOptions & { reported?: Reported }) {
+  fitting: (login: Login) => Machine[], options: AdmissionOptions & { reported?: Reported }, task?: TaskRow) {
   const reasons = rows.map(row => {
     const label = row.login.name;
     switch (blockedBy(row, at)) {
@@ -37,7 +39,7 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
     const pool = machines(row.login);
     const executor = row.login.executor;
     if (!pool.length) return '当前允许的机器范围内没有可运行 ' + executor + ' 的节点';
-    const { outputWaiting } = admissionWait(pool, fitting(row.login), options);
+    const { outputWaiting } = admissionWait(pool, fitting(row.login), options, task);
     return pool.map(m => {
       if (options.connected?.(m.id) === false) return '机器 ' + m.id + ' 已离线';
       const reported = options.reported?.(m.id, executor) ?? null;
@@ -47,6 +49,7 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
         return '机器 ' + m.id + ' 上的 ' + executor + ' 不可用（' + problem + '）';
       }
       if (row.login.machine === m.id && reported?.logged_in === false) return '机器 ' + m.id + ' 上的 ' + executor + ' 尚未登录';
+      if (options.startReady?.(m.id) === false) return '等待主机内存或启动名额释放（' + m.id + '）';
       if (outputWaiting.includes(m.id)) return '等待机器 ' + m.id + ' 提供可用的待传输出容量';
       return '等待机器 ' + m.id + ' 提供可用的 ' + executor + ' 执行环境';
     }).join('、');
@@ -64,10 +67,19 @@ export function upgradeWait(machines: Machine[], refusal?: (id: string) => { ver
   }) ? ids : [];
 }
 
-export function admissionWait(offered: Machine[], fitting: Machine[], options: AdmissionOptions) {
+export function admissionWait(offered: Machine[], fitting: Machine[], options: AdmissionOptions, task?: TaskRow) {
   const outdated = upgradeWait(offered, options.protocolRefusal, options.releaseDraining);
-  const online = fitting.filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id));
-  const outputWaiting = !outdated.length && online.length && online.every(m => options.outputReady?.(m.id) !== true)
+  const online = fitting.filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id)
+    && !options.releaseDraining?.(machine.id) && options.startReady?.(machine.id) !== false);
+  const outputWaiting = !outdated.length && online.length && online.every(m => options.outputReady?.(m.id, task) !== true)
     ? [...new Set(online.map(m => m.id))] : [];
   return { outdated, outputWaiting };
+}
+
+export function executionRecord(executionAuth?: import('./execution-isolation.ts').ExecutionAuthorization) {
+  return executionAuth === undefined ? undefined : {
+    decision: executionAuth.decision,
+    ...(executionAuth.reasons.length > 0 ? { reasons: executionAuth.reasons } : {}),
+    ...(executionAuth.profile ? { mechanism: executionAuth.profile.mechanism, bootId: executionAuth.profile.bootId } : {}),
+  };
 }

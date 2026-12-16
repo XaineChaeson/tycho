@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { inRange, type Login, type LoginStore } from '../runner/snapshot.ts';
+import { projectMachines, projectStorage } from './fleet-storage.ts';
+import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { forwardedOriginOf, resolveCreateTaskTarget } from './message-origin.ts';
 import { resolveAttachments } from './task-project-files.ts';
@@ -592,19 +593,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return undefined;
   }
 
-  const allowedMachinesOf = (scope: Scope, inventory = machines.list()) => {
-    const range = ledger.projectMachines(scope.projectId);
-    const names = range.machines.map(({ name }) => name);
-    const allows = (id: string): boolean => (names.length === 0 && range.gone > 0 ? false : inRange(names, id));
-    return inventory.filter((machine) => {
-      if (machine.leftAt !== undefined) return false;
-      if (machine.poolId !== undefined) {
-        const pool = ledger.nodePools?.getPool(machine.poolId);
-        return pool !== undefined && poolAllowedForProject(pool, scope.projectId);
-      }
-      return machine.scope === undefined ? allows(machine.id) : machine.scope.project_id === scope.projectId;
-    });
-  };
+  const allowedMachinesOf = (scope: Scope, inventory = machines.list()) => projectMachines(ledger, inventory, scope.projectId);
 
   // The two fleet reads (list_machines, list_pools) live in service/tool-fleet.ts; here they are
   // handed the same facts every other tool is: the scope's own machines and the live readers.
@@ -1020,9 +1009,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'list_machines',
       description:
-        '列出本项目可用的机器，含在线状态、磁盘与输出余量、处理建议、环境备注及临时机器状态。需要核对机器自有技能时传 include_local_skills。',
-      inputSchema: object({ include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' } }),
-      run: (args, _ctx, here) => fleet.listMachines(here, args.include_local_skills === true),
+        '列出本项目可用的机器，含在线状态、磁盘与输出余量、处理建议、环境备注及临时机器状态。核对技能传 include_local_skills。只读盘点传 storage_preview，单独返回本项目各机的观测时间、文件分类、保留理由与候选缓存。候选量不保证可释放，跨机不可相加。',
+      inputSchema: object({
+        include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' },
+        storage_preview: { type: 'boolean', description: '只看存储盘点，省略技能与其他机器信息' },
+      }),
+      run: (args, _ctx, here) => args.storage_preview === true
+        ? json(projectStorage(ledger, machines.list(), nodes, here, Date.now()))
+        : fleet.listMachines(here, args.include_local_skills === true),
     },
     {
       name: 'list_pools',

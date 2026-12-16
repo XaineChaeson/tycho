@@ -1,3 +1,5 @@
+import { resourceAdmission, liveMachineFacts } from './resource-admission.ts';
+import { hostMemory } from './host-memory.ts';
 import { routerCommand } from './router-commands.ts';
 import type {OutputCapacity} from '../shared/node-output.ts';
 import type { SseChangedPayload } from '../shared/contracts/sse.ts';
@@ -612,17 +614,12 @@ export async function startService(options: ServiceOptions) {
     hurried = signIns.hurried;
     nodes.onSignIns(signIns.reported);
     teardown.unshift(['收尾机器上的登录', () => signIns.close()]);
-    const outputReady=(machineId:string):boolean=>{const held=options.reportedOutput?.(machineId);return held?held.bounded_output===1&&!held.capacity.issue&&held.capacity.available_runs>0:nodes.outputReady(machineId);};
-    computeLiveMachineFacts = (machineId: string) => {
-      if (!nodes.connected(machineId)) return null;
-      const runs = nodes.reportedRuns(machineId);
-      const aliveRuns = runs.filter((run) => run.alive === true || run.alive === null).length;
-      const output = nodes.reportedOutput(machineId);
-      if (!output) return null;
-      const pendingOutputs = Number(Boolean(output.capacity.issue)) + Number(Boolean(output.references.next))
-        + output.references.items.filter((ref) => ref.phase !== 'released').length + output.legacy.items.length;
-      return { aliveRuns, pendingOutputs };
-    };
+    const memory = hostMemory(log);
+    const { outputReady, startReady, outputState } = resourceAdmission(ledger, memory, name => settings.get(name), id => {
+      const report = options.reportedOutput?.(id);
+      return report ? (report.bounded_output === 1 ? report.capacity : undefined) : nodes.admissionCapacity(id);
+    });
+    computeLiveMachineFacts = id => liveMachineFacts(nodes, id);
     const nodeChannel = createNodeChannel({ nodes });
     // A machine is reached through its own client, over the node channel (nodes.md §5.2).
     const connect = options.connect ?? ((target: Machine): RemoteHost => nodeChannel.for(target.id));
@@ -702,7 +699,7 @@ export async function startService(options: ServiceOptions) {
       probeFreshMs: () => settings.get('machine.probeFreshMs'),
       sweepMs: () => settings.get('machine.sweepMs'),
       maxRunsPerMachine: () => settings.get('dispatch.maxRunsPerMachine'),
-      outputReady,
+      outputReady: (id, spec, take) => outputReady(id, spec) && startReady(id, take),
       fits: (machineId, executor, account) => fitsHere(reported(machineId, executor), {
         ...(account ? { account: true } : {}),
       }, adapters[executor]),
@@ -1314,7 +1311,7 @@ export async function startService(options: ServiceOptions) {
     });
     const leadProcess = createLeadProcessStore({ publish: stream.publish, remoteOutputReader: remoteLeadTurns.readTurnOutput });
     const session = createSessionHost({
-      ledger, dataDir, launchWith: routerLaunch, remoteLeadTurn: remoteLeadTurns.runner, leadProcess,
+      ledger, dataDir, memory, launchWith: routerLaunch, remoteLeadTurn: remoteLeadTurns.runner, leadProcess,
       reportedIsolation: nodes.reportedIsolation, isMachineConnected: nodes.connected, ...clock, quotaTarget: scopeQuota,
       globalTierChanged: launch => globalTierChanged(scopeChoice(),logins,launch),
       projectBinding: (id, leadId) => {
@@ -1375,7 +1372,7 @@ export async function startService(options: ServiceOptions) {
       supportsIndependentReview: nodes.supportsIndependentReview,
       supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,
       hasGitHubToken: () => github?.hasToken() ?? false,
-      outputReady,
+      outputReady, startReady,
       log,
       // A folder source waits for its one machine, and a client of another protocol takes no
       // work: both are said on the Task page (docs/design/code-sources.md §2).
@@ -1759,11 +1756,11 @@ export async function startService(options: ServiceOptions) {
       nodes: {
         ...routerNodes,
         poll(machineId, ...args) {
-          const before = outputReady(machineId);
+          const before = outputState(machineId);
           const beforeIso = JSON.stringify(nodes.reportedIsolation(machineId));
           const command = nodes.poll(machineId, ...args);
           remoteLeadTurns.onNodePoll(machineId);
-          if (before !== outputReady(machineId) || beforeIso !== JSON.stringify(nodes.reportedIsolation(machineId))) {
+          if (before !== outputState(machineId) || beforeIso !== JSON.stringify(nodes.reportedIsolation(machineId))) {
             dispatcher.wake('node_output_admission');
           }
           return command;

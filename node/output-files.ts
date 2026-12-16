@@ -7,11 +7,9 @@ import { InventoryFault, inventoryLocation } from './output-inventory.ts';
 import { randomUUID } from 'node:crypto';
 import { normalizeCaptureSpec, outputRunDir, outputSource } from '../shared/node-output.ts';
 import type { OutputLease, ResultReference } from '../shared/node-output.ts';
-export const META = 16 * 1024;
-export const PAGE = 256 * 1024;
-export const QUEUE = 128 * 1024;
-export const CHUNK = 64 * 1024;
-export const FIXED = 8 * META + 2 * QUEUE + CHUNK + 2 * PAGE;
+import { outputCost, OUTPUT_META as META, OUTPUT_PAGE as PAGE, OUTPUT_QUEUE as QUEUE,
+  OUTPUT_CHUNK as CHUNK, OUTPUT_FIXED as FIXED } from '../shared/node-output.ts';
+export { META, PAGE, QUEUE, CHUNK, FIXED };
 export const SOURCE = /^[0-9a-f]{64}$/;
 export const SEGMENT = /^(stdout|stderr)-[0-9a-f-]{36}\.seg$/;
 export interface Segment { name: string; start: number; end: number }
@@ -19,7 +17,7 @@ export interface StreamState { base: number; end: number; committed_end: number;
 export interface Manifest { version: 1; source: string; phase: 'reserved' | 'writing' | 'sealed'; stdout: StreamState; stderr: StreamState; result?: ResultReference; issue?: string; unavailable?: boolean; sealed_at?: number; raw_expired?: boolean }
 export interface Held { version: 1; lease: OutputLease; created_at: number }
 export const emptyStream = (): StreamState => ({ base: 0, end: 0, committed_end: 0, segments: [] });
-export function cost(raw: number, result: number): number { const total = 2 * raw + 3 * result + FIXED; if (!Number.isSafeInteger(total)) throw new InventoryFault('节点输出预留超过安全整数'); return total; }
+export function cost(raw: number, result: number): number { const total = outputCost(raw, result); if (!Number.isSafeInteger(total)) throw new InventoryFault('节点输出预留超过安全整数'); return total; }
 export async function safeDir(path: string): Promise<void> { const found = await lstat(path); if (!found.isDirectory() || found.isSymbolicLink()) throw new InventoryFault('节点输出目录含符号链接或不是目录'); }
 export async function safeFile(path: string): Promise<void> { const found = await lstat(path); if (!found.isFile() || found.isSymbolicLink()) throw new InventoryFault('节点输出文件含符号链接或不是普通文件'); }
 export async function maybe(path: string): Promise<boolean> { try { await lstat(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; } }
