@@ -2,20 +2,22 @@
 // for Global Dispatch (`#/dispatch`) and Agent Worklines (`#/agents/:id/work`).
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronRight, Pin, Play, Sparkles, Square } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ConfirmDialog, V1ResizeHandle, V1StatusGlyph } from '../primitives';
-import { taskControls, taskElapsed } from '../task-presentation';
+import { taskActivity, useTimelineCopy } from '../timeline/timeline-copy';
+import { summarizeMembers, taskControls, taskElapsed } from '../task-presentation';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { V1TimelinePanel } from '../timeline/index';
 import { WorkOpenEmptyState, WorkRecentEmptyState } from './date-window';
 import type { useExecutionPipeline } from './execution-tasks';
 import { WorkInlineStream } from './inline-stream';
 import { ChildToggle, type useTaskHierarchy } from './task-hierarchy';
+import { EndedPageStatus } from './use-ended-tasks';
 import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
 import { useWorkCopy } from './work-copy';
 
@@ -214,7 +216,7 @@ export function ExecutionTaskRow(props: {
         </button>
 
         <ChildToggle task={task} hierarchy={hierarchy} />
-        <V1StatusGlyph state={task.summary?.dot ?? task.state} />
+        <V1StatusGlyph state={task.state} />
 
         <button
           type="button"
@@ -462,6 +464,17 @@ export function TaskQuickActionDialog({ state }: { state: ReturnType<typeof useT
   );
 }
 
+function ListTaskCount({ tasks }: { tasks: readonly Task[] }) {
+  const copy = useTimelineCopy();
+  const stats = useMemo(() => tasks.some(task => task.parent_id) ? summarizeMembers(tasks) : null, [tasks]);
+  if (!stats) return null;
+  return (
+    <div data-slot="list-task-count" className="flex-none border-b border-[var(--border-subtle)] px-4 py-1 text-xs tabular-nums">
+      {[copy('graph.ownerTasks', { count: stats.count }), taskActivity(copy, stats)].filter(Boolean).join(' · ')}
+    </div>
+  );
+}
+
 export function ExecutionViewBody(props: {
   scope: 'global' | 'agent';
   isPending: boolean;
@@ -483,13 +496,8 @@ export function ExecutionViewBody(props: {
 
   return (
     <>
-      {viewMode !== 'list' && history.enabled && history.query.error ? (
-        <div
-          role="alert"
-          className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
-        >
-          <span>{messageOf(history.query.error)}</span>
-        </div>
+      {viewMode !== 'list' && history.enabled && (history.query.isPending || history.query.error || history.query.hasNextPage) ? (
+        <div className="flex flex-none justify-center px-4 py-2"><EndedPageStatus history={history} /></div>
       ) : null}
       {win.invalidDates ? (
         <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p>
@@ -521,7 +529,7 @@ export function ExecutionViewBody(props: {
           onSelectTask={selectTimelineTask}
         />
       ) : (
-        props.renderList()
+        <><ListTaskCount tasks={visibleTasks} />{props.renderList()}</>
       )}
     </>
   );

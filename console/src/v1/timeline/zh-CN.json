@@ -1,5 +1,7 @@
 {
-  "graph.mergePrefix": "合入：",
+  "list.rootCount": "{count} 个顶层项",
+  "graph.batchVerify": "{count} 待核实",
+  "graph.batchHeld": "{count} 已停住",
   "graph.batchMergeTitle": "{count} 个合入子任务",
   "graph.batchTitle": "{count} 个子任务",
   "graph.batchCollapseMerge": "收起 {count} 个合入子任务",

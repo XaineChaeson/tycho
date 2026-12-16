@@ -98,7 +98,7 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
         return wait(copy('stage.queued'), copy('wait.slot'));
       }
       if (!reason && typeof recorded === 'string' && recorded.trim()) return wait(copy('stage.queued'), copy('wait.hidden'));
-      return wait(copy('stage.queued'), reason ?? copy('micro.queued'), reason ? 'waiting' : 'ended');
+      return { ...wait(copy('stage.queued'), reason ?? copy('micro.queued')), unblocked: !reason };
     }
     case 'held':
       if (heldNeedsOwner(task)) return wait(copy('wait.confirm'), publicWaitText(task.reason));
@@ -110,7 +110,8 @@ export function taskWait(task: Task, copy: WorkCopyFn, now: number): TaskMicroPr
     case 'needs_verification': {
       const lost = task.lost;
       const at = wakeInstant(lost?.eligible_at);
-      if (!lost || lost.unverifiable || lost.missing_login || at === null || lost.stopping) {
+      if (lost?.cause === 'unconfirmed') return wait(copy('wait.unconfirmed'), copy('wait.verifying'));
+      if (lost?.cause === 'unverified' || !lost || lost.unverifiable || lost.missing_login || at === null || lost.stopping) {
         return wait(copy('branch.needs_verification'), copy('wait.verifying'));
       }
       return wait(copy('wait.unreachable'), at > now ? copy('wait.resumeAfter', { time: localTime(at) })

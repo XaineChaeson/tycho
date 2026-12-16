@@ -7,13 +7,12 @@ import { isTerminalTaskState, taskRecencyMs } from '@shared/task-semantics.ts';
 import { PAGE, tasksQuery } from '@/lib/queries';
 import type { Task } from '@/lib/types';
 import { useStableTasks } from '../dispatch/use-stable-tasks';
-import { parseReviewedTaskId, taskGroup, taskGroupOrder } from '../task-presentation';
-import { executionView, type ExecutionView } from '../timeline/view-switch';
+import { parseReviewedTaskId, taskGroup, taskGroupOrder, taskMachine } from '../task-presentation';
+import { executionView } from '../timeline/view-switch';
 import {
   applyWorkScopeParams,
   dateWindow,
   inWorkScope,
-  withOpenCausalAncestors,
   type DateWindowState,
   type WorkScopePreset,
 } from './date-window';
@@ -56,8 +55,8 @@ export function extractTaskFact(task: Task): TaskFact {
     needsOwnerAttention: group === 'attention',
     reviewedTaskId: parseReviewedTaskId(task),
     executor: task.assignment?.executor ?? task.latest_run?.executor ?? '',
-    machine: task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? '',
-    loginId: task.latest_run?.login_id ?? task.login_id ?? null,
+    machine: taskMachine(task),
+    loginId: task.latest_run?.login_id ?? task.assignment?.login_id ?? task.login_id ?? null,
   };
 }
 
@@ -84,7 +83,15 @@ export function buildTaskFactIndex(
       if (only !== undefined ? item.project_id !== only : Boolean(exclude && item.project_id && exclude.has(item.project_id))) {
         continue;
       }
-      if (byId.has(item.id)) continue;
+      const existing = byId.get(item.id);
+      if (existing) {
+        // Older top listings can omit the immutable review binding. Never merge mutable state.
+        if (existing.task.project_id === item.project_id && existing.task.review_of_json === undefined && item.review_of_json) {
+          existing.task = { ...existing.task, review_of_json: item.review_of_json };
+          existing.reviewedTaskId = parseReviewedTaskId(existing.task);
+        }
+        continue;
+      }
       const fact = extractTaskFact(item);
       byId.set(item.id, fact);
       facts.push(fact);
@@ -146,12 +153,22 @@ export function summarizeTaskFacts(sources: readonly (readonly TaskFact[])[]) {
   const executors = new Set<string>();
   const machines = new Set<string>();
 
+  const seen = new Set<string>();
+  const occupied = new Set<string>();
   for (const list of sources) {
     for (const fact of list) {
+      if (seen.has(fact.task.id)) continue;
+      seen.add(fact.task.id);
       const state = fact.task.state;
+      const run = fact.task.run_spans?.at(-1) ?? fact.task.latest_run;
+      const active = (state === 'running' || state === 'stopping' || state === 'needs_verification')
+        && run?.state !== 'ended';
+      if (active && fact.loginId && !occupied.has(run?.id ?? fact.task.id)) {
+        occupied.add(run?.id ?? fact.task.id);
+        activeRunsByLogin.set(fact.loginId, (activeRunsByLogin.get(fact.loginId) ?? 0) + 1);
+      }
       if (state === 'running') {
         running += 1;
-        if (fact.loginId) activeRunsByLogin.set(fact.loginId, (activeRunsByLogin.get(fact.loginId) ?? 0) + 1);
       } else if (state === 'queued') queued += 1;
       else if (state === 'waiting_timer') scheduled += 1;
       else if (state === 'needs_verification') needsVerification += 1;
@@ -200,12 +217,10 @@ export function orderTasksByGroup(tasks: readonly Task[], factById?: ReadonlyMap
 
 export function shouldLoadEndedTasks(
   win: Pick<DateWindowState, 'scope' | 'invalidDates'>,
-  viewMode: ExecutionView,
   allowEnded: boolean,
-  hasNarrowFilter: boolean,
 ): boolean {
   if (win.invalidDates || !allowEnded) return false;
-  return win.scope === 'all' || win.scope === 'custom' || (win.scope === '48h' && (viewMode !== 'graph' || hasNarrowFilter));
+  return win.scope === 'all' || win.scope === 'custom' || win.scope === '48h';
 }
 
 export function useExecutionPipeline(cfg: {
@@ -221,7 +236,7 @@ export function useExecutionPipeline(cfg: {
   onlyProjectId?: string;
   scopeProjectId?: string;
   bucketByProject?: boolean;
-  ended: { project: string; lead: string; allowEnded: boolean; hasNarrowFilter: boolean };
+  ended: { project: string; lead: string; allowEnded: boolean };
   knownSubLeads?: boolean;
   memberFilter?: string;
   filterPredicate?: (fact: TaskFact) => boolean;
@@ -236,7 +251,7 @@ export function useExecutionPipeline(cfg: {
   const viewMode = executionView(params.get('view'));
   const selectedTaskId = params.get('task') || null;
   const searchText = params.get('q') ?? '';
-  const endedEnabled = !baseRevoked && shouldLoadEndedTasks(win, viewMode, cfg.ended.allowEnded, cfg.ended.hasNarrowFilter);
+  const endedEnabled = !baseRevoked && shouldLoadEndedTasks(win, cfg.ended.allowEnded);
   const history = useEndedTasks(
     cfg.ended.project,
     cfg.ended.lead,
@@ -268,7 +283,7 @@ export function useExecutionPipeline(cfg: {
     () => (cfg.scopeProjectId ? (baseIndex.byProject.get(cfg.scopeProjectId) ?? EMPTY_FACTS) : baseIndex.facts),
     [baseIndex, cfg.scopeProjectId],
   );
-  const historyTasks = baseRevoked ? EMPTY_TASKS : history.tasks;
+  const historyTasks = baseRevoked || !endedEnabled || history.revoked ? EMPTY_TASKS : history.tasks;
   const { scopedFacts: projectFacts, allExtras } = useMemo(
     () => mergeHistoryFacts(baseScoped, baseIndex.byId, historyTasks, {
       excludeProjects: cfg.excludeProjects,
@@ -279,9 +294,9 @@ export function useExecutionPipeline(cfg: {
   const hasSubLeads = Boolean(cfg.knownSubLeads || baseIndex.hasLead || allExtras.some((f) => Boolean(f.task.lead_id)));
   const hasRunning = baseIndex.hasRunning || allExtras.some((f) => f.task.state === 'running');
   const scopedFacts = useMemo(() => {
-    if (!cfg.memberFilter || cfg.memberFilter === 'all' || !hasSubLeads) return projectFacts;
+    if (!cfg.memberFilter || cfg.memberFilter === 'all') return projectFacts;
     return projectFacts.filter((f) => (cfg.memberFilter === 'root' ? !f.task.lead_id : f.task.lead_id === cfg.memberFilter));
-  }, [projectFacts, cfg.memberFilter, hasSubLeads]);
+  }, [projectFacts, cfg.memberFilter]);
   const factById = useMemo(() => {
     if (allExtras.length === 0) return baseIndex.byId;
     const map = new Map(baseIndex.byId);
@@ -302,13 +317,7 @@ export function useExecutionPipeline(cfg: {
     viewMode === 'list',
     history.appendedIds,
   );
-  // Gate view-specific projections to the active view so switching or filtering never pays
-  // for hidden graph ancestor walks or hidden list re-bucketing.
-  const graphTasks = useMemo(() => {
-    if (viewMode !== 'graph') return EMPTY_TASKS;
-    if (win.scope !== 'open') return stable.visibleTasks;
-    return withOpenCausalAncestors(stable.visibleTasks, scopedFacts.map((f) => f.task), factById);
-  }, [viewMode, win.scope, stable.visibleTasks, scopedFacts, factById]);
+  const graphTasks = stable.visibleTasks;
   const listTasks = useMemo(() => {
     if (viewMode !== 'list') return EMPTY_TASKS;
     return cfg.groupListTasks ? orderTasksByGroup(stable.visibleTasks, factById) : stable.visibleTasks;
@@ -347,7 +356,7 @@ export function useExecutionPipeline(cfg: {
     stable,
     graphTasks,
     listTasks,
-    complete: !baseRevoked && !cfg.hasBaseError && (!history.enabled || (history.query.isSuccess && !history.query.isFetching)),
-    selectedTaskSummary: baseRevoked || !selectedTaskId ? undefined : factById.get(selectedTaskId)?.task,
+    complete: !baseRevoked && !cfg.hasBaseError && (!history.enabled || (history.query.isSuccess && !history.query.isFetching && !history.query.hasNextPage)),
+    selectedTaskSummary: baseRevoked || !selectedTaskId ? undefined : stable.visibleTasks.find(task => task.id === selectedTaskId),
   };
 }

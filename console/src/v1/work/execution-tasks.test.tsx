@@ -17,7 +17,7 @@ import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { activeAxis } from '../timeline/active-axis';
 import { dispatchForest, relatedNodes } from '../timeline/dispatch-forest';
 import { buildTraceLineageIndex, orderTraceLanes, traceLanes, traceLineage, traceLineageFromIndex } from '../timeline/trace-lanes';
-import { countRecentEnded48h, dateWindow, inWorkScope, withOpenCausalAncestors } from './date-window';
+import { countRecentEnded48h, dateWindow, inWorkScope } from './date-window';
 import {
   buildTaskFactIndex,
   isAccessRevokedError,
@@ -125,7 +125,7 @@ function baselineGlobalPipeline(
     if (opts.statusFilter === 'verify' && task.state !== 'needs_verification') return false;
     const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
     if (opts.executorFilter && ex !== opts.executorFilter) return false;
-    const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? '';
+    const mach = task.state === 'queued' ? task.machine_id ?? '' : task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? '';
     if (opts.machineFilter && mach !== opts.machineFilter) return false;
     if (kw) {
       const agentName = task.project_id ? (agentById.get(task.project_id)?.name ?? '') : '';
@@ -134,7 +134,7 @@ function baselineGlobalPipeline(
     }
     return true;
   });
-  const graphTasks = win.scope === 'open' ? withOpenCausalAncestors(filtered, scopedPool) : filtered;
+  const graphTasks = filtered;
   const listTasks = taskGroupOrder.flatMap((g) => filtered.filter((t) => taskGroup(t) === g));
   const counts = {
     running: allTasks.filter((t) => t.state === 'running').length,
@@ -158,7 +158,7 @@ test('changing only the view or inspector reuses the scoped snapshot, changing t
   const { result, rerender } = renderHook(({ search, rows }) => useExecutionPipeline({
     params: new URLSearchParams(search), setParams: vi.fn(), hasListing: true, hasBaseError: false,
     baseSources: [rows], filterKeySuffix: '', filterPredicate, groupListTasks: true,
-    ended: { project: '', lead: '', allowEnded: false, hasNarrowFilter: false },
+    ended: { project: '', lead: '', allowEnded: false },
   }), {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
     initialProps: { search: 'view=timeline', rows: tasks },
@@ -245,6 +245,7 @@ describe('same-tree baseline vs candidate equivalence across all 3 dispatch view
       project_id: 'p2',
       title: '同名任务',
       state: 'queued',
+      machine_id: 'dm-01',
       updated_at: sameTs,
       assignment: { tier: 'light', login_id: 'l-gemini', login_name: 'Gemini', executor: 'gemini', machine_name: 'dm-01', placed_by: 'order', is_live: true },
     });
@@ -321,7 +322,7 @@ describe('same-tree baseline vs candidate equivalence across all 3 dispatch view
       const { filteredTasks, recentEnded48hCount } = selectScopedTasks(scopedFacts, win, pred);
       const factById = new Map(baseIndex.byId);
       for (const f of allExtras) factById.set(f.task.id, f);
-      const graphTasks = win.scope === 'open' ? withOpenCausalAncestors(filteredTasks, scopedFacts.map(f => f.task), factById) : filteredTasks;
+      const graphTasks = filteredTasks;
       const listTasks = orderTasksByGroup(filteredTasks, factById);
 
       expect(filteredTasks.map(t => t.id)).toEqual(base.filtered.map(t => t.id));
@@ -541,6 +542,26 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
     const empty = await screen.findByText('当前无未关闭线程');
     expect(empty).toBeVisible();
     expect(reads.filter(p => p.startsWith('/api/tasks/ended'))).toHaveLength(0);
+  });
+
+  test.each(['agents/p1/work', 'dispatch'])('list in %s keeps folded descendants in the matched total and activity', async path => {
+    const root = makeTask('root', { state: 'done' });
+    const children = Array.from({ length: 8 }, (_, i) => makeTask('child' + i, { state: 'done', parent_id: root.id }));
+    children.push(makeTask('grand', { state: 'needs_verification', parent_id: 'child0' }));
+    const { user } = open('#/v1/' + path + '?view=list&window=all', (call) => {
+      if (call.path === '/api/projects') return { projects: agents };
+      if (call.path === '/api/projects/p1/team') return { leads: [] };
+      if (call.path === '/api/tasks?top=1') return { tasks: [root], children };
+      if (call.path.startsWith('/api/tasks/ended')) return { works: [], children: [], next: null };
+      return undefined;
+    });
+    const expand = await screen.findByRole('button', { name: '展开子任务 · 任务 root' });
+    const summary = () => expect(document.querySelector('[data-slot="list-task-count"]')).toHaveTextContent('10 项任务 · 1 待核实');
+    summary();
+    await user.click(expand);
+    await user.click(await screen.findByRole('button', { name: '展开子任务 · 任务 child0' }));
+    expect(screen.getByText('任务 grand')).toBeVisible();
+    summary();
   });
 
   test('virtualizes >50 rows on Agent Worklines list and Swimlanes without breaking section counts or view switches', async () => {

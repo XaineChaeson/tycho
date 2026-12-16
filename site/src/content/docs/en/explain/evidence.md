@@ -19,6 +19,8 @@ All imports selected through `file_ids` must pass verification before the worker
 
 ## Follow the review edge
 
+Graph, Swimlanes and List count each task ID once. A tree summary describes the whole branch. Each row shows its own task’s state. Counts follow the current owner, while links between tasks follow recorded parent and review relationships. Process exit and receipt outcome are separate facts for each round.
+
 Open the report and registered artifacts. An independent reviewer receives a frozen artifact and task revision on a different executor. Follow its review edge to the source task and check the verdict. Diagnostic output and partial live text have their own entries.
 
 <span id="step-recovery"></span>

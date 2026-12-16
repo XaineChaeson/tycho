@@ -1,5 +1,7 @@
 {
-  "graph.mergePrefix": "Merge:",
+  "list.rootCount": "{count} top-level",
+  "graph.batchVerify": "{count} to verify",
+  "graph.batchHeld": "{count} on hold",
   "graph.batchMergeTitle": "{count} merge subtasks",
   "graph.batchTitle": "{count} subtasks",
   "graph.batchCollapseMerge": "Collapse {count} merge subtasks",

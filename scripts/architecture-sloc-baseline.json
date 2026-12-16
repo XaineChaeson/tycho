@@ -16,7 +16,7 @@
   "service/ledger-policy.ts": 1112,
   "service/ledger.ts": 8484,
   "service/main.ts": 1846,
-  "service/messages.ts": 1144,
+  "service/messages.ts": 1125,
   "service/nodes.ts": 1235,
   "service/pushes.ts": 987,
   "service/router-gemini.ts": 819,

@@ -5,17 +5,13 @@ export type Interval = { start: number; end: number };
 type Tone = 'running' | 'waiting' | 'failed' | 'success' | 'review' | 'ended';
 export type Segment = Interval & { phase: Phase; tone: Tone; retry?: boolean; run: TaskRunSpan | Run; round: number };
 
+import { roundStatus } from '../work/round-status';
+
 function executionTone(run: TaskRunSpan | Run): Tone {
-  if (run.state === 'running' || run.state === 'stopping') return 'running';
-  switch (run.exit_kind) {
-    case 'completed': return 'success';
-    case 'interrupted':
-    case 'quota': return 'waiting';
-    case 'lost':
-    case 'failed':
-    case 'auth': return 'failed';
-    default: return 'ended';
-  }
+  const status = roundStatus(run);
+  if (status === 'done') return 'success';
+  if (status === 'interrupted' || run.exit_kind === 'quota') return 'waiting';
+  return status;
 }
 
 export function runSegments(task: Task, now: number): Segment[] {
@@ -24,14 +20,14 @@ export function runSegments(task: Task, now: number): Segment[] {
   runs.forEach((run, i) => {
     const created = Date.parse(run.created_at);
     const started = Date.parse(run.started_at ?? '');
-    const end = run.ended_at ? Date.parse(run.ended_at) : run.state !== 'ended' ? now : NaN;
+    const end = run.ended_at ? Date.parse(run.ended_at) : run.state !== 'ended' && run.state !== 'unknown' ? now : NaN;
     const waitEnd = Number.isFinite(started) ? started : end;
     if (waitEnd > created) result.push({ phase:'queue', tone:'waiting', start:created, end:waitEnd, run, round:i+1 });
     if (end >= started) {
       const previous = runs[i-1]?.exit_kind;
       const retry = Boolean(previous && previous !== 'completed');
       const phase = task.review_of_json ? 'review' : retry ? 'retry' : 'run';
-      result.push({ phase, tone:phase === 'review' ? 'review' : executionTone(run), retry, start:started, end, run, round:i+1 });
+      result.push({ phase, tone:phase === 'review' && roundStatus(run) !== 'waiting' && roundStatus(run) !== 'failed' ? 'review' : executionTone(run), retry, start:started, end, run, round:i+1 });
     }
   });
   return result;

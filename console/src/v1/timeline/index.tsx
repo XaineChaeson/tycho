@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { exitKindLabel, runStateLabel, taskStateLabel } from '@shared/labels.ts';
-import { toneOf } from '@/components/bits';
+import { roundStatus } from '../work/round-status';
+import { useWorkCopy } from '../work/work-copy';
+import { deriveTaskMicroProjection } from '../work/thread-lifecycle';
 import { useI18n } from '@/lib/i18n';
 import { formatDurationCompact, isBareUlid, V1Empty, V1StatusGlyph } from '../primitives';
 import { taskExecutionLabel } from '../task-presentation';
@@ -50,6 +51,7 @@ export function V1TimelinePanel({
   toMs,
 }: ExecutionPanelProps & { fromMs?: number; toMs?: number }) {
   const { t, locale } = useI18n();
+  const workCopy = useWorkCopy();
   const copy = useTimelineCopy();
   const [now, setNow] = useState(Date.now);
   const [hours, setHours] = useState<number | null>(null);
@@ -119,6 +121,8 @@ export function V1TimelinePanel({
       }
     }
 
+    if (!Number.isFinite(end)) end = toMs ?? now;
+    if (!Number.isFinite(start) || start > end) start = fromMs ?? end - HOUR;
     const inWindow = (span: Interval) => span.end >= start && span.start <= end;
     const visible = all
       .map(lane => ({
@@ -126,7 +130,7 @@ export function V1TimelinePanel({
         spans: lane.spans.filter(inWindow),
         bracket: lane.bracket && inWindow(lane.bracket) ? lane.bracket : null,
       }))
-      .filter(lane => lane.spans.length || lane.bracket);
+      .filter(lane => lane.spans.length || lane.bracket || !lane.extent);
     const lanes = orderTraceLanes(visible);
     return {
       lanes,
@@ -202,7 +206,8 @@ export function V1TimelinePanel({
   }
 
   function renderLaneRow({ task, spans, bracket, elapsedMs, sequence, displayDepth, parentStartMs }: (typeof lanes)[number]) {
-    const rowTone = task.review_of_json ? 'review' : toneOf(task.summary?.dot ?? task.state);
+    const micro = deriveTaskMicroProjection(task, workCopy, now);
+    const rowTone = micro.tone;
     const metadata = [scope === 'global' && agentById.get(task.project_id ?? '')?.name, taskExecutionLabel(task)].filter(Boolean).join(' · ');
     const rounds = roundsOf(spans);
     const isRelated = Boolean(lineage && lineage.has(task.id));
@@ -260,7 +265,7 @@ export function V1TimelinePanel({
               {metadata && <span className="min-w-0 truncate" title={metadata}>{metadata}</span>}
               {metadata && <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>}
               <span className="lane-state-label flex-none font-medium">
-                {taskStateLabel(task.state, locale)}
+                {micro.stage}
               </span>
               {rounds.length > 1 && (
                 <>
@@ -278,7 +283,7 @@ export function V1TimelinePanel({
             </span>
           )}
           {sequence !== null && <span className="trace-order">#{sequence}</span>}
-          <V1StatusGlyph state={task.summary?.dot ?? task.state} className="lane-glyph size-3.5 shrink-0" />
+          <V1StatusGlyph state={task.state} className="lane-glyph size-3.5 shrink-0" />
         </button>
 
         <div className="track lane-track relative h-9">
@@ -325,7 +330,7 @@ export function V1TimelinePanel({
             });
             const baseText = [
               ...descriptions,
-              run.exit_kind ? exitKindLabel(run.exit_kind, locale) : runStateLabel(run.state, locale),
+              workCopy(`round.status.${roundStatus(run)}`),
               t('w3b.work.round') + ' ' + round,
               run.login_name && !isBareUlid(run.login_name) && run.login_name,
               run.host && !isBareUlid(run.host) && run.host,

@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { isBareUlid, V1Badge, V1Button, V1Empty, V1SectionLabel } from '../primitives.tsx';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
+import { useTimelineCopy } from '../timeline/timeline-copy';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { PhaseLegend } from '../timeline/index.tsx';
 import { ViewSwitch } from '../timeline/view-switch';
@@ -54,6 +55,7 @@ const EMPTY_TASKS: readonly Task[] = [];
 export default function V1AgentWorkPage() {
   const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
   const { t } = useI18n();
+  const timelineCopy = useTimelineCopy();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -99,7 +101,7 @@ export default function V1AgentWorkPage() {
     if (!kw) return undefined;
     return (fact: TaskFact): boolean => {
       const { task } = fact;
-      const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
+      const mach = fact.machine;
       return `${task.id} ${task.title} ${fact.executor} ${mach} ${task.lead_name ?? ''}`.toLowerCase().includes(kw);
     };
   }, [trimmedSearch]);
@@ -117,7 +119,6 @@ export default function V1AgentWorkPage() {
       project: agentId,
       lead: memberFilter === 'all' ? '' : memberFilter,
       allowEnded: true,
-      hasNarrowFilter: Boolean(trimmedSearch) || memberFilter !== 'all',
     },
     knownSubLeads: workspaceHasLeads || liveLeads.length > 0,
     memberFilter,
@@ -300,7 +301,7 @@ export default function V1AgentWorkPage() {
             <WorkScopeSwitch value={activePreset} onChange={selectScope} />
             <Sheet>
               <SheetTrigger asChild>
-                <V1Button size="xs" variant="ghost" aria-label={t('v1.dispatch.filterToggle')}>
+                <V1Button size="xs" variant="ghost" className="max-sm:min-h-10 pointer-coarse:min-h-10" aria-label={t('v1.dispatch.filterToggle')}>
                   <SlidersHorizontal className="size-3.5" aria-hidden="true" />
                   <span>{t('v1.dispatch.filterToggle')}</span>
                   {activeFilterCount > 0 ? (
@@ -429,7 +430,9 @@ export default function V1AgentWorkPage() {
                   <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
                     <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
                       <V1SectionLabel>{label}</V1SectionLabel>
-                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{count}</span>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                        {hierarchy.children.size ? timelineCopy('list.rootCount', { count }) : count}
+                      </span>
                     </div>
                     <VirtualFlowRows
                       items={rows}

@@ -381,7 +381,7 @@ export function createTaskViews(options: TaskViewOptions) {
       model: latestRun ? (batch?.models ?? ledger.runModelsOf([latestRun.id])).get(latestRun.id) ?? null : null,
       machine_name: machineName,
       placed_by: placedBy,
-      is_live: task.state === 'running' || task.state === 'queued',
+      is_live: task.state === 'running' || task.state === 'stopping' || (task.state === 'queued' && !latestRun),
     };
   }
 
@@ -524,11 +524,14 @@ export function createTaskViews(options: TaskViewOptions) {
     }
     if (task.state === 'queued') return waiting ? { ...shown, waiting } : shown;
     const run = batch?.activeRuns ? batch.activeRuns.get(task.id) : ledger.listActiveRunsMeta().find((active) => active.task_id === task.id);
-    const since = run && (unreachableSince(run) ?? unconfirmedSince(run));
+    const unreachable = run && unreachableSince(run);
+    const unconfirmed = run && unconfirmedSince(run);
+    const since = unreachable ?? unconfirmed;
     return {
       ...shown,
       lost: {
         since: since ?? null,
+        cause: unreachable ? 'unreachable' : unconfirmed ? 'unconfirmed' : 'unverified',
         eligible_at: since ? new Date(Date.parse(since) + options.lostGraceMs()).toISOString() : null,
         stopping: run !== undefined && unknownFrom(run) === 'stopping',
         blocked: continuationBlock(task.id, waiting !== null),

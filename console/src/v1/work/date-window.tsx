@@ -5,7 +5,6 @@ import type { Task } from '@/lib/types';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { V1Button, V1Empty } from '../primitives';
-import { parseReviewedTaskId } from '../task-presentation';
 import { useWorkCopy } from './work-copy';
 
 export type WorkScopePreset = 'open' | '48h' | 'all';
@@ -128,46 +127,6 @@ export function countRecentEnded48h(tasks: readonly Task[], recentCutoffMs: numb
   return count;
 }
 
-// Keep direct closed ancestor chains for open child/review tasks in the dispatch graph
-// without pulling in unrelated historical siblings.
-export function withOpenCausalAncestors(
-  openTasks: readonly Task[],
-  pool: readonly Task[],
-  reviewedById?: ReadonlyMap<string, { reviewedTaskId: string | null }>,
-): Task[] {
-  if (openTasks.length === 0) return [];
-  const byId = new Map<string, Task>(pool.map(task => [task.id, task]));
-  const included = new Set<string>(openTasks.map(task => task.id));
-  const queue = [...openTasks];
-
-  while (queue.length > 0) {
-    const current = queue.pop()!;
-    const reviewed = reviewedById ? (reviewedById.get(current.id)?.reviewedTaskId ?? parseReviewedTaskId(current)) : parseReviewedTaskId(current);
-    for (const upId of [current.parent_id, reviewed]) {
-      if (!upId || included.has(upId)) continue;
-      const ancestor = byId.get(upId);
-      if (!ancestor) continue;
-      included.add(ancestor.id);
-      queue.push(ancestor);
-    }
-  }
-
-  if (included.size === openTasks.length) return [...openTasks];
-  const ordered: Task[] = [];
-  const seen = new Set<string>();
-  for (const task of pool) {
-    if (!included.has(task.id) || seen.has(task.id)) continue;
-    seen.add(task.id);
-    ordered.push(task);
-  }
-  for (const task of openTasks) {
-    if (seen.has(task.id)) continue;
-    seen.add(task.id);
-    ordered.push(task);
-  }
-  return ordered;
-}
-
 function moveGroupFocus(event: KeyboardEvent<HTMLDivElement>): void {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -217,7 +176,7 @@ export function WorkScopeSwitch({
           aria-pressed={value === id}
           onClick={() => onChange(id)}
           className={cn(
-            'inline-flex min-h-7 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] px-2 text-xs whitespace-nowrap text-[var(--fg-secondary)] transition-[background-color,color,box-shadow] duration-[75ms]',
+            'inline-flex min-h-7 max-sm:min-h-10 pointer-coarse:min-h-10 pointer-coarse:min-w-10 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] px-2 text-xs whitespace-nowrap text-[var(--fg-secondary)] transition-[background-color,color,box-shadow] duration-[75ms]',
             'hover:text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]',
             'aria-pressed:bg-[var(--surface-primary)] aria-pressed:font-semibold aria-pressed:text-[var(--fg-primary)] aria-pressed:shadow-[0_1px_2px_var(--shadow)]',
             fullWidth && 'flex-1',

@@ -789,13 +789,20 @@ export default function activateDemo(INITIAL, locale) {
       }
       if (pathWithQuery.endsWith('/raw') && typeof db[pathWithQuery] === 'string') return new Response(db[pathWithQuery]);
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
-      if (parsed.pathname === '/api/tasks/ended' && parsed.searchParams.has('q')) {
+      if (parsed.pathname === '/api/tasks/ended' && ['q', 'from', 'to'].some(key => parsed.searchParams.has(key))) {
         const scope = new URLSearchParams(parsed.searchParams);
-        const words = scope.get('q').trim().toLowerCase();
+        const words = (scope.get('q') || '').trim().toLowerCase();
+        const from = Date.parse(scope.get('from'));
+        const to = Date.parse(scope.get('to'));
+        scope.delete('from');
+        scope.delete('to');
         scope.delete('q');
         const page = db[parsed.pathname + '?' + scope];
         if (!page || page.next) return jsonRes({ error: 'History unavailable for this offline filter' }, 404);
-        const works = page.works.filter(task => task.title.toLowerCase().includes(words) || task.id.toLowerCase() === words);
+        const works = page.works.filter(task => {
+          const time = Date.parse(task.summary?.ended_at || task.updated_at);
+          return !(time < from || time >= to) && (task.title.toLowerCase().includes(words) || task.id.toLowerCase() === words);
+        });
         const parents = new Map(page.children.map(task => [task.id, task.parent_id]));
         const matched = new Set(works.map(task => task.id));
         const children = page.children.filter(task => {

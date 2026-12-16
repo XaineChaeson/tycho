@@ -300,6 +300,7 @@ export interface Receipt {
 }
 
 export interface TaskRunSpan {
+  receipt_status?: string | null;
   id: string;
   created_at: string;
   started_at: string | null;
@@ -357,6 +358,7 @@ export interface Task extends TaskSourceView {
   tier?: string | null;
   review_of_json?: string | null;
   landing_json?: string | null;
+  is_landing?: number;
   independent_review?: boolean | 0 | 1;
   review_focus?: string | null;
   owner_accept_required?: 0 | 1;

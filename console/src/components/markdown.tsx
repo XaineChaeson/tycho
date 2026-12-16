@@ -68,7 +68,7 @@ function InlineTaskPill({ task }: { task: Task }) {
   const className = 'mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/80 px-2 py-0.5 align-baseline text-xs leading-4 font-medium text-foreground no-underline transition-colors duration-100 hover:border-brand-border hover:bg-brand-soft/60 hover:text-brand-foreground';
   const body = (
     <>
-      <StatusDot state={task.summary?.dot ?? task.state} className="size-3" />
+      <StatusDot state={task.state} className="size-3" />
       <span className="truncate">{label}</span>
     </>
   );

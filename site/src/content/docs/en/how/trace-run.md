@@ -62,7 +62,11 @@ Changing the model keeps your draft in the current topic. If another tab switche
 
 ## Follow the edges
 
-Choose the dispatch graph, then select the build task. Each root and multi-child parent stays vertically centered across its subtree with symmetrical upward and downward branches, and shorter graphs center within the canvas. Graph, Swimlanes, and List share one task-fact, scope, filter, and ordering pipeline and default to **Open** (non-closed) threads, with virtualized list and large swimlane rows keeping project switches and filtering responsive while preserving each view’s native order and counts; a centered empty state shows the last-48h completion count and a one-click jump when nothing is open, and the top-bar **Open | Last 48h | All** switcher (synced with Filters) opens recent completions or footer pagination under List view. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
+Choose **Open** in Dispatch or Threads. If a chain has an abandoned task, a completed child and a blocked grandchild, all three views count just the grandchild. Clear search or member filters and select **Last 48h** or **All** to trace upstream tasks. Use **Load more** for additional history. Review links follow recorded bindings. A handoff changes who owns the task and preserves its parent link.
+
+Eight or more direct children form a collapsed group. If all eight finish while one grandchild still needs verification, the summary flags it. An owner responsible for the entire branch has ten tasks before and after expansion. The list total includes collapsed tasks. Section headings count top-level rows separately. Open details for each round’s login, executor and machine. A queued target can differ from the previous machine.
+
+A normal exit can mean the worker is waiting for a timer. Unverified intervals do not add to confirmed running time.
 
 <span id="step-timeline"></span>
 

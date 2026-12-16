@@ -8,7 +8,6 @@ import {
   DEFAULT_WINDOW_HOURS,
   inDateWindow,
   inWorkScope,
-  withOpenCausalAncestors,
 } from './date-window';
 import zh from './zh-CN.json';
 import en from './en.json';
@@ -127,28 +126,6 @@ describe('dateWindow unified open / 48h / all / custom scope', () => {
 
     // Without keepActive (explicit date filter), running tasks outside the explicit range are excluded.
     expect(inDateWindow(running, recentWin.dateStart, recentWin.dateEnd)).toBe(false);
-  });
-
-  it('attaches closed direct parent for an open child in graph mode without pulling in unrelated closed siblings', () => {
-    const closedParent = makeTask('p-closed', 'done', 5, now);
-    const closedSiblingA = makeTask('s-done-1', 'done', 4, now, { parent_id: 'p-closed' });
-    const closedSiblingB = makeTask('s-abandoned', 'abandoned', 3, now, { parent_id: 'p-closed' });
-    const openChild = makeTask('c-open', 'running', 1, now, { parent_id: 'p-closed' });
-    const unrelatedDone = makeTask('u-done', 'done', 2, now);
-
-    const pool = [closedParent, closedSiblingA, closedSiblingB, openChild, unrelatedDone];
-    const bridged = withOpenCausalAncestors([openChild], pool);
-    expect(bridged.map(t => t.id)).toEqual(['p-closed', 'c-open']);
-
-    // When all open tasks already have open parents (or no parent), zero closed tasks are added.
-    const openParent = makeTask('p-open', 'running', 2, now);
-    const openSub = makeTask('c-open-2', 'queued', 1, now, { parent_id: 'p-open' });
-    const closedSubOfOpen = makeTask('c-done-2', 'done', 1.5, now, { parent_id: 'p-open' });
-    expect(withOpenCausalAncestors([openParent, openSub], [openParent, openSub, closedSubOfOpen]).map(t => t.id)).toEqual([
-      'p-open',
-      'c-open-2',
-    ]);
-    expect(withOpenCausalAncestors([], pool)).toEqual([]);
   });
 
   it('keeps work scope & window copy keys matched across zh-CN and en', () => {

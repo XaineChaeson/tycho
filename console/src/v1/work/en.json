@@ -101,6 +101,7 @@
   "wait.reply": "Awaiting a reply",
   "wait.unknownOwner": "Reviewer unconfirmed",
   "wait.verifying": "System verifying",
+  "wait.unconfirmed": "Start unconfirmed",
   "wait.unreachable": "Machine unreachable",
   "wait.noMachine": "Waiting for an available machine",
   "wait.resumeAfter": "System may resume from {time}",
