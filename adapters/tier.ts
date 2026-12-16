@@ -1,5 +1,5 @@
 import { valueLines } from '../shared/tier-form.ts';
-import type { TierForm, TierValues } from '../shared/tier-form.ts';
+import type { TierForm, TierSpeedSettings, TierValues } from '../shared/tier-form.ts';
 import type { TierId } from '../shared/tiers.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 
@@ -35,6 +35,20 @@ export function codexSettings(text: string): { key: string; value: string }[] {
     const equal = line.indexOf('=');
     return equal <= 0 || line.slice(0, equal).trim() === '' ? [] : [{ key: line.slice(0, equal), value: line.slice(equal + 1) }];
   });
+}
+
+// Only project literal settings. A later unrecognised value must mask an earlier one.
+export function codexSpeedSettings(text: string): TierSpeedSettings | undefined {
+  const settings = new Map(codexSettings(text).map(({ key, value }) => [key.trim(), value.trim()]));
+  const speed: TierSpeedSettings = {};
+  const value = settings.get('service_tier')?.replace(/^(['"])([a-z]+)\1$/, '$2');
+  if (value === 'default' || value === 'priority' || value === 'fast' || value === 'ultrafast' || value === 'flex')
+    speed.service_tier = value;
+  for (const key of ['features.fast_mode', 'features.ultrafast_mode'] as const) {
+    const flag = settings.get(key);
+    if (flag === 'true' || flag === 'false') speed[key] = flag === 'true';
+  }
+  return Object.keys(speed).length ? speed : undefined;
 }
 
 // The tiers a machine's own login starts with, as its adapter declares them: its own form

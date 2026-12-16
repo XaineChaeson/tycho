@@ -3,7 +3,7 @@ import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 // Offline self-explaining Run diagnostics bundle builder.
 // Pure aggregation over ledger rows, trace, normalized display events and stderr slices:
 // never mutates state, never leaks secrets, and honestly reports incomplete coverage.
-import { ADAPTERS } from '../adapters/all.ts';
+import { registeredAdapter } from '../adapters/access.ts';
 import type { NormalizedEvent, Tier } from '../adapters/types.ts';
 import { HIDDEN_TEXT } from '../runner/redact.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
@@ -421,17 +421,13 @@ function executorOfSnapshot(raw: Record<string, unknown> | null): string | undef
   return undefined;
 }
 
-function tierModelOfSnapshot(raw: Record<string, unknown> | null, executor: string | undefined): string | null {
-  if (raw === null) return null;
-  const explicit = nonEmptyString(raw.tier_model);
-  if (explicit) return explicit;
-  const tierValue = raw.tier_value as Tier | undefined;
-  if (!executor || !tierValue || tierValue.kind !== 'content' || typeof tierValue.text !== 'string') {
-    return null;
-  }
-  const parsed = ADAPTERS[executor]?.tierForm?.parse(tierValue.text);
-  const model = nonEmptyString(parsed?.model);
-  return model ?? null;
+function tierEvidence(raw: Record<string, unknown> | null, executor: string | undefined) {
+  const tier = raw?.tier_value as Tier | undefined;
+  const form = executor ? registeredAdapter(executor)?.tierForm : undefined;
+  const text = tier?.kind === 'content' && typeof tier.text === 'string' ? tier.text : undefined;
+  const speed = text && form?.speedSettings?.(text);
+  const model = nonEmptyString(raw?.tier_model) ?? (text && nonEmptyString(form?.parse(text)?.model));
+  return { tier_model: model || null, ...(speed && { tier_speed: speed }) };
 }
 
 function isTransientChatter(message: string): boolean {
@@ -555,7 +551,7 @@ function sanitizeTrace(trace: ReturnType<typeof traceRun> | RunTrace | null): Ru
 function summarizeEvents(
   events: readonly NormalizedEvent[],
   baseIndex: number,
-  tierModel: string | null,
+  tier: Pick<ModelEvidence, 'tier_model' | 'tier_speed'>,
 ): { firstErrorDiagnostic: DiagnosticFirstError; firstWarningDiagnostic: DiagnosticFirstError; tools: ToolSummary; models: ModelEvidence } {
   let firstErrorDiagnostic: DiagnosticFirstError = null;
   let firstWarningDiagnostic: DiagnosticFirstError = null;
@@ -563,6 +559,7 @@ function summarizeEvents(
   const failedTools: FailedTool[] = [];
   const byCategory: Record<string, number> = {};
   const reportedModels = new Set<string>();
+  const speeds = new Set<'standard' | 'fast'>();
   let total = 0;
   let errorCount = 0;
   let syntheticSeq = 0;
@@ -652,6 +649,7 @@ function summarizeEvents(
     }
 
     if (event.kind === 'usage') {
+      if (event.speed === 'standard' || event.speed === 'fast') speeds.add(event.speed);
       for (const entry of event.usage) {
         const model = nonEmptyString(entry.model);
         if (model) reportedModels.add(model);
@@ -672,8 +670,9 @@ function summarizeEvents(
       unfinished_tools: unfinishedAll.slice(0, MAX_UNFINISHED_TOOLS),
     },
     models: {
-      tier_model: tierModel,
+      ...tier,
       reported_models: [...reportedModels],
+      ...(speeds.size && { reported_speeds: [...speeds] }),
     },
   };
 }
@@ -683,7 +682,6 @@ export function buildRunDiagnostics(input: BuildRunDiagnosticsInput): RunDiagnos
   const rawSnapshot = safeParseObject(run.snapshot_json);
   const executor = executorOfSnapshot(rawSnapshot);
   const tier = typeof rawSnapshot?.tier === 'string' ? rawSnapshot.tier : null;
-  const tierModel = tierModelOfSnapshot(rawSnapshot, executor);
   const droppedBeforeIndex = Math.max(
     0,
     typeof input.firstIndex === 'number' && Number.isFinite(input.firstIndex)
@@ -695,7 +693,7 @@ export function buildRunDiagnostics(input: BuildRunDiagnosticsInput): RunDiagnos
   const stderrTail = normalizeStderrLines(input.stderrTail).slice(-MAX_STDERR_TAIL_LINES);
   const runError = extractRunError(run);
 
-  const { firstErrorDiagnostic, firstWarningDiagnostic, tools, models } = summarizeEvents(events, droppedBeforeIndex, tierModel);
+  const { firstErrorDiagnostic, firstWarningDiagnostic, tools, models } = summarizeEvents(events, droppedBeforeIndex, tierEvidence(rawSnapshot, executor));
 
   let firstError: DiagnosticFirstError = firstErrorDiagnostic;
   if (firstError === null && runError !== null) {
