@@ -1337,3 +1337,28 @@ test('retrying a turn evicts stale final=0 drafts, replaces with fresh ULID fina
   expect(afterLate).toHaveLength(1);
   expect(afterLate[0]).toMatchObject({ id: 'd3', final: 1, text: '最终完整定稿' });
 });
+
+// A reconnect may arrive before the first list read resolves. Its stale rows must never win.
+test('reconnect supersedes the initial thread read even before any listing is cached', async () => {
+  const first = deferred();
+  const done = { tasks: [{ id: 'a', state: 'done', thread_lifecycle: 'archived' }] };
+  let reads = 0;
+  const f = fixture(call => call.path === '/api/tasks?top=1' ? (++reads === 1 ? first.promise : done) : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  const observer = new QueryObserver(f.client, { ...tasksQuery, staleTime: Infinity });
+  onTestFinished(observer.subscribe(() => {}));
+  const old = f.stream();
+  old.fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  first.resolve({ tasks: [{ id: 'a', state: 'held' }] });
+  await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true));
+  old.emit('task', { id: 'a', state: 'running' });
+  f.stream().emit('task', { id: 'a', state: 'held' });
+  f.gather();
+  expect(observer.getCurrentResult().data).toEqual(done);
+  expect(reads).toBe(2);
+});

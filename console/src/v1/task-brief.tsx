@@ -24,8 +24,9 @@ function FrozenRun({ runId, projectId }: { runId: string; projectId?: string }) 
   const url = `/api/runs/${encodeURIComponent(runId)}/snapshot`;
   const query = useQuery({
     queryKey: ['run-snapshot', runId],
-    queryFn: () => api<{ snapshot: RunSnapshot; prompt_preview?: string }>(url),
-    staleTime: Infinity,
+    queryFn: ({ signal }) => api<{ snapshot: RunSnapshot; prompt_preview?: string }>(url, { signal }),
+    gcTime: 0,
+    retry: false,
   });
 
   if (query.isPending) return <p role="status">{t('common.loading')}</p>;
@@ -94,11 +95,18 @@ export function TaskBrief({
         if (!hideQueued) primary.push(input);
       } else if (input.state === 'void') {
         earlier.push(input);
-      } else if (!run || input.run_id === run.id || input.run_id === null) {
+      } else if (!run || input.run_id === run.id) {
         primary.push(input);
       } else {
         earlier.push(input);
       }
+    }
+    if (run?.instruction) {
+      const originals = new Map(primary.map(item => [item.id, item]));
+      const frozen = run.instruction.inputs.map(({ id, text }) => ({
+        id, text, run_id: run.id, state: originals.get(id)?.state ?? 'attached', created_at: originals.get(id)?.created_at ?? '',
+      }));
+      return { primaryInputs: [...frozen, ...primary.filter(item => item.state === 'queued')], earlierInputs: earlier };
     }
     return { primaryInputs: primary, earlierInputs: earlier };
   }, [hideQueued, inputs, run]);

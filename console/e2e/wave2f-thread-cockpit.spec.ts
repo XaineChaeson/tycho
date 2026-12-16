@@ -35,6 +35,7 @@ interface StageInfo {
     waitingDecision: string;
     heldTask: string;
     doneDeliverables: string;
+    followUp: string;
     readyOwner: string;
   };
 }
@@ -155,6 +156,35 @@ test.afterAll(async () => {
     const done = once(host, 'exit');
     host.stdin!.end();
     await done;
+  }
+});
+
+test('live threads count the held follow-up once and open the archived parent as completed', async ({ browser }, info) => {
+  const { projectId, qlLeadId, doneDeliverables, followUp } = stage.ids;
+  for (const [width, height, lead, count] of [[1920, 1080, '', 6], [1440, 900, qlLeadId, 2]] as const) {
+    const page = await browser.newPage({ baseURL: stage.url, storageState: signedIn, viewport: { width, height }, reducedMotion: 'reduce' });
+    try {
+      await page.goto('/#/agents/' + projectId + '/chat' + (lead ? '?lead=' + lead : ''));
+      const rail = page.locator('[data-slot="v1-chat-companion"]');
+      await expect(rail.getByRole('tab', { name: /实时线程/ })).toHaveText('实时线程' + count);
+      const child = rail.locator('[data-task-open="' + followUp + '"]');
+      await expect(child).toContainText('已暂停');
+      await expect(child.locator('[data-slot="v1-status-glyph"]')).toHaveAttribute('data-state', 'held');
+      await rail.locator('summary').filter({ hasText: '已结束的工作' }).click();
+      const parent = rail.locator('details [data-task-open="' + doneDeliverables + '"]');
+      await expect(parent).toContainText('已完成');
+      await expect(parent.locator('[data-slot="v1-status-glyph"]')).toHaveAttribute('data-state', 'done');
+      await expect(rail.locator('[data-task-open="' + doneDeliverables + '"]')).toHaveCount(1);
+      await parent.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath('threads-' + width + '.png'), animations: 'disabled' });
+      await parent.click();
+      const cockpit = page.locator('[data-slot="v1-thread-cockpit"]');
+      await expect(cockpit.locator('[data-slot="v1-cockpit-deliverables"]')).toContainText('PR #128');
+      await expect(cockpit.locator('[data-slot="v1-inspector-topbar"] [data-slot="v1-status-glyph"]')).toHaveAttribute('data-state', 'done');
+      await expect(cockpit.getByRole('button', { name: /^(恢复执行|续跑|暂停|中断)$/ })).toHaveCount(0);
+    } finally {
+      await page.close();
+    }
   }
 });
 

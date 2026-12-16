@@ -53,6 +53,10 @@ For **Waiting for output capacity**, select **View machine** to inspect the node
 
 For **Waiting for node upgrade**, choose **Review upgrade** beside the machine name to see versions, automatic updates and blockers. Opening the page does not start an update. If **Update now** appears, check the machine and target version before confirming on that row. Use **Retry update** after resolving a confirmed failure. Open the title to inspect the thread. If **Draft reassignment request** appears, it prepares a draft with a task reference for you to review and send. It preserves existing drafts. Check for folder, login or session restrictions under the task.
 
+The **Live Threads** count combines **Needs your attention** and **Active & Waiting**. The main chat includes work across leads. Select a lead to see just that lead’s tasks. Five running tasks and one technical issue count as six, even when their parents have already finished.
+
+Expand **Completed work** and select a title to inspect a finished or archived task. If a child is paused, open that child for the reason and available actions. Pinned completions stay in **Pinned Threads**. Unsnoozing a task only changes where it appears.
+
 Look under each task title in **Live Threads**. **Scheduled** shows the browser’s local date and time with the UTC offset at that instant. The next line explains who wakes the task and why. **Wake time reached** means the system has yet to confirm progress. If the time is unconfirmed, open the thread to check before dispatching again.
 
 Open the companion in Chat. In **Live Threads**, choose a task title for details. On a touchscreen, tap the bell beside a task to snooze it. Expand **Snoozed** and tap the bell again to bring it back. Under **Recent files**, choose @ beside a file to attach it to your draft.

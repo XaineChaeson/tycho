@@ -164,7 +164,8 @@ export function refreshLiveQueries(client: QueryClient, matches: (query: Query) 
     predicate: query => {
       const [domain, name] = query.queryKey;
       return query.state.data === undefined && matches(query)
-        && ((domain === PAGE && name === 'project-leads') || domain === approvalsQuery.queryKey[0]);
+        && ((domain === PAGE && (name === 'project-leads' || name === 'task' || name === 'ended-tasks'))
+          || domain === tasksQuery.queryKey[0] || domain === approvalsQuery.queryKey[0]);
     },
   });
   void client.invalidateQueries({ predicate: matches });

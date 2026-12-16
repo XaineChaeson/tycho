@@ -1,6 +1,6 @@
 import './companion-rail.css';
 import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ArrowUpRight,
@@ -11,23 +11,23 @@ import {
   Pin,
   X,
 } from 'lucide-react';
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { taskRecencyMs } from '@shared/task-semantics.ts';
+import { isTerminalTaskState, taskRecencyMs } from '@shared/task-semantics.ts';
 import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
 import { FileReferenceAction } from '@/components/file-reference-action';
 import { CatalogThumbnail } from '@/components/catalog-thumbnail';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
-import { tasksQuery } from '@/lib/queries';
-import { taskElapsed, taskExecutionLabel, taskGroup, taskGroupOrder } from '../task-presentation';
+import { PAGE, tasksQuery } from '@/lib/queries';
+import { individualTask, taskElapsed, taskExecutionLabel, taskGroup, taskGroupOrder } from '../task-presentation';
 import { activeSiteStatus } from '@/lib/lead-process';
 import { projectSite } from '@/lib/timeline';
 import type { Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { moveTabFocus, V1Button, V1SectionLabel, V1StatusGlyph } from '../primitives.tsx';
 import { projectFileCatalogQuery } from '../queries.ts';
-import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
+import { EndedPageStatus, isAccessRevokedError, purgeRevokedQueryData, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
 import { useWakeBoundary } from '../work/use-wake-boundary';
@@ -95,15 +95,39 @@ function SingleLineLiveStep({ task }: { task: Task }) {
   );
 }
 
+// The transcript, rail and detail fallback must agree on the current row for each id.
+export function useChatTasks(agentId: string, scopeDenied: boolean) {
+  const client = useQueryClient();
+  const { data, error, isPending } = useQuery(tasksQuery);
+  const denied = isAccessRevokedError(error);
+  const inaccessible = denied || scopeDenied;
+  useEffect(() => {
+    if (denied) purgeRevokedQueryData(client, [
+      tasksQuery.queryKey, [PAGE, 'ended-tasks'], [PAGE, 'task'], [PAGE, 'v1-dispatch-diagnostics'],
+    ]);
+    else if (scopeDenied) purgeRevokedQueryData(client, [[PAGE, 'ended-tasks', agentId]]);
+  }, [client, denied, scopeDenied, agentId]);
+  const liveTasks = useMemo(() => {
+    const rows = new Map<string, Task>();
+    if (!data || inaccessible) return rows;
+    for (const task of data.children ?? []) rows.set(task.id, task);
+    for (const task of data.tasks) rows.set(task.id, task);
+    return rows;
+  }, [data, inaccessible]);
+  return { liveTasks, inaccessible, tasksError: !!error, loadingTasks: isPending, hasMoreHistory: (data?.ended_counts?.[agentId] ?? 0) > 0 };
+}
+
 export function V1ChatCompanionRail({
   agentId,
   leadId,
+  threads,
   selectedTaskId,
   onSelectTask,
   onClose,
 }: {
   agentId: string;
   leadId: string | null;
+  threads: ReturnType<typeof useChatTasks>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
   onClose: () => void;
@@ -117,19 +141,28 @@ export function V1ChatCompanionRail({
 
   const [filter, setFilter] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
-  const { data: listing, error: tasksError, isPending: loadingTasks } = useQuery(tasksQuery);
-
+  const { liveTasks, loadingTasks, tasksError, hasMoreHistory } = threads;
   const history = useEndedTasks(agentId, leadId ?? '', filter, historyOpen);
-  const hasMoreHistory = (listing?.ended_counts?.[agentId] ?? 0) > 0;
-  const scopedTasks = useMemo(() => {
-    const rows = [...history.tasks, ...listing?.children ?? [], ...listing?.tasks ?? []];
-    const raw = [...new Map(rows.map(task => [task.id, task])).values()].filter((task) => {
-      if (task.project_id !== agentId) return false;
-      if (leadId !== null) return task.lead_id === leadId;
-      return true;
-    });
-    return raw.sort((a, b) => taskRecencyMs(b) - taskRecencyMs(a));
-  }, [listing, history.tasks, agentId, leadId]);
+  const { scopedTasks, containers } = useMemo(() => {
+    const matches = (task: Task) => task.project_id === agentId && (leadId === null || task.lead_id === leadId);
+    const rows = new Map<string, Task>();
+    const containers = new Set<string>();
+    for (const task of liveTasks.values()) {
+      if (task.parent_id && task.project_id === agentId && liveTasks.get(task.parent_id)?.state === 'draft') {
+        containers.add(task.parent_id);
+      }
+      if (matches(task)) rows.set(task.id, individualTask(task));
+    }
+    // History pages contain whole trees, including unexecuted draft containers.
+    // A page cannot create work or override a reopened or reassigned task.
+    if (historyOpen) for (const task of history.tasks) {
+      if (matches(task) && isTerminalTaskState(task.state) && !liveTasks.has(task.id) && !rows.has(task.id)) {
+        rows.set(task.id, individualTask(task));
+      }
+    }
+    const scopedTasks = [...rows.values()].sort((a, b) => taskRecencyMs(b) - taskRecencyMs(a));
+    return { scopedTasks, containers };
+  }, [liveTasks, historyOpen, history.tasks, agentId, leadId]);
 
   useWakeBoundary(scopedTasks);
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(scopedTasks);
@@ -137,7 +170,10 @@ export function V1ChatCompanionRail({
   const snoozedTasks: Task[] = [];
   for (const task of scopedTasks) {
     if (isSnoozed(task.id)) snoozedTasks.push(task);
-    else groups[taskGroup(task)].push(task);
+    else if (containers.has(task.id)) {
+      // Group-only drafts remain expandable in the tree. Keep explicit pins here too.
+      if (task.thread_pinned) groups.pinned.push(task);
+    } else groups[taskGroup(task)].push(task);
   }
   const activeCount = groups.attention.length + groups.active.length;
   const labels = { attention: 'v1.chat.attention', active: 'v1.work.groupActive', pinned: 'v1.work.groupPinned', history: 'v1.chat.history' } as const;
@@ -166,7 +202,7 @@ export function V1ChatCompanionRail({
           onClick={() => onSelectTask(task.id)}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
         >
-          <V1StatusGlyph state={task.summary?.leaf === false ? task.summary.dot : task.state} className="mt-0.5" />
+          <V1StatusGlyph state={task.state} className="mt-0.5" />
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
               {task.thread_pinned ? <Pin className="size-3 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" /> : null}
@@ -258,7 +294,7 @@ export function V1ChatCompanionRail({
 
       <div id="companion-panel" role="tabpanel" aria-labelledby={`companion-${tab}`}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-py-1 [scrollbar-gutter:stable] p-2.5">
-        {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{copy(listing ? 'wait.failed' : 'wait.unavailable')}</p>}
+        {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{copy(liveTasks.size ? 'wait.failed' : 'wait.unavailable')}</p>}
         {tab === 'work' ? (
           loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 && !hasMoreHistory ? (
             tasksError ? null : <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">{t('v1.chat.companionWorkEmpty')}</p>

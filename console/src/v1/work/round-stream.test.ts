@@ -41,8 +41,28 @@ const BASE_TASK: Task = {
 };
 
 describe('deriveRoundTurnModels', () => {
+  test('reopening after a revision never substitutes today’s definition or rebound inputs', () => {
+    const task = { ...BASE_TASK, revision: 2, goal: '新目标', acceptance: '新验收' };
+    const runs = [
+      { ...makeRun('first'), instruction: { goal: '原目标', acceptance: '原验收', inputs: [], files: ['原图.png'] } },
+      { ...makeRun('retry'), instruction: { goal: '原目标', acceptance: '原验收', inputs: [{ id: 'a', text: '重试前' }], files: [] } },
+      { ...makeRun('next', { task_revision: 2 }), instruction: { goal: '新目标', acceptance: '新验收', inputs: [], files: [] } },
+      makeRun('legacy', { task_revision: 2 }),
+    ];
+    const models = deriveRoundTurnModels(task, runs, [
+      { id: 'a', run_id: 'next', text: '改写的补充', state: 'consumed', created_at: '' },
+    ], undefined);
+    expect(models[0]?.instructionPreview).toBe('原目标');
+    expect(models[0]?.initialAcceptance).toBe('原验收');
+    expect(models[1]?.instructionPreview).toBe('重试前');
+    expect(models[2]?.instructionPreview).toBe('新目标');
+    expect(models[3]?.instructionPreview).toBeNull();
+    expect(deriveRoundTurnModels(task, [runs[3]!], [], undefined)[0]?.initialGoal).toBeNull();
+  });
+
   test('classifies initial, approval_reply, review_rework, and followup rounds with sanitized previews', () => {
     const r1 = makeRun('r1', {
+      instruction: { goal: BASE_TASK.goal!, acceptance: BASE_TASK.acceptance!, inputs: [], files: [] },
       created_at: '2026-12-10T01:00:00Z',
       started_at: '2026-12-10T01:00:00Z',
       ended_at: '2026-12-10T01:03:00Z',

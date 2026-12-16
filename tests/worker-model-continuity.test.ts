@@ -313,7 +313,7 @@ test('W0 queued-then-select and S1 select-then-queue report exact effective roun
   await w.finishRun(rS1.id);
 });
 
-test('unattached retries (quota, lost, not_started) preserve frozen explicit and default selections and wait on unavailability', async (t) => {
+test('unattached retries (quota, lost) preserve frozen explicit and default selections and wait on unavailability', async (t) => {
   const w = await setupWorld(t);
   w.ledger.setPause(true, USER);
 
@@ -753,4 +753,86 @@ test('pre-launch different-model follow-ups respect locked vs unlocked queue/res
     assert.ok(inputs.every((inp) => inp.state === 'attached' && inp.run_id !== null));
     assert.equal(new Set(inputs.map((inp) => inp.run_id)).size, inputs.length, `${task.title} each input consumed once`);
   }
+});
+
+test('HTTP resume survives a pre-start retry and delivers the approval before a different frozen follow-up exactly once', async (t) => {
+  const w = await setupWorld(t);
+  const { ledger, remote, httpJson } = w;
+  ledger.setPause(true, USER);
+  const { id } = ledger.createTask({ projectId: w.projectId, title: '恢复后撤回启动', goal: '核对答复与补充' }, USER);
+  ledger.queueTask(id, USER);
+  ledger.holdTask(id, '暂缓', USER);
+  const path = `/api/tasks/${id}`;
+  const picker = path + '/chat-model';
+  assert.equal((await httpJson('POST', path + '/resume', { model_selection: A_HIGH, expected_model_version: 0 })).status, 200);
+  assert.equal((await httpJson('PUT', picker, { selection: B_MED, expected_model_version: 1 })).status, 200);
+  const later = await httpJson('POST', path + '/inputs', { text: '仅补充一次', expected_model_version: 2 });
+  assert.equal(later.status, 201);
+  assert.deepEqual((await httpJson('GET', path)).body.queued_round,
+    { source: 'resume', selection: A_HIGH, locked: true, input_count: 0 });
+
+  // Cross the pause epoch after createRun but before the remote can receive start.
+  const release = remote.hold('upload');
+  try {
+    ledger.setPause(false, USER);
+    await until(() => remote.called('upload'), '上传恢复轮');
+    ledger.setPause(true, USER);
+  } finally {
+    release();
+  }
+  const [first] = ledger.listRuns(id);
+  assert.ok(first);
+  await until(() => ledger.getRun(first.id).state === 'ended', '启动前撤回');
+  assert.equal(JSON.parse(ledger.getRun(first.id).error_json!).lost.basis, 'not_started');
+  assert.equal(remote.called('start.sh'), 0);
+  const withdrawn = w.inspectNodeReceipt(first.id);
+  assert.deepEqual(withdrawn.worker_model, A_HIGH);
+  assert.deepEqual(withdrawn.pending_inputs, []);
+  const retry = await httpJson('GET', picker);
+  assert.deepEqual(retry.body.selection, B_MED);
+  assert.deepEqual(retry.body.worker_effect, {
+    scope: 'next_input', queued_round: { source: 'retry', selection: A_HIGH, locked: true, input_count: 0 },
+  });
+
+  async function running(index: number, selection: typeof A_HIGH | typeof B_MED, texts: string[]) {
+    const run = await until(() => ledger.listRuns(id)[index], `建轮 ${index + 1}`);
+    await until(() => ledger.getRun(run.id).state === 'running', `启动 ${index + 1}`);
+    const node = w.inspectNodeReceipt(run.id);
+    assert.deepEqual(node.worker_model, selection);
+    assert.equal(node.tier_parsed?.model, selection.model);
+    assert.equal(node.tier_parsed?.effort, selection.effort);
+    assert.equal(node.tier_file_on_node?.model, selection.model);
+    assert.equal(node.tier_file_on_node?.effortLevel, selection.effort);
+    assert.deepEqual(node.pending_inputs, texts);
+    assert.equal(remote.called('start.sh', run.id), 1);
+    return run.id;
+  }
+  ledger.setPause(false, USER);
+  const retried = await running(1, A_HIGH, []);
+  await w.finishRun(retried, { waiting: true });
+  ledger.setPause(true, USER);
+  const [approval] = ledger.listApprovals(id);
+  assert.ok(approval);
+  const answerPath = `/api/approvals/${approval.id}/answer`;
+  assert.equal((await httpJson('PUT', picker, { selection: A_HIGH, expected_model_version: 2 })).status, 200);
+  const answer = await httpJson('POST', answerPath, { answers: ['是'], expected_model_version: 3 });
+  assert.equal(answer.status, 200);
+  const accepted = ledger.listInputs(id).find(i => i.id === answer.body.input_id);
+  assert.ok(accepted);
+  assert.deepEqual(JSON.parse(accepted.text), [{ question: '继续吗？', answer: '是' }]);
+  assert.equal((await httpJson('POST', answerPath, { answers: ['否'], expected_model_version: 3 })).status, 409);
+  const cleared = await httpJson('PUT', picker, { selection: null, expected_model_version: 3 });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.selection, null);
+  assert.deepEqual(cleared.body.worker_effect, {
+    scope: 'next_input', queued_round: { source: 'approval', selection: A_HIGH, locked: true, input_count: 1 },
+  });
+  ledger.setPause(false, USER);
+  const answered = await running(2, A_HIGH, [accepted.text]);
+  await w.finishRun(answered);
+  const followed = await running(3, B_MED, ['仅补充一次']);
+  await w.finishRun(followed);
+  assert.equal(ledger.getTask(id).state, 'ready');
+  assert.deepEqual(ledger.listInputs(id).map(i => [i.id, i.run_id]), [[later.body.id, followed], [answer.body.input_id, answered]]);
+  assert.equal(remote.called('start.sh'), 3);
 });

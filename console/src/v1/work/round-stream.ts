@@ -19,7 +19,7 @@ export interface RoundTurnModel {
   machineLabel: string | null;
   timestamp: string;
   elapsed: string | null;
-  boundInputs: TaskInput[];
+  boundInputs: Pick<TaskInput, 'id' | 'text'>[];
   initialGoal: string | null;
   initialAcceptance: string | null;
   reviewNote: string | null;
@@ -39,7 +39,7 @@ function classifyStatus(run: Run): RoundStatusKind {
   return 'failed';
 }
 
-function previewFromInput(input: TaskInput): string {
+function previewFromInput(input: Pick<TaskInput, 'text'>): string {
   const parsed = parseTaskInput(input.text);
   if (parsed.kind === 'approval_qa') {
     return parsed.items
@@ -73,7 +73,7 @@ export function queuedInputsOf(inputs: readonly TaskInput[]): TaskInput[] {
 }
 
 export function deriveRoundTurnModels(
-  task: Task | undefined,
+  _task: Task | undefined,
   runs: readonly Run[],
   inputs: readonly TaskInput[],
   detail: TaskPage | undefined,
@@ -109,7 +109,7 @@ export function deriveRoundTurnModels(
 
   return runs.map((run, index) => {
     const prevRun = index > 0 ? runs[index - 1] : undefined;
-    const boundInputs = inputs
+    const boundInputs = run.instruction?.inputs ?? inputs
       .filter((item) => item.state !== 'queued' && item.state !== 'void' && item.run_id === run.id)
       .sort((a, b) => a.created_at.localeCompare(b.created_at));
 
@@ -129,8 +129,8 @@ export function deriveRoundTurnModels(
       triggerKind = 'followup';
     }
 
-    const initialGoal = index === 0 && task?.goal?.trim() ? normalizeEscapedProse(task.goal.trim()) : null;
-    const initialAcceptance = index === 0 && task?.acceptance?.trim() ? normalizeEscapedProse(task.acceptance.trim()) : null;
+    const initialGoal = run.instruction?.goal ? normalizeEscapedProse(run.instruction.goal) : null;
+    const initialAcceptance = run.instruction?.acceptance ? normalizeEscapedProse(run.instruction.acceptance) : null;
     const reviewNote = triggerKind === 'review_rework' && prevRejectedReview
       ? (prevRejectedReview.summary ?? humanizeDisplayPath(prevRejectedReview.title))
       : null;
@@ -141,17 +141,14 @@ export function deriveRoundTurnModels(
         const snippet = previewFromInput(item);
         if (snippet) previewParts.push(snippet);
       }
-    } else if (initialGoal) {
-      const snippet = stripMarkdownToPreview(initialGoal);
-      if (snippet) previewParts.push(snippet);
-    } else if (reviewNote) {
-      const snippet = stripMarkdownToPreview(reviewNote);
+    } else {
+      const snippet = stripMarkdownToPreview(reviewNote ?? initialGoal ?? initialAcceptance ?? '');
       if (snippet) previewParts.push(snippet);
     }
 
     const instructionPreview = previewParts.length > 0 ? previewParts.join(' · ') : null;
     const hasExpandableInstruction = Boolean(
-      boundInputs.length > 0 || initialGoal || reviewNote,
+      boundInputs.length > 0 || initialGoal || initialAcceptance || reviewNote || run.instruction?.files.length,
     );
 
     const rawElapsed = run.state === 'ended' && !run.ended_at
