@@ -23,6 +23,7 @@ test('run diagnostics expose evidence as JSON and as a named attachment', async 
   app.emitRun(run.id, { kind: 'diagnostic', level: 'fatal', message: 'Migration index missing' });
   app.emitRun(run.id, {
     kind: 'usage',
+    speed: 'standard',
     usage: [{ model: 'reported-model', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }],
   });
   app.f.ledger.settleRun(run.id, 1, { status: 'failed', summary: 'Migration failed' });
@@ -40,6 +41,8 @@ test('run diagnostics expose evidence as JSON and as a named attachment', async 
   assert.equal(bundle.tools.unfinished_count, 1);
   assert.equal(bundle.tools.unfinished_tools[0]?.title, 'Run migration');
   assert.deepEqual(bundle.models.reported_models, ['reported-model']);
+  assert.deepEqual(bundle.models.reported_speeds, ['standard']);
+  assert.equal(bundle.models.tier_speed, undefined);
   assert.deepEqual(bundle.coverage, {
     events_loaded: true, events_count: 3, dropped_before_index: 0, incomplete_reason: null, stderr_loaded: false,
   });

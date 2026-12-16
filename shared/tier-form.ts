@@ -29,9 +29,19 @@ export interface TierShape {
   advanced(text: string): number;
 }
 
+// Literal native settings only. They are not editable model choices.
+export interface TierSpeedSettings {
+  service_tier?: 'default' | 'priority' | 'fast' | 'ultrafast' | 'flex';
+  'features.fast_mode'?: boolean;
+  'features.ultrafast_mode'?: boolean;
+  fastMode?: boolean;
+}
+
 // An adapter's declaration: the shape, which values its form edits, and the strengths the
 // executor's own command takes.
 export interface TierForm extends TierShape {
+  // Historical input only. Never use these fields as a grant or a runtime receipt.
+  speedSettings?(text: string): TierSpeedSettings | undefined;
   fields: readonly TierFieldName[];
   efforts: readonly string[];
 }
