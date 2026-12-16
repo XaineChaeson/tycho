@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { collectStorage, plannedStorage } from '../node/storage-survey.ts';
 import { createClientTransport } from '../node/client-transport.ts';
+import { captureController } from '../node/capture.ts';
+import { selectProcesses } from '../node/hostprocess.ts';
 import { projectStorage } from '../service/fleet-storage.ts';
 import { outputReport } from '../service/node-output.ts';
 import { createNodes } from '../service/nodes.ts';
@@ -66,12 +68,14 @@ test('poll returns during a planned scan, coalesces readers and retains the orig
   assert.equal(calls, 2);
 });
 
-test('project machines use current registrations and scope, preserve offline and partial results and withhold stale estimates', t => {
+test('project machines use current registrations and scope, preserve offline and partial results and withhold stale estimates', async t => {
   const f = fixture(t);
   const { ledger } = f;
   const { task, run } = f.runningRun();
   for (const id of ['h2','h3','h4','h5']) holdMachine(ledger, testMachine(id));
   ledger.setProjectMachines(f.projectId, uidsOf(ledger, ['h1','h2','h3','h4']), USER);
+  const pool = captureController(tempDir(t), run.node_id!, selectProcesses());
+  await pool.refresh();
   const at = Date.now();
   const row = { task: task.id, run: run.id, volume: 1, kind: 'cache', bytes: 10, allocated: 16, idle: true };
   const storage = { at, partial: false, visited: 10, rows: [row, { ...row, volume: 2, bytes: 12, allocated: 32 },
@@ -82,8 +86,8 @@ test('project machines use current registrations and scope, preserve offline and
     reportedOutput: (id: string) => {
       assert.ok(!['h2','h5'].includes(id));
       const value = report({ ...storage, partial: id === 'h4', at: id === 'h3' ? at - 120001 : at });
-      value.capacity.space = { at, per_run: 1, volumes: [{ roles: ['data', 'output'], available: 5000, reserved: 0, inodes: null }] };
-      if (pending) value.capacity.reserved_bytes = 3;
+      value.capacity = pool.report().capacity;
+      if (pending) value.references.items.push({ source: 'd'.repeat(64), run_dir: 'tasks/t/runs/r', phase: 'sealed' });
       return value;
     },
   };
@@ -125,15 +129,17 @@ test('a delayed poll cannot pair an old idle cache with newer capacity or restor
   ledger.acceptTask(task.id, '通过', USER, { withoutReview: true });
   f.force("UPDATE task SET closed_at='2000-01-01T00:00:00.000Z' WHERE id=?", task.id);
   const nodes = createNodes({ ...NODES_TUNED, ledger, pollHoldMs: () => 1, log: () => {} });
+  const pool = captureController(tempDir(t), run.node_id!, selectProcesses());
+  await pool.refresh();
+  const native = pool.report().capacity;
   const at = Date.now();
-  const session = 'a'.repeat(32);
+  const session = native.sample.session;
   const cache = { task: task.id, run: run.id, volume: 1, kind: 'cache', bytes: 10, allocated: 16, idle: true };
   const survey = { at, visited: 1, partial: false, rows: [cache] };
   const view = () => projectStorage(ledger, ledger.listMachines(), nodes, { projectId }, at);
-  const send = async (sequence: number, storage: unknown, free = 5000, pending = false) => {
-    const capacity = { ...cap, free_bytes: free, reserved_bytes: 5000 - free, available_runs: free ? 1 : 0,
-      sample: { session, sequence }, space: { at, per_run: 1,
-        volumes: [{ roles: ['data', 'output'], available: 5000, reserved: 0, inodes: null }] } };
+  const send = async (sequence: number, storage: unknown, free = native.free_bytes, pending = false) => {
+    const capacity = { ...native, free_bytes: free, sample: { session, sequence },
+      ...(!free && { reserved_bytes: native.limit_bytes, available_runs: 0, metadata_only: undefined }) };
     const items = pending ? [{ run_dir: `tasks/${task.id}/runs/${run.id}`, source: 'b'.repeat(64), phase: 'sealed' }] : [];
     const output = outputReport({ capacity, storage, references: { items }, legacy: { items: [] } });
     await nodes.poll('h1', { facts: { node_id: run.node_id!, name: 'h1', hostname: 'h1', platform: 'test' },
@@ -145,19 +151,19 @@ test('a delayed poll cannot pair an old idle cache with newer capacity or restor
   assert.equal(view()[0]!.candidate_allocated, null);
   await send(1, survey);
   assert.equal(nodes.admissionCapacity('h1')?.free_bytes, 0);
-  await send(3, survey, 5000, true);
+  await send(3, survey, native.free_bytes, true);
   assert.equal(view()[0]!.rows[0]!.reason, 'output_pending');
   await send(2, survey);
   assert.equal(view()[0]!.candidate_allocated, null);
   assert.equal(view()[0]!.status, 'unavailable');
   await send(4, { ...survey, at: at - 120001 });
   assert.equal(view()[0]!.status, 'stale');
-  await send(4, survey, 5000, true);
+  await send(4, survey, native.free_bytes, true);
   assert.equal(nodes.reportedOutput('h1')?.references.items[0]?.phase, 'sealed');
   assert.equal(view()[0]!.candidate_allocated, null);
   await send(5, { ...survey, partial: true });
   assert.equal(view()[0]!.candidate_allocated, null);
-  assert.equal(nodes.admissionCapacity('h1')?.free_bytes, 5000);
+  assert.equal(nodes.admissionCapacity('h1')?.free_bytes, native.free_bytes);
   await send(6, survey);
   assert.equal(view()[0]!.candidate_allocated, 16);
   assert.equal(view()[0]!.reclaimable, null);

@@ -2,9 +2,22 @@
 import { parseNodeSpace } from './node-space.ts';
 import { parseStorageSurvey } from '../shared/storage-survey.ts';
 import type {NodeOutputReport,OutputRelease} from '../shared/node-protocol.ts';
-import type {OutputPolicy} from '../shared/node-output.ts';
+import type {OutputCapacity, OutputPolicy} from '../shared/node-output.ts';
 import type {Ledger} from './ledger.ts';
 import {InputError} from './errors.ts';
+
+// A complete inventory describes just this registration and these charged totals.
+export function outputInventory(c: OutputCapacity) {
+ const p = c.inventory;
+ if (!p || !c.sample || c.issue !== undefined || c.external_bytes !== 0 || c.other_node_reserved_bytes !== 0
+     || typeof p.node_id !== 'string' || !p.node_id || p.node_id.length > 256
+     || !Number.isSafeInteger(p.pending) || p.pending < 0
+     || !Number.isSafeInteger(p.released) || p.released < 0
+     || p.used_bytes !== c.used_bytes || p.reserved_bytes !== c.reserved_bytes
+     || !c.used_bytes || c.used_bytes > c.reserved_bytes
+     || c.free_bytes !== Math.max(0, c.limit_bytes - c.reserved_bytes)) return;
+ return { node_id: p.node_id, pending: p.pending, released: p.released, used_bytes: p.used_bytes, reserved_bytes: p.reserved_bytes };
+}
 export function outputReport(value:unknown):NodeOutputReport|undefined {
  if(value===undefined)return undefined;
  if(!value||typeof value!=='object')throw new InputError('输出容量报告不是对象');
@@ -21,7 +34,22 @@ export function outputReport(value:unknown):NodeOutputReport|undefined {
  const sample = tag && typeof tag.session === 'string' && /^[a-f0-9]{32}$/.test(tag.session)
    && Number.isSafeInteger(tag.sequence) && tag.sequence > 0 ? { session: tag.session, sequence: tag.sequence } : undefined;
  const storage = parseStorageSurvey(v.storage);
- return {...(storage && { storage }),capacity:{...(sample && { sample }),...(space && { space }),limit_bytes:c.limit_bytes,used_bytes:c.used_bytes,reserved_bytes:c.reserved_bytes,external_bytes:c.external_bytes,free_bytes:c.free_bytes,available_runs:c.available_runs,...(c.other_node_reserved_bytes===undefined?{}:{other_node_reserved_bytes:c.other_node_reserved_bytes}),...(c.issue?{issue:c.issue.slice(0,1000)}:{})},references:{items:v.references.items.map(r=>({source:r.source,run_dir:r.run_dir,phase:r.phase})),...(typeof v.references.next==='string'?{next:v.references.next}:{})},legacy:{items:v.legacy.items.map(r=>({run_dir:r.run_dir,...(r.verify_closed===true?{verify_closed:true as const}:{})}))}};
+ const inventory = sample && v.references.next === undefined && outputInventory(c);
+ return {
+   ...(storage && { storage }),
+   capacity: {
+     ...(sample && { sample }), ...(inventory && { inventory }), ...(space && { space }),
+     limit_bytes: c.limit_bytes, used_bytes: c.used_bytes, reserved_bytes: c.reserved_bytes,
+     external_bytes: c.external_bytes, free_bytes: c.free_bytes, available_runs: c.available_runs,
+     ...(c.other_node_reserved_bytes === undefined ? {} : { other_node_reserved_bytes: c.other_node_reserved_bytes }),
+     ...(c.issue ? { issue: c.issue.slice(0, 1000) } : {}),
+   },
+   references: {
+     items: v.references.items.map(r => ({ source: r.source, run_dir: r.run_dir, phase: r.phase })),
+     ...(typeof v.references.next === 'string' ? { next: v.references.next } : {}),
+   },
+   legacy: { items: v.legacy.items.map(r => ({ run_dir: r.run_dir, ...(r.verify_closed === true ? { verify_closed: true as const } : {}) })) },
+ };
 }
 // References still need their own durable disposition. A mixed snapshot cannot prove a cache is idle.
 export function orderedOutput(value: unknown, previous?: NodeOutputReport) {

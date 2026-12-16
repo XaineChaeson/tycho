@@ -4,7 +4,7 @@ import { replacementStore } from './machine-replacement-store.ts';
 import { retireRepairJobs } from './executor-repair-index.ts';
 import { repairStore } from './executor-repair-store.ts';
 import { leadStopStore } from './lead-stops.ts';
-import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
+import { type Receipt, recognizedReceipt, receiptExitConflict, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
 export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
 export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
@@ -1219,7 +1219,7 @@ type RetryHistory = { early_failover?: EarlyFailover; resume_failed?: boolean; s
 const retryHistory = (run: Pick<RunRow, 'error_json'>): RetryHistory => JSON.parse(run.error_json ?? '{}') as RetryHistory;
 
 
-function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): Settlement {
+function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions, review = false): Settlement {
   if (opts.workerNotStarted !== undefined && !stopIntent && opts.kind === undefined) {
     return { exitKind: 'failed', state: 'held', reason: opts.workerNotStarted };
   }
@@ -1230,14 +1230,15 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
     return { exitKind: 'interrupted', state: 'held', reason: opts.reason ?? '已中断' };
   }
   if (opts.kind === 'lost') return { exitKind: 'lost', state: 'continue' };
-  if (opts.kind === 'quota' || opts.kind === 'auth') return { exitKind: opts.kind, state: 'requeue' };
+  // A frozen review can change logins without applying its verdict. A delivery may already have external effects.
+  const conflict = exitCode !== null && exitCode !== 0 && recognizedReceipt(receipt);
+  if ((opts.kind === 'quota' || opts.kind === 'auth') && (!conflict || review)) return { exitKind: opts.kind, state: 'requeue' };
+  if (conflict) return { exitKind: 'failed', state: 'held', reason: receiptExitConflict(exitCode, opts.reason) };
   // A round that lost the network ends as a failure of its own: it must never be read as a
   // receipt-less success (an executor can exit 0 while its own output says the link broke), and
   // it must never be requeued like a used-up quota, because the account is not what failed.
   if (opts.kind === 'network') return { exitKind: 'failed', state: 'held', reason: opts.reason ?? STARTUP_NETWORK_REASON };
-  if (exitCode !== 0) {
-    return { exitKind: 'failed', state: 'held', reason: opts.reason ?? `进程退出码 ${exitCode}` };
-  }
+  if (exitCode !== 0) return { exitKind: 'failed', state: 'held', reason: opts.reason ?? `进程退出码 ${exitCode}` };
   switch (receipt?.status) {
     case 'done':
       return { exitKind: 'completed', state: 'ready' };
@@ -1261,7 +1262,7 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
 
 // Receipt use is a business fact; capture evidence only governs byte custody.
 function receiptWasUsed(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): receipt is Receipt {
-  return exitCode === 0 && receipt !== null && (receipt.status === 'done' || receipt.status === 'waiting' || receipt.status === 'failed')
+  return exitCode === 0 && recognizedReceipt(receipt)
     && !stopIntent && opts.kind === undefined && opts.workerNotStarted === undefined;
 }
 
@@ -7532,7 +7533,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const readyBefore = workReady(task);
-        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts);
+        let outcome = settlement(exitCode, effectiveReceipt, stopIntent, opts, task.review_of_json !== null);
         const delivery: Delivery | null = effectiveReceipt === null ? null : deliveryOf(effectiveReceipt);
         if (outcome.state === 'ready' && task.review_of_json !== null) {
           const verdict = verdictOf(effectiveReceipt);
@@ -7842,8 +7843,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               moveTask(task.id, 'queued');
               break;
             }
-            const isOrdinary = task.review_of_json === null && notRestoring;
-            const hasQueuedInput = outcome.exitKind === 'interrupted' && isOrdinary
+            // Missing output alone is not an instruction to interrupt and continue.
+            const hasQueuedInput = outcome.exitKind === 'interrupted' && (stopIntent || !evidence || evidence.complete)
+              && task.review_of_json === null && notRestoring
               && db.get('SELECT 1 FROM input WHERE task_id = ? AND state = ? LIMIT 1', task.id, 'queued') !== undefined;
             if (hasQueuedInput) {
               worker.onInputEntryQueued(task.id, 'ready');

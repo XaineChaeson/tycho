@@ -13,6 +13,14 @@ Revisions with `scripts/browser-preflight.ts` stop Console E2E and site browser 
 
 Use Ego Lite in a separate task space for local web checks. Close only pages you opened. Use CUA Driver only for native controls or steps the web interface cannot complete. Stop on keychain, credential or permission prompts. Report missing tools and untested steps. Avoid downloads and personal profiles. Test a specific browser only when the user explicitly requests it for this run.
 
+## A task is on hold despite a completion receipt
+
+Check the original run’s exit code, receipt and adoption decision separately. Codex prints `Reading additional input from stdin...` when reading input. If that is the only message, the reason for a nonzero exit is unknown. A turn ending and a complete output capture alone cannot establish success.
+
+- After a normal exit with an adopted completion receipt, an ordinary task awaits acceptance or continues with queued input.
+- If the process exits with a nonzero code and reports done, failed or waiting, the task stays on hold. Use the commit and file references to investigate. The receipt does not authorize acceptance or an automatic retry, even with a queued follow-up. An independent review can switch logins after a quota or authentication failure and continue on the same frozen artifacts. Its earlier verdict has no effect.
+- If the machine has yet to confirm the original run, wait for reconciliation after reconnect. If incomplete output put the task on hold, preserve the evidence and check pushed commits, PR status and other external actions. Resume the original task only after identifying the remaining work.
+
 <span id="step-host"></span>
 
 ## The host or its lead stopped
@@ -38,6 +46,8 @@ Ask your lead “Which files take up space on each machine, and what must we kee
 | `retain` | Keep active work, recovery snapshots, deliverables awaiting confirmation and old output. |
 | `candidate` | Only caches of accepted, standalone tasks past retention with archived threads and clear process and output checks qualify. The existing retention process rechecks eligibility. |
 | `unknown` | Old checkouts, managed worktrees, shared links and unresolved dependencies may still matter. Names and age cannot establish safety. |
+
+Even an empty output pool reserves space. When a full inventory confirms that only the root record and completed release records for this node remain, they still count against capacity and eligible caches can appear. A partial transfer, undelivered legacy output, a reservation from another registration or missing evidence prevents a candidate estimate. Older nodes without inventory evidence and files with unknown allocation also leave the estimate unknown.
 
 Signed-in owners can use `GET /api/backup/space?project=PROJECT_ID` to compare project machines with daily backups, upgrade copies, rollback references and migration safeguards on the Host. These service-wide backup details stay out of the lead tool. Volume numbers apply to one machine and sample. Hard links count once per volume. Compare logical `bytes` with `allocated` blocks, which may be unknown on Windows. Machines can share storage. Never add machine reports, Host totals and output budgets together. Candidate allocation (`candidate_allocated`) cannot guarantee a space saving. A `null` value means unknown. The preview never removes files.
 

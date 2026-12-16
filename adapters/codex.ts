@@ -4,7 +4,7 @@ import { bridgeLead } from './lead-launch.ts';
 import { parseLeadStreamJson } from './claude.ts';
 import { codexRouterEnv } from './codex-env.ts';
 import { join, win32 } from 'node:path';
-import { createResultReader, batchResult } from './result-stream.ts';
+import { createResultReader, batchResult, exitDiagnostic } from './result-stream.ts';
 import type { ResultLimits, ResultReader } from './result-stream.ts';
 import { checkTierText, codexLines, codexSettings } from './tier.ts';
 import { codexEmailIdentity, codexSecretStrings, decodeCodexOAuthLease, isCodexOAuthLease, isCodexOAuthSecret, materializeCodexWorkerHome } from './codex-auth.ts';
@@ -412,11 +412,13 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
         changed = true;
       }
       if (line.type === 'turn.completed') {
+        if (!turnFailed) error = undefined;
         reading.finished = true;
         reading.usage = addUsage(reading.usage ?? [], usageOf(line.usage));
         changed = true;
       }
       if (line.type === 'turn.failed') {
+        if (!turnFailed) error = undefined;
         turnFailed = true;
         changed = true;
       }
@@ -433,7 +435,7 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
           }
           changed = true;
         }
-        if (event.kind === 'diagnostic') {
+        if (event.kind === 'diagnostic' && (!turnFailed || (event.level === 'fatal' && !error))) {
           error = { kind: event.cause ?? classify(event.message), message: event.message };
           changed = true;
         }
@@ -446,8 +448,9 @@ function createCodexResultReader(limits?: ResultLimits): ResultReader {
       // as an item error and "Reconnecting..." as top-level errors, and a turn can
       // still complete after either. Only a failed turn or a non-zero exit does.
       if (turnFailed || (exitCode !== null && exitCode !== 0)) {
-        const message = error?.message || stderr.trim().slice(-2000) || `进程退出码 ${exitCode}`;
-        reading.error = { kind: classify(message), message };
+        const detail = error?.message || stderr.trim().slice(-2000);
+        const message = exitDiagnostic(detail, exitCode);
+        reading.error = { kind: classify(detail), message };
       }
       return reading;
     },

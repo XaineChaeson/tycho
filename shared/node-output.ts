@@ -17,6 +17,7 @@ export type OutputStream = 'stdout' | 'stderr';
 export interface OutputExternalUsage { bytes: number; issue?: string }
 export interface OutputCapacity {
   sample?: { session: string; sequence: number };
+  inventory?: { node_id: string; pending: number; released: number; used_bytes: number; reserved_bytes: number };
   space?: import('./storage-space.ts').NodeSpace;
   limit_bytes: number; used_bytes: number; reserved_bytes: number; external_bytes: number;
   free_bytes: number; available_runs: number; other_node_reserved_bytes?: number; issue?: string;

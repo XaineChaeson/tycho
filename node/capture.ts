@@ -154,6 +154,8 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     } catch { /* Unknown ownership remains charged. */ }
    }
    const capacity = await pool.capacity(scanPolicy, old.usage);
+   // A zero-length legacy stream still needs a disposition, even off the current page.
+   if (old.refs.length) delete capacity.inventory;
    if (scanRevision !== revision || scanEpoch !== leaseEpoch || legacyStarts > 0) return;
    if (legacyAfter >= old.refs.length) legacyAfter = 0;
    latest = {

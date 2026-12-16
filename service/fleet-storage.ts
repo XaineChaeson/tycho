@@ -8,6 +8,7 @@ import { poolAllowedForProject } from './node-pools.ts';
 import { threadLifecycleOf } from './run-state.ts';
 import { inForce } from './settings.ts';
 import { backupSpace } from './backup-space.ts';
+import { outputInventory } from './node-output.ts';
 import type { HttpOptions } from './http.ts';
 
 type Scope = { projectId: string; leadId?: string | null };
@@ -47,7 +48,7 @@ type Row = Omit<TaskUsage, 'task' | 'run' | 'idle'> & {
     | 'partial' | 'retention' | 'due_cache' | 'output_pending' | 'dependency_unknown';
 };
 
-function decision(row: TaskUsage, owner: Owner, partial: boolean, pending: boolean,
+function decision(row: TaskUsage, owner: Owner, partial: boolean, pending: boolean | undefined,
   due: () => boolean): Pick<Row, 'disposition' | 'reason'> {
   if (!row.idle || owner.active || !['done','abandoned'].includes(owner.state)) return { disposition: 'retain', reason: 'in_progress' };
   if (row.kind === 'artifact' || row.kind === 'legacy_output') return { disposition: 'retain', reason: 'delivery_unconfirmed' };
@@ -56,7 +57,7 @@ function decision(row: TaskUsage, owner: Owner, partial: boolean, pending: boole
   if (row.kind !== 'cache') return { disposition: 'unknown', reason: 'checkout_unverified' };
   if (partial || row.allocated === null) return { disposition: 'unknown', reason: 'partial' };
   if (pending) return { disposition: 'retain', reason: 'output_pending' };
-  if (!owner.standalone || owner.dropped || !owner.closed_at || owner.state !== 'done')
+  if (pending === undefined || !owner.standalone || owner.dropped || !owner.closed_at || owner.state !== 'done')
     return { disposition: 'unknown', reason: 'dependency_unknown' };
   return due() ? { disposition: 'candidate', reason: 'due_cache' } : { disposition: 'retain', reason: 'retention' };
 }
@@ -86,10 +87,12 @@ function observation(ledger: Ledger, machine: MachineRecord, nodes: Ports | unde
   const bindings = ledger.runSourceBindings(tasks.map(t => t.id));
   const owners = new Map(tasks.filter(t => bindings.get(t.id)?.machine_uid === machine.uid).map(t => [t.id, t]));
   const capacity = report.capacity;
-  const pending = !!(capacity.issue || capacity.reserved_bytes || capacity.used_bytes || capacity.external_bytes
-    || capacity.other_node_reserved_bytes || report.references.items.length || report.references.next || report.legacy.items.length
-    || !capacity.space || stale(capacity.space.at) || capacity.space.volumes.some(v => v.fault)
-    || survey.rows.some(r => r.kind === 'legacy_output'));
+  const inventory = outputInventory(capacity);
+  const occupied = inventory?.pending || capacity.external_bytes || capacity.other_node_reserved_bytes || report.references.items.length
+    || report.legacy.items.length || survey.rows.some(r => r.kind === 'legacy_output');
+  const verified = inventory?.node_id === machine.nodeId && report.references.next === undefined
+    && capacity.space && !stale(capacity.space.at) && !capacity.space.volumes.some(v => v.fault);
+  const pending = occupied ? true : verified ? false : undefined;
   const settings = ledger.getTunables();
   const cutoff = now - inForce(settings, 'retention.endedDays') * 86_400_000;
   const warm = inForce(settings, 'thread.warmTtlHours') * 3_600_000;
