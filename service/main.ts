@@ -102,7 +102,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere, placementListener } from './executor-status.ts';
-import { recoverHeldTasksOnRecheck } from './executor-repair.ts';
+import { createRepairRecovery } from './executor-repair.ts';
 import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
@@ -1007,8 +1007,13 @@ export async function startService(options: ServiceOptions) {
       log,
     });
     teardown.unshift(['停下模型列表的定时查询', () => models.stop()]);
+    const recovery = createRepairRecovery(ledger, nodes, () => {
+      wakeDispatch('executor_probe');
+      publishChanged();
+    }, log);
     const executorUpdates = createExecutorUpdates({
       ledger, machines, nodes, notify,
+      onJobFinished: recovery.onJobFinished,
       onChanged: () => publishChanged(),
       upstreamTtlHours: () => settings.get('updates.upstreamTtlHours'),
       schedulerTickMinutes: () => settings.get('updates.schedulerTickMinutes'),
@@ -1022,15 +1027,7 @@ export async function startService(options: ServiceOptions) {
     const onPlacementReport = placementListener(wakeDispatch);
     nodes.onExecutors((machineId, report) => {
       onPlacementReport(machineId, report);
-      try {
-        const { recovered } = recoverHeldTasksOnRecheck({ ledger, machineId, report });
-        if (recovered.length > 0) {
-          wakeDispatch('executor_probe');
-          publishChanged();
-        }
-      } catch (err) {
-        log(`重检自动恢复任务失败：${String(err)}`);
-      }
+      recovery.recheck(machineId, report);
       if (recovering) return;
       const reportedExecutors = new Set<string>();
       for (const status of report.executors) {

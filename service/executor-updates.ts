@@ -342,6 +342,13 @@ export function createExecutorUpdates({
     return;
   }
 
+  function finishJob(done: Job, report?: NodeExecutorReport) {
+    recordJob(done);
+    const verified = report && nodes.noteExecutors(done.machine_id, report);
+    if (report) onChanged?.();
+    onJobFinished?.(done, verified ?? undefined);
+  }
+
   async function executeJob(
     job: Job,
     facts: ReturnType<typeof updateFacts>,
@@ -457,9 +464,7 @@ export function createExecutorUpdates({
           error: null,
           finished_at: isoNow(),
         };
-        recordJob(done);
-        if (prelude.report) { nodes.noteExecutors(machine.id, prelude.report); onChanged?.(); }
-        onJobFinished?.(done, prelude.report);
+        finishJob(done, prelude.report);
         return;
       }
     }
@@ -538,13 +543,7 @@ export function createExecutorUpdates({
       output: trimOutput(raw.output),
       finished_at: isoNow(),
     };
-    recordJob(done);
-    // Job progress already publishes through the ledger. A probe can also change project eligibility.
-    if (raw.report) {
-      nodes.noteExecutors(machine.id, raw.report);
-      onChanged?.();
-    }
-    onJobFinished?.(done, raw.report);
+    finishJob(done, raw.report);
     if (done.updated && job.trigger === 'auto') notify?.executorUpdated(machine.id, job.executor, done.before_version, after);
   }
 
