@@ -2,14 +2,15 @@
 // for Global Dispatch (`#/dispatch`) and Agent Worklines (`#/agents/:id/work`).
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronRight, Pin, Play, Sparkles, Square } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ConfirmDialog, V1ResizeHandle, V1StatusGlyph } from '../primitives';
-import { taskControls, taskElapsed } from '../task-presentation';
+import { taskActivity, useTimelineCopy } from '../timeline/timeline-copy';
+import { summarizeMembers, taskControls, taskElapsed } from '../task-presentation';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { V1TimelinePanel } from '../timeline/index';
 import { WorkOpenEmptyState, WorkRecentEmptyState } from './date-window';
@@ -463,6 +464,17 @@ export function TaskQuickActionDialog({ state }: { state: ReturnType<typeof useT
   );
 }
 
+function ListTaskCount({ tasks }: { tasks: readonly Task[] }) {
+  const copy = useTimelineCopy();
+  const stats = useMemo(() => tasks.some(task => task.parent_id) ? summarizeMembers(tasks) : null, [tasks]);
+  if (!stats) return null;
+  return (
+    <div data-slot="list-task-count" className="flex-none border-b border-[var(--border-subtle)] px-4 py-1 text-xs tabular-nums">
+      {[copy('graph.ownerTasks', { count: stats.count }), taskActivity(copy, stats)].filter(Boolean).join(' · ')}
+    </div>
+  );
+}
+
 export function ExecutionViewBody(props: {
   scope: 'global' | 'agent';
   isPending: boolean;
@@ -517,7 +529,7 @@ export function ExecutionViewBody(props: {
           onSelectTask={selectTimelineTask}
         />
       ) : (
-        props.renderList()
+        <><ListTaskCount tasks={visibleTasks} />{props.renderList()}</>
       )}
     </>
   );

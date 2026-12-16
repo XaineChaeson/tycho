@@ -1,4 +1,5 @@
 {
+  "list.rootCount": "{count} 个顶层项",
   "graph.batchVerify": "{count} 待核实",
   "graph.batchHeld": "{count} 已停住",
   "graph.batchMergeTitle": "{count} 个合入子任务",

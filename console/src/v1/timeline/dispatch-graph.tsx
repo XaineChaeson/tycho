@@ -15,7 +15,7 @@ import {
   type ForestNode,
   type NodeBox,
 } from './dispatch-forest';
-import { useTimelineCopy } from './timeline-copy';
+import { taskActivity, useTimelineCopy } from './timeline-copy';
 import './dispatch-graph.css';
 
 export interface ExecutionPanelProps {
@@ -263,14 +263,6 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     };
   }, [compact, graph.nodes.length, measureEdges]);
 
-  function activity(stat: { running: number; verifying: number; held: number }) {
-    return [
-      stat.verifying && copy('graph.batchVerify', { count: stat.verifying }),
-      stat.running && copy('graph.batchRunning', { count: stat.running }),
-      stat.held && copy('graph.batchHeld', { count: stat.held }),
-    ].filter(Boolean).join(' · ');
-  }
-
   function placementStyle(node: ForestNode): CSSProperties {
     if (compact) {
       return { marginInlineStart: Math.min(node.depth, 5) * 10 };
@@ -379,7 +371,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
               const title = expanded
                 ? copy(merge ? 'graph.batchCollapseMerge' : 'graph.batchCollapse', { count: directCount })
                 : copy(merge ? 'graph.batchMergeTitle' : 'graph.batchTitle', { count: directCount });
-              const meta = [activity(summary), done && copy('graph.batchDone', { count: done }),
+              const meta = [taskActivity(copy, summary), done && copy('graph.batchDone', { count: done }),
                 other && copy('graph.batchOther', { count: other })].filter(Boolean).join(' · ');
               return (
                 <button
@@ -443,7 +435,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                     )}
                   </span>
                   <span className="graph-owner-title">{ownerName}</span>
-                  {stat && activity(stat) && <span className="graph-owner-head">{activity(stat)}</span>}
+                  {stat && taskActivity(copy, stat) && <span className="graph-owner-head">{taskActivity(copy, stat)}</span>}
                 </button>
               );
             }

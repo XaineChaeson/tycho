@@ -231,7 +231,7 @@ Markdown 正文在普通转义前按对识别 `\(…\)` 与 `\[…\]`，后者�
 
 派发和智能体「线程」共用 `console/src/v1/work/execution-tasks.ts`（`buildTaskFactIndex`、`mergeHistoryFacts`、`summarizeTaskFacts`、`selectScopedTasks`、`orderTasksByGroup`、`useExecutionPipeline`）与 `useStableTasks`：每次任务快照只单次提取任务事实（分组含 v72 `hold_kind` 分类、序秩、最近时间、窗口时间、终态、复核关系、执行器与机器）并按项目分桶，不跨项目持久化缓存；切换项目、时间窗与筛选条件时直接在同份索引上单次筛选、同步计算 48 小时已完成数并按需融合历史页，只为当前激活视图派生对应数据（列表分组、派发图排版或泳道时间尺）。
 
-单项状态共用 deriveTaskMicroProjection，树汇总不代替单项。按当前项目、分管统计，每个任务只计一次。负责人列表示归属，任务间的边仅取同项目已命中的父子和复核绑定。折叠以直接子项数为阈值，摘要涵盖整条隐藏分支。合入只用结构化标记。排队机器取当前固定目标，历史分配留在原轮次。槽位按实际登录和活跃轮次去重。正常退出轮次单独取 receipt_status，等待不算完成，未知不推算时长。只有本轮有问答输入才标答复。
+单项状态共用 deriveTaskMicroProjection，树汇总不代替单项。按当前项目、分管统计，每个任务只计一次。负责人列表示归属，任务间的边仅取同项目已命中的父子和复核绑定。折叠以直接子项数为阈值，摘要涵盖整条隐藏分支。列表有子项时显示命中总数与活动提示，分组另标顶层项数。合入只用结构化标记。排队机器取当前固定目标，历史分配留在原轮次。槽位按实际登录和活跃轮次去重。正常退出轮次单独取 receipt_status，等待不算完成，未知不推算时长。只有本轮有问答输入才标答复。
 
 三视图保留各自布局。派发图维持因果树/列布局、对称扇出与 ≥8 子任务批次折叠，泳道时间线维持按最早开始时刻排序的瀑布流、二分查找压缩时间轴（`active-axis.ts`）、`data-task-open` 焦点恢复与单层网格中断标尺（`.lane-grid-overlay`），派发列表与智能体线程列表维持四段分组及行内快捷动作（与详情共用 `execution-shared.tsx` 的快捷操作与确认框，详情续跑保留 WP1 `expected_model_version` 与 `409 MODEL_BATCH_CONFLICT` 决策按钮）；派发图与泳道共用 `task-presentation.ts` 的单点复核解析与有向谱系索引（`buildLineageIndex`/`collectLineage`）。派发列表、智能体线程列表与超 50 行泳道共用 `task-hierarchy.tsx` 的流式占位虚拟滚动（`VirtualFlowRows`），按稳定任务键（`getItemKey`）缓存动态行高并相对真实滚动容器动态同步偏移量（`ResizeObserver`/`MutationObserver`），在大项目与多分段共享滚动容器下保持固定 DOM 窗口、粘性表头、零空隙与可访问分区边界。
 

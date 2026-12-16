@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-test('390px shows distinct reported models on graph cards, thread rows and the first detail screen', async ({ browser }) => {
+test('390px keeps reported models available from compact graph cards, thread rows and the first detail screen', async ({ browser }) => {
   const server = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_EXECUTION_MODEL_STAGE: '1' },
@@ -26,7 +26,15 @@ test('390px shows distinct reported models on graph cards, thread rows and the f
     const labels = ['review-model-A · claude · h1', 'review-model-B · claude · h1'];
     const graph = page.locator('[data-slot="dispatch-graph"]');
     for (const [i, title] of titles.entries()) {
-      await expect(graph.getByRole('button', { name: new RegExp(title) })).toContainText(labels[i]);
+      const card = graph.getByRole('button', { name: new RegExp(title) });
+      await expect(card).toHaveAttribute('title', new RegExp(labels[i]));
+      await expect(card).not.toContainText(labels[i]);
+      await card.click();
+      const identity = page.locator('[data-slot="v1-run-identity"]');
+      await expect(identity).toContainText(labels[i]);
+      await expect(identity).toBeInViewport({ ratio: 1 });
+      await page.locator('[data-slot="task-detail-close"]').click();
+      await expect(identity).toHaveCount(0);
     }
     await page.goto(stage.url + '/#/agents/' + stage.modelProject + '/chat');
     await page.getByRole('button', { name: '展开伴随栏' }).click();

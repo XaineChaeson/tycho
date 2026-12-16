@@ -64,7 +64,7 @@ Changing the model keeps your draft in the current topic. If another tab switche
 
 Choose **Open** in Dispatch or Threads. If a chain has an abandoned task, a completed child and a blocked grandchild, all three views count just the grandchild. Clear search or member filters and select **Last 48h** or **All** to trace upstream tasks. Use **Load more** for additional history. Review links follow recorded bindings. A handoff changes who owns the task and preserves its parent link.
 
-Eight or more direct children form a collapsed group. If all eight finish while one grandchild still needs verification, the summary flags it. An owner responsible for the entire branch has ten tasks before and after expansion. Open details for each round’s login, executor and machine. A queued target can differ from the previous machine.
+Eight or more direct children form a collapsed group. If all eight finish while one grandchild still needs verification, the summary flags it. An owner responsible for the entire branch has ten tasks before and after expansion. The list total includes collapsed tasks. Section headings count top-level rows separately. Open details for each round’s login, executor and machine. A queued target can differ from the previous machine.
 
 A normal exit can mean the worker is waiting for a timer. Unverified intervals do not add to confirmed running time.
 

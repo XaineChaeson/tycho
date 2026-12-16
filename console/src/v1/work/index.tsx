@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { isBareUlid, V1Badge, V1Button, V1Empty, V1SectionLabel } from '../primitives.tsx';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
+import { useTimelineCopy } from '../timeline/timeline-copy';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { PhaseLegend } from '../timeline/index.tsx';
 import { ViewSwitch } from '../timeline/view-switch';
@@ -54,6 +55,7 @@ const EMPTY_TASKS: readonly Task[] = [];
 export default function V1AgentWorkPage() {
   const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
   const { t } = useI18n();
+  const timelineCopy = useTimelineCopy();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -428,7 +430,9 @@ export default function V1AgentWorkPage() {
                   <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
                     <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
                       <V1SectionLabel>{label}</V1SectionLabel>
-                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{count}</span>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                        {hierarchy.children.size ? timelineCopy('list.rootCount', { count }) : count}
+                      </span>
                     </div>
                     <VirtualFlowRows
                       items={rows}

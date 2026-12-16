@@ -544,6 +544,26 @@ describe('interactive DOM contracts: stale responses, project switching, live ad
     expect(reads.filter(p => p.startsWith('/api/tasks/ended'))).toHaveLength(0);
   });
 
+  test.each(['agents/p1/work', 'dispatch'])('list in %s keeps folded descendants in the matched total and activity', async path => {
+    const root = makeTask('root', { state: 'done' });
+    const children = Array.from({ length: 8 }, (_, i) => makeTask('child' + i, { state: 'done', parent_id: root.id }));
+    children.push(makeTask('grand', { state: 'needs_verification', parent_id: 'child0' }));
+    const { user } = open('#/v1/' + path + '?view=list&window=all', (call) => {
+      if (call.path === '/api/projects') return { projects: agents };
+      if (call.path === '/api/projects/p1/team') return { leads: [] };
+      if (call.path === '/api/tasks?top=1') return { tasks: [root], children };
+      if (call.path.startsWith('/api/tasks/ended')) return { works: [], children: [], next: null };
+      return undefined;
+    });
+    const expand = await screen.findByRole('button', { name: '展开子任务 · 任务 root' });
+    const summary = () => expect(document.querySelector('[data-slot="list-task-count"]')).toHaveTextContent('10 项任务 · 1 待核实');
+    summary();
+    await user.click(expand);
+    await user.click(await screen.findByRole('button', { name: '展开子任务 · 任务 child0' }));
+    expect(screen.getByText('任务 grand')).toBeVisible();
+    summary();
+  });
+
   test('virtualizes >50 rows on Agent Worklines list and Swimlanes without breaking section counts or view switches', async () => {
     const denseTasks = Array.from({ length: 120 }, (_, i) =>
       makeTask(`t-dense-${String(i).padStart(3, '0')}`, {
