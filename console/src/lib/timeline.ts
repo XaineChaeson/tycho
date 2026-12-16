@@ -486,30 +486,6 @@ export function createRunEvents<E>({ load, onChange, onStatus, schedule = later,
   };
 }
 
-const BRIEF_GOAL_HEADINGS = ['目标', '被审目标', 'Goal', 'Reviewed Goal'] as const; // i18n-ignore
-const BRIEF_ACCEPTANCE_HEADINGS = ['验收标准', 'Acceptance Criteria', 'Acceptance'] as const; // i18n-ignore
-
-export function dispatchSummary(
-  task: { revision?: number; goal?: string; acceptance?: string | null },
-  run: { task_revision: number },
-  snapshot?: { brief?: string },
-): { goal: string; acceptance: string; brief: string } {
-  const brief = snapshot?.brief;
-  const section = (names: readonly string[]): string | undefined => {
-    for (const name of names) {
-      const match = brief?.match(new RegExp(`## ${name}\\n\\n([\\s\\S]*?)(?=\\n## |$)`))?.[1]?.trim();
-      if (match) return match;
-    }
-    return undefined;
-  };
-  const sameRevision = run.task_revision === task.revision;
-  return {
-    goal: section(BRIEF_GOAL_HEADINGS) || (sameRevision ? task.goal : null) || t('tsk.timeline.noGoalSummary'),
-    acceptance: section(BRIEF_ACCEPTANCE_HEADINGS) || (sameRevision ? task.acceptance : null) || t('tsk.timeline.noAcceptanceSummary'),
-    brief: brief ?? t('tsk.timeline.noBrief'),
-  };
-}
-
 // Plain single-line preview of a frozen dispatch goal for the collapsed disclosure row.
 export function goalPreview(markdown: string, maxChars = 120): string {
   const plain = markdown

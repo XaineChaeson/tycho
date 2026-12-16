@@ -1,3 +1,4 @@
+import { roundInstruction } from '../shared/round-instruction.ts';
 import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 // Offline self-explaining Run diagnostics bundle builder.
 // Pure aggregation over ledger rows, trace, normalized display events and stderr slices:
@@ -372,20 +373,13 @@ function projectKnowledge(value: unknown): SafeKnowledgeProjection[] | undefined
 
 function projectSnapshot(
   raw: Record<string, unknown> | null,
-  task: TaskRow | null | undefined,
 ): SafeSnapshotProjection | null {
   if (raw === null) return null;
   const projection: SafeSnapshotProjection = {};
 
-  const goal = typeof raw.goal === 'string'
-    ? raw.goal
-    : (typeof task?.goal === 'string' ? task.goal : undefined);
-  if (goal !== undefined) projection.goal = scrubSecrets(goal);
-
-  const acceptance = typeof raw.acceptance === 'string'
-    ? raw.acceptance
-    : (typeof task?.acceptance === 'string' ? task.acceptance : undefined);
-  if (acceptance !== undefined) projection.acceptance = scrubSecrets(acceptance);
+  const { goal, acceptance } = roundInstruction(raw);
+  if (goal) projection.goal = scrubSecrets(goal);
+  if (acceptance) projection.acceptance = scrubSecrets(acceptance);
 
   const role = projectRole(raw.role);
   if (role !== undefined) projection.role = role;
@@ -763,7 +757,7 @@ export function buildRunDiagnostics(input: BuildRunDiagnosticsInput): RunDiagnos
           project_id: task.project_id,
         }
       : null,
-    snapshot: projectSnapshot(rawSnapshot, task),
+    snapshot: projectSnapshot(rawSnapshot),
     first_error: firstError,
     stderr: {
       head: stderrHead,

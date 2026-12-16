@@ -246,6 +246,8 @@ export interface Approval {
 export interface ExecutionModel { name: string; source: 'reported' | 'configured'; }
 
 export interface Run {
+  instruction?: import('@shared/round-instruction.ts').RoundInstruction;
+  prefer_executor?: string | null;
   worker_receipt?:import('@shared/router-model.ts').RouterModelReceipt;
   model?: ExecutionModel | null;
   id: string;

@@ -1,3 +1,4 @@
+import { frozenInputs } from '../shared/round-instruction.ts';
 import type { Ledger } from './ledger.ts';
 import type { ChangeRow } from './messages.ts';
 import { internalEvents } from '../shared/internal-events.ts';
@@ -13,7 +14,12 @@ const STATE_CHANGES = new Set([
 export function traceRun(ledger: Ledger, runId: string) {
   const run = ledger.getRun(runId);
   const task = ledger.getTask(run.task_id);
-  const snapshot = JSON.parse(run.snapshot_json) as { session_ref?: string };
+  const snapshot = JSON.parse(run.snapshot_json) as { session_ref?: string; inputs?: unknown };
+  const bound = new Map(ledger.listInputs(run.task_id).filter(item => item.run_id === runId).map(item => [item.id, item]));
+  const inputs = frozenInputs(snapshot?.inputs).map(({ id, text }) => ({
+    ...(bound.get(id) ?? { id, task_id: run.task_id, run_id: runId, state: 'attached' as const, actor: '', created_at: '', message_id: null }),
+    text,
+  }));
   const history = ledger.listChanges({ taskId: run.task_id });
   const created = history.find((change) => change.run_id === runId && change.action === 'run.create');
   const changes = created ? history.filter(({ seq }) => seq <= created.seq) : [];
@@ -39,8 +45,8 @@ export function traceRun(ledger: Ledger, runId: string) {
       tool_call: toolCall ?? null,
     },
     origin_call: originCall ?? null,
-    inputs: ledger.listInputs(run.task_id).filter(({ run_id }) => run_id === runId),
-    session_ref: snapshot.session_ref ?? null,
+    inputs,
+    session_ref: snapshot?.session_ref ?? null,
     task_revision: run.task_revision,
     dispatchConditions: detail.dispatchConditions ?? null,
     changes,
