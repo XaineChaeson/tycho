@@ -8,7 +8,7 @@
 2. **页面就是 Git 里的 Markdown 文件。** 文首 frontmatter 写 `title`、`summary`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`loading`、`projects`、`machines`；`## My Notes` 和 `<!-- tycho:human-locked -->` 区块是主人手写、自动写入碰不得的人类锁定区（`shared/wiki.ts` 的 `extractHumanLockedSections`、`findViolatedHumanLockedSection`）。一次写入过四道硬护栏（§2），按页 CAS。
 3. **写入只有单轨：校验通过就直接提交。** 没有提案队列、没有审批、没有按目录的写策略，也没有旧的写策略列与自动推送开关。`service/wiki.ts` 的 `submitUpdate` 是唯一写入口，过四道硬护栏后成为一次 Git 提交，控制台在**变更记录（Audit Feed）**里一键 `revert`（`revertCommit` 走 `git revert`，永不重写历史）。
 4. **对外只有四个统一工具。** `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`，一份实现（`service/library.ts`）；Router、项目总控和 Worker 的 MCP 说的是同一套（`tycho wiki-mcp`，服务名 `tycho-wiki`）。读和写是两种授权（`shared/wiki.ts` 的 `WIKI_GRANTS`），复核轮只给 `read`（`service/http.ts` 的 `runKnowledgeMcpSpec`）。工具对着调用方绑定的项目授权，参数放不宽（`service/library.ts` 顶部）。
-5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、角色、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
+5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
 6. **出口按作用域和加载方式选。** 派给 Worker 的一轮用快照：常驻页正文进 brief，按需页只给目录，正文在没有 Wiki MCP 时才作为快照文件送达，技能按适用集合给（§4.1）。总控每开一个新执行器上下文拿一次常驻正文和其余页的目录（§4.2）；tycho 之外的会话经 `tycho-wiki` MCP 读（§4.3）。
 
 任务页的「任务反馈」是线索：值得复用、太慢、结论错误，连同任务及来源轮次的修订进既有变更记录，总控用 `get_task` 读回。反馈本身不进 Wiki；要留下经验，就用 `write_wiki` 写成或改一篇页面，校验通过即提交（§2）。
@@ -262,6 +262,8 @@ v65 账本第一次被打开时，`service/db.ts` 的 `MIGRATIONS[65]` 在同一
 - **目录技能与 Git 技能源。** `skill_source` 是另一个对象：远端仓库、分支、子路径、包含的 slug 和自动同步间隔（`shared/skill-sources.ts`）。`syncSource` clone 或拉取到 `<dataDir>/skill-sources/<编号>`，把发现的 `<slug>/SKILL.md` 用软链（Windows 上是目录联接）投进 `<dataDir>/skills/<slug>`；本地已有同名真实目录、或这个 slug 已被别的技能源托管，就列为跳过并写明原因，不覆盖（`service/skill-sources.ts` 的 `projectSkills`）。手动同步、定时轮询和 GitHub push webhook 走同一段（`syncMatchingGithubPush`）。
 - **执行器自己装的技能**是机器的本机技能，按机器各算一条，不属账本；控制台的 `@` 菜单按来源分开（`service/composer-refs.ts` 的 `host:` 与 `machine:`）。
 - **谁可用。** `applicableDirectorySkills` 按绑定选出项目×机器可用的技能，全局在前、项目在后；`machine_ids` 为空是失败关闭，绑的机器没了就停用，不扩成所有机器（`service/ledger.ts` 的 `putSkillBinding`）。
+- **机器托管的只读分管。** `service/lead-skills.ts` 为普通回合和接收者预览生成同一目录。只取显式登记的启用项，按 `skillApplies` 核项目与实际机器。工具 `read_skill` 为分管专用的 `read_query`，外部来件、跨项目消息、总控、本机进程和 controller 不开放。Host 从回合令牌取项目、分管、机器登记与上下文，逐次核在任、放置、项目机器范围和实际只读启动。工具只接受原样的 `skill_id`（`host:<slug>`）、`version` 和可选的 `reference`。版本覆盖身份、绑定与变更序号、来源和手册及引用卡的完整摘要。随常驻引用记入上下文，变更时重开，旧回合不能追读新版本。已送达的文字无法追回。
+- **操作卡。** 每次从主机正本核实，先读 SKILL.md，再按正文里的明确引用（例如 `[清单](references/check.md)`）核卡。限 references 直属的 .md 或 .txt，主文件名用字母、数字、下划线、连字符及非首位的点，最长 120 字符。单件 256 KiB，最多 32 个引用，卡共 1 MiB，目录行共 32 KiB。只收 UTF-8 普通文本，禁多硬链、链接与目录联接，技能根仅允许已核实的登记 Git 投影。返回一件原文、摘要与获准卡名，资料不授权任何动作。目录版本与节点整包摘要、Worker 快照修订用途不同。
 - **聊天引用。** `/` 菜单列出项目可用的技能，也按来源列出机器自有技能。引用传达主人希望使用的技能和来源，授权和加载由实际范围决定。
 
 ## 附：组织的依据

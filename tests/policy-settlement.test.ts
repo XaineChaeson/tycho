@@ -969,19 +969,19 @@ test('legacy v66 Run without snapshot_json.policy settles cleanly without invent
 // 7. Single-row MCP tool registration (`TOOL_DECLARATIONS`) full-set audit
 // -----------------------------------------------------------------------------
 
-test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 58 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
+test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 59 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
   const f = fixture(t);
   const tools = createMinimalTools(f);
 
-  // Exact 58-tool parity across every derived set.
-  assert.equal(tools.names.length, 58);
+  // Exact 59-tool parity across every derived set.
+  assert.equal(tools.names.length, 59);
   assert.deepEqual(Object.keys(TOOL_DECLARATIONS).toSorted(), tools.names.toSorted());
   assert.deepEqual(Object.keys(TOOL_ACTION_KINDS).toSorted(), tools.names.toSorted());
   assert.deepEqual([...CROSS_PROJECT_READ_ONLY_TOOLS, ...CROSS_PROJECT_WRITE_TOOLS].toSorted(), tools.names.toSorted());
-  assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 24);
+  assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 25);
   assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 34);
   assert.equal(PROJECT_ROUTER_ONLY_TOOLS.size, 4);
-  assert.equal(LEAD_ONLY_TOOLS.size, 1);
+  assert.equal(LEAD_ONLY_TOOLS.size, 2);
   assert.equal(TOOL_ACTION_KINDS.message_project, 'delegate_write');
   assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.has('message_project'), false);
   assert.equal(Object.hasOwn(TOOL_DECLARATIONS, 'settle_run'), false);

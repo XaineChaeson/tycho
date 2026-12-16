@@ -4203,7 +4203,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, {
       tools: tools.list({
         projectId: turnSession.projectId,
-        leadId: turnSession.leadId, mountedTools: turnSession.mountedTools,
+        leadId: turnSession.leadId, remote: turnSession, mountedTools: turnSession.mountedTools,
         origin: batch.origin,
         eventConstraints: batch.eventConstraints,
         rootEventId: batch.rootEventId,
@@ -4271,7 +4271,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin, mountedTools: stillValid.mountedTools, redact,
+          origin: batch.origin, remote: stillValid, mountedTools: stillValid.mountedTools, redact,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),

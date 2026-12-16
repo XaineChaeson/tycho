@@ -54,6 +54,7 @@ export interface RouterMaterial {
 
 export interface WikiMaterialOptions {
   onPage?: (page: PreviewPage) => void;
+  leadSkills?: { citations: string[]; text: string };
   onSkills?: (text: string) => void;
   // A lead's own path prefixes order the reading; they never decide it — a page the prefix does
   // not name keeps its place after the ones it does (P0-2).
@@ -174,7 +175,8 @@ export function routerKnowledgeMaterial(
   options: WikiMaterialOptions = {},
 ): RouterMaterial {
   const wiki = routerWikiMaterial(ledger.wiki, projectId, options);
-  const skills = routerSkillsCatalog(ledger.applicableSkills?.(projectId, null) ?? [], {
+  if (options.leadSkills) wiki.resident.push(...options.leadSkills.citations);
+  const skills = options.leadSkills?.text ?? routerSkillsCatalog(ledger.applicableSkills?.(projectId, null) ?? [], {
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
   options.onSkills?.(skills);

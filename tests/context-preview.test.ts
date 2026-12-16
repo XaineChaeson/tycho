@@ -19,7 +19,7 @@ import { createNodes } from '../service/nodes.ts';
 import { routerPromptForLocale } from '../service/router-prompt.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
-import { fixture, holdMachine, NODES_TUNED, testMachine, USER } from './helpers.ts';
+import { fixture, holdMachine, NODES_TUNED, testMachine, USER, writeSkill } from './helpers.ts';
 
 const RESIDENT_BODY = '值班时先看告警面板。';
 const SKILL_BODY = '## 步骤\n\n1. 核对发布记录。';
@@ -245,6 +245,8 @@ test('remote lead inspection follows the placement decision without requesting l
   const machine = f.ledger.getMachine('remote')!;
   const lead = f.ledger.createLead(f.projectId, { name: '远程分管', charter: '排查', placement_mode: 'machine',
     placement_machines: [machine.uid] }, USER);
+  writeSkill(f, 'alpha', { body: 'alpha 正文' });
+  f.ledger.putSkillBinding('alpha', { enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: ['remote'] }, USER);
   let queued = false;
   const app = await consoleApp(t, { f, remoteLeadTurns: {
     shouldHandle: () => queued ? { mode: 'queue', reason: '离线' } : { mode: 'machine', machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly' },
@@ -253,7 +255,12 @@ test('remote lead inspection follows the placement decision without requesting l
   for (const mode of ['machine', 'queue']) {
     const response = await preview(app, 'role=lead&lead_id=' + lead.id);
     assert.equal(response.status, 200);
-    const { perspective } = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    const { perspective, assembled_prompt_preview, layers } = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    if (!queued) {
+      assert.match(assembled_prompt_preview, /host:alpha/);
+      assert.doesNotMatch(assembled_prompt_preview, /alpha 正文/);
+      assert.match(JSON.stringify(layers), /read_skill/);
+    }
     assert.equal(perspective.placement, mode);
     assert.equal(perspective.machine_id, queued ? null : machine.id);
     queued = true;

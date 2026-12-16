@@ -14,6 +14,7 @@ import { isSubscription } from './router-subscriptions.ts';
 import { resolveRouterBinding } from './router-binding.ts';
 import { routerPromptForLocale } from './router-prompt.ts';
 import { wikiLimits } from './service-settings.ts';
+import { leadSkillCatalog } from './lead-skills.ts';
 import { skillFile } from './skill-catalog.ts';
 import { TOOL_DECLARATIONS } from './tools.ts';
 import { workerMaterial } from './worker-material.ts';
@@ -119,9 +120,13 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     const catalogTriggerMaxChars = settings.get('wiki.catalogTriggerMaxChars');
     const pages: PreviewPage[] = [];
     let skillsText = '';
-    const entries = ledger.applicableSkills(projectId, null);
+    const remote = machine && lead?.placement_mode === 'machine' && lead.local_access === 'readonly'
+      ? { machineId: machine.id, machineUid: machine.uid } : undefined;
+    const scope = { projectId, leadId, origin: 'owner' as const, remote };
+    const leadSkills = remote ? leadSkillCatalog(ledger, scope, catalogTriggerMaxChars) : undefined;
+    const entries = leadSkills ? [] : ledger.applicableSkills(projectId, null);
     const knowledge = routerKnowledgeMaterial({ wiki: ledger.wiki, applicableSkills: () => entries }, projectId, {
-      pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars,
+      pathPrefixes: lead?.wiki_prefixes ?? [], catalogTriggerMaxChars, leadSkills,
       onPage: page => pages.push(page), onSkills: text => { skillsText = text; },
     });
     legacyBlock('wiki_resident', labels.resident_wiki, knowledge.residentText);
@@ -141,16 +146,15 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       if (piece.kind === 'wiki_catalog' && skillsText && text.endsWith(skillsText)) {
         append('wiki_catalog', text.slice(0, -skillsText.length));
         append('skills', skillsText);
-        for (const e of entries.filter(e => e.binding.project_ids !== null)) {
+        for (const e of leadSkills?.entries ?? entries.filter(e => e.binding.project_ids !== null)) {
           items.skills.push({ name: e.name, slug: e.slug, ...skillOrigin(e.slug), exposure: 'catalog_index',
-            reason: '负责人收到项目技能的名称和摘要，派发时按机器范围交付。' });
+            reason: leadSkills ? '本轮可用 read_skill 按版本读取技能及引用的操作卡。' : '负责人收到项目技能的名称和摘要，派发时按机器范围交付。' });
         }
       } else append(piece.kind, text);
       if (piece.kind === 'resident_wiki' || piece.kind === 'wiki_catalog') {
         for (const page of pages.filter(p => (p.mode === 'resident') === (piece.kind === 'resident_wiki'))) describePage(page);
       }
     }
-    const scope = { projectId, leadId, origin: 'owner' as const };
     for (const name of options.tools.namesFor?.(scope) ?? options.tools.list(scope).map(tool => tool.name)) {
       items.tools_and_runtime.push({ name, group: TOOL_DECLARATIONS[name]?.actionKind });
     }

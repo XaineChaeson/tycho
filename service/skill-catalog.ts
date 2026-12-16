@@ -267,12 +267,19 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
   return { enabled, loading, project_ids: projectIds, machine_ids: machineIds };
 }
 
-export function parseSkillRegistry(raw: unknown): SkillRegistryMap {
+export function parseSkillRegistry(raw: unknown, explicitOnly = false): SkillRegistryMap {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const map: SkillRegistryMap = {};
   for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
     if (isUnsafeSlug(slug)) continue;
     if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
+    // Legacy defaults used for local discovery do not constitute an explicit remote grant.
+    if (explicitOnly) {
+      const { enabled, project_ids, machine_ids, loading } = value as Partial<SkillRegistryBinding>;
+      if (enabled !== true || !loading || !WIKI_LOADINGS.includes(loading) ||
+          ![project_ids, machine_ids].every(ids => ids === null || (Array.isArray(ids) &&
+            ids.every(id => typeof id === 'string' && id !== '' && id === id.trim())))) continue;
+    }
     map[slug] = normalizeBinding(value);
   }
   return map;
@@ -450,6 +457,12 @@ export function revisionForDirectorySkill(sha256: string, loading: WikiLoading):
   return revisionFromHash(combined);
 }
 
+export function skillApplies(binding: SkillRegistryBinding, project: string | null, machine: string | null): boolean {
+  const { enabled, project_ids: projects, machine_ids: machines } = binding;
+  return enabled && (projects === null || (project !== null && projects.includes(project)))
+    && (machines === null || (machines.length > 0 && (machine === null || machines.includes(machine))));
+}
+
 // The directory skills this project and machine may use, global ones first and each group by
 // slug. A skill bound to machines is only offered on one of them; an empty machine list is
 // fail-closed.
@@ -460,16 +473,7 @@ export function applicableDirectorySkills(
   machineId: string | null = null,
 ): DirectorySkill[] {
   const { skills } = scanSkillDirectory(skillsDir, registry);
-  const matched = skills.filter((skill) => {
-    const { enabled, project_ids: projects, machine_ids: machines } = skill.binding;
-    if (!enabled) return false;
-    if (projects !== null && (projectId === null || !projects.includes(projectId))) return false;
-    if (machines !== null) {
-      if (machines.length === 0) return false;
-      if (machineId !== null && !machines.includes(machineId)) return false;
-    }
-    return true;
-  });
+  const matched = skills.filter(skill => skillApplies(skill.binding, projectId, machineId));
 
   const rank = ({ binding }: DirectorySkill): number =>
     binding.project_ids === null ? 0 : 1;
@@ -505,7 +509,7 @@ const SKILL_CATALOG_RULE = '需要时读取本文件同目录下对应技能文�
 const CATALOG_TRIGGER_CHARS = 120;
 
 // Keep catalog lines compact so verbose skill descriptions never bloat every round's brief.
-function compactTrigger(raw: string, maxChars = CATALOG_TRIGGER_CHARS): string {
+export function compactTrigger(raw: string, maxChars = CATALOG_TRIGGER_CHARS): string {
   const limit = Math.max(16, Math.floor(maxChars));
   const single = raw.replace(/\s+/g, ' ').trim();
   if (single.length <= limit) return single;

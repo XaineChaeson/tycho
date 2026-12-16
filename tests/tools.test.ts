@@ -231,6 +231,7 @@ test('the list is the orchestration tools and nothing that controls the service'
       'propose_lead_retire',
       'read_group_context',
       'read_project_file',
+      'read_skill',
       'read_wiki',
       'release_task',
       'reply_to_inbound_source',
