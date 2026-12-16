@@ -1,3 +1,4 @@
+import { USAGE_TASK_PAGE_SIZE, type UsageTaskPage } from '../shared/usage.ts';
 import assert from 'node:assert/strict';
 import { localizeDemoLabels } from './demo-labels.ts';
 import { DEFAULT_OUTPUT_POLICY } from '../node/capture.ts';
@@ -164,7 +165,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
 }
 
 export async function captureConsoleIndexes(seedMap: Record<string, unknown>, apiGet: (path: string, required: boolean) => Promise<unknown>,
-  [p1, p2, p3]: [string, string, string], vaultId: string, from30d: string, toNow: string, tzOffset: number) {
+  [p1, p2, p3]: [string, string, string], vaultId: string, from30d: string, toNow: string, logins: string[]) {
   const paths: [string, boolean][] = [
     ['/api/state', true],
     ['/api/summary', true],
@@ -198,7 +199,6 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     ['/api/im/groups', false],
     ['/api/settings', true],
     ['/api/quota', false],
-    [`/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`, false],
     [`/api/usage/competence?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}`, false],
     ['/api/console-sessions', false],
     ['/api/auth/passphrase', false],
@@ -247,9 +247,27 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
   fleet.active_by_key['linux-gpu-01/codex'] = waiting;
   fleet.jobs.unshift(waiting);
 
-  // Store canonical aliases for query-parametrized endpoints so ANY date/filter query resolves cleanly
-  const usageKey = `/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`;
-  if (seedMap[usageKey]) seedMap['/api/usage'] = seedMap[usageKey];
+  // Freeze complete pages from the same ledger as the overview. No query fallback across scopes.
+  for (const days of [7, 30, 90]) {
+    for (const project of ['', p1, p2, p3]) for (const login of ['', ...logins]) {
+      const from = new Date(Date.parse(toNow) - days * 86400_000).toISOString();
+      const params = new URLSearchParams({ from, to: toNow, tz: '0' });
+      if (project) params.set('project', project);
+      if (login) params.set('login', login);
+      const report = await apiGet('/api/usage?' + params, true);
+      const pages: UsageTaskPage[] = [];
+      const path = '/api/usage/tasks?' + params;
+      const first = await apiGet(path + '&page=1', true) as UsageTaskPage;
+      pages.push(first);
+      for (let page = 2; page <= Math.ceil(first.total / USAGE_TASK_PAGE_SIZE); page++) {
+        const next = await apiGet(path + '&page=' + page + '&version=' + first.version, true) as UsageTaskPage;
+        assert.equal(next.page, page);
+        assert.equal(next.version, first.version);
+        pages.push(next);
+      }
+      seedMap['usage:' + JSON.stringify([days, project, login])] = { report, pages };
+    }
+  }
   const compKey = `/api/usage/competence?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}`;
   if (seedMap[compKey]) seedMap['/api/usage/competence'] = seedMap[compKey];
   if (seedMap['/api/tasks/ended?limit=20&offset=0']) {

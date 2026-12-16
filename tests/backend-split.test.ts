@@ -45,6 +45,7 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'GET', path: '/api/projects/:id/wiki-runs/:fire', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/run-diff', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/usage/tasks', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, auth: 'login' },
     { method: 'POST', path: '/api/projects/:id/chat-search', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/tasks/:id/chat-model', outside: true, auth: 'login' },

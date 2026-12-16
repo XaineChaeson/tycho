@@ -1,4 +1,6 @@
 import { Worker } from 'node:worker_threads';
+import type { UsageTaskPage } from '../shared/usage.ts';
+import type { TaskPageQuery } from './usage-tasks.ts';
 import type { UsageQuery, UsageReport } from './usage.ts';
 import { PERFORMANCE_DAY_MS, PERFORMANCE_MAX_DAYS, type PerfV1 } from '../shared/performance.ts';
 
@@ -37,12 +39,14 @@ export function performanceQuery(params: URLSearchParams, now: number): Performa
 
 export type ReportRequest =
   | { kind: 'performance'; query: PerformanceQuery }
+  | { kind: 'tasks'; query: TaskPageQuery }
   | { kind: 'usage'; query: UsageQuery };
 
-type ReportResult = { performance: PerfV1; usage: UsageReport };
+type ReportResult = { performance: PerfV1; usage: UsageReport; tasks: UsageTaskPage };
+type Report = ReportResult[keyof ReportResult];
 
 interface Read {
-  result: Promise<PerfV1 | UsageReport>;
+  result: Promise<Report>;
   exited: Promise<void>;
   cancel(): void;
   subscribers: number;
@@ -71,14 +75,14 @@ export function createReportReader() {
         execArgv: [],
         resourceLimits: { maxOldGenerationSizeMb: 64 },
       });
-      const { promise, resolve, reject } = Promise.withResolvers<PerfV1 | UsageReport>();
+      const { promise, resolve, reject } = Promise.withResolvers<Report>();
       const exited = Promise.withResolvers<void>();
       const cancel = () => {
         Atomics.store(cancelled, 0, 1);
         reject(new Error('report read cancelled'));
       };
       const timeout = setTimeout(cancel, READ_TIMEOUT_MS);
-      let answer: PerfV1 | UsageReport | null = null;
+      let answer: Report | null = null;
       worker.once('message', (value: typeof answer) => { answer = value; });
       worker.once('error', () => reject(new Error('report read failed')));
       worker.once('exit', (code) => {
@@ -110,6 +114,10 @@ export function createReportReader() {
       // Shared results carry as_of from the first request with this window and authorization scope.
       const key = JSON.stringify(['performance', path, query.project, query.from, query.to]);
       return read(path, key, { kind: 'performance', query }, signal);
+    },
+
+    readTasks(path: string, query: TaskPageQuery, signal?: AbortSignal): Promise<UsageTaskPage> {
+      return read(path, JSON.stringify(['tasks', path, query]), { kind: 'tasks', query }, signal);
     },
 
     readUsage(path: string, query: UsageQuery, signal?: AbortSignal): Promise<UsageReport> {
