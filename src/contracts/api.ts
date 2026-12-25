@@ -29,6 +29,7 @@ export type Project = {
   name: string
   parent?: string
   order?: number
+  pinned?: boolean
   icon?: string
   group?: string
   note?: string
@@ -79,6 +80,9 @@ export type Machine = {
   drivers: Driver[]
   folders: string[]
   platform: string
+  version?: string
+  protocolVersion?: number
+  versionMismatch?: boolean
 }
 
 export type Topic = {
@@ -96,10 +100,18 @@ export type Topic = {
   archived?: boolean
 }
 
+export type DesktopOrigin = {
+  installId: string
+  name?: string
+  machineUid?: string
+  thisMachine: boolean
+}
+
 export type Entry = NativeEvent & {
   seq: number
   topic: string
   time: number
+  desktopOrigin?: DesktopOrigin
 }
 
 export type State = {

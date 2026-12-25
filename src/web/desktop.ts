@@ -5,6 +5,85 @@ import {button,el,modal,notice,tool} from './ui.ts'
 interface Install extends Event {prompt():Promise<unknown>}
 type Actions={search():void,newChat():void,history():void,sidebar():void,upload():void,focus():void}
 
+export type DesktopNodeStatus = {
+  running: boolean
+  nodeId?: string
+  machineUid?: string
+  version?: string
+  executionOptIn?: boolean
+}
+
+export type TychoDesktopGlobal = {
+  installId?: string
+  platform?: string
+  version?: string
+  originHeaders?: (method: string, path: string) => Promise<Record<string, string>> | Record<string, string>
+  signOrigin?: (input: { method: string; path: string; ts: number }) => Promise<Record<string, string> | string> | Record<string, string> | string
+  notify?: (title: string, body?: string) => Promise<void> | void
+  setBadge?: (count: number) => Promise<void> | void
+  nodeStatus?: () => Promise<DesktopNodeStatus | null> | DesktopNodeStatus | null
+  openExternal?: (url: string) => Promise<void> | void
+}
+
+const ALLOWED_DESKTOP_HEADERS = new Set(['x-tycho-desktop-id', 'x-tycho-desktop-ts', 'x-tycho-desktop-sig'])
+const getShell = (): TychoDesktopGlobal | undefined =>
+  typeof window !== 'undefined' ? (window as Window & { __TYCHO_DESKTOP__?: TychoDesktopGlobal }).__TYCHO_DESKTOP__ : undefined
+
+function pickDesktopHeaders(raw: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' && v && ALLOWED_DESKTOP_HEADERS.has(k.toLowerCase())) out[k] = v
+  }
+  return out
+}
+
+export const desktopBridge = {
+  isDesktop: () => Boolean(getShell()),
+  info: () => {
+    const s = getShell()
+    return s ? { installId: s.installId, platform: s.platform, version: s.version } : null
+  },
+  async originHeaders(method: string, path: string): Promise<Record<string, string>> {
+    const s = getShell()
+    if (!s) return {}
+    try {
+      if (typeof s.originHeaders === 'function') return pickDesktopHeaders(await s.originHeaders(method, path))
+      if (typeof s.signOrigin === 'function') {
+        const ts = Date.now()
+        const signed = await s.signOrigin({ method, path, ts })
+        if (typeof signed === 'string' && signed && s.installId) {
+          return { 'X-Tycho-Desktop-Id': s.installId, 'X-Tycho-Desktop-Ts': String(ts), 'X-Tycho-Desktop-Sig': signed }
+        }
+        if (signed && typeof signed === 'object') return pickDesktopHeaders(signed)
+      }
+    } catch { /* Never block API requests if desktop bridge signing fails */ }
+    return {}
+  },
+  notify(title: string, body = '') {
+    const s = getShell()
+    if (s?.notify) { void Promise.resolve(s.notify(title, body)).catch(() => {}); return }
+    if (typeof Notification !== 'undefined' && document.hidden && Notification.permission === 'granted') {
+      try { new Notification(title, { body }) } catch {}
+    }
+  },
+  setBadge(count: number) {
+    const n = Math.max(0, Math.floor(count))
+    const s = getShell()
+    if (s?.setBadge) { void Promise.resolve(s.setBadge(n)).catch(() => {}); return }
+    const nav = navigator as Navigator & { setAppBadge?: (c?: number) => Promise<void>; clearAppBadge?: () => Promise<void> }
+    try {
+      if (n > 0) void nav.setAppBadge?.(n).catch(() => {})
+      else void nav.clearAppBadge?.().catch(() => {})
+    } catch {}
+  },
+  async nodeStatus(): Promise<DesktopNodeStatus | null> {
+    const s = getShell()
+    if (!s?.nodeStatus) return null
+    try { return (await s.nodeStatus()) ?? null } catch { return null }
+  },
+}
+
 export function desktop(active:()=>boolean,actions:Actions) {
   const keys=[
     ['k',tr('搜索'),actions.search],
@@ -55,7 +134,7 @@ export function desktop(active:()=>boolean,actions:Actions) {
   for(const type of ['dragover','drop'] as const)window.addEventListener(type,e=>{
     if(e.dataTransfer?.types.includes('Files'))e.preventDefault()
   })
-  if(window.isSecureContext&&'serviceWorker' in navigator)
+  if(window.isSecureContext&&'serviceWorker' in navigator&&!desktopBridge.isDesktop())
     navigator.serviceWorker.register('/sw.js',{type:'module',updateViaCache:'none'}).catch(()=>{})
   return {shortcuts:tool(tr('键盘快捷键'),Keyboard,show),install:installChip}
 }

@@ -1,15 +1,16 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Entry, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { NativeEvent } from '../contracts/native.ts'
-import { MAX_UPLOAD } from '../contracts/protocol.ts'
+import { MAX_UPLOAD, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { AuthManager } from './auth.ts'
+import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { Hub } from './hub.ts'
-import { NodeLinkServer } from './node-link.ts'
+import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
 import { SseBroker } from './sse.ts'
 
 export type Request = {
@@ -30,7 +31,13 @@ export type Config = {
   data: string
   secret: string
   nodes: Record<string, string>
+  host?: string
   port?: number
+  publicUrl?: string
+  trustProxy?: boolean
+  reverseProxyPort?: number
+  maxFailedAttempts?: number
+  rateWindowMs?: number
   assets?: string
   routes?: Route[]
   publicRoute?: Route
@@ -113,12 +120,20 @@ export class Host {
   sse = new SseBroker()
   nodeLink: NodeLinkServer
   server = createServer((req, res) => void this.http(req, res))
+  proxyServer?: Server
+  proxyUrl?: string
   onClose: Array<() => void> = []
   private pulse: NodeJS.Timeout
 
   constructor(config: Config) {
     this.config = config
-    this.auth = new AuthManager(config.secret, config.nodes)
+    this.auth = new AuthManager(config.secret, config.nodes, {
+      dataDir: config.data,
+      publicUrl: config.publicUrl,
+      trustProxy: config.trustProxy,
+      maxFailedAttempts: config.maxFailedAttempts,
+      rateWindowMs: config.rateWindowMs,
+    })
     this.store = new Store(join(config.data, 'host.db'))
     this.hub = new Hub(this.store)
     this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
@@ -143,11 +158,44 @@ export class Host {
   }
 
   async listen(): Promise<string> {
-    this.server.listen(this.config.port ?? 0, '127.0.0.1')
+    const bindHost = this.config.host?.trim() || '127.0.0.1'
+    this.server.listen(this.config.port ?? 0, bindHost)
     await once(this.server, 'listening')
     const addr = this.server.address()
     ensure(addr && typeof addr !== 'string', '本地监听失败')
-    return `http://127.0.0.1:${addr.port}`
+    const displayHost = bindHost === '0.0.0.0' || bindHost === '::' ? '127.0.0.1' : bindHost
+    const baseUrl = `http://${displayHost}:${addr.port}`
+
+    if (this.config.reverseProxyPort !== undefined) {
+      const targetPort = addr.port
+      const proxy = createServer((req, res) => {
+        const headers: Record<string, string | string[] | undefined> = {
+          ...req.headers,
+          'x-forwarded-for': req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '127.0.0.1',
+          'x-forwarded-host': req.headers['x-forwarded-host'] ?? req.headers.host,
+          'x-forwarded-proto': req.headers['x-forwarded-proto'] ?? 'http',
+        }
+        const upstream = httpRequest(
+          { hostname: displayHost, port: targetPort, path: req.url, method: req.method, headers },
+          (upRes) => {
+            res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+            upRes.pipe(res)
+          },
+        )
+        upstream.on('error', () => {
+          if (!res.headersSent) res.writeHead(502)
+          res.end()
+        })
+        req.pipe(upstream)
+      })
+      proxy.listen(this.config.reverseProxyPort, '127.0.0.1')
+      await once(proxy, 'listening')
+      const pAddr = proxy.address()
+      if (pAddr && typeof pAddr !== 'string') this.proxyUrl = `http://127.0.0.1:${pAddr.port}`
+      this.proxyServer = proxy
+    }
+
+    return baseUrl
   }
 
   async close(): Promise<void> {
@@ -157,6 +205,10 @@ export class Host {
     clearInterval(this.pulse)
     this.sse.closeAll()
     this.nodeLink.closeAll()
+    if (this.proxyServer) {
+      await new Promise<void>((resolve) => this.proxyServer!.close(() => resolve()))
+      this.proxyServer = undefined
+    }
     await new Promise<void>((resolve) => this.server.close(() => resolve()))
     this.store.close()
   }
@@ -183,6 +235,24 @@ export class Host {
     throw new Fault('请求格式不正确', 400, 'INVALID_JSON')
   }
 
+  private enrichedState() {
+    const state = this.hub.state()
+    return {
+      ...state,
+      nodes: state.nodes.map((node) => {
+        const meta = this.store.getMeta<NodeVersionMeta>('node-version', node.id)
+        return meta
+          ? {
+              ...node,
+              version: meta.version,
+              protocolVersion: meta.protocolVersion,
+              versionMismatch: meta.versionMismatch,
+            }
+          : node
+      }),
+    }
+  }
+
   private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { config, hub, store } = this
     let writing = false
@@ -195,8 +265,14 @@ export class Host {
       const path = url.pathname
       const method = req.method || 'GET'
 
-      // Allow /api/login, /api/logout, and /api/maintenance during draining/paused so admins are never locked out.
-      if (method === 'POST' && !['/api/maintenance', '/api/logout', '/api/login'].includes(path)) {
+      // Allow auth/login, admissions, and maintenance during draining/paused so admins are never locked out.
+      const maintenanceBypass =
+        path === '/api/maintenance' ||
+        path === '/api/logout' ||
+        path === '/api/login' ||
+        path === '/api/admissions' ||
+        path === '/api/admissions/claim'
+      if (method === 'POST' && !maintenanceBypass) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
         writing = true
         hub.activeWrites++
@@ -209,6 +285,37 @@ export class Host {
         res.setHeader('Content-Type', `${STATIC_ASSETS[assetName]}; charset=utf-8`)
         res.end(bytes)
         return
+      }
+
+      if (method === 'GET' && path === '/api/health') {
+        return json(res, {
+          ok: true,
+          version: TYCHO_VERSION,
+          protocolVersion: TYCHO_PROTOCOL_VERSION,
+          maintenance: hub.maintenanceState,
+          nodes: hub.live.size,
+        })
+      }
+
+      // One-time login link redirect (GET /login?token=...) for `tycho open` / WeCom `登录`
+      if (method === 'GET' && path === '/login') {
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`login:${ip}`)
+        try {
+          const redeemed = this.auth.redeemLoginToken(store, url.searchParams.get('token'))
+          this.auth.clearFailures(`login:${ip}`)
+          const session = this.auth.createSession(store, req.headers['user-agent'], {
+            remember: redeemed.remember,
+            req,
+            ip,
+          })
+          res.setHeader('Set-Cookie', session.cookie)
+          res.writeHead(302, { Location: '/' }).end()
+          return
+        } catch (err) {
+          this.auth.recordFailure(`login:${ip}`)
+          throw err
+        }
       }
 
       const login = this.auth.parseSessionHash(req)
@@ -232,9 +339,43 @@ export class Host {
 
       if (path === '/node/file' && method === 'GET') {
         const topic = store.needTopic(param('topic'))
-        ensure(this.auth.identifyNode(req) === topic.node, '没有该话题的附件访问权', 403)
+        ensure(this.auth.identifyNode(req, store) === topic.node, '没有该话题的附件访问权', 403)
         await this.serveFile(param('id'), res, topic)
         return
+      }
+
+      // Public 6-digit admission creation & claim (origin-checked, rate-limited; usable by browser & CLI)
+      if (method === 'POST' && (path === '/api/admissions' || path === '/api/admissions/claim')) {
+        this.auth.verifyOrigin(req)
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`admit:${ip}`)
+        const body = await this.parseJsonBody(req)
+        if (path === '/api/admissions') {
+          this.auth.recordFailure(`admit:${ip}`)
+          const created = this.auth.createAdmission(store, {
+            kind: body.kind,
+            device: body.device ?? req.headers['user-agent'],
+            ip,
+            nodeId: body.nodeId,
+            nodeName: body.nodeName,
+            remember: body.remember,
+          })
+          hub.changed()
+          return json(res, { id: created.id, code: created.code, kind: created.kind, expiresAt: created.expiresAt })
+        }
+        try {
+          const claimed = this.auth.claimAdmission(store, { id: body.id, code: body.code, req })
+          if (claimed.state === 'claimed' && claimed.kind === 'browser') {
+            this.auth.clearFailures(`admit:${ip}`)
+            res.setHeader('Set-Cookie', claimed.cookie)
+            return json(res, { ok: true, state: 'claimed', kind: 'browser', expiresAt: claimed.expiresAt, remember: claimed.remember })
+          }
+          if (claimed.state === 'claimed') this.auth.clearFailures(`admit:${ip}`)
+          return json(res, claimed)
+        } catch (err) {
+          this.auth.recordFailure(`admit:${ip}`)
+          throw err
+        }
       }
 
       ensure(method === 'GET' || (method === 'POST' && req.headers['x-tycho'] === '1'), '请求来源无效', 403)
@@ -242,20 +383,75 @@ export class Host {
 
       const isPost = method === 'POST'
       if (isPost && path === '/api/login') {
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`login:${ip}`)
         const body = await this.parseJsonBody(req)
-        this.auth.verifyConsoleSecret(body.secret)
-        const { cookie } = this.auth.createSession(store, req.headers['user-agent'])
-        res.setHeader('Set-Cookie', cookie)
-        return json(res, { ok: true })
+        try {
+          let remember = Boolean(body.remember)
+          if (typeof body.token === 'string' && body.token) {
+            const redeemed = this.auth.redeemLoginToken(store, body.token)
+            remember = body.remember !== undefined ? Boolean(body.remember) : redeemed.remember
+          } else if (typeof body.passphrase === 'string' && body.passphrase) {
+            ensure(await this.auth.verifyPassphrase(body.passphrase), '口令不正确', 401, 'INVALID_CREDENTIALS')
+          } else {
+            this.auth.verifyConsoleSecret(body.secret)
+          }
+          this.auth.clearFailures(`login:${ip}`)
+          const session = this.auth.createSession(store, req.headers['user-agent'], { remember, req, ip })
+          res.setHeader('Set-Cookie', session.cookie)
+          return json(res, { ok: true, expiresAt: session.expiresAt, remember: session.remember })
+        } catch (err) {
+          this.auth.recordFailure(`login:${ip}`)
+          throw err
+        }
       }
 
       ensure(this.auth.isSignedIn(store, login), '请连接控制台', 401, 'UNAUTHENTICATED')
 
       if (isPost && path === '/api/logout') {
-        const cookie = this.auth.destroySession(store, login)
+        const cookie = this.auth.destroySession(store, login, req)
         this.sse.disconnectSession(login)
         res.setHeader('Set-Cookie', cookie)
         return json(res, { ok: true })
+      }
+
+      if (isPost && path === '/api/login/token') {
+        const body = await this.parseJsonBody(req)
+        const minted = this.auth.createLoginToken(store, {
+          ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+          remember: Boolean(body.remember),
+          label: typeof body.label === 'string' ? body.label : undefined,
+        })
+        const base = config.publicUrl?.replace(/\/+$/, '') || `http://${req.headers.host || '127.0.0.1'}`
+        return json(res, { ...minted, url: `${base}/login?token=${minted.token}` })
+      }
+
+      if (path === '/api/auth/passphrase') {
+        if (!isPost) return json(res, this.auth.getPassphraseStatus())
+        const body = await this.parseJsonBody(req)
+        if (body.clear === true) return json(res, await this.auth.clearPassphrase())
+        return json(res, await this.auth.setPassphrase(body.passphrase))
+      }
+
+      if (path === '/api/auth/sessions' && !isPost) {
+        return json(res, { sessions: this.auth.listSessions(store, login) })
+      }
+
+      if (path === '/api/admissions' && !isPost) {
+        return json(res, { items: this.auth.listAdmissions(store) })
+      }
+
+      if (isPost && path === '/api/admissions/decide') {
+        const body = await this.parseJsonBody(req)
+        const decided = this.auth.decideAdmission(store, {
+          id: body.id,
+          code: body.code,
+          decision: body.decision,
+          remember: body.remember,
+          nodeId: body.nodeId,
+        })
+        hub.changed()
+        return json(res, decided)
       }
 
       if (isPost && path === '/api/upload') {
@@ -285,7 +481,7 @@ export class Host {
         return
       }
       if (!isPost && path === '/api/state') {
-        return json(res, hub.state())
+        return json(res, this.enrichedState())
       }
       if (!isPost && path === '/api/entries') {
         const topicId = param('topic')
@@ -310,7 +506,24 @@ export class Host {
         if (path === '/api/project') return json(res, store.write(() => hub.project(body)))
         if (path === '/api/topic') return json(res, store.write(() => hub.topic(body)))
         if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
-        if (path === '/api/send') return json(res, hub.send(body))
+        if (path === '/api/send') {
+          const desktopOrigin = verifyDesktopRequestHeaders(store, req, path)
+          const sent = hub.send(body)
+          return json(
+            res,
+            desktopOrigin
+              ? {
+                  ...sent,
+                  desktopOrigin: {
+                    installId: desktopOrigin.installId,
+                    name: desktopOrigin.name,
+                    machineUid: desktopOrigin.machineUid,
+                    thisMachine: true,
+                  },
+                }
+              : sent,
+          )
+        }
         if (path === '/api/respond') {
           await hub.answer(required(body.topic), required(body.request), body.choice, body.value)
           return json(res, { ok: true })
@@ -325,6 +538,10 @@ export class Host {
         }
       }
 
+      const desktopReply = await desktopBridgeRoute(request)
+      if (res.headersSent) return
+      if (desktopReply !== undefined) return json(res, desktopReply)
+
       for (const route of config.routes ?? []) {
         const reply = await route(request)
         if (res.headersSent) return
@@ -338,7 +555,10 @@ export class Host {
         return
       }
       res.statusCode = err instanceof Fault ? err.status : 500
-      json(res, { error: err instanceof Fault ? err.message : '请求处理失败' })
+      json(res, {
+        error: err instanceof Fault ? err.message : '请求处理失败',
+        ...(err instanceof Fault && err.code ? { code: err.code } : {}),
+      })
     } finally {
       if (writing) hub.activeWrites--
     }

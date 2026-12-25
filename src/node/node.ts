@@ -6,7 +6,16 @@ import { WebSocket } from 'ws'
 import type { Driver, FileRef, Machine } from '../contracts/api.ts'
 import { ensure, uid } from '../contracts/errors.ts'
 import type { Native, NativeEvent, Open } from '../contracts/native.ts'
-import { MAX_UPLOAD, sizeLimit, type Job, type Packet, type ToHost, type ToNode } from '../contracts/protocol.ts'
+import {
+  MAX_UPLOAD,
+  sizeLimit,
+  TYCHO_PROTOCOL_VERSION,
+  TYCHO_VERSION,
+  type Job,
+  type Packet,
+  type ToHost,
+  type ToNode,
+} from '../contracts/protocol.ts'
 import { openNodeStore, type NodeStore } from '../store/store.ts'
 import { Inspector } from './inspector.ts'
 
@@ -27,6 +36,8 @@ export type NodeConfig = {
   url: string
   secret: string
   maxIdleSessions?: number
+  version?: string
+  protocolVersion?: number
 }
 
 type Session = {
@@ -55,6 +66,7 @@ export class AgentNode {
   store: NodeStore
   sessions = new Map<string, Session>()
   ws?: WebSocket
+  hostWelcome?: { version: string; protocolVersion: number; versionMismatch: boolean }
   inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }))
   grants = new Map<string, string>()
   maxSeenJobs = 5000
@@ -106,6 +118,8 @@ export class AgentNode {
       user: userInfo().username,
       online: true,
       platform: process.platform,
+      version: this.config.version ?? TYCHO_VERSION,
+      protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
       drivers: drivers.map(
         ({ id, label, adapter, usage, account, identity, login, version, gateway, plan, note, available }) => ({
           id,
@@ -233,7 +247,12 @@ export class AgentNode {
     }))
 
     ws.on('open', () => {
-      this.send({ type: 'hello', machine: this.descriptor() })
+      this.send({
+        type: 'hello',
+        machine: this.descriptor(),
+        version: this.config.version ?? TYCHO_VERSION,
+        protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
+      })
       for (const packet of this.store.listOutEvents()) {
         this.send({ type: 'event', packet })
       }
@@ -243,6 +262,14 @@ export class AgentNode {
       if (this.stopped) return
       try {
         const msg = JSON.parse(raw.toString()) as ToNode
+        if (msg.type === 'welcome') {
+          this.hostWelcome = {
+            version: msg.version,
+            protocolVersion: msg.protocolVersion,
+            versionMismatch: msg.versionMismatch,
+          }
+          return
+        }
         if (msg.type === 'stored') {
           this.store.removeOutEvent(msg.id)
         }

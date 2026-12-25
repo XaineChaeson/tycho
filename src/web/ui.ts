@@ -57,9 +57,18 @@ export function modal(title:string, ...content:Child[]) {
   const n=el('dialog','modal')
   const close=tool(tr('关闭'),X,()=>n.close())
   n.setAttribute('aria-label',title)
+  n.setAttribute('closedby','any')
   n.append(el('div','row heading',el('h2','grow',title),close),el('div','modal-body stack',...content))
   n.addEventListener('close',()=>n.remove())
-  n.onclick=e=>{ if(e.target===n) n.close() }
+  if(!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside=(e:PointerEvent)=>{
+      const r=n.getBoundingClientRect()
+      return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom
+    }
+    let pressedOutside=false
+    n.addEventListener('pointerdown',e=>{pressedOutside=outside(e)})
+    n.addEventListener('pointerup',e=>{if(pressedOutside&&outside(e))n.close()})
+  }
   document.body.append(n)
   n.showModal()
   return n

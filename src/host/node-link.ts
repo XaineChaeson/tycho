@@ -2,7 +2,28 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Fault, ensure } from '../contracts/errors.ts'
-import { sizeLimit, type ToHost, type ToNode } from '../contracts/protocol.ts'
+import { sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION, type ToHost, type ToNode } from '../contracts/protocol.ts'
+
+export type NodeVersionMeta = {
+  version?: string
+  protocolVersion: number
+  hostVersion: string
+  versionMismatch: boolean
+  updatedAt: number
+}
+
+function majorMinor(version: string | undefined): string | null {
+  if (!version) return null
+  const m = /^(\d+)\.(\d+)/.exec(version.trim())
+  return m ? `${m[1]}.${m[2]}` : null
+}
+
+function computeVersionMismatch(nodeVersion: string | undefined, nodeProto: number): boolean {
+  if (nodeProto !== TYCHO_PROTOCOL_VERSION) return true
+  const nm = majorMinor(nodeVersion)
+  const hm = majorMinor(TYCHO_VERSION)
+  return Boolean(nm && hm && nm !== hm)
+}
 import type { Store } from '../store/store.ts'
 import type { AuthManager } from './auth.ts'
 import type { Connection, Hub } from './hub.ts'
@@ -33,7 +54,7 @@ export class NodeLinkServer {
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const nodeId = this.auth.identifyNode(req)
+    const nodeId = this.auth.identifyNode(req, this.store)
     if (!nodeId || req.url !== '/link' || req.headers.origin) {
       socket.destroy()
       return
@@ -117,9 +138,25 @@ export class NodeLinkServer {
               Array.isArray(msg.machine.folders),
             '机器登记已变化',
           )
+          const nodeVersion = msg.version ?? msg.machine.version
+          const nodeProto = typeof msg.protocolVersion === 'number' ? msg.protocolVersion : 1
+          const versionMismatch = computeVersionMismatch(nodeVersion, nodeProto)
+          this.store.putMeta<NodeVersionMeta>('node-version', nodeId, {
+            version: nodeVersion,
+            protocolVersion: nodeProto,
+            hostVersion: TYCHO_VERSION,
+            versionMismatch,
+            updatedAt: Date.now(),
+          })
           // Defer outbox re-delivery briefly so immediate catch-up events sent right after `hello`
           // update Host state (topic.thread, receipts, inflight) before outbox jobs are re-offered.
           this.hub.connect(msg.machine, link, { deferOutbox: true })
+          link.deliver({
+            type: 'welcome',
+            version: TYCHO_VERSION,
+            protocolVersion: TYCHO_PROTOCOL_VERSION,
+            versionMismatch,
+          })
           ready = true
           scheduleOutboxFlush()
           return

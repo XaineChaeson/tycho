@@ -1,34 +1,58 @@
-import {tr,trError,language} from './i18n.ts'
-import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
+import {tr,trError,fmtDate,language} from './i18n.ts'
+import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, GripVertical, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pin, PinOff, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
 import type { Context, Entry, Project, State, Topic } from '../contracts/api.ts'
 import { mount, type ModuleHandle } from './modules/index.ts'
-import {desktop} from './desktop.ts'
+import {desktop, desktopBridge} from './desktop.ts'
 import { Chat } from './chat.ts'
-import { button, el, field, get, icon, input, modal, notice, popover, select, tool } from './ui.ts'
+import { button, el, field, get, icon, input, modal, notice, popover, tool } from './ui.ts'
 
 const projectTabs = {chat:tr('对话'),work:tr('工作'),schedule:tr('定时'),files:tr('文件'),wiki:tr('项目知识'),settings:tr('设置')}
 const globalTabs = {overview:tr('工作概览'),inbox:tr('收件箱'),schedules:tr('定时'),knowledge:tr('知识与技能'),machines:tr('账号与机器'),connections:tr('外部连接'),system:tr('系统'),search:tr('搜索')}
+const companionTabs:readonly ['work'|'files'|'wiki',string][] = [['work',tr('工作')],['files',tr('文件')],['wiki',tr('项目知识')]]
 const gate=get('gate'), shell=get('shell'), login=get<HTMLFormElement>('login'), view=get('view')
-const media=matchMedia('(max-width:820px)')
+const media=matchMedia('(max-width:820px)'), wideMedia=matchMedia('(min-width:1200px)')
 let epoch=0, stream:EventSource|undefined, chat:Chat|undefined, activeModule:ModuleHandle|undefined
+let companionModule:ModuleHandle|undefined, companionPane:HTMLElement|undefined
 let generation=0, current='', section='', currentLabel='', active=false, streamOnline=false, sseReconnecting=false
-let reconnectTimer=0, reloadTimer=0, backoff=1000
+let reconnectTimer=0, reloadTimer=0, backoff=1000, unread=0
+let orderTimer=0
+const pendingOrder=new Map<string,{order:number,group:string}>()
 const ctx:Context={state:{nodes:[],topics:[],projects:[],seq:0},api,refresh,navigate,notice}
 const visible=()=>ctx.state.projects.filter(p=>!p.archived).sort((a,b)=>(a.order??0)-(b.order??0))
 const threads=(p:string)=>ctx.state.topics.filter(t=>t.project===p&&!t.archived).sort((a,b)=>b.updated-a.updated)
 const getPref=(key:string)=>localStorage.getItem('tycho.'+key)
 const setPref=(key:string,value:string)=>localStorage.setItem('tycho.'+key,value)
+const readList=(key:string):string[]=>{try{const v=JSON.parse(getPref(key)||'[]');return Array.isArray(v)?v.filter((x):x is string=>typeof x==='string'):[]}catch{return []}}
+const writeList=(key:string,items:string[])=>setPref(key,JSON.stringify(items))
+const pinnedSet=()=>new Set(readList('pinned'))
+const isPinned=(p:Project)=>Boolean(p.pinned)||pinnedSet().has(p.id)
+let companionOpen=getPref('companion.open')==='1'
+let companionTab:('work'|'files'|'wiki')=(['work','files','wiki'].includes(getPref('companion.tab')||'')?getPref('companion.tab'):'work') as 'work'|'files'|'wiki'
+let admissionTimer=0
 
+function stopAdmissionPoll() { clearTimeout(admissionTimer); admissionTimer=0 }
+function closeCompanion() {
+  companionModule?.dispose()
+  companionModule=undefined
+  companionPane?.remove()
+  companionPane=undefined
+}
 function disconnect(text='') {
   epoch++
   active=false
   streamOnline=false
   sseReconnecting=false
+  unread=0
+  desktopBridge.setBadge(0)
+  stopAdmissionPoll()
   clearTimeout(reconnectTimer);reconnectTimer=0
   clearTimeout(reloadTimer);reloadTimer=0
+  clearTimeout(orderTimer);orderTimer=0
+  pendingOrder.clear()
   backoff=1000
   stream?.close()
   stream=undefined
+  closeCompanion()
   activeModule?.dispose()
   chat?.destroy()
   chat=undefined
@@ -42,20 +66,22 @@ function disconnect(text='') {
   gate.hidden=login.hidden=false
   get('login-error').hidden=!text
   get('login-error').textContent=text
-  login.querySelector('input')?.focus()
+  login.querySelector<HTMLInputElement>('input[name=password]')?.focus()
 }
 
 async function api<T>(path:string,body?:unknown):Promise<T> {
   const gen=epoch
   if (!path.startsWith('/api/')) throw new Error(tr('无效的地址'))
   const data=body instanceof Blob ? body : JSON.stringify(body)
-  const response=await fetch(path, {
-    method:data===undefined?'GET':'POST',
-    body:data, cache:'no-store',
-    headers:data===undefined?{}:{'X-Tycho':'1','Content-Type':body instanceof Blob?body.type||'application/octet-stream':'application/json'}
-  })
+  const method=data===undefined?'GET':'POST'
+  const headers:Record<string,string>=data===undefined?{}:{'X-Tycho':'1','Content-Type':body instanceof Blob?body.type||'application/octet-stream':'application/json'}
+  if (desktopBridge.isDesktop()) {
+    Object.assign(headers, await desktopBridge.originHeaders(method, path.split('?')[0]))
+  }
+  const response=await fetch(path, { method, body:data, cache:'no-store', headers })
   if (epoch!==gen) throw new Error(tr('连接已切换'))
-  if (response.status===401 && path!=='/api/login') disconnect(active?tr('会话已失效，请重新连接。'):'')
+  const publicAuth=path==='/api/login'||path==='/api/admissions'||path==='/api/admissions/claim'
+  if (response.status===401 && !publicAuth) disconnect(active?tr('会话已失效，请重新连接。'):'')
   const reply=await response.json().catch(()=>null)
   if(!response.ok) throw Object.assign(new Error(trError(reply?.code,reply?.error||tr('请求未完成（{0}）',response.status))),{status:response.status,code:reply?.code})
   return reply
@@ -136,11 +162,18 @@ function openStream(recovered=false) {
       chat?.receive(entry)
       const target=ctx.state.topics.find(t=>t.id===entry.topic)
       if(target) {target.updated=entry.time;if(entry.thread)target.thread=entry.thread}
+      if(document.hidden&&(entry.type==='request'||entry.type==='end')) {
+        unread++
+        desktopBridge.setBadge(unread)
+        desktopBridge.notify(tr('Tycho 通知'),entry.type==='request'?tr('有新的原生审批请求'):tr('对话回合已完成'))
+      }
       if(!target||['thread','end','request','resolved'].includes(entry.type))scheduleReload(source)
     }
   }
 }
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&unread){unread=0;desktopBridge.setBadge(0)}})
 async function connect() {
+  stopAdmissionPoll()
   await refresh()
   active=true
   gate.hidden=true
@@ -149,17 +182,135 @@ async function connect() {
   route()
   openStream(false)
 }
-login.onsubmit=async e=>{
-  e.preventDefault()
-  const button=login.querySelector<HTMLButtonElement>('button.primary')!
-  button.disabled=true
-  try {
-    await api('/api/login',{secret:new FormData(login).get('password')})
-    login.reset()
-    await connect()
-  } catch(err) { disconnect((err as Error).message) }
-  finally {button.disabled=false}
+
+function setupLogin() {
+  const errEl=get('login-error')
+  const pwdField=login.querySelector<HTMLElement>('label.field')!
+  const pwdInput=login.querySelector<HTMLInputElement>('input[name=password]')!
+  const submitBtn=login.querySelector<HTMLButtonElement>('button.primary')!
+  const usePassphrase=el('input'); usePassphrase.type='checkbox'; usePassphrase.name='usePassphrase'
+  const rememberKey=el('input'); rememberKey.type='checkbox'; rememberKey.name='remember'
+  const keyOpts=el('div','stack login-opts',
+    el('label','row login-opt',usePassphrase,el('span','',tr('使用登录口令'))),
+    el('label','row login-opt',rememberKey,el('span','',tr('保持登录 30 天'))))
+  const keyPane=el('div','stack',pwdField,keyOpts,submitBtn)
+
+  const deviceInput=input('',tr('设备名称（可选）'))
+  const rememberCode=el('input'); rememberCode.type='checkbox'
+  const codeBox=el('div','admission-box stack')
+  codeBox.hidden=true
+  const requestBtn=button(tr('获取 6 位设备码'),()=>void startAdmission(),undefined,'btn primary')
+  const codePane=el('div','stack',deviceInput,el('label','row login-opt',rememberCode,el('span','',tr('保持登录 30 天'))),codeBox,requestBtn)
+  codePane.hidden=true
+
+  let mode:'key'|'code'='key'
+  const keyTab=button(tr('密钥登录'),()=>setMode('key'),undefined,'btn grow')
+  const codeTab=button(tr('6位设备码'),()=>setMode('code'),undefined,'btn grow')
+  const modeBar=el('div','row login-tabs',keyTab,codeTab)
+  function setMode(next:'key'|'code') {
+    mode=next
+    stopAdmissionPoll()
+    errEl.hidden=true
+    keyTab.setAttribute('aria-pressed',String(next==='key'))
+    codeTab.setAttribute('aria-pressed',String(next==='code'))
+    keyPane.hidden=next!=='key'
+    codePane.hidden=next!=='code'
+    pwdInput.required=next==='key'
+    if(next==='key')pwdInput.focus()
+  }
+  async function startAdmission() {
+    stopAdmissionPoll()
+    errEl.hidden=true
+    requestBtn.disabled=true
+    try {
+      const created=await api<{id:string,code:string,expiresAt:number}>('/api/admissions',{
+        kind:'browser',
+        device:deviceInput.value.trim()||navigator.userAgent.slice(0,120),
+        remember:rememberCode.checked,
+      })
+      const formatted=created.code.length===6?`${created.code.slice(0,3)} ${created.code.slice(3)}`:created.code
+      const statusEl=el('small','muted',tr('等待控制台批准…'))
+      codeBox.hidden=false
+      codeBox.replaceChildren(
+        el('div','admission-code',formatted),
+        el('small','muted',tr('请在已登录的控制台「系统」页批准此设备。')),
+        el('small','muted',tr('设备码有效至 {0}',fmtDate(created.expiresAt))),
+        statusEl,
+      )
+      requestBtn.textContent=tr('重新获取设备码')
+      const poll=async()=>{
+        if(active||mode!=='code')return
+        try {
+          const claim=await api<{state:string,ok?:boolean}>('/api/admissions/claim',{id:created.id,code:created.code})
+          if(claim.state==='claimed'||claim.ok){await connect();return}
+          if(Date.now()>=created.expiresAt){throw new Error(tr('设备准入已过期或被拒绝，请重新获取。'))}
+          admissionTimer=window.setTimeout(()=>void poll(),2000)
+        } catch(err) {
+          stopAdmissionPoll()
+          statusEl.textContent=''
+          errEl.hidden=false
+          errEl.textContent=(err as Error).message||tr('设备准入已过期或被拒绝，请重新获取。')
+        }
+      }
+      admissionTimer=window.setTimeout(()=>void poll(),1500)
+    } catch(err) {
+      errEl.hidden=false
+      errEl.textContent=(err as Error).message
+    } finally { requestBtn.disabled=false }
+  }
+  login.querySelector('h1')!.after(modeBar,keyPane,codePane)
+  setMode('key')
+  login.onsubmit=async e=>{
+    e.preventDefault()
+    if(mode!=='key')return
+    submitBtn.disabled=true
+    try {
+      const val=pwdInput.value
+      await api('/api/login',{[usePassphrase.checked?'passphrase':'secret']:val,remember:rememberKey.checked})
+      login.reset()
+      await connect()
+    } catch(err) { disconnect((err as Error).message) }
+    finally {submitBtn.disabled=false}
+  }
 }
+
+function syncCompanion() {
+  if(section!=='chat'||!ctx.project||!companionOpen||!wideMedia.matches){
+    closeCompanion()
+    if(currentLabel)topbar(currentLabel)
+    return
+  }
+  if(!companionPane){
+    const body=el('div','companion-body')
+    const tabBar=el('div','row companion-tabs')
+    const header=el('div','row companion-head',tabBar,tool(tr('关闭分屏'),X,()=>toggleCompanion()))
+    companionPane=el('aside','companion-pane',header,body)
+    view.append(companionPane)
+    const renderTabs=()=>{
+      tabBar.replaceChildren(...companionTabs.map(([id,lbl])=>
+        button(lbl,()=>{
+          if(companionTab===id)return
+          companionTab=id
+          setPref('companion.tab',id)
+          renderTabs()
+          companionModule?.dispose()
+          body.replaceChildren()
+          companionModule=mount(body,id,ctx)
+        },undefined,id===companionTab?'on':'')))
+    }
+    renderTabs()
+    companionModule=mount(body,companionTab,ctx)
+  } else {
+    companionModule?.update?.()
+  }
+  if(currentLabel)topbar(currentLabel)
+}
+function toggleCompanion() {
+  companionOpen=!companionOpen
+  setPref('companion.open',companionOpen?'1':'0')
+  syncCompanion()
+}
+wideMedia.addEventListener('change',()=>{if(active&&section==='chat')syncCompanion()})
 
 function navigate(project:string,topic?:string,tab='chat') {
   const args=Object.hasOwn(globalTabs,tab)
@@ -205,9 +356,11 @@ function route() {
   if(current===key){
     chat?.update()
     activeModule?.update?.()
+    companionModule?.update?.()
     return
   }
   current=key
+  closeCompanion()
   activeModule?.dispose()
   activeModule=undefined
   chat?.destroy()
@@ -217,7 +370,12 @@ function route() {
   if(!p && Object.hasOwn(projectTabs,section)) {
     view.append(el('section','empty welcome',el('h1','',tr('创建你的第一个项目')),el('p','muted',tr('选择执行机器和工作目录，开始原生会话。')),button(tr('新建项目'),()=>editProject(),Plus,'btn primary')))
   } else if(section==='chat' && p) {
-    chat=new Chat(view,ctx,p,t)
+    view.className='chat-stage'
+    const pane=el('div','chat-pane')
+    view.append(pane)
+    chat=new Chat(pane,ctx,p,t)
+    pane.classList.add('chat-pane')
+    syncCompanion()
   } else {
     const host=el('div','module')
     view.append(host)
@@ -262,6 +420,23 @@ function theme(choice:string) {
     }))
   prefs.children[['auto','light','dark'].indexOf(choice)]?.setAttribute('aria-pressed','true')
 }
+function togglePin(p:Project) {
+  const set=pinnedSet()
+  const next=!isPinned(p)
+  if(next)set.add(p.id); else set.delete(p.id)
+  writeList('pinned',[...set])
+  p.pinned=next
+  sidebar()
+  void api('/api/project',{id:p.id,pinned:next}).catch(()=>{})
+}
+function moveGroup(keys:string[],key:string,delta:number) {
+  const i=keys.indexOf(key),j=i+delta
+  if(i<0||j<0||j>=keys.length)return
+  const next=[...keys]
+  ;[next[i],next[j]]=[next[j],next[i]]
+  writeList('group.order',next)
+  sidebar()
+}
 function sidebar() {
   function entry(id:keyof typeof globalTabs,glyph:Parameters<typeof icon>[0]) {
     return button(globalTabs[id],()=>jump(id),glyph,'nav-item '+(section===id?'chosen':''))
@@ -271,11 +446,20 @@ function sidebar() {
   const nav=get('projects')
   const projects=visible()
   const roots=projects.filter(p=>!p.parent||!projects.some(q=>q.id===p.parent))
+  const pinnedRoots=roots.filter(isPinned)
+  const unpinnedRoots=roots.filter(p=>!isPinned(p))
   const groups=new Map<string,Project[]>()
-  for(const p of roots){const k=p.group||''; if(!groups.has(k))groups.set(k,[]);groups.get(k)!.push(p)}
+  for(const p of unpinnedRoots){const k=p.group||''; if(!groups.has(k))groups.set(k,[]);groups.get(k)!.push(p)}
+  const savedOrder=readList('group.order')
+  const groupKeys=[...groups.keys()].sort((a,b)=>{
+    const ia=savedOrder.indexOf(a),ib=savedOrder.indexOf(b)
+    if(ia>=0&&ib>=0)return ia-ib
+    if(ia>=0)return -1
+    if(ib>=0)return 1
+    return 0
+  })
   const rows=document.createDocumentFragment()
-  for(const [group,list] of groups) {
-    if(groups.size>1||group)rows.append(el('div','group-label',group||tr('未分类')))
+  const appendTree=(list:Project[])=>{
     for(const p of list) {
       const children=projects.filter(x=>x.parent===p.id)
       const fold='fold.'+p.id
@@ -291,6 +475,32 @@ function sidebar() {
       if(children.length&&open)rows.append(el('div','children',...children.map(projectRow)))
     }
   }
+  if(pinnedRoots.length){
+    const open=getPref('group.fold.__pinned')!=='1'
+    const btn=button(tr('置顶'),()=>{setPref('group.fold.__pinned',open?'1':'0');sidebar()},open?ChevronDown:ChevronRight,'group-toggle grow')
+    btn.setAttribute('aria-expanded',String(open))
+    btn.append(el('small','muted',String(pinnedRoots.length)))
+    rows.append(el('div','group-header row',btn))
+    if(open)appendTree(pinnedRoots)
+  }
+  for(const [gi,group] of groupKeys.entries()) {
+    const list=groups.get(group)!
+    const showHeader=groupKeys.length>1||Boolean(group)||pinnedRoots.length>0
+    const foldKey='group.fold.'+(group||'__default')
+    const open=!showHeader||getPref(foldKey)!=='1'
+    if(showHeader){
+      const btn=button(group||tr('未分类'),()=>{setPref(foldKey,open?'1':'0');sidebar()},open?ChevronDown:ChevronRight,'group-toggle grow')
+      btn.setAttribute('aria-expanded',String(open))
+      btn.append(el('small','muted',String(list.length)))
+      const move=groupKeys.length>1?tool(tr('分组上移'),Ellipsis,e=>{
+        const pop=popover(e.currentTarget as HTMLElement,group||tr('未分类'),
+          gi>0&&button(tr('分组上移'),()=>{pop.hidePopover();moveGroup(groupKeys,group,-1)}),
+          gi+1<groupKeys.length&&button(tr('分组下移'),()=>{pop.hidePopover();moveGroup(groupKeys,group,1)}))
+      },'more'):null
+      rows.append(el('div','group-header row',btn,move))
+    }
+    if(open)appendTree(list)
+  }
   nav.replaceChildren(rows)
   connection(stream?.readyState===EventSource.OPEN)
 }
@@ -304,36 +514,97 @@ function badge(p:Project) {
   b.dataset.tone=toneOf(p.id)
   return b
 }
-async function arrange(p:Project,target:Project,below:boolean) {
+function flushOrderBatch() {
+  clearTimeout(orderTimer)
+  orderTimer=window.setTimeout(async()=>{
+    orderTimer=0
+    const items=[...pendingOrder.entries()]
+    pendingOrder.clear()
+    if(!items.length)return
+    try {
+      await Promise.all(items.map(([id,patch])=>api('/api/project',{id,...patch})))
+      await refresh()
+    } catch(e){notice(e);void refresh().catch(()=>{})}
+  },80)
+}
+function arrange(p:Project,target:Project,below:boolean) {
   if(p.parent!==target.parent||target===p)return
-  const peers=visible().filter(x=>x.parent===p.parent&&x.group===target.group&&x!==p)
+  const peers=visible().filter(x=>x.parent===p.parent&&(x.group||'')===(target.group||'')&&x!==p)
   const index=peers.indexOf(target)
   if(index<0)return
   peers.splice(index+Number(below),0,p)
-  try {
-    for(const [i,v] of peers.entries()) if(v.order!==i||v.group!==target.group) {
-      await api('/api/project',{id:v.id,order:i,group:target.group||''})
+  const nextGroup=target.group||''
+  for(const [i,v] of peers.entries()) {
+    if(v.order!==i||(v.group||'')!==nextGroup) {
+      v.order=i
+      v.group=nextGroup
+      pendingOrder.set(v.id,{order:i,group:nextGroup})
     }
-    await refresh()
-  }catch(e){notice(e)}
+  }
+  sidebar()
+  flushOrderBatch()
 }
 function projectRow(p:Project) {
   const hit=button(p.name,()=>navigate(p.id),undefined,'project-hit grow')
-  hit.replaceChildren(p.parent?el('span','dot'):badge(p),el('span','clip',p.name))
+  hit.replaceChildren(p.parent?el('span','dot'):badge(p),el('span','clip',p.name),isPinned(p)?icon(Pin,12):'')
   hit.title=p.name
   hit.setAttribute('aria-label',p.name)
   if(ctx.project?.id===p.id&&Object.hasOwn(projectTabs,section)) hit.setAttribute('aria-current','page')
-  const peers=visible().filter(x=>x.parent===p.parent&&x.group===p.group)
+  const peers=visible().filter(x=>x.parent===p.parent&&(x.group||'')===(p.group||''))
   const rank=peers.indexOf(p)
+  const handle=tool(tr('拖动排序'),GripVertical,()=>{},'drag-handle')
+  handle.onkeydown=e=>{
+    if(e.key==='ArrowUp'&&rank>0){e.preventDefault();arrange(p,peers[rank-1],false)}
+    else if(e.key==='ArrowDown'&&rank+1<peers.length){e.preventDefault();arrange(p,peers[rank+1],true)}
+  }
   const extra=tool(p.name+tr(' 的操作'),Ellipsis,e=>{
     const pop=popover(e.currentTarget as HTMLElement,tr('项目操作'),
+      !p.parent&&button(isPinned(p)?tr('取消置顶'):tr('置顶'),()=>{pop.hidePopover();togglePin(p)},isPinned(p)?PinOff:Pin),
       button(tr('编辑项目'),()=>{pop.hidePopover();editProject(p)},SquarePen),
       rank>0&&button(tr('上移'),()=>{pop.hidePopover();arrange(p,peers[rank-1],false)}),
       rank+1<peers.length&&button(tr('下移'),()=>{pop.hidePopover();arrange(p,peers[rank+1],true)}),
       !p.parent&&button(tr('新建子项目'),()=>{pop.hidePopover();editProject(undefined,p)},Plus),
       button(tr('项目设置'),()=>{pop.hidePopover();navigate(p.id,undefined,'settings')},Settings))
   },'more')
-  const row=el('div','project-row row',hit,extra)
+  const row=el('div','project-row row',handle,hit,extra)
+  row.dataset.projectId=p.id
+  handle.onpointerdown=e=>{
+    if(e.button!==0&&e.pointerType==='mouse')return
+    e.preventDefault()
+    handle.setPointerCapture(e.pointerId)
+    row.classList.add('dragging-row')
+    let hoverRow:HTMLElement|null=null,dropBelow=false
+    const clearHover=()=>{hoverRow?.classList.remove('drag-over','drag-below');hoverRow=null}
+    const onMove=(ev:PointerEvent)=>{
+      const hitRow=document.elementsFromPoint(ev.clientX,ev.clientY).find(el=>el instanceof HTMLElement&&el.classList.contains('project-row')) as HTMLElement|undefined
+      if(!hitRow||hitRow===row){clearHover();return}
+      const target=visible().find(v=>v.id===hitRow.dataset.projectId)
+      if(!target||target.parent!==p.parent){clearHover();return}
+      const r=hitRow.getBoundingClientRect()
+      dropBelow=ev.clientY>r.top+r.height/2
+      if(hoverRow&&hoverRow!==hitRow)clearHover()
+      hoverRow=hitRow
+      hitRow.classList.toggle('drag-over',!dropBelow)
+      hitRow.classList.toggle('drag-below',dropBelow)
+    }
+    const finish=(commit:boolean)=>{
+      row.classList.remove('dragging-row')
+      const targetId=hoverRow?.dataset.projectId
+      clearHover()
+      handle.removeEventListener('pointermove',onMove)
+      handle.removeEventListener('pointerup',onUp)
+      handle.removeEventListener('pointercancel',onCancel)
+      if(commit&&targetId){
+        const target=visible().find(v=>v.id===targetId)
+        if(target)arrange(p,target,dropBelow)
+      }
+    }
+    const onUp=()=>finish(true)
+    const onCancel=()=>finish(false)
+    handle.addEventListener('pointermove',onMove)
+    handle.addEventListener('pointerup',onUp)
+    handle.addEventListener('pointercancel',onCancel)
+  }
   hit.draggable=true
   hit.ondragstart=e=>e.dataTransfer?.setData('application/x-tycho-project',p.id)
   row.ondragover=e=>{
@@ -371,7 +642,9 @@ function topbar(label:string) {
   const actions=el('div','row actions')
   if(reconnecting)actions.append(reconnecting)
   if(section==='chat') {
-    actions.append(button(tr('新建'),()=>newChat(p),SquarePen,'new-chat'),tool(tr('对话历史'),History,()=>historyDialog(p)))
+    const compBtn=tool(tr('分屏侧栏'),companionOpen?PanelRightClose:PanelRightOpen,toggleCompanion,'desktop companion-toggle')
+    compBtn.setAttribute('aria-pressed',String(companionOpen&&wideMedia.matches))
+    actions.append(button(tr('新建'),()=>newChat(p),SquarePen,'new-chat'),tool(tr('对话历史'),History,()=>historyDialog(p)),compBtn)
   }
   if(collapse)actions.append(collapse)
   top.replaceChildren(...[menu,reopen,el('div','row page-title',badge(p),el('b','clip',p.name)),tabs,actions].filter((x):x is HTMLElement=>Boolean(x)))
@@ -448,8 +721,9 @@ const desktopUi=desktop(()=>active,{
 document.documentElement.lang=language
 get('login').querySelector('h1')!.textContent=tr('连接工作台')
 get('login-key-label').textContent=tr('连接密钥')
-get('login').querySelector('button')!.textContent=tr('连接')
+get('login').querySelector<HTMLElement>('button.primary')!.textContent=tr('连接')
 get('login').querySelector('.row')!.append(languageButton())
+setupLogin()
 get('boot-text').textContent=tr('正在连接…')
 get('project-title').firstChild!.textContent=tr('项目')
 get('projects').setAttribute('aria-label',tr('项目'))

@@ -5,6 +5,7 @@ import { ArrowUp, BookText, ChevronRight, Cpu, FileText, Folder, FolderOpen, Log
 import type { Context, Driver, FileRef, Machine, Project } from '../../contracts/api.ts'
 import { button, confirmModal, el, field, icon, input, modal, notice, select, tool } from '../ui.ts'
 import { download, preview } from '../content.ts'
+import { desktopBridge } from '../desktop.ts'
 import { mountTransfer } from './transfer.ts'
 import './manage.css'
 
@@ -12,6 +13,11 @@ type Asset=FileRef&{size:number}
 type Directory={path:string,folders:string[],files:{name:string,size:number}[],parent?:string}
 type Admin={sessions:{id:string,device:string,expires:number,current:boolean}[],version:string,uptime:number,connectionCount:number,receipts:{state:string,id:string,topic:string,at:number}[]}
 type Maintenance={state:'running'|'draining'|'paused',paused:boolean,operations:number,outbox:number,active:number,transfers:number,imOutbox?:number,queries:number,writers:number}
+type AdmissionItem={id:string,code:string,kind:'browser'|'node',device?:string,nodeName?:string,state:string,expiresAt:number}
+type PassphraseStatus={configured:boolean,updatedAt?:number}
+type DesktopClient={installId:string,name:string,platform:string,executionOptIn?:boolean,nodeId?:string,boundAt:number,revokedAt?:number}
+type BackupEntry={id?:string,name?:string,path?:string,createdAt?:number|string,at?:number|string,verified?:boolean,fileCount?:number,wikiCount?:number}
+type DoctorReport={ok?:boolean,healthy?:boolean,issues?:string[],warnings?:string[],checks?:unknown[],storage?:Record<string,unknown>}
 
 
 function heading(title:string,note='') {
@@ -157,7 +163,8 @@ function machines(root:HTMLElement,ctx:Context) {
     if(current==='nodes'){
       list.append(heading(tr('在线机器与并发'),nodes.filter(n=>n.online).length+' / '+nodes.length+tr(' 台在线')))
       for(const n of nodes){
-        const details=el('details','manage-block',el('summary','',n.name+' · '+n.platform+' ',tag(n.online)))
+        const verPill=n.versionMismatch?el('span','status-pill warn',tr('版本不一致 · {0}',n.version||'?')):n.version?el('small','muted',tr('版本 {0}',n.version)):''
+        const details=el('details','manage-block',el('summary','',n.name+' · '+n.platform+' ',tag(n.online),' ',verPill))
         details.open=nodes.length===1
         for(const d of n.drivers)details.append(line([d.label,d.version].filter(Boolean).join(' '),[d.account,loginState(d)].filter(Boolean).join(' · '),signInButton(ctx,n,d,render)))
         for(const path of n.folders){
@@ -316,7 +323,7 @@ function files(root:HTMLElement,ctx:Context,p:Project) {
   function show() {
     const filtered=items.filter(f=>f.name.toLowerCase().includes(filter.value.trim().toLowerCase()))
     result.textContent=filtered.length+tr(' 个文件')
-    list.replaceChildren(...filtered.map(f=>line(f.name,bytes(f.size),button(tr('预览'),()=>preview(f),BookText,'btn'),download(f))))
+    list.replaceChildren(...filtered.map((f,i)=>line(f.name,bytes(f.size),button(tr('预览'),()=>preview(f,filtered,i),BookText,'btn'),download(f))))
     if(!filtered.length)list.append(el('small','muted',tr('没有匹配的文件。')))
   }
   const reload=async()=>{
@@ -341,9 +348,15 @@ function system(root:HTMLElement,ctx:Context) {
   async function load() {
     const ticket=++revision
     try {
-      const [a,maint]=await Promise.all([
+      const [a,maint,admitRes,passRes,deskRes,backupsRes,doctorRes,localNode]=await Promise.all([
         ctx.api<Admin>('/api/admin'),
-        ctx.api<Maintenance>('/api/maintenance').catch(()=>null)
+        ctx.api<Maintenance>('/api/maintenance').catch(()=>null),
+        ctx.api<AdmissionItem[]|{items?:AdmissionItem[],admissions?:AdmissionItem[]}>('/api/admissions').catch(()=>null),
+        ctx.api<PassphraseStatus>('/api/auth/passphrase').catch(()=>null),
+        ctx.api<DesktopClient[]|{clients?:DesktopClient[]}>('/api/desktop/clients').catch(()=>null),
+        ctx.api<BackupEntry[]|{backups?:BackupEntry[],items?:BackupEntry[]}>('/api/backups').catch(()=>null),
+        ctx.api<DoctorReport>('/api/doctor').catch(()=>null),
+        desktopBridge.nodeStatus(),
       ])
       if(ticket!==revision||!root.isConnected)return
       const sections:HTMLElement[]=[heading(tr('系统状态'),'Tycho '+a.version+tr(' · 已运行 ')+Math.floor(a.uptime/60)+tr(' 分钟 · ')+a.connectionCount+tr(' 台机器在线'))]
@@ -363,6 +376,96 @@ function system(root:HTMLElement,ctx:Context) {
             ]
           : [button(tr('恢复接单'),()=>void runMaint({action:'resume'}).catch(notice),undefined,'btn primary')]
         sections.push(el('section','manage-block',el('h2','row',el('span','grow',tr('维护与排空')),pill),line(stateLabel,summary,...actions)))
+      }
+      if(admitRes!==null) {
+        const items=(Array.isArray(admitRes)?admitRes:admitRes.items||admitRes.admissions||[]).filter(x=>x.state==='pending')
+        const admitSec=el('section','manage-block',el('h2','row',el('span','grow',tr('新设备准入（6位码）')),
+          items.length?el('span','status-pill warn',String(items.length)):''))
+        if(!items.length)admitSec.append(el('p','muted',tr('暂无待批准的设备请求。')))
+        for(const item of items) {
+          const kindLabel=item.kind==='node'?tr('执行节点'):tr('浏览器')
+          const decide=async(decision:'approve'|'deny')=>{
+            await ctx.api('/api/admissions/decide',{id:item.id,code:item.code,decision})
+            if(ticket===revision&&root.isConnected)await load()
+          }
+          admitSec.append(line(
+            `${tr('准入码 {0}',item.code)} · ${kindLabel}`,
+            [item.nodeName||item.device||item.id,tr('到期时间 ')+fmtDate(item.expiresAt)].filter(Boolean).join(' · '),
+            button(tr('拒绝'),()=>void decide('deny').catch(notice),undefined,'btn'),
+            button(tr('批准'),()=>void decide('approve').catch(notice),undefined,'btn primary'),
+          ))
+        }
+        sections.push(admitSec)
+      }
+      if(passRes!==null) {
+        const setPass=()=>{
+          const pwd=input('',tr('输入新口令（至少 8 位）'),true)
+          pwd.type='password'; pwd.minLength=8
+          const err=el('p','error')
+          const save=el('button','btn primary',tr('保存'))
+          const f=el('form','stack',field(tr('登录口令'),pwd),err,save)
+          const d=modal(passRes.configured?tr('修改口令'):tr('设置口令'),f)
+          f.onsubmit=async e=>{
+            e.preventDefault(); save.disabled=true
+            try{await ctx.api('/api/auth/passphrase',{passphrase:pwd.value});d.close();notice(tr('已更新登录口令'));if(ticket===revision&&root.isConnected)await load()}
+            catch(ex){err.textContent=(ex as Error).message;save.disabled=false}
+          }
+        }
+        const passActions=[button(passRes.configured?tr('修改口令'):tr('设置口令'),setPass,undefined,'btn')]
+        if(passRes.configured){
+          passActions.push(button(tr('清除口令'),()=>confirmModal(tr('确认清除登录口令'),tr('清除后仅可使用连接密钥或 6 位设备码登录。'),tr('清除口令'),async()=>{
+            await ctx.api('/api/auth/passphrase',{clear:true})
+            notice(tr('已清除登录口令'))
+            if(ticket===revision&&root.isConnected)await load()
+          }),undefined,'btn'))
+        }
+        const passDetail=passRes.configured&&passRes.updatedAt?tr('更新于 {0}',fmtDate(passRes.updatedAt)):tr('可与连接密钥并行使用，仅保存 scrypt 哈希文件，不写入数据库。')
+        sections.push(el('section','manage-block',
+          el('h2','row',el('span','grow',tr('登录口令')),el('span','status-pill '+(passRes.configured?'ok':''),passRes.configured?tr('已设置登录口令'):tr('未设置登录口令'))),
+          line(passRes.configured?tr('已设置登录口令'):tr('未设置登录口令'),passDetail,...passActions)))
+      }
+      if(backupsRes!==null||doctorRes!==null) {
+        const backups=backupsRes?(Array.isArray(backupsRes)?backupsRes:backupsRes.backups||backupsRes.items||[]):[]
+        const ok=doctorRes?(doctorRes.ok??doctorRes.healthy??!(doctorRes.issues?.length)):true
+        const pill=doctorRes?el('span','status-pill '+(ok?'ok':'warn'),ok?tr('巡检正常'):tr('发现异常')):''
+        const backupBtn=button(tr('立即备份'),async()=>{
+          backupBtn.disabled=true
+          try{await ctx.api('/api/backup',{});notice(tr('已创建在线备份'));if(ticket===revision&&root.isConnected)await load()}
+          catch(ex){notice(ex)}finally{backupBtn.disabled=false}
+        },undefined,'btn primary')
+        const doctorBtn=button(tr('运行巡检'),async()=>{
+          doctorBtn.disabled=true
+          try{
+            const rep=await ctx.api<DoctorReport>('/api/doctor')
+            modal(tr('巡检结果'),el('pre','',JSON.stringify(rep,null,2)))
+          }catch(ex){notice(ex)}finally{doctorBtn.disabled=false}
+        },undefined,'btn')
+        const bSec=el('section','manage-block',el('h2','row',el('span','grow',tr('在线备份与巡检')),pill,doctorBtn,backupBtn))
+        if(!backups.length)bSec.append(el('p','muted',tr('暂未发现备份记录。')))
+        for(const b of backups.slice(0,10)) {
+          const ts=b.createdAt||b.at
+          const detail=[ts?fmtDate(ts):'',b.path||'',b.verified?tr('备份已校验'):''].filter(Boolean).join(' · ')
+          bSec.append(line(b.name||b.id||b.path||'backup',detail))
+        }
+        sections.push(bSec)
+      }
+      if(deskRes!==null||localNode) {
+        const clients=deskRes?(Array.isArray(deskRes)?deskRes:deskRes.clients||[]):[]
+        const dSec=el('section','manage-block',el('h2','row',el('span','grow',tr('已绑定桌面端')),
+          localNode?.running?el('span','status-pill ok',tr('本机桌面端运行中')):''))
+        if(!clients.length)dSec.append(el('p','muted',tr('暂无已绑定的桌面端。')))
+        for(const c of clients) {
+          const revoked=Boolean(c.revokedAt)
+          const pill=el('span','status-pill '+(revoked?'warn':'ok'),revoked?tr('已永久吊销'):tr('已绑定'))
+          const detail=[c.platform,c.installId,c.nodeId,fmtDate(c.boundAt)].filter(Boolean).join(' · ')
+          const actions=revoked?[pill]:[pill,button(tr('永久吊销'),()=>confirmModal(tr('确认永久吊销桌面端'),tr('吊销后该桌面端标识将永久失效，无法重新绑定。确认继续？'),tr('永久吊销'),async()=>{
+            await ctx.api('/api/desktop/revoke',{installId:c.installId})
+            notice(tr('已永久吊销桌面端'))
+            if(ticket===revision&&root.isConnected)await load()
+          }),undefined,'btn')]
+          dSec.append(line(c.name||c.installId,detail,...actions))
+        }
+        sections.push(dSec)
       }
       const sessions=el('section','manage-block',el('h2','',tr('已登录的控制台')))
       for(const s of a.sessions) {

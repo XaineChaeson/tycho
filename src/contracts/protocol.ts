@@ -20,10 +20,13 @@ export type Packet = {
   event: NativeEvent
 }
 
+export const TYCHO_VERSION = '3.0.0'
+export const TYCHO_PROTOCOL_VERSION = 1
+
 export type ToHost =
   | { type: 'profile'; machine: Machine }
   | { type: 'result'; id: string; value?: unknown; error?: string }
-  | { type: 'hello'; machine: Machine }
+  | { type: 'hello'; machine: Machine; version?: string; protocolVersion?: number }
   | { type: 'accepted'; id: string }
   | { type: 'event'; packet: Packet }
 
@@ -46,6 +49,7 @@ export type InspectOp =
   | 'rollback_skill'
 
 export type ToNode =
+  | { type: 'welcome'; version: string; protocolVersion: number; versionMismatch: boolean }
   | { type: 'inspect'; id: string; op: InspectOp; arg: string }
   | { type: 'job'; job: Job; grant?: string }
   | { type: 'stored'; id: string }

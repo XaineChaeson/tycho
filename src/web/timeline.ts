@@ -89,7 +89,7 @@ export class Timeline {
     const detail=e.detail as EntryDetail|undefined
     const files=detail?.files||[]
     const node=el('article','user',
-      files.length?el('div','attachments',...files.map(documentLink)):null,
+      files.length?el('div','attachments',...files.map((f,i)=>documentLink(f,files,i))):null,
       e.text&&el('div','bubble',e.text),
       el('div','row message-meta',receipt,
         tool(tr('引用'),Quote,()=>this.actions.draft('> '+(e.text||'').replaceAll('\n','\n> ')+'\n\n')),
