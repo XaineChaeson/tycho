@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>tycho</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="gate">
+    <form id="login" class="form" hidden>
+      <div class="row"><span class="brand"></span><b class="wordmark">tycho</b></div>
+      <h1>连接工作台</h1>
+      <label class="field">连接密钥<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+      <p id="login-error" role="alert" hidden></p>
+      <button class="btn primary">连接</button>
+    </form>
+    <div id="boot" role="status"><span class="brand"></span> 正在连接…</div>
+  </div>
+  <div id="shell" hidden>
+    <div id="shade"></div>
+    <aside id="sidebar" aria-label="导航">
+      <div id="mast" class="row"><span class="brand"></span><b class="wordmark grow">tycho</b></div>
+      <nav id="global" aria-label="工作台"></nav>
+      <div id="project-title" class="row"><b class="grow">项目</b></div>
+      <nav id="projects" aria-label="项目"></nav>
+      <footer>
+        <nav id="tools" aria-label="管理"></nav>
+        <div id="prefs" class="row"></div>
+        <div id="connection" class="row"></div>
+      </footer>
+    </aside>
+    <main>
+      <header id="top"></header>
+      <section id="view"></section>
+    </main>
+  </div>
+  <div id="notices" aria-live="polite" aria-atomic="true"></div>
+  <noscript>请启用 JavaScript 以使用 Tycho。</noscript>
+</body>
+</html>

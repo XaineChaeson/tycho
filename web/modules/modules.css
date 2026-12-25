@@ -1,0 +1,9 @@
+.module-page{width:min(100%,940px);margin:0 auto;padding:clamp(20px,4vw,60px);font-size:14px}
+.module-page h3{margin:6px 0;font-size:17px;letter-spacing:-.01em}
+.module-page .record{border-bottom:1px solid var(--line);padding:12px 0 16px;gap:9px;overflow-wrap:anywhere}
+.module-page .record h3{font-size:14px}
+.module-page .record p{white-space:pre-wrap;line-height:1.65;margin:0}
+.module-page summary{cursor:pointer;color:var(--muted)}
+.module-page .record details>.record{margin-left:16px}
+.module-page .wrap{flex-wrap:wrap}
+.module-page input{min-width:0;flex:1}

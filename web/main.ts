@@ -1,0 +1,354 @@
+import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
+import type { Context, Entry, Project, State, Topic } from '../api.ts'
+import { mount } from './modules/index.ts'
+import { Chat } from './chat.ts'
+import { button, el, field, get, icon, input, modal, notice, popover, select, tool } from './ui.ts'
+
+const projectTabs = {chat:'对话',work:'工作',schedule:'定时',files:'文件',wiki:'项目知识',settings:'设置'}
+const globalTabs = {overview:'工作概览',inbox:'收件箱',schedules:'定时',knowledge:'知识与技能',machines:'账号与机器',connections:'外部连接',system:'系统',search:'搜索'}
+const gate=get('gate'), shell=get('shell'), login=get<HTMLFormElement>('login'), view=get('view')
+const media=matchMedia('(max-width:820px)')
+let epoch=0, stream:EventSource|undefined, chat:Chat|undefined, dispose:(()=>void)|undefined
+let generation=0, current='', section='', active=false
+const ctx:Context={state:{nodes:[],topics:[],projects:[],seq:0},api,refresh,navigate,notice}
+const visible=()=>ctx.state.projects.filter(p=>!p.archived).sort((a,b)=>(a.order??0)-(b.order??0))
+const threads=(p:string)=>ctx.state.topics.filter(t=>t.project===p&&!t.archived).sort((a,b)=>b.updated-a.updated)
+const getPref=(key:string)=>localStorage.getItem('tycho.'+key)
+const setPref=(key:string,value:string)=>localStorage.setItem('tycho.'+key,value)
+
+function disconnect(text='') {
+  epoch++
+  active=false
+  stream?.close()
+  stream=undefined
+  dispose?.()
+  chat?.destroy()
+  chat=undefined
+  dispose=undefined
+  current=''
+  ctx.project=ctx.topic=undefined
+  ctx.state={nodes:[],topics:[],projects:[],seq:0}
+  view.replaceChildren()
+  for(const n of document.querySelectorAll('dialog,.popup')) n.remove()
+  shell.hidden=get('boot').hidden=true
+  gate.hidden=login.hidden=false
+  get('login-error').hidden=!text
+  get('login-error').textContent=text
+  login.querySelector('input')?.focus()
+}
+
+async function api<T>(path:string,body?:unknown):Promise<T> {
+  const gen=epoch
+  if (!path.startsWith('/api/')) throw new Error('无效的地址')
+  const data=body instanceof Blob ? body : JSON.stringify(body)
+  const response=await fetch(path, {
+    method:data===undefined?'GET':'POST',
+    body:data, cache:'no-store',
+    headers:data===undefined?{}:{'X-Tycho':'1','Content-Type':body instanceof Blob?body.type||'application/octet-stream':'application/json'}
+  })
+  if (epoch!==gen) throw new Error('连接已切换')
+  if (response.status===401 && path!=='/api/login') disconnect(active?'会话已失效，请重新连接。':'')
+  const reply=await response.json().catch(()=>null)
+  if(!response.ok) throw new Error(reply?.error||'请求未完成（'+response.status+'）')
+  return reply
+}
+
+async function refresh() {
+  const rev=++generation
+  const state=await api<State>('/api/state')
+  if(generation!==rev) return
+  ctx.state=state
+  if(active) route()
+}
+async function connect() {
+  await refresh()
+  active=true
+  gate.hidden=true
+  shell.hidden=false
+  if (!location.hash && getPref('route')) history.replaceState(null,'',getPref('route')!)
+  route()
+  const source=stream=new EventSource('/api/stream?after='+ctx.state.seq)
+  let reconnecting=false
+  let timer=0
+  function reload(){
+    if(timer)return
+    timer=window.setTimeout(()=>{
+      timer=0
+      if(source===stream)refresh().catch(notice)
+    },120)
+  }
+  source.onopen=()=>{
+    if(stream!==source)return
+    connection(true)
+    if(reconnecting){reload();chat?.sync()}
+    reconnecting=false
+  }
+  source.onerror=()=>{
+    if(stream!==source)return
+    connection(false)
+    reconnecting=true
+    if(source.readyState===EventSource.CLOSED) {
+      window.setTimeout(()=>{ if(source===stream) connect().catch(e=>{ if(active)disconnect(e.message) }) },1600)
+    } else reload()
+  }
+  source.onmessage=e=>{
+    if(stream!==source)return
+    const message=JSON.parse(e.data) as {type:'entry',entry:Entry}|{type:'state',seq:number}
+    if(message.type==='state') reload()
+    else {
+      const {entry}=message
+      chat?.receive(entry)
+      const target=ctx.state.topics.find(t=>t.id===entry.topic)
+      if(target) {target.updated=entry.time;if(entry.thread)target.thread=entry.thread}
+      if(!target||['thread','end','request','resolved'].includes(entry.type))reload()
+    }
+  }
+}
+login.onsubmit=async e=>{
+  e.preventDefault()
+  const button=login.querySelector('button')!
+  button.disabled=true
+  try {
+    await api('/api/login',{secret:new FormData(login).get('password')})
+    login.reset()
+    await connect()
+  } catch(err) { disconnect((err as Error).message) }
+  finally {button.disabled=false}
+}
+
+function navigate(project:string,topic?:string,tab='chat') {
+  const args=new URLSearchParams({p:project,v:tab})
+  if(topic)args.set('t',topic)
+  const hash='#'+args
+  if(hash===location.hash) route()
+  else location.hash=hash
+  toggleSidebar(false)
+}
+function route() {
+  if(!active)return
+  const args=new URLSearchParams(location.hash.slice(1))
+  const projects=visible()
+  const p=ctx.project=projects.find(x=>x.id===args.get('p'))||projects[0]
+  const topicId=args.get('t')
+  const topics=p?threads(p.id):[]
+  const t=ctx.topic=topicId==='new'?undefined:topics.find(x=>x.id===topicId)||topics.find(x=>x.id===getPref('topic.'+p?.id))||topics[0]
+  section=args.get('v')||'chat'
+  if(!Object.hasOwn(projectTabs,section)&&!Object.hasOwn(globalTabs,section))section='chat'
+  const label=(projectTabs as Record<string,string>)[section]||(globalTabs as Record<string,string>)[section]
+  const key=JSON.stringify([section,p?.id,t?.id])
+  if(p){
+    const canonical='#'+new URLSearchParams({p:p.id,v:section,t:t?.id||'new'})
+    if(location.hash!==canonical)history.replaceState(null,'',canonical)
+    setPref('route',canonical)
+  }
+  if(p&&t)setPref('topic.'+p.id,t.id)
+  document.title=[p?.name,label,'tycho'].filter(Boolean).join(' · ')
+  sidebar()
+  topbar(label)
+  if(current===key){chat?.update();return}
+  current=key
+  dispose?.()
+  dispose=undefined
+  chat?.destroy()
+  chat=undefined
+  view.replaceChildren()
+  view.className=''
+  if(!p && Object.hasOwn(projectTabs,section)) {
+    view.append(el('section','empty welcome',el('h1','','创建你的第一个项目'),el('p','muted','选择执行机器和工作目录，开始原生会话。'),button('新建项目',()=>editProject(),Plus,'btn primary')))
+  } else if(section==='chat' && p) {
+    chat=new Chat(view,ctx,p,t)
+  } else {
+    const host=el('div','module')
+    view.append(host)
+    dispose=mount(host,section,ctx)
+  }
+}
+function toggleSidebar(open:boolean) {
+  document.body.classList.toggle('nav-open',open)
+  document.querySelector('main')!.inert=media.matches&&open
+  get('sidebar').inert=media.matches&&!open
+}
+get('shade').onclick=()=>toggleSidebar(false)
+media.addEventListener('change',()=>toggleSidebar(false))
+toggleSidebar(false)
+function connection(online:boolean) {
+  const count=ctx.state.nodes.filter(n=>n.online).length
+  const node=ctx.state.nodes.find(n=>n.id===ctx.topic?.node)
+  get('connection').replaceChildren(button(online?(node?.name||'执行机器'):'正在重连…',()=>jump('machines'),Monitor,'grow clip'),
+    el('span','dot '+(online&&count?'up':'')),el('small','muted',count+' 台在线'))
+}
+function jump(tab:string) { navigate(ctx.project?.id||'',ctx.topic?.id||'new',tab) }
+function theme(choice:string) {
+  setPref('theme',choice)
+  document.documentElement.dataset.theme=choice
+  const prefs=get('prefs')
+  prefs.replaceChildren(...[tool('跟随系统',Monitor,()=>theme('auto')),tool('浅色',Sun,()=>theme('light')),tool('深色',Moon,()=>theme('dark'))],
+    el('span','grow'),tool('退出登录',LogOut,async()=>{
+      try {
+        await api('/api/logout',{})
+        for(const key of Object.keys(sessionStorage))if(key.startsWith('tycho.'))sessionStorage.removeItem(key)
+        disconnect()
+      } catch(e){notice(e)}
+    }))
+  prefs.children[['auto','light','dark'].indexOf(choice)]?.setAttribute('aria-pressed','true')
+}
+function sidebar() {
+  function entry(id:keyof typeof globalTabs,glyph:Parameters<typeof icon>[0]) {
+    return button(globalTabs[id],()=>jump(id),glyph,'nav-item '+(section===id?'chosen':''))
+  }
+  get('global').replaceChildren(entry('overview',Activity),entry('inbox',Inbox),entry('schedules',CalendarClock),entry('knowledge',BookOpen))
+  get('tools').replaceChildren(entry('machines',Cpu),entry('connections',Plug),entry('system',Settings))
+  const nav=get('projects')
+  const projects=visible()
+  const roots=projects.filter(p=>!p.parent||!projects.some(q=>q.id===p.parent))
+  const groups=new Map<string,Project[]>()
+  for(const p of roots){const k=p.group||''; if(!groups.has(k))groups.set(k,[]);groups.get(k)!.push(p)}
+  const rows=document.createDocumentFragment()
+  for(const [group,list] of groups) {
+    if(groups.size>1||group)rows.append(el('div','group-label',group||'未分类'))
+    for(const p of list) {
+      const children=projects.filter(x=>x.parent===p.id)
+      const fold='fold.'+p.id
+      const open=getPref(fold)!=='1'
+      const row=projectRow(p)
+      if(children.length) {
+        const toggle=tool(open?'折叠子项目':'展开子项目',open?ChevronDown:ChevronRight,()=>{setPref(fold,open?'1':'0');sidebar()})
+        toggle.setAttribute('aria-expanded',String(open))
+        row.prepend(toggle)
+        row.classList.toggle('parent-active',ctx.project?.parent===p.id)
+      }
+      rows.append(row)
+      if(children.length&&open)rows.append(el('div','children',...children.map(projectRow)))
+    }
+  }
+  nav.replaceChildren(rows)
+  connection(stream?.readyState===EventSource.OPEN)
+}
+function badge(p:Project) {
+  return el('span','badge',p.icon||Array.from(p.name)[0]?.toUpperCase()||'T')
+}
+async function arrange(p:Project,target:Project,below:boolean) {
+  if(p.parent!==target.parent||target===p)return
+  const peers=visible().filter(x=>x.parent===p.parent&&x.group===target.group&&x!==p)
+  const index=peers.indexOf(target)
+  if(index<0)return
+  peers.splice(index+Number(below),0,p)
+  try {
+    for(const [i,v] of peers.entries()) if(v.order!==i||v.group!==target.group) {
+      await api('/api/project',{id:v.id,order:i,group:target.group||''})
+    }
+    await refresh()
+  }catch(e){notice(e)}
+}
+function projectRow(p:Project) {
+  const hit=button(p.name,()=>navigate(p.id),undefined,'project-hit grow')
+  hit.replaceChildren(p.parent?el('span','dot'):badge(p),el('span','clip',p.name))
+  hit.title=p.name
+  hit.setAttribute('aria-label',p.name)
+  if(ctx.project?.id===p.id&&Object.hasOwn(projectTabs,section)) hit.setAttribute('aria-current','page')
+  const peers=visible().filter(x=>x.parent===p.parent&&x.group===p.group)
+  const rank=peers.indexOf(p)
+  const extra=tool(p.name+' 的操作',Ellipsis,e=>{
+    const pop=popover(e.currentTarget as HTMLElement,'项目操作',
+      button('编辑项目',()=>{pop.hidePopover();editProject(p)},SquarePen),
+      rank>0&&button('上移',()=>{pop.hidePopover();arrange(p,peers[rank-1],false)}),
+      rank+1<peers.length&&button('下移',()=>{pop.hidePopover();arrange(p,peers[rank+1],true)}),
+      !p.parent&&button('新建子项目',()=>{pop.hidePopover();editProject(undefined,p)},Plus),
+      button('项目设置',()=>{pop.hidePopover();navigate(p.id,undefined,'settings')},Settings))
+  },'more')
+  const row=el('div','project-row row',hit,extra)
+  hit.draggable=true
+  hit.ondragstart=e=>e.dataTransfer?.setData('application/x-tycho-project',p.id)
+  row.ondragover=e=>{
+    if(e.dataTransfer?.types.includes('application/x-tycho-project')){e.preventDefault();row.classList.add('drag-over')}
+  }
+  row.ondragleave=()=>row.classList.remove('drag-over')
+  row.ondrop=e=>{
+    e.preventDefault()
+    row.classList.remove('drag-over')
+    const from=visible().find(v=>v.id===e.dataTransfer?.getData('application/x-tycho-project'))
+    if(from)arrange(from,p,e.clientY>row.getBoundingClientRect().top+row.offsetHeight/2)
+  }
+  return row
+}
+function topbar(label:string) {
+  const top=get('top')
+  const p=ctx.project
+  const menu=tool('打开导航',Menu,()=>{toggleSidebar(true);get('sidebar').querySelector('button')?.focus()},'mobile')
+  if(!p||!Object.hasOwn(projectTabs,section)) { top.replaceChildren(menu,el('b','page-title',label));return }
+  const root=visible().find(x=>x.id===p.parent)||p
+  const tabs=el('nav','tabs',...Object.entries(projectTabs).map(([k,n])=>button(n,()=>jump(k),undefined,k===section?'on':'')))
+  const children=visible().filter(x=>x.parent===root.id)
+  if(children.length)tabs.append(el('span','divider'),...[root,...children].map(q=>button(q===root?'主项目':q.name,()=>navigate(q.id,undefined,section),undefined,'subtab'+(q===p?' on':''))))
+  const actions=el('div','row actions')
+  if(section==='chat') {
+    actions.append(button('新建',()=>newChat(p),SquarePen,'new-chat'),tool('对话历史',History,()=>historyDialog(p)),tool('收起侧栏',PanelLeftClose,()=>document.body.classList.toggle('hide-side'),'desktop'))
+  }
+  top.replaceChildren(menu,el('div','row page-title',badge(p),el('b','clip',p.name)),tabs,actions)
+  tabs.querySelector('.on')?.scrollIntoView({block:'nearest',inline:'nearest'})
+}
+function historyDialog(p:Project) {
+  const search=input('','搜索对话')
+  search.autofocus=true
+  const list=el('div','stack')
+  const win=modal('对话历史',search,list,button('新建对话',()=>{win.close();newChat(p)},Plus,'btn'))
+  const show=()=>{
+    const filtered=threads(p.id).filter(t=>t.name.toLowerCase().includes(search.value.trim().toLowerCase()))
+    list.replaceChildren(...filtered.map(t=>{
+      const item=button(t.name,()=>{win.close();navigate(p.id,t.id)},undefined,'history-row')
+      item.append(el('small','muted',t.driver+' · '+new Date(t.updated).toLocaleString()))
+      return el('div','row',item,tool('重命名',SquarePen,()=>{
+        const name=input(t.name,'',true)
+        const f=el('form','stack',name,el('button','btn primary','保存'))
+        const d=modal('重命名',f)
+        f.onsubmit=async e=>{e.preventDefault();try{await api('/api/topic',{id:t.id,name:name.value.trim()});await refresh();d.close();show()}catch(err){notice(err)}}
+      }))
+    }))
+    if(!filtered.length)list.append(el('p','muted','暂无对话'))
+  }
+  search.oninput=show
+  show()
+}
+function editProject(p?:Project,parent?:Project) {
+  const name=input(p?.name,'项目名称',true)
+  name.autofocus=true
+  const emoji=input(p?.icon,'可选')
+  const group=input(p?.group,'未分类')
+  const note=el('textarea')
+  note.value=p?.note||''
+  const form=el('form','stack',field('名称',name),field('图标',emoji),!parent&&!p?.parent&&field('分组',group),field('说明',note))
+  const save=el('button','btn primary',p?'保存':'创建')
+  const error=el('div','error')
+  form.append(error,save)
+  const d=modal(p?'编辑项目':parent?'在「'+parent.name+'」中新建子项目':'新建项目',form)
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    save.disabled=true
+    try {
+      const saved=await api<Project>('/api/project',{id:p?.id,parent:parent?.id,name:name.value.trim(),icon:emoji.value.trim(),group:group.value.trim(),note:note.value})
+      if(parent)setPref('fold.'+parent.id,'0')
+      await refresh()
+      d.close()
+      if(!p)navigate(saved.id,'new')
+    }catch(e){error.textContent=(e as Error).message}finally{save.disabled=false}
+  }
+}
+function newChat(p:Project) {
+  if(ctx.topic)navigate(p.id,'new')
+  else chat?.setup()
+}
+const search=button('搜索',()=>jump('search'),Search,'hotkey')
+search.lastChild?.remove()
+search.setAttribute('aria-label','搜索')
+search.append(el('kbd','',/Mac/.test(navigator.platform)?'⌘K':'Ctrl K'))
+get('mast').append(search,tool('关闭导航',X,()=>toggleSidebar(false),'mobile'))
+get('project-title').append(tool('新建项目',Plus,()=>editProject()))
+window.addEventListener('hashchange',route)
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&document.body.classList.contains('nav-open'))toggleSidebar(false)
+  if(!active||document.querySelector('dialog[open]')||!(e.ctrlKey||e.metaKey))return
+  if(e.key.toLowerCase()==='k'){e.preventDefault();jump('search')}
+  if(e.key.toLowerCase()==='o'&&ctx.project){e.preventDefault();newChat(ctx.project)}
+})
+theme(getPref('theme')||'auto')
+connect().catch(e=>{ if(!login.hidden)return;disconnect(e.message) })
