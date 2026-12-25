@@ -1,11 +1,13 @@
 import type { Entry } from '../../contracts/api.ts'
 import { ensure, required } from '../../contracts/errors.ts'
+import type { Usage as TurnUsage } from '../../contracts/native.ts'
+import { getAdapter } from '../../drivers/registry.ts'
 import type { Change, Hub } from '../../host/hub.ts'
 import type { Route } from '../../host/server.ts'
-import { groups, keyOf, type Catalog, type LedgerAccount, type Registration, type Usage } from './groups.ts'
+import { groups, keyOf, provider, type Catalog, type LedgerAccount, type Registration, type Usage } from './groups.ts'
 
-export { discover, signInArgs } from './discover.ts'
-export { configureGateway } from './gateway.ts'
+export { discover, hashIdentity, isValidEmail, maskEmail, parseStatus, profileFromEmail, signInArgs } from './discover.ts'
+export { configureGateway, endpoint, normalizeGateway, sanitizeGatewayUrl } from './gateway.ts'
 
 export function preferred(hub: Hub, node?: string, driver?: string) {
   const key = hub.store.getMeta<string>('accounts', 'default')
@@ -68,7 +70,27 @@ export const route: Route = ({ method, url, body, store, hub }) => {
   })
 }
 
-const nonNegNumber = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0)
+const nonNeg = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0)
+
+function fallbackNormalizeUsage(detail: Record<string, any> | undefined): TurnUsage | undefined {
+  if (!detail || typeof detail !== 'object') return undefined
+  const raw = detail.usage?.last ?? detail.usage ?? detail
+  if (!raw || typeof raw !== 'object') return undefined
+  const input = raw.input ?? raw.inputTokens ?? raw.input_tokens ?? raw.promptTokenCount
+  const output = raw.output ?? raw.outputTokens ?? raw.output_tokens ?? raw.candidatesTokenCount
+  const durationMs = detail.durationMs ?? raw.durationMs
+  const cost = detail.cost ?? raw.cost
+  const hasTokens = typeof input === 'number' || typeof output === 'number'
+  if (!hasTokens && typeof durationMs !== 'number' && typeof cost !== 'number') return undefined
+  return {
+    input: nonNeg(input),
+    output: nonNeg(output),
+    cached: nonNeg(raw.cached ?? raw.cachedInputTokens ?? raw.cache_read_input_tokens),
+    written: nonNeg(raw.written ?? raw.cache_creation_input_tokens),
+    cost: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined,
+    durationMs: typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : undefined,
+  }
+}
 
 // Retain the route used for the turn. An old turn must never be attributed
 // to the person who happens to be signed in on that machine today.
@@ -94,26 +116,47 @@ function collect(hub: Hub, entry: Entry): void {
     durations: 0,
     failed: 0,
   }
+
   const detail = entry.detail as Record<string, any> | undefined
-  const usage = detail?.usage?.last ?? detail?.usage
-  const input = usage?.inputTokens ?? usage?.input_tokens ?? usage?.promptTokenCount
-  const output = usage?.outputTokens ?? usage?.output_tokens ?? usage?.candidatesTokenCount
+  const machine = store.getMachine(node)
+  const driverMeta = machine?.drivers.find((d) => d.id === driver)
+  const adapter = driverMeta ? getAdapter(provider(driverMeta)) : undefined
+  const normalized = adapter?.normalizeUsage?.(detail?.usage ?? detail) ?? fallbackNormalizeUsage(detail)
+
   row.turns++
   if (entry.state === 'failed') row.failed++
-  if (typeof input === 'number' || typeof output === 'number') {
-    row.billed++
-    row.input += nonNegNumber(input)
-    row.output += nonNegNumber(output)
-    row.cached += nonNegNumber(usage.cachedInputTokens ?? usage.cache_read_input_tokens)
+  if (normalized) {
+    const rawUsage = detail?.usage?.last ?? detail?.usage
+    const hasTokens =
+      (rawUsage &&
+        (typeof rawUsage.input === 'number' ||
+          typeof rawUsage.output === 'number' ||
+          typeof rawUsage.inputTokens === 'number' ||
+          typeof rawUsage.outputTokens === 'number' ||
+          typeof rawUsage.input_tokens === 'number' ||
+          typeof rawUsage.output_tokens === 'number' ||
+          typeof rawUsage.promptTokenCount === 'number' ||
+          typeof rawUsage.candidatesTokenCount === 'number')) ||
+      normalized.input > 0 ||
+      normalized.output > 0
+    if (hasTokens) {
+      row.billed++
+      row.input += nonNeg(normalized.input)
+      row.output += nonNeg(normalized.output)
+      row.cached += nonNeg(normalized.cached)
+    }
+    row.written = (row.written ?? 0) + nonNeg(normalized.written)
+    const duration = normalized.durationMs ?? detail?.durationMs
+    if (typeof duration === 'number' && Number.isFinite(duration) && duration >= 0) {
+      row.durations++
+      row.duration += duration
+    }
+    const cost = normalized.cost ?? detail?.cost
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      row.priced = (row.priced ?? 0) + 1
+      row.cost += cost
+    }
   }
-  if (typeof detail?.durationMs === 'number') {
-    row.durations++
-    row.duration += nonNegNumber(detail.durationMs)
-  }
-  row.written = (row.written ?? 0) + nonNegNumber(usage?.cache_creation_input_tokens)
-  const cost = detail?.cost
-  row.priced = (row.priced ?? 0) + Number(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0)
-  row.cost += nonNegNumber(cost)
   store.putAccountUsage(id, row)
 }
 

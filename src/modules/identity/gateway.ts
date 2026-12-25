@@ -1,20 +1,11 @@
-import type { Driver } from '../../contracts/api.ts'
 import { ensure, required } from '../../contracts/errors.ts'
-import type { Installed } from '../../node/node.ts'
+import type { GatewaySpec, InstalledDriver } from '../../contracts/native.ts'
+import { getAdapter } from '../../drivers/registry.ts'
 import { provider } from './groups.ts'
-
-type Gateway = NonNullable<Driver['gateway']>
-
-const protocols: Record<string, string[]> = {
-  agy: ['gemini'],
-  claude: ['anthropic-messages'],
-  dsh: ['anthropic-messages', 'openai-completions', 'openai-responses'],
-  codex: ['openai-responses'],
-}
 
 // Only the named endpoint may be displayed. Strip arbitrary JSON extensions
 // before the node sends its descriptor to the host.
-export function endpoint(raw: unknown): string {
+export function sanitizeGatewayUrl(raw: unknown): string {
   const value = required(raw, '网关地址', 512)
   ensure(!/[\s?#\\@]/.test(value), '请仅填写网关服务地址')
   let url: URL
@@ -32,31 +23,45 @@ export function endpoint(raw: unknown): string {
   return (url.origin + url.pathname).replace(/\/+$/, '')
 }
 
-export function normalizeGateway(adapter: string, source: Gateway): Gateway {
-  const id = required(source.id, '网关编号', 128)
-  const origin = endpoint(source.origin)
-  const api = source.api ?? protocols[adapter]?.[0]
-  ensure(/^[a-z0-9_][a-z0-9_.-]*$/i.test(id) && api && protocols[adapter]?.includes(api), '工具与网关协议不匹配')
+export const endpoint = sanitizeGatewayUrl
+
+export function normalizeGateway(
+  _adapterId: string,
+  source: Partial<GatewaySpec> & { origin: string },
+): GatewaySpec {
+  const id = source.id === undefined ? undefined : required(source.id, '网关编号', 128)
+  if (id) ensure(/^[a-z0-9_][a-z0-9_.-]*$/i.test(id), '网关编号无效')
+  const origin = sanitizeGatewayUrl(source.origin)
+  const api = source.api === undefined ? '' : required(source.api, '网关协议', 64)
+  if (api) ensure(/^[a-z0-9][a-z0-9._-]*$/i.test(api), '网关协议无效')
   const model = source.model === undefined ? undefined : required(source.model, '模型', 160)
   if (model) ensure(/^[\w:/.-]+$/.test(model), '模型名称无效')
-  return { id, origin, api, model }
+  const key = source.key === undefined ? undefined : required(source.key, '网关密钥变量', 128)
+  return { id, origin, api, model, key }
 }
 
-// Only an operator-configured node profile defines a route. The browser and
-// imported account records never set process variables or change endpoints.
-export function configureGateway(driver: Installed): void {
-  if (!driver.gateway) return
-  const adapter = provider(driver)
-  const gateway = normalizeGateway(adapter, driver.gateway)
-  driver.gateway = gateway
-  driver.account = gateway.id
+// Only an operator-configured node profile defines a route. Never snapshot `process.env`
+// onto driver configs; delegate provider-specific env mapping to the HarnessAdapter.
+export function configureGateway<T extends InstalledDriver>(driver: T): T {
+  if (!driver.gateway) return driver
+  const adapterId = provider(driver)
+  const gateway = normalizeGateway(adapterId, driver.gateway)
+  const adapter = getAdapter(adapterId)
+
+  const publicGateway = {
+    id: gateway.id ?? gateway.origin,
+    origin: gateway.origin,
+    api: gateway.api || undefined,
+    model: gateway.model,
+  }
+  driver.gateway = publicGateway
+  driver.account = publicGateway.id
   delete driver.identity
   delete driver.login
-  const key = adapter === 'agy' ? 'GOOGLE_GEMINI_BASE_URL' : adapter === 'claude' ? 'ANTHROPIC_BASE_URL' : undefined
-  if (key) {
-    const env = driver.env ?? process.env
-    ensure(!env[key] || endpoint(env[key]) === gateway.origin, '原生网关地址与本机登记不一致')
-    driver.env = { ...env, [key]: gateway.origin }
-    if (adapter === 'claude' && gateway.model) driver.env.ANTHROPIC_MODEL = gateway.model
+
+  if (adapter?.configureGateway) {
+    const updated = adapter.configureGateway(driver, gateway)
+    Object.assign(driver, updated, { gateway: publicGateway })
   }
+  return driver
 }

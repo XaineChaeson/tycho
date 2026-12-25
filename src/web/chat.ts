@@ -1,13 +1,21 @@
-import {tr} from './i18n.ts'
-import { ArrowUp, Check, ChevronDown, FileText, Monitor, Plus, Shield, Square, X } from 'lucide'
-import type { Context, Control, Entry, FileRef, Project, Topic } from '../contracts/api.ts'
+import {tr,language} from './i18n.ts'
+import { ArrowUp, ChevronDown, FileText, Monitor, Plus, RefreshCw, Shield, Square, X } from 'lucide'
+import type { Context, Control, Entry, FileRef, Project, ThreadPreview, ThreadSummary, Topic } from '../contracts/api.ts'
 import {attachFiles} from './desktop.ts'
 import { Timeline } from './timeline.ts'
 import { button, el, field, icon, input, modal, notice, popover, select, tool } from './ui.ts'
 
 type Draft={text:string,files:FileRef[],topic?:string,pending?:{id:string,topic:string,revision:number,settings:Record<string,string>}}
+type PriorHint={ref?:string,node?:string,cwd?:string,driver?:string}
 const rank=['minimal','low','medium','high','xhigh','max','ultra']
-const controlValue=(c:Control,settings:Record<string,string>)=>c.options.find(x=>x.id===(settings[c.id]??c.current))?.label
+const actualId=(c:Control)=>c.actual??c.current
+const optionLabel=(c:Control,id?:string)=>id?c.options.find(x=>x.id===id)?.label??id:undefined
+function controlSummary(c:Control,settings:Record<string,string>) {
+  const live=actualId(c)
+  const next=settings[c.id]
+  if(next&&live&&next!==live)return optionLabel(c,live)+' → '+optionLabel(c,next)
+  return optionLabel(c,next||live)
+}
 function draft(key:string):Draft {
   try {
     const d=JSON.parse(sessionStorage.getItem(key)||'null')
@@ -25,6 +33,7 @@ export class Chat {
   editor=el('textarea')
   picker=el('input')
   chips=el('div','attachments')
+  priorBanner=el('div','prior-banner')
   help=el('div','hint')
   stop=tool(tr('停止当前回合'),Square,async()=>{
     if(!this.topic)return
@@ -47,7 +56,9 @@ export class Chat {
   closed=false
   sending=false
   preference?:{node:string,driver:string}
+  prior?:PriorHint
   createdTopic?:Topic
+  confirmedTurbo=false
   detachFiles:()=>void
   uploadQueue:File[]=[]
   uploadActive=false
@@ -90,15 +101,17 @@ export class Chat {
     this.permission.classList.add('permission')
     const tools=el('div','row composer-tools',this.attach,this.picker,this.permission,this.location,el('span','grow'),this.model,this.stop,this.submit)
     this.composer.append(this.chips,editor,tools)
+    this.priorBanner.hidden=true
     this.help.setAttribute('role','status')
     this.timeline.log.append(this.intro)
     root.className='chat'
-    root.append(this.timeline.scroller,el('div','compose-wrap',this.timeline.down,this.help,this.composer))
+    root.append(this.timeline.scroller,el('div','compose-wrap',this.timeline.down,this.priorBanner,this.help,this.composer))
     this.labels()
     this.files()
     this.resize()
     this.sync()
     this.observe()
+    if(topic&&(!topic.node||!topic.thread))void this.loadPrior()
     if(!topic&&!project.driver&&!project.node)this.ctx.api<{choice?:{node:string,driver:string}}>('/api/accounts').then(result=>{
       if(this.closed||this.sending||this.data.text||this.data.files.length||this.data.pending)return
       const choice=result.choice
@@ -126,6 +139,19 @@ export class Chat {
     this.observing=true
     this.ctx.api('/api/observe',{topic:t.id}).catch(e=>{if(!this.closed)notice(e)})
   }
+  async loadPrior() {
+    const t=this.topic
+    if(!t||(t.node&&t.thread))return
+    try {
+      const res=await this.ctx.api<{topic:string,prior:PriorHint|null}>('/api/topic/prior?topic='+encodeURIComponent(t.id))
+      if(this.closed||this.topic?.id!==t.id)return
+      const prior=res.prior
+      if(prior&&(prior.ref||prior.node||prior.driver||prior.cwd)) {
+        this.prior=prior
+        this.labels()
+      }
+    }catch{/* Optional legacy metadata lookup */}
+  }
   update() {
     if(this.ctx.project)this.project=this.ctx.project
     if(this.ctx.topic) {
@@ -137,6 +163,7 @@ export class Chat {
       } else if(nextRev===prevRev) {
         this.topic=this.ctx.topic
       }
+      if(this.topic.node&&this.topic.thread)this.prior=undefined
     }
     this.labels()
     this.observe()
@@ -158,13 +185,24 @@ export class Chat {
     this.location.title=path
     this.location.setAttribute('aria-label',path)
     this.location.replaceChildren(icon(Monitor),el('span','clip',path),icon(ChevronDown,13))
-    const access=this.controls.filter(c=>this.access(c)).map(c=>controlValue(c,this.choices)).filter(Boolean).join(' · ')||tr('沿用原生会话')
+    const access=this.controls.filter(c=>this.access(c)).map(c=>controlSummary(c,this.choices)).filter(Boolean).join(' · ')||tr('沿用原生会话')
     this.permission.title=tr('权限 · ')+access
     this.permission.setAttribute('aria-label',access)
     this.permission.replaceChildren(icon(Shield),el('span','clip',access),icon(ChevronDown,13))
-    const model=[driver?.label||t?.driver||p.driver||tr('选择工具'),...this.controls.filter(c=>!this.access(c)).map(c=>controlValue(c,this.choices))].filter(Boolean).join(' · ')
+    const model=[driver?.label||t?.driver||p.driver||tr('选择工具'),...this.controls.filter(c=>!this.access(c)).map(c=>controlSummary(c,this.choices))].filter(Boolean).join(' · ')
     this.model.title=model
     this.model.replaceChildren(el('span','clip',model),icon(ChevronDown,13))
+    if(this.prior&&t&&(!t.node||!t.thread)) {
+      const summary=[this.prior.ref,this.prior.driver,this.prior.cwd].filter(Boolean).join(' · ')
+      this.priorBanner.hidden=false
+      this.priorBanner.replaceChildren(
+        el('span','grow',el('b','',tr('原线程提示')),summary?' · '+summary:''),
+        button(tr('预览并绑定原线程'),()=>this.setup(this.prior),Monitor,'btn')
+      )
+    } else {
+      this.priorBanner.hidden=true
+      this.priorBanner.replaceChildren()
+    }
     const parent=this.ctx.state.projects.find(x=>x.id===p.parent)
     if(p.chat===false||parent?.chat===false||node&&!this.eligible.includes(node)){
       const origin=parent?.chat===false?parent:p
@@ -282,9 +320,12 @@ export class Chat {
         this.save()
       }
       if(this.closed)return
-      const pending=body.pending??={id:crypto.randomUUID(),topic:target.id,revision:target.revision??0,settings:{...this.choices}}
+      const sendSettings={...this.choices}
+      if(this.confirmedTurbo&&sendSettings.mode==='turbo')sendSettings.confirmTurbo='true'
+      const pending=body.pending??={id:crypto.randomUUID(),topic:target.id,revision:target.revision??0,settings:sendSettings}
       this.save()
       await this.ctx.api('/api/send',{...pending,text:body.text,files:body.files})
+      this.confirmedTurbo=false
       if(!this.closed) {
         this.clear()
         this.timeline.bottom()
@@ -310,7 +351,10 @@ export class Chat {
       this.resize()
     }
   }
-  access(c:Control){return ['mode','permissions','permission','approvalPolicy'].includes(c.id)}
+  access(c:Control){
+    if(c.category)return c.category==='permission'||c.category==='mode'
+    return ['mode','permissions','permission','approvalPolicy'].includes(c.id)
+  }
   pick(anchor:HTMLElement,permissions:boolean) {
     const controls=this.controls.filter(c=>this.access(c)===permissions)
     const title=permissions?tr('原生权限模式'):tr('模型与推理')
@@ -320,20 +364,34 @@ export class Chat {
     if(!controls.length)form.append(el('small','muted',tr('当前原生会话尚未提供可切换选项。')))
     for(const c of controls) {
       const items=[...c.options]
-      if(c.id==='effort'&&items.every(v=>rank.includes(v.id)))items.sort((a,b)=>rank.indexOf(a.id)-rank.indexOf(b.id))
+      if((c.category==='effort'||c.id==='effort')&&items.every(v=>rank.includes(v.id)))items.sort((a,b)=>rank.indexOf(a.id)-rank.indexOf(b.id))
       const s=select([['',tr('沿用原生会话')],...items.map((v):[string,string]=>[v.id,v.label])],this.choices[c.id]??'')
       pending[c.id]=this.choices[c.id]||''
       const note=el('small','muted')
-      s.onchange=()=>{pending[c.id]=s.value;note.textContent=items.find(o=>o.id===s.value)?.description||''}
-      const active=controlValue(c,{})||c.current
+      const nextNote=el('small','control-pending')
+      const riskNote=el('small','warning')
+      const live=actualId(c)
+      const active=optionLabel(c,live)
+      const hasStaticWarn=Boolean(c.sticky||c.warning)
+      s.onchange=()=>{
+        pending[c.id]=s.value
+        const opt=items.find(o=>o.id===s.value)
+        note.textContent=opt?.description||''
+        nextNote.textContent=s.value&&live&&s.value!==live?tr('下条生效 · ')+(opt?.label||s.value):''
+        riskNote.textContent=s.value&&(opt?.risky||c.requiresConfirm)&&!hasStaticWarn
+          ? tr('该选项会放宽原生权限限制，应用前需要确认。')
+          : ''
+      }
       form.append(field(c.label,s))
       if(active)form.append(el('small','muted',tr('原生当前值 · ')+active))
-      form.append(note)
+      form.append(nextNote,note,riskNote)
+      if(hasStaticWarn)form.append(el('small','warning',c.warning||tr('此选项可能会被原生端持久化保存。')))
       s.dispatchEvent(new Event('change'))
       if(c.scope==='launch')form.append(el('small','warning',tr('该选项在下次启动原生进程时应用。')))
     }
     const revision=this.topic?.revision??0
-    const apply=async(reset=false)=>{
+    const closeMenu=()=>{if(menu.isConnected&&menu.matches(':popover-open'))menu.hidePopover()}
+    const commitApply=async(reset=false)=>{
       const next={...this.choices}
       for(const [k,v] of Object.entries(pending)){if(v&&!reset)next[k]=v;else delete next[k]}
       try{
@@ -344,14 +402,40 @@ export class Chat {
         }
         this.choices={...(this.topic?.settings??next)}
         this.labels()
-        menu.hidePopover()
+        closeMenu()
       }catch(err){
         if((err as {status?:number}).status===409){
-          menu.hidePopover()
+          closeMenu()
           await this.ctx.refresh().catch(notice)
         }
         notice(err)
       }
+    }
+    const apply=async(reset=false)=>{
+      if(!reset){
+        const risky=controls.flatMap(c=>{
+          const val=pending[c.id]
+          if(!val||val===this.choices[c.id])return []
+          const opt=c.options.find(o=>o.id===val)
+          if(!c.requiresConfirm&&!opt?.risky)return []
+          return [{control:c,label:opt?.label||val,warning:c.warning||opt?.description||tr('该选项会放宽原生权限限制，应用前需要确认。')}]
+        })
+        if(risky.length){
+          const confirmWin=modal(
+            tr('确认更改原生权限'),
+            ...risky.map(item=>el('div','stack',el('b','',item.control.label+' · '+item.label),el('p','warning',item.warning))),
+            el('div','row',el('span','grow'),
+              button(tr('取消'),()=>confirmWin.close(),undefined,'btn'),
+              button(tr('确认应用'),()=>{
+                if(pending.mode==='turbo')this.confirmedTurbo=true
+                confirmWin.close()
+                void commitApply(false)
+              },undefined,'btn primary'))
+          )
+          return
+        }
+      }
+      await commitApply(reset)
     }
     if(controls.length){
       form.append(el('small','muted',tr('用于下条消息，已排队的消息保持原样。')),
@@ -360,42 +444,153 @@ export class Chat {
     form.onsubmit=e=>{e.preventDefault();void apply()}
     if(!permissions)form.append(button(tr('切换 Harness、账号或机器'),()=>{menu.hidePopover();this.setup()},Monitor,'link'))
   }
-  setup() {
+  setup(prefill?:PriorHint) {
     const nodes=this.eligible
     if(!nodes.length) {
       const d=modal(tr('执行环境'),el('p','',tr('还没有执行机器。')),button(tr('接入机器'),()=>{d.close();this.ctx.navigate(this.project.id,this.topic?.id,'machines')},Monitor,'btn'))
       return
     }
-    const chosen=this.topic||{...this.project,...this.preference}
+    const chosen={
+      node:prefill?.node||this.topic?.node||this.project.node||this.preference?.node,
+      driver:prefill?.driver||this.topic?.driver||this.project.driver||this.preference?.driver,
+      cwd:prefill?.cwd||this.topic?.cwd||this.project.cwd,
+      thread:prefill?.ref||''
+    }
     const node=select(nodes.map(n=>[n.id,n.name+(n.online?'':tr(' · 离线'))]),chosen.node)
     const driver=select([]),cwd=select([])
-    const thread=input('',tr('留空会新建原生会话'))
+    const thread=input(chosen.thread,tr('留空会新建原生会话'))
     thread.autocomplete='off'
+    const threadList=el('div','thread-list')
+    const previewBox=el('div','thread-preview stack')
+    previewBox.hidden=true
     const warning=el('div','warning')
     const manage=button(tr('账号与机器'),()=>{dialog.close();this.ctx.navigate(this.project.id,this.topic?.id,'machines')},Monitor,'link')
     const note=el('small','muted',tr('可接续本机已有的原生线程。当前对话与草稿将保留，运行中的回合不受影响。'))
-    const submit=el('button','btn primary',this.topic?tr('打开新对话'):tr('确定'))
-    const form=el('form','stack',field(tr('执行机器'),node),field(tr('Harness 与账号'),driver),field(tr('工作目录'),cwd),field(tr('原生线程编号（可选）'),thread),note,warning,el('div','row',manage,el('span','grow'),submit))
-    const dialog=modal(tr('选择执行环境'),form)
+    const canRebind=Boolean(this.topic)
+    const submit=el('button','btn primary',canRebind?tr('重新绑定当前话题'):tr('确定'))
+    const createNew=canRebind?button(tr('打开新对话'),()=>void save(true),undefined,'btn'):null
+    let listRev=0,previewRev=0
     const machine=()=>nodes.find(n=>n.id===node.value)!
+    const loadPreview=async(threadId:string)=>{
+      const id=threadId.trim(),n=machine()
+      if(!id||!n?.online||!driver.value){previewBox.hidden=true;return}
+      const ticket=++previewRev
+      previewBox.hidden=false
+      previewBox.replaceChildren(el('small','muted',tr('正在读取预览…')))
+      try {
+        const {preview}=await this.ctx.api<{preview:ThreadPreview|null}>('/api/thread/preview',{
+          node:n.id,driver:driver.value,threadId:id,cwd:cwd.value||undefined,limit:6
+        })
+        if(!dialog.open||ticket!==previewRev)return
+        if(!preview){previewBox.replaceChildren(el('small','muted',tr('未找到该原生线程的预览。')));return}
+        const meta=[preview.active?tr('运行中'):tr('空闲'),tr('{0} 轮',preview.totalTurns??preview.turns.length)].join(' · ')
+        previewBox.replaceChildren(
+          el('div','row',el('b','grow',preview.title||preview.id),el('small','muted',meta)),
+          ...preview.turns.map(turn=>el('div','thread-turn',
+            el('small','muted',turn.role==='user'?tr('用户'):tr('助手')),
+            el('div','',turn.text.slice(0,260))))
+        )
+      }catch(err){
+        if(dialog.open&&ticket===previewRev)previewBox.replaceChildren(el('small','error',(err as Error).message))
+      }
+    }
+    const loadThreads=async()=>{
+      const n=machine()
+      const ticket=++listRev
+      if(!n?.online||!driver.value){
+        threadList.replaceChildren(el('small','muted',!n?.online?tr('机器离线，无法列出原生线程。'):tr('这台机器没有可用工具。')))
+        return
+      }
+      threadList.replaceChildren(el('small','muted',tr('正在读取原线程…')))
+      try {
+        const {threads}=await this.ctx.api<{threads:ThreadSummary[]}>('/api/threads',{
+          node:n.id,driver:driver.value,cwd:cwd.value||undefined,limit:20
+        })
+        if(!dialog.open||ticket!==listRev)return
+        if(!threads.length){threadList.replaceChildren(el('small','muted',tr('当前目录未发现已有原生线程。')));return}
+        threadList.replaceChildren(...threads.map(t=>{
+          const meta=[
+            t.active?tr('运行中'):'',
+            t.turnCount!=null?tr('{0} 轮',t.turnCount):'',
+            t.updatedAt?new Date(t.updatedAt).toLocaleString(language):''
+          ].filter(Boolean).join(' · ')
+          const pickBtn=button(t.title||t.id,()=>{
+            thread.value=t.id
+            for(const b of threadList.querySelectorAll('button.thread-item'))b.setAttribute('aria-pressed',String(b===pickBtn))
+            void loadPreview(t.id)
+          },undefined,'thread-item')
+          pickBtn.replaceChildren(el('div','stack grow',el('b','clip',t.title||t.id),el('small','muted',meta||t.id)))
+          if(thread.value.trim()===t.id)pickBtn.setAttribute('aria-pressed','true')
+          return pickBtn
+        }))
+      }catch(err){
+        if(dialog.open&&ticket===listRev)threadList.replaceChildren(el('small','error',(err as Error).message))
+      }
+    }
+    thread.setAttribute('aria-label',tr('原生线程编号（可选）'))
+    const previewBtn=button(tr('预览线程'),()=>void loadPreview(thread.value),undefined,'btn')
+    const reloadThreadsBtn=tool(tr('读取原线程'),RefreshCw,()=>void loadThreads())
+    const threadField=el('div','field',el('span','',tr('原生线程编号（可选）')),el('div','row',thread,previewBtn,reloadThreadsBtn))
+    const form=el('form','stack',
+      field(tr('执行机器'),node),
+      field(tr('Harness 与账号'),driver),
+      field(tr('工作目录'),cwd),
+      threadField,
+      threadList,
+      previewBox,
+      note,
+      warning,
+      el('div','row',manage,el('span','grow'),createNew,submit)
+    )
+    const dialog=modal(tr('选择执行环境'),form)
+    dialog.classList.add('setup-modal')
     const update=()=>{
       const n=machine(),d=n.drivers.find(x=>x.id===driver.value)
       warning.textContent=!d?tr('这台机器没有可用工具。'):!cwd.value?tr('这台机器没有登记工作目录。'):d.login===false?tr('请先在该机器上登录。'):!n.online?tr('该机器当前离线，新消息将排队。'):''
       manage.textContent=d?.login===false?tr('前往登录'):tr('账号与机器')
-      submit.disabled=!d||!cwd.value
+      const disabled=!d||!cwd.value
+      submit.disabled=disabled
+      if(createNew)createNew.disabled=disabled
+      previewBtn.disabled=!n.online||!d||!thread.value.trim()
+      reloadThreadsBtn.disabled=!n.online||!d
     }
     node.onchange=()=>{
       const n=machine()
-      driver.replaceChildren(...n.drivers.map(d=>new Option([d.label,d.account].filter(Boolean).join(' · '),d.id,false,d.id===chosen.driver)))
+      const matchedDriver=n.drivers.find(d=>d.id===chosen.driver||d.adapter===chosen.driver)
+      driver.replaceChildren(...n.drivers.map(d=>new Option([d.label,d.account].filter(Boolean).join(' · '),d.id,false,d.id===matchedDriver?.id)))
       cwd.replaceChildren(...n.folders.map(path=>new Option(path,path,false,path===chosen.cwd)))
       update()
+      void loadThreads()
     }
-    driver.onchange=update
+    driver.onchange=()=>{update();void loadThreads()}
+    cwd.onchange=()=>{update();void loadThreads()}
+    thread.oninput=update
     node.dispatchEvent(new Event('change'))
-    form.onsubmit=async e=>{
-      e.preventDefault()
+    if(chosen.thread)void loadPreview(chosen.thread)
+    const save=async(asNew:boolean)=>{
       submit.disabled=true
+      if(createNew)createNew.disabled=true
+      warning.textContent=''
       try {
+        if(!asNew&&this.topic){
+          const rebound=await this.ctx.api<Topic>('/api/topic',{
+            id:this.topic.id,
+            revision:this.topic.revision??0,
+            node:node.value,
+            driver:driver.value,
+            cwd:cwd.value,
+            thread:thread.value.trim()
+          })
+          if(this.closed)return
+          this.topic=rebound
+          this.prior=undefined
+          dialog.close()
+          await this.ctx.refresh()
+          this.labels()
+          this.sync()
+          this.observe(true)
+          return
+        }
         const next=await this.ctx.api<Topic>('/api/topic',{project:this.project.id,from:this.topic?.id,node:node.value,driver:driver.value,cwd:cwd.value,thread:thread.value.trim()||undefined,settings:driver.value===this.project.driver&&node.value===this.project.node?this.project.settings||{}:{}})
         if(this.closed)return
         const to='tycho.draft.'+this.project.id+'.'+next.id
@@ -407,7 +602,12 @@ export class Chat {
         dialog.close()
         await this.ctx.refresh()
         this.ctx.navigate(this.project.id,next.id)
-      }catch(err){warning.textContent=(err as Error).message;submit.disabled=false}
+      }catch(err){
+        warning.textContent=(err as Error).message
+        submit.disabled=false
+        if(createNew)createNew.disabled=false
+      }
     }
+    form.onsubmit=e=>{e.preventDefault();void save(!canRebind)}
   }
 }

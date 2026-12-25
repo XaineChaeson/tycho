@@ -244,7 +244,28 @@ export const english = {
   "键盘快捷键": "Keyboard shortcuts",
   "换行": "New line",
   "将文件拖到对话，或直接粘贴到输入框。": "Drop files into the chat or paste into the composer.",
-  "展开侧栏": "Show sidebar"
+  "展开侧栏": "Show sidebar",
+  "原线程提示": "Prior thread hint",
+  "预览并绑定原线程": "Preview & bind prior thread",
+  "读取原线程": "Load threads",
+  "正在读取原线程…": "Loading native threads…",
+  "当前目录未发现已有原生线程。": "No native threads found in this folder.",
+  "机器离线，无法列出原生线程。": "Machine offline. Unable to list native threads.",
+  "预览线程": "Preview",
+  "正在读取预览…": "Loading preview…",
+  "未找到该原生线程的预览。": "No preview available for this thread.",
+  "运行中": "Active",
+  "空闲": "Idle",
+  "{0} 轮": "{0} turns",
+  "用户": "User",
+  "助手": "Assistant",
+  "重新绑定当前话题": "Rebind current chat",
+  "下条生效 · ": "Next turn · ",
+  "此选项可能会被原生端持久化保存。": "This setting may persist in the native client.",
+  "该选项会放宽原生权限限制，应用前需要确认。": "This option relaxes native permissions and requires confirmation.",
+  "确认更改原生权限": "Confirm native permission change",
+  "确认应用": "Confirm & apply",
+  "已取消登录": "Sign-in cancelled"
 } as const
 export type Language='zh-CN'|'en'
 export function translator(lang:Language){

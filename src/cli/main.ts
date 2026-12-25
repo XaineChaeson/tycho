@@ -3,10 +3,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ensure } from '../contracts/errors.ts'
-import { open as agy } from '../drivers/acp.ts'
-import { open as claude } from '../drivers/claude.ts'
-import { open as codex } from '../drivers/codex.ts'
-import { open as dsh } from '../drivers/dsh.ts'
+import { getAdapter } from '../drivers/registry.ts'
 import { route as maintenance } from '../host/maintenance.ts'
 import { route as admin } from '../host/routes/inspect.ts'
 import { Host, type Config } from '../host/server.ts'
@@ -22,8 +19,7 @@ import * as wiki from '../modules/wiki/index.ts'
 import * as work from '../modules/work.ts'
 import { AgentNode, type Installed } from '../node/node.ts'
 
-const adapters = { codex, agy, dsh, claude }
-type Profile = Omit<Installed, 'open' | 'env'> & { adapter: keyof typeof adapters }
+type Profile = Omit<Installed, 'open' | 'env'> & { adapter: string; env?: NodeJS.ProcessEnv }
 
 export function createHost(config: Config): Host {
   const host = new Host({
@@ -46,6 +42,26 @@ export function createHost(config: Config): Host {
   })
   host.onClose.push(accounts.attach(host.hub), work.attach(host.hub), im.attach(host.hub))
   return host
+}
+
+export async function prepareNodeDrivers(profiles: Profile[]): Promise<Installed[]> {
+  const drivers: Installed[] = profiles.map((profile) => {
+    const adapter = getAdapter(profile.adapter)
+    ensure(adapter, '原生适配器不存在')
+    const installed: Installed = { ...profile, open: adapter.open }
+    return accounts.configureGateway(installed)
+  })
+  await Promise.all(
+    drivers.map(async (driver) => {
+      const runtimeDriver = {
+        ...driver,
+        env: driver.env ? { ...process.env, ...driver.env } : undefined,
+      }
+      const discovered = await accounts.discover(runtimeDriver).catch(() => ({ available: false }))
+      Object.assign(driver, discovered)
+    }),
+  )
+  return drivers
 }
 
 export async function run(action: string, path: string): Promise<void> {
@@ -88,13 +104,7 @@ export async function run(action: string, path: string): Promise<void> {
   } else if (action === 'node') {
     const folders = await Promise.all(raw.folders.map((p: string) => realpath(p)))
     ensure(folders.length, '请先登记目录')
-    const drivers: Installed[] = raw.drivers.map((d: Profile) => {
-      ensure(Object.hasOwn(adapters, d.adapter), '原生适配器不存在')
-      return { ...d, open: adapters[d.adapter] }
-    })
-    await Promise.all(
-      drivers.map(async (driver) => Object.assign(driver, await accounts.discover(driver).catch(() => ({})))),
-    )
+    const drivers = await prepareNodeDrivers(raw.drivers)
     const machine = new AgentNode({ ...raw, folders, drivers }).start()
     close = () => machine.close()
   } else {

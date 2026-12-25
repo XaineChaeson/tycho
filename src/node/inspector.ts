@@ -1,11 +1,17 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { readdir, realpath, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { ensure, uid } from '../contracts/errors.ts'
+import { ensure, required, uid } from '../contracts/errors.ts'
+import type { InstalledDriver } from '../contracts/native.ts'
+import { getAdapter } from '../drivers/registry.ts'
+import { resolveSpawn } from '../drivers/stdio.ts'
 import { discover, signInArgs } from '../modules/identity/discover.ts'
+import { configureGateway } from '../modules/identity/gateway.ts'
+import { provider } from '../modules/identity/groups.ts'
 import { inside } from '../util/path.ts'
-import type { NodeConfig } from './node.ts'
+import type { Installed, NodeConfig } from './node.ts'
 
 type LoginAttempt = {
   driver: string
@@ -13,6 +19,42 @@ type LoginAttempt = {
   text: string
   url?: string
   until: number
+  child?: ChildProcess
+}
+
+function withRuntimeEnv(driver: Installed): InstalledDriver {
+  return {
+    ...driver,
+    env: driver.env ? { ...process.env, ...driver.env } : undefined,
+  }
+}
+
+async function resolveRegisteredCwd(folders: string[], cwd: string | undefined): Promise<string | undefined> {
+  if (!cwd) return undefined
+  const target = await realpath(cwd)
+  const roots = await Promise.all(folders.map((folder) => realpath(folder)))
+  ensure(
+    roots.some((root) => inside(root, target)),
+    '只能访问已登记工作目录',
+    403,
+  )
+  return target
+}
+
+function serializeLogin(attempt: LoginAttempt) {
+  const { child: _child, ...publicState } = attempt
+  return publicState
+}
+
+function terminateChild(child: ChildProcess | undefined): void {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform === 'win32' && child.pid) {
+    execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+    })
+    return
+  }
+  child.kill()
 }
 
 export class Inspector {
@@ -64,15 +106,97 @@ export class Inspector {
       }
     }
 
+    if (op === 'list_threads') {
+      const payload = JSON.parse(arg) as { driver?: string; cwd?: string; limit?: number }
+      const driverId = required(payload.driver, '工具')
+      const installed = cfg.drivers.find((d) => d.id === driverId)
+      ensure(installed, '机器没有该工具', 404)
+      const cwd = await resolveRegisteredCwd(cfg.folders, payload.cwd)
+      const limit =
+        payload.limit === undefined ? undefined : Math.max(1, Math.min(200, Math.floor(Number(payload.limit) || 20)))
+      const adapter = getAdapter(provider(installed))
+      if (!adapter?.listThreads) return []
+      return adapter.listThreads(withRuntimeEnv(installed), cwd, limit)
+    }
+
+    if (op === 'preview_thread') {
+      const payload = JSON.parse(arg) as { driver?: string; threadId?: string; cwd?: string; limit?: number }
+      const driverId = required(payload.driver, '工具')
+      const threadId = required(payload.threadId, '原生会话编号')
+      const installed = cfg.drivers.find((d) => d.id === driverId)
+      ensure(installed, '机器没有该工具', 404)
+      const cwd = await resolveRegisteredCwd(cfg.folders, payload.cwd)
+      const limit =
+        payload.limit === undefined ? undefined : Math.max(1, Math.min(200, Math.floor(Number(payload.limit) || 20)))
+      const adapter = getAdapter(provider(installed))
+      if (!adapter?.previewThread) return null
+      return adapter.previewThread(withRuntimeEnv(installed), threadId, cwd, limit)
+    }
+
+    if (op === 'reprobe_drivers') {
+      const targetId = arg.trim()
+      const targets = targetId ? cfg.drivers.filter((d) => d.id === targetId) : cfg.drivers
+      ensure(targets.length > 0 || !targetId, '机器没有该工具', 404)
+      await Promise.all(
+        targets.map(async (driver) => {
+          if (driver.gateway) configureGateway(driver)
+          const discovered = await discover(withRuntimeEnv(driver)).catch(() => ({ available: false }))
+          Object.assign(
+            driver,
+            {
+              account: driver.gateway ? driver.account : undefined,
+              identity: undefined,
+              login: undefined,
+              version: undefined,
+              plan: undefined,
+              note: undefined,
+              available: undefined,
+            },
+            discovered,
+          )
+        }),
+      )
+      this.onChange()
+      return cfg.drivers.map(({ id, label, adapter, version, login, account, identity, plan, note, available, gateway }) => ({
+        id,
+        label,
+        adapter,
+        version,
+        login,
+        account,
+        identity,
+        plan,
+        note,
+        available,
+        gateway,
+      }))
+    }
+
     const now = Date.now()
     for (const [key, state] of this.logins) {
-      if (state.until < now) this.logins.delete(key)
+      if (state.until < now) {
+        terminateChild(state.child)
+        this.logins.delete(key)
+      }
     }
 
     if (op === 'loginStatus') {
       const login = this.logins.get(arg)
       ensure(login, '登录请求已过期')
-      return login
+      return serializeLogin(login)
+    }
+
+    if (op === 'cancel_sign_in') {
+      const login = this.logins.get(arg)
+      ensure(login, '登录请求已过期', 404)
+      if (login.state === 'waiting') {
+        terminateChild(login.child)
+        delete login.url
+        delete login.child
+        login.state = 'cancelled'
+        login.text = '登录已取消'
+      }
+      return { ok: true, id: arg, state: login.state }
     }
 
     const driver = cfg.drivers.find((item) => item.id === arg)
@@ -92,13 +216,16 @@ export class Inspector {
     }
     this.logins.set(id, state)
 
-    const child = spawn(driver.command, args, {
-      env: driver.env,
-      cwd: cfg.folders[0],
+    const target = resolveSpawn(driver.command, args)
+    const child = spawn(target.file, target.args, {
+      env: driver.env ? { ...process.env, ...driver.env } : undefined,
+      cwd: tmpdir(),
       windowsHide: true,
+      windowsVerbatimArguments: target.windowsVerbatimArguments,
       timeout: 540_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    state.child = child
 
     const consume = (chunk: Buffer) => {
       const text = stripVTControlCharacters(chunk.toString())
@@ -113,10 +240,11 @@ export class Inspector {
     const ended = async (success: boolean) => {
       if (state.state !== 'waiting') return
       delete state.url
+      delete state.child
       state.state = success ? 'completed' : 'failed'
       state.text = success ? '原生登录已完成，请刷新账号列表' : '登录未完成，请在执行机核对'
       if (success) {
-        const discovered = await discover(driver).catch(() => ({}))
+        const discovered = await discover(withRuntimeEnv(driver)).catch(() => ({ available: false }))
         Object.assign(driver, { account: undefined, identity: undefined, login: undefined }, discovered)
         this.onChange()
       }

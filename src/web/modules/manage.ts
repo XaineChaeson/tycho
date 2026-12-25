@@ -42,36 +42,63 @@ function signIn(ctx:Context,node:Machine,driver:Driver,done:()=>void) {
   const status=el('p','muted',tr('正在打开原生登录…'))
   const actions=el('div','row')
   const d=modal(tr('登录 ')+driver.label,el('b','',node.name),status,actions)
-  let timer=0
-  d.addEventListener('close',()=>clearTimeout(timer))
+  let timer=0,signInId='',settled=false
+  const cancelRemote=()=>{
+    if(settled||!signInId)return
+    const id=signInId
+    settled=true
+    signInId=''
+    void ctx.api('/api/sign-in/cancel',{id}).catch(()=>{})
+  }
+  const cancelBtn=()=>button(tr('取消'),()=>{cancelRemote();d.close()},undefined,'btn')
+  actions.replaceChildren(cancelBtn())
+  d.addEventListener('close',()=>{clearTimeout(timer);cancelRemote()})
   const error=(err:unknown)=>{
+    settled=true
     if(!d.open)return
     status.textContent=(err as Error).message
     actions.replaceChildren(button(tr('重试'),()=>{d.close();signIn(ctx,node,driver,done)},RefreshCw,'btn'))
   }
   const poll=async(id:string)=>{
-    if(!d.open)return
+    if(!d.open||settled)return
     try{
       const r=await ctx.api<{state:string,text:string,url?:string}>('/api/sign-in?id='+encodeURIComponent(id))
-      if(!d.open)return
+      if(!d.open||settled)return
       status.textContent=r.text||tr('请在执行机上完成原生验证。')
       if(r.state==='completed'){
+        settled=true
         await ctx.refresh()
         done()
         actions.replaceChildren(button(tr('完成'),()=>d.close(),undefined,'btn primary'))
+      } else if(r.state==='cancelled'){
+        settled=true
+        status.textContent=r.text||tr('已取消登录')
+        actions.replaceChildren(button(tr('关闭'),()=>d.close(),undefined,'btn'))
       } else if(r.state==='waiting'){
+        const buttons:HTMLElement[]=[]
         if(r.url&&/^https:\/\//i.test(r.url)){
           const a=el('a','btn',tr('打开登录页面'))
           a.href=r.url
           a.rel='noopener noreferrer'
           a.target='_blank'
-          if(actions.querySelector('a')?.href!==a.href)actions.replaceChildren(a)
+          buttons.push(a)
+        }
+        buttons.push(cancelBtn())
+        if(actions.querySelector('a')?.href!==(r.url||undefined)||actions.childElementCount!==buttons.length){
+          actions.replaceChildren(...buttons)
         }
         timer=window.setTimeout(()=>poll(id),1600)
       } else error(new Error(r.text||tr('原生登录未完成。')))
     }catch(e){error(e)}
   }
-  ctx.api<{id:string}>('/api/sign-in',{node:node.id,driver:driver.id}).then(r=>poll(r.id),error)
+  ctx.api<{id:string}>('/api/sign-in',{node:node.id,driver:driver.id}).then(r=>{
+    if(!d.open){
+      void ctx.api('/api/sign-in/cancel',{id:r.id}).catch(()=>{})
+      return
+    }
+    signInId=r.id
+    void poll(r.id)
+  },error)
 }
 function signInButton(ctx:Context,node:Machine,d:Driver,refresh:()=>void) {
   const b=button(d.login===true?tr('重新登录'):tr('登录'),()=>signIn(ctx,node,d,refresh),LogIn,'btn')
@@ -116,9 +143,19 @@ function machines(root:HTMLElement,ctx:Context) {
   function render() {
     if(!root.isConnected)return
     const nodes=ctx.state.nodes
+    const reprobeBtn=tool(tr('刷新机器'),RefreshCw,async()=>{
+      reprobeBtn.disabled=true
+      try{
+        const online=ctx.state.nodes.filter(n=>n.online)
+        await Promise.allSettled(online.map(n=>ctx.api('/api/machines/reprobe',{node:n.id})))
+        await ctx.refresh()
+        render()
+      }catch(e){notice(e)}
+      finally{reprobeBtn.disabled=false}
+    })
     tabs.replaceChildren(...[['accounts',tr('账号')],['nodes',tr('机器节点')]].map(([id,label])=>
       button(label,()=>{current=id;render()},id==='accounts'?UserRound:Cpu,id===current?'on':'')),
-      el('div','grow'),tool(tr('刷新机器'),RefreshCw,()=>ctx.refresh().then(render,notice)))
+      el('div','grow'),reprobeBtn)
     if(!nodes.length){
       list.replaceChildren(heading(tr('尚无执行机器'),tr('在执行机连接此 Host 后，刷新查看原生工具和工作目录。')))
       return

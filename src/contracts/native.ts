@@ -4,6 +4,7 @@ export type Option = {
   id: string
   label: string
   description?: string
+  risky?: boolean
 }
 
 export type Control = {
@@ -11,7 +12,13 @@ export type Control = {
   label: string
   options: Option[]
   current?: string
+  actual?: string
   scope?: 'session' | 'launch' | 'turn'
+  category?: 'model' | 'effort' | 'permission' | 'mode' | 'other'
+  source?: 'session' | 'cli' | 'config'
+  sticky?: boolean
+  warning?: string
+  requiresConfirm?: boolean
 }
 
 export type FileRef = {
@@ -85,3 +92,104 @@ export interface Native {
 }
 
 export type Open = (config: NativeConfig, emit: Emit) => Promise<Native>
+export type DriverFactory = Open
+
+export type ThreadSummary = {
+  id: string
+  cwd?: string
+  title?: string
+  updatedAt?: number
+  createdAt?: number
+  active?: boolean
+  turnCount?: number
+  source?: string
+}
+
+export type ThreadPreviewTurn = {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  at?: number
+  state?: string
+}
+
+export type ThreadPreview = {
+  id: string
+  cwd?: string
+  title?: string
+  active?: boolean
+  turns: ThreadPreviewTurn[]
+  totalTurns?: number
+  controls?: Control[]
+}
+
+export type GatewaySpec = {
+  id?: string
+  origin: string
+  api: string
+  model?: string
+  key?: string
+}
+
+export type DiscoverResult = {
+  available: boolean
+  version?: string
+  login?: boolean
+  account?: string
+  identity?: string
+  plan?: string
+  note?: string
+  usage?: Record<string, unknown>
+}
+
+export type Usage = {
+  input: number
+  output: number
+  cached?: number
+  written?: number
+  cost?: number
+  durationMs?: number
+  window?: string
+}
+
+export type InstalledDriver = {
+  id: string
+  label: string
+  adapter?: string
+  command: string
+  args?: string[]
+  env?: NodeJS.ProcessEnv
+  loginArgs?: string[]
+  gateway?: {
+    id?: string
+    origin: string
+    api?: string
+    model?: string
+    key?: string
+  }
+  account?: string
+  identity?: string
+  version?: string
+  login?: boolean
+  plan?: string
+  note?: string
+  available?: boolean
+}
+
+export interface HarnessAdapter {
+  readonly id: string
+  readonly label: string
+  open: DriverFactory
+  discover(installed: InstalledDriver): Promise<DiscoverResult>
+  parseStatus?(output: string, exit: number | null): Partial<DiscoverResult>
+  signInArgs?(installed: InstalledDriver): string[] | undefined
+  configureGateway?(installed: InstalledDriver, gateway: GatewaySpec): InstalledDriver
+  listThreads?(installed: InstalledDriver, cwd?: string, limit?: number): Promise<ThreadSummary[]>
+  previewThread?(
+    installed: InstalledDriver,
+    threadId: string,
+    cwd?: string,
+    limit?: number,
+  ): Promise<ThreadPreview | null>
+  normalizeUsage?(raw: unknown): Usage | undefined
+}

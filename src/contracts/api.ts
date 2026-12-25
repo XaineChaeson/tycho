@@ -1,6 +1,28 @@
-import type { NativeEvent, Option, FileRef, Control } from './native.ts'
+import type {
+  Control,
+  DiscoverResult,
+  FileRef,
+  GatewaySpec,
+  NativeEvent,
+  Option,
+  ThreadPreview,
+  ThreadPreviewTurn,
+  ThreadSummary,
+  Usage as TurnUsage,
+} from './native.ts'
 
-export type { NativeEvent, Option, FileRef, Control }
+export type {
+  Control,
+  DiscoverResult,
+  FileRef,
+  GatewaySpec,
+  NativeEvent,
+  Option,
+  ThreadPreview,
+  ThreadPreviewTurn,
+  ThreadSummary,
+  TurnUsage,
+}
 
 export type Project = {
   id: string
@@ -22,7 +44,7 @@ export type Project = {
 }
 
 export type DriverGateway = {
-  id: string
+  id?: string
   origin: string
   model?: string
   api?: string
@@ -38,12 +60,15 @@ export type Driver = {
   id: string
   gateway?: DriverGateway
   adapter?: string
-  usage?: DriverUsage
+  usage?: DriverUsage | Record<string, unknown>
   label: string
   account?: string
   identity?: string
   version?: string
   login?: boolean
+  plan?: string
+  note?: string
+  available?: boolean
 }
 
 export type Machine = {
@@ -93,16 +118,3 @@ export type Context = {
   navigate: (project: string, topic?: string, view?: string) => void
   notice: (message: string) => void
 }
-
-// Root-relative paths. JSON response. POST requires header X-Tycho: 1. Error { error: string }.
-// POST /api/login { secret: string } -> { ok: true } (session cookie); POST /api/logout {}
-// GET /api/state -> State. GET /api/entries?topic=...&after=0 -> Entry[].
-// EventSource /api/stream?after=<seq> default message { type: 'entry', entry: Entry } or { type: 'state', seq: number }.
-// POST /api/project Partial<Project> -> Project (create or patch)
-// POST /api/topic { project, node, driver, cwd, name?, thread?, settings? } -> Topic, or { id, name?, settings?, archived? } to patch.
-// POST /api/send { topic, id: crypto.randomUUID(), text, files?: FileRef[], settings? } -> { id: string }
-// POST /api/respond { topic, request, choice, value? }, POST /api/cancel { topic } -> { ok: true }
-// POST /api/upload?project=...&name=... binary body -> FileRef (path is opaque ID only), GET /api/file?id=...
-// Native thread progress is 'start', 'progress', 'delta' (append), 'answer' (replace delta), 'end'. Controls from last controls event.
-// 'request' with request ID, text, detail and options -> respond; 'resolved' with request ID. 'user' pending -> ack by matching id.
-// Modules views: work, schedule, files, wiki, settings, overview, inbox, knowledge, machines, connections, system, search

@@ -1,4 +1,4 @@
-import type { Topic, Machine } from './api.ts'
+import type { Machine, Topic } from './api.ts'
 import type { Input, NativeEvent } from './native.ts'
 
 export type Command =
@@ -6,6 +6,7 @@ export type Command =
   | { op: 'respond'; request: string; choice: string; value?: unknown }
   | { op: 'cancel' }
   | { op: 'observe' }
+  | { op: 'unobserve' }
 
 export type Job = {
   id: string
@@ -30,10 +31,14 @@ export type InspectOp =
   | 'directories'
   | 'login'
   | 'loginStatus'
+  | 'cancel_sign_in'
   | 'operation'
   | 'activity'
   | 'capture'
   | 'prepare'
+  | 'list_threads'
+  | 'preview_thread'
+  | 'reprobe_drivers'
 
 export type ToNode =
   | { type: 'inspect'; id: string; op: InspectOp; arg: string }

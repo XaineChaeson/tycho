@@ -228,6 +228,13 @@ main{flex:1;min-width:0;display:flex;flex-direction:column;padding-top:env(safe-
 .send svg{width:20px;height:20px}
 .stop{background:var(--soft);color:var(--accent)}
 .hint{padding:4px 6px;font-size:12px}
+.prior-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;margin-bottom:8px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:12px}
+.setup-modal{width:min(620px,94vw)}
+.thread-list{display:flex;flex-direction:column;gap:4px;max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px;background:var(--surface)}
+.thread-item{width:100%;justify-content:flex-start;text-align:left;padding:6px 8px;white-space:normal}
+.thread-preview{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--surface);max-height:220px;overflow:auto;font-size:12px}
+.thread-turn{padding:6px 0;border-top:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+.control-pending{color:var(--accent);font-weight:500}
 .attachments{display:flex;gap:6px;flex-wrap:wrap;max-width:100%}
 .composer .attachments{margin:3px 7px;overflow:auto;max-height:120px}
 .attachment{display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--surface);border-radius:9px;
