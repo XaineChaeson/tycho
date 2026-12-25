@@ -4,6 +4,8 @@ import {content} from './server.ts'
 import type {Topic,Project} from './api.ts'
 import {changeWork,effective,type Work} from './work.ts'
 import {ensure,Fault,required,uid} from './store.ts'
+import * as proposals from './proposals.ts'
+import * as operations from './operations/index.ts'
 import * as wiki from './wiki/index.ts'
 
 const changes:Record<string,string>={create_work:'create',claim_work:'claim',release_work:'release',
@@ -22,7 +24,7 @@ const tools=[...Object.entries(descriptors).map(([name,description])=>{
     ...(['claim','release','withdraw'].includes(changes[name])?[]:['text'])]:
     name==='send_mail'?['target','text']:name==='get_work'?['work_id']:[]
   return {name,description,inputSchema:{type:'object',properties:Object.fromEntries(fields.map(k=>[k,{type:'string'}])),required:fields,additionalProperties:false}}
-}),...wiki.tools]
+}),...wiki.tools,...operations.tools,...proposals.tools]
 const fingerprint=(secret:string)=>createHash('sha256').update(secret).digest('hex')
 function scope(r:Request){
   const auth=r.req.headers.authorization||''
@@ -33,13 +35,15 @@ function scope(r:Request){
   const p=r.store.need<Project>('project',required(topic?.project??token.project))
   ensure(p.mcp&&!p.archived&&(!topic||!topic.archived&&topic.node===token.node),'项目已停止共享',403)
   if(token.node)r.hub.allowed(p,token.node)
-  return {project:p,topic,actor:token.actor??'topic:'+topic?.id}
+  return {project:p,topic,key,actor:token.actor??'topic:'+topic?.id}
 }
 async function call(r:Request,name:string,a:any){
   const {store,hub}=r
-  const {project:p,topic,actor}=scope(r)
+  const {project:p,topic,actor,key}=scope(r)
+  if(proposals.tools.some(t=>t.name===name))return proposals.tool(hub,p,actor,key,name,a)
   const works=()=>store.list<Work>('work',p.id).reverse()
   const summary=(w:Work)=>({id:w.id,name:w.name,state:w.state,at:w.at,holder:w.holder,version:w.version})
+  if(operations.tools.some(t=>t.name===name))return operations.tool(hub,p.id,name,a,{actor,node:topic?.node,topic:topic?.id})
   if(wiki.tools.some(t=>t.name===name))return wiki.tool(hub,p.id,name,a)
   if(name==='project_context')return {project:{id:p.id,name:p.name,note:p.note},topic:topic?.id,work:works().slice(0,12).map(summary)}
   if(name==='workspace_status')return {project:p.name,folder:topic?.cwd??p.cwd,machine:topic?.node??p.node,driver:topic?.driver??p.driver}

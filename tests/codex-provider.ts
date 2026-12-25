@@ -11,6 +11,7 @@ export async function fixture(command='codex', delayMs=0) {
   const [home,cwd,temp]=['profile','work','tmp'].map(f=>join(root,f))
   await Promise.all([home,cwd,temp].map(p=>mkdir(p)))
   const calls:string[]=[]
+  const split=new Set<number>()
   const gates=new Map<number,PromiseWithResolvers<void>>()
   const abort=new AbortController()
   const server=createServer(async(req,res)=>{
@@ -41,7 +42,9 @@ export async function fixture(command='codex', delayMs=0) {
     if(delayMs)await new Promise(resolve=>setTimeout(resolve,delayMs))
     await gates.get(n)?.promise
     const final=message(1,'final_answer','已完成第 '+n+' 轮')
-    event('response.completed',{response:{...base,status:'completed',output:[first,final],usage:{input_tokens:18,output_tokens:8,total_tokens:26}}})
+    const output=[first,final]
+    if(split.has(n))output.push(message(2,'final_answer','补充分段'))
+    event('response.completed',{response:{...base,status:'completed',output,usage:{input_tokens:18,output_tokens:8,total_tokens:26}}})
     res.end()
   })
   server.listen(0,'127.0.0.1')
@@ -63,7 +66,7 @@ export async function fixture(command='codex', delayMs=0) {
     TEMP:temp,TMP:temp,TMPDIR:temp,HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',NO_PROXY:'127.0.0.1,localhost'
   }
   const config:NativeConfig={cwd,command,env,signal:abort.signal}
-  return {config,calls,hold(n:number) {
+  return {config,calls,split,hold(n:number) {
     const gate=Promise.withResolvers<void>()
     gates.set(n,gate)
     return gate.resolve

@@ -1,5 +1,7 @@
 import './modules.css'
 import {mount as manage} from './manage.ts'
+import {mountOperations} from './operations.ts'
+import {mountSkills} from './skills.ts'
 import {mount as connections} from './connections.ts'
 import {mount as wiki} from './wiki.ts'
 import type {Context,Entry,Topic} from '../../api.ts'
@@ -24,7 +26,13 @@ const hint=(s:string)=>el('small','muted',s)
 function line(...children:(string|Node|undefined|false)[]){return el('article','stack record',...children)}
 export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
   if(view==='connections')return connections(root,view,ctx)
-  if(view==='wiki'||view==='knowledge')return wiki(root,view,ctx)
+  if(view==='knowledge'){
+    const top=el('div','module-page stack'),bottom=el('div')
+    root.append(top,bottom)
+    const s=mountSkills(top,ctx),w=wiki(bottom,view,ctx)
+    return ()=>{w();s?.()}
+  }
+  if(view==='wiki')return wiki(root,view,ctx)
   if(['settings','system','files','machines'].includes(view))return manage(root,view,ctx)
   let dead=false,rev=0
   const scope=ctx.project?.id
@@ -35,6 +43,9 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
   const api=ctx.api
   const panel=el('section','module-page stack')
   root.append(panel)
+  const extra=el('div','module-page stack')
+  if(view==='inbox')root.append(extra)
+  const stopOps=view==='inbox'?mountOperations(extra,ctx):undefined
   function run(label:string,task:()=>unknown,primary=false){
     const b=button(label,async()=>{
       b.disabled=true
@@ -91,7 +102,20 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
         run('报告',()=>add('记录报告','report')),run('完成',modify('complete')))
       return line(bar(title(w.name),hint(states[w.state])),history,actions)
     })
-    const rows=threads.map(t=>line(bar(title(t.name),run('查看对话',()=>jump(t))),hint([t.driver,t.thread||'尚未绑定',t.cwd].join(' · '))))
+    const rows=threads.map(t=>{
+      const previous=threads.find(x=>x.id===t.from)
+      return line(bar(title(t.name),run('查看对话',()=>jump(t))),hint([t.driver,t.thread||'尚未绑定',t.cwd].join(' · ')),
+        previous&&bar(run('返回原话题',()=>jump(previous)),run('预览交接内容',async()=>{
+          const preview=await api<{text:string}>('/api/continuity?topic='+encodeURIComponent(t.id))
+          const text=area(preview.text)
+          text.rows=14
+          const panel=modal('交接到「'+t.name+'」',hint('可编辑。确认后只发送到当前话题。'),text,run('发送交接内容',async()=>{
+            await api('/api/send',{topic:t.id,id:crypto.randomUUID(),text:text.value,revision:t.revision??0})
+            panel.close()
+            jump(t)
+          },true))
+        })))
+    })
     return [bar(title('工作记录'),run('新建工作',create,true)),...cards,!cards.length?hint('尚无工作记录'):el('div'),title('原生会话'),...rows]
   }
   function schedules(rules:Rule[],fires:Fire[],works:Work[]){
@@ -168,11 +192,27 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
       }
       term.onkeydown=e=>{if(e.key==='Enter')lookup().catch(ctx.notice)}
       rows=view==='search'?[title('搜索'),bar(term,run('搜索',lookup,true)),out]:[title('收件箱'),out]
-      if(view==='inbox')await lookup()
+      if(view==='inbox'){
+        await lookup()
+        const {items,mail}=await api('/api/proposals')
+        for(const q of items){
+          const decide=async(decision:string)=>{
+            await api('/api/proposals',{id:q.id,decision})
+            if(decision==='review')ctx.navigate(q.project,undefined,q.page)
+            else await reload()
+          }
+          rows.push(line(title(projectName(q.project)+' · '+q.title),hint(q.actor+' · '+at(q.at)),el('p','',q.reason),
+            !q.page&&el('pre','',JSON.stringify(q.params,null,2)),
+            bar(run('拒绝',()=>decide('reject')),q.page?run('前往设置',()=>decide('review')):run('确认应用',()=>decide('apply'),true))))
+        }
+        if(mail.length)rows.push(title('协作来信'))
+        for(const m of mail)rows.push(line(hint(projectName(m.from)+' → '+projectName(m.to)+' · '+at(m.at)),el('p','',m.text),
+          run('查看项目',()=>ctx.navigate(m.to))))
+      }
       else setTimeout(()=>term.focus(),10)
     }else rows=[title('此模块还未接入')]
     if(!dead&&rev===token)panel.replaceChildren(...rows)
   }
   reload().catch(ctx.notice)
-  return ()=>{dead=true}
+  return ()=>{dead=true;stopOps?.()}
 }

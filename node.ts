@@ -1,3 +1,4 @@
+import {userInfo} from 'node:os'
 import { Inspector } from './inspect.ts'
 import { WebSocket } from 'ws'
 import {realpathSync,existsSync} from 'node:fs'
@@ -18,7 +19,7 @@ export class AgentNode {
   store:Store
   sessions=new Map<string,Session>()
   ws?:WebSocket
-  inspector=new Inspector()
+  inspector=new Inspector(()=>this.send({type:'profile',machine:this.descriptor()}))
   grants=new Map<string,string>()
   stopped=false
   reconnect?:NodeJS.Timeout
@@ -30,7 +31,12 @@ export class AgentNode {
         config.folders.push(item.path)
     }
     for(const job of this.store.list<Work>('work')){
-      if(job.phase!=='started')continue
+      if(job.phase==='ready'){
+        // Ready jobs are offered by the Host again after scope checks.
+        this.store.remove('seen',job.id)
+        this.store.remove('work',job.id)
+        continue
+      }
       this.store.write(()=>{
         this.event(job.topic.id,{type:'status',id:job.command.op==='send'?job.command.input.id:undefined,
           state:'unconfirmed',text:'节点重启，尚未收到原生回执。未重发本次请求。'})
@@ -40,8 +46,8 @@ export class AgentNode {
   }
   descriptor():Machine{
     const {id,name,folders,drivers}=this.config
-    return {id,name,folders,online:true,platform:process.platform,
-      drivers:drivers.map(({id,label,adapter,usage,account,identity,login,version})=>({id,label,adapter,usage,account,identity,login,version}))}
+    return {id,name,folders,user:userInfo().username,online:true,platform:process.platform,
+      drivers:drivers.map(({id,label,adapter,usage,account,identity,login,version,gateway})=>({id,label,adapter,usage,account,identity,login,version,gateway}))}
   }
   send(packet:ToHost){
     const ws=this.ws
@@ -55,7 +61,7 @@ export class AgentNode {
     ws.on('open',()=>{
       this.send({type:'hello',machine:this.descriptor()})
       for(const packet of this.store.list<Packet>('event'))this.send({type:'event',packet})
-      for(const job of this.store.list<Work>('work'))void this.pump(job.topic.id)
+      // The Host still owns any unstarted job. Wait for a fresh offer.
     })
     ws.on('message',raw=>{
       if(this.stopped)return
@@ -80,7 +86,16 @@ export class AgentNode {
       }catch{ws.close(1008)}
     })
     ws.on('error',()=>ws.terminate())
-    ws.on('close',()=>{if(!this.stopped && ws===this.ws)this.reconnect=setTimeout(()=>this.start(),1000)})
+    ws.on('close',()=>{
+      if(this.stopped||ws!==this.ws)return
+      this.store.write(()=>{
+        for(const job of this.store.list<Work>('work'))if(job.phase==='ready'){
+          this.store.remove('work',job.id)
+          this.store.remove('seen',job.id)
+        }
+      })
+      this.reconnect=setTimeout(()=>this.start(),1000)
+    })
     return this
   }
   accept(job:Job){
@@ -92,7 +107,9 @@ export class AgentNode {
         this.store.put<Work>('work',id,{...job,phase:'ready'},topic.id)
       })
     }
-    this.send({type:'accepted',id})
+    if(this.store.get<Work>('work',id)?.phase!=='ready'){
+      this.send({type:'accepted',id});return
+    }
     if(job.command.op==='respond'||job.command.op==='cancel')void this.control(job)
     else void this.pump(topic.id)
   }
@@ -100,6 +117,7 @@ export class AgentNode {
     const {command,topic}=job
     if(this.store.get<Work>('work',job.id)?.phase!=='ready')return
     this.store.put<Work>('work',job.id,{...job,phase:'started'},topic.id)
+    this.send({type:'accepted',id:job.id})
     const session=this.sessions.get(topic.id)?.native
     try{
       if(command.op==='respond'){
@@ -117,6 +135,8 @@ export class AgentNode {
     const packet:Packet={id:uid(),topic,event}
     this.store.write(()=>{
       if(event.thread)this.store.put('thread',topic,event.thread)
+      if(event.id&&(event.type==='end'||event.type==='status'&&['unconfirmed','failed'].includes(event.state??'')))
+        this.store.remove('work','send:'+event.id)
       this.store.put('event',packet.id,packet)
       this.store.after(()=>this.send({type:'event',packet}))
     })
@@ -145,7 +165,7 @@ export class AgentNode {
     return {...file,path}
   }
   async pump(topic:string){
-    if(this.stopped)return
+    if(this.stopped||this.ws?.readyState!==WebSocket.OPEN)return
     let s=this.sessions.get(topic)
     if(s?.starting)return
     const job=this.store.list<Work>('work',topic).find(j=>j.phase==='ready')
@@ -158,7 +178,7 @@ export class AgentNode {
       this.sessions.set(topic,s)
     }
     s.starting=true
-    const session=s
+    const session=s,link=this.ws
     const emit=(e:NativeEvent)=>{if(this.sessions.get(topic)===session)this.event(topic,e)}
     let attempted=false
     try{
@@ -171,23 +191,32 @@ export class AgentNode {
         s.native=await d.open({mcp,command:d.command,args:d.args,env:d.env,cwd:t.cwd,
           thread:this.store.get<string>('thread',topic)??t.thread,settings:t.settings,signal:s.abort.signal},emit)
       }
-      if(command.op==='observe'){this.store.remove('work',job.id);return}
+      if(command.op==='observe'){
+        if(this.stopped||this.ws!==link||this.ws.readyState!==WebSocket.OPEN)return
+        this.store.remove('work',job.id)
+        this.send({type:'accepted',id:job.id})
+        return
+      }
       if(s.busy && !s.queue)return
       const input=command.input
+      if(s.native.prepare && !await s.native.prepare(input))return
       const files=input.files?await Promise.all(input.files.map(f=>this.file(topic,f))):undefined
+      if(this.stopped||this.ws!==link||this.ws.readyState!==WebSocket.OPEN)return
       this.store.put('work',job.id,{...job,phase:'started'},topic)
+      this.send({type:'accepted',id:job.id})
       attempted=true
       s.busy=true
       s.owned.add(input.id)
       await s.native.send({...input,files})
-      if(!this.stopped)this.store.remove('work',job.id)
+      // Keep the started marker through the final native receipt, even after enqueue.
     } catch(e){
-      if(!this.stopped){
+      if(!this.stopped&&(attempted||this.ws===link&&link.readyState===WebSocket.OPEN)){
         this.store.write(()=>{
           this.store.remove('work',job.id)
           emit({type:'status',id:command.op==='send'?command.input.id:undefined,
             state:attempted?'unconfirmed':'failed',text:e instanceof Error?e.message:String(e)})
         })
+        this.send({type:'accepted',id:job.id})
         if(command.op==='send')s.owned.delete(command.input.id)
         if(s.owned.size===0)s.busy=false
       }

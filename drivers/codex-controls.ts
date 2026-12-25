@@ -16,20 +16,24 @@ export async function catalog(client:Client,cwd:string,emit:Emit) {
     }while(cursor)
     return all
   }
-  const [models,profiles]=await Promise.all([
+  const [models,profiles,policy]=await Promise.all([
     list('model/list').catch(()=>[]),
     list('permissionProfile/list',{cwd}).catch(()=>[]),
+    client.call('configRequirements/read').then(r=>r.requirements?.allowedApprovalPolicies??
+      ['untrusted','on-request','never']).catch(()=>[]),
   ])
   return (active:Row)=>{
     const model=models.find(m=>m.model===active.model)
     const controls:Control[]=[
       {id:'model',label:'模型',current:active.model,scope:'turn',
         options:models.filter(m=>!m.hidden).map(m=>({id:m.model,label:m.displayName??m.model,description:m.description}))},
-      {id:'effort',label:'推理强度',current:active.reasoningEffort??model?.defaultReasoningEffort,scope:'turn',
+      {id:'effort',label:'推理强度',current:active.effort??active.reasoningEffort,scope:'turn',
         options:menuOrder((model?.supportedReasoningEfforts??[]).map((v:Row)=>
           ({id:v.reasoningEffort,label:v.reasoningEffort,description:v.description})))},
       {id:'permissions',label:'权限',current:active.activePermissionProfile?.id,scope:'turn',
-        options:profiles.filter(p=>p.allowed===true).map(p=>({id:p.id,label:p.id,description:p.description}))}
+        options:profiles.filter(p=>p.allowed===true).map(p=>({id:p.id,label:p.id,description:p.description}))},
+      {id:'approvalPolicy',label:'命令审批',current:typeof active.approvalPolicy==='string'?active.approvalPolicy:undefined,
+        scope:'turn',options:policy.filter((p:unknown)=>typeof p==='string').map((id:string)=>({id,label:id}))}
     ]
     emit({type:'controls',controls:controls.filter(c=>c.options.length)})
   }

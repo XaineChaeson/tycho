@@ -26,6 +26,7 @@ export const route:Route=async({store,login,method,body,url,hub})=>{
   const record=JSON.stringify([key,id])
   const saved=store.need<Handoff>('capture',record)
   ensure(saved.owner===login&&saved.scope===stamp(t)&&saved.expires>Date.now(),'请先重新预览本次移交',409)
+  ensure(node!==t.node,'跨机移交需要另一台已登记机器')
   const machine=store.need<Machine>('machine',node)
   hub.allowed(project,node)
   ensure(machine.folders.includes(cwd)&&machine.drivers.some(d=>d.id===driver),'目标环境已变化')
@@ -39,7 +40,7 @@ export const route:Route=async({store,login,method,body,url,hub})=>{
     const current=store.need<Machine>('machine',node)
     if(!current.folders.includes(result.path))current.folders.push(result.path)
     store.put('machine',node,current)
-    const next=hub.topic({project:t.project,node,cwd:result.path,driver,name:t.name+' · 副本',settings:{}})
+    const next=hub.topic({project:t.project,from:t.id,node,cwd:result.path,driver,name:t.name+' · 副本',settings:{}})
     store.put('transfer',record,{id,topic:key,node,cwd,state:'verified',target:next.id},t.project)
     hub.record(next.id,{type:'status',state:'ready',text:'已接收工作区副本。原始话题和原生会话仍保留在原处。'})
     return next

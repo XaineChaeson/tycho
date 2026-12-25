@@ -25,7 +25,7 @@ export function location(hub:Hub,id:string) {
   return join(dirname(db),'wiki',id)
 }
 
-function command(cwd:string,args:string[],input?:string,env?:Env,optional=false) {
+export function command(cwd:string,args:string[],input?:string,env?:Env,optional=false) {
   return new Promise<Buffer>((done,reject)=>{
     const git=execFile('git',[
       '-c','core.autocrlf=false','-c','core.hooksPath='+join(cwd,'.git','tycho-empty-hooks'),
@@ -48,7 +48,7 @@ export const head=(dir:string)=>git(dir,'rev-parse','--verify','HEAD')
 export const dirty=async(dir:string)=>!!await git(dir,'status','--porcelain=v1','--untracked-files=all')
 const branch=(dir:string)=>git(dir,'symbolic-ref','--short','HEAD')
 
-function endpoint(remote:string) {
+export function endpoint(remote:string) {
   ensure(!/[\x00-\x1f]/.test(remote),'仓库地址无效')
   if(isAbsolute(remote)||/^git@[\w.-]+:[\w./-]+$/.test(remote))return
   ensure(URL.canParse(remote),'请填写 Git 仓库地址，或主机上的绝对路径')

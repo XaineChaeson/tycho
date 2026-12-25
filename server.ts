@@ -25,7 +25,8 @@ export type Request={url:URL,method:string,req:IncomingMessage,res:ServerRespons
 export type Route=(r:Request)=>unknown
 export type Config={data:string,secret:string,nodes:Record<string,string>,port?:number,assets?:string,routes?:Route[],publicRoute?:Route}
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
-const assets:Record<string,string>={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css','app.css':'text/css','favicon.svg':'image/svg+xml'}
+const assets:Record<string,string>={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css','app.css':'text/css','favicon.svg':'image/svg+xml',
+  'manifest.webmanifest':'application/manifest+json','sw.js':'text/javascript','icon-192.png':'image/png','icon-512.png':'image/png'}
 export async function content(req:IncomingMessage,limit:number){
   const parts:Buffer[]=[]
   let length=0
@@ -105,6 +106,11 @@ export class Host {
           return
         }
         ensure(this.hub.live.get(node)===link,'连接失效')
+        if(msg.type==='profile'){
+          ensure(msg.machine.id===node,'机器标识已更改')
+          this.store.put('machine',node,msg.machine)
+          this.hub.changed()
+        }
         if(msg.type==='result'){
           const call=this.hub.probe.get(msg.id)
           if(call?.node===node){
@@ -167,12 +173,18 @@ export class Host {
   }
   async http(req:IncomingMessage,res:ServerResponse){
     const {config,hub,store}=this
+    let writing=false
     res.setHeader('Cache-Control','no-store')
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
     try{
       const url=new URL(req.url??'/','http://localhost')
       const path=url.pathname
+      if(req.method==='POST'&&!['/api/maintenance','/api/logout'].includes(path)){
+        ensure(!hub.paused,'系统正在维护',503)
+        writing=true
+        hub.activeWrites++
+      }
       const q=(key:string)=>required(url.searchParams.get(key),key)
       const method=req.method||'GET'
       const name=path==='/'?'index.html':path.slice(1)
@@ -234,6 +246,7 @@ export class Host {
         const b=request.body=await parse()
         if(path==='/api/project')return json(res,store.write(()=>hub.project(b)))
         if(path==='/api/topic')return json(res,store.write(()=>hub.topic(b)))
+        if(path==='/api/observe')return json(res,{observing:hub.observe(required(b.topic))})
         if(path==='/api/send')return json(res,hub.send(b))
         if(path==='/api/respond'||path==='/api/cancel'){
           store.write(()=>{
@@ -257,7 +270,7 @@ export class Host {
       if(res.headersSent){res.end();return}
       res.statusCode=e instanceof Fault?e.status:500
       json(res,{error:e instanceof Fault?e.message:'请求处理失败'})
-    }
+    } finally{if(writing)hub.activeWrites--}
   }
 }
 type ProjectId={id:string}

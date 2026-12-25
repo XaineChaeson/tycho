@@ -1,3 +1,4 @@
+import {discover,signInArgs} from './identity/discover.ts'
 import {readdir,realpath,stat} from 'node:fs/promises'
 import {isAbsolute,join,relative,dirname,sep} from 'node:path'
 import {spawn} from 'node:child_process'
@@ -12,8 +13,11 @@ export function inside(root:string,target:string){
 }
 type Login={driver:string,state:string,text:string,url?:string,until:number}
 export class Inspector {
+  onChange:()=>void
+  constructor(onChange:()=>void){this.onChange=onChange}
   logins=new Map<string,Login>()
   async run(cfg:NodeConfig,op:string,arg:string){
+    if(op==='operation')return (await import('./operations/execute.ts')).execute(cfg,arg)
     if(op==='capture'||op==='activity'||op==='prepare'){
       const {cwd,files,snapshot,id}=JSON.parse(arg)
       ensure(cfg.folders.includes(cwd),'只允许在登记目录进行移交')
@@ -43,12 +47,13 @@ export class Inspector {
       return login
     }
     const driver=cfg.drivers.find(d=>d.id===arg)
-    ensure(op==='login'&&driver?.loginArgs,'该工具需在执行机的原生客户端登录')
+    const args=driver&&signInArgs(driver)
+    ensure(op==='login'&&driver&&args,'该工具需在执行机的原生客户端登录')
     for(const [id,item] of this.logins)if(item.driver===arg&&item.state==='waiting')return {id}
     const id=uid()
     const state:Login={driver:arg,state:'waiting',text:'请在执行机上完成原生登录',until:Date.now()+600000}
     this.logins.set(id,state)
-    const child=spawn(driver.command,driver.loginArgs,{env:driver.env,cwd:cfg.folders[0],windowsHide:true,timeout:540000,stdio:['ignore','pipe','pipe']})
+    const child=spawn(driver.command,args,{env:driver.env,cwd:cfg.folders[0],windowsHide:true,timeout:540000,stdio:['ignore','pipe','pipe']})
     const consume=(chunk:Buffer)=>{
       const text=stripVTControlCharacters(chunk.toString())
       const link=text.match(/https:\/\/[^\s<>"']+/)?.[0]
@@ -58,11 +63,15 @@ export class Inspector {
     }
     child.stdout.on('data',consume)
     child.stderr.on('data',consume)
-    const ended=(success:boolean)=>{
+    const ended=async(success:boolean)=>{
+      if(state.state!=='waiting')return
       delete state.url
       state.state=success?'completed':'failed'
       state.text=success?'原生登录已完成，请刷新账号列表':'登录未完成，请在执行机核对'
-      driver.login=success||driver.login
+      if(success){
+        Object.assign(driver,{account:undefined,identity:undefined,login:undefined},await discover(driver).catch(()=>({})))
+        this.onChange()
+      }
     }
     child.on('error',()=>ended(false))
     child.on('close',code=>ended(code===0))

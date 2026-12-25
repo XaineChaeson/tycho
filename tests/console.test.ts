@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises'
+import {mkdir,mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {build} from 'esbuild'
+import {buildWeb} from '../build.ts'
 import {chromium} from 'playwright-core'
 import {Host} from '../server.ts'
 import {AgentNode} from '../node.ts'
@@ -52,8 +52,7 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
     }
   }],url,secret:nodeSecret}).start()
   cleanup.push(()=>node.close())
-  await build({entryPoints:['web/main.ts'],bundle:true,format:'esm',target:'es2022',outfile:join(data,'app.js')})
-  for(const name of ['index.html','style.css'])await copyFile('web/'+name,join(data,name))
+  await buildWeb(data)
   const browser=await chromium.launch({executablePath,headless:true})
   cleanup.push(()=>browser.close())
   const p=await browser.newPage({viewport:{width:1380,height:810}})
@@ -99,12 +98,14 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
   assert.equal(sent.length,1)
   const first=sent[0].id
   emit({type:'answer',turn:first,text:'**已核对**\n\n| 环境 | 结果 |\n|---|---|\n| 沙箱 | 一致 |'})
-  emit({type:'end',turn:first,id:first})
+  emit({type:'end',turn:first,id:first,state:'completed'})
   await wait('第二轮 进度')
   assert.equal(sent[1].settings?.mode,'auto')
   assert.equal(sent[1].settings?.effort,'medium')
   assert.equal(await p.locator('details.steps').first().getAttribute('open'),null)
-  emit({type:'end',turn:sent[1].id,id:sent[1].id})
+  emit({type:'end',turn:sent[1].id,id:sent[1].id,state:'interrupted'})
+  await wait('执行未完成')
+  assert.notEqual(await p.locator('details.steps').last().getAttribute('open'),null)
   await editor.fill('核对草稿')
   await click('交接回执')
   await wait('开始与「交接回执」对话')
@@ -136,6 +137,25 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
   await click('系统')
   await wait('当前设备')
   await click('交接核对')
+  await wait('上传.txt')
+  await click('切换到英文')
+  await p.getByRole('button',{name:'Chat history',exact:true}).waitFor()
+  await wait('已核对')
+  await wait('上传.txt')
+  assert.equal(await editor.inputValue(),'核对草稿')
+  await click('Switch to Chinese')
+  await wait('上传.txt')
+  await wait('已核对')
+  await p.route('**/api/send',r=>{
+    const {topic:id,revision}=r.request().postDataJSON()
+    assert.equal(revision,2)
+    host.hub.topic({id,revision,settings:{effort:'low'}})
+    return r.continue()
+  },{times:1})
+  await editor.press('Enter')
+  await wait('其他窗口已更改运行设置，请确认后发送')
+  assert.equal(await editor.inputValue(),'核对草稿')
+  assert.equal(sent.length,2)
   await wait('上传.txt')
   await p.setViewportSize({width:380,height:770})
   await click('打开导航')

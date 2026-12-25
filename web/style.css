@@ -81,6 +81,7 @@ small{font-size:12px}
 #login{width:min(calc(100vw - 32px),360px);padding:32px;border-radius:18px;box-shadow:var(--shadow);background:var(--panel);border:1px solid var(--line);gap:20px}
 #login h1{font-size:19px}
 #login button{min-height:38px}
+#login .row button{margin-left:auto;min-width:38px;color:var(--muted)}
 #shell{display:flex;height:100%;width:100%}
 #sidebar{display:flex;flex-direction:column;width:var(--side);height:100%;flex-shrink:0;background:var(--surface);
   color:var(--muted);border-right:1px solid var(--line);padding-block:env(safe-area-inset-top) env(safe-area-inset-bottom)}

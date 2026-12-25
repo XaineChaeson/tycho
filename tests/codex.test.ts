@@ -7,6 +7,7 @@ import { open } from '../drivers/codex.ts'
 import { connect } from '../drivers/codex-rpc.ts'
 import { requests } from '../drivers/codex-controls.ts'
 import { fixture } from './codex-provider.ts'
+import { until as waitFor } from './rig.ts'
 
 test('approval choices and questionnaire replies stay bound to the native request',async()=>{
   const history:NativeEvent[]=[], replies:unknown[]=[]
@@ -92,4 +93,47 @@ test('real app-server: resume, observe, enqueue into the original writer, confir
     assert.deepEqual(thread.turns.map((t:any)=>t.items[0].clientId),[one.id,null,two.id,last.id])
     await assert.rejects(open({...resume,cwd:f.config.env!.CODEX_HOME!},()=>{}))
   }finally{await Promise.all(live.map(c=>c.close()));await f.close()}
+})
+
+test('idle writer → explicit native start → no implicit override → resume after release',
+  {skip:!command,timeout:30_000},async t=>{
+  const f=await fixture(command)
+  f.split.add(1)
+  const events:NativeEvent[]=[]
+  const app=await open(f.config,e=>events.push(e))
+  const desktop=await connect(f.config,()=>{},()=>{})
+  t.after(async()=>{await Promise.all([desktop.close(),app.close()]);await f.close()})
+  const threadId=events.find(e=>e.type==='thread')!.thread!
+  const first={id:randomUUID(),text:'initial',settings:{permissions:':read-only',approvalPolicy:'on-request',effort:'medium'}}
+  assert.ok(await app.prepare!(first))
+  await app.send(first)
+  await waitFor(()=>events.some(e=>e.type==='end'&&e.id===first.id))
+  assert.equal(events.filter(e=>e.type==='answer').at(-1)?.text,'已完成第 1 轮\n\n补充分段')
+  const controls=events.filter(e=>e.type==='controls').at(-1)?.controls
+  assert.equal(controls?.find(c=>c.id==='permissions')?.current,':read-only')
+  assert.equal(controls?.find(c=>c.id==='effort')?.current,'medium')
+  assert.equal(controls?.find(c=>c.id==='approvalPolicy')?.current,'on-request')
+  await waitFor(async()=>{
+    try{return await desktop.call('thread/resume',{threadId,excludeTurns:true})}
+    catch(e){if(!(e as Error).message.includes('active writer'))throw e;await sleep(150)}
+  })
+  const input={id:randomUUID(),text:'while idle'}
+  await app.send(input)
+  const list=async()=>(await desktop.call('thread/queue/list',{threadId})).data
+  const [item]=await list()
+  assert.equal(item.clientUserMessageId,input.id)
+  assert.equal(f.calls.length,1)
+  await desktop.call('thread/queue/start',{threadId,queuedSubmissionId:item.id})
+  await waitFor(()=>events.some(e=>e.type==='end'&&e.id===input.id))
+  const third={id:randomUUID(),text:'explicit selection',settings:{effort:'low'}}
+  assert.equal(await app.prepare!(third),false)
+  assert.equal(events.at(-1)?.state,'wait')
+  assert.equal((await list()).length,0)
+  await desktop.close()
+  await waitFor(()=>events.at(-1)?.state==='queue')
+  assert.ok(await app.prepare!(third))
+  await app.send(third)
+  await waitFor(()=>events.some(e=>e.type==='end'&&e.id===third.id))
+  assert.equal(f.calls.length,3)
+  assert.equal(JSON.parse(f.calls[2]).reasoning.effort,'low')
 })

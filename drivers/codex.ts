@@ -16,8 +16,9 @@ const visible=(i:Row)=>!i.hidden&&!i.isMeta&&!i.moderation?.moderated&&
 // A second app-server reports a live writer's turn as "interrupted" with no
 // completedAt. Only an actual completion can fold that turn in the timeline.
 function timeline(emit:Emit) {
-  const shown=new Set<string>(), done=new Set<string>(), labels=new Map<string,string>()
+  const shown=new Set<string>(), done=new Set<string>(), labels=new Map<string,string>(),answers=new Map<string,string>()
   const deliveries=new Map<string,string>(), pending=new Map<string,string>(), messages=new Map<string,Row>()
+  const usage=new Map<string,Row>()
   let active:string|undefined
   function post(e:NativeEvent) {
     if(e.key) {
@@ -35,6 +36,7 @@ function timeline(emit:Emit) {
   function item(turn:string,i:Row) {
     if(!turn||!i?.id||!visible(i))return
     const key=turn+'/'+i.type+'/'+i.id
+    if(shown.has(key))return
     if(i.type==='userMessage'){
       const text=textOf(i.content), id=i.clientId??'native:'+i.id
       if(i.clientId){
@@ -48,7 +50,9 @@ function timeline(emit:Emit) {
     const id=labels.get(turn)
     if(i.type==='agentMessage' && i.text) {
       const progress=i.phase==='commentary'||i.delivery==='async'
-      post({type:progress?'progress':'answer',turn,id,key,text:i.text,state:i.phase})
+      const text=progress?i.text:[answers.get(turn),i.text].filter(Boolean).join('\n\n')
+      if(!progress)answers.set(turn,text)
+      post({type:progress?'progress':'answer',turn,id,key,text,state:i.phase})
       return
     }
     const text=activity(i)
@@ -62,15 +66,23 @@ function timeline(emit:Emit) {
     for(const i of items)if(i.type!=='userMessage')item(t.id,i)
     if(!live&&(t.status==='inProgress'||(t.status==='interrupted'&&t.completedAt==null)))return
     done.add(t.id)
+    answers.delete(t.id)
     if(active===t.id)active=undefined
     post({type:'end',turn:t.id,id:labels.get(t.id),key:t.id+'/end',
-      state:t.status,text:t.error?.message,detail:{durationMs:t.durationMs}})
+      state:t.status,text:t.error?.message,detail:{durationMs:t.durationMs,usage:usage.get(t.id)}})
+    usage.delete(t.id)
   }
   return {get active(){return active},get id(){return active?labels.get(active):undefined},
-    post,start,consume,deliveries,pending,
+    post,start,consume,deliveries,pending,clearActivity(){active=undefined},
     notify(method:string,p:Row){
       const {turnId:turn,item:i,itemId}=p
       switch(method){
+        case 'thread/tokenUsage/updated':{
+          const last=p.tokenUsage?.last
+          if(turn&&!done.has(turn)&&last)usage.set(turn,{inputTokens:last.inputTokens,outputTokens:last.outputTokens,
+            cachedInputTokens:last.cachedInputTokens,inputIncludesCache:true})
+          break
+        }
         case 'turn/started': start(p.turn.id);break
         case 'turn/completed': consume(p.turn,true);break
         case 'item/started':
@@ -90,7 +102,7 @@ function timeline(emit:Emit) {
 
 function activity(i:Row) {
   switch(i.type){
-    case 'commandExecution':return i.command
+    case 'commandExecution':return '命令'
     case 'fileChange':return i.changes?.map((c:Row)=>c.path).join('、')||'文件变更'
     case 'mcpToolCall':return [i.server,i.tool].join(' · ')
     case 'dynamicToolCall':return i.tool
@@ -106,12 +118,14 @@ export const open:Open=async(cfg,emit)=>{
     mcp_servers:Object.fromEntries(cfg.mcp.map(({name,...options})=>[name,options]))
   }:undefined
   const stream=timeline(emit)
-  let threadId=cfg.thread, owner=false, closed=false, timer:NodeJS.Timeout|undefined
+  let threadId=cfg.thread, owner=false, closed=false, waiting=false
+  let timer:NodeJS.Timeout|undefined,release:NodeJS.Timeout|undefined
   let client:Client, update:(meta:Row)=>void
   const prompts=requests(e=>emit({...e,turn:stream.active,id:stream.id}),packet=>client.write(packet))
   function shutdown(){
     closed=true
     clearTimeout(timer)
+    clearTimeout(release)
     prompts.forget()
   }
   function receive(method:string,p:Row,id?:string|number){
@@ -124,13 +138,19 @@ export const open:Open=async(cfg,emit)=>{
     if(method==='serverRequest/resolved')prompts.forget(p.requestId)
     if(method==='turn/completed')prompts.forget()
     if(method==='thread/closed'){owner=false;schedule()}
+    if(method==='thread/settings/updated'&&p.threadSettings)update?.(p.threadSettings)
     stream.notify(method,p)
+    if(method==='turn/completed'&&owner){
+      clearTimeout(release)
+      release=setTimeout(()=>void serialize(yieldWriter).catch(()=>{}),600)
+    }
   }
-  client=await connect(cfg,receive,reason=>{
+  const begin=()=>connect(cfg,receive,reason=>{
     shutdown()
     emit({type:'error',text:reason.message,id:stream.id,turn:stream.active})
   })
-  const {call}=client
+  client=await begin()
+  const call=(method:string,params:Row)=>client.call(method,params)
   const verify=(t:Row)=>{
     if(!t?.id||t.archived||t.ephemeral||!isAbsolute(t.cwd)||relative(cwd,t.cwd)!==''||(threadId&&threadId!==t.id))
       throw Error('Codex 线程与指定目录不一致')
@@ -140,9 +160,9 @@ export const open:Open=async(cfg,emit)=>{
     const found=data.find((t:Row)=>t.id===threadId)
     if(!found)throw Error('该原生登录或目录下找不到指定 Codex 线程')
     verify(found)
-    const {thread}=await call('thread/read',{threadId,includeTurns:true})
+    const {thread}=await call('thread/read',{threadId,includeTurns:false})
     verify(thread)
-    for(const t of thread.turns)stream.consume(t)
+    await recent()
     return thread
   }
   // Observe by reading only. A writer is requested only when submitting input.
@@ -151,6 +171,7 @@ export const open:Open=async(cfg,emit)=>{
       const info=await call('thread/resume',{threadId,excludeTurns:true,config})
       verify(info.thread)
       owner=true
+      if(info.thread.status?.type==='idle')stream.clearActivity()
       clearTimeout(timer)
       update(info)
     }catch(e){
@@ -168,20 +189,35 @@ export const open:Open=async(cfg,emit)=>{
     chain=submitted.catch(()=>{})
     return submitted
   }
+  // An idle app-server can still hold an exclusive writer after unsubscribe.
+  // Release only the client we own, after checking the native work and queue.
+  async function yieldWriter(){
+    if(!owner||waiting||closed||stream.active||stream.pending.size)return
+    const {data}=await call('thread/backgroundTerminals/list',{threadId,limit:1})
+    if(data.length||(await queue()).length)return
+    const {thread}=await call('thread/read',{threadId,includeTurns:false})
+    if(closed||stream.active||thread.status?.type!=='idle')return
+    const observer=await begin()
+    if(closed||stream.active||stream.pending.size){await observer.close();return}
+    const writer=client
+    client=observer
+    owner=false
+    await writer.close()
+    schedule()
+  }
   // Only start our unchanged head item. A different owner may have cancelled,
   // edited, or reordered the queue while we were observing the thread.
   async function startPending() {
     if(stream.active||closed||!stream.pending.size)return
     const [first]=await queue()
-    if(!first?.id||stream.pending.get(first.clientUserMessageId)!==textOf(first.input))return
+    if(!first?.id||first.input?.length!==1||first.input[0].type!=='text'||
+      first.input[0].text_elements?.length||stream.pending.get(first.clientUserMessageId)!==first.input[0].text)return
     if(!owner)await acquire()
     if(!owner||stream.active)return
     const {turn}=await call('thread/queue/start',{threadId,queuedSubmissionId:first.id})
     if(turn?.id)stream.start(turn.id,first.clientUserMessageId)
   }
-  async function poll(){
-    if(closed||owner||signal.aborted)return
-    try{
+  async function recent(){
       const turns:Row[]=[]
       let cursor
       do{
@@ -192,9 +228,18 @@ export const open:Open=async(cfg,emit)=>{
       }while(cursor&&last&&!turns.some(t=>t.id===last))
       if(turns.length)last=turns[0].id
       for(const t of turns.reverse())stream.consume(t)
-      if(!stream.active&&stream.pending.size&&Date.now()>=nextCheck) {
-        nextCheck=Date.now()+5000
-        await serialize(startPending)
+  }
+  async function poll(){
+    if(closed||owner||signal.aborted)return
+    try{
+      await recent()
+      if((waiting||stream.pending.size)&&Date.now()>=nextCheck) {
+        nextCheck=Date.now()+2500
+        await serialize(async()=>{
+          if(closed)return
+          if(!stream.active&&stream.pending.size)await startPending()
+          if(waiting)await ready()
+        })
       }
       failed=false
     }catch{
@@ -212,6 +257,28 @@ export const open:Open=async(cfg,emit)=>{
       cursor=page.nextCursor
     }while(cursor)
     return list
+  }
+  function direct(input:Input){
+    return !!input.files?.length||Object.values(turnOptions(input.settings??cfg.settings)).some(v=>v!=null)
+  }
+  async function ready(){
+    if(!owner)await acquire()
+    const ok=owner&&!stream.active&&!(await queue()).length
+    if(ok&&waiting){waiting=false;emit({type:'status',state:'queue'})}
+    return ok
+  }
+  async function prepare(input:Input){
+    if(!direct(input))return true
+    let ok=false
+    await serialize(async()=>{
+      ok=await ready()
+      if(!ok){
+        waiting=true
+        emit({type:'status',id:input.id,state:'wait',text:'原生队列仅接收沿用会话设置的文字。已保留本条消息，等原线程可用后发送。'})
+        schedule()
+      }
+    })
+    return ok
   }
   async function send(input:Input){
     signal.throwIfAborted()
@@ -233,11 +300,14 @@ export const open:Open=async(cfg,emit)=>{
     if(!owner)await acquire()
     const args={threadId,clientUserMessageId:id,input:parts(input)}
     if(!owner||stream.active||queued.length) {
+      if(direct(input))throw Error('原生线程仍在使用，所选设置和附件未发送。')
       const {queuedSubmission:q}=await call('thread/queue/add',args)
       if(!q?.id||q.clientUserMessageId!==id||textOf(q.input)!==text)throw Error('Codex 未确认入队')
       if(!stream.deliveries.has(id))stream.pending.set(id,text)
       ack('queued')
-      emit({type:'status',state:'queue',text:'已进入 Codex 原生队列，使用原线程的设置'})
+      emit({type:'status',state:'queue',text:!owner&&!stream.active?
+        '已进入 Codex 原生队列，当前由另一客户端持有。可在原客户端启动，或等待释放后继续。':
+        '已进入 Codex 原生队列，使用原线程的设置'})
       if(owner&&!stream.active)await startPending().catch(()=>emit({type:'status',state:'queue',text:'请在 Codex 查看排队消息'}))
       return
     }
@@ -251,7 +321,6 @@ export const open:Open=async(cfg,emit)=>{
   try{
     if(threadId){
       const thread=await inspect()
-      last=thread.turns.at(-1)?.id
       update=await catalog(client,cwd,emit)
       update(thread)
       schedule()
@@ -266,6 +335,7 @@ export const open:Open=async(cfg,emit)=>{
     emit({type:'thread',thread:threadId,key:'thread/'+threadId})
     emit({type:'status',state:'queue'})
     return {
+      prepare,
       send:input=>serialize(()=>send(input)),
       respond:prompts.respond,
       async cancel(){

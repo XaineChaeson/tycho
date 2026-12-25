@@ -134,6 +134,7 @@ export function fire(hub:Hub,id:string,manual=false,now=Date.now()){
   })
 }
 export function tick(hub:Hub,now=Date.now()){
+  if(hub.paused)return
   const {store:s}=hub
   for(const r of s.list<Rule>('rule')){
     if(!r.enabled||!r.next||r.next>now)continue

@@ -61,8 +61,16 @@ function git(cwd:string,args:string[],input?:string|Buffer,limit=maximum) {
   })
 }
 
+async function repository(root:string) {
+  const marker=await lstat(join(root,'.git')).catch(()=>null)
+  ensure(marker&&(marker.isDirectory()||marker.isFile())&&!marker.isSymbolicLink(),'请选择完整 Git 仓库的根目录。')
+}
 export async function activity(cwd:string) {
   const root=await directory(cwd)
+  await repository(root)
+  return statusOf(root)
+}
+async function statusOf(root:string) {
   const [info,status]=await Promise.all([
     git(root,['rev-parse','--show-toplevel','HEAD','--abbrev-ref','HEAD','--is-shallow-repository']),
     git(root,['status','--porcelain=v1','-z','--untracked-files=all','--no-renames'],undefined,MiB)
@@ -78,7 +86,7 @@ async function read(root:string,path:string,remaining:number) {
   for(const part of filename(path).split('/')){
     file=join(file,part)
     const s=await lstat(file)
-    ensure(!s.isSymbolicLink(),missing(path))
+    ensure(!s.isSymbolicLink()&&(file===join(root,path)?s.isFile():s.isDirectory()),missing(path))
   }
   const handle=await open(file,constants.O_RDONLY|(constants.O_NOFOLLOW??0))
   try{
@@ -113,8 +121,8 @@ async function tracked(root:string) {
 }
 
 async function collect(root:string,files:string[],limit:number) {
-  validateFiles(files)
-  const [status,entries]=await Promise.all([activity(root),tracked(root)])
+  await repository(root)
+  const [status,entries]=await Promise.all([statusOf(root),tracked(root)])
   ensure(!status.shallow,'浅仓库缺少历史，请先补全历史。')
   const index:IndexEdit[]=[],work:Overlay[]=[],data:Buffer[]=[]
   let bytes=0,omitted=0
@@ -151,6 +159,7 @@ function identify(m:Manifest) {
 
 export async function capture(cwd:string,files:string[]=[],limit=maximum):Promise<Snapshot> {
   checkSize(0,limit)
+  validateFiles(files)
   const root=await directory(cwd)
   const selected=[...files].sort()
   const state=await collect(root,selected,limit)
@@ -168,6 +177,7 @@ export async function capture(cwd:string,files:string[]=[],limit=maximum):Promis
 }
 
 export async function verify(cwd:string,m:Manifest,limit=maximum):Promise<boolean> {
+  validateFiles(m.files)
   const state=await collect(await directory(cwd),m.files,limit)
   return syncState(m,state)
 }

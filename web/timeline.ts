@@ -1,15 +1,16 @@
+import {tr,language} from './i18n.ts'
 import { ArrowDown, ChevronRight, Clock3, Quote, Terminal } from 'lucide'
 import {documentLink,markdown,copyButton} from './content.ts'
 import type { Entry, FileRef, Context, Control } from '../api.ts'
 import { el, icon, tool } from './ui.ts'
 import { question } from './question.ts'
 
-const clock=(time:number)=>new Date(time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})
+const clock=(time:number)=>new Date(time).toLocaleTimeString(language,{hour:'2-digit',minute:'2-digit'})
 function elapsed(a:number,b:number) {
   const seconds=Math.max(0,Math.round((b-a)/1000))
   return seconds>=60?Math.floor(seconds/60)+'m '+seconds%60+'s':seconds+'s'
 }
-type Row = {node:HTMLElement, text:string, time:number, answer:HTMLElement, details:HTMLDetailsElement, title:HTMLElement, process:HTMLElement, actions:HTMLElement, done:boolean, busy:boolean, pending:number, count:number}
+type Row = {node:HTMLElement, text:string, time:number, answer:HTMLElement, details:HTMLDetailsElement, title:HTMLElement, process:HTMLElement, actions:HTMLElement, final:boolean, busy:boolean, pending:number, count:number}
 type ChatActions={
   controls:(controls:Control[])=>void,
   draft:(text:string,files?:FileRef[])=>void,
@@ -18,7 +19,7 @@ type ChatActions={
 export class Timeline {
   scroller=el('div','scroller')
   log=el('div','timeline')
-  down=tool('跳到最新消息',ArrowDown,()=>this.bottom(),'to-bottom')
+  down=tool(tr('跳到最新消息'),ArrowDown,()=>this.bottom(),'to-bottom')
   turns=new Map<string,Row>()
   messages=new Map<string,HTMLElement>()
   requests=new Map<string,{node:HTMLElement,turn?:string}>()
@@ -34,7 +35,7 @@ export class Timeline {
     this.actions=actions
     this.key='tycho.position.'+ctx.topic?.id
     this.log.setAttribute('role','log')
-    this.log.setAttribute('aria-label','对话记录')
+    this.log.setAttribute('aria-label',tr('对话记录'))
     this.scroller.append(this.log)
     this.scroller.tabIndex=0
     this.down.hidden=true
@@ -66,7 +67,7 @@ export class Timeline {
       files.length?el('div','attachments',...files.map(documentLink)):null,
       e.text&&el('div','bubble',e.text),
       el('div','row message-meta',receipt,
-        tool('引用',Quote,()=>this.actions.draft('> '+(e.text||'').replaceAll('\n','\n> ')+'\n\n')),
+        tool(tr('引用'),Quote,()=>this.actions.draft('> '+(e.text||'').replaceAll('\n','\n> ')+'\n\n')),
         copyButton(()=>e.text||''),el('time','',clock(e.time))))
     if(e.id)this.messages.set(e.id,receipt)
     if(e.state==='pending')this.receipt(e)
@@ -79,9 +80,9 @@ export class Timeline {
     n.classList.remove('error','warning')
     if(state==='unconfirmed'||state==='failed'||state==='error') {
       n.classList.add(state==='unconfirmed'?'warning':'error')
-      n.textContent=state==='unconfirmed'?'尚未确认送达，可继续发送':'未能送达'
-    } else if(state==='pending'||state==='queued') n.replaceChildren(icon(Clock3,12),state==='queued'?'已排队':'等待投递')
-    else if(state==='ack') n.textContent=e.text||'原生会话已接收'
+      n.textContent=state==='unconfirmed'?tr('尚未确认送达，可继续发送'):tr('未能送达')
+    } else if(state==='pending'||state==='queued') n.replaceChildren(icon(Clock3,12),state==='queued'?tr('已排队'):tr('等待投递'))
+    else if(state==='ack') n.textContent=e.text||tr('原生会话已接收')
     else n.textContent=''
     n.title=e.text&&e.type!=='user'?e.text:''
   }
@@ -89,14 +90,14 @@ export class Timeline {
     const key=e.turn||this.current||e.id||String(e.seq)
     let row=this.turns.get(key)
     if(row)return row
-    const title=el('span','','正在处理…')
+    const title=el('span','',tr('正在处理…'))
     const process=el('div','process')
     const details=el('details','steps',el('summary','',icon(Terminal),title,icon(ChevronRight,14)),process)
     details.open=true
     const answer=el('div','markdown')
     const actions=el('div','row reply-actions')
     const node=el('article','turn',details,answer,actions)
-    row={node,text:'',time:e.time,details,title,process,answer,actions,done:false,busy:false,pending:0,count:0}
+    row={node,text:'',time:e.time,details,title,process,answer,actions,final:false,busy:false,pending:0,count:0}
     this.turns.set(key,row)
     this.current=key
     this.log.append(node)
@@ -120,7 +121,7 @@ export class Timeline {
       return
     }
     if(e.type==='resolved'&&e.request) {
-      this.requests.get(e.request)?.node.replaceWith(el('p','status-note',e.text||'原生请求已处理'))
+      this.requests.get(e.request)?.node.replaceWith(el('p','status-note',e.text||tr('原生请求已处理')))
       this.requests.delete(e.request)
       return
     }
@@ -132,7 +133,7 @@ export class Timeline {
       return
     }
     if(e.type==='error'){
-      this.log.append(el('div','error status-note',e.text||'原生会话返回错误'))
+      this.log.append(el('div','error status-note',e.text||tr('原生会话返回错误')))
       return
     }
     const row=this.row(e)
@@ -142,29 +143,30 @@ export class Timeline {
       row.node.classList.add('running')
       if(e.text)row.title.textContent=e.text
     } else if(e.type==='progress') {
-      const item=el('div','step',e.text||'原生工具活动')
-      if(e.detail) item.append(el('details','step-extra',el('summary','','查看详情'),el('pre','',JSON.stringify(e.detail,null,2))))
+      const item=el('div','step',e.text||tr('原生工具活动'))
+      if(e.detail) item.append(el('details','step-extra',el('summary','',tr('查看详情')),el('pre','',JSON.stringify(e.detail,null,2))))
       row.process.append(item)
       row.count++
     } else if(e.type==='delta'||e.type==='answer') {
+      row.final=e.type==='answer'&&!!e.text?.trim()
       row.text=e.type==='answer'?e.text||'':row.text+(e.text||'')
       if(!row.pending)row.pending=requestAnimationFrame(()=>this.renderText(row))
     } else if(e.type==='end') {
       row.busy=false
-      row.done=true
       row.node.classList.remove('running')
-      row.details.open=false
+      row.details.open=!(row.final&&e.state==='completed')
       row.details.hidden=!row.count
       const ms=(e.detail as {durationMs?:number})?.durationMs
-      row.title.textContent='用时 '+elapsed(row.time,ms!=null&&Number.isFinite(ms)?row.time+ms:e.time)
+      row.title.textContent=tr('用时 ')+elapsed(row.time,ms!=null&&Number.isFinite(ms)?row.time+ms:e.time)
       if(e.text&&!row.text)row.text=e.text
+      if(e.state==='failed'||e.state==='interrupted'||e.state==='cancelled')row.title.textContent=tr('执行未完成')
       this.renderText(row)
       if(row.text)row.actions.replaceChildren(copyButton(()=>row.text),
-        tool('引用',Quote,()=>this.actions.draft('> '+row.text.replaceAll('\n','\n> ')+'\n\n')),
+        tool(tr('引用'),Quote,()=>this.actions.draft('> '+row.text.replaceAll('\n','\n> ')+'\n\n')),
         el('time','',clock(e.time)))
-      if(e.state==='failed'||e.state==='cancelled'||e.state==='interrupted')row.actions.append(el('span','warning',e.state==='failed'?'执行失败':'已中断'))
+      if(e.state==='failed'||e.state==='cancelled'||e.state==='interrupted')row.actions.append(el('span','warning',e.state==='failed'?tr('执行失败'):tr('已中断')))
       for(const [id,r] of this.requests) if(!r.turn||r.turn===e.turn) {
-        r.node.replaceWith(el('p','status-note','原生请求已结束'))
+        r.node.replaceWith(el('p','status-note',tr('原生请求已结束')))
         this.requests.delete(id)
       }
       if(this.turns.get(this.current)===row)this.current=''
@@ -172,5 +174,3 @@ export class Timeline {
     }
   }
 }
-
-export {markdown}

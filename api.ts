@@ -2,9 +2,9 @@ import type {NativeEvent,Option,FileRef,Control} from './native.ts'
 export type {NativeEvent,Option,FileRef,Control}
 export type Project = {id:string,name:string,parent?:string,order?:number,icon?:string,group?:string,note?:string,
   node?:string,driver?:string,cwd?:string,archived?:boolean,mcp?:boolean,chat?:boolean,machines?:string[],contacts?:string[],settings?:Record<string,string>}
-export type Driver = {id:string,adapter?:string,usage?:{input:number,output:number,window?:string},label:string,account?:string,identity?:string,version?:string,login?:boolean}
-export type Machine = {id:string,name:string,online:boolean,drivers:Driver[],folders:string[],platform:string}
-export type Topic = {id:string,project:string,name:string,node:string,driver:string,cwd:string,thread?:string,settings:Record<string,string>,updated:number,archived?:boolean}
+export type Driver = {id:string,gateway?:{id:string,origin:string,model?:string,api?:string},adapter?:string,usage?:{input:number,output:number,window?:string},label:string,account?:string,identity?:string,version?:string,login?:boolean}
+export type Machine = {id:string,user?:string,name:string,online:boolean,drivers:Driver[],folders:string[],platform:string}
+export type Topic = {id:string,from?:string,revision?:number,project:string,name:string,node:string,driver:string,cwd:string,thread?:string,settings:Record<string,string>,updated:number,archived?:boolean}
 export type Entry = NativeEvent & {seq:number,topic:string,time:number}
 export type State = {projects:Project[],nodes:Machine[],topics:Topic[],seq:number}
 export type Context = {state:State,project?:Project,topic?:Topic,

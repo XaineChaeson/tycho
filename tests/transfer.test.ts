@@ -6,15 +6,16 @@ import {tmpdir} from 'node:os'
 import {mkdtemp,mkdir,rm,writeFile,readFile,readdir,link,symlink} from 'node:fs/promises'
 import {activity,capture,prepare,verify} from '../transfer/index.ts'
 
+const run=(cwd:string,...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false',
+  '-c','commit.gpgSign=false','-c','user.name=Sample','-c','user.email=sample@localhost',...args],
+  {cwd,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).toString().trim()
+
 test('independent Git transfer preserves branch, history, index, binary changes and selected extras',async t=>{
   const work=await mkdtemp(join(tmpdir(),'tycho-transfer-'))
   t.after(()=>rm(work,{recursive:true,force:true,maxRetries:5}))
   const source=join(work,'原始 repo'),dest=join(work,'destination')
   await mkdir(source)
   await mkdir(dest)
-  const run=(cwd:string,...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false',
-    '-c','commit.gpgSign=false','-c','user.name=Sample','-c','user.email=sample@localhost',...args],
-    {cwd,windowsHide:true,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).toString().trim()
   const git=(...args:string[])=>run(source,...args)
   git('init','-q','--template=','--initial-branch=feature/demo')
   await writeFile(join(source,'.gitignore'),'private\n')
@@ -37,6 +38,7 @@ test('independent Git transfer preserves branch, history, index, binary changes 
   await assert.rejects(capture(source,['alias']))
   await rm(join(source,'alias'))
   await assert.rejects(capture(source,['private']))
+  await assert.rejects(capture(source,['extra','EXTRA']))
   await assert.rejects(capture(source,['../destination/a']))
   await assert.rejects(capture(source,[],1))
   const snap=await capture(source,['extra'])
@@ -68,4 +70,22 @@ test('independent Git transfer preserves branch, history, index, binary changes 
   assert.equal(await verify(r.path,m),true)
   await symlink(dest,join(source,'outside'),process.platform==='win32'?'junction':'dir')
   await assert.rejects(capture(source,['outside/a']))
+})
+
+test('detached SHA-256 HEAD stays detached, unsafe indexes are refused',async t=>{
+  const work=await mkdtemp(join(tmpdir(),'tycho-detached-'))
+  t.after(()=>rm(work,{recursive:true,force:true,maxRetries:5}))
+  const source=await mkdtemp(join(work,'src-'))
+  run(source,'init','-q','--template=','--object-format=sha256')
+  await writeFile(join(source,'a'),'content')
+  run(source,'add','a')
+  run(source,'commit','-qm','Initial')
+  run(source,'checkout','-q','--detach')
+  const snap=await capture(source)
+  assert.equal(snap.manifest.head.length,64)
+  assert.equal(snap.manifest.branch,null)
+  const copy=await prepare(work,snap,snap.id)
+  assert.equal(await verify(copy.path,snap.manifest),true)
+  run(source,'update-index','--add','--cacheinfo','120000,'+run(source,'rev-parse','HEAD:a')+',unsafe')
+  await assert.rejects(capture(source))
 })

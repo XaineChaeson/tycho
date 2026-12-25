@@ -15,6 +15,7 @@ export type NativeEvent = {
 }
 export type Emit = (event:NativeEvent)=>void
 export interface Native {
+  prepare?(input:Input):Promise<boolean>
   send(input:Input):Promise<void>
   respond?(request:string, choice:string, value?:unknown):Promise<void>
   cancel?():Promise<void>

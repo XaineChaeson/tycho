@@ -1,3 +1,4 @@
+import {tr} from './i18n.ts'
 import { CircleHelp } from 'lucide'
 import type { Entry, Context } from '../api.ts'
 import { button, el, field, icon, input, select } from './ui.ts'
@@ -19,7 +20,7 @@ function collect(form:HTMLFormElement,detail:Detail) {
       group.append(label)
       return n
     })
-    const custom=input('',values.length?'或填写自己的回答':'请输入回答',!values.length)
+    const custom=input('',values.length?tr('或填写自己的回答'):tr('请输入回答'),!values.length)
     if(p.isSecret){custom.type='password';custom.autocomplete='off'}
     if(!p.multiSelect){
       custom.oninput=()=>{for(const n of values)n.checked=false}
@@ -30,13 +31,13 @@ function collect(form:HTMLFormElement,detail:Detail) {
     readers.set(key,()=>{
       const answers=values.filter(x=>x.checked).map(x=>x.value)
       if(custom.value)answers.push(custom.value)
-      if(!answers.length)throw new Error('请回答「'+(p.header||p.question)+'」')
+      if(!answers.length)throw new Error(tr('请回答「{0}」',p.header||p.question))
       return p.multiSelect?answers:answers[0]
     })
   }
   const schema=detail.requestedSchema
   for(const [key,p] of Object.entries(schema?.properties||{})) {
-    const n=p.enum||p.type==='boolean'?select([['','请选择'],...(p.enum||['true','false']).map((v):[string,string]=>[String(v),String(v)])]):input()
+    const n=p.enum||p.type==='boolean'?select([['',tr('请选择')],...(p.enum||['true','false']).map((v):[string,string]=>[String(v),String(v)])]):input()
     n.required=schema?.required?.includes(key)||false
     if(n instanceof HTMLInputElement&&['number','integer'].includes(p.type)){n.type='number';n.step=p.type==='integer'?'1':'any'}
     form.append(field(p.title||key,n))
@@ -48,9 +49,9 @@ function collect(form:HTMLFormElement,detail:Detail) {
 
 export function question(ctx:Context,e:Entry) {
   const detail=(e.detail??{}) as Detail
-  const form=el('form','request stack',el('b','row',icon(CircleHelp),e.text||'原生会话请求'))
+  const form=el('form','request stack',el('b','row',icon(CircleHelp),e.text||tr('原生会话请求')))
   form.onsubmit=ev=>ev.preventDefault()
-  if(e.detail)form.append(el('details','',el('summary','','原生详情'),el('pre','',JSON.stringify(e.detail,null,2))))
+  if(e.detail)form.append(el('details','',el('summary','',tr('原生详情')),el('pre','',JSON.stringify(e.detail,null,2))))
   const read=collect(form,detail)
   const choices=el('div','row choice-actions')
   const error=el('div','error')
@@ -65,7 +66,7 @@ export function question(ctx:Context,e:Entry) {
         sending=true
         choices.inert=true
         await ctx.api('/api/respond',{topic:e.topic,request:e.request,choice:option.id,value})
-        form.replaceChildren(el('small','muted','已提交「'+option.label+'」，正在等待原生回执。'))
+        form.replaceChildren(el('small','muted',tr('已提交「{0}」，正在等待原生回执。',option.label)))
       } catch(err) {
         sending=false
         choices.inert=false
@@ -75,7 +76,7 @@ export function question(ctx:Context,e:Entry) {
     if(option.description)b.title=option.description
     choices.append(b)
   }
-  if(!e.options?.length)choices.append(el('span','muted','请在原生会话中处理此请求。'))
+  if(!e.options?.length)choices.append(el('span','muted',tr('请在原生会话中处理此请求。')))
   form.append(choices,error)
   return form
 }

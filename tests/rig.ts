@@ -17,7 +17,7 @@ export async function rig(drivers:Installed[],cwd?:string,extra:Partial<Config>=
   await mkdir(working,{recursive:true})
   const secret=randomBytes(24).toString('hex')
   const credential=randomBytes(24).toString('hex')
-  const host=new Host({data:join(folder,'host'),nodes:{local:credential},secret,...extra})
+  const host=new Host({data:join(folder,'host'),secret,...extra,nodes:{local:credential,...extra.nodes}})
   const base=await host.listen()
   const node=new AgentNode({url:base,data:join(folder,'node'),id:'local',name:'本机',folders:[working],drivers,secret:credential}).start()
   const login=await fetch(base+'/api/login',{method:'POST',headers:{'x-tycho':'1'},body:JSON.stringify({secret})})

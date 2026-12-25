@@ -1,3 +1,4 @@
+import {tr} from './i18n.ts'
 import { createElement, X, type IconNode } from 'lucide'
 
 export function get<T extends HTMLElement = HTMLElement>(id:string) {
@@ -52,7 +53,7 @@ export function notice(value:unknown) {
 }
 export function modal(title:string, ...content:Child[]) {
   const n=el('dialog','modal')
-  const close=tool('关闭',X,()=>n.close())
+  const close=tool(tr('关闭'),X,()=>n.close())
   n.setAttribute('aria-label',title)
   n.append(el('div','row heading',el('h2','grow',title),close),el('div','modal-body stack',...content))
   n.addEventListener('close',()=>n.remove())

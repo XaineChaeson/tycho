@@ -9,6 +9,12 @@ import {route as admin} from './inspect.ts'
 import * as im from './im/index.ts'
 import * as mcp from './mcp.ts'
 import * as wiki from './wiki/index.ts'
+import * as accounts from './identity/index.ts'
+import * as skills from './skills/index.ts'
+import {route as proposals} from './proposals.ts'
+import {route as operations} from './operations/index.ts'
+import {route as continuity} from './continuity.ts'
+import {route as maintenance} from './maintenance.ts'
 import {route as handoff} from './handoff.ts'
 import * as work from './work.ts'
 import {open as codex} from './drivers/codex.ts'
@@ -19,8 +25,8 @@ import {open as claude} from './drivers/claude.ts'
 const adapters={codex,agy,dsh,claude}
 type Profile=Omit<Installed,'open'|'env'> & {adapter:keyof typeof adapters}
 export function createHost(config:Config){
-  const host=new Host({...config,publicRoute:r=>r.url.pathname==='/mcp'?mcp.publicRoute(r):im.publicRoute(r),routes:[admin,handoff,work.route,mcp.route,wiki.route,im.route]})
-  host.onClose.push(work.attach(host.hub),im.attach(host.hub))
+  const host=new Host({...config,publicRoute:r=>r.url.pathname==='/mcp'?mcp.publicRoute(r):im.publicRoute(r),routes:[admin,maintenance,proposals,operations,continuity,accounts.route,skills.route,handoff,work.route,mcp.route,wiki.route,im.route]})
+  host.onClose.push(accounts.attach(host.hub),work.attach(host.hub),im.attach(host.hub))
   return host
 }
 export async function run(action:string,path:string){
@@ -57,6 +63,7 @@ export async function run(action:string,path:string){
       ensure(Object.hasOwn(adapters,d.adapter),'原生适配器不存在')
       return {...d,open:adapters[d.adapter]}
     })
+    await Promise.all(drivers.map(async driver=>Object.assign(driver,await accounts.discover(driver).catch(()=>({})))))
     const machine=new AgentNode({...raw,folders,drivers}).start()
     close=()=>machine.close()
   }else throw Error('用法：node main.ts init <目录> | host <配置> | node <配置>')

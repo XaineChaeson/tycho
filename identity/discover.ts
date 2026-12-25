@@ -6,6 +6,7 @@ import { connect } from '../drivers/codex-rpc.ts'
 import { dshCommand } from '../drivers/dsh.ts'
 import type { Installed } from '../node.ts'
 import type { Driver } from '../api.ts'
+import type { NativeConfig } from '../native.ts'
 import { provider } from './groups.ts'
 
 type Result=Partial<Driver>
@@ -25,7 +26,7 @@ export function parseStatus(adapter:string,output:string,exit:number|null):Resul
   if(adapter==='agy'){
     const match=/^Signed in as (\S+) \(Google OAuth\)\.$/.exec(text)
     if(match&&exit===0)return profile(adapter,match[1])
-    if(/^(?:You are )?[Nn]ot (?:logged|signed) in\.?$/.test(text))return {login:false}
+    if(exit===0||exit===1)return {login:exit===0}
   }
   if(adapter==='claude'){
     let data
@@ -41,6 +42,7 @@ export function parseStatus(adapter:string,output:string,exit:number|null):Resul
 
 export function signInArgs(driver:Installed) {
   if(driver.loginArgs?.length)return driver.loginArgs
+  if(driver.gateway)return
   switch(provider(driver)){
     case 'codex': return ['login','--device-auth']
     case 'agy': return ['login']
@@ -52,7 +54,7 @@ export async function discover(driver:Installed):Promise<Result>{
   const adapter=provider(driver)
   if(!['agy','codex','dsh','claude'].includes(adapter))return {}
   const signal=AbortSignal.timeout(7000)
-  const base={command:driver.command,cwd:tmpdir(),env:driver.env,signal}
+  const base:NativeConfig={command:driver.command,cwd:tmpdir(),env:driver.env,signal}
   const cfg=adapter==='dsh'?dshCommand(base):base
   const command=(args:string[])=>new Promise<{text:string,exit:number|null}>(resolve=>{
     const child=execFile(cfg.command,[...cfg.args??[],...args],{cwd:cfg.cwd,env:cfg.env,signal,
@@ -66,6 +68,7 @@ export async function discover(driver:Installed):Promise<Result>{
     const {text,exit}=await command(['--version'])
     const version=exit===0&&/\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(text)?.[1]
     if(version)result.version=version
+    if(driver.gateway)return {...result,account:driver.gateway.id}
     // Handles that select a different profile must never inherit the owner's
     // default account. Probe only when the login command uses the same profile.
     if(driver.args?.some(a=>!['acp','--stdio','--disable-telemetry'].includes(a)))return result
