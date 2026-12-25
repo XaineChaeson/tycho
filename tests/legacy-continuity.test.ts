@@ -201,7 +201,10 @@ test('import44: resolves machine id->uid, reads v73 setting KVs, selects trusted
     assert.equal(refRes.topics, 1)
     assert.equal(refRes.work, 3)
     assert.equal(refRes.entries, 3)
-    assert.deepEqual(refRes.gaps, { unboundTopics: ['seg'], suspendedRules: ['r'] })
+    assert.deepEqual(refRes.gaps.unboundTopics, ['seg'])
+    assert.deepEqual(refRes.gaps.suspendedRules, ['r'])
+    assert.equal(refRes.gaps.openTasks?.length, 2)
+    assert.equal(refRes.gaps.unaccountedTables, undefined)
   }
 })
 
