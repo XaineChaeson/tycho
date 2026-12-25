@@ -4,10 +4,10 @@ import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {mkdir,readFile} from 'node:fs/promises'
 import {rig,until} from './rig.ts'
-import {AgentNode} from '../node.ts'
-import {route,tool,type Operation} from '../operations/index.ts'
-import {execute,digest} from '../operations/execute.ts'
-import * as mcp from '../mcp.ts'
+import {AgentNode} from '../src/node/node.ts'
+import {route,tool,type Operation} from '../src/modules/operations/index.ts'
+import {execute,digest} from '../src/modules/operations/execute.ts'
+import * as mcp from '../src/modules/mcp.ts'
 
 test('project MCP request → explicit operator choice → registered node → durable receipt, never replay',async t=>{
   const secret=randomUUID()
@@ -55,7 +55,7 @@ test('project MCP request → explicit operator choice → registered node → d
   const reply=await execute(cfg,JSON.stringify(packet))
   assert.equal(reply?.result.stdout,'ok')
   await assert.rejects(execute(cfg,JSON.stringify({...packet,hash:'0'.repeat(64)})))
-  hub.store.put('operation',id,{...record,state:'unknown'},project)
+  hub.store.putOperation({...record,state:'unknown'})
   assert.equal((await read()).state,'completed')
   assert.equal(await proof(),'x')
   const reject=(await run('decline')).operation_id

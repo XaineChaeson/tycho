@@ -5,9 +5,9 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {Host} from '../server.ts'
-import {route,tool} from '../wiki/index.ts'
-import {location} from '../wiki/git.ts'
+import {Host} from '../src/host/server.ts'
+import {route,tool} from '../src/modules/wiki/index.ts'
+import {location} from '../src/modules/wiki/git.ts'
 
 test('Wiki HTTP and MCP share Git history, conflict handling and project scope',async t=>{
   const data=await mkdtemp(join(tmpdir(),'tycho-wiki-'))

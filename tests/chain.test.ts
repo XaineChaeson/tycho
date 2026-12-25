@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture} from './codex-provider.ts'
-import {open} from '../drivers/codex.ts'
+import {open} from '../src/drivers/codex.ts'
 import {rig,until} from './rig.ts'
-import type {State} from '../api.ts'
+import type {State} from '../src/contracts/api.ts'
 test('native turn → browser stream, same-directory parallel submission and continuation',
  {skip:!process.env.TYCHO_TEST_CODEX,timeout:60000},async()=>{
   const f=await fixture(process.env.TYCHO_TEST_CODEX)

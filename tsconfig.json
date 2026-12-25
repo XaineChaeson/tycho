@@ -1,4 +1,14 @@
 {
-  "compilerOptions":{"target":"ES2024","module":"NodeNext","strict":true,"allowImportingTsExtensions":true,"noEmit":true,"skipLibCheck":true,"lib":["ES2024","DOM","DOM.Iterable"],"types":["node"],"verbatimModuleSyntax":true},
-  "exclude":["node_modules","dist"]
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "verbatimModuleSyntax": true
+  },
+  "exclude": ["node_modules", "dist"]
 }

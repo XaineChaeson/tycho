@@ -4,12 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Hub } from '../hub.ts'
-import { Store } from '../store.ts'
-import { route, attach, alert } from '../im/index.ts'
-import type { Request } from '../server.ts'
-import type { Job } from '../protocol.ts'
-import type { Binding } from '../im/core.ts'
+import { Hub } from '../src/host/hub.ts'
+import { Store } from '../src/store/store.ts'
+import { route, attach, alert } from '../src/modules/im/index.ts'
+import type { Request } from '../src/host/server.ts'
+import type { Job } from '../src/contracts/protocol.ts'
+import type { Binding } from '../src/modules/im/core.ts'
 
 async function until(f:()=>boolean){
   for(let i=0;i<300;i++){
@@ -72,7 +72,7 @@ test('iLink owner-only QR, verified messages, menus, exact notification reply, r
   const select=(name:string)=>sent.at(-1)!.split('\n').find(x=>x.includes(name))![0]
   replies(dataFor('18446744073709551615',select(a.name)))
   await until(()=>jobs.length===1)
-  const binding=store.list<Binding>('im-binding',a.id)[0]!
+  const binding=store.listImBindings<Binding>(a.id)[0]!
   const notice=alert(hub,{binding:binding.id,id:'fixed',project:a.project,topic:a.id,text:'甲报警'})
   replies(dataFor('3','固定当前项目'),dataFor('4','我想换个项目'),dataFor('5','解绑'),dataFor('6','我想换个项目'))
   await until(()=>sent.at(-1)?.includes('回复序号')===true)
@@ -94,7 +94,7 @@ test('iLink owner-only QR, verified messages, menus, exact notification reply, r
   replies(first,dataFor('11','继续'))
   await until(()=>jobs.length===4)
   assert.equal(jobs[3].topic.id,b.id)
-  const visible=JSON.stringify([await call('status'),store.db.prepare('SELECT data FROM record').all()])
+  const visible=JSON.stringify([await call('status'),store.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'events_fts%'").all().map((t:any)=>store.db.prepare('SELECT * FROM "'+t.name+'"').all())])
   for(const privateValue of ['ticket-private','local-context','local-test-only','cursor4',account,bot])assert.ok(!visible.includes(privateValue))
   batches.push(JSON.stringify({ret:-14}))
   await until(()=>cursors.length>=7)

@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
-import type {Open} from '../native.ts'
+import type {Open} from '../src/contracts/native.ts'
 import {rig,until} from './rig.ts'
 
 test('HTTP → machine → native, independent conversations, reconnect-safe deliveries',async t=>{

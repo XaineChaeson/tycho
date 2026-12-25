@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { Open } from '../native.ts'
-import type {Work,Rule,Fire} from '../work.ts'
-import {attach,route,tick,effective} from '../work.ts'
+import type { Open } from '../src/contracts/native.ts'
+import type {Work,Rule,Fire} from '../src/modules/work.ts'
+import {attach,route,tick,effective} from '../src/modules/work.ts'
 import {rig,until} from './rig.ts'
 
 test('timers share a directory, only conversation resumes the original turn, no duplicate fire',async t=>{
@@ -36,7 +36,7 @@ test('timers share a directory, only conversation resumes the original turn, no 
   const follow=await create('work','follow')
   await r.send(a,'foreground')
   await until(()=>complete.has('foreground'))
-  const fires=()=>r.host.store.list<Fire>('fire',project)
+  const fires=()=>r.host.store.listFires<Fire>(project)
   tick(r.host.hub,now)
   tick(r.host.hub,now)
   await until(()=>complete.has('background'))
@@ -59,5 +59,5 @@ test('timers share a directory, only conversation resumes the original turn, no 
   await work('complete',{id:w.id})
   tick(r.host.hub,now)
   assert.equal(fires().length,3)
-  assert.ok(r.host.store.need<Rule>('rule',task.id).error)
+  assert.ok(r.host.store.needRule<Rule>(task.id).error)
 })

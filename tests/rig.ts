@@ -3,9 +3,9 @@ import {mkdtemp,rm,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as delay} from 'node:timers/promises'
-import {Host,type Config} from '../server.ts'
-import {AgentNode,type Installed} from '../node.ts'
-import type {State,Topic,Project,Entry} from '../api.ts'
+import {Host,type Config} from '../src/host/server.ts'
+import {AgentNode,type Installed} from '../src/node/node.ts'
+import type {State,Topic,Project,Entry} from '../src/contracts/api.ts'
 export async function until<T>(check:()=>T|Promise<T>,timeout=10000){
   const deadline=Date.now()+timeout
   do{const result=await check();if(result)return result;await delay(25)}while(Date.now()<deadline)

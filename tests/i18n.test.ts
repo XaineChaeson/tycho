@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {english,translator} from '../web/i18n.ts'
+import {english,translator} from '../src/web/i18n.ts'
 
 test('console locales have matching placeholders and keep inserted names intact',()=>{
   const placeholders=(s:string)=>[...s.matchAll(/\{\d+\}/g)].map(m=>m[0]).sort()

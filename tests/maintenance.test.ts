@@ -1,8 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import type {Emit} from '../native.ts'
+import type {Emit} from '../src/contracts/native.ts'
 import {rig,until} from './rig.ts'
-import {busy,route} from '../maintenance.ts'
+import {busy,route} from '../src/host/maintenance.ts'
 test('maintenance excludes independent native owners, gates new writes atomically and preserves pending receipts',async t=>{
   let finish:(()=>void)|undefined,notify:Emit=()=>{}
   const r=await rig([{label:'app',id:'tool',command:'lab',open:async(_,emit)=>{
@@ -14,7 +14,7 @@ test('maintenance excludes independent native owners, gates new writes atomicall
   }}],undefined,{routes:[route]})
   t.after(()=>r.close())
   const topic=await r.create('test')
-  r.host.store.put('receipt','old',{id:'old',topic:topic.id,state:'unconfirmed'},topic.id)
+  r.host.store.putReceipt({id:'old',topic:topic.id,state:'unconfirmed',at:Date.now()})
   await r.send(topic,'first')
   await until(()=>finish)
   const drain=()=>r.api('maintenance',{action:'drain'})
@@ -33,7 +33,7 @@ test('maintenance excludes independent native owners, gates new writes atomicall
     await drain()
   }
   await assert.rejects(r.send(topic,'must be rejected'))
-  assert.equal(r.host.store.need<{state:string}>('receipt','old').state,'unconfirmed')
+  assert.equal(r.host.store.needReceipt('old').state,'unconfirmed')
   await r.api('maintenance',{action:'resume'})
   await r.send(topic,'resumed')
   assert.equal((await r.entries(topic)).at(-1)?.text==='must be rejected',false)

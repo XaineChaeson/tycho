@@ -4,8 +4,8 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {join} from 'node:path'
 import {rig} from './rig.ts'
-import {route as proposals} from '../proposals.ts'
-import {route,publicRoute} from '../mcp.ts'
+import {route as proposals} from '../src/modules/proposals.ts'
+import {route,publicRoute} from '../src/modules/mcp.ts'
 
 test('external stdio calls scoped work tools and revocation takes effect',async t=>{
   const r=await rig([],undefined,{routes:[route,proposals],publicRoute})
@@ -15,7 +15,7 @@ test('external stdio calls scoped work tools and revocation takes effect',async 
   const token=async(project:string)=>(await r.api('mcp',{project})).secret
   const first=await token(a.id),second=await token(b.id)
   async function call(grant:string,name:string,args:unknown){
-    const child=spawn(process.execPath,[join(import.meta.dirname,'../mcp-client.ts')],{
+    const child=spawn(process.execPath,[join(import.meta.dirname,'../src/modules/mcp-client.ts')],{
       env:{TYCHO_MCP_URL:r.base,TYCHO_MCP_GRANT:grant,SystemRoot:process.env.SystemRoot},windowsHide:true})
     let out=''
     child.stdout.on('data',d=>out+=String(d))

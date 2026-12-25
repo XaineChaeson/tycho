@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { openACP } from '../drivers/acp.ts'
-import type { NativeEvent } from '../native.ts'
+import { openACP } from '../src/drivers/acp.ts'
+import type { NativeEvent } from '../src/contracts/native.ts'
 
 const fake=String.raw`
 const send=v=>console.log(JSON.stringify({jsonrpc:'2.0',...v}))

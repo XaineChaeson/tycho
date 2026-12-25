@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
 import {rig} from './rig.ts'
 import {fixture} from './codex-provider.ts'
-import {open} from '../drivers/codex.ts'
+import {open} from '../src/drivers/codex.ts'
 
 test('two browsers: native live progress, completion, expansion, isolation and reload',
 {skip:!process.env.TYCHO_BROWSER||!process.env.TYCHO_TEST_CODEX,timeout:50000},async()=>{

@@ -1,0 +1,44 @@
+import type { Topic, Machine } from './api.ts'
+import type { Input, NativeEvent } from './native.ts'
+
+export type Command =
+  | { op: 'send'; input: Input }
+  | { op: 'respond'; request: string; choice: string; value?: unknown }
+  | { op: 'cancel' }
+  | { op: 'observe' }
+
+export type Job = {
+  id: string
+  topic: Topic
+  command: Command
+}
+
+export type Packet = {
+  id: string
+  topic: string
+  event: NativeEvent
+}
+
+export type ToHost =
+  | { type: 'profile'; machine: Machine }
+  | { type: 'result'; id: string; value?: unknown; error?: string }
+  | { type: 'hello'; machine: Machine }
+  | { type: 'accepted'; id: string }
+  | { type: 'event'; packet: Packet }
+
+export type InspectOp =
+  | 'directories'
+  | 'login'
+  | 'loginStatus'
+  | 'operation'
+  | 'activity'
+  | 'capture'
+  | 'prepare'
+
+export type ToNode =
+  | { type: 'inspect'; id: string; op: InspectOp; arg: string }
+  | { type: 'job'; job: Job; grant?: string }
+  | { type: 'stored'; id: string }
+
+export const sizeLimit = 24 * 1024 * 1024
+export const MAX_UPLOAD = 12 * 1024 * 1024

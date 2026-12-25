@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { open } from '../drivers/claude.ts'
-import type { NativeEvent } from '../native.ts'
+import { open } from '../src/drivers/claude.ts'
+import type { NativeEvent } from '../src/contracts/native.ts'
 
 const fake=String.raw`
 const send=value=>console.log(JSON.stringify(value))

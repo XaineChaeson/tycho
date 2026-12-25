@@ -5,10 +5,10 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {buildWeb} from '../build.ts'
 import {chromium} from 'playwright-core'
-import {Host} from '../server.ts'
-import {AgentNode} from '../node.ts'
-import {route} from '../inspect.ts'
-import type {Input,Emit} from '../native.ts'
+import {Host} from '../src/host/server.ts'
+import {AgentNode} from '../src/node/node.ts'
+import {route} from '../src/host/routes/inspect.ts'
+import type {Input,Emit} from '../src/contracts/native.ts'
 
 const executablePath=process.env.TYCHO_BROWSER
 test('browser: isolate projects, answer native questions, queue and fold on native end', {

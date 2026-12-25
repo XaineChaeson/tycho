@@ -3,7 +3,7 @@ import { mkdtemp,mkdir,rm,writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { NativeConfig } from '../native.ts'
+import type { NativeConfig } from '../src/contracts/native.ts'
 
 // Isolated Responses provider for testing real app-server clients without a sign-in.
 export async function fixture(command='codex', delayMs=0) {

@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {mkdtemp,mkdir,rm,writeFile,readFile,readdir,link,symlink} from 'node:fs/promises'
-import {activity,capture,prepare,verify} from '../transfer/index.ts'
+import {activity,capture,prepare,verify} from '../src/modules/transfer/index.ts'
 
 const run=(cwd:string,...args:string[])=>execFileSync('git',['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false',
   '-c','commit.gpgSign=false','-c','user.name=Sample','-c','user.email=sample@localhost',...args],

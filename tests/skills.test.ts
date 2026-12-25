@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {command} from '../wiki/git.ts'
-import {Store} from '../store.ts'
-import {bundle,catalog,selectSkills,update,type Source} from '../skills/index.ts'
+import {command} from '../src/modules/wiki/git.ts'
+import {Store} from '../src/store/store.ts'
+import {bundle,catalog,selectSkills,update,type Source} from '../src/modules/skills/index.ts'
 
 test('personal skill scope follows committed trees and explicitly granted machines only',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'tycho-skills-'))
@@ -32,7 +32,7 @@ test('personal skill scope follows committed trees and explicitly granted machin
   assert.equal(one.skills[0].name,'指南')
   const revision=one.skills[0].revision
   const grant={source:one.id,slug:'guide',revision,machines:['A']}
-  for(const m of ['A','B'])store.put('machine',m,{id:m,name:'same name'})
+  for(const m of ['A','B'])store.putMachine({id:m,name:'same name'})
   const deliver=(node:string)=>bundle(store,node,one.id,grant.slug,revision)
   await assert.rejects(deliver('A'))
   selectSkills(store,grant)

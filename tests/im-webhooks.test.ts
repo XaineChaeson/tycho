@@ -4,9 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID, createHmac } from 'node:crypto'
-import { Host, type Request } from '../server.ts'
-import { route, publicRoute } from '../im/index.ts'
-import type { Job } from '../protocol.ts'
+import { Host, type Request } from '../src/host/server.ts'
+import { route, publicRoute } from '../src/modules/im/index.ts'
+import type { Job } from '../src/contracts/protocol.ts'
 
 test('GitHub and standard signatures scope inbound data. Only matching, opted-in replies are public',async t=>{
   const data=await mkdtemp(join(tmpdir(),'tycho-hook-'))

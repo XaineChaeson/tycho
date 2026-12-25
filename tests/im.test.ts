@@ -7,10 +7,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Host } from '../server.ts'
-import { route,publicRoute,attach } from '../im/index.ts'
-import type { Frame } from '../im/wecom.ts'
-import type { Job } from '../protocol.ts'
+import { Host } from '../src/host/server.ts'
+import { route,publicRoute,attach } from '../src/modules/im/index.ts'
+import type { Frame } from '../src/modules/im/wecom.ts'
+import type { Job } from '../src/contracts/protocol.ts'
 
 async function waitFor<T>(probe:()=>T){
   for(let i=0;i<300;i++){
@@ -82,7 +82,7 @@ for(const group of [false,true])test('WeCom signed notifications stay on the ori
   }
   const a=await fire('甲报警',true),b=await fire('乙报警',false)
   assert.notEqual(a.code,b.code)
-  await waitFor(()=>host.store.list('im-out','sent').length===2)
+  await waitFor(()=>host.store.listImOutbox('sent').length===2)
   socket!.terminate()
   await waitFor(()=>subscriptions===2)
   function say(target:typeof a,external:string,opts:{code?:string,actor?:string,quote?:string}={}){
@@ -116,7 +116,7 @@ for(const group of [false,true])test('WeCom signed notifications stay on the ori
   const replies=()=>frames.filter(f=>f.body?.stream?.finish&&f.body.stream.content.includes('确认'))
   await waitFor(()=>replies().length===2)
   assert.deepEqual(replies().map(f=>[f.headers.req_id,f.body.stream.content]),[[reqB,'乙报警 确认'],[reqA,'甲报警 确认']])
-  await waitFor(()=>host.store.list('im-out','sent').length===4)
+  await waitFor(()=>host.store.listImOutbox('sent').length===4)
   stop();stop=attach(hub)
   await waitFor(()=>subscriptions===3)
   say(a,'a')
@@ -124,9 +124,9 @@ for(const group of [false,true])test('WeCom signed notifications stay on the ori
   say(a,'old')
   const barrier=say(b,'barrier',{code:'NOTVALID'})
   await waitFor(()=>frames.some(f=>f.headers.req_id===barrier&&f.body?.stream?.content.includes('未定位到')))
-  assert.equal(host.store.list('im-source').length,1)
+  assert.equal(host.store.listImSources().length,1)
   assert.equal(jobs.length,2)
-  assert.equal(host.store.list('im-reply').length,2)
+  assert.equal(host.store.listImReplies().length,2)
   assert.equal(frames.filter(f=>f.cmd==='aibot_send_msg').length,2)
   assert.equal(replies().length,2)
 })

@@ -7,7 +7,7 @@ import {fork,type ChildProcess} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {fixture} from './codex-provider.ts'
 import {until} from './rig.ts'
-import type {Entry,State} from '../api.ts'
+import type {Entry,State} from '../src/contracts/api.ts'
 
 test('separate host and node processes resume an existing thread after both have stopped',
 {skip:!process.env.TYCHO_TEST_CODEX,timeout:60000},async()=>{

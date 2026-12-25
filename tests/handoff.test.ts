@@ -5,9 +5,9 @@ import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {writeFile,readFile,mkdtemp,mkdir,rm} from 'node:fs/promises'
-import {AgentNode,type Installed} from '../node.ts'
+import {AgentNode,type Installed} from '../src/node/node.ts'
 import {rig,until} from './rig.ts'
-import {route} from '../handoff.ts'
+import {route} from '../src/modules/handoff.ts'
 test('source confirmation bound to second registered node and fresh copy',async t=>{
   const temp=await mkdtemp(join(tmpdir(),'transfer-test-'))
   const src=join(temp,'source'),cwd=join(temp,'target')
@@ -33,5 +33,5 @@ test('source confirmation bound to second registered node and fresh copy',async 
   assert.equal(await readFile(join(copy.cwd,'a'),'utf8'),'two')
   assert.equal(copy.node,'peer')
   await assert.rejects(r.api('prepare',body))
-  assert.ok(!r.host.hub.store.list('out').length)
+  assert.ok(!r.host.hub.store.listOutbox().length)
 })
