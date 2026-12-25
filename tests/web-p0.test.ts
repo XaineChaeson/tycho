@@ -392,6 +392,23 @@ test(
     assert.equal(host.hub.state().topics.length, topicsBefore + 1, 'Retry after 409 must not create duplicate topic')
     await p.unroute('**/api/send')
 
+    // Settle the 4th turn so inflight clears before workspace transfer capture (enforces M2 workspace write fence)
+    for (let i = 0; i < 200; i++) {
+      if (sent.length >= 4) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(sent.length, 4)
+    const fourthId = sent[3]!.id
+    emit({ type: 'answer', turn: fourthId, id: fourthId, text: '新话题已答复' })
+    emit({ type: 'end', turn: fourthId, id: fourthId, state: 'completed' })
+    await wait('新话题已答复')
+    const inflightCount = () => Number((host.store.stmt('SELECT COUNT(*) AS n FROM inflight').get() as { n: number }).n)
+    for (let i = 0; i < 200; i++) {
+      if (inflightCount() === 0) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(inflightCount(), 0)
+
     // === (d) Transient SSE / network drop must NOT log out the user ===
     await editor.fill('断网期间保留的草稿')
     let outage = true

@@ -2,13 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ensure } from '../contracts/errors.ts'
+import { ensure, required } from '../contracts/errors.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { route as maintenance } from '../host/maintenance.ts'
 import { route as admin } from '../host/routes/inspect.ts'
 import { Host, type Config } from '../host/server.ts'
 import { route as continuity } from '../modules/continuity.ts'
-import { route as handoff } from '../modules/handoff.ts'
+import { Handoff, route as handoff } from '../modules/handoff.ts'
 import * as accounts from '../modules/identity/index.ts'
 import * as im from '../modules/im/index.ts'
 import * as mcp from '../modules/mcp.ts'
@@ -22,9 +22,63 @@ import { AgentNode, type Installed } from '../node/node.ts'
 type Profile = Omit<Installed, 'open' | 'env'> & { adapter: string; env?: NodeJS.ProcessEnv }
 
 export function createHost(config: Config): Host {
+  mcp.setMcpCallbacks({
+    handoffToTycho: (ctx, project, args) =>
+      work.handoffToTycho(
+        ctx.req.hub,
+        project.id,
+        {
+          title: typeof args.title === 'string' ? args.title : undefined,
+          summary: typeof args.summary === 'string' ? args.summary : undefined,
+          topic: ctx.scope.topic?.id,
+          scope: typeof args.scope === 'string' ? args.scope : undefined,
+          acceptance: typeof args.acceptance === 'string' ? args.acceptance : undefined,
+        },
+        ctx.scope.actor,
+      ),
+    replyMail: (ctx, project, args) => {
+      const deliveryId = required(args.delivery_id, '原投递编号')
+      const replied = work.replyMail(
+        ctx.req.hub,
+        deliveryId,
+        required(args.text, '回信内容', 8192),
+        required(args.seal, '投递印章'),
+        { fromProject: project.id },
+      )
+      return { ...replied, delivery_id: replied.deliveryId, in_reply_to: replied.replyTo ?? deliveryId }
+    },
+    workspaceStatus: (ctx, project) => {
+      if (ctx.scope.topic) {
+        return new Handoff(ctx.req.hub, ctx.req.data).workspaceStatus(ctx.scope.topic.id)
+      }
+      return { project: project.name, folder: project.cwd, machine: project.node, driver: project.driver }
+    },
+    checkpointWorkspace: (ctx, _project, args) => {
+      ensure(ctx.scope.topic, '当前连接未绑定话题，无法保存工作区检查点', 409)
+      const files = Array.isArray(args.files) ? args.files.filter((f): f is string => typeof f === 'string') : []
+      return new Handoff(ctx.req.hub, ctx.req.data).checkpointWorkspace(ctx.scope.topic.id, { files })
+    },
+    copyWorkspace: (ctx, _project, args) => {
+      ensure(ctx.scope.topic, '当前连接未绑定话题，无法复制工作区', 409)
+      const files = Array.isArray(args.files) ? args.files.filter((f): f is string => typeof f === 'string') : undefined
+      return new Handoff(ctx.req.hub, ctx.req.data).copyWorkspace({
+        topic: ctx.scope.topic.id,
+        node: required(args.node, '目标机器'),
+        driver: required(args.driver, '目标工具'),
+        cwd: required(args.cwd, '目标目录'),
+        id: typeof args.id === 'string' ? args.id : undefined,
+        files,
+        login: ctx.scope.actor,
+      })
+    },
+  })
+
   const host = new Host({
     ...config,
-    publicRoute: (req) => (req.url.pathname === '/mcp' ? mcp.publicRoute(req) : im.publicRoute(req)),
+    publicRoute: (req) =>
+      req.url.pathname === '/mcp' || req.url.pathname === '/wiki-mcp'
+        ? mcp.publicRoute(req)
+        : im.publicRoute(req),
     routes: [
       admin,
       maintenance,
