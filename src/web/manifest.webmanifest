@@ -13,8 +13,8 @@
     {"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}
   ],
   "shortcuts": [
-    {"name":"新建对话","url":"/#v=chat&t=new"},
-    {"name":"收件箱","url":"/#v=inbox"},
-    {"name":"搜索","url":"/#v=search"}
+    {"name":"New Chat","url":"/#v=chat&t=new"},
+    {"name":"Inbox","url":"/#v=inbox"},
+    {"name":"Search","url":"/#v=search"}
   ]
 }

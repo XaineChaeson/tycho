@@ -1,9 +1,9 @@
-import {tr,language} from '../i18n.ts'
+import {tr,fmtDate} from '../i18n.ts'
 import { groups } from '../../modules/identity/groups.ts'
 import { mountAccounts } from './accounts.ts'
 import { ArrowUp, BookText, ChevronRight, Cpu, FileText, Folder, FolderOpen, LogIn, RefreshCw, Upload, UserRound, Users } from 'lucide'
 import type { Context, Driver, FileRef, Machine, Project } from '../../contracts/api.ts'
-import { button, el, field, icon, input, modal, notice, select, tool } from '../ui.ts'
+import { button, confirmModal, el, field, icon, input, modal, notice, select, tool } from '../ui.ts'
 import { download, preview } from '../content.ts'
 import { mountTransfer } from './transfer.ts'
 import './manage.css'
@@ -11,6 +11,7 @@ import './manage.css'
 type Asset=FileRef&{size:number}
 type Directory={path:string,folders:string[],files:{name:string,size:number}[],parent?:string}
 type Admin={sessions:{id:string,device:string,expires:number,current:boolean}[],version:string,uptime:number,connectionCount:number,receipts:{state:string,id:string,topic:string,at:number}[]}
+type Maintenance={state:'running'|'draining'|'paused',paused:boolean,operations:number,outbox:number,active:number,transfers:number,imOutbox?:number,queries:number,writers:number}
 
 
 function heading(title:string,note='') {
@@ -30,14 +31,6 @@ function tag(online:boolean) { return el('span','machine-tag'+(online?' online':
 const accountLabel=(d:Driver)=>[d.label,d.account].filter(Boolean).join(' · ')
 const loginState=(d:Driver)=>d.login===false?tr('尚未登录'):d.login===true?tr('已登录'):tr('由原生工具管理')
 const bytes=(size:number)=>size<1024?size+' B':size<1048576?(size/1024).toFixed(1)+' KB':(size/1048576).toFixed(1)+' MB'
-function confirmAction(title:string,detail:string,label:string,action:()=>Promise<void>) {
-  const error=el('p','error')
-  const b=button(label,async()=>{
-    b.disabled=true
-    try{await action();d.close()}catch(e){error.textContent=(e as Error).message;b.disabled=false}
-  },undefined,'btn primary')
-  const d=modal(title,el('p','',detail),error,el('div','row',el('span','grow'),button(tr('取消'),()=>d.close()),b))
-}
 function signIn(ctx:Context,node:Machine,driver:Driver,done:()=>void) {
   const status=el('p','muted',tr('正在打开原生登录…'))
   const actions=el('div','row')
@@ -216,7 +209,7 @@ function accessOptions(ctx:Context,p:Project) {
     }catch(e){status.textContent=(e as Error).message}
     finally{create.disabled=false}
   },undefined,'btn')
-  const revoke=button(tr('撤销全部连接'),()=>confirmAction(tr('撤销项目连接'),tr('所有使用本项目连接密钥的客户端都将失去访问权。'),tr('撤销'),async()=>{
+  const revoke=button(tr('撤销全部连接'),()=>confirmModal(tr('撤销项目连接'),tr('所有使用本项目连接密钥的客户端都将失去访问权。'),tr('撤销'),async()=>{
     await ctx.api('/api/mcp',{project:p.id,revoke:true})
     status.textContent=tr('已撤销全部项目连接。')
   }),undefined,'btn')
@@ -348,14 +341,35 @@ function system(root:HTMLElement,ctx:Context) {
   async function load() {
     const ticket=++revision
     try {
-      const a=await ctx.api<Admin>('/api/admin')
-      if(ticket!==revision)return
+      const [a,maint]=await Promise.all([
+        ctx.api<Admin>('/api/admin'),
+        ctx.api<Maintenance>('/api/maintenance').catch(()=>null)
+      ])
+      if(ticket!==revision||!root.isConnected)return
+      const sections:HTMLElement[]=[heading(tr('系统状态'),'Tycho '+a.version+tr(' · 已运行 ')+Math.floor(a.uptime/60)+tr(' 分钟 · ')+a.connectionCount+tr(' 台机器在线'))]
+      if(maint) {
+        const stateLabel=maint.state==='paused'?tr('已暂停'):maint.state==='draining'?tr('排空中'):tr('运行中')
+        const pill=el('span','status-pill '+(maint.state==='running'?'ok':'warn'),stateLabel)
+        const summary=tr('在途 {0} · 队列 {1} · 跨机操作 {2} · 移交 {3} · IM {4}',
+          maint.active,maint.outbox,maint.operations,maint.transfers,maint.imOutbox??0)
+        const runMaint=async(payload:object)=>{
+          await ctx.api('/api/maintenance',payload)
+          if(ticket===revision&&root.isConnected)await load()
+        }
+        const actions=maint.state==='running'
+          ? [
+              button(tr('进入排空'),()=>void runMaint({action:'drain',graceful:true}).catch(notice),undefined,'btn'),
+              button(tr('立即暂停'),()=>confirmModal(tr('确认进入维护暂停'),tr('暂停后将拒绝新写入与定时触发，已有独立原生会话不受影响。'),tr('立即暂停'),()=>runMaint({action:'drain'})),undefined,'btn'),
+            ]
+          : [button(tr('恢复接单'),()=>void runMaint({action:'resume'}).catch(notice),undefined,'btn primary')]
+        sections.push(el('section','manage-block',el('h2','row',el('span','grow',tr('维护与排空')),pill),line(stateLabel,summary,...actions)))
+      }
       const sessions=el('section','manage-block',el('h2','',tr('已登录的控制台')))
       for(const s of a.sessions) {
-        const detail=tr('到期时间 ')+new Date(s.expires).toLocaleString(language)
-        const revoke=button(tr('结束登录'),()=>confirmAction(tr('结束登录'),s.device,tr('确认结束'),async()=>{
+        const detail=tr('到期时间 ')+fmtDate(s.expires)
+        const revoke=button(tr('结束登录'),()=>confirmModal(tr('结束登录'),s.device,tr('确认结束'),async()=>{
           await ctx.api('/api/revoke',{id:s.id})
-          await load()
+          if(ticket===revision&&root.isConnected)await load()
         }),undefined,'btn')
         sessions.append(line(s.device,detail,s.current?el('small','',tr('当前设备')):revoke))
       }
@@ -363,11 +377,12 @@ function system(root:HTMLElement,ctx:Context) {
       const receipts=el('details','manage-block',el('summary','',tr('最近投递记录 · ')+a.receipts.length))
       for(const r of a.receipts){
         const t=ctx.state.topics.find(x=>x.id===r.topic)
-        receipts.append(line(t?.name||r.topic,new Date(r.at).toLocaleString(language)+' · '+r.id,el('small','',status[r.state]||r.state),
+        receipts.append(line(t?.name||r.topic,fmtDate(r.at)+' · '+r.id,el('small','',status[r.state]||r.state),
           t?button(tr('查看'),()=>ctx.navigate(t.project,t.id),undefined,'link'):el('span')))
       }
-      root.replaceChildren(heading(tr('系统状态'),'Tycho '+a.version+tr(' · 已运行 ')+Math.floor(a.uptime/60)+tr(' 分钟 · ')+a.connectionCount+tr(' 台机器在线')),sessions,receipts)
-    }catch(e){if(ticket===revision)root.replaceChildren(el('p','error',(e as Error).message))}
+      sections.push(sessions,receipts)
+      root.replaceChildren(...sections)
+    }catch(e){if(ticket===revision&&root.isConnected)root.replaceChildren(el('p','error',(e as Error).message))}
   }
   void load()
   return {

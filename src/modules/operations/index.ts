@@ -1,10 +1,25 @@
+import type { Machine } from '../../contracts/api.ts'
 import { ensure, required, uid } from '../../contracts/errors.ts'
-import type { Hub } from '../../host/hub.ts'
+import type { Change, Hub } from '../../host/hub.ts'
 import { hasMatchingOriginScope } from '../../host/scope.ts'
 import type { Route } from '../../host/server.ts'
-import { digest, validate, type Action, type Result } from './execute.ts'
+import type { Store } from '../../store/store.ts'
+import { inside } from '../../util/path.ts'
+import { getWork } from '../work.ts'
+import { digest, MAX_OP_TIMEOUT_MS, validate, type Action, type Result } from './execute.ts'
 
 export type Origin = { actor: string; node?: string; topic?: string }
+export type NodeAccessMode = 'default_paired' | 'restricted' | 'none'
+
+export type PairedNodeUser = {
+  nodeId: string
+  user: string
+  platform: string
+  uid?: number
+  shell?: string
+  accessMode: NodeAccessMode
+  verifiedAt: number
+}
 
 export type Operation = {
   id: string
@@ -19,6 +34,8 @@ export type Operation = {
 }
 
 const str = { type: 'string' }
+const num = { type: 'integer' }
+const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled'])
 
 function schema(properties: Record<string, unknown>, req: string[] = []) {
   return { type: 'object', properties, required: req, additionalProperties: false }
@@ -33,9 +50,19 @@ export const tools = [
   {
     name: 'exec_node',
     description:
-      '向收件箱提交跨机操作，待主人逐条确认。用 list_machines 的 machine_id 和 cwd。command 或 argv 二选一，勿传凭据。同一操作始终用原 request_id。用 get_node_operation 查收，不要重新提请。',
+      '向收件箱提交跨机操作，待主人逐条确认。用 list_machines 的 machine_id 和登记目录（或其子目录）cwd。command 或 argv 二选一，勿传凭据。同一操作始终用原 request_id。',
     inputSchema: schema(
-      { machine_id: str, cwd: str, request_id: str, command: str, argv: { type: 'array', items: str }, stdin: str },
+      {
+        machine_id: str,
+        cwd: str,
+        request_id: str,
+        command: str,
+        argv: { type: 'array', items: str },
+        stdin: str,
+        timeout_ms: num,
+        work_id: str,
+        claim_id: str,
+      },
       ['machine_id', 'cwd', 'request_id'],
     ),
   },
@@ -45,7 +72,80 @@ export const tools = [
       '按原 operation_id 查询跨机操作。省略编号则列出本人近期申请。completed 只表示进程退出，请核对退出码。unknown 禁止重做。',
     inputSchema: schema({ operation_id: str }),
   },
+  {
+    name: 'control_node',
+    description: '取消或向正在运行的跨机操作发送进程信号。',
+    inputSchema: schema({ operation_id: str, action: { enum: ['cancel', 'signal'] }, signal: str }, ['operation_id']),
+  },
 ]
+
+export function recordPairedNodeUser(store: Store, machine: Machine): PairedNodeUser | undefined {
+  if (!machine.user) return undefined
+  const existing = store.getMeta<PairedNodeUser>('paired-node-user', machine.id)
+  if (existing) return existing
+  const record: PairedNodeUser = {
+    nodeId: machine.id,
+    user: machine.user,
+    platform: machine.platform,
+    accessMode: 'default_paired',
+    verifiedAt: Date.now(),
+  }
+  store.putMeta('paired-node-user', machine.id, record)
+  return record
+}
+
+export function verifyPairedNodeUser(
+  store: Store,
+  nodeId: string,
+  opts: { accessMode?: NodeAccessMode; uid?: number; shell?: string } = {},
+): PairedNodeUser {
+  const machine = store.needMachine(required(nodeId, '机器'))
+  const existing = store.getMeta<PairedNodeUser>('paired-node-user', machine.id)
+  const accessMode = opts.accessMode ?? existing?.accessMode ?? 'default_paired'
+  ensure(['default_paired', 'restricted', 'none'].includes(accessMode), '不支持的机器访问策略')
+  const record: PairedNodeUser = {
+    nodeId: machine.id,
+    user: required(machine.user, '目标机器尚未报告系统用户'),
+    platform: machine.platform,
+    ...(opts.uid !== undefined ? { uid: opts.uid } : {}),
+    ...(opts.shell !== undefined ? { shell: opts.shell } : {}),
+    accessMode,
+    verifiedAt: Date.now(),
+  }
+  store.putMeta('paired-node-user', machine.id, record)
+  return record
+}
+
+export function attach(hub: Hub): () => void {
+  const syncAll = () => {
+    for (const machine of hub.store.listMachines()) {
+      if (machine.user) recordPairedNodeUser(hub.store, machine)
+    }
+  }
+  syncAll()
+  const onChange = (change: Change) => {
+    if (change.type === 'state') syncAll()
+  }
+  hub.listeners.add(onChange)
+  return () => {
+    hub.listeners.delete(onChange)
+  }
+}
+
+function cwdWithinFolders(folders: string[], cwd: string): boolean {
+  return folders.some((root) => inside(root, cwd))
+}
+
+function assertWorkFence(store: Store, projectId: string, workId?: string, claimId?: string): void {
+  if (!workId && !claimId) return
+  ensure(workId, '校验接手凭据时必须指定工作编号。', 400)
+  const work = getWork(store, workId)
+  ensure(work, '工作记录不存在。', 404)
+  ensure(work.project === projectId, '工作不在本项目内。', 403)
+  if (claimId !== undefined) {
+    ensure(work.claimId === claimId, '工作接手凭据已失效或被他人接手。', 409, 'CLAIM_FENCE_MISMATCH')
+  }
+}
 
 function projectScope(hub: Hub, projectId: string, origin: Origin) {
   const { store } = hub
@@ -61,14 +161,30 @@ function projectScope(hub: Hub, projectId: string, origin: Origin) {
     const topic = store.needTopic(origin.topic)
     ensure(!topic.archived && topic.node === origin.node && topic.project === projectId, '来源话题已改变。', 403)
   }
-  return allowed
+  return { allowed, project, parent }
 }
 
 function resolveTarget(hub: Hub, projectId: string, origin: Origin, nodeId: string) {
-  const allowed = projectScope(hub, projectId, origin)
+  const { allowed, project, parent } = projectScope(hub, projectId, origin)
   ensure(allowed(nodeId) && nodeId !== origin.node, '仅允许向项目内的其他机器提出申请。', 403)
   const machine = hub.store.needMachine(nodeId)
   ensure(machine.user && hub.live.has(nodeId), '目标不在线或未报告执行用户。', 409)
+
+  const paired = recordPairedNodeUser(hub.store, machine)
+  if (paired) {
+    ensure(paired.accessMode !== 'none', '目标机器已禁用跨机操作。', 403, 'NODE_ACCESS_DISABLED')
+    ensure(
+      paired.user === machine.user && paired.platform === machine.platform,
+      '目标机器系统用户指纹已变化，请主人重新核验后再执行。',
+      403,
+      'NODE_USER_MISMATCH',
+    )
+    if (paired.accessMode === 'restricted') {
+      const explicit = Boolean(project.machines?.includes(nodeId) || parent?.machines?.includes(nodeId))
+      ensure(explicit, '该受限机器需在项目范围中显式授权。', 403, 'NODE_ACCESS_RESTRICTED')
+    }
+  }
+
   return {
     machine_id: machine.id,
     user: machine.user,
@@ -95,60 +211,122 @@ function formatStatus(op: Operation) {
   }
 }
 
-async function dispatch(hub: Hub, op: Operation, readOnly: boolean): Promise<Operation> {
-  const { action, id } = op
-  const hash = digest(action)
+function projectOperationView(op: Operation, includeOutput: boolean): Operation {
+  if (includeOutput || !op.result) return op
+  const { stdout: _stdout, stderr: _stderr, ...safeResult } = op.result
+  return { ...op, result: safeResult }
+}
+
+async function dispatch(hub: Hub, opId: string, readOnly: boolean): Promise<Operation> {
+  const { store } = hub
+  let op: Operation
+  let hash: string
+
   if (!readOnly) {
-    ensure(op.state === 'pending' && op.at > Date.now() - 900_000, '操作已处理或已过期。', 409)
-    const current = resolveTarget(hub, op.project, op.origin, action.machine_id)
-    ensure(
-      current.folders.includes(action.cwd) &&
-        action.name === current.name &&
-        action.platform === current.platform &&
-        action.user === current.user,
-      '执行环境已变化。',
-      409,
-    )
-    op.decided = Date.now()
-    op.state = 'running'
-    save(hub, op)
+    op = store.write(() => {
+      const latest = store.needOperation<Operation>(opId)
+      ensure(latest.state === 'pending' && latest.at > Date.now() - 900_000, '操作已处理或已过期。', 409)
+      assertWorkFence(store, latest.project, latest.action.work_id, latest.action.claim_id)
+      const current = resolveTarget(hub, latest.project, latest.origin, latest.action.machine_id)
+      ensure(
+        cwdWithinFolders(current.folders, latest.action.cwd) &&
+          latest.action.name === current.name &&
+          latest.action.platform === current.platform &&
+          latest.action.user === current.user,
+        '执行环境已变化。',
+        409,
+      )
+      latest.decided = Date.now()
+      latest.state = 'running'
+      store.putOperation(latest)
+      hub.changed()
+      return latest
+    })
+    hash = digest(op.action)
+  } else {
+    op = store.needOperation<Operation>(opId)
+    hash = digest(op.action)
   }
+
+  const { action, id } = op
   try {
     const value = await hub.query(
       action.machine_id,
       'operation',
       JSON.stringify({ id, hash, read: readOnly, action: readOnly ? undefined : action }),
     )
-    if (value?.id === id && value.digest === hash && ['failed', 'unknown', 'completed'].includes(value.result?.state)) {
+    if (
+      value?.id === id &&
+      value.digest === hash &&
+      ['failed', 'unknown', 'completed', 'cancelled', 'running'].includes(value.result?.state)
+    ) {
       op.state = value.result.state
       op.result = value.result
     }
   } catch {
     // A transport failure does not prove the operation failed.
   }
-  const current = hub.store.needOperation<Operation>(id)
-  if (current.state === 'completed' || current.state === 'failed') return current
-  if (op.state === 'running') op.state = 'unknown'
-  if (readOnly && op.state === 'unknown') return current
-  return save(hub, op)
+
+  return store.write(() => {
+    const current = store.needOperation<Operation>(id)
+    if (TERMINAL_STATES.has(current.state)) return current
+    if (!readOnly && op.state === 'running') op.state = 'unknown'
+    if (readOnly && op.state === 'unknown') return current
+    store.putOperation(op)
+    hub.changed()
+    return op
+  })
 }
 
+export async function controlOperation(
+  hub: Hub,
+  opId: string,
+  action: 'cancel' | 'signal' = 'cancel',
+  signal?: string,
+): Promise<{ operation_id: string; controlled: boolean; state: string; signal?: string }> {
+  const op = hub.store.needOperation<Operation>(required(opId, '操作编号'))
+  ensure(op.state === 'running' || op.state === 'unknown', '当前操作未在运行中。', 409)
+  const reply = (await hub.query(
+    op.action.machine_id,
+    'control_op',
+    JSON.stringify({ id: op.id, action, signal }),
+  )) as { controlled: boolean; state: string; signal?: string }
+  return { operation_id: op.id, ...reply }
+}
+
+const EXEC_KEYS = new Set([
+  'machine_id',
+  'cwd',
+  'request_id',
+  'argv',
+  'command',
+  'stdin',
+  'timeout_ms',
+  'work_id',
+  'claim_id',
+])
+
 export async function tool(hub: Hub, projectId: string, name: string, args: any, origin: Origin) {
-  const allowed = projectScope(hub, projectId, origin)
+  const { allowed } = projectScope(hub, projectId, origin)
   if (name === 'list_machines') {
     return hub.store
       .listMachines()
       .filter((m) => allowed(m.id))
-      .map((m) => ({
-        machine_id: m.id,
-        name: m.name,
-        current: m.id === origin.node,
-        online: hub.live.has(m.id),
-        platform: m.platform,
-        user: m.user,
-        folders: m.folders,
-        native_commands: m.drivers.map((d) => d.id),
-      }))
+      .map((m) => {
+        const paired = hub.store.getMeta<PairedNodeUser>('paired-node-user', m.id)
+        return {
+          machine_id: m.id,
+          name: m.name,
+          current: m.id === origin.node,
+          online: hub.live.has(m.id),
+          platform: m.platform,
+          user: m.user,
+          access_mode: paired?.accessMode ?? 'default_paired',
+          user_verified: !paired || paired.user === m.user,
+          folders: m.folders,
+          native_commands: m.drivers.map((d) => d.id),
+        }
+      })
   }
   const mine = () =>
     hub.store
@@ -165,26 +343,45 @@ export async function tool(hub: Hub, projectId: string, name: string, args: any,
     const op = mine().find((o) => o.id === args.operation_id)
     ensure(op, '没有找到原操作。', 404)
     if (op.state === 'unknown' || (op.state === 'running' && Date.now() - (op.decided ?? 0) > 45_000)) {
-      const checked = await dispatch(hub, op, true)
-      ensure(projectScope(hub, projectId, origin)(op.action.machine_id), '项目范围已变化。', 403)
+      const checked = await dispatch(hub, op.id, true)
+      ensure(projectScope(hub, projectId, origin).allowed(op.action.machine_id), '项目范围已变化。', 403)
       return formatStatus(checked)
     }
     return formatStatus(op)
   }
 
-  ensure(
-    name === 'exec_node' &&
-      Object.keys(args).every((k) => ['machine_id', 'cwd', 'request_id', 'argv', 'command', 'stdin'].includes(k)),
-    '申请参数无效。',
-  )
-  const { request_id, command, argv, stdin } = args
+  if (name === 'control_node') {
+    const op = mine().find((o) => o.id === required(args.operation_id, '操作编号'))
+    ensure(op, '没有找到原操作。', 404)
+    return controlOperation(hub, op.id, args.action ?? 'cancel', args.signal)
+  }
+
+  ensure(name === 'exec_node' && Object.keys(args).every((k) => EXEC_KEYS.has(k)), '申请参数无效。')
+  const { request_id, command, argv, stdin, timeout_ms, work_id, claim_id } = args
   ensure(
     typeof request_id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(request_id),
     '请提供本次操作的稳定编号。',
   )
+  if (timeout_ms !== undefined) {
+    ensure(
+      typeof timeout_ms === 'number' && Number.isInteger(timeout_ms) && timeout_ms >= 1_000 && timeout_ms <= MAX_OP_TIMEOUT_MS,
+      '超时参数无效。',
+    )
+  }
+  assertWorkFence(hub.store, projectId, work_id, claim_id)
+
   const { folders, ...machine } = resolveTarget(hub, projectId, origin, required(args.machine_id))
-  ensure(folders.includes(args.cwd), '请选择登记的工作目录。', 403)
-  const action: Action = { ...machine, cwd: args.cwd, command, argv, stdin }
+  ensure(cwdWithinFolders(folders, args.cwd), '请选择登记目录或其子目录。', 403)
+  const action: Action = {
+    ...machine,
+    cwd: args.cwd,
+    ...(command !== undefined ? { command } : {}),
+    ...(argv !== undefined ? { argv } : {}),
+    ...(stdin !== undefined ? { stdin } : {}),
+    ...(timeout_ms !== undefined ? { timeout_ms } : {}),
+    ...(work_id !== undefined ? { work_id } : {}),
+    ...(claim_id !== undefined ? { claim_id } : {}),
+  }
   validate(action)
 
   const existing = mine().find((o) => o.request_id === request_id)
@@ -206,20 +403,71 @@ export async function tool(hub: Hub, projectId: string, name: string, args: any,
 }
 
 export const route: Route = async ({ url, method, body, store, hub }) => {
+  if (url.pathname === '/api/operation/control') {
+    ensure(method === 'POST', '请核对本次操作。', 405)
+    return controlOperation(hub, required(body.id ?? body.operation_id, '操作编号'), body.action ?? 'cancel', body.signal)
+  }
+
+  if (url.pathname === '/api/operations/node-access') {
+    if (method === 'GET') {
+      const nodeId = url.searchParams.get('node')
+      if (nodeId) return store.getMeta<PairedNodeUser>('paired-node-user', nodeId) ?? null
+      return store
+        .listMachines()
+        .map((m) => ({
+          nodeId: m.id,
+          currentUser: m.user,
+          paired: store.getMeta<PairedNodeUser>('paired-node-user', m.id) ?? null,
+        }))
+    }
+    ensure(method === 'POST', '请核对本次操作。', 405)
+    const updated = verifyPairedNodeUser(store, required(body.node, '机器'), {
+      accessMode: body.accessMode,
+      uid: body.uid,
+      shell: body.shell,
+    })
+    hub.changed()
+    return updated
+  }
+
   if (url.pathname !== '/api/operations') return
   if (method === 'GET') {
-    return store.listRecentOperations<Operation>(100)
+    const id = url.searchParams.get('id')
+    if (id) {
+      const includeOutput = url.searchParams.get('includeOutput') !== 'false'
+      return projectOperationView(store.needOperation<Operation>(id), includeOutput)
+    }
+    const project = url.searchParams.get('project') || undefined
+    const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+    const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50
+    const includeOutput = url.searchParams.get('includeOutput') === 'true'
+    const rows = project
+      ? store.listOperations<Operation>(project).reverse().slice(0, limit)
+      : store.listRecentOperations<Operation>(limit)
+    return rows.map((op) => projectOperationView(op, includeOutput))
   }
+
   ensure(method === 'POST', '请核对本次操作。', 405)
   const op = store.needOperation<Operation>(required(body.id))
   if (body.decision === 'refresh') {
-    ensure(op.state === 'unknown' || (op.state === 'running' && Date.now() - (op.decided ?? 0) > 45_000), '请等待原操作回执。', 409)
-    return dispatch(hub, op, true)
+    ensure(
+      op.state === 'unknown' || (op.state === 'running' && Date.now() - (op.decided ?? 0) > 45_000),
+      '请等待原操作回执。',
+      409,
+    )
+    return dispatch(hub, op.id, true)
+  }
+  if (body.decision === 'cancel') {
+    return controlOperation(hub, op.id, 'cancel')
   }
   ensure(op.state === 'pending', '该申请已处理。', 409)
   if (body.decision === 'reject') {
-    return save(hub, { ...op, state: 'rejected', decided: Date.now() })
+    return store.write(() => {
+      const latest = store.needOperation<Operation>(op.id)
+      ensure(latest.state === 'pending', '该申请已处理。', 409)
+      return save(hub, { ...latest, state: 'rejected', decided: Date.now() })
+    })
   }
   ensure(body.decision === 'approve', '请选择是否执行。')
-  return dispatch(hub, op, false)
+  return dispatch(hub, op.id, false)
 }

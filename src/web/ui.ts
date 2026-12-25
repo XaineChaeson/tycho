@@ -64,6 +64,16 @@ export function modal(title:string, ...content:Child[]) {
   n.showModal()
   return n
 }
+export function confirmModal(title:string,detail:string,label:string,action:()=>unknown|Promise<unknown>) {
+  const error=el('p','error')
+  const ok=button(label,async()=>{
+    ok.disabled=true
+    try{await action();d.close()}
+    catch(e){error.textContent=e instanceof Error?e.message:String(e);ok.disabled=false}
+  },undefined,'btn primary')
+  const d=modal(title,el('p','',detail),error,el('div','row',el('span','grow'),button(tr('取消'),()=>d.close()),ok))
+  return d
+}
 export function popover(anchor:HTMLElement,title:string,...content:Child[]) {
   const pop=el('div','popup stack',...content)
   pop.popover='auto'

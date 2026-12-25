@@ -21,6 +21,14 @@
 .wiki-empty{text-align:center;align-items:center;max-width:400px;margin:12vh auto}
 .wiki-body table{display:block;max-width:100%;overflow:auto}
 .wiki-modal{width:min(840px,94vw)}
+.diff-view{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface);font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:12px;overflow:auto;max-height:14rem}
+.diff-row{white-space:pre-wrap;overflow-wrap:anywhere;padding:2px 0}
+.diff-add{color:var(--ok)}
+.diff-del{color:var(--danger)}
+.diff-mod{color:var(--accent)}
+.status-pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--bubble);color:var(--muted)}
+.status-pill.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.status-pill.warn{color:var(--warning);background:color-mix(in srgb,var(--warning) 14%,transparent)}
 @media(max-width:780px){
   .wiki-view{padding:12px}
   .wiki-stage:not([hidden]){grid-template-columns:100%}

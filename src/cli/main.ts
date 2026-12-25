@@ -12,7 +12,7 @@ import { Handoff, route as handoff } from '../modules/handoff.ts'
 import * as accounts from '../modules/identity/index.ts'
 import * as im from '../modules/im/index.ts'
 import * as mcp from '../modules/mcp.ts'
-import { route as operations } from '../modules/operations/index.ts'
+import * as operations from '../modules/operations/index.ts'
 import { route as proposals } from '../modules/proposals.ts'
 import * as skills from '../modules/skills/index.ts'
 import * as wiki from '../modules/wiki/index.ts'
@@ -83,7 +83,7 @@ export function createHost(config: Config): Host {
       admin,
       maintenance,
       proposals,
-      operations,
+      operations.route,
       continuity,
       accounts.route,
       skills.route,
@@ -94,7 +94,7 @@ export function createHost(config: Config): Host {
       im.route,
     ],
   })
-  host.onClose.push(accounts.attach(host.hub), work.attach(host.hub), im.attach(host.hub))
+  host.onClose.push(accounts.attach(host.hub), operations.attach(host.hub), work.attach(host.hub), im.attach(host.hub))
   return host
 }
 

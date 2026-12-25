@@ -1,4 +1,4 @@
-import {tr,language} from './i18n.ts'
+import {tr,trError,language} from './i18n.ts'
 import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
 import type { Context, Entry, Project, State, Topic } from '../contracts/api.ts'
 import { mount, type ModuleHandle } from './modules/index.ts'
@@ -57,7 +57,7 @@ async function api<T>(path:string,body?:unknown):Promise<T> {
   if (epoch!==gen) throw new Error(tr('连接已切换'))
   if (response.status===401 && path!=='/api/login') disconnect(active?tr('会话已失效，请重新连接。'):'')
   const reply=await response.json().catch(()=>null)
-  if(!response.ok) throw Object.assign(new Error(reply?.error||tr('请求未完成（{0}）',response.status)),{status:response.status})
+  if(!response.ok) throw Object.assign(new Error(trError(reply?.code,reply?.error||tr('请求未完成（{0}）',response.status))),{status:response.status,code:reply?.code})
   return reply
 }
 
@@ -253,7 +253,7 @@ function theme(choice:string) {
   document.documentElement.dataset.theme=choice
   const prefs=get('prefs')
   prefs.replaceChildren(...[tool(tr('跟随系统'),Monitor,()=>theme('auto')),tool(tr('浅色'),Sun,()=>theme('light')),tool(tr('深色'),Moon,()=>theme('dark'))],
-    el('span','grow'),shortcuts,languageButton(),tool(tr('退出登录'),LogOut,async()=>{
+    el('span','grow'),desktopUi.install,desktopUi.shortcuts,languageButton(),tool(tr('退出登录'),LogOut,async()=>{
       try {
         await api('/api/logout',{})
         for(const key of Object.keys(sessionStorage))if(key.startsWith('tycho.'))sessionStorage.removeItem(key)
@@ -294,8 +294,15 @@ function sidebar() {
   nav.replaceChildren(rows)
   connection(stream?.readyState===EventSource.OPEN)
 }
+function toneOf(id:string) {
+  let h=0
+  for(let i=0;i<id.length;i++)h=(h*31+id.charCodeAt(i))>>>0
+  return String(h%6)
+}
 function badge(p:Project) {
-  return el('span','badge',p.icon||Array.from(p.name)[0]?.toUpperCase()||'T')
+  const b=el('span','badge',p.icon||Array.from(p.name)[0]?.toUpperCase()||'T')
+  b.dataset.tone=toneOf(p.id)
+  return b
 }
 async function arrange(p:Project,target:Project,below:boolean) {
   if(p.parent!==target.parent||target===p)return
@@ -430,7 +437,7 @@ window.addEventListener('hashchange',route)
 window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&document.body.classList.contains('nav-open'))toggleSidebar(false)
 })
-const shortcuts=desktop(()=>active,{
+const desktopUi=desktop(()=>active,{
   search:()=>jump('search'),
   newChat:()=>ctx.project&&newChat(ctx.project),
   history:()=>ctx.project&&historyDialog(ctx.project),
@@ -440,10 +447,10 @@ const shortcuts=desktop(()=>active,{
 })
 document.documentElement.lang=language
 get('login').querySelector('h1')!.textContent=tr('连接工作台')
-get('login').querySelector('label')!.firstChild!.textContent=tr('连接密钥')
+get('login-key-label').textContent=tr('连接密钥')
 get('login').querySelector('button')!.textContent=tr('连接')
 get('login').querySelector('.row')!.append(languageButton())
-get('boot').lastChild!.textContent=tr('正在连接…')
+get('boot-text').textContent=tr('正在连接…')
 get('project-title').firstChild!.textContent=tr('项目')
 get('projects').setAttribute('aria-label',tr('项目'))
 get('global').setAttribute('aria-label',tr('工作台'))

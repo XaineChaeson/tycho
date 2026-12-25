@@ -5,13 +5,29 @@ import {mountSkills} from './skills.ts'
 import {mount as connections} from './connections.ts'
 import {mount as wiki} from './wiki.ts'
 import type {Context,Entry,Topic} from '../../contracts/api.ts'
-import type {Work,Rule,Fire} from '../../modules/work.ts'
-import {button,el,field,input,modal,select} from '../ui.ts'
+import type {Work,Rule,Fire,IncomingHandoff,MailMessage} from '../../modules/work.ts'
+import type {ActionCard} from '../../modules/action-cards.ts'
+import type {DiffEntry} from '../../modules/proposals.ts'
+import {tr,trLabel,fmtDate} from '../i18n.ts'
+import {button,confirmModal,el,field,input,modal,select} from '../ui.ts'
 
-const states:Record<string,string>={open:'未接手',active:'进行中',done:'已完成',cancelled:'已取消',paused:'已暂停',
-  completed:'已完成',failed:'失败',unconfirmed:'未确认',skipped:'已跳过',pending:'排队中',start:'执行中',ack:'已收到',queued:'已入队'}
-const modes:Record<string,string>={independent:'独立执行',work:'跟进工作',conversation:'接续原会话'}
-const at=(date:number)=>new Date(date).toLocaleString('zh-CN',{hour12:false})
+type ProposalItem = {
+  id: string; project: string; actor: string; at: number; state: string; action: string; title: string
+  reason: string; params: Record<string, unknown>; page?: string; diff?: DiffEntry[]; reversible?: boolean
+}
+
+function stateLabel(key:string){
+  const map:Record<string,string>={
+    open:tr('未接手'),active:tr('进行中'),done:tr('已完成'),cancelled:tr('已取消'),paused:tr('已暂停'),
+    completed:tr('已完成'),failed:tr('失败'),unconfirmed:tr('未确认'),skipped:tr('已跳过'),
+    pending:tr('排队中'),start:tr('执行中'),ack:tr('已收到'),queued:tr('已入队'),
+    in_progress:tr('处理中'),
+  }
+  return map[key]??key
+}
+function modeLabels():Record<string,string>{
+  return {independent:tr('独立执行'),work:tr('跟进工作'),conversation:tr('接续原会话')}
+}
 function local(ms:number){
   return new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)
 }
@@ -20,10 +36,29 @@ function area(value=''){
   e.rows=4;e.value=value;e.required=true
   return e
 }
-const bar=(...items:HTMLElement[])=>el('div','row wrap',...items)
+const bar=(...items:(HTMLElement|false|null|undefined)[])=>el('div','row wrap',...items)
 const title=(s:string)=>el('h3','grow',s)
 const hint=(s:string)=>el('small','muted',s)
 function line(...children:(string|Node|undefined|false)[]){return el('article','stack record',...children)}
+function cardTab(page:string){
+  if(page==='accounts')return 'machines'
+  if(page==='security'||page==='maintenance')return 'system'
+  return page
+}
+function renderDiff(diff:DiffEntry[]|undefined,fallbackParams:Record<string,unknown>){
+  if(!diff?.length)return el('pre','',JSON.stringify(fallbackParams,null,2))
+  const box=el('div','diff-view')
+  for(const d of diff){
+    const cls=d.op==='add'?'diff-add':d.op==='remove'?'diff-del':'diff-mod'
+    const prefix=d.op==='add'?'+ ':d.op==='remove'?'- ':'~ '
+    const text=d.op==='replace'
+      ? `${prefix}${d.path}: ${JSON.stringify(d.before)} → ${JSON.stringify(d.after)}`
+      : `${prefix}${d.path}: ${JSON.stringify(d.op==='add'?d.after:d.before)}`
+    box.append(el('div','diff-row '+cls,text))
+  }
+  return box
+}
+
 export type ModuleHandle={dispose:()=>void,update?:()=>void}
 export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
   if(view==='connections')return connections(root,view,ctx)
@@ -41,7 +76,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
   let dead=false,rev=0
   const scope=ctx.project?.id
   const query=scope&&!['schedules','overview','search','inbox'].includes(view)?'?project='+encodeURIComponent(scope):''
-  const projectName=(id:string)=>ctx.state.projects.find(p=>p.id===id)?.name||'已归档'
+  const projectName=(id:string)=>ctx.state.projects.find(p=>p.id===id)?.name||tr('已归档')
   const jump=(topic:Topic)=>ctx.navigate(topic.project,topic.id)
   const getThreads=()=>ctx.state.topics.filter(t=>t.project===scope&&!t.archived)
   const api=ctx.api
@@ -57,9 +92,9 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
     },undefined,'btn'+(primary?' primary':''))
     return b
   }
-  function editor(name:string,fields:HTMLElement[],save:()=>Promise<unknown>){
+  function editor(name:string,fields:HTMLElement[],save:()=>Promise<unknown>,submitLabel=tr('保存')){
     const form=el('form','form',...fields)
-    const submit=el('button','btn primary','保存')
+    const submit=el('button','btn primary',submitLabel)
     form.append(submit)
     const dialog=modal(name,form)
     form.onsubmit=async e=>{
@@ -72,9 +107,9 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
     const threads=getThreads()
     function create(){
       const currentThreads=getThreads()
-      const name=input('','工作名称',true),text=area()
-      const topic=select([['','暂不关联'],...currentThreads.map(t=>[t.id,t.name] as [string,string])],ctx.topic?.id)
-      editor('记录工作',[field('名称',name),field('原始要求',text),field('关联话题',topic),hint('创建记录不会启动模型。')],
+      const name=input('',tr('工作名称'),true),text=area()
+      const topic=select([['',tr('暂不关联')],...currentThreads.map(t=>[t.id,t.name] as [string,string])],ctx.topic?.id)
+      editor(tr('记录工作'),[field(tr('名称'),name),field(tr('原始要求'),text),field(tr('关联话题'),topic),hint(tr('创建记录不会启动模型。'))],
         ()=>api('/api/work',{action:'create',name:name.value,text:text.value,project:scope,topic:topic.value||undefined}))
     }
     const cards=works.sort((a,b)=>b.at-a.at).map(w=>{
@@ -82,62 +117,66 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
       const modify=(action:string)=>async()=>{await update(action);await reload()}
       const add=(label:string,action:string,ref?:string,content?:string)=>{
         const text=area(content)
-        editor(label,[field('内容',text)],()=>update(action,{text:text.value,ref}))
+        editor(label,[field(tr('内容'),text)],()=>update(action,{text:text.value,ref}))
       }
-      const history=el('details','',el('summary','',w.notes.length+' 条原文和进度'))
+      const history=el('details','',el('summary','',tr('{0} 条原文和进度',w.notes.length)))
       const retired=new Set(w.notes.map(n=>n.ref))
       for(const n of w.notes){
         const valid=!retired.has(n.id)
-        history.append(line(hint(at(n.at)+' · '+n.by+(valid?'':' · 已失效')),el('p',valid?'':'muted',n.text),
+        history.append(line(hint(fmtDate(n.at)+' · '+n.by+(valid?'':' · '+tr('已失效'))),el('p',valid?'':'muted',n.text),
           valid&&['request','revision'].includes(n.kind)&&bar(
-            run('更正',()=>add('更正要求','revision',n.id,n.text)),
-            run('撤回',async()=>{if(confirm('撤回这条要求？历史记录将保留。')){await update('withdraw',{ref:n.id});await reload()}}))))
+            run(tr('更正'),()=>add(tr('更正要求'),'revision',n.id,n.text)),
+            button(tr('撤回'),()=>confirmModal(tr('撤回要求'),tr('撤回这条要求？历史记录将保留。'),tr('撤回'),async()=>{
+              await update('withdraw',{ref:n.id});await reload()
+            }),undefined,'btn'))))
       }
       const workTopic=threads.find(t=>t.id===w.topic)
       const done=w.state==='done'||w.state==='cancelled'
       const actions=bar()
-      if(workTopic)actions.append(run('打开话题',()=>jump(workTopic)))
-      actions.append(run('关联话题',()=>{
+      if(workTopic)actions.append(run(tr('打开话题'),()=>jump(workTopic)))
+      actions.append(run(tr('关联话题'),()=>{
         const topic=select(getThreads().map(t=>[t.id,t.name]),w.topic)
-        editor('关联已有话题',[field('话题',topic)],()=>update('bind',{topic:topic.value}))
+        editor(tr('关联已有话题'),[field(tr('话题'),topic)],()=>update('bind',{topic:topic.value}))
       }))
-      if(w.state==='open')actions.append(run('接手',modify('claim')))
-      if(w.holder)actions.append(run('交还',modify('release')))
-      if(done||w.state==='paused')actions.append(run('恢复',modify('resume')))
-      else actions.append(run('暂停',modify('pause')),run('补充',()=>add('补充要求','request')),run('记录进度',()=>add('记录进度','progress')),
-        run('报告',()=>add('记录报告','report')),run('完成',modify('complete')))
-      return line(bar(title(w.name),hint(states[w.state])),history,actions)
+      if(w.state==='open')actions.append(run(tr('接手'),modify('claim')))
+      if(w.holder)actions.append(run(tr('交还'),modify('release')))
+      if(done||w.state==='paused')actions.append(run(tr('恢复'),modify('resume')))
+      else actions.append(run(tr('暂停'),modify('pause')),run(tr('补充'),()=>add(tr('补充要求'),'request')),
+        run(tr('记录进度'),()=>add(tr('记录进度'),'progress')),
+        run(tr('报告'),()=>add(tr('记录报告'),'report')),run(tr('完成'),modify('complete')))
+      return line(bar(title(w.name),hint(stateLabel(w.state))),history,actions)
     })
     const rows=threads.map(t=>{
       const previous=threads.find(x=>x.id===t.from)
-      return line(bar(title(t.name),run('查看对话',()=>jump(t))),hint([t.driver,t.thread||'尚未绑定',t.cwd].join(' · ')),
-        previous&&bar(run('返回原话题',()=>jump(previous)),run('预览交接内容',async()=>{
+      return line(bar(title(t.name),run(tr('查看对话'),()=>jump(t))),hint([t.driver,t.thread||tr('尚未绑定'),t.cwd].join(' · ')),
+        previous&&bar(run(tr('返回原话题'),()=>jump(previous)),run(tr('预览交接内容'),async()=>{
           const preview=await api<{text:string}>('/api/continuity?topic='+encodeURIComponent(t.id))
           const text=area(preview.text)
           text.rows=14
-          const panel=modal('交接到「'+t.name+'」',hint('可编辑。确认后只发送到当前话题。'),text,run('发送交接内容',async()=>{
+          const panel=modal(tr('交接到「{0}」',t.name),hint(tr('可编辑。确认后只发送到当前话题。')),text,run(tr('发送交接内容'),async()=>{
             await api('/api/send',{topic:t.id,id:crypto.randomUUID(),text:text.value,revision:t.revision??0})
             panel.close()
             jump(t)
           },true))
         })))
     })
-    return [bar(title('工作记录'),run('新建工作',create,true)),...cards,!cards.length?hint('尚无工作记录'):el('div'),title('原生会话'),...rows]
+    return [bar(title(tr('工作记录')),run(tr('新建工作'),create,true)),...cards,!cards.length?hint(tr('尚无工作记录')):el('div'),title(tr('原生会话')),...rows]
   }
   function schedules(rules:Rule[],fires:Fire[],works:Work[]){
+    const modes=modeLabels()
     function edit(r?:Rule){
       const project=select(ctx.state.projects.filter(p=>!p.archived).map(p=>[p.id,p.name]),r?.project||scope)
       project.disabled=!!r||!!query
-      const name=input(r?.title,'定时名称',true),text=area(r?.text)
+      const name=input(r?.title,tr('定时名称'),true),text=area(r?.text)
       const mode=select(Object.entries(modes),r?.mode)
-      const work=select([]),linked=field('工作',work)
+      const work=select([]),linked=field(tr('工作'),work)
       const when=input(local(r?.next||Date.now()+3600000))
       when.type='datetime-local'
-      const cron=input(r?.cron,'例如 0 9 * * 1-5')
-      const repeat=select([['once','只执行一次'],['cron','定期执行']],r?.cron?'cron':'once')
+      const cron=input(r?.cron,tr('例如 0 9 * * 1-5'))
+      const repeat=select([['once',tr('只执行一次')],['cron',tr('定期执行')]],r?.cron?'cron':'once')
       const zone=input(r?.tz||Intl.DateTimeFormat().resolvedOptions().timeZone)
-      const missed=select([['once','补执行一次'],['skip','跳过']],r?.missed)
-      const one=field('执行时间',when),many=el('div','stack',field('Cron 表达式',cron),field('时区',zone))
+      const missed=select([['once',tr('补执行一次')],['skip',tr('跳过')]],r?.missed)
+      const one=field(tr('执行时间'),when),many=el('div','stack',field(tr('Cron 表达式'),cron),field(tr('时区'),zone))
       function update(){
         linked.hidden=mode.value==='independent'
         work.required=!linked.hidden
@@ -147,27 +186,27 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
       }
       mode.onchange=project.onchange=repeat.onchange=update
       update()
-      editor(r?'编辑定时':'新建定时',[field('项目',project),field('名称',name),field('执行方式',mode),linked,field('消息',text),field('频率',repeat),
-        one,many,field('错过执行时间时',missed)],()=>api('/api/schedule',{title:name.value,id:r?.id,project:project.value,work:work.value,mode:mode.value,
+      editor(r?tr('编辑定时'):tr('新建定时'),[field(tr('项目'),project),field(tr('名称'),name),field(tr('执行方式'),mode),linked,field(tr('消息'),text),field(tr('频率'),repeat),
+        one,many,field(tr('错过执行时间时'),missed)],()=>api('/api/schedule',{title:name.value,id:r?.id,project:project.value,work:work.value,mode:mode.value,
           next:one.hidden?undefined:when.value?new Date(when.value).getTime():undefined,tz:zone.value,cron:many.hidden?undefined:cron.value,missed:missed.value,text:text.value}))
     }
     const rows=rules.map(r=>{
-      const change=(action:string)=>async()=>{
-        if(action==='delete'&&!confirm('删除定时规则？已产生的记录将保留。'))return
-        if(action==='run'&&!confirm('立即提交一次这条消息？'))return
-        await api('/api/schedule',{id:r.id,action})
-        await reload()
-      }
-      return line(bar(title(r.title),hint(projectName(r.project)+' · '+modes[r.mode])),el('p','',r.text),
-        hint(r.error||(!r.enabled?(r.next?'已暂停':'已结束'):'下次执行 '+at(r.next!))),
-        bar(run('编辑',()=>edit(r)),run('立即执行',change('run')),run(r.enabled?'暂停':'恢复',change(r.enabled?'pause':'resume')),run('删除',change('delete'))))
+      const exec=(action:string)=>async()=>{await api('/api/schedule',{id:r.id,action});await reload()}
+      return line(bar(title(r.title),hint(projectName(r.project)+' · '+(modes[r.mode]??r.mode))),el('p','',r.text),
+        hint(r.error||(!r.enabled?(r.next?tr('已暂停'):tr('已结束')):tr('下次执行 {0}',fmtDate(r.next!)))),
+        bar(
+          run(tr('编辑'),()=>edit(r)),
+          button(tr('立即执行'),()=>confirmModal(tr('立即执行'),tr('立即提交一次这条消息？'),tr('立即执行'),exec('run')),undefined,'btn'),
+          run(r.enabled?tr('暂停'):tr('恢复'),exec(r.enabled?'pause':'resume')),
+          button(tr('删除'),()=>confirmModal(tr('删除定时'),tr('删除定时规则？已产生的记录将保留。'),tr('删除'),exec('delete')),undefined,'btn'),
+        ))
     })
-    const history=fires.reverse().map(f=>line(bar(title(rules.find(r=>r.id===f.rule)?.title||'已删除的定时'),hint(states[f.status]||f.status)),
-      hint(at(f.at)),f.result&&el('p','',f.result),!!f.topic&&run('打开记录',()=>ctx.navigate(f.project,f.topic))))
-    return [bar(title('定时'),run('新建定时',()=>edit(),true)),...rows,...(!rows.length?[hint('尚无规则')]:[]),title('执行记录'),...history]
+    const history=fires.reverse().map(f=>line(bar(title(rules.find(r=>r.id===f.rule)?.title||tr('已删除的定时')),hint(stateLabel(f.status))),
+      hint(fmtDate(f.at)),f.result&&el('p','',f.result),!!f.topic&&run(tr('打开记录'),()=>ctx.navigate(f.project,f.topic))))
+    return [bar(title(tr('定时')),run(tr('新建定时'),()=>edit(),true)),...rows,...(!rows.length?[hint(tr('尚无规则'))]:[]),title(tr('执行记录')),...history]
   }
   const searchOut=view==='search'?el('div','stack'):undefined
-  const searchTerm=view==='search'?input('','搜索对话内容'):undefined
+  const searchTerm=view==='search'?input('',tr('搜索对话内容')):undefined
   let searchQueryId=0
   let searchMounted=false
   const runSearch=async()=>{
@@ -177,10 +216,10 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
     if(dead||id!==searchQueryId)return
     searchOut.replaceChildren(...hits.map(e=>{
       const topic=ctx.state.topics.find(t=>t.id===e.topic)
-      return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+at(e.time)),el('p','',e.text||'等待处理'),
-        topic&&run('打开对话',()=>jump(topic)))
+      return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+fmtDate(e.time)),el('p','',e.text||tr('等待处理')),
+        topic&&run(tr('打开对话'),()=>jump(topic)))
     }))
-    if(!hits.length)searchOut.append(hint('未找到对话'))
+    if(!hits.length)searchOut.append(hint(tr('未找到对话')))
   }
   async function reload(){
     const token=++rev
@@ -193,45 +232,139 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
       const works=await api<Work[]>('/api/work')
       const active=works.filter(w=>!['done','cancelled'].includes(w.state))
       const s=ctx.state
-      rows=[title('工作概览'),hint(active.length+' 项未完成 · '+s.nodes.filter(m=>m.online).length+' 台在线 · '+s.projects.filter(p=>!p.archived).length+' 个项目'),
-        ...active.map(w=>line(bar(title(w.name),run('查看工作',()=>ctx.navigate(w.project,w.topic,'work'))),hint(projectName(w.project)+' · '+states[w.state]))),
-        title('最近对话'),...s.topics.slice().sort((a,b)=>b.updated-a.updated).filter(t=>!t.archived).slice(0,25)
-          .map(t=>line(bar(title(t.name),run('继续',()=>jump(t))),hint(projectName(t.project)+' · '+at(t.updated))))]
+      rows=[title(tr('工作概览')),hint(tr('{0} 项未完成 · {1} 台在线 · {2} 个项目',active.length,s.nodes.filter(m=>m.online).length,s.projects.filter(p=>!p.archived).length)),
+        ...active.map(w=>line(bar(title(w.name),run(tr('查看工作'),()=>ctx.navigate(w.project,w.topic,'work'))),hint(projectName(w.project)+' · '+stateLabel(w.state)))),
+        title(tr('最近对话')),...s.topics.slice().sort((a,b)=>b.updated-a.updated).filter(t=>!t.archived).slice(0,25)
+          .map(t=>line(bar(title(t.name),run(tr('继续'),()=>jump(t))),hint(projectName(t.project)+' · '+fmtDate(t.updated))))]
     }else if(view==='search'){
       if(!searchMounted&&searchTerm&&searchOut){
         searchMounted=true
         searchTerm.onkeydown=e=>{if(e.key==='Enter')runSearch().catch(ctx.notice)}
-        panel.replaceChildren(title('搜索'),bar(searchTerm,run('搜索',runSearch,true)),searchOut)
+        panel.replaceChildren(title(tr('搜索')),bar(searchTerm,run(tr('搜索'),runSearch,true)),searchOut)
         setTimeout(()=>searchTerm.focus(),10)
       }else if(searchTerm?.value.trim()){
         await runSearch()
       }
       return
     }else if(view==='inbox'){
+      const [hits,propRes,cardRes,handoffs,mailList]=await Promise.all([
+        api<Entry[]>('/api/inbox'),
+        api<{items:ProposalItem[],mail:MailMessage[]}>('/api/proposals?all=1').catch(()=>({items:[] as ProposalItem[],mail:[] as MailMessage[]})),
+        api<{items:ActionCard[]}>('/api/action-cards').catch(()=>({items:[] as ActionCard[]})),
+        api<IncomingHandoff[]>('/api/handoffs').catch(()=>[] as IncomingHandoff[]),
+        api<MailMessage[]>('/api/mail').catch(()=>null),
+      ])
       const out=el('div','stack')
-      const hits=await api<Entry[]>('/api/inbox')
       out.replaceChildren(...hits.map(e=>{
         const topic=ctx.state.topics.find(t=>t.id===e.topic)
-        return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+at(e.time)),el('p','',e.text||'等待处理'),
-          topic&&run('打开对话',()=>jump(topic)))
+        return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+fmtDate(e.time)),el('p','',e.text||tr('等待处理')),
+          topic&&run(tr('打开对话'),()=>jump(topic)))
       }))
-      if(!hits.length)out.append(hint('暂无待处理请求'))
-      rows=[title('收件箱'),out]
-      const {items,mail}=await api('/api/proposals')
-      for(const q of items){
-        const decide=async(decision:string)=>{
-          await api('/api/proposals',{id:q.id,decision})
-          if(decision==='review')ctx.navigate(q.project,undefined,q.page)
-          else await reload()
+      if(!hits.length)out.append(hint(tr('暂无待处理请求')))
+      rows=[title(tr('收件箱')),out]
+
+      const openCards=cardRes.items.filter(c=>c.status==='open'||c.status==='in_progress')
+      if(openCards.length){
+        rows.push(title(tr('安全操作卡')))
+        for(const card of openCards){
+          const scopeLabel=card.project?projectName(card.project):tr('全局')
+          const pill=el('span','status-pill '+(card.status==='in_progress'?'ok':'warn'),card.status==='in_progress'?tr('处理中'):tr('待开始'))
+          const acts=bar()
+          if(card.status==='open'){
+            acts.append(
+              run(tr('开始处理'),async()=>{await api('/api/action-card/start',{id:card.id});await reload()},true),
+              run(tr('取消'),async()=>{await api('/api/action-card/cancel',{id:card.id});await reload()}),
+            )
+          }else{
+            acts.append(
+              run(tr('打开设置页'),()=>ctx.navigate(card.project||ctx.project?.id||'',undefined,cardTab(card.page))),
+              run(tr('标记完成'),()=>{
+                const note=input('',tr('完成回执说明（可选）'))
+                editor(tr('标记完成'),[field(tr('完成回执说明（可选）'),note)],
+                  ()=>api('/api/action-card/complete',{id:card.id,summary:note.value.trim()||undefined}),tr('标记完成'))
+              },true),
+              run(tr('取消'),async()=>{await api('/api/action-card/cancel',{id:card.id});await reload()}),
+            )
+          }
+          rows.push(line(
+            bar(title(scopeLabel+' · '+trLabel(card.kind,card.title)),pill),
+            hint(card.actor+' · '+fmtDate(card.createdAt)+' · '+tr('到期时间 ')+fmtDate(card.expiresAt)),
+            el('p','',card.reason),
+            Object.keys(card.params||{}).length>0&&el('pre','',JSON.stringify(card.params,null,2)),
+            acts,
+          ))
         }
-        rows.push(line(title(projectName(q.project)+' · '+q.title),hint(q.actor+' · '+at(q.at)),el('p','',q.reason),
-          !q.page&&el('pre','',JSON.stringify(q.params,null,2)),
-          bar(run('拒绝',()=>decide('reject')),q.page?run('前往设置',()=>decide('review')):run('确认应用',()=>decide('apply'),true))))
       }
-      if(mail.length)rows.push(title('协作来信'))
-      for(const m of mail)rows.push(line(hint(projectName(m.from)+' → '+projectName(m.to)+' · '+at(m.at)),el('p','',m.text),
-        run('查看项目',()=>ctx.navigate(m.to))))
-    }else rows=[title('此模块还未接入')]
+
+      const pendingProps=propRes.items.filter(q=>q.state==='pending')
+      if(pendingProps.length){
+        rows.push(title(tr('配置提议')))
+        for(const q of pendingProps){
+          const decide=async(decision:string)=>{
+            await api('/api/proposals',{id:q.id,decision})
+            if(decision==='review'&&q.page)ctx.navigate(q.project,undefined,q.page)
+            else await reload()
+          }
+          rows.push(line(title(projectName(q.project)+' · '+trLabel(q.action,q.title)),hint(q.actor+' · '+fmtDate(q.at)),el('p','',q.reason),
+            !q.page&&renderDiff(q.diff,q.params),
+            bar(run(tr('拒绝'),()=>decide('reject')),q.page?run(tr('前往设置'),()=>decide('review')):run(tr('确认应用'),()=>decide('apply'),true))))
+        }
+      }
+
+      const appliedProps=propRes.items.filter(q=>q.state==='applied'&&q.reversible).slice(0,10)
+      if(appliedProps.length){
+        rows.push(title(tr('已应用提议')))
+        for(const q of appliedProps){
+          const propTitle=trLabel(q.action,q.title)
+          rows.push(line(
+            bar(title(projectName(q.project)+' · '+propTitle),el('span','status-pill ok',tr('已完成'))),
+            hint(q.actor+' · '+fmtDate(q.at)),
+            renderDiff(q.diff,q.params),
+            bar(button(tr('回滚变更'),()=>confirmModal(tr('确认回滚配置'),
+              tr('将把「{0}」恢复为应用前的状态。',propTitle),tr('回滚变更'),async()=>{
+                await api('/api/proposal/revert',{id:q.id})
+                ctx.notice(tr('已回滚配置变更'))
+                await reload()
+              }),undefined,'btn')),
+          ))
+        }
+      }
+
+      const pendingHandoffs=handoffs.filter(h=>h.state==='pending')
+      if(pendingHandoffs.length){
+        rows.push(title(tr('外部交接')))
+        for(const h of pendingHandoffs){
+          rows.push(line(
+            bar(title(projectName(h.project)+' · '+h.title),hint(h.from+' · '+fmtDate(h.createdAt))),
+            el('p','',h.summary),
+            bar(
+              run(tr('纳入工作'),async()=>{await api('/api/handoff/attach',{id:h.id});await reload()},true),
+              run(tr('忽略'),async()=>{await api('/api/handoff/dismiss',{id:h.id});await reload()}),
+            ),
+          ))
+        }
+      }
+
+      const mails=mailList??propRes.mail
+      if(mails.length){
+        rows.push(title(tr('协作来信')))
+        for(const m of mails){
+          rows.push(line(
+            hint(projectName(m.from)+' → '+projectName(m.to)+' · '+fmtDate(m.at)),
+            el('p','',m.text),
+            bar(
+              run(tr('查看项目'),()=>ctx.navigate(m.to)),
+              Boolean(m.deliveryId&&m.seal)&&run(tr('回复来信'),()=>{
+                const replyBox=area()
+                editor(tr('回复协作来信'),[field(tr('内容'),replyBox)],
+                  ()=>api('/api/mail/reply',{deliveryId:m.deliveryId,seal:m.seal,project:m.to,text:replyBox.value}),
+                  tr('发送回复'))
+              },true),
+            ),
+          ))
+        }
+      }
+    }else rows=[title(tr('此模块还未接入'))]
     if(!dead&&rev===token)panel.replaceChildren(...rows)
   }
   reload().catch(ctx.notice)

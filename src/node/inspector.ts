@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -29,10 +29,32 @@ function withRuntimeEnv(driver: Installed): InstalledDriver {
   }
 }
 
+const SAFE_DIR_NAME =
+  /^(?!\.{1,2}$)(?!(?:con|prn|aux|nul|lpt\d|com\d)(?:\..*)?$)[^\x00-\x1f\\/:*?"<>|\uFFFD]+$/i
+
+function assertSafeDirName(name: string): string {
+  const cleaned = required(name, '目录名称', 180).trim()
+  ensure(cleaned.length > 0 && !/[ .]$/.test(cleaned) && SAFE_DIR_NAME.test(cleaned), '目录名称无效', 400)
+  return cleaned
+}
+
+async function resolveRegisteredRoots(folders: string[]): Promise<string[]> {
+  const settled = await Promise.all(
+    folders.map(async (folder) => {
+      try {
+        return await realpath(folder)
+      } catch {
+        return null
+      }
+    }),
+  )
+  return settled.filter((r): r is string => r !== null)
+}
+
 async function resolveRegisteredCwd(folders: string[], cwd: string | undefined): Promise<string | undefined> {
   if (!cwd) return undefined
   const target = await realpath(cwd)
-  const roots = await Promise.all(folders.map((folder) => realpath(folder)))
+  const roots = await resolveRegisteredRoots(folders)
   ensure(
     roots.some((root) => inside(root, target)),
     '只能访问已登记工作目录',
@@ -69,6 +91,59 @@ export class Inspector {
     if (op === 'operation') {
       const { execute } = await import('../modules/operations/execute.ts')
       return execute(cfg, arg)
+    }
+
+    if (op === 'control_op') {
+      const { id, action, signal } = JSON.parse(arg) as { id: string; action?: 'cancel' | 'signal'; signal?: string }
+      const { controlOp } = await import('../modules/operations/execute.ts')
+      return controlOp(id, action ?? 'cancel', signal)
+    }
+
+    if (op === 'sync_skills') {
+      const payload = JSON.parse(arg) as {
+        bundles: import('./skills-sync.ts').SkillBundleItem[]
+        opts?: { targetDirs?: string[]; homeProjection?: 'manage' | 'none' }
+      }
+      const { syncSkillsOnNode } = await import('./skills-sync.ts')
+      return syncSkillsOnNode(cfg.data, payload.bundles, payload.opts)
+    }
+
+    if (op === 'rollback_skill') {
+      const payload = JSON.parse(arg) as { slug: string; opts?: { targetDirs?: string[] } }
+      const { rollbackSkillOnNode } = await import('./skills-sync.ts')
+      return rollbackSkillOnNode(cfg.data, payload.slug, payload.opts)
+    }
+
+    if (op === 'create_dir') {
+      const payload = JSON.parse(arg) as { parent?: string; name?: string }
+      const parentRaw = payload.parent || cfg.folders[0]
+      const parentReal = await realpath(required(parentRaw, '父目录'))
+      const roots = await resolveRegisteredRoots(cfg.folders)
+      ensure(roots.some((root) => inside(root, parentReal)), '只能在已登记目录内创建子目录', 403)
+      const name = assertSafeDirName(payload.name ?? '')
+      const target = join(parentReal, name)
+      ensure(inside(parentReal, target), '目录路径越界', 403)
+      const exists = await lstat(target).then(() => true, () => false)
+      ensure(!exists, '同名目录或文件已存在', 409)
+      await mkdir(target)
+      return { path: await realpath(target), name }
+    }
+
+    if (op === 'rename_dir') {
+      const payload = JSON.parse(arg) as { path?: string; newName?: string }
+      const sourceReal = await realpath(required(payload.path, '目标目录'))
+      const roots = await resolveRegisteredRoots(cfg.folders)
+      const root = roots.find((candidate) => inside(candidate, sourceReal))
+      ensure(root, '只能操作已登记目录内的子目录', 403)
+      ensure(!roots.includes(sourceReal), '禁止重命名已登记根目录', 403)
+      ensure((await lstat(sourceReal)).isDirectory(), '仅支持重命名目录', 400)
+      const newName = assertSafeDirName(payload.newName ?? '')
+      const target = join(dirname(sourceReal), newName)
+      ensure(inside(root, target), '目标路径越界', 403)
+      const exists = await lstat(target).then(() => true, () => false)
+      ensure(!exists, '目标名称已存在', 409)
+      await rename(sourceReal, target)
+      return { oldPath: sourceReal, path: await realpath(target), name: newName }
     }
 
     if (op === 'capture' || op === 'activity' || op === 'prepare') {

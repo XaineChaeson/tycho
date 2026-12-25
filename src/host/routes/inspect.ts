@@ -1,4 +1,6 @@
 import { ensure, required } from '../../contracts/errors.ts'
+import * as skills from '../../modules/skills/index.ts'
+import type { SkillBundleItem } from '../../node/skills-sync.ts'
 import type { Route } from '../server.ts'
 
 export const route: Route = async ({ hub, login, store, body, method, url }) => {
@@ -46,6 +48,57 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       store.needMachine(node)
       const drivers = await hub.query(node, 'reprobe_drivers', typeof body.driver === 'string' ? body.driver : '')
       return { node, drivers }
+    }
+    if (pathname === '/api/machines/dir/create') {
+      const node = required(body.node, '机器')
+      store.needMachine(node)
+      return hub.query(node, 'create_dir', JSON.stringify({ parent: body.parent, name: required(body.name, '目录名称') }))
+    }
+    if (pathname === '/api/machines/dir/rename') {
+      const node = required(body.node, '机器')
+      store.needMachine(node)
+      return hub.query(
+        node,
+        'rename_dir',
+        JSON.stringify({ path: required(body.path, '目标目录'), newName: required(body.newName ?? body.name, '新目录名称') }),
+      )
+    }
+    if (pathname === '/api/skills/sync') {
+      const node = required(body.node, '机器')
+      store.needMachine(node)
+      let bundles: SkillBundleItem[]
+      if (Array.isArray(body.bundles)) {
+        bundles = body.bundles as SkillBundleItem[]
+      } else {
+        const granted = skills.catalog(store, node)
+        bundles = await Promise.all(
+          granted.map(async (item) => {
+            const packed = (await skills.bundle(store, node, item.source, item.slug, item.revision)) as any
+            if (Array.isArray(packed.files)) {
+              const files: Record<string, string> = {}
+              for (const f of packed.files) {
+                files[f.name] = Buffer.from(f.data, 'base64').toString('utf8')
+              }
+              return { slug: packed.slug, revision: packed.revision, files }
+            }
+            return { slug: packed.slug, revision: packed.revision, files: packed.files as Record<string, string> }
+          }),
+        )
+      }
+      const opts = {
+        ...(Array.isArray(body.targetDirs) ? { targetDirs: body.targetDirs } : {}),
+        ...(body.homeProjection === 'manage' || body.homeProjection === 'none'
+          ? { homeProjection: body.homeProjection }
+          : {}),
+      }
+      return hub.query(node, 'sync_skills', JSON.stringify({ bundles, opts }))
+    }
+    if (pathname === '/api/skills/rollback') {
+      const node = required(body.node, '机器')
+      store.needMachine(node)
+      const slug = required(body.slug, '技能标识')
+      const opts = Array.isArray(body.targetDirs) ? { targetDirs: body.targetDirs } : undefined
+      return hub.query(node, 'rollback_skill', JSON.stringify({ slug, opts }))
     }
     if (pathname === '/api/revoke') {
       store.removeSession(body.id)

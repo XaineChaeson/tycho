@@ -19,22 +19,22 @@
   <div id="gate">
     <form id="login" class="form" hidden>
       <div class="row"><span class="brand"></span><b class="wordmark">tycho</b></div>
-      <h1>连接工作台</h1>
-      <label class="field">连接密钥<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+      <h1></h1>
+      <label class="field"><span id="login-key-label"></span><input name="password" type="password" autocomplete="current-password" required autofocus></label>
       <p id="login-error" role="alert" hidden></p>
-      <button class="btn primary">连接</button>
+      <button class="btn primary"></button>
     </form>
-    <div id="boot" role="status"><span class="brand"></span> 正在连接…</div>
+    <div id="boot" role="status"><span class="brand"></span><span id="boot-text"></span></div>
   </div>
   <div id="shell" hidden>
     <div id="shade"></div>
-    <aside id="sidebar" aria-label="导航">
+    <aside id="sidebar">
       <div id="mast" class="row"><span class="brand"></span><b class="wordmark grow">tycho</b></div>
-      <nav id="global" aria-label="工作台"></nav>
-      <div id="project-title" class="row"><b class="grow">项目</b></div>
-      <nav id="projects" aria-label="项目"></nav>
+      <nav id="global"></nav>
+      <div id="project-title" class="row"><b class="grow"></b></div>
+      <nav id="projects"></nav>
       <footer>
-        <nav id="tools" aria-label="管理"></nav>
+        <nav id="tools"></nav>
         <div id="prefs" class="row"></div>
         <div id="connection" class="row"></div>
       </footer>
@@ -45,6 +45,6 @@
     </main>
   </div>
   <div id="notices" aria-live="polite" aria-atomic="true"></div>
-  <noscript>请启用 JavaScript 以使用 Tycho。</noscript>
+  <noscript>JavaScript is required / 请启用 JavaScript 以使用 Tycho。</noscript>
 </body>
 </html>

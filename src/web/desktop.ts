@@ -16,20 +16,25 @@ export function desktop(active:()=>boolean,actions:Actions) {
     ['/',tr('键盘快捷键'),show]
   ] as const
   let prompt:Install|undefined
-  const install=button(tr('安装 Tycho'),async()=>{
+  const triggerInstall=async()=>{
     if(!prompt)return
     const pending=prompt
     prompt=undefined
     install.hidden=true
+    installChip.hidden=true
     await pending.prompt().catch(notice)
-  },MonitorDown,'btn')
+  }
+  const install=button(tr('安装 Tycho'),triggerInstall,MonitorDown,'btn')
+  const installChip=tool(tr('安装 Tycho'),MonitorDown,triggerInstall)
   install.hidden=true
+  installChip.hidden=true
   function show(){
     const mod=/Mac/.test(navigator.platform)?'⌘':'Ctrl + '
+    const sendKey=matchMedia('(pointer:coarse)').matches?mod+'Enter':'Enter'
     const row=(label:string,key:string)=>el('div','row',el('span','grow',label),el('kbd','',key))
     const panel=modal(tr('键盘快捷键'),
       ...keys.map(([key,label])=>row(label,mod+key.toUpperCase().replace('SHIFT+','Shift + '))),
-      row(tr('发送消息'),mod+'Enter'),row(tr('换行'),'Shift + Enter'),
+      row(tr('发送消息'),sendKey),row(tr('换行'),'Shift + Enter'),
       el('small','muted',tr('将文件拖到对话，或直接粘贴到输入框。')),install)
     panel.addEventListener('close',()=>install.remove(),{once:true})
   }
@@ -44,14 +49,15 @@ export function desktop(active:()=>boolean,actions:Actions) {
     e.preventDefault()
     prompt=e as Install
     install.hidden=false
+    installChip.hidden=false
   })
-  window.addEventListener('appinstalled',()=>{prompt=undefined;install.hidden=true})
+  window.addEventListener('appinstalled',()=>{prompt=undefined;install.hidden=true;installChip.hidden=true})
   for(const type of ['dragover','drop'] as const)window.addEventListener(type,e=>{
     if(e.dataTransfer?.types.includes('Files'))e.preventDefault()
   })
   if(window.isSecureContext&&'serviceWorker' in navigator)
     navigator.serviceWorker.register('/sw.js',{type:'module',updateViaCache:'none'}).catch(()=>{})
-  return tool(tr('键盘快捷键'),Keyboard,show)
+  return {shortcuts:tool(tr('键盘快捷键'),Keyboard,show),install:installChip}
 }
 
 export function attachFiles(root:HTMLElement,editor:HTMLTextAreaElement,composer:HTMLElement,upload:(files:File[])=>void){
