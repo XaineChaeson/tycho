@@ -1,3 +1,4 @@
+import './modules.css'
 import {BookOpen,Check,CloudSync,FileText,FolderGit2,GitCommitHorizontal,History,Link2,Pencil,Plus,RefreshCw,Search} from 'lucide'
 import {markdown} from '../content.ts'
 
@@ -8,29 +9,6 @@ import type {Page} from '../../modules/wiki/pages.ts'
 
 type Full=Page&{content:string,backlinks:Page[]}
 type Revision={time:string,commit:string,title:string}
-const styles=`
-.wiki-view{max-width:1210px;margin:auto;padding:24px;overflow-wrap:anywhere;min-width:0}
-.wiki-view h2{font-size:16px;min-width:110px}
-.wiki-actions{flex-wrap:wrap}
-.wiki-actions select{width:auto;max-width:210px}
-.wiki-stage:not([hidden]){display:grid;grid-template-columns:minmax(200px,26%) minmax(0,1fr);border-top:1px solid var(--line);min-height:60vh}
-.wiki-nav{border-right:1px solid var(--line);padding:18px 16px 16px 0}
-.wiki-body{padding:18px 0 18px 26px;align-items:stretch}
-.wiki-body>button{align-self:flex-start}
-.wiki-items button{width:100%;display:grid;text-align:left;grid-template-columns:minmax(0,1fr);justify-items:start;gap:3px;padding:11px}
-.wiki-items button>*{max-width:100%}
-.wiki-caption{padding:14px 4px}
-.wiki-empty{text-align:center;align-items:center;max-width:400px;margin:12vh auto}
-.wiki-body table{display:block;max-width:100%;overflow:auto}
-@media(max-width:780px){
-.wiki-view{padding:12px}
-.wiki-stage:not([hidden]){grid-template-columns:100%}
-.wiki-nav{padding-right:0;border:0;border-bottom:1px solid var(--line)}
-.wiki-body{padding-left:0}
-.wiki-items{max-height:27vh;overflow:auto}
-.wiki-actions select{max-width:100%;flex:auto}
-}
-`
 function rendered(body:string) {
   const result=el('article','markdown')
   markdown(result,body)
@@ -38,7 +16,8 @@ function rendered(body:string) {
 }
 
 export function mount(root:HTMLElement,view:string,ctx:Context) {
-  const global=view==='knowledge',projects=ctx.state.projects.filter(p=>!p.archived)
+  const global=view==='knowledge'
+  const getProjects=()=>ctx.state.projects.filter(p=>!p.archived)
   let project=global?'':ctx.project?.id??''
   let selected='',focus='',epoch=0,detail=0
   let vaults:Vault[]=[]
@@ -55,7 +34,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
   archived.onchange=()=>void load()
   nav.append(el('div','row wiki-query',query,tool('搜索',Search,()=>void load())),
     el('div','row wiki-caption',hints,el('label','row',archived,'含废弃')),rows)
-  page.append(el('style','',styles),actions,stage)
+  page.append(actions,stage)
   root.replaceChildren(page)
   query.onkeydown=e=>{if(e.key==='Enter')void load()}
   query.oninput=()=>{if(!query.value)void load()}
@@ -74,7 +53,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
   function configure(current?:Vault) {
     const name=input(current?.name,'项目资料'),remote=input('','可留空，创建主机本地仓库'),branch=input('','自动识别默认分支')
     const box=el('div','stack')
-    const checks=projects.map(p=>{
+    const checks=getProjects().map(p=>{
       const c=input()
       c.type='checkbox';c.checked=current?current.projects.includes(p.id):p.id===project
       box.append(el('label','row',c,p.name))
@@ -111,7 +90,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
     const d=modal(restore?'恢复历史版本':original?'编辑页面':'新建 Markdown 页面',
       field('相对路径',path),field('Markdown 正文和 YAML 文件头',content),field('提交说明',reason),
       el('small','','提交只写入主机上的知识库。连接了远端时，可点「同步」推送。'),save)
-    d.style.width='min(840px,94vw)'
+    d.classList.add('wiki-modal')
     content.focus()
   }
   async function history(p?:Full) {
@@ -131,7 +110,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
             if(gen!==epoch||!dialog.open)return
             const show=modal('版本 '+r.commit.slice(0,9),el('pre','',prev.content),
               p.blob!==prev.blob&&button('恢复为新提交',()=>{show.close();dialog.close();edit(p,prev)},History,'btn'))
-            show.style.width='min(820px,94vw)'
+            show.classList.add('wiki-modal')
           }catch(e){showError(e)}
         }))
         list.append(row)
@@ -202,6 +181,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
       vaults=result.vaults
       if(!vault())selected=vaults[0]?.id??''
       const v=vault()
+      const projects=getProjects()
       const links=projects.filter(p=>v?.projects.includes(p.id))
       if(global&&!links.some(p=>p.id===project))project=links[0]?.id??''
       const chooser=select(vaults.map(v=>[v.id,v.name]),selected)
@@ -229,5 +209,8 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
     }catch(e){if(seq===epoch)actions.replaceChildren(el('p','error',String(e)),button('重新加载',()=>void reload(),RefreshCw))}
   }
   void reload()
-  return ()=>{epoch++;detail++}
+  return {
+    dispose:()=>{epoch++;detail++},
+    update:()=>{if(document.activeElement!==query&&!document.querySelector('dialog[open]'))void reload()}
+  }
 }

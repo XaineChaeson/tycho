@@ -304,41 +304,67 @@ function files(root:HTMLElement,ctx:Context,p:Project) {
     finally{picker.value='';buttonUpload.disabled=false;await reload()}
   }
   void reload()
+  return {update:()=>{void reload()}}
 }
-async function system(root:HTMLElement,ctx:Context) {
-  try {
-    const a=await ctx.api<Admin>('/api/admin')
-    const sessions=el('section','manage-block',el('h2','',tr('已登录的控制台')))
-    for(const s of a.sessions) {
-      const detail=tr('到期时间 ')+new Date(s.expires).toLocaleString(language)
-      const revoke=button(tr('结束登录'),()=>confirmAction(tr('结束登录'),s.device,tr('确认结束'),async()=>{
-        await ctx.api('/api/revoke',{id:s.id})
-        await system(root,ctx)
-      }),undefined,'btn')
-      sessions.append(line(s.device,detail,s.current?el('small','',tr('当前设备')):revoke))
-    }
-    const status:Record<string,string>={pending:tr('等待投递'),unconfirmed:tr('尚未确认送达'),failed:tr('失败'),ack:tr('已送达'),end:tr('已结束'),start:tr('已开始'),completed:tr('已完成')}
-    const receipts=el('details','manage-block',el('summary','',tr('最近投递记录 · ')+a.receipts.length))
-    for(const r of a.receipts){
-      const t=ctx.state.topics.find(x=>x.id===r.topic)
-      receipts.append(line(t?.name||r.topic,new Date(r.at).toLocaleString(language)+' · '+r.id,el('small','',status[r.state]||r.state),
-        t?button(tr('查看'),()=>ctx.navigate(t.project,t.id),undefined,'link'):el('span')))
-    }
-    root.replaceChildren(heading(tr('系统状态'),'Tycho '+a.version+tr(' · 已运行 ')+Math.floor(a.uptime/60)+tr(' 分钟 · ')+a.connectionCount+tr(' 台机器在线')),sessions,receipts)
-  }catch(e){root.replaceChildren(el('p','error',(e as Error).message))}
+function system(root:HTMLElement,ctx:Context) {
+  let revision=0
+  async function load() {
+    const ticket=++revision
+    try {
+      const a=await ctx.api<Admin>('/api/admin')
+      if(ticket!==revision)return
+      const sessions=el('section','manage-block',el('h2','',tr('已登录的控制台')))
+      for(const s of a.sessions) {
+        const detail=tr('到期时间 ')+new Date(s.expires).toLocaleString(language)
+        const revoke=button(tr('结束登录'),()=>confirmAction(tr('结束登录'),s.device,tr('确认结束'),async()=>{
+          await ctx.api('/api/revoke',{id:s.id})
+          await load()
+        }),undefined,'btn')
+        sessions.append(line(s.device,detail,s.current?el('small','',tr('当前设备')):revoke))
+      }
+      const status:Record<string,string>={pending:tr('等待投递'),unconfirmed:tr('尚未确认送达'),failed:tr('失败'),ack:tr('已送达'),end:tr('已结束'),start:tr('已开始'),completed:tr('已完成')}
+      const receipts=el('details','manage-block',el('summary','',tr('最近投递记录 · ')+a.receipts.length))
+      for(const r of a.receipts){
+        const t=ctx.state.topics.find(x=>x.id===r.topic)
+        receipts.append(line(t?.name||r.topic,new Date(r.at).toLocaleString(language)+' · '+r.id,el('small','',status[r.state]||r.state),
+          t?button(tr('查看'),()=>ctx.navigate(t.project,t.id),undefined,'link'):el('span')))
+      }
+      root.replaceChildren(heading(tr('系统状态'),'Tycho '+a.version+tr(' · 已运行 ')+Math.floor(a.uptime/60)+tr(' 分钟 · ')+a.connectionCount+tr(' 台机器在线')),sessions,receipts)
+    }catch(e){if(ticket===revision)root.replaceChildren(el('p','error',(e as Error).message))}
+  }
+  void load()
+  return {
+    dispose:()=>{revision++},
+    update:()=>{if(!document.querySelector('dialog[open]'))void load()}
+  }
 }
 export function mount(root:HTMLElement,view:string,ctx:Context) {
   const content=el('div','manage stack')
   root.replaceChildren(content)
-  let cleanup:(()=>void)|void=undefined
-  if(view==='machines'){machines(content,ctx);cleanup=mountAccounts(content,ctx)}
+  const disposers:(()=>void)[]=[]
+  const updaters:(()=>void)[]=[]
+  if(view==='machines'){
+    const renderMachines=machines(content,ctx)
+    const accounts=mountAccounts(content,ctx)
+    disposers.push(accounts.dispose)
+    updaters.push(renderMachines,accounts.update)
+  }
   if(view==='settings'&&ctx.project)projectSettings(content,ctx,ctx.project)
   if(view==='files'&&ctx.project) {
-    files(content,ctx,ctx.project)
+    const filesHandle=files(content,ctx,ctx.project)
     const transfer=el('section','stack')
     content.append(transfer)
-    cleanup=mountTransfer(transfer,ctx)
+    const transferHandle=mountTransfer(transfer,ctx)
+    disposers.push(transferHandle.dispose)
+    updaters.push(filesHandle.update,transferHandle.update)
   }
-  if(view==='system')void system(content,ctx)
-  return ()=>{cleanup?.();content.remove()}
+  if(view==='system'){
+    const sys=system(content,ctx)
+    disposers.push(sys.dispose)
+    updaters.push(sys.update)
+  }
+  return {
+    dispose:()=>{for(const fn of disposers)fn();content.remove()},
+    update:()=>{for(const fn of updaters)fn()}
+  }
 }

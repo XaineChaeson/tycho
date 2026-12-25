@@ -56,11 +56,13 @@ export function question(ctx:Context,e:Entry) {
   const choices=el('div','row choice-actions')
   const error=el('div','error')
   let sending=false
+  const hasForm=Boolean(detail.questions?.length||Object.keys(detail.requestedSchema?.properties??{}).length)
   for(const option of e.options||[]) {
     const b=button(option.label,async()=>{
       if(sending)return
       try {
-        const needValue=['submit','answer','accept'].includes(option.id)&&(detail.questions||detail.requestedSchema)
+        const isNegative=/^(cancel|deny|decline|reject|abort|dismiss|no|skip)(?:$|[_-])/i.test(option.id)
+        const needValue=hasForm&&!isNegative
         if(needValue&&!form.reportValidity())return
         const value=needValue?read():undefined
         sending=true

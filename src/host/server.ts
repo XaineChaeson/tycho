@@ -2,8 +2,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { Topic } from '../contracts/api.ts'
+import type { Entry, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
+import type { NativeEvent } from '../contracts/native.ts'
 import { MAX_UPLOAD } from '../contracts/protocol.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { AuthManager } from './auth.ts'
@@ -79,6 +80,29 @@ export async function content(req: IncomingMessage, limit: number): Promise<Buff
 export function json(res: ServerResponse, body: unknown): void {
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.end(JSON.stringify(body))
+}
+
+function readPagedEntries(store: Store, topicId: string, after: number, before?: number, limit?: number): Entry[] {
+  const conditions = ['topic_id = ?', 'data_json IS NOT NULL', 'seq > ?']
+  const params: Array<string | number> = [topicId, after]
+  if (before !== undefined) {
+    conditions.push('seq < ?')
+    params.push(before)
+  }
+  const sql = `SELECT seq, topic_id, time, data_json FROM events WHERE ${conditions.join(' AND ')} ORDER BY seq DESC LIMIT ?`
+  params.push(limit ?? 200)
+  const rows = store.stmt(sql).all(...params) as Array<{
+    seq: number
+    topic_id: string
+    time: number
+    data_json: string
+  }>
+  return rows.reverse().map((row) => ({
+    ...(JSON.parse(row.data_json) as NativeEvent),
+    seq: Number(row.seq),
+    time: Number(row.time),
+    topic: String(row.topic_id),
+  }))
 }
 
 export class Host {
@@ -171,7 +195,8 @@ export class Host {
       const path = url.pathname
       const method = req.method || 'GET'
 
-      if (method === 'POST' && !['/api/maintenance', '/api/logout'].includes(path)) {
+      // Allow /api/login, /api/logout, and /api/maintenance during draining/paused so admins are never locked out.
+      if (method === 'POST' && !['/api/maintenance', '/api/logout', '/api/login'].includes(path)) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
         writing = true
         hub.activeWrites++
@@ -263,9 +288,20 @@ export class Host {
         return json(res, hub.state())
       }
       if (!isPost && path === '/api/entries') {
+        const topicId = param('topic')
+        const beforeRaw = url.searchParams.get('before')
+        const limitRaw = url.searchParams.get('limit')
+        if (beforeRaw !== null || limitRaw !== null) {
+          const before = beforeRaw !== null ? Number(beforeRaw) : undefined
+          const limit = limitRaw !== null ? Number(limitRaw) : undefined
+          if (before !== undefined) ensure(Number.isSafeInteger(before) && before > 0, 'before 参数无效')
+          if (limit !== undefined) ensure(Number.isSafeInteger(limit) && limit > 0, 'limit 参数无效')
+          const clamped = limit !== undefined ? Math.min(limit, 1000) : 200
+          return json(res, readPagedEntries(store, topicId, after, before, clamped))
+        }
         return json(
           res,
-          hub.read(after, param('topic')).map((item) => (item.type === 'entry' ? item.entry : null)),
+          hub.read(after, topicId).flatMap((item) => (item.type === 'entry' ? [item.entry] : [])),
         )
       }
 
@@ -275,15 +311,15 @@ export class Host {
         if (path === '/api/topic') return json(res, store.write(() => hub.topic(body)))
         if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
         if (path === '/api/send') return json(res, hub.send(body))
-        if (path === '/api/respond' || path === '/api/cancel') {
+        if (path === '/api/respond') {
+          await hub.answer(required(body.topic), required(body.request), body.choice, body.value)
+          return json(res, { ok: true })
+        }
+        if (path === '/api/cancel') {
           store.write(() => {
             const topic = store.needTopic(required(body.topic))
-            if (path === '/api/respond') {
-              hub.answer(topic.id, required(body.request), body.choice, body.value)
-            } else {
-              ensure(hub.live.has(topic.node), '执行节点离线，无法取消', 409)
-              hub.command(topic, { op: 'cancel' })
-            }
+            ensure(hub.live.has(topic.node), '执行节点离线，无法取消', 409)
+            hub.command(topic, { op: 'cancel' })
           })
           return json(res, { ok: true })
         }

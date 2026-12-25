@@ -159,5 +159,13 @@ export function mount(root:HTMLElement,_view:string,ctx:Context){
     }
   }
   void refresh().catch(e=>ctx.notice(e.message))
-  return ()=>{active=false;qrDialog?.close()}
+  return {
+    dispose:()=>{active=false;qrDialog?.close()},
+    update:()=>{
+      if(!active||qrDialog?.open||document.querySelector('dialog[open]'))return
+      const activeEl=document.activeElement
+      if(activeEl&&page.contains(activeEl)&&['INPUT','TEXTAREA','SELECT'].includes(activeEl.tagName))return
+      void refresh().catch(e=>ctx.notice(e.message))
+    }
+  }
 }

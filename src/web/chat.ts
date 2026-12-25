@@ -5,7 +5,7 @@ import {attachFiles} from './desktop.ts'
 import { Timeline } from './timeline.ts'
 import { button, el, field, icon, input, modal, notice, popover, select, tool } from './ui.ts'
 
-type Draft={text:string,files:FileRef[],pending?:{id:string,topic:string,revision:number,settings:Record<string,string>}}
+type Draft={text:string,files:FileRef[],topic?:string,pending?:{id:string,topic:string,revision:number,settings:Record<string,string>}}
 const rank=['minimal','low','medium','high','xhigh','max','ultra']
 const controlValue=(c:Control,settings:Record<string,string>)=>c.options.find(x=>x.id===(settings[c.id]??c.current))?.label
 function draft(key:string):Draft {
@@ -47,10 +47,13 @@ export class Chat {
   closed=false
   sending=false
   preference?:{node:string,driver:string}
+  createdTopic?:Topic
   detachFiles:()=>void
-  uploading=0
+  uploadQueue:File[]=[]
+  uploadActive=false
   last=0
   queue:Entry[]=[]
+  get uploading(){return this.uploadQueue.length+(this.uploadActive?1:0)}
   constructor(root:HTMLElement,ctx:Context,project:Project,topic?:Topic) {
     this.root=root
     this.ctx=ctx
@@ -125,9 +128,15 @@ export class Chat {
   }
   update() {
     if(this.ctx.project)this.project=this.ctx.project
-    if(this.ctx.topic&&(this.ctx.topic.revision??0)>=(this.topic?.revision??0)) {
-      this.topic=this.ctx.topic
-      this.choices={...this.topic.settings}
+    if(this.ctx.topic) {
+      const nextRev=this.ctx.topic.revision??0
+      const prevRev=this.topic?.revision??0
+      if(!this.topic||nextRev>prevRev) {
+        this.topic=this.ctx.topic
+        this.choices={...this.topic.settings}
+      } else if(nextRev===prevRev) {
+        this.topic=this.ctx.topic
+      }
     }
     this.labels()
     this.observe()
@@ -208,6 +217,7 @@ export class Chat {
     this.resize()
   }
   clear() {
+    this.createdTopic=undefined
     this.data={text:'',files:[]}
     this.editor.value=''
     this.files()
@@ -223,20 +233,29 @@ export class Chat {
     if(this.uploading)this.chips.append(el('small','muted',tr('正在上传…')))
   }
   async upload(files:File[]) {
-    if(this.sending||this.uploading)return
-    if(files.length+this.data.files.length>12){notice(tr('最多添加 12 个附件'));return}
-    this.uploading=files.length
+    if(this.closed||this.sending||!files.length)return
+    if(files.length+this.uploading+this.data.files.length>12){notice(tr('最多添加 12 个附件'));return}
+    this.uploadQueue.push(...files)
     this.files()
     this.resize()
-    for(const file of files) {
-      try {
-        const query=new URLSearchParams({project:this.project.id,name:file.name})
-        const f=await this.ctx.api<FileRef>('/api/upload?'+query,file)
-        if(this.closed)return
-        this.data.files.push(f)
-        this.edit()
-      }catch(e){notice(e)}
-      finally{this.uploading--;this.files();this.resize()}
+    if(this.uploadActive)return
+    this.uploadActive=true
+    try {
+      while(this.uploadQueue.length&&!this.closed) {
+        const file=this.uploadQueue.shift()!
+        try {
+          const query=new URLSearchParams({project:this.project.id,name:file.name})
+          const f=await this.ctx.api<FileRef>('/api/upload?'+query,file)
+          if(this.closed)return
+          this.data.files.push(f)
+          this.edit()
+        }catch(e){notice(e)}
+        finally{this.files();this.resize()}
+      }
+    }finally{
+      this.uploadActive=false
+      this.files()
+      this.resize()
     }
   }
   async send() {
@@ -245,8 +264,10 @@ export class Chat {
     this.editor.readOnly=true
     this.resize()
     const body=this.data
+    let target=this.topic
     try {
-      let target=this.topic
+      if(!target&&this.createdTopic)target=this.ctx.state.topics.find(t=>t.id===this.createdTopic!.id)||this.createdTopic
+      if(!target&&body.topic)target=this.ctx.state.topics.find(t=>t.id===body.topic)
       if(!target&&body.pending)target=this.ctx.state.topics.find(t=>t.id===body.pending?.topic)
       if(!target) {
         const p=this.project
@@ -255,6 +276,10 @@ export class Chat {
         const cwd=p.cwd||node&&node.folders[0]
         if(!node||!driver||!cwd){this.setup();return}
         target=await this.ctx.api<Topic>('/api/topic',{project:p.id,node:node.id,driver,cwd,settings:this.choices})
+        if(this.closed)return
+        this.createdTopic=target
+        body.topic=target.id
+        this.save()
       }
       if(this.closed)return
       const pending=body.pending??={id:crypto.randomUUID(),topic:target.id,revision:target.revision??0,settings:{...this.choices}}
@@ -274,6 +299,9 @@ export class Chat {
         delete this.data.pending
         this.save()
         await this.ctx.refresh().catch(notice)
+        if(!this.closed&&!this.topic&&target) {
+          this.createdTopic=this.ctx.state.topics.find(t=>t.id===target!.id)||target
+        }
       }
       if(!this.closed)this.help.replaceChildren(el('span','error',(e as Error).message),button(tr('重新选择执行环境'),()=>this.setup(),undefined,'link'))
     }finally{

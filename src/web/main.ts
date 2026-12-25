@@ -1,7 +1,7 @@
 import {tr,language} from './i18n.ts'
-import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
+import { Activity, BookOpen, CalendarClock, ChevronDown, ChevronRight, Cpu, Ellipsis, History, Inbox, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide'
 import type { Context, Entry, Project, State, Topic } from '../contracts/api.ts'
-import { mount } from './modules/index.ts'
+import { mount, type ModuleHandle } from './modules/index.ts'
 import {desktop} from './desktop.ts'
 import { Chat } from './chat.ts'
 import { button, el, field, get, icon, input, modal, notice, popover, select, tool } from './ui.ts'
@@ -10,8 +10,9 @@ const projectTabs = {chat:tr('对话'),work:tr('工作'),schedule:tr('定时'),f
 const globalTabs = {overview:tr('工作概览'),inbox:tr('收件箱'),schedules:tr('定时'),knowledge:tr('知识与技能'),machines:tr('账号与机器'),connections:tr('外部连接'),system:tr('系统'),search:tr('搜索')}
 const gate=get('gate'), shell=get('shell'), login=get<HTMLFormElement>('login'), view=get('view')
 const media=matchMedia('(max-width:820px)')
-let epoch=0, stream:EventSource|undefined, chat:Chat|undefined, dispose:(()=>void)|undefined
-let generation=0, current='', section='', active=false
+let epoch=0, stream:EventSource|undefined, chat:Chat|undefined, activeModule:ModuleHandle|undefined
+let generation=0, current='', section='', currentLabel='', active=false, streamOnline=false, sseReconnecting=false
+let reconnectTimer=0, reloadTimer=0, backoff=1000
 const ctx:Context={state:{nodes:[],topics:[],projects:[],seq:0},api,refresh,navigate,notice}
 const visible=()=>ctx.state.projects.filter(p=>!p.archived).sort((a,b)=>(a.order??0)-(b.order??0))
 const threads=(p:string)=>ctx.state.topics.filter(t=>t.project===p&&!t.archived).sort((a,b)=>b.updated-a.updated)
@@ -21,12 +22,17 @@ const setPref=(key:string,value:string)=>localStorage.setItem('tycho.'+key,value
 function disconnect(text='') {
   epoch++
   active=false
+  streamOnline=false
+  sseReconnecting=false
+  clearTimeout(reconnectTimer);reconnectTimer=0
+  clearTimeout(reloadTimer);reloadTimer=0
+  backoff=1000
   stream?.close()
   stream=undefined
-  dispose?.()
+  activeModule?.dispose()
   chat?.destroy()
   chat=undefined
-  dispose=undefined
+  activeModule=undefined
   current=''
   ctx.project=ctx.topic=undefined
   ctx.state={nodes:[],topics:[],projects:[],seq:0}
@@ -62,6 +68,78 @@ async function refresh() {
   ctx.state=state
   if(active) route()
 }
+function scheduleReload(source:EventSource) {
+  if(reloadTimer)return
+  reloadTimer=window.setTimeout(()=>{
+    reloadTimer=0
+    if(source===stream&&active)refresh().catch(err=>{if(streamOnline)notice(err)})
+  },120)
+}
+function scheduleReconnect(gen:number) {
+  if(reconnectTimer||!active||epoch!==gen)return
+  const wait=backoff
+  backoff=Math.min(15000,backoff*2)
+  reconnectTimer=window.setTimeout(async()=>{
+    reconnectTimer=0
+    if(!active||epoch!==gen)return
+    try {
+      await refresh()
+      if(!active||epoch!==gen)return
+      backoff=1000
+      openStream(true)
+      chat?.sync()
+      chat?.observe(true)
+    } catch {
+      if(!active||epoch!==gen)return
+      streamOnline=false
+      connection(false)
+      if(currentLabel)topbar(currentLabel)
+      scheduleReconnect(gen)
+    }
+  },wait)
+}
+function openStream(recovered=false) {
+  const gen=epoch
+  stream?.close()
+  clearTimeout(reconnectTimer);reconnectTimer=0
+  const source=stream=new EventSource('/api/stream?after='+ctx.state.seq)
+  let reconnecting=recovered
+  source.onopen=()=>{
+    if(stream!==source||!active)return
+    streamOnline=true
+    sseReconnecting=false
+    backoff=1000
+    connection(true)
+    if(currentLabel)topbar(currentLabel)
+    if(reconnecting){scheduleReload(source);chat?.sync();chat?.observe(true)}
+    reconnecting=false
+  }
+  source.onerror=()=>{
+    if(stream!==source||!active)return
+    streamOnline=false
+    sseReconnecting=true
+    connection(false)
+    if(currentLabel)topbar(currentLabel)
+    reconnecting=true
+    if(source.readyState===EventSource.CLOSED) {
+      source.close()
+      if(stream===source)stream=undefined
+      scheduleReconnect(gen)
+    }
+  }
+  source.onmessage=e=>{
+    if(stream!==source||!active)return
+    const message=JSON.parse(e.data) as {type:'entry',entry:Entry}|{type:'state',seq:number}
+    if(message.type==='state') scheduleReload(source)
+    else {
+      const {entry}=message
+      chat?.receive(entry)
+      const target=ctx.state.topics.find(t=>t.id===entry.topic)
+      if(target) {target.updated=entry.time;if(entry.thread)target.thread=entry.thread}
+      if(!target||['thread','end','request','resolved'].includes(entry.type))scheduleReload(source)
+    }
+  }
+}
 async function connect() {
   await refresh()
   active=true
@@ -69,42 +147,7 @@ async function connect() {
   shell.hidden=false
   if (!location.hash && getPref('route')) history.replaceState(null,'',getPref('route')!)
   route()
-  const source=stream=new EventSource('/api/stream?after='+ctx.state.seq)
-  let reconnecting=false
-  let timer=0
-  function reload(){
-    if(timer)return
-    timer=window.setTimeout(()=>{
-      timer=0
-      if(source===stream)refresh().catch(notice)
-    },120)
-  }
-  source.onopen=()=>{
-    if(stream!==source)return
-    connection(true)
-    if(reconnecting){reload();chat?.sync();chat?.observe(true)}
-    reconnecting=false
-  }
-  source.onerror=()=>{
-    if(stream!==source)return
-    connection(false)
-    reconnecting=true
-    if(source.readyState===EventSource.CLOSED) {
-      window.setTimeout(()=>{ if(source===stream) connect().catch(e=>{ if(active)disconnect(e.message) }) },1600)
-    } else reload()
-  }
-  source.onmessage=e=>{
-    if(stream!==source)return
-    const message=JSON.parse(e.data) as {type:'entry',entry:Entry}|{type:'state',seq:number}
-    if(message.type==='state') reload()
-    else {
-      const {entry}=message
-      chat?.receive(entry)
-      const target=ctx.state.topics.find(t=>t.id===entry.topic)
-      if(target) {target.updated=entry.time;if(entry.thread)target.thread=entry.thread}
-      if(!target||['thread','end','request','resolved'].includes(entry.type))reload()
-    }
-  }
+  openStream(false)
 }
 login.onsubmit=async e=>{
   e.preventDefault()
@@ -119,8 +162,9 @@ login.onsubmit=async e=>{
 }
 
 function navigate(project:string,topic?:string,tab='chat') {
-  const args=new URLSearchParams({p:project,v:tab})
-  if(topic)args.set('t',topic)
+  const args=Object.hasOwn(globalTabs,tab)
+    ? new URLSearchParams({v:tab})
+    : new URLSearchParams({p:project,v:tab,...(topic&&tab==='chat'?{t:topic}:{})})
   const hash='#'+args
   if(hash===location.hash) route()
   else location.hash=hash
@@ -129,29 +173,43 @@ function navigate(project:string,topic?:string,tab='chat') {
 function route() {
   if(!active)return
   const args=new URLSearchParams(location.hash.slice(1))
+  section=args.get('v')||'chat'
+  if(!Object.hasOwn(projectTabs,section)&&!Object.hasOwn(globalTabs,section))section='chat'
+  const isGlobal=Object.hasOwn(globalTabs,section)
   const projects=visible()
-  const preferred=args.get('p')||new URLSearchParams(getPref('route')?.slice(1)).get('p')
+  const preferred=args.get('p')||getPref('project')||new URLSearchParams(getPref('route')?.slice(1)).get('p')
   const p=ctx.project=projects.find(x=>x.id===preferred)||projects[0]
   const topicId=args.get('t')
   const topics=p?threads(p.id):[]
   const t=ctx.topic=topicId==='new'?undefined:topics.find(x=>x.id===topicId)||topics.find(x=>x.id===getPref('topic.'+p?.id))||topics[0]
-  section=args.get('v')||'chat'
-  if(!Object.hasOwn(projectTabs,section)&&!Object.hasOwn(globalTabs,section))section='chat'
-  const label=(projectTabs as Record<string,string>)[section]||(globalTabs as Record<string,string>)[section]
-  const key=JSON.stringify([section,p?.id,t?.id])
-  if(p){
-    const canonical='#'+new URLSearchParams({p:p.id,v:section,t:t?.id||'new'})
+  const label=currentLabel=(projectTabs as Record<string,string>)[section]||(globalTabs as Record<string,string>)[section]
+  const key=isGlobal
+    ? JSON.stringify([section])
+    : section==='chat'
+      ? JSON.stringify([section,p?.id,t?.id])
+      : JSON.stringify([section,p?.id])
+  if(isGlobal) {
+    const canonical='#'+new URLSearchParams({v:section})
     if(location.hash!==canonical)history.replaceState(null,'',canonical)
     setPref('route',canonical)
+  } else if(p) {
+    const canonical='#'+new URLSearchParams(section==='chat'?{p:p.id,v:section,t:t?.id||'new'}:{p:p.id,v:section})
+    if(location.hash!==canonical)history.replaceState(null,'',canonical)
+    setPref('route',canonical)
+    setPref('project',p.id)
   }
   if(p&&t)setPref('topic.'+p.id,t.id)
-  document.title=[p?.name,label,'tycho'].filter(Boolean).join(' · ')
+  document.title=(isGlobal?[label,'tycho']:[p?.name,label,'tycho']).filter(Boolean).join(' · ')
   sidebar()
   topbar(label)
-  if(current===key){chat?.update();return}
+  if(current===key){
+    chat?.update()
+    activeModule?.update?.()
+    return
+  }
   current=key
-  dispose?.()
-  dispose=undefined
+  activeModule?.dispose()
+  activeModule=undefined
   chat?.destroy()
   chat=undefined
   view.replaceChildren()
@@ -163,7 +221,7 @@ function route() {
   } else {
     const host=el('div','module')
     view.append(host)
-    dispose=mount(host,section,ctx)
+    activeModule=mount(host,section,ctx)
   }
 }
 function toggleSidebar(open:boolean) {
@@ -283,20 +341,33 @@ function projectRow(p:Project) {
   }
   return row
 }
+function toggleDesktopSidebar() {
+  document.body.classList.toggle('hide-side')
+  if(currentLabel)topbar(currentLabel)
+}
 function topbar(label:string) {
   const top=get('top')
   const p=ctx.project
+  const hidden=document.body.classList.contains('hide-side')
   const menu=tool(tr('打开导航'),Menu,()=>{toggleSidebar(true);get('sidebar').querySelector('button')?.focus()},'mobile')
-  if(!p||!Object.hasOwn(projectTabs,section)) { top.replaceChildren(menu,el('b','page-title',label));return }
+  const reopen=hidden?tool(tr('展开侧栏'),PanelLeftOpen,toggleDesktopSidebar,'desktop'):null
+  const collapse=!hidden?tool(tr('收起侧栏'),PanelLeftClose,toggleDesktopSidebar,'desktop'):null
+  const reconnecting=sseReconnecting&&active?el('span','reconnect-badge',el('span','dot'),tr('正在重连…')):null
+  if(!p||!Object.hasOwn(projectTabs,section)) {
+    top.replaceChildren(...[menu,reopen,el('b','page-title',label),el('span','grow'),reconnecting,collapse].filter((x):x is HTMLElement=>Boolean(x)))
+    return
+  }
   const root=visible().find(x=>x.id===p.parent)||p
   const tabs=el('nav','tabs',...Object.entries(projectTabs).map(([k,n])=>button(n,()=>jump(k),undefined,k===section?'on':'')))
   const children=visible().filter(x=>x.parent===root.id)
   if(children.length)tabs.append(el('span','divider'),...[root,...children].map(q=>button(q===root?tr('主项目'):q.name,()=>navigate(q.id,undefined,section),undefined,'subtab'+(q===p?' on':''))))
   const actions=el('div','row actions')
+  if(reconnecting)actions.append(reconnecting)
   if(section==='chat') {
-    actions.append(button(tr('新建'),()=>newChat(p),SquarePen,'new-chat'),tool(tr('对话历史'),History,()=>historyDialog(p)),tool(tr('收起侧栏'),PanelLeftClose,()=>document.body.classList.toggle('hide-side'),'desktop'))
+    actions.append(button(tr('新建'),()=>newChat(p),SquarePen,'new-chat'),tool(tr('对话历史'),History,()=>historyDialog(p)))
   }
-  top.replaceChildren(menu,el('div','row page-title',badge(p),el('b','clip',p.name)),tabs,actions)
+  if(collapse)actions.append(collapse)
+  top.replaceChildren(...[menu,reopen,el('div','row page-title',badge(p),el('b','clip',p.name)),tabs,actions].filter((x):x is HTMLElement=>Boolean(x)))
   tabs.querySelector('.on')?.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 function historyDialog(p:Project) {
@@ -363,7 +434,7 @@ const shortcuts=desktop(()=>active,{
   search:()=>jump('search'),
   newChat:()=>ctx.project&&newChat(ctx.project),
   history:()=>ctx.project&&historyDialog(ctx.project),
-  sidebar:()=>media.matches?toggleSidebar(!document.body.classList.contains('nav-open')):document.body.classList.toggle('hide-side'),
+  sidebar:()=>media.matches?toggleSidebar(!document.body.classList.contains('nav-open')):toggleDesktopSidebar(),
   upload:()=>chat?.attach.click(),
   focus:()=>chat?.editor.focus()
 })

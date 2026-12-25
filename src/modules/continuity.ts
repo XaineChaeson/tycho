@@ -30,10 +30,8 @@ export const route: Route = ({ method, url, store }) => {
   }
 
   for (const entry of store.listRecentTopicMessages(source.id, 10)) {
-    const detail = entry.detail as { legacy?: boolean } | undefined
-    if (!detail?.legacy) {
-      text.push(`${entry.type === 'answer' ? '原回复' : '原消息'} · ${entry.text}`)
-    }
+    if (!entry.text?.trim()) continue
+    text.push(`${entry.type === 'answer' ? '原回复' : '原消息'} · ${entry.text}`)
   }
 
   return { text: text.join('\n\n'), source: source.id }

@@ -8,7 +8,7 @@ function literal(text:string) {
   n.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto;direction:ltr;unicode-bidi:plaintext'
   return n
 }
-export function mountOperations(root:HTMLElement,ctx:Context):()=>void {
+export function mountOperations(root:HTMLElement,ctx:Context) {
   const box=el('section','stack')
   root.append(box)
   let closed=false,dialog:HTMLDialogElement|undefined
@@ -58,5 +58,8 @@ export function mountOperations(root:HTMLElement,ctx:Context):()=>void {
     }catch(e){if(!closed)box.replaceChildren(el('p','error',(e as Error).message),button('重试',load))}
   }
   void load()
-  return ()=>{closed=true;dialog?.close();box.remove()}
+  return {
+    dispose:()=>{closed=true;dialog?.close();box.remove()},
+    update:()=>{if(!closed&&!dialog?.open)void load()}
+  }
 }

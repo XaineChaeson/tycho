@@ -10,8 +10,16 @@ const message=(reason:unknown)=>reason instanceof Error?reason.message:String(re
 const change=(v:string)=>state[v]??v
 function confirm(ctx:Context,source:Topic,capture:Capture) {
   const {id,manifest:m}=capture
-  const target=ctx.state.nodes.filter(n=>n.online&&n.folders.length&&n.drivers.length)
-  const node=select(target.map(n=>[n.id,n.name]),target.find(n=>n.id!==source.node)?.id)
+  const project=ctx.state.projects.find(p=>p.id===source.project)
+  const parent=project?.parent?ctx.state.projects.find(p=>p.id===project.parent):undefined
+  const target=ctx.state.nodes.filter(n=>
+    n.online&&
+    n.id!==source.node&&
+    n.folders.length>0&&
+    n.drivers.length>0&&
+    [project,parent].every(scope=>!scope?.machines?.length||scope.machines.includes(n.id))
+  )
+  const node=select(target.map(n=>[n.id,n.name]),target[0]?.id)
   const config=el('div','stack')
   let cwd:HTMLSelectElement,driver:HTMLSelectElement
   const reload=()=>{
@@ -52,22 +60,31 @@ function confirm(ctx:Context,source:Topic,capture:Capture) {
 }
 
 export function mountTransfer(root:HTMLElement,ctx:Context) {
-  const topics=ctx.state.topics.filter(t=>!t.archived&&t.project===ctx.project?.id)
+  const getTopics=()=>ctx.state.topics.filter(t=>!t.archived&&t.project===ctx.project?.id)
   const panel=el('section','stack')
   root.append(panel)
   let version=0,dialog:HTMLDialogElement|undefined
-  const selectTopic=select(topics.map(t=>[t.id,t.name+' · '+t.cwd]),ctx.topic?.id)
+  const selectTopic=select([],ctx.topic?.id)
   selectTopic.setAttribute('aria-label','查看改动的话题')
+  const emptyNote=el('small','','项目话题绑定 Git 仓库后，可查看改动并传送独立副本。')
   const body=el('div','stack')
   const refresh=button('查看改动',()=>void load(),RefreshCw,'btn')
-  refresh.disabled=!topics.length
-  panel.append(el('div','row',icon(FolderGit2),el('h3','grow','Git 工作区'),refresh))
-  if(!topics.length)panel.append(el('small','','项目话题绑定 Git 仓库后，可查看改动并传送独立副本。'))
-  else panel.append(selectTopic,body)
+  panel.append(el('div','row',icon(FolderGit2),el('h3','grow','Git 工作区'),refresh),emptyNote,selectTopic,body)
+  function syncTopics() {
+    const topics=getTopics()
+    const current=selectTopic.value||ctx.topic?.id||topics[0]?.id
+    selectTopic.replaceChildren(...topics.map(t=>new Option(t.name+' · '+t.cwd,t.id,false,t.id===current)))
+    refresh.disabled=!topics.length
+    emptyNote.hidden=topics.length>0
+    selectTopic.hidden=!topics.length
+    if(!topics.length)body.replaceChildren()
+  }
+  syncTopics()
   selectTopic.onchange=()=>{version++;body.replaceChildren();refresh.disabled=false}
   async function load(){
     const current=++version
-    const topic=topics.find(t=>t.id===selectTopic.value)!
+    const topic=getTopics().find(t=>t.id===selectTopic.value)
+    if(!topic)return
     refresh.disabled=true
     body.replaceChildren(el('small','','正在读取执行机上的 Git 状态…'))
     try{
@@ -108,5 +125,8 @@ export function mountTransfer(root:HTMLElement,ctx:Context) {
     }catch(e){if(current===version)body.replaceChildren(el('p','error',message(e)))}
     finally{if(current===version)refresh.disabled=false}
   }
-  return ()=>{version++;dialog?.close();panel.remove()}
+  return {
+    dispose:()=>{version++;dialog?.close();panel.remove()},
+    update:syncTopics
+  }
 }

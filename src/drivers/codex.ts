@@ -146,8 +146,10 @@ export const open:Open=async(cfg,emit)=>{
     }
   }
   const begin=()=>connect(cfg,receive,reason=>{
+    const activeTurn=stream.active, activeId=stream.id
     shutdown()
-    emit({type:'error',text:reason.message,id:stream.id,turn:stream.active})
+    stream.clearActivity()
+    emit({type:'error',state:'fatal',text:reason.message,id:activeId,turn:activeTurn,detail:{fatal:true,closed:true}})
   })
   client=await begin()
   const call=(method:string,params:Row)=>client.call(method,params)
@@ -268,6 +270,7 @@ export const open:Open=async(cfg,emit)=>{
     return ok
   }
   async function prepare(input:Input){
+    if(closed)throw Error('Codex 进程已退出')
     if(!direct(input))return true
     let ok=false
     await serialize(async()=>{
@@ -282,6 +285,7 @@ export const open:Open=async(cfg,emit)=>{
   }
   async function send(input:Input){
     signal.throwIfAborted()
+    if(closed)throw Error('Codex 进程已退出')
     const {id,text}=input
     const ack=(state:string,turn?:string)=>stream.post({type:'ack',id,state,turn,key:'ack/'+id})
     if(!owner)await inspect()

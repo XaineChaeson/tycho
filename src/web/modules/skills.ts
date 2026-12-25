@@ -3,7 +3,7 @@ import type {Context} from '../../contracts/api.ts'
 import type {Registry,Source,Skill,Grant} from '../../modules/skills/index.ts'
 import {button,el,field,input,modal,notice,tool} from '../ui.ts'
 
-export function mountSkills(root:HTMLElement,ctx:Context):()=>void {
+export function mountSkills(root:HTMLElement,ctx:Context) {
   const list=el('div','stack')
   const add=button('登记技能源',()=>register(),Plus,'btn')
   const panel=el('section','module-page stack',
@@ -79,5 +79,8 @@ export function mountSkills(root:HTMLElement,ctx:Context):()=>void {
     }
   }
   void refresh()
-  return ()=>{revision++;panel.remove()}
+  return {
+    dispose:()=>{revision++;panel.remove()},
+    update:()=>{if(!document.querySelector('dialog[open]'))void refresh()}
+  }
 }

@@ -47,8 +47,10 @@ export function select(values:[string,string][], current?:string) {
   return n
 }
 export function notice(value:unknown) {
+  const host=get('notices')
   const n=el('div','toast',value instanceof Error ? value.message : String(value))
-  get('notices').replaceChildren(n)
+  host.append(n)
+  while(host.children.length>5)host.firstElementChild?.remove()
   setTimeout(()=>n.remove(),5000)
 }
 export function modal(title:string, ...content:Child[]) {

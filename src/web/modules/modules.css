@@ -7,3 +7,25 @@
 .module-page .record details>.record{margin-left:16px}
 .module-page .wrap{flex-wrap:wrap}
 .module-page input{min-width:0;flex:1}
+.wiki-view{max-width:1210px;margin:auto;padding:24px;overflow-wrap:anywhere;min-width:0}
+.wiki-view h2{font-size:16px;min-width:110px}
+.wiki-actions{flex-wrap:wrap}
+.wiki-actions select{width:auto;max-width:210px}
+.wiki-stage:not([hidden]){display:grid;grid-template-columns:minmax(200px,26%) minmax(0,1fr);border-top:1px solid var(--line);min-height:60vh}
+.wiki-nav{border-right:1px solid var(--line);padding:18px 16px 16px 0}
+.wiki-body{padding:18px 0 18px 26px;align-items:stretch}
+.wiki-body>button{align-self:flex-start}
+.wiki-items button{width:100%;display:grid;text-align:left;grid-template-columns:minmax(0,1fr);justify-items:start;gap:3px;padding:11px}
+.wiki-items button>*{max-width:100%}
+.wiki-caption{padding:14px 4px}
+.wiki-empty{text-align:center;align-items:center;max-width:400px;margin:12vh auto}
+.wiki-body table{display:block;max-width:100%;overflow:auto}
+.wiki-modal{width:min(840px,94vw)}
+@media(max-width:780px){
+  .wiki-view{padding:12px}
+  .wiki-stage:not([hidden]){grid-template-columns:100%}
+  .wiki-nav{padding-right:0;border:0;border-bottom:1px solid var(--line)}
+  .wiki-body{padding-left:0}
+  .wiki-items{max-height:27vh;overflow:auto}
+  .wiki-actions select{max-width:100%;flex:auto}
+}

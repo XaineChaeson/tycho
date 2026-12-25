@@ -10,7 +10,31 @@ function elapsed(a:number,b:number) {
   const seconds=Math.max(0,Math.round((b-a)/1000))
   return seconds>=60?Math.floor(seconds/60)+'m '+seconds%60+'s':seconds+'s'
 }
-type Row = {node:HTMLElement, text:string, time:number, answer:HTMLElement, details:HTMLDetailsElement, title:HTMLElement, process:HTMLElement, actions:HTMLElement, final:boolean, busy:boolean, pending:number, count:number}
+type EntryDetail = {
+  files?: FileRef[]
+  legacy?: boolean
+  legacyId?: string
+  completed?: boolean
+  unconfirmed?: boolean
+  durationMs?: number
+}
+type Row = {
+  node: HTMLElement
+  segments: string[]
+  draft: string
+  text: string
+  renderedText: string
+  time: number
+  answer: HTMLElement
+  details: HTMLDetailsElement
+  title: HTMLElement
+  process: HTMLElement
+  actions: HTMLElement
+  final: boolean
+  busy: boolean
+  pending: number
+  count: number
+}
 type ChatActions={
   controls:(controls:Control[])=>void,
   draft:(text:string,files?:FileRef[])=>void,
@@ -62,7 +86,8 @@ export class Timeline {
   }
   user(e:Entry) {
     const receipt=el('small','receipt')
-    const files=(e.detail as {files?:FileRef[]})?.files||[]
+    const detail=e.detail as EntryDetail|undefined
+    const files=detail?.files||[]
     const node=el('article','user',
       files.length?el('div','attachments',...files.map(documentLink)):null,
       e.text&&el('div','bubble',e.text),
@@ -70,13 +95,17 @@ export class Timeline {
         tool(tr('引用'),Quote,()=>this.actions.draft('> '+(e.text||'').replaceAll('\n','\n> ')+'\n\n')),
         copyButton(()=>e.text||''),el('time','',clock(e.time))))
     if(e.id)this.messages.set(e.id,receipt)
-    if(e.state==='pending')this.receipt(e)
+    if(detail?.unconfirmed||['pending','queued','unconfirmed','failed','error','processing','unverified'].includes(e.state??'')) {
+      this.receipt(detail?.unconfirmed?{...e,state:'unconfirmed'}:e)
+    }
     this.log.append(node)
   }
   receipt(e:Entry) {
     const n=e.id&&this.messages.get(e.id)
     if(!n)return
-    const state=e.type==='status'||e.type==='user'?e.state:e.type
+    const detail=e.detail as EntryDetail|undefined
+    const rawState=detail?.unconfirmed?'unconfirmed':(e.type==='status'||e.type==='user'?e.state:e.type)
+    const state=rawState==='processing'||rawState==='unverified'?'unconfirmed':rawState
     n.classList.remove('error','warning')
     if(state==='unconfirmed'||state==='failed'||state==='error') {
       n.classList.add(state==='unconfirmed'?'warning':'error')
@@ -97,26 +126,59 @@ export class Timeline {
     const answer=el('div','markdown')
     const actions=el('div','row reply-actions')
     const node=el('article','turn',details,answer,actions)
-    row={node,text:'',time:e.time,details,title,process,answer,actions,final:false,busy:false,pending:0,count:0}
+    row={node,segments:[],draft:'',text:'',renderedText:'',time:e.time,details,title,process,answer,actions,final:false,busy:false,pending:0,count:0}
     this.turns.set(key,row)
     this.current=key
     this.log.append(node)
     return row
   }
+  populateActions(row:Row,time:number,badge?:{cls:string,text:string}) {
+    const items:Node[]=[]
+    if(row.text) {
+      items.push(
+        copyButton(()=>row.text),
+        tool(tr('引用'),Quote,()=>this.actions.draft('> '+row.text.replaceAll('\n','\n> ')+'\n\n')),
+        el('time','',clock(time)),
+      )
+    }
+    if(badge)items.push(el('span',badge.cls,badge.text))
+    row.actions.replaceChildren(...items)
+  }
+  markUnconfirmed(row:Row,time:number) {
+    row.busy=false
+    row.node.classList.remove('running')
+    row.details.open=true
+    row.details.hidden=false
+    row.title.textContent=tr('尚未确认送达')
+    this.renderText(row)
+    this.populateActions(row,time,{cls:'warning',text:tr('尚未确认送达')})
+    if(this.turns.get(this.current)===row)this.current=''
+    this.actions.active([...this.turns.values()].some(x=>x.busy))
+  }
   renderText(row:Row) {
     if(row.pending)cancelAnimationFrame(row.pending)
     row.pending=0
+    if(row.text===row.renderedText)return
+    row.renderedText=row.text
     markdown(row.answer,row.text)
   }
   flush() {
     for(const row of this.turns.values())if(row.pending)this.renderText(row)
   }
   push(e:Entry) {
+    const detail=e.detail as EntryDetail|undefined
     if(e.type==='controls') {this.actions.controls(e.controls||[]);return}
     if(e.type==='thread')return
     if(e.type==='user'){this.user(e);return}
     if(['ack','status','start','end','error'].includes(e.type))this.receipt(e)
     if(e.type==='ack'||e.type==='status'){
+      if(e.type==='status'&&(e.state==='unconfirmed'||detail?.unconfirmed)) {
+        const existing=this.turns.get(e.turn||e.id||'')
+        if(existing)this.markUnconfirmed(existing,e.time)
+        const noteText=e.text||(!e.id||!this.messages.has(e.id)?tr('尚未确认送达，可继续发送'):'')
+        if(noteText)this.log.append(el('div','warning status-note',noteText))
+        return
+      }
       if(e.text && (e.type==='status'||!e.id||!this.messages.has(e.id)))this.log.append(el('div',e.state==='failed'?'error status-note':'status-note',e.text))
       return
     }
@@ -147,24 +209,74 @@ export class Timeline {
       if(e.detail) item.append(el('details','step-extra',el('summary','',tr('查看详情')),el('pre','',JSON.stringify(e.detail,null,2))))
       row.process.append(item)
       row.count++
+      if(detail?.unconfirmed||e.state==='unconfirmed') {
+        this.markUnconfirmed(row,e.time)
+      } else if(detail?.legacy&&detail.completed&&!row.busy) {
+        row.title.textContent=tr('已完成')
+      }
     } else if(e.type==='delta'||e.type==='answer') {
-      row.final=e.type==='answer'&&!!e.text?.trim()
-      row.text=e.type==='answer'?e.text||'':row.text+(e.text||'')
+      if(e.type==='delta') {
+        row.draft+=e.text||''
+        row.text=[...row.segments,row.draft].filter(Boolean).join('\n\n')
+      } else {
+        const incoming=e.text||''
+        const prevCommitted=row.segments.join('\n\n')
+        if(incoming) {
+          if(prevCommitted&&(incoming===prevCommitted||incoming.startsWith(prevCommitted+'\n\n')||incoming.startsWith(prevCommitted+'\n'))) {
+            row.segments=[incoming]
+          } else {
+            row.segments.push(incoming)
+          }
+        }
+        row.draft=''
+        row.text=row.segments.join('\n\n')
+        row.final=row.segments.some(s=>Boolean(s.trim()))
+      }
+      if(e.type==='answer'&&(detail?.unconfirmed||e.state==='unconfirmed')) {
+        this.markUnconfirmed(row,e.time)
+        return
+      }
+      if(e.type==='answer'&&(detail?.completed||(detail?.legacy&&!row.busy))) {
+        row.busy=false
+        row.node.classList.remove('running')
+        row.details.open=!row.final
+        row.details.hidden=!row.count
+        row.title.textContent=tr('已完成')
+        this.renderText(row)
+        this.populateActions(row,e.time)
+        if(this.turns.get(this.current)===row)this.current=''
+        this.actions.active([...this.turns.values()].some(x=>x.busy))
+        return
+      }
       if(!row.pending)row.pending=requestAnimationFrame(()=>this.renderText(row))
     } else if(e.type==='end') {
       row.busy=false
       row.node.classList.remove('running')
-      row.details.open=!(row.final&&e.state==='completed')
-      row.details.hidden=!row.count
-      const ms=(e.detail as {durationMs?:number})?.durationMs
-      row.title.textContent=tr('用时 ')+elapsed(row.time,ms!=null&&Number.isFinite(ms)?row.time+ms:e.time)
-      if(e.text&&!row.text)row.text=e.text
-      if(e.state==='failed'||e.state==='interrupted'||e.state==='cancelled')row.title.textContent=tr('执行未完成')
+      if(e.text&&!row.text) {
+        row.segments=[e.text]
+        row.draft=''
+        row.text=e.text
+      }
+      if(e.text?.trim())row.final=true
+      const unconfirmed=detail?.unconfirmed||e.state==='unconfirmed'
+      if(unconfirmed) {
+        row.details.open=true
+        row.details.hidden=false
+        row.title.textContent=tr('尚未确认送达')
+      } else {
+        row.details.open=!(row.final&&e.state==='completed')
+        row.details.hidden=!row.count
+        const ms=detail?.durationMs
+        row.title.textContent=tr('用时 ')+elapsed(row.time,ms!=null&&Number.isFinite(ms)?row.time+ms:e.time)
+        if(e.state==='failed'||e.state==='interrupted'||e.state==='cancelled')row.title.textContent=tr('执行未完成')
+      }
       this.renderText(row)
-      if(row.text)row.actions.replaceChildren(copyButton(()=>row.text),
-        tool(tr('引用'),Quote,()=>this.actions.draft('> '+row.text.replaceAll('\n','\n> ')+'\n\n')),
-        el('time','',clock(e.time)))
-      if(e.state==='failed'||e.state==='cancelled'||e.state==='interrupted')row.actions.append(el('span','warning',e.state==='failed'?tr('执行失败'):tr('已中断')))
+      const badge=unconfirmed
+        ? {cls:'warning',text:tr('尚未确认送达')}
+        : e.state==='failed'||e.state==='cancelled'||e.state==='interrupted'
+          ? {cls:'warning',text:e.state==='failed'?tr('执行失败'):tr('已中断')}
+          : undefined
+      this.populateActions(row,e.time,badge)
       for(const [id,r] of this.requests) if(!r.turn||r.turn===e.turn) {
         r.node.replaceWith(el('p','status-note',tr('原生请求已结束')))
         this.requests.delete(id)

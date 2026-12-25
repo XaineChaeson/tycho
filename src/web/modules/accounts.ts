@@ -62,5 +62,12 @@ export function mountAccounts(root:HTMLElement,ctx:Context){
     }catch(e){if(ticket===revision)section.replaceChildren(el('p','error',(e as Error).message))}
   }
   void render()
-  return ()=>{revision++;section.remove()}
+  return {
+    dispose:()=>{revision++;section.remove()},
+    update:()=>{
+      const activeEl=document.activeElement
+      if(activeEl&&section.contains(activeEl)&&['INPUT','TEXTAREA','SELECT'].includes(activeEl.tagName))return
+      void render()
+    }
+  }
 }

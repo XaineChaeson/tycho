@@ -1552,6 +1552,9 @@ export interface BoundLegacyScenarioOptions {
   leadName?: string;
   segmentId?: string;
   unconfirmedState?: 'processing' | 'unverified';
+  historyUserText?: string;
+  historyAssistantText?: string;
+  unconfirmedText?: string;
   attachmentName?: string;
   attachmentContent?: string | Uint8Array;
 }
@@ -1640,11 +1643,11 @@ export function createBoundLegacyScenario(
       trustedOwnerController: true,
     }],
     messages: [
-      { id: histUserId, projectId, segmentId, direction: 'in', text: '历史第一条：确认当前分支状态', state: 'done', final: false },
-      { id: histAssistantId, projectId, segmentId, direction: 'out', text: '历史第一条答复：当前分支干净，已准备好继续。', state: 'done', final: true },
+      { id: histUserId, projectId, segmentId, direction: 'in', text: options.historyUserText ?? '历史第一条：确认当前分支状态', state: 'done', final: false },
+      { id: histAssistantId, projectId, segmentId, direction: 'out', text: options.historyAssistantText ?? '历史第一条答复：当前分支干净，已准备好继续。', state: 'done', final: true },
       {
         id: unconfirmedId, projectId, segmentId, direction: 'in',
-        text: '旧未确认请求：请勿自动重放此条消息，并核对附件。',
+        text: options.unconfirmedText ?? '旧未确认请求：请勿自动重放此条消息，并核对附件。',
         state: options.unconfirmedState ?? 'processing', final: false,
         attachments: [{ id: attachmentId, name: attachmentName, mime: 'text/plain' }],
       },

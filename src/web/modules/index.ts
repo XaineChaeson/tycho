@@ -24,13 +24,17 @@ const bar=(...items:HTMLElement[])=>el('div','row wrap',...items)
 const title=(s:string)=>el('h3','grow',s)
 const hint=(s:string)=>el('small','muted',s)
 function line(...children:(string|Node|undefined|false)[]){return el('article','stack record',...children)}
-export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
+export type ModuleHandle={dispose:()=>void,update?:()=>void}
+export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
   if(view==='connections')return connections(root,view,ctx)
   if(view==='knowledge'){
-    const top=el('div','module-page stack'),bottom=el('div')
+    const top=el('div'),bottom=el('div')
     root.append(top,bottom)
     const s=mountSkills(top,ctx),w=wiki(bottom,view,ctx)
-    return ()=>{w();s?.()}
+    return {
+      dispose:()=>{w.dispose();s.dispose()},
+      update:()=>{s.update();w.update()}
+    }
   }
   if(view==='wiki')return wiki(root,view,ctx)
   if(['settings','system','files','machines'].includes(view))return manage(root,view,ctx)
@@ -39,13 +43,13 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
   const query=scope&&!['schedules','overview','search','inbox'].includes(view)?'?project='+encodeURIComponent(scope):''
   const projectName=(id:string)=>ctx.state.projects.find(p=>p.id===id)?.name||'已归档'
   const jump=(topic:Topic)=>ctx.navigate(topic.project,topic.id)
-  const threads=ctx.state.topics.filter(t=>t.project===scope&&!t.archived)
+  const getThreads=()=>ctx.state.topics.filter(t=>t.project===scope&&!t.archived)
   const api=ctx.api
   const panel=el('section','module-page stack')
   root.append(panel)
   const extra=el('div','module-page stack')
   if(view==='inbox')root.append(extra)
-  const stopOps=view==='inbox'?mountOperations(extra,ctx):undefined
+  const opsHandle=view==='inbox'?mountOperations(extra,ctx):undefined
   function run(label:string,task:()=>unknown,primary=false){
     const b=button(label,async()=>{
       b.disabled=true
@@ -65,9 +69,11 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
     }
   }
   function workView(works:Work[]){
+    const threads=getThreads()
     function create(){
+      const currentThreads=getThreads()
       const name=input('','工作名称',true),text=area()
-      const topic=select([['','暂不关联'],...threads.map(t=>[t.id,t.name] as [string,string])],ctx.topic?.id)
+      const topic=select([['','暂不关联'],...currentThreads.map(t=>[t.id,t.name] as [string,string])],ctx.topic?.id)
       editor('记录工作',[field('名称',name),field('原始要求',text),field('关联话题',topic),hint('创建记录不会启动模型。')],
         ()=>api('/api/work',{action:'create',name:name.value,text:text.value,project:scope,topic:topic.value||undefined}))
     }
@@ -92,7 +98,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
       const actions=bar()
       if(workTopic)actions.append(run('打开话题',()=>jump(workTopic)))
       actions.append(run('关联话题',()=>{
-        const topic=select(threads.map(t=>[t.id,t.name]),w.topic)
+        const topic=select(getThreads().map(t=>[t.id,t.name]),w.topic)
         editor('关联已有话题',[field('话题',topic)],()=>update('bind',{topic:topic.value}))
       }))
       if(w.state==='open')actions.append(run('接手',modify('claim')))
@@ -160,6 +166,22 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
       hint(at(f.at)),f.result&&el('p','',f.result),!!f.topic&&run('打开记录',()=>ctx.navigate(f.project,f.topic))))
     return [bar(title('定时'),run('新建定时',()=>edit(),true)),...rows,...(!rows.length?[hint('尚无规则')]:[]),title('执行记录'),...history]
   }
+  const searchOut=view==='search'?el('div','stack'):undefined
+  const searchTerm=view==='search'?input('','搜索对话内容'):undefined
+  let searchQueryId=0
+  let searchMounted=false
+  const runSearch=async()=>{
+    if(!searchOut||!searchTerm)return
+    const id=++searchQueryId
+    const hits=await api<Entry[]>('/api/search?q='+encodeURIComponent(searchTerm.value))
+    if(dead||id!==searchQueryId)return
+    searchOut.replaceChildren(...hits.map(e=>{
+      const topic=ctx.state.topics.find(t=>t.id===e.topic)
+      return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+at(e.time)),el('p','',e.text||'等待处理'),
+        topic&&run('打开对话',()=>jump(topic)))
+    }))
+    if(!hits.length)searchOut.append(hint('未找到对话'))
+  }
   async function reload(){
     const token=++rev
     let rows:HTMLElement[]=[]
@@ -175,44 +197,50 @@ export function mount(root:HTMLElement,view:string,ctx:Context):()=>void{
         ...active.map(w=>line(bar(title(w.name),run('查看工作',()=>ctx.navigate(w.project,w.topic,'work'))),hint(projectName(w.project)+' · '+states[w.state]))),
         title('最近对话'),...s.topics.slice().sort((a,b)=>b.updated-a.updated).filter(t=>!t.archived).slice(0,25)
           .map(t=>line(bar(title(t.name),run('继续',()=>jump(t))),hint(projectName(t.project)+' · '+at(t.updated))))]
-    }else if(view==='search'||view==='inbox'){
+    }else if(view==='search'){
+      if(!searchMounted&&searchTerm&&searchOut){
+        searchMounted=true
+        searchTerm.onkeydown=e=>{if(e.key==='Enter')runSearch().catch(ctx.notice)}
+        panel.replaceChildren(title('搜索'),bar(searchTerm,run('搜索',runSearch,true)),searchOut)
+        setTimeout(()=>searchTerm.focus(),10)
+      }else if(searchTerm?.value.trim()){
+        await runSearch()
+      }
+      return
+    }else if(view==='inbox'){
       const out=el('div','stack')
-      const term=input('','搜索对话内容')
-      let queryId=0
-      const lookup=async()=>{
-        const id=++queryId
-        const hits=await api<Entry[]>('/api/'+view+'?q='+encodeURIComponent(term.value))
-        if(id!==queryId)return
-        out.replaceChildren(...hits.map(e=>{
-          const topic=ctx.state.topics.find(t=>t.id===e.topic)
-          return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+at(e.time)),el('p','',e.text||'等待处理'),
-            topic&&run('打开对话',()=>jump(topic)))
-        }))
-        if(!hits.length)out.append(hint(view==='search'?'未找到对话':'暂无待处理请求'))
-      }
-      term.onkeydown=e=>{if(e.key==='Enter')lookup().catch(ctx.notice)}
-      rows=view==='search'?[title('搜索'),bar(term,run('搜索',lookup,true)),out]:[title('收件箱'),out]
-      if(view==='inbox'){
-        await lookup()
-        const {items,mail}=await api('/api/proposals')
-        for(const q of items){
-          const decide=async(decision:string)=>{
-            await api('/api/proposals',{id:q.id,decision})
-            if(decision==='review')ctx.navigate(q.project,undefined,q.page)
-            else await reload()
-          }
-          rows.push(line(title(projectName(q.project)+' · '+q.title),hint(q.actor+' · '+at(q.at)),el('p','',q.reason),
-            !q.page&&el('pre','',JSON.stringify(q.params,null,2)),
-            bar(run('拒绝',()=>decide('reject')),q.page?run('前往设置',()=>decide('review')):run('确认应用',()=>decide('apply'),true))))
+      const hits=await api<Entry[]>('/api/inbox')
+      out.replaceChildren(...hits.map(e=>{
+        const topic=ctx.state.topics.find(t=>t.id===e.topic)
+        return line(hint((topic?projectName(topic.project)+' · '+topic.name:'')+' · '+at(e.time)),el('p','',e.text||'等待处理'),
+          topic&&run('打开对话',()=>jump(topic)))
+      }))
+      if(!hits.length)out.append(hint('暂无待处理请求'))
+      rows=[title('收件箱'),out]
+      const {items,mail}=await api('/api/proposals')
+      for(const q of items){
+        const decide=async(decision:string)=>{
+          await api('/api/proposals',{id:q.id,decision})
+          if(decision==='review')ctx.navigate(q.project,undefined,q.page)
+          else await reload()
         }
-        if(mail.length)rows.push(title('协作来信'))
-        for(const m of mail)rows.push(line(hint(projectName(m.from)+' → '+projectName(m.to)+' · '+at(m.at)),el('p','',m.text),
-          run('查看项目',()=>ctx.navigate(m.to))))
+        rows.push(line(title(projectName(q.project)+' · '+q.title),hint(q.actor+' · '+at(q.at)),el('p','',q.reason),
+          !q.page&&el('pre','',JSON.stringify(q.params,null,2)),
+          bar(run('拒绝',()=>decide('reject')),q.page?run('前往设置',()=>decide('review')):run('确认应用',()=>decide('apply'),true))))
       }
-      else setTimeout(()=>term.focus(),10)
+      if(mail.length)rows.push(title('协作来信'))
+      for(const m of mail)rows.push(line(hint(projectName(m.from)+' → '+projectName(m.to)+' · '+at(m.at)),el('p','',m.text),
+        run('查看项目',()=>ctx.navigate(m.to))))
     }else rows=[title('此模块还未接入')]
     if(!dead&&rev===token)panel.replaceChildren(...rows)
   }
   reload().catch(ctx.notice)
-  return ()=>{dead=true;stopOps?.()}
+  return {
+    dispose:()=>{dead=true;opsHandle?.dispose()},
+    update:()=>{
+      if(dead)return
+      reload().catch(ctx.notice)
+      opsHandle?.update()
+    }
+  }
 }

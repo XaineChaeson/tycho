@@ -69,13 +69,18 @@ function resolveScope(req: Request) {
   ensure(token, '未登记的项目连接', 401)
   const topic = token.topicId ? req.store.needTopic(token.topicId) : undefined
   const project = req.store.needProject(required(topic?.project ?? token.projectId))
+  const parent = project.parent ? req.store.needProject(project.parent) : undefined
   ensure(
-    project.mcp && !project.archived && (!topic || (!topic.archived && topic.node === token.nodeId)),
+    project.mcp &&
+      !project.archived &&
+      !parent?.archived &&
+      (!topic || (!topic.archived && topic.node === token.nodeId)),
     '项目已停止共享',
     403,
   )
   if (token.nodeId) {
-    req.hub.allowed(project, token.nodeId)
+    // Pausing project chat must NEVER block MCP/Core access.
+    req.hub.allowed(project, token.nodeId, { requireChat: false })
   }
   return {
     project,

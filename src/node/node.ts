@@ -34,6 +34,7 @@ type Session = {
   busy: boolean
   queue: boolean
   starting: boolean
+  dead: boolean
   owned: Set<string>
 }
 
@@ -46,6 +47,7 @@ export class AgentNode {
   ws?: WebSocket
   inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }))
   grants = new Map<string, string>()
+  maxSeenJobs = 5000
   stopped = false
   reconnect?: NodeJS.Timeout
 
@@ -111,6 +113,41 @@ export class AgentNode {
     if (ws?.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(packet))
     }
+  }
+
+  private pruneSeenJobs(): void {
+    this.store
+      .stmt(
+        `DELETE FROM seen_jobs WHERE rowid IN (
+           SELECT rowid FROM seen_jobs ORDER BY rowid DESC LIMIT -1 OFFSET ?
+         )`,
+      )
+      .run(this.maxSeenJobs)
+  }
+
+  private removeWorkForInput(topicId: string, inputId: string): void {
+    for (const work of this.store.listActiveWork(topicId)) {
+      if (work.command.op === 'send' && work.command.input.id === inputId) {
+        this.store.removeActiveWork(work.id)
+      }
+    }
+  }
+
+  private removeStartedSendWork(topicId: string): void {
+    for (const work of this.store.listActiveWork(topicId)) {
+      if (work.command.op === 'send' && work.phase === 'started') {
+        this.store.removeActiveWork(work.id)
+      }
+    }
+  }
+
+  private evictDeadNative(session: Session): void {
+    if (!session.dead || session.starting || !session.native) return
+    const dead = session.native
+    session.native = undefined
+    session.dead = false
+    session.abort = new AbortController()
+    void dead.close().catch(() => {})
   }
 
   start(): this {
@@ -190,6 +227,7 @@ export class AgentNode {
     if (!this.store.hasSeenJob(id)) {
       this.store.write(() => {
         this.store.putSeenJob(id, Date.now())
+        this.pruneSeenJobs()
         this.store.putActiveWork({ ...job, phase: 'ready' })
       })
     }
@@ -214,12 +252,18 @@ export class AgentNode {
       if (command.op === 'respond') {
         ensure(native?.respond, '原生请求已失效')
         await native.respond(command.request, command.choice, command.value)
+        this.send({ type: 'result', id: job.id, value: { ok: true } })
       } else if (command.op === 'cancel') {
         ensure(native?.cancel, '没有可取消的原生回合')
         await native.cancel()
       }
     } catch (err) {
-      this.event(topic.id, { type: 'error', text: String(err) })
+      if (command.op === 'respond') {
+        // Report validation/delivery error back to Host without crashing or evicting the healthy native session.
+        this.send({ type: 'result', id: job.id, error: err instanceof Error ? err.message : String(err) })
+      } else {
+        this.event(topic.id, { type: 'error', text: String(err) })
+      }
     } finally {
       if (!this.stopped) this.store.removeActiveWork(job.id)
     }
@@ -228,23 +272,43 @@ export class AgentNode {
   event(topicId: string, event: NativeEvent): void {
     if (this.stopped) return
     const packet: Packet = { id: uid(), topic: topicId, event }
+    const isTerminalStatus = event.type === 'status' && ['unconfirmed', 'failed'].includes(event.state ?? '')
+    const isError = event.type === 'error'
+    const isFatalError =
+      isError && (event.state === 'fatal' || Boolean((event.detail as { fatal?: boolean; closed?: boolean } | undefined)?.fatal) || Boolean((event.detail as { closed?: boolean } | undefined)?.closed) || !event.id)
+
     this.store.write(() => {
       if (event.thread) this.store.putTopicThread(topicId, event.thread)
-      if (
-        event.id &&
-        (event.type === 'end' || (event.type === 'status' && ['unconfirmed', 'failed'].includes(event.state ?? '')))
-      ) {
-        this.store.removeActiveWork(`send:${event.id}`)
+      if (event.id && (event.type === 'end' || isTerminalStatus || isError)) {
+        this.removeWorkForInput(topicId, event.id)
+      }
+      if (isFatalError) {
+        this.removeStartedSendWork(topicId)
       }
       this.store.putOutEvent(packet)
       this.store.after(() => this.send({ type: 'event', packet }))
     })
+
     const session = this.sessions.get(topicId)
     if (!session) return
     if (event.type === 'start') session.busy = true
     if (event.type === 'end' || (event.type === 'status' && event.state === 'idle')) {
       session.busy = false
       if (event.id) session.owned.delete(event.id)
+    }
+    if (isError) {
+      if (event.id) session.owned.delete(event.id)
+      if (isFatalError) session.owned.clear()
+      if (session.owned.size === 0) session.busy = false
+      session.queue = false
+      session.dead = true
+      queueMicrotask(() => {
+        this.evictDeadNative(session)
+        if (!this.stopped && !session.starting && (!session.busy || session.queue)) {
+          void this.pump(topicId)
+        }
+      })
+      return
     }
     if (event.type === 'status' && event.state === 'queue') session.queue = true
     if (event.type === 'status' && event.state === 'wait') {
@@ -287,7 +351,14 @@ export class AgentNode {
     }
     if (session?.busy && !session.queue) return
     if (!session) {
-      session = { starting: false, busy: false, queue: false, abort: new AbortController(), owned: new Set() }
+      session = {
+        starting: false,
+        busy: false,
+        queue: false,
+        dead: false,
+        abort: new AbortController(),
+        owned: new Set(),
+      }
       this.sessions.set(topicId, session)
     }
     session.starting = true
@@ -302,6 +373,13 @@ export class AgentNode {
     try {
       const driver = this.config.drivers.find((item) => item.id === topic.driver)
       ensure(driver && this.config.folders.includes(topic.cwd), '目标机器上的工具或目录已改变')
+      if (activeSession.dead && activeSession.native) {
+        const dead = activeSession.native
+        activeSession.native = undefined
+        activeSession.dead = false
+        activeSession.abort = new AbortController()
+        await dead.close().catch(() => {})
+      }
       if (!activeSession.native) {
         const grant = this.grants.get(topicId)
         const mcp = grant
@@ -363,6 +441,9 @@ export class AgentNode {
       }
     } finally {
       activeSession.starting = false
+      if (activeSession.dead) {
+        this.evictDeadNative(activeSession)
+      }
       if (!this.stopped && (!activeSession.busy || activeSession.queue)) {
         queueMicrotask(() => void this.pump(topicId))
       }
