@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import type { Entry, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { NativeEvent } from '../contracts/native.ts'
-import { MAX_UPLOAD, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
+import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { Store, type StoredFile } from '../store/store.ts'
 import { AuthManager } from './auth.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
@@ -311,7 +311,8 @@ export class Host {
         path === '/api/logout' ||
         path === '/api/login' ||
         path === '/api/admissions' ||
-        path === '/api/admissions/claim'
+        path === '/api/admissions/claim' ||
+        path === '/link/send'
       if (method === 'POST' && !maintenanceBypass) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
         writing = true
@@ -375,6 +376,21 @@ export class Host {
         const result = await config.publicRoute(request)
         if (res.headersSent) return
         if (result !== undefined) return json(res, result)
+      }
+
+      if (path === '/link' && method === 'GET') {
+        res.statusCode = 426
+        res.setHeader('Upgrade', 'websocket')
+        return json(res, { error: '需要 WebSocket 升级，或改用 /link/stream', code: 'UPGRADE_REQUIRED' })
+      }
+      if (path === '/link/stream' && method === 'GET') {
+        this.nodeLink.handleHttpStream(req, res)
+        return
+      }
+      if (path === '/link/send' && method === 'POST') {
+        const bytes = await content(req, sizeLimit)
+        this.nodeLink.handleHttpSend(req, res, bytes)
+        return
       }
 
       if (path === '/node/file' && method === 'GET') {

@@ -35,9 +35,17 @@ export type NodeConfig = {
   drivers: Installed[]
   url: string
   secret: string
+  transport?: 'auto' | 'ws' | 'http'
   maxIdleSessions?: number
   version?: string
   protocolVersion?: number
+}
+
+type ActiveLink = {
+  readonly open: boolean
+  readonly transport: 'ws' | 'http'
+  send: (packet: ToHost) => void
+  close: () => void
 }
 
 type Session = {
@@ -56,6 +64,8 @@ type Session = {
 }
 
 const MCP_CLIENT_PATH = join(import.meta.dirname, '..', 'modules', 'mcp-client.ts')
+const HTTP_LINK_WATCHDOG_MS = 45_000
+const MAX_RECONNECT_MS = 10_000
 
 function runtimeEnv(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
   return overrides ? { ...process.env, ...overrides } : undefined
@@ -66,6 +76,8 @@ export class AgentNode {
   store: NodeStore
   sessions = new Map<string, Session>()
   ws?: WebSocket
+  link?: ActiveLink
+  activeTransport?: 'ws' | 'http'
   hostWelcome?: { version: string; protocolVersion: number; versionMismatch: boolean }
   inspector = new Inspector(() => this.send({ type: 'profile', machine: this.descriptor() }))
   grants = new Map<string, string>()
@@ -73,6 +85,8 @@ export class AgentNode {
   maxIdleSessions: number
   stopped = false
   reconnect?: NodeJS.Timeout
+  private useHttpFallback = false
+  private reconnectDelayMs = 1000
 
   constructor(config: NodeConfig) {
     this.config = config
@@ -142,10 +156,7 @@ export class AgentNode {
   }
 
   send(packet: ToHost): void {
-    const ws = this.ws
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(packet))
-    }
+    this.link?.send(packet)
   }
 
   private pruneSeenJobs(): void {
@@ -232,97 +243,265 @@ export class AgentNode {
     }
   }
 
-  start(): this {
+  private validateBaseUrl(): URL {
     const url = new URL('/link', this.config.url)
     ensure(
       url.protocol === 'https:' ||
         (url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)),
       '远程节点需要 HTTPS',
     )
+    return url
+  }
+
+  private sendHelloAndCatchup(link: ActiveLink): void {
+    link.send({
+      type: 'hello',
+      machine: this.descriptor(),
+      version: this.config.version ?? TYCHO_VERSION,
+      protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
+    })
+    for (const packet of this.store.listOutEvents()) {
+      link.send({ type: 'event', packet })
+    }
+  }
+
+  private handleHostMessage(raw: string, link: ActiveLink): void {
+    if (this.stopped || link !== this.link) return
+    try {
+      const msg = JSON.parse(raw) as ToNode
+      if (msg.type === 'welcome') {
+        this.reconnectDelayMs = 1000
+        this.hostWelcome = {
+          version: msg.version,
+          protocolVersion: msg.protocolVersion,
+          versionMismatch: msg.versionMismatch,
+        }
+        return
+      }
+      if (msg.type === 'stored') {
+        this.store.removeOutEvent(msg.id)
+      }
+      if (msg.type === 'inspect') {
+        void this.inspector.run(this.config, msg.op, msg.arg).then(
+          (value) => {
+            if (msg.op === 'prepare' && !this.stopped && value && 'path' in value) {
+              this.store.putPreparedFolder(String(value.path), JSON.parse(msg.arg).cwd)
+            }
+            this.send({ id: msg.id, type: 'result', value })
+          },
+          (error) =>
+            this.send({
+              id: msg.id,
+              type: 'result',
+              error: error instanceof Error ? error.message : '操作失败',
+            }),
+        )
+      }
+      if (msg.type === 'job') {
+        const topicId = msg.job.topic.id
+        const prevGrant = this.grants.get(topicId)
+        if (msg.grant) this.grants.set(topicId, msg.grant)
+        else this.grants.delete(topicId)
+        if (prevGrant !== msg.grant) {
+          const existing = this.sessions.get(topicId)
+          if (existing?.native) {
+            existing.mcpRefreshNeeded = true
+            if (this.isSessionIdle(topicId, existing)) {
+              void this.resetNativeHandle(existing)
+            }
+          }
+        }
+        this.accept(msg.job)
+      }
+    } catch {
+      link.close()
+    }
+  }
+
+  private handleLinkClosed(link: ActiveLink, immediate = false): void {
+    if (this.stopped || link !== this.link) return
+    this.link = undefined
+    if (link.transport === 'ws') this.ws = undefined
+    this.store.write(() => {
+      for (const job of this.store.listActiveWork()) {
+        if (job.phase === 'ready') {
+          this.store.removeActiveWork(job.id)
+          this.store.removeSeenJob(job.id)
+        }
+      }
+    })
+    clearTimeout(this.reconnect)
+    if (immediate) {
+      this.start()
+      return
+    }
+    const delay = this.reconnectDelayMs
+    this.reconnectDelayMs = Math.min(MAX_RECONNECT_MS, Math.round(this.reconnectDelayMs * 1.5))
+    this.reconnect = setTimeout(() => this.start(), delay)
+  }
+
+  private startHttp(): this {
+    const base = this.validateBaseUrl()
+    const streamUrl = new URL('/link/stream', base).toString()
+    const sendUrl = new URL('/link/send', base).toString()
+    const sessionId = uid()
+    const abort = new AbortController()
+    const headers = {
+      authorization: `Bearer ${this.config.secret}`,
+      'x-tycho-node-id': this.config.id,
+      'x-tycho-session': sessionId,
+    }
+
+    let isOpen = false
+    let closed = false
+    let sendChain = Promise.resolve()
+    let watchdog: NodeJS.Timeout | undefined
+
+    const resetWatchdog = () => {
+      clearTimeout(watchdog)
+      if (closed || this.stopped) return
+      watchdog = setTimeout(() => {
+        httpLink.close()
+      }, HTTP_LINK_WATCHDOG_MS)
+      watchdog.unref()
+    }
+
+    const httpLink: ActiveLink = {
+      transport: 'http',
+      get open() {
+        return isOpen && !closed
+      },
+      send: (packet: ToHost) => {
+        if (!isOpen || closed) return
+        const payload = JSON.stringify(packet)
+        sendChain = sendChain.then(async () => {
+          if (!isOpen || closed) return
+          try {
+            const res = await fetch(sendUrl, {
+              method: 'POST',
+              headers: { ...headers, 'content-type': 'application/json' },
+              body: payload,
+              signal: abort.signal,
+            })
+            if (res.status === 410 || res.status === 401 || res.status === 403 || !res.ok) {
+              httpLink.close()
+            }
+          } catch {
+            httpLink.close()
+          }
+        })
+      },
+      close: () => {
+        if (closed) return
+        closed = true
+        isOpen = false
+        clearTimeout(watchdog)
+        abort.abort()
+        this.handleLinkClosed(httpLink)
+      },
+    }
+
+    this.ws = undefined
+    this.link = httpLink
+    this.activeTransport = 'http'
+
+    void (async () => {
+      try {
+        resetWatchdog()
+        const res = await fetch(streamUrl, {
+          method: 'GET',
+          headers: { ...headers, accept: 'text/event-stream' },
+          signal: abort.signal,
+        })
+        const ct = res.headers.get('content-type') ?? ''
+        if (!res.ok || !ct.includes('text/event-stream') || !res.body) {
+          httpLink.close()
+          return
+        }
+        isOpen = true
+        resetWatchdog()
+        this.sendHelloAndCatchup(httpLink)
+
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        while (!closed && !this.stopped) {
+          const { value, done } = await reader.read()
+          if (done) break
+          resetWatchdog()
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split(/\r?\n/)
+          buffer = lines.pop() ?? ''
+          for (const line of lines) {
+            if (!line || line.startsWith(':')) continue
+            if (line.startsWith('data:')) {
+              const data = line.slice(5).trimStart()
+              if (data) this.handleHostMessage(data, httpLink)
+            }
+          }
+        }
+      } catch {
+        // Handled by finally -> httpLink.close()
+      } finally {
+        httpLink.close()
+      }
+    })()
+
+    return this
+  }
+
+  start(): this {
+    const url = this.validateBaseUrl()
+    if (this.config.transport === 'http' || (this.config.transport !== 'ws' && this.useHttpFallback)) {
+      return this.startHttp()
+    }
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
 
     const ws = (this.ws = new WebSocket(url, {
       headers: { authorization: `Bearer ${this.config.secret}` },
       maxPayload: sizeLimit,
     }))
+    const wsLink: ActiveLink = {
+      transport: 'ws',
+      get open() {
+        return ws.readyState === WebSocket.OPEN
+      },
+      send: (packet: ToHost) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(packet))
+      },
+      close: () => ws.close(1008),
+    }
+    this.link = wsLink
+    this.activeTransport = 'ws'
 
     ws.on('open', () => {
-      this.send({
-        type: 'hello',
-        machine: this.descriptor(),
-        version: this.config.version ?? TYCHO_VERSION,
-        protocolVersion: this.config.protocolVersion ?? TYCHO_PROTOCOL_VERSION,
-      })
-      for (const packet of this.store.listOutEvents()) {
-        this.send({ type: 'event', packet })
-      }
+      if (this.stopped || this.link !== wsLink) return
+      this.sendHelloAndCatchup(wsLink)
     })
 
     ws.on('message', (raw) => {
-      if (this.stopped) return
-      try {
-        const msg = JSON.parse(raw.toString()) as ToNode
-        if (msg.type === 'welcome') {
-          this.hostWelcome = {
-            version: msg.version,
-            protocolVersion: msg.protocolVersion,
-            versionMismatch: msg.versionMismatch,
-          }
-          return
-        }
-        if (msg.type === 'stored') {
-          this.store.removeOutEvent(msg.id)
-        }
-        if (msg.type === 'inspect') {
-          void this.inspector.run(this.config, msg.op, msg.arg).then(
-            (value) => {
-              if (msg.op === 'prepare' && !this.stopped && value && 'path' in value) {
-                this.store.putPreparedFolder(String(value.path), JSON.parse(msg.arg).cwd)
-              }
-              this.send({ id: msg.id, type: 'result', value })
-            },
-            (error) =>
-              this.send({
-                id: msg.id,
-                type: 'result',
-                error: error instanceof Error ? error.message : '操作失败',
-              }),
-          )
-        }
-        if (msg.type === 'job') {
-          const topicId = msg.job.topic.id
-          const prevGrant = this.grants.get(topicId)
-          if (msg.grant) this.grants.set(topicId, msg.grant)
-          else this.grants.delete(topicId)
-          if (prevGrant !== msg.grant) {
-            const existing = this.sessions.get(topicId)
-            if (existing?.native) {
-              existing.mcpRefreshNeeded = true
-              if (this.isSessionIdle(topicId, existing)) {
-                void this.resetNativeHandle(existing)
-              }
-            }
-          }
-          this.accept(msg.job)
-        }
-      } catch {
-        ws.close(1008)
+      this.handleHostMessage(raw.toString(), wsLink)
+    })
+
+    ws.on('unexpected-response', (_req, res) => {
+      const status = res.statusCode ?? 0
+      res.resume()
+      if (
+        !this.stopped &&
+        this.link === wsLink &&
+        this.config.transport !== 'ws' &&
+        (status === 426 || status === 400 || status === 200 || status === 404)
+      ) {
+        this.useHttpFallback = true
+        this.handleLinkClosed(wsLink, true)
+        ws.terminate()
+        return
       }
+      ws.terminate()
     })
 
     ws.on('error', () => ws.terminate())
-    ws.on('close', () => {
-      if (this.stopped || ws !== this.ws) return
-      this.store.write(() => {
-        for (const job of this.store.listActiveWork()) {
-          if (job.phase === 'ready') {
-            this.store.removeActiveWork(job.id)
-            this.store.removeSeenJob(job.id)
-          }
-        }
-      })
-      this.reconnect = setTimeout(() => this.start(), 1000)
-    })
+    ws.on('close', () => this.handleLinkClosed(wsLink))
     return this
   }
 
@@ -493,7 +672,7 @@ export class AgentNode {
   }
 
   async pump(topicId: string): Promise<void> {
-    if (this.stopped || this.ws?.readyState !== WebSocket.OPEN) return
+    if (this.stopped || !this.link?.open) return
     let session = this.sessions.get(topicId)
     if (session?.starting) return
     const job = this.store.listActiveWork(topicId).find((item) => item.phase === 'ready')
@@ -523,7 +702,7 @@ export class AgentNode {
     session.starting = true
     session.lastUsed = Date.now()
     const activeSession = session
-    const link = this.ws
+    const link = this.link
     const emit = (event: NativeEvent) => {
       if (this.sessions.get(topicId) === activeSession) {
         this.event(topicId, event)
@@ -576,7 +755,7 @@ export class AgentNode {
         activeSession.mcpRefreshNeeded = false
       }
       if (command.op === 'observe') {
-        if (this.stopped || this.ws !== link || this.ws.readyState !== WebSocket.OPEN) return
+        if (this.stopped || this.link !== link || !link.open) return
         this.store.removeActiveWork(job.id)
         this.send({ type: 'accepted', id: job.id })
         activeSession.lastUsed = Date.now()
@@ -586,7 +765,7 @@ export class AgentNode {
       const input = command.input
       if (activeSession.native.prepare && !(await activeSession.native.prepare(input))) return
       const files = input.files ? await Promise.all(input.files.map((f) => this.file(topicId, f))) : undefined
-      if (this.stopped || this.ws !== link || this.ws.readyState !== WebSocket.OPEN) return
+      if (this.stopped || this.link !== link || !link.open) return
       this.store.putActiveWork({ ...job, phase: 'started' })
       this.send({ type: 'accepted', id: job.id })
       attempted = true
@@ -594,7 +773,7 @@ export class AgentNode {
       activeSession.owned.add(input.id)
       await activeSession.native.send({ ...input, files })
     } catch (err) {
-      if (!this.stopped && (attempted || (this.ws === link && link.readyState === WebSocket.OPEN))) {
+      if (!this.stopped && (attempted || (this.link === link && link.open))) {
         this.store.write(() => {
           this.store.removeActiveWork(job.id)
           emit({
@@ -632,6 +811,7 @@ export class AgentNode {
   async close(): Promise<void> {
     this.stopped = true
     clearTimeout(this.reconnect)
+    this.link?.close()
     this.ws?.close()
     await Promise.allSettled(
       [...this.sessions.values()].map(async (session) => {
