@@ -79,6 +79,35 @@ export const tools = [
   },
 ]
 
+export function normalizePlatform(platform: string | undefined): string {
+  return (platform ?? '').trim().toLowerCase().split(/\s+/)[0] ?? ''
+}
+
+function splitWindowsDomain(user: string): { domain: string; name: string } {
+  const trimmed = user.trim()
+  const idx = trimmed.lastIndexOf('\\')
+  return idx >= 0
+    ? { domain: trimmed.slice(0, idx).toLowerCase(), name: trimmed.slice(idx + 1).toLowerCase() }
+    : { domain: '', name: trimmed.toLowerCase() }
+}
+
+export function isPairedNodeUserMatch(
+  paired: Pick<PairedNodeUser, 'user' | 'platform'>,
+  current: Pick<Machine, 'user' | 'platform'>,
+): boolean {
+  if (!paired.user || !current.user) return false
+  const pairedPlat = normalizePlatform(paired.platform)
+  const currentPlat = normalizePlatform(current.platform)
+  if (!pairedPlat || pairedPlat !== currentPlat) return false
+  if (paired.user === current.user) return true
+  if (currentPlat === 'win32') {
+    const a = splitWindowsDomain(paired.user)
+    const b = splitWindowsDomain(current.user)
+    return Boolean(a.name) && a.name === b.name && (!a.domain || !b.domain || a.domain === b.domain)
+  }
+  return false
+}
+
 export function recordPairedNodeUser(store: Store, machine: Machine): PairedNodeUser | undefined {
   if (!machine.user) return undefined
   const existing = store.getMeta<PairedNodeUser>('paired-node-user', machine.id)
@@ -86,7 +115,7 @@ export function recordPairedNodeUser(store: Store, machine: Machine): PairedNode
   const record: PairedNodeUser = {
     nodeId: machine.id,
     user: machine.user,
-    platform: machine.platform,
+    platform: normalizePlatform(machine.platform),
     accessMode: 'default_paired',
     verifiedAt: Date.now(),
   }
@@ -106,7 +135,7 @@ export function verifyPairedNodeUser(
   const record: PairedNodeUser = {
     nodeId: machine.id,
     user: required(machine.user, '目标机器尚未报告系统用户'),
-    platform: machine.platform,
+    platform: normalizePlatform(machine.platform),
     ...(opts.uid !== undefined ? { uid: opts.uid } : {}),
     ...(opts.shell !== undefined ? { shell: opts.shell } : {}),
     accessMode,
@@ -174,7 +203,7 @@ function resolveTarget(hub: Hub, projectId: string, origin: Origin, nodeId: stri
   if (paired) {
     ensure(paired.accessMode !== 'none', '目标机器已禁用跨机操作。', 403, 'NODE_ACCESS_DISABLED')
     ensure(
-      paired.user === machine.user && paired.platform === machine.platform,
+      isPairedNodeUserMatch(paired, machine),
       '目标机器系统用户指纹已变化，请主人重新核验后再执行。',
       403,
       'NODE_USER_MISMATCH',
@@ -322,7 +351,7 @@ export async function tool(hub: Hub, projectId: string, name: string, args: any,
           platform: m.platform,
           user: m.user,
           access_mode: paired?.accessMode ?? 'default_paired',
-          user_verified: !paired || paired.user === m.user,
+          user_verified: !paired || isPairedNodeUserMatch(paired, m),
           folders: m.folders,
           native_commands: m.drivers.map((d) => d.id),
         }
@@ -414,11 +443,16 @@ export const route: Route = async ({ url, method, body, store, hub }) => {
       if (nodeId) return store.getMeta<PairedNodeUser>('paired-node-user', nodeId) ?? null
       return store
         .listMachines()
-        .map((m) => ({
-          nodeId: m.id,
-          currentUser: m.user,
-          paired: store.getMeta<PairedNodeUser>('paired-node-user', m.id) ?? null,
-        }))
+        .map((m) => {
+          const paired = store.getMeta<PairedNodeUser>('paired-node-user', m.id) ?? null
+          return {
+            nodeId: m.id,
+            currentUser: m.user,
+            currentPlatform: m.platform,
+            paired,
+            matched: !paired || isPairedNodeUserMatch(paired, m),
+          }
+        })
     }
     ensure(method === 'POST', '请核对本次操作。', 405)
     const updated = verifyPairedNodeUser(store, required(body.node, '机器'), {

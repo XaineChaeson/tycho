@@ -117,7 +117,7 @@ function renderMathNode(token:MathToken) {
   return node
 }
 
-function renderMermaidSvg(source:string):SVGSVGElement|null {
+export function parseMermaidFlowchart(source:string) {
   const edges:{a:string,b:string,label:string}[]=[]
   const labels=new Map<string,string>()
   const parseNode=(raw:string)=>{
@@ -127,14 +127,31 @@ function renderMermaidSvg(source:string):SVGSVGElement|null {
     labels.set(id,lbl)
     return id
   }
-  for(const raw of source.split('\n')){
-    const line=raw.trim()
-    if(!line||/^(%%|graph\b|flowchart\b|subgraph\b|end\b|classDef\b|style\b)/i.test(line))continue
+  const statements:string[]=[]
+  for(const rawLine of source.split(/\r?\n/)){
+    const trimmed=rawLine.trim()
+    if(!trimmed||trimmed.startsWith('%%'))continue
+    let buf='',inQuote=false
+    for(const ch of trimmed){
+      if(ch==='"')inQuote=!inQuote
+      if(ch===';'&&!inQuote){statements.push(buf.trim());buf=''}
+      else buf+=ch
+    }
+    if(buf.trim())statements.push(buf.trim())
+  }
+  for(const raw of statements){
+    const line=raw.replace(/^(?:graph|flowchart)\s+(?:TB|TD|BT|RL|LR)\b\s*/i,'').trim()
+    if(!line||/^(%%|graph\b|flowchart\b|subgraph\b|end\b|classDef\b|style\b|direction\b)/i.test(line))continue
     const m=line.match(/^(.+?)\s*(?:-->|==>|-.->|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/)
     if(!m)continue
     const a=parseNode(m[1]),b=parseNode(m[3])
     if(a&&b)edges.push({a,b,label:(m[2]||'').trim()})
   }
+  return {edges,labels}
+}
+
+function renderMermaidSvg(source:string):SVGSVGElement|null {
+  const {edges,labels}=parseMermaidFlowchart(source)
   const ids=[...labels.keys()]
   if(!edges.length||ids.length>14)return null
   const ns='http://www.w3.org/2000/svg'

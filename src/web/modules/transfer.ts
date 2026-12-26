@@ -1,15 +1,75 @@
-import { ArrowRight, FolderGit2, GitBranch, Plus, RefreshCw } from 'lucide'
+import { ArrowLeft, ArrowRight, FolderGit2, GitBranch, Plus, RefreshCw } from 'lucide'
 import type {Context,Topic} from '../../contracts/api.ts'
 import type {Manifest,activity} from '../../modules/transfer/index.ts'
-import {tr} from '../i18n.ts'
-import {button,el,field,icon,input,modal,select} from '../ui.ts'
+import type {TransferRecord} from '../../modules/handoff.ts'
+import {tr,fmtDate} from '../i18n.ts'
+import {button,el,field,icon,input,modal,notice,select} from '../ui.ts'
 
 type Status=Awaited<ReturnType<typeof activity>>
 type Capture={id:string,manifest:Manifest}
+type HandbackReply={topic:Topic,id:string,node:string,cwd:string,driver:string,switched:boolean,inPlace:boolean}
 const message=(reason:unknown)=>reason instanceof Error?reason.message:String(reason)
 function change(v:string) {
   const map:Record<string,string>={M:tr('修改'),A:tr('新增'),D:tr('删除'),T:tr('类型更改'),U:tr('有冲突'),'?':tr('未跟踪')}
   return map[v]??v
+}
+function transferStatePill(state:TransferRecord['state']) {
+  const cls=state==='verified'?'ok':state==='failed'||state==='unconfirmed'?'warn':''
+  const label=state==='verified'?tr('已校验'):state==='unconfirmed'?tr('待确认'):state==='failed'?tr('失败'):tr('已取消')
+  return el('span','status-pill '+cls,label)
+}
+function confirmHandback(ctx:Context,copyTopic:Topic,record:TransferRecord|undefined,onDone:()=>void) {
+  const originTopic=copyTopic.from?ctx.state.topics.find(t=>t.id===copyTopic.from):undefined
+  const destNodeId=record?.sourceNode||originTopic?.node||''
+  const destNode=ctx.state.nodes.find(n=>n.id===destNodeId)
+  const originCwd=record?.sourceCwd||originTopic?.cwd||destNode?.folders[0]||''
+  const folders=destNode?[...new Set([originCwd,...destNode.folders].filter(Boolean))]:(originCwd?[originCwd]:[])
+  const inPlace=input(); inPlace.type='checkbox'; inPlace.checked=true
+  const switchTopic=input(); switchTopic.type='checkbox'; switchTopic.checked=false
+  const targetFolder=select(folders.map(f=>[f,f]),originCwd)
+  const staging=select([['',tr('不指定暂存目录')],...folders.map((f):[string,string]=>[f,f])],'')
+  const driver=select((destNode?.drivers??[]).map(d=>[d.id,d.label]),originTopic?.driver||copyTopic.driver)
+  const folderField=field(tr('原目标目录'),targetFolder)
+  const stagingField=field(tr('暂存目录（可选，原目录有改动时使用）'),staging)
+  const syncMode=()=>{
+    stagingField.hidden=!inPlace.checked
+    folderField.hidden=inPlace.checked
+  }
+  inPlace.onchange=syncMode
+  syncMode()
+  const err=el('p','error')
+  const submit=button(tr('确认带回'),async()=>{
+    submit.disabled=true
+    err.textContent=''
+    try{
+      const res=await ctx.api<HandbackReply>('/api/handback',{
+        topic:copyTopic.id,
+        node:destNodeId||undefined,
+        cwd:inPlace.checked?originCwd:targetFolder.value,
+        stagingCwd:inPlace.checked&&staging.value?staging.value:undefined,
+        driver:driver.value||undefined,
+        switchTopic:switchTopic.checked,
+      })
+      dialog.close()
+      notice(res.inPlace?tr('已原位带回原工作区'):tr('已带回工作区副本'))
+      await ctx.refresh()
+      onDone()
+      ctx.navigate(res.topic.project,res.topic.id)
+    }catch(e){err.textContent=message(e);submit.disabled=false}
+  },ArrowLeft,'btn primary')
+  const offline=!destNode||!destNode.online||!destNode.drivers.length
+  submit.disabled=offline
+  const dialog=modal(tr('确认带回原工作区'),
+    el('b','',`${copyTopic.name} → ${destNode?.name||destNodeId||'?'} · ${originCwd}`),
+    el('label','row',inPlace,tr('原位应用回原工作目录（未改动时直接合并）')),
+    folderField,
+    stagingField,
+    destNode?.drivers.length?field(tr('原生工具'),driver):null,
+    el('label','row',switchTopic,tr('带回后切换当前话题到原工作区')),
+    offline&&el('p','warning',tr('原工作区机器离线，无法带回。')),
+    err,
+    el('div','row',el('span','grow'),button(tr('取消'),()=>dialog.close(),undefined,'btn'),submit))
+  return dialog
 }
 function confirmTransfer(ctx:Context,source:Topic,capture:Capture) {
   const {id,manifest:m}=capture
@@ -71,8 +131,44 @@ export function mountTransfer(root:HTMLElement,ctx:Context) {
   selectTopic.setAttribute('aria-label',tr('查看改动的话题'))
   const emptyNote=el('small','',tr('项目话题绑定 Git 仓库后，可查看改动并传送独立副本。'))
   const body=el('div','stack')
+  const transfersBox=el('div','stack')
   const refresh=button(tr('查看改动'),()=>void load(),RefreshCw,'btn')
-  panel.append(el('div','row',icon(FolderGit2),el('h3','grow',tr('Git 工作区')),refresh),emptyNote,selectTopic,body)
+  panel.append(el('div','row',icon(FolderGit2),el('h3','grow',tr('Git 工作区')),refresh),emptyNote,selectTopic,body,transfersBox)
+  let transferRecords:TransferRecord[]=[],transfersRev=0
+  const nodeName=(id?:string)=>id?ctx.state.nodes.find(n=>n.id===id)?.name||id:'?'
+  async function loadTransfers() {
+    const pid=ctx.project?.id
+    if(!pid){transfersBox.replaceChildren();return}
+    const ticket=++transfersRev
+    try{
+      const rows=await ctx.api<TransferRecord[]>('/api/transfers?project='+encodeURIComponent(pid)+'&limit=20')
+      if(ticket!==transfersRev||!panel.isConnected)return
+      transferRecords=Array.isArray(rows)?rows:[]
+      renderTransfers()
+    }catch{if(ticket===transfersRev)transfersBox.replaceChildren()}
+  }
+  function renderTransfers() {
+    if(!transferRecords.length){transfersBox.replaceChildren();return}
+    const block=el('section','manage-block stack',el('h2','',tr('最近移交与副本')))
+    for(const rec of transferRecords){
+      const copyTopic=rec.target?ctx.state.topics.find(t=>t.id===rec.target&&!t.archived):undefined
+      const dirLabel=rec.direction==='handback'?tr('回传'):tr('副本移交')
+      const route=`${nodeName(rec.sourceNode)}:${rec.sourceCwd||'?'} → ${nodeName(rec.node)}:${rec.targetPath||rec.cwd}`
+      const meta=[rec.updatedAt||rec.createdAt?fmtDate((rec.updatedAt||rec.createdAt)!):'',rec.reused?tr('复用副本'):'',rec.error||''].filter(Boolean).join(' · ')
+      const acts=el('div','row wrap')
+      if(copyTopic)acts.append(button(tr('打开话题'),()=>ctx.navigate(copyTopic.project,copyTopic.id),undefined,'btn'))
+      if(rec.state==='verified'&&rec.direction!=='handback'&&copyTopic){
+        acts.append(button(tr('带回原工作区'),()=>{dialog=confirmHandback(ctx,copyTopic,rec,()=>void loadTransfers())},ArrowLeft,'btn primary'))
+      }
+      block.append(el('div','manage-line row',
+        el('div','grow',
+          el('div','row wrap',el('b','',dirLabel),transferStatePill(rec.state)),
+          el('p','muted',route),
+          meta&&el('small','muted',meta)),
+        acts))
+    }
+    transfersBox.replaceChildren(block)
+  }
   function syncTopics() {
     const topics=getTopics()
     const current=selectTopic.value||ctx.topic?.id||topics[0]?.id
@@ -83,6 +179,7 @@ export function mountTransfer(root:HTMLElement,ctx:Context) {
     if(!topics.length)body.replaceChildren()
   }
   syncTopics()
+  void loadTransfers()
   selectTopic.onchange=()=>{version++;body.replaceChildren();refresh.disabled=false}
   async function load(){
     const current=++version
@@ -121,15 +218,19 @@ export function mountTransfer(root:HTMLElement,ctx:Context) {
         finally{capture.disabled=false}
       },Plus,'btn')
       capture.disabled=r.shallow
+      const matchingTransfer=transferRecords.find(x=>x.target===topic.id&&x.state==='verified'&&x.direction!=='handback')
+      const handbackBtn=(matchingTransfer||topic.from)?button(tr('带回原工作区'),()=>{
+        dialog=confirmHandback(ctx,topic,matchingTransfer,()=>void loadTransfers())
+      },ArrowLeft,'btn'):null
       body.replaceChildren(el('div','row',icon(GitBranch),el('b','grow',r.branch??tr('分离头')),el('code','',r.head.slice(0,10))),
         rows,el('small','',r.shallow?tr('浅仓库需补全历史后才能移交。'):
           tr('生成清单会将当前分支的完整历史和跟踪文件改动传到主机。额外文件仅携带勾选项，合计上限 12 MiB。')),
-        el('div','row',capture,feedback))
+        el('div','row wrap',capture,handbackBtn,feedback))
     }catch(e){if(current===version)body.replaceChildren(el('p','error',message(e)))}
     finally{if(current===version)refresh.disabled=false}
   }
   return {
-    dispose:()=>{version++;dialog?.close();panel.remove()},
-    update:syncTopics
+    dispose:()=>{version++;transfersRev++;dialog?.close();panel.remove()},
+    update:()=>{syncTopics();void loadTransfers()}
   }
 }

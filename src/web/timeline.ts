@@ -17,6 +17,8 @@ type EntryDetail = {
   completed?: boolean
   unconfirmed?: boolean
   durationMs?: number
+  toolCallId?: string
+  tool_call_id?: string
 }
 type Row = {
   node: HTMLElement
@@ -30,6 +32,9 @@ type Row = {
   title: HTMLElement
   process: HTMLElement
   actions: HTMLElement
+  toolSteps: Map<string, HTMLElement>
+  lastStepText: string
+  lastStepNode?: HTMLElement
   final: boolean
   busy: boolean
   pending: number
@@ -126,7 +131,7 @@ export class Timeline {
     const answer=el('div','markdown')
     const actions=el('div','row reply-actions')
     const node=el('article','turn',details,answer,actions)
-    row={node,segments:[],draft:'',text:'',renderedText:'',time:e.time,details,title,process,answer,actions,final:false,busy:false,pending:0,count:0}
+    row={node,segments:[],draft:'',text:'',renderedText:'',time:e.time,details,title,process,answer,actions,toolSteps:new Map(),lastStepText:'',final:false,busy:false,pending:0,count:0}
     this.turns.set(key,row)
     this.current=key
     this.log.append(node)
@@ -205,10 +210,33 @@ export class Timeline {
       row.node.classList.add('running')
       if(e.text)row.title.textContent=e.text
     } else if(e.type==='progress') {
-      const item=el('div','step',e.text||tr('原生工具活动'))
-      if(e.detail) item.append(el('details','step-extra',el('summary','',tr('查看详情')),el('pre','',JSON.stringify(e.detail,null,2))))
-      row.process.append(item)
-      row.count++
+      const stepText=e.text||tr('原生工具活动')
+      const callId=typeof detail?.toolCallId==='string'&&detail.toolCallId
+        ? detail.toolCallId
+        : typeof detail?.tool_call_id==='string'&&detail.tool_call_id
+          ? detail.tool_call_id
+          : ''
+      const fillStep=(target:HTMLElement)=>{
+        const wasOpen=Boolean(target.querySelector('details.step-extra')?.hasAttribute('open'))
+        target.replaceChildren(stepText)
+        if(e.detail){
+          const extra=el('details','step-extra',el('summary','',tr('查看详情')),el('pre','',JSON.stringify(e.detail,null,2)))
+          if(wasOpen)extra.open=true
+          target.append(extra)
+        }
+      }
+      const existing=callId?row.toolSteps.get(callId):(!callId&&row.lastStepNode&&row.lastStepText===stepText?row.lastStepNode:undefined)
+      if(existing){
+        fillStep(existing)
+      } else {
+        const item=el('div','step')
+        fillStep(item)
+        row.process.append(item)
+        row.count++
+        row.lastStepText=stepText
+        row.lastStepNode=item
+        if(callId)row.toolSteps.set(callId,item)
+      }
       if(detail?.unconfirmed||e.state==='unconfirmed') {
         this.markUnconfirmed(row,e.time)
       } else if(detail?.legacy&&detail.completed&&!row.busy) {

@@ -125,7 +125,11 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
         source: 'session',
         options: profiles
           .filter((p) => p.allowed === true)
-          .map((p) => ({ id: p.id, label: p.id, description: p.description })),
+          .map((p) => ({
+            id: p.id,
+            label: typeof p.id === 'string' ? p.id.replace(/^:+/, '') || p.id : p.id,
+            description: p.description,
+          })),
       },
       {
         id: 'approvalPolicy',

@@ -731,7 +731,75 @@ export const english = {
   "吊销后该桌面端标识将永久失效，无法重新绑定。确认继续？": "Revoking permanently tombstones this install ID so it can never re-bind. Continue?",
   "已永久吊销桌面端": "Desktop client revoked",
   "本机桌面端运行中": "Local desktop shell active",
-  "版本不一致 · {0}": "Version mismatch · {0}"
+  "版本不一致 · {0}": "Version mismatch · {0}",
+
+  // P7 CUA fixes: Node access, Quota, DND, Legacy skills, Schedule preview, Handback, Wiki RO & Dynamic i18n
+  "跨机操作与用户指纹": "Cross-machine access & fingerprint",
+  "跨机访问策略": "Cross-machine access policy",
+  "默认配对": "Default paired",
+  "仅项目显式授权": "Restricted (project allowlist)",
+  "禁用跨机操作": "Disabled",
+  "重新核验指纹": "Re-verify",
+  "已核验": "Verified",
+  "指纹已变化": "Fingerprint changed",
+  "尚未核验": "Not verified",
+  "已更新机器访问策略": "Machine access policy updated",
+  "已重新核验机器指纹": "Machine fingerprint re-verified",
+  "核验于 {0}": "Verified {0}",
+  "仅额度": "Quota only",
+  "状态未知": "Unknown",
+  "已用 {0}%": "{0}% used",
+  "重置于 {0}": "Resets {0}",
+  "无限额度": "Unlimited credits",
+  "余额 {0}": "Credits {0}",
+  "方案 {0}": "Plan {0}",
+  "免打扰与摘要": "Quiet Hours (DND) & Digest",
+  "当前免打扰中": "Quiet now",
+  "已启用": "Enabled",
+  "未启用": "Disabled",
+  "启用免打扰时段": "Enable quiet hours",
+  "开始时间": "Start time",
+  "结束时间": "End time",
+  "时区或 UTC 偏移": "Time zone or UTC offset",
+  "摘要聚合窗口（分钟）": "Digest window (minutes)",
+  "允许紧急报警突破免打扰": "Allow urgent alerts during quiet hours",
+  "保存免打扰设置": "Save DND settings",
+  "已保存免打扰设置": "DND settings saved",
+  "待发摘要 {0} 组": "{0} pending digest(s)",
+  "立即发送摘要": "Flush digests",
+  "已发送 {0} 组摘要": "Flushed {0} digest(s)",
+  "已迁移的本地技能": "Migrated local skills",
+  "来自旧版迁移的本地或非 Git 技能授权记录。": "Local or non-Git skill grants migrated from legacy Tycho.",
+  "{0} 项": "{0} items",
+  "已隔离": "Quarantined",
+  "已停用": "Disabled",
+  "授权机器：{0}": "Machines: {0}",
+  "未授权机器": "No machines granted",
+  "范围：{0}": "Scope: {0}",
+  "尚未拉取远端，点击刷新同步": "Remote not fetched yet—click Refresh to sync",
+  "未来 3 次执行预览": "Next 3 runs preview",
+  "预览执行时间": "Preview runs",
+  "输入 Cron 表达式后可预览未来 3 次执行时间。": "Enter a cron expression to preview the next 3 runs.",
+  "选择执行时间后可预览。": "Select a run time to preview.",
+  "所选时间已过，不会触发执行。": "Selected time is in the past and will not fire.",
+  "最近移交与副本": "Recent transfers & copies",
+  "带回原工作区": "Handback",
+  "确认带回原工作区": "Confirm workspace handback",
+  "原位应用回原工作目录（未改动时直接合并）": "Apply in-place to original workspace (when clean)",
+  "带回后切换当前话题到原工作区": "Switch current chat to returned workspace",
+  "原目标目录": "Origin folder",
+  "暂存目录（可选，原目录有改动时使用）": "Staging folder (optional fallback if origin is dirty)",
+  "不指定暂存目录": "No staging folder",
+  "确认带回": "Confirm handback",
+  "已原位带回原工作区": "Changes handed back in-place",
+  "已带回工作区副本": "Changes handed back to copy",
+  "回传": "Handback",
+  "副本移交": "Copy transfer",
+  "已校验": "Verified",
+  "复用副本": "Reused copy",
+  "原工作区机器离线，无法带回。": "Origin machine is offline; cannot hand back.",
+  "只读权限": "Read-only",
+  "已投递": "Delivered"
 } as const
 
 export const errorMessages: Record<string, string> = {
@@ -801,7 +869,19 @@ export function trError(code: string | undefined, fallback: string, lang: Langua
   }
   return fallback
 }
+const dynamicLabels: Record<string, { 'zh-CN': string; en: string }> = {
+  model: { 'zh-CN': '模型', en: 'Model' },
+  'reasoning effort': { 'zh-CN': '推理强度', en: 'Reasoning effort' },
+  reasoning_effort: { 'zh-CN': '推理强度', en: 'Reasoning effort' },
+  effort: { 'zh-CN': '推理强度', en: 'Reasoning effort' },
+  mode: { 'zh-CN': '模式', en: 'Mode' },
+  permissions: { 'zh-CN': '权限', en: 'Permissions' },
+  permission: { 'zh-CN': '权限', en: 'Permissions' },
+  delivered: { 'zh-CN': '已投递', en: 'Delivered' },
+}
 export function trLabel(key: string | undefined, fallback: string, lang: Language = language): string {
+  const norm = fallback.trim().toLowerCase()
+  if (Object.hasOwn(dynamicLabels, norm)) return dynamicLabels[norm]![lang]
   if (lang !== 'en') return fallback
   if (Object.hasOwn(english, fallback)) return english[fallback as keyof typeof english]
   if (key && /[\u4e00-\u9fff]/.test(fallback)) return key.replace(/[._]+/g, ' ')

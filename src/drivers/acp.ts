@@ -191,7 +191,19 @@ export async function openACP(
   const pending = new Map<number, { resolve: (r: Row) => void; reject: (e: Error) => void }>()
   const fields = new Map<string, { control: Control; id: string; api: string }>()
   const tools = new Map<string, Row>()
+  const lastToolProgress = new Map<string, string>()
   const configWaiters = new Set<() => void>()
+
+  const recordToolCall = (u: Row) => {
+    const id = typeof u.toolCallId === 'string' && u.toolCallId ? u.toolCallId : undefined
+    const call: Row = id ? { ...tools.get(id), ...u, toolCallId: id } : { ...u }
+    if (id) tools.set(id, call)
+    const text = call.title || call.name || call.kind
+    const sig = `${text ?? ''}\0${call.status ?? ''}`
+    if (id && lastToolProgress.get(id) === sig) return null
+    if (id) lastToolProgress.set(id, sig)
+    return { call, text }
+  }
 
   const publish = () => {
     const display = new Map<string, Control>([...fields].map(([k, v]) => [k, { ...v.control }]))
@@ -226,7 +238,7 @@ export async function openACP(
       if (passiveAnswer) emit({ type: 'answer', thread, turn: passiveTurn, id: passiveTurn, text: passiveAnswer, key: `${passiveTurn}/answer` })
       if (closeTurn) emit({ type: 'end', thread, turn: passiveTurn, id: passiveTurn, state: 'completed', key: `${passiveTurn}/end` })
     }
-    if (closeTurn) { passiveTurn = undefined; passiveAnswer = ''; passiveStarted = false; tools.clear() }
+    if (closeTurn) { passiveTurn = undefined; passiveAnswer = ''; passiveStarted = false; tools.clear(); lastToolProgress.clear() }
   }
 
   function projectPassiveUpdate(kind: string, u: Row): void {
@@ -248,9 +260,8 @@ export async function openACP(
       if (typeof text === 'string') { passiveAnswer += text; emit({ type: 'delta', thread, turn, id: turn, text }) }
       else if (u.content) emit({ type: 'progress', thread, turn, id: turn, detail: u.content })
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const call = { ...tools.get(u.toolCallId), ...u }
-      tools.set(u.toolCallId, call)
-      emit({ type: 'progress', thread, turn, id: turn, state: call.status, text: call.title || call.name || call.kind, detail: call })
+      const entry = recordToolCall(u)
+      if (entry) emit({ type: 'progress', thread, turn, id: turn, state: entry.call.status, text: entry.text, detail: entry.call })
     } else {
       emit({ type: 'progress', thread, turn, id: turn, text: extractText(u.content), detail: kind === 'plan' ? u : undefined })
     }
@@ -316,9 +327,8 @@ export async function openACP(
       else actor.post({ type: 'progress', detail: u.content })
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       actor.start()
-      const call = { ...tools.get(u.toolCallId), ...u }
-      tools.set(u.toolCallId, call)
-      actor.post({ type: 'progress', state: call.status, text: call.title || call.name || call.kind, detail: call })
+      const entry = recordToolCall(u)
+      if (entry) actor.post({ type: 'progress', state: entry.call.status, text: entry.text, detail: entry.call })
     } else if (kind === 'agent_thought_chunk' || kind === 'plan') {
       actor.start()
       actor.post({ type: 'progress', text: extractText(u.content), detail: kind === 'plan' ? u : undefined })
@@ -437,7 +447,7 @@ export async function openACP(
       if (closed || actor.active) throw Error('会话已关闭或仍在运行')
       if (passiveStarted || passiveUser) flushPassiveTurn(true)
       await configure(input.settings ?? cfg.settings ?? {})
-      answer = ''; turnUsage = undefined; tools.clear()
+      answer = ''; turnUsage = undefined; tools.clear(); lastToolProgress.clear()
       const blocks = await prompt(input)
       const startedAt = Date.now()
       actor.begin(input.id)
@@ -453,7 +463,7 @@ export async function openACP(
         const usage = normalizer(result) ?? (turnUsage ? normalizer(turnUsage) : undefined)
         const normalizedUsage = usage ? { ...usage, durationMs: usage.durationMs ?? durationMs } : undefined
         actor.finish(state, { ...result, durationMs, ...(normalizedUsage ? { usage: normalizedUsage } : {}) })
-      } finally { actor.reset(); tools.clear(); turnUsage = undefined }
+      } finally { actor.reset(); tools.clear(); lastToolProgress.clear(); turnUsage = undefined }
     },
     respond: actor.respond,
     async cancel() { if (actor.active) child?.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: thread } }) },

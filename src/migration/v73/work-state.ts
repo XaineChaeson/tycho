@@ -20,10 +20,10 @@ const SAFE_TUNABLE_KEYS = [
   'config.agentAutoApply',
 ] as const
 const EXTERNALLY_HANDLED_SETTINGS = new Set([
-  'schema_version', 'project_identities_v1', 'project_sidebar_groups_v1', 'skill_registry', 'skill_registry_v1', 'restore',
+  'schema_version', 'project_identities_v1', 'project_sidebar_groups_v1', 'project_contacts', 'skill_registry', 'skill_registry_v1', 'restore',
 ])
 const EXTERNALLY_HANDLED_PREFIXES = [
-  'paired_node_user.', 'project_native_machines.', 'project_scheduler.', 'native_workspace.', 'work_title.',
+  'paired_node_user.', 'project_native_machines.', 'project_scheduler.', 'project_contacts.', 'native_workspace.', 'work_title.',
 ]
 const DROPPED_LEGACY_SETTINGS = new Set([
   'console_sessions', 'pause.epoch', 'host_version_state', 'release_handled', 'executor_update_jobs_v1',
@@ -324,7 +324,16 @@ export function migrateWorkAndState(ctx: V73Context) {
       store.putMeta('legacy-project-message', deliveryId, val)
       if (msg) {
         const from = String(msg.from_lead || msg.from_project || ''), to = String(msg.to_lead || msg.to_project || ''), text = String(msg.summary ?? msg.text ?? msg.body ?? '')
-        if (from && to && text && ctx.validProjectIds.has(from) && ctx.validProjectIds.has(to)) store.putMail({ id: deliveryId, from, to, text, at: ctx.parseTs(msg.at || msg.created_at) || ctx.now })
+        if (from && to && text && ctx.validProjectIds.has(from) && ctx.validProjectIds.has(to)) {
+          store.putMail({ id: deliveryId, from, to, text, at: ctx.parseTs(msg.at || msg.created_at) || ctx.now })
+          if (from !== to) {
+            const fromProj = store.getProject(from)
+            if (fromProj && !fromProj.contacts?.includes(to)) {
+              fromProj.contacts = [...(fromProj.contacts ?? []), to]
+              store.putProject(fromProj)
+            }
+          }
+        }
       }
       projectMessages++; settingsMigrated++
     } else if (key.startsWith('project_message_reply:')) { store.putMeta('legacy-project-message-reply', key.slice(22), val); settingsMigrated++ }

@@ -13,7 +13,8 @@ const gate=get('gate'), shell=get('shell'), login=get<HTMLFormElement>('login'),
 const media=matchMedia('(max-width:820px)'), wideMedia=matchMedia('(min-width:1200px)')
 let epoch=0, stream:EventSource|undefined, chat:Chat|undefined, activeModule:ModuleHandle|undefined
 let companionModule:ModuleHandle|undefined, companionPane:HTMLElement|undefined
-let generation=0, current='', section='', currentLabel='', active=false, streamOnline=false, sseReconnecting=false
+let current='', section='', currentLabel='', active=false, streamOnline=false, sseReconnecting=false
+let refreshInFlight:Promise<void>|undefined, refreshQueued=false, refreshToken=0
 let reconnectTimer=0, reloadTimer=0, backoff=1000, unread=0
 let orderTimer=0
 const pendingOrder=new Map<string,{order:number,group:string}>()
@@ -39,6 +40,8 @@ function closeCompanion() {
 }
 function disconnect(text='') {
   epoch++
+  refreshInFlight=undefined
+  refreshQueued=false
   active=false
   streamOnline=false
   sseReconnecting=false
@@ -88,11 +91,26 @@ async function api<T>(path:string,body?:unknown):Promise<T> {
 }
 
 async function refresh() {
-  const rev=++generation
-  const state=await api<State>('/api/state')
-  if(generation!==rev) return
-  ctx.state=state
-  if(active) route()
+  refreshQueued=true
+  if(refreshInFlight) return refreshInFlight
+  const gen=epoch, token=++refreshToken
+  refreshInFlight=(async()=>{
+    try{
+      while(refreshQueued&&epoch===gen){
+        refreshQueued=false
+        const state=await api<State>('/api/state')
+        if(epoch!==gen)return
+        ctx.state=state
+        if(active)route()
+      }
+    }finally{
+      if(refreshToken===token){
+        refreshInFlight=undefined
+        refreshQueued=false
+      }
+    }
+  })()
+  return refreshInFlight
 }
 function scheduleReload(source:EventSource) {
   if(reloadTimer)return

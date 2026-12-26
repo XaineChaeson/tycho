@@ -52,6 +52,20 @@ export const normalizeLegacyDriver = (raw: unknown): string => {
   return s.toLowerCase() === 'gemini' ? 'agy' : s
 }
 
+export const normalizeLegacyPlatform = (raw: unknown): string =>
+  String(raw ?? '').trim().toLowerCase().split(/\s+/)[0] ?? ''
+
+export const normalizeLegacyUser = (raw: unknown, platform: string): string | undefined => {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (platform === 'win32') {
+    const idx = trimmed.lastIndexOf('\\')
+    return idx >= 0 ? trimmed.slice(idx + 1) : trimmed
+  }
+  return trimmed
+}
+
 export function normalizeExecutorFields(value: unknown): unknown {
   if (typeof value === 'string') return normalizeLegacyDriver(value)
   if (!value || typeof value !== 'object') return value
@@ -204,13 +218,19 @@ export async function import44(source: string, dest: string, options: Import44Op
 
     const identities = setting<Record<string, Row>>('project_identities_v1', {}) ?? {}
     const sidebarGroups = setting<Row | undefined>('project_sidebar_groups_v1', undefined)
+    const projectContactsMap = settingObject('project_contacts')
     const foldersByUid = new Map<string, Set<string>>(), projects = [...sql('SELECT * FROM project ORDER BY rowid')]
+    const sourcesByProject = new Map<string, Array<{ id?: string; machineUid: string; path: string }>>()
     for (const p of projects) {
+      const list: Array<{ id?: string; machineUid: string; path: string }> = []
       for (const src of parseJson<Row[]>(p.sources_json, [])) {
-        if (src?.kind === 'folder' && typeof src.machine_uid === 'string' && typeof src.path === 'string') {
-          (foldersByUid.get(src.machine_uid) ?? (foldersByUid.set(src.machine_uid, new Set()), foldersByUid.get(src.machine_uid)!)).add(src.path)
+        const machineUid = typeof src?.machine_uid === 'string' && src.machine_uid ? src.machine_uid : resolveMachineUid(src?.machine_id)
+        if (src?.kind === 'folder' && machineUid && typeof src.path === 'string' && src.path) {
+          (foldersByUid.get(machineUid) ?? (foldersByUid.set(machineUid, new Set()), foldersByUid.get(machineUid)!)).add(src.path)
+          list.push({ id: typeof src.id === 'string' ? src.id : undefined, machineUid, path: src.path })
         }
       }
+      if (list.length) sourcesByProject.set(p.id, list)
     }
     const contextsBySegment = new Map<string, Row[]>()
     for (const row of sql('SELECT * FROM router_context ORDER BY created_at, id')) {
@@ -228,12 +248,27 @@ export async function import44(source: string, dest: string, options: Import44Op
       for (const m of allMachines) {
         if (m.ephemeral || m.left_at || m.destroyed_at || m.pool_id) continue
         const uidVal = String(m.uid), paired = settingObject(`paired_node_user.${uidVal}`)
-        if (paired) s.putMeta('pairedNodeUser', uidVal, paired, uidVal)
-        s.putMachine({ id: uidVal, name: String(m.note || m.host || m.id), user: typeof paired?.user === 'string' ? paired.user : undefined, online: false, platform: String(m.platform ?? ''), drivers: [], folders: [...(foldersByUid.get(uidVal) ?? [])] })
+        const platform = normalizeLegacyPlatform(m.platform)
+        const user = normalizeLegacyUser(paired?.user, platform)
+        if (paired) {
+          s.putMeta('pairedNodeUser', uidVal, { ...paired, ...(user ? { user } : {}), ...(platform ? { platform } : {}) }, uidVal)
+        }
+        s.putMachine({ id: uidVal, name: String(m.note || m.host || m.id), user, online: false, platform, drivers: [], folders: [...(foldersByUid.get(uidVal) ?? [])] })
         s.putMeta('legacyMachine', String(m.id), { id: String(m.id), uid: uidVal, host: String(m.host ?? ''), nodeId: String(m.node_id ?? '') }, uidVal)
       }
 
       const projectSchedulerMap = new Map<string, boolean>()
+      const routerAccountByProject = new Map<string, string>()
+      const rawContactsByProject = new Map<string, string[]>()
+      const leadDefaultsById = new Map<string, { machineUid?: string; sourceId?: string }>()
+      const collectContacts = (id: string, rowContacts?: unknown) => {
+        const raw = [
+          ...(Array.isArray(rowContacts) ? rowContacts : []),
+          ...(Array.isArray(setting<unknown>(`project_contacts.${id}`, undefined)) ? (setting<unknown[]>(`project_contacts.${id}`, []) ?? []) : []),
+          ...(Array.isArray(projectContactsMap?.[id]) ? (projectContactsMap[id] as unknown[]) : []),
+        ].filter((v): v is string => typeof v === 'string' && Boolean(v))
+        if (raw.length) rawContactsByProject.set(id, raw)
+      }
       for (const p of projects) {
         const schedulerRaw = setting<unknown>(`project_scheduler.${p.id}`, undefined), schedulerEnabled = schedulerRaw === undefined ? true : schedulerRaw === true
         projectSchedulerMap.set(p.id, schedulerEnabled)
@@ -243,17 +278,25 @@ export async function import44(source: string, dest: string, options: Import44Op
           ? [...new Set(pnm.machines.map((e: Row) => (typeof e?.machine_uid === 'string' ? e.machine_uid : '')).filter(Boolean))]
           : [...new Set(parseJson<string[]>(p.machines_json, []).map((id) => machineIdToUid.get(id) ?? id).filter(Boolean))]
         if (identities[p.id]) s.putMeta('projectIdentity', p.id, identities[p.id], p.id)
-        s.putProject({ id: p.id, name: p.name, order: p.sort_order, icon: identities[p.id]?.value, machines: resolvedMachines, group: p.category ?? undefined, archived: Boolean(p.archived_at), chat: !p.paused_at && schedulerEnabled } satisfies Project)
+        if (typeof p.router_account === 'string' && p.router_account) routerAccountByProject.set(p.id, p.router_account)
+        collectContacts(p.id, parseJson<unknown>(p.contacts_json, undefined))
+        s.putProject({ id: p.id, name: p.name, order: p.sort_order, icon: identities[p.id]?.value, machines: resolvedMachines, group: p.category ?? undefined, archived: Boolean(p.archived_at), mcp: true, chat: !p.paused_at && schedulerEnabled } satisfies Project)
         validProjectIds.add(p.id)
       }
 
       for (const c of sql('SELECT * FROM project_lead ORDER BY rowid')) {
         s.needProject(c.project_id)
-        s.putProject({ id: c.id, parent: c.project_id, name: c.name, note: c.charter, chat: !c.paused_at && (projectSchedulerMap.get(c.project_id) ?? true), order: c.sort_order, archived: c.state === 'retired' })
+        if (typeof c.router_account === 'string' && c.router_account) routerAccountByProject.set(c.id, c.router_account)
+        const defaultMachineUid = resolveMachineUid(c.default_machine_id)
+        const defaultSourceId = typeof c.default_source_id === 'string' && c.default_source_id ? c.default_source_id : undefined
+        if (defaultMachineUid || defaultSourceId) leadDefaultsById.set(c.id, { machineUid: defaultMachineUid, sourceId: defaultSourceId })
+        collectContacts(c.id, parseJson<unknown>(c.contacts_json, undefined))
+        s.putProject({ id: c.id, parent: c.project_id, name: c.name, note: c.charter, mcp: true, chat: !c.paused_at && (projectSchedulerMap.get(c.project_id) ?? true), order: c.sort_order, archived: c.state === 'retired' })
         validProjectIds.add(c.id)
       }
 
       const explicitWorkTitles = new Set<string>()
+      const primaryTopicByProject = new Map<string, { node: string; driver: string; cwd: string; bound: boolean }>()
       for (const row of sql('SELECT * FROM router_segment ORDER BY seq')) {
         const project = projectScope(row), selected = selectBestContext(contextsBySegment.get(row.id) ?? [], machineIdToUid)
         const workspace = settingObject(`native_workspace.${row.id}`)
@@ -262,11 +305,88 @@ export async function import44(source: string, dest: string, options: Import44Op
         const title = typeof explicitTitle === 'string' && explicitTitle.trim() ? (explicitWorkTitles.add(row.id), explicitTitle.trim()) : `话题 ${row.seq}`
         const cwd = selected?.cwd || (typeof workspace?.path === 'string' ? workspace.path : ''), node = selected?.node ?? '', driver = selected?.driver ?? '', ref = selected?.ref ?? ''
         const topic: Topic = { id: row.id, project, node, driver, cwd, revision: Number(row.model_selection_version ?? 0), updated: parseTimestamp(row.created_at), settings: {}, name: title }
-        if (selected?.trusted && selected.row.state === 'open') topic.thread = ref
+        const bound = Boolean(selected?.trusted && selected.row.state === 'open')
+        if (bound) topic.thread = ref
         else { recordGap('unboundTopics', row.id); if (ref) s.putMeta('priorThread', row.id, { ref, node, cwd, driver }, project); topic.node = '' }
+        const prevPrimary = primaryTopicByProject.get(project)
+        if ((node || cwd || driver) && (!prevPrimary || bound || !prevPrimary.bound)) {
+          primaryTopicByProject.set(project, { node, driver, cwd, bound })
+        }
         s.putTopic(topic)
         if (!firstTopicByProject.has(project)) firstTopicByProject.set(project, row.id)
         s.putWork<Work>({ id: row.id, topic: row.id, name: topic.name, project, state: row.closed_at ? 'done' : 'open', notes: [], version: 0, at: topic.updated })
+      }
+
+      // Populate migrated project defaults (node/driver/cwd) & contact relationships (D-01, D-17).
+      const permanentMachines = s.listMachines()
+      const machineByUid = new Map(permanentMachines.map((m) => [m.id, m]))
+      const accountExecutor = new Map<string, string>(), machineExecutor = new Map<string, string>()
+      for (const a of sql('SELECT id, executor FROM account ORDER BY rowid')) {
+        const drv = normalizeLegacyDriver(a.executor)
+        if (drv) accountExecutor.set(String(a.id), drv)
+      }
+      for (const ml of sql('SELECT id, machine_uid, machine_id, executor FROM machine_login ORDER BY rowid')) {
+        const drv = normalizeLegacyDriver(ml.executor), mUid = String(ml.machine_uid || resolveMachineUid(ml.machine_id) || '')
+        if (drv) {
+          accountExecutor.set(String(ml.id), drv)
+          if (mUid && !machineExecutor.has(mUid)) machineExecutor.set(mUid, drv)
+        }
+      }
+      const orderedProjects = [...s.listProjects()].sort((a, b) => Number(Boolean(a.parent)) - Number(Boolean(b.parent)))
+      for (const proj of orderedProjects) {
+        const parent = proj.parent ? s.getProject(proj.parent) : undefined
+        const allowedMachines = permanentMachines.filter((m) =>
+          [proj, parent].every((sc) => !sc?.machines?.length || sc.machines.includes(m.id)),
+        )
+        const isAllowed = (id?: string) => Boolean(id && allowedMachines.some((m) => m.id === id))
+        const ld = leadDefaultsById.get(proj.id), topicHint = primaryTopicByProject.get(proj.id)
+        const ownSources = sourcesByProject.get(proj.id) ?? (parent ? sourcesByProject.get(parent.id) : undefined) ?? []
+        const matchedSource = ld?.sourceId ? ownSources.find((src) => src.id === ld.sourceId) : undefined
+        const allowedSource = ownSources.find((src) => isAllowed(src.machineUid))
+
+        const resolvedNode =
+          (isAllowed(ld?.machineUid) ? ld!.machineUid : undefined) ??
+          (isAllowed(matchedSource?.machineUid) ? matchedSource!.machineUid : undefined) ??
+          (isAllowed(topicHint?.node) ? topicHint!.node : undefined) ??
+          allowedSource?.machineUid ??
+          (isAllowed(parent?.node) ? parent!.node : undefined) ??
+          allowedMachines.find((m) => m.folders.length > 0)?.id ??
+          allowedMachines[0]?.id
+
+        const machine = resolvedNode ? machineByUid.get(resolvedNode) : undefined
+        const candidateCwds = [
+          matchedSource?.machineUid === resolvedNode ? matchedSource?.path : undefined,
+          topicHint?.node === resolvedNode ? topicHint?.cwd : undefined,
+          ownSources.find((src) => src.machineUid === resolvedNode)?.path,
+          parent?.node === resolvedNode ? parent?.cwd : undefined,
+          machine?.folders[0],
+        ].filter((v): v is string => Boolean(v))
+        const resolvedCwd =
+          candidateCwds.find((dir) => machine?.folders.includes(dir)) ??
+          machine?.folders[0] ??
+          candidateCwds[0]
+
+        const routerModel = settingObject(`router.model:${proj.id}`)
+        const routerModelDrv = normalizeLegacyDriver(routerModel?.root?.executor ?? routerModel?.executor)
+        const resolvedDriver =
+          topicHint?.driver ||
+          routerModelDrv ||
+          accountExecutor.get(routerAccountByProject.get(proj.id) ?? '') ||
+          parent?.driver ||
+          (resolvedNode ? machineExecutor.get(resolvedNode) : undefined) ||
+          (resolvedNode && resolvedCwd ? 'codex' : undefined)
+
+        const rawContacts = rawContactsByProject.get(proj.id)
+        const contacts = rawContacts
+          ? [...new Set(rawContacts.filter((cid) => cid !== proj.id && validProjectIds.has(cid)))]
+          : undefined
+
+        let dirty = false
+        if (!proj.node && resolvedNode) { proj.node = resolvedNode; dirty = true }
+        if (!proj.cwd && resolvedCwd) { proj.cwd = resolvedCwd; dirty = true }
+        if (!proj.driver && resolvedDriver) { proj.driver = resolvedDriver; dirty = true }
+        if (contacts?.length && !proj.contacts?.length) { proj.contacts = contacts; dirty = true }
+        if (dirty) s.putProject(proj)
       }
 
       const notes = new Map<string, Work>()

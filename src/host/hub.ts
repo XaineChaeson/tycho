@@ -20,7 +20,18 @@ type ProbeCall = {
 }
 
 const PERMISSION_SETTING_KEYS = new Set(['mode', 'permissions', 'permission', 'approvalPolicy'])
+const EPHEMERAL_TURBO_KEYS = new Set(['confirmTurbo', 'turboConfirm', 'turbo_confirm', 'confirm'])
 const TERMINAL_RECEIPT_STATES = new Set(['completed', 'end', 'failed', 'cancelled', 'unconfirmed'])
+
+function stripEphemeralTurbo(settings: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(settings)) {
+    if (EPHEMERAL_TURBO_KEYS.has(key)) continue
+    if (key === 'mode' && value === 'turbo') continue
+    out[key] = value
+  }
+  return out
+}
 
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -94,7 +105,12 @@ export class Hub {
   state(): State {
     return {
       projects: this.store.listProjects(),
-      topics: this.store.listTopics(),
+      topics: this.store.listTopics().map((topic) =>
+        topic.settings?.mode === 'turbo' ||
+        Object.keys(topic.settings ?? {}).some((key) => EPHEMERAL_TURBO_KEYS.has(key))
+          ? { ...topic, settings: stripEphemeralTurbo(topic.settings) }
+          : topic,
+      ),
       nodes: this.store.listMachines().map((machine) => ({
         ...machine,
         online: this.live.has(machine.id),
@@ -147,7 +163,7 @@ export class Hub {
       }
     }
     if (patch.settings || existing?.settings) {
-      next.settings = options(patch.settings ?? existing?.settings)
+      next.settings = stripEphemeralTurbo(options(patch.settings ?? existing?.settings))
     }
     next.mcp = patch.mcp === undefined ? existing?.mcp : patch.mcp === true
     next.chat = patch.chat === undefined ? existing?.chat : patch.chat !== false
@@ -224,12 +240,15 @@ export class Hub {
         const nextNode = patch.node !== undefined ? required(patch.node, '机器') : existing.node
         const nextDriver = patch.driver !== undefined ? required(patch.driver, '工具') : existing.driver
         const nextCwd = patch.cwd !== undefined ? required(patch.cwd, '目录', 4000) : existing.cwd
+        const envChanged = existing.node !== nextNode || existing.driver !== nextDriver || existing.cwd !== nextCwd
         const nextThread =
           patch.thread !== undefined
             ? patch.thread
               ? required(patch.thread, '原生会话')
               : undefined
-            : existing.thread
+            : envChanged
+              ? undefined
+              : existing.thread
 
         const machine = this.store.needMachine(nextNode)
         this.allowed(project, machine.id)
@@ -241,8 +260,15 @@ export class Hub {
           ensure(!conflict || conflict.id === existing.id, '原线程已绑定到另一位置', 409, 'THREAD_ALREADY_BOUND')
         }
 
-        if (existing.node && (existing.node !== nextNode || existing.driver !== nextDriver || existing.thread !== nextThread)) {
+        const oldTopic = { ...existing }
+        const bindingChanged = envChanged || existing.thread !== nextThread
+        const driverChanged = existing.driver !== nextDriver
+
+        if (bindingChanged && existing.node) {
           this.observed.get(existing.node)?.delete(existing.id)
+          if (!this.paused) {
+            this.command(oldTopic, { op: 'unobserve' })
+          }
         }
 
         existing.node = nextNode
@@ -250,10 +276,17 @@ export class Hub {
         existing.cwd = nextCwd
         existing.thread = nextThread
         existing.updated = Date.now()
+        if (driverChanged && !patch.settings) {
+          existing.settings = {}
+        }
         this.store.removeMeta('priorThread', existing.id)
+        if (bindingChanged) {
+          this.record(existing.id, { type: 'controls', controls: [] })
+        }
       }
 
-      if (patch.settings) existing.settings = options(patch.settings)
+      if (patch.settings) existing.settings = stripEphemeralTurbo(options(patch.settings))
+      else existing.settings = stripEphemeralTurbo(existing.settings)
       if (patch.settings || patch.archived !== undefined || rebinding) {
         existing.revision = (existing.revision ?? 0) + 1
       }
@@ -282,7 +315,7 @@ export class Hub {
       cwd,
       driver,
       name: required(patch.name || '新对话', '话题', 300),
-      settings: options(patch.settings ?? project.settings),
+      settings: stripEphemeralTurbo(options(patch.settings ?? project.settings)),
       updated: Date.now(),
     }
 
@@ -384,14 +417,15 @@ export class Hub {
     topicSettings: Record<string, string>,
     provided: Record<string, string> | undefined,
   ): Record<string, string> {
+    const cleanTopic = stripEphemeralTurbo(topicSettings)
     if (provided === undefined) {
-      return { ...topicSettings }
+      return cleanTopic
     }
     if (Object.keys(provided).length === 0) {
       // Passing empty `{}` (e.g. timers/IM) never inherits dangerous permission bypasses,
       // while preserving saved non-permission settings like model/effort.
       return Object.fromEntries(
-        Object.entries(topicSettings).filter(([key]) => !PERMISSION_SETTING_KEYS.has(key)),
+        Object.entries(cleanTopic).filter(([key]) => !PERMISSION_SETTING_KEYS.has(key)),
       )
     }
     return provided
@@ -441,6 +475,7 @@ export class Hub {
 
       this.store.putReceipt({ id, digest: hash, topic: topic.id, state: 'pending', at: Date.now() })
       this.record(topic.id, { type: 'user', text, id, state: 'pending', detail: { files } })
+      topic.settings = stripEphemeralTurbo(topic.settings)
       topic.updated = Date.now()
       if (topic.name === '新对话') {
         topic.name = text.trim().slice(0, 42) || files?.[0].name || topic.name

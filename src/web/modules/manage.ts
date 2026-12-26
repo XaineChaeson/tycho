@@ -18,6 +18,20 @@ type PassphraseStatus={configured:boolean,updatedAt?:number}
 type DesktopClient={installId:string,name:string,platform:string,executionOptIn?:boolean,nodeId?:string,boundAt:number,revokedAt?:number}
 type BackupEntry={id?:string,name?:string,path?:string,createdAt?:number|string,at?:number|string,verified?:boolean,fileCount?:number,wikiCount?:number}
 type DoctorReport={ok?:boolean,healthy?:boolean,issues?:string[],warnings?:string[],checks?:unknown[],storage?:Record<string,unknown>}
+type NodeAccessMode='default_paired'|'restricted'|'none'
+type PairedNodeUser={nodeId:string,user:string,platform:string,accessMode:NodeAccessMode,verifiedAt:number}
+type NodeAccessRow={nodeId:string,currentUser?:string,currentPlatform?:string,paired:PairedNodeUser|null,matched?:boolean}
+
+const basePlatform=(p?:string)=>(p||'').trim().toLowerCase().split(/\s+/)[0]||''
+function accessMatched(n:Machine,row?:NodeAccessRow) {
+  if(!row?.paired)return true
+  if(typeof row.matched==='boolean')return row.matched
+  const p1=basePlatform(row.paired.platform),p2=basePlatform(row.currentPlatform||n.platform)
+  if(p1!==p2)return false
+  const u1=row.paired.user,u2=row.currentUser||n.user||''
+  if(p2==='win32')return u1.slice(u1.lastIndexOf('\\')+1).toLowerCase()===u2.slice(u2.lastIndexOf('\\')+1).toLowerCase()
+  return u1===u2
+}
 
 
 function heading(title:string,note='') {
@@ -138,7 +152,18 @@ function machines(root:HTMLElement,ctx:Context) {
   const tabs=el('div','manage-tabs row')
   const list=el('div','stack')
   root.append(tabs,list)
-  let current='accounts'
+  let current='accounts',accessRev=0
+  const openNodes=new Set<string>()
+  let accessMap=new Map<string,NodeAccessRow>()
+  const loadAccess=async()=>{
+    const ticket=++accessRev
+    try{
+      const rows=await ctx.api<NodeAccessRow[]>('/api/operations/node-access')
+      if(ticket!==accessRev||!root.isConnected)return
+      accessMap=new Map((Array.isArray(rows)?rows:[]).map(r=>[r.nodeId,r]))
+      if(current==='nodes')render()
+    }catch{/* optional */}
+  }
   function render() {
     if(!root.isConnected)return
     const nodes=ctx.state.nodes
@@ -148,12 +173,13 @@ function machines(root:HTMLElement,ctx:Context) {
         const online=ctx.state.nodes.filter(n=>n.online)
         await Promise.allSettled(online.map(n=>ctx.api('/api/machines/reprobe',{node:n.id})))
         await ctx.refresh()
+        await loadAccess()
         render()
       }catch(e){notice(e)}
       finally{reprobeBtn.disabled=false}
     })
     tabs.replaceChildren(...[['accounts',tr('账号')],['nodes',tr('机器节点')]].map(([id,label])=>
-      button(label,()=>{current=id;render()},id==='accounts'?UserRound:Cpu,id===current?'on':'')),
+      button(label,()=>{current=id;render();if(id==='nodes')void loadAccess()},id==='accounts'?UserRound:Cpu,id===current?'on':'')),
       el('div','grow'),reprobeBtn)
     if(!nodes.length){
       list.replaceChildren(heading(tr('尚无执行机器'),tr('在执行机连接此 Host 后，刷新查看原生工具和工作目录。')))
@@ -163,9 +189,40 @@ function machines(root:HTMLElement,ctx:Context) {
     if(current==='nodes'){
       list.append(heading(tr('在线机器与并发'),nodes.filter(n=>n.online).length+' / '+nodes.length+tr(' 台在线')))
       for(const n of nodes){
+        const access=accessMap.get(n.id)
+        const paired=access?.paired??null
+        const matched=accessMatched(n,access)
+        const fpWarn=paired&&!matched?el('span','status-pill warn',tr('指纹已变化')):''
         const verPill=n.versionMismatch?el('span','status-pill warn',tr('版本不一致 · {0}',n.version||'?')):n.version?el('small','muted',tr('版本 {0}',n.version)):''
-        const details=el('details','manage-block',el('summary','',n.name+' · '+n.platform+' ',tag(n.online),' ',verPill))
-        details.open=nodes.length===1
+        const details=el('details','manage-block',el('summary','',n.name+' · '+n.platform+' ',tag(n.online),' ',fpWarn,' ',verPill))
+        details.open=openNodes.has(n.id)||nodes.length===1||Boolean(paired&&!matched)
+        details.ontoggle=()=>{if(details.open)openNodes.add(n.id);else openNodes.delete(n.id)}
+        const modeSelect=select([
+          ['default_paired',tr('默认配对')],
+          ['restricted',tr('仅项目显式授权')],
+          ['none',tr('禁用跨机操作')],
+        ],paired?.accessMode??'default_paired')
+        modeSelect.setAttribute('aria-label',tr('跨机访问策略'))
+        modeSelect.style.width='auto'
+        modeSelect.disabled=!n.user
+        const saveAccess=async(toast:string)=>{
+          openNodes.add(n.id)
+          modeSelect.disabled=reverifyBtn.disabled=true
+          try{
+            const updated=await ctx.api<PairedNodeUser>('/api/operations/node-access',{node:n.id,accessMode:modeSelect.value})
+            accessMap.set(n.id,{nodeId:n.id,currentUser:n.user,currentPlatform:n.platform,paired:updated,matched:true})
+            notice(toast)
+            render()
+          }catch(e){notice(e);modeSelect.disabled=reverifyBtn.disabled=!n.user}
+        }
+        modeSelect.onchange=()=>{void saveAccess(tr('已更新机器访问策略'))}
+        const reverifyBtn=button(tr('重新核验指纹'),()=>void saveAccess(tr('已重新核验机器指纹')),RefreshCw,'btn')
+        reverifyBtn.disabled=!n.user
+        const fpStatus=!paired?el('span','status-pill',tr('尚未核验')):matched?el('span','status-pill ok',tr('已核验')):el('span','status-pill warn',tr('指纹已变化'))
+        const liveDesc=[n.user,n.platform].filter(Boolean).join(' · ')
+        const pairedDesc=paired?[paired.user,paired.platform].filter(Boolean).join(' · '):''
+        const fpDetail=[liveDesc,pairedDesc&&pairedDesc!==liveDesc?pairedDesc:'',paired?.verifiedAt?tr('核验于 {0}',fmtDate(paired.verifiedAt)):''].filter(Boolean).join(' · ')
+        details.append(line(tr('跨机操作与用户指纹'),fpDetail,fpStatus,modeSelect,reverifyBtn))
         for(const d of n.drivers)details.append(line([d.label,d.version].filter(Boolean).join(' '),[d.account,loginState(d)].filter(Boolean).join(' · '),signInButton(ctx,n,d,render)))
         for(const path of n.folders){
           const b=button(tr('浏览'),()=>directory(ctx,n,path),FolderOpen,'btn')
@@ -188,7 +245,8 @@ function machines(root:HTMLElement,ctx:Context) {
     }
   }
   render()
-  return render
+  void loadAccess()
+  return ()=>{render();void loadAccess()}
 }
 
 function accessOptions(ctx:Context,p:Project) {
@@ -476,7 +534,7 @@ function system(root:HTMLElement,ctx:Context) {
         }),undefined,'btn')
         sessions.append(line(s.device,detail,s.current?el('small','',tr('当前设备')):revoke))
       }
-      const status:Record<string,string>={pending:tr('等待投递'),unconfirmed:tr('尚未确认送达'),failed:tr('失败'),ack:tr('已送达'),end:tr('已结束'),start:tr('已开始'),completed:tr('已完成')}
+      const status:Record<string,string>={pending:tr('等待投递'),unconfirmed:tr('尚未确认送达'),failed:tr('失败'),ack:tr('已送达'),delivered:tr('已投递'),end:tr('已结束'),start:tr('已开始'),completed:tr('已完成')}
       const receipts=el('details','manage-block',el('summary','',tr('最近投递记录 · ')+a.receipts.length))
       for(const r of a.receipts){
         const t=ctx.state.topics.find(x=>x.id===r.topic)

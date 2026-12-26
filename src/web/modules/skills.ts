@@ -5,6 +5,8 @@ import {tr,fmtDate} from '../i18n.ts'
 import {button,confirmModal,el,field,input,modal,notice,tool} from '../ui.ts'
 
 type ExtendedGrant = Grant & { pendingRevision?: string }
+type LegacySkill = { slug: string; source: string; machines: string[]; projects?: string[]; enabled?: boolean; quarantined?: boolean; loading?: string; revision?: string }
+type ExtendedRegistry = Registry & { legacySkills?: LegacySkill[] }
 type SyncReply = { installed?: string[]; updated?: string[]; removed?: string[]; preservedPersonal?: string[]; unchanged?: string[] }
 
 export function mountSkills(root:HTMLElement,ctx:Context) {
@@ -98,18 +100,47 @@ export function mountSkills(root:HTMLElement,ctx:Context) {
         el('div','grow',
           el('div','row wrap',el('b','',skill.name),pendingUpdate&&el('span','status-pill warn',tr('有新版本待确认'))),
           el('p','muted',skill.description),
-          el('small','',tr('{0} 个文件 · {1} 字节',skill.files,skill.bytes.toLocaleString()))),
+          el('small','',tr('{0} 个文件 · {1} 字节',skill.files,skill.bytes.toLocaleString())),
+          skill.files===0&&skill.bytes===0&&el('p','warning',tr('尚未拉取远端，点击刷新同步'))),
         actions))
+    }
+    return node
+  }
+  function legacyCard(items:LegacySkill[]) {
+    const machineName=(id:string)=>ctx.state.nodes.find(n=>n.id===id)?.name||id
+    const projectName=(id:string)=>ctx.state.projects.find(p=>p.id===id)?.name||id
+    const node=el('div','manage-block stack',
+      el('div','row',el('b','grow',tr('已迁移的本地技能')),el('span','status-pill',tr('{0} 项',items.length))),
+      el('small','muted',tr('来自旧版迁移的本地或非 Git 技能授权记录。')))
+    for(const item of items){
+      const status=item.quarantined?el('span','status-pill warn',tr('已隔离'))
+        :item.enabled===false?el('span','status-pill',tr('已停用'))
+        :el('span','status-pill ok',tr('已启用'))
+      const machines=item.machines.length?tr('授权机器：{0}',item.machines.map(machineName).join(', ')):tr('未授权机器')
+      const scope=tr('范围：{0}',item.projects?.length?item.projects.map(projectName).join(', '):tr('全局'))
+      const meta=[item.source,machines,scope,item.loading].filter(Boolean).join(' · ')
+      node.append(el('div','row manage-line',
+        el('div','grow',el('div','row wrap',el('b','',item.slug),status),el('p','muted',meta))))
     }
     return node
   }
   async function refresh() {
     const id=++revision
     try{
-      const {sources,grants}=await ctx.api<Registry>('/api/skill-sources')
+      const {sources,grants,legacySkills}=await ctx.api<ExtendedRegistry>('/api/skill-sources')
       if(id!==revision)return
-      list.replaceChildren(...sources.map(s=>card(s,grants as ExtendedGrant[])))
-      if(!sources.length)list.append(el('p','muted',tr('还没有登记个人技能源。')))
+      const sourceIds=new Set(sources.map(s=>s.id))
+      const mergedLegacy:LegacySkill[]=[...(legacySkills??[])]
+      const seen=new Set(mergedLegacy.map(x=>`${x.source}:${x.slug}`))
+      for(const g of grants){
+        if(sourceIds.has(g.source)||seen.has(`${g.source}:${g.slug}`))continue
+        seen.add(`${g.source}:${g.slug}`)
+        mergedLegacy.push({slug:g.slug,source:g.source,machines:g.machines,projects:[],enabled:true,revision:g.revision})
+      }
+      const cards=[...sources.map(s=>card(s,grants as ExtendedGrant[]))]
+      if(mergedLegacy.length)cards.push(legacyCard(mergedLegacy))
+      list.replaceChildren(...cards)
+      if(!cards.length)list.append(el('p','muted',tr('还没有登记个人技能源。')))
     }catch(e){
       if(id===revision)list.replaceChildren(el('p','error',(e as Error).message),button(tr('重试'),refresh,RefreshCw,'btn'))
     }

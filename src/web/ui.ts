@@ -47,7 +47,18 @@ export function select(values:[string,string][], current?:string) {
   return n
 }
 export function notice(value:unknown) {
-  const host=get('notices')
+  const openDialogs=document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+  const topDialog=openDialogs.length?openDialogs[openDialogs.length-1]:null
+  let host:HTMLElement=get('notices')
+  if(topDialog){
+    host=topDialog.querySelector<HTMLElement>(':scope > .dialog-notices')||(()=>{
+      const box=el('div','dialog-notices')
+      box.setAttribute('aria-live','polite')
+      box.setAttribute('aria-atomic','true')
+      topDialog.append(box)
+      return box
+    })()
+  }
   const n=el('div','toast',value instanceof Error ? value.message : String(value))
   host.append(n)
   while(host.children.length>5)host.firstElementChild?.remove()

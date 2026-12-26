@@ -1,4 +1,5 @@
 import { ensure, required } from '../../contracts/errors.ts'
+import { TYCHO_VERSION } from '../../contracts/protocol.ts'
 import * as skills from '../../modules/skills/index.ts'
 import type { SkillBundleItem } from '../../node/skills-sync.ts'
 import type { Route } from '../server.ts'
@@ -154,7 +155,7 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
     }))
     return {
       sessions,
-      version: '3.0.0-dev.0',
+      version: TYCHO_VERSION,
       uptime: process.uptime(),
       connectionCount: hub.live.size,
       receipts: store.listRecentReceipts(200),

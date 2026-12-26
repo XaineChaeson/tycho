@@ -1,4 +1,4 @@
-import {tr,language} from './i18n.ts'
+import {tr,trLabel,language} from './i18n.ts'
 import { ArrowUp, ChevronDown, FileText, Monitor, Plus, RefreshCw, Shield, Square, X } from 'lucide'
 import type { Context, Control, Entry, FileRef, Project, ThreadPreview, ThreadSummary, Topic } from '../contracts/api.ts'
 import {attachFiles} from './desktop.ts'
@@ -10,6 +10,12 @@ type PriorHint={ref?:string,node?:string,cwd?:string,driver?:string}
 const rank=['minimal','low','medium','high','xhigh','max','ultra']
 const actualId=(c:Control)=>c.actual??c.current
 const optionLabel=(c:Control,id?:string)=>id?c.options.find(x=>x.id===id)?.label??id:undefined
+function cleanChoices(settings?:Record<string,string>):Record<string,string> {
+  const next={...(settings||{})}
+  if(next.mode==='turbo')delete next.mode
+  delete next.confirmTurbo
+  return next
+}
 function controlSummary(c:Control,settings:Record<string,string>) {
   const live=actualId(c)
   const next=settings[c.id]
@@ -58,7 +64,7 @@ export class Chat {
   preference?:{node:string,driver:string}
   prior?:PriorHint
   createdTopic?:Topic
-  confirmedTurbo=false
+  pendingTurbo=false
   detachFiles:()=>void
   uploadQueue:File[]=[]
   uploadActive=false
@@ -72,7 +78,7 @@ export class Chat {
     this.topic=topic
     this.key='tycho.draft.'+project.id+'.'+(topic?.id||'new')
     this.data=draft(this.key)
-    this.choices={...(topic?.settings||project.settings)}
+    this.choices=cleanChoices(topic?.settings||project.settings)
     this.timeline=new Timeline(ctx,{
       controls:items=>{this.controls=items;this.labels()},
       active:busy=>{this.stop.hidden=!busy;this.submit.title=busy?tr('排队发送'):tr('发送消息')},
@@ -159,7 +165,7 @@ export class Chat {
       const prevRev=this.topic?.revision??0
       if(!this.topic||nextRev>prevRev) {
         this.topic=this.ctx.topic
-        this.choices={...this.topic.settings}
+        this.choices=cleanChoices(this.topic.settings)
       } else if(nextRev===prevRev) {
         this.topic=this.ctx.topic
       }
@@ -185,11 +191,12 @@ export class Chat {
     this.location.title=path
     this.location.setAttribute('aria-label',path)
     this.location.replaceChildren(icon(Monitor),el('span','clip',path),icon(ChevronDown,13))
-    const access=this.controls.filter(c=>this.access(c)).map(c=>controlSummary(c,this.choices)).filter(Boolean).join(' · ')||tr('沿用原生会话')
+    const display=this.pendingTurbo?{...this.choices,mode:'turbo'}:this.choices
+    const access=this.controls.filter(c=>this.access(c)).map(c=>controlSummary(c,display)).filter(Boolean).join(' · ')||tr('沿用原生会话')
     this.permission.title=tr('权限 · ')+access
     this.permission.setAttribute('aria-label',access)
     this.permission.replaceChildren(icon(Shield),el('span','clip',access),icon(ChevronDown,13))
-    const model=[driver?.label||t?.driver||p.driver||tr('选择工具'),...this.controls.filter(c=>!this.access(c)).map(c=>controlSummary(c,this.choices))].filter(Boolean).join(' · ')
+    const model=[driver?.label||t?.driver||p.driver||tr('选择工具'),...this.controls.filter(c=>!this.access(c)).map(c=>controlSummary(c,display))].filter(Boolean).join(' · ')
     this.model.title=model
     this.model.replaceChildren(el('span','clip',model),icon(ChevronDown,13))
     if(this.prior&&t&&(!t.node||!t.thread)) {
@@ -218,6 +225,7 @@ export class Chat {
     if(this.loading){this.queue.push(entry);return}
     this.last=entry.seq
     if(this.data.pending?.id===entry.id&&entry.type==='user'&&!this.sending)this.clear()
+    if(entry.type==='end'&&this.pendingTurbo){this.pendingTurbo=false;this.labels()}
     if(!['thread','controls','ack','resolved'].includes(entry.type))this.intro.hidden=true
     this.timeline.push(entry)
   }
@@ -320,23 +328,27 @@ export class Chat {
         this.save()
       }
       if(this.closed)return
-      const sendSettings={...this.choices}
-      if(this.confirmedTurbo&&sendSettings.mode==='turbo')sendSettings.confirmTurbo='true'
+      const sendSettings=cleanChoices(this.choices)
+      const usingTurbo=this.pendingTurbo
+      if(usingTurbo){sendSettings.mode='turbo';sendSettings.confirmTurbo='true'}
       const pending=body.pending??={id:crypto.randomUUID(),topic:target.id,revision:target.revision??0,settings:sendSettings}
       this.save()
       await this.ctx.api('/api/send',{...pending,text:body.text,files:body.files})
-      this.confirmedTurbo=false
+      if(usingTurbo){this.pendingTurbo=false;this.labels()}
       if(!this.closed) {
         this.clear()
         this.timeline.bottom()
         this.editor.focus()
       } else if(draft(this.key).pending?.id===pending.id)sessionStorage.removeItem(this.key)
       if(!this.topic&&!this.closed) {
+        this.upsertTopic(target)
         await this.ctx.refresh()
+        this.upsertTopic(target)
         if(!this.closed)this.ctx.navigate(this.project.id,pending.topic)
       }
     }catch(e){
       if(!this.closed&&(e as {status?:number}).status===409){
+        if(this.pendingTurbo){this.pendingTurbo=false;this.labels()}
         delete this.data.pending
         this.save()
         await this.ctx.refresh().catch(notice)
@@ -350,6 +362,11 @@ export class Chat {
       this.editor.readOnly=false
       this.resize()
     }
+  }
+  upsertTopic(t:Topic) {
+    const idx=this.ctx.state.topics.findIndex(x=>x.id===t.id)
+    if(idx>=0)this.ctx.state.topics[idx]=t
+    else this.ctx.state.topics.unshift(t)
   }
   access(c:Control){
     if(c.category)return c.category==='permission'||c.category==='mode'
@@ -365,8 +382,9 @@ export class Chat {
     for(const c of controls) {
       const items=[...c.options]
       if((c.category==='effort'||c.id==='effort')&&items.every(v=>rank.includes(v.id)))items.sort((a,b)=>rank.indexOf(a.id)-rank.indexOf(b.id))
-      const s=select([['',tr('沿用原生会话')],...items.map((v):[string,string]=>[v.id,v.label])],this.choices[c.id]??'')
-      pending[c.id]=this.choices[c.id]||''
+      const curVal=c.id==='mode'&&this.pendingTurbo?'turbo':(this.choices[c.id]??'')
+      const s=select([['',tr('沿用原生会话')],...items.map((v):[string,string]=>[v.id,v.label])],curVal)
+      pending[c.id]=curVal
       const note=el('small','muted')
       const nextNote=el('small','control-pending')
       const riskNote=el('small','warning')
@@ -382,7 +400,7 @@ export class Chat {
           ? tr('该选项会放宽原生权限限制，应用前需要确认。')
           : ''
       }
-      form.append(field(c.label,s))
+      form.append(field(trLabel(c.id,c.label),s))
       if(active)form.append(el('small','muted',tr('原生当前值 · ')+active))
       form.append(nextNote,note,riskNote)
       if(hasStaticWarn)form.append(el('small','warning',c.warning||tr('此选项可能会被原生端持久化保存。')))
@@ -392,15 +410,22 @@ export class Chat {
     const revision=this.topic?.revision??0
     const closeMenu=()=>{if(menu.isConnected&&menu.matches(':popover-open'))menu.hidePopover()}
     const commitApply=async(reset=false)=>{
-      const next={...this.choices}
-      for(const [k,v] of Object.entries(pending)){if(v&&!reset)next[k]=v;else delete next[k]}
+      const wantsTurbo=!reset&&pending.mode==='turbo'
+      const next=cleanChoices(this.choices)
+      for(const [k,v] of Object.entries(pending)){
+        if(k==='mode'&&v==='turbo'){delete next.mode;continue}
+        if(v&&!reset)next[k]=v
+        else delete next[k]
+      }
+      const changed=JSON.stringify(next)!==JSON.stringify(cleanChoices(this.choices))||this.topic?.settings?.mode==='turbo'
       try{
-        if(this.topic){
+        if(this.topic&&changed){
           const saved=await this.ctx.api<Topic>('/api/topic',{id:this.topic.id,revision,settings:next})
           if(this.closed)return
           if((saved.revision??0)>=(this.topic.revision??0))this.topic=saved
         }
-        this.choices={...(this.topic?.settings??next)}
+        this.choices=cleanChoices(this.topic&&changed?this.topic.settings:next)
+        if(reset||'mode' in pending)this.pendingTurbo=wantsTurbo
         this.labels()
         closeMenu()
       }catch(err){
@@ -415,7 +440,8 @@ export class Chat {
       if(!reset){
         const risky=controls.flatMap(c=>{
           const val=pending[c.id]
-          if(!val||val===this.choices[c.id])return []
+          const curVal=c.id==='mode'&&this.pendingTurbo?'turbo':this.choices[c.id]
+          if(!val||val===curVal)return []
           const opt=c.options.find(o=>o.id===val)
           if(!c.requiresConfirm&&!opt?.risky)return []
           return [{control:c,label:opt?.label||val,warning:c.warning||opt?.description||tr('该选项会放宽原生权限限制，应用前需要确认。')}]
@@ -423,11 +449,10 @@ export class Chat {
         if(risky.length){
           const confirmWin=modal(
             tr('确认更改原生权限'),
-            ...risky.map(item=>el('div','stack',el('b','',item.control.label+' · '+item.label),el('p','warning',item.warning))),
+            ...risky.map(item=>el('div','stack',el('b','',trLabel(item.control.id,item.control.label)+' · '+item.label),el('p','warning',item.warning))),
             el('div','row',el('span','grow'),
               button(tr('取消'),()=>confirmWin.close(),undefined,'btn'),
               button(tr('确认应用'),()=>{
-                if(pending.mode==='turbo')this.confirmedTurbo=true
                 confirmWin.close()
                 void commitApply(false)
               },undefined,'btn primary'))
@@ -583,7 +608,11 @@ export class Chat {
           })
           if(this.closed)return
           this.topic=rebound
+          this.controls=[]
+          this.pendingTurbo=false
+          this.choices=cleanChoices(rebound.settings)
           this.prior=undefined
+          this.upsertTopic(rebound)
           dialog.close()
           await this.ctx.refresh()
           this.labels()
@@ -591,7 +620,7 @@ export class Chat {
           this.observe(true)
           return
         }
-        const next=await this.ctx.api<Topic>('/api/topic',{project:this.project.id,from:this.topic?.id,node:node.value,driver:driver.value,cwd:cwd.value,thread:thread.value.trim()||undefined,settings:driver.value===this.project.driver&&node.value===this.project.node?this.project.settings||{}:{}})
+        const next=await this.ctx.api<Topic>('/api/topic',{project:this.project.id,from:this.topic?.id,node:node.value,driver:driver.value,cwd:cwd.value,thread:thread.value.trim()||undefined,settings:driver.value===this.project.driver&&node.value===this.project.node?cleanChoices(this.project.settings):{}})
         if(this.closed)return
         const to='tycho.draft.'+this.project.id+'.'+next.id
         if(!this.topic&&!sessionStorage.getItem(to)){
@@ -599,9 +628,11 @@ export class Chat {
           sessionStorage.setItem(to,JSON.stringify(this.data))
           sessionStorage.removeItem(this.key)
         }
+        this.upsertTopic(next)
         dialog.close()
         await this.ctx.refresh()
-        this.ctx.navigate(this.project.id,next.id)
+        this.upsertTopic(next)
+        if(!this.closed)this.ctx.navigate(this.project.id,next.id)
       }catch(err){
         warning.textContent=(err as Error).message
         submit.disabled=false

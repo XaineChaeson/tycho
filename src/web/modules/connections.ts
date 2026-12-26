@@ -7,6 +7,16 @@ type Source={id:string,name:string,binding?:string,kind:string,topic:string,mode
 type Status={bot?:string,connection:string,personal:{id?:string,status:string},bindings:Binding[],sources:Source[],
   events:{id:string,source:string,at:number,topic:string,state:string}[],
   outgoing:{id:string,at:number,binding:string,state:string}[]}
+type DndConfig={enabled:boolean,start:string,end:string,utcOffsetMinutes?:number,tz?:string,digestWindowMs?:number,allowUrgent?:boolean}
+type DndReply={config:DndConfig,quiet:boolean,pending:{key:string,items:{id:string}[]}[]}
+
+function formatDndZone(cfg:DndConfig):string {
+  if(cfg.tz)return cfg.tz
+  const mins=cfg.utcOffsetMinutes??0
+  if(mins===0)return 'UTC'
+  const sign=mins>0?'+':'-',abs=Math.abs(mins),h=Math.floor(abs/60),m=abs%60
+  return `UTC${sign}${h}${m?':'+String(m).padStart(2,'0'):''}`
+}
 
 function stateLabel(key:string) {
   const map:Record<string,string>={
@@ -14,7 +24,7 @@ function stateLabel(key:string) {
     offline:tr('未连接'),connecting:tr('连接中'),displaced:tr('机器人已在其他设备连接'),
     awaiting:tr('已连接，请先向机器人发送一条私聊消息'),expired:tr('登录已过期，请重新扫码'),
     storage:tr('状态文件无法读写，收发已暂停'),retry:tr('稍后自动重连'),
-    recorded:tr('已记录'),pending:tr('等待接收'),completed:tr('已完成'),failed:tr('执行失败'),cancelled:tr('已取消'),start:tr('运行中'),ack:tr('已接收'),
+    recorded:tr('已记录'),pending:tr('等待接收'),completed:tr('已完成'),delivered:tr('已投递'),failed:tr('执行失败'),cancelled:tr('已取消'),start:tr('运行中'),ack:tr('已接收'),
   }
   return map[key]??key
 }
@@ -75,7 +85,10 @@ export function mount(root:HTMLElement,_view:string,ctx:Context){
     void poll()
   }
   async function refresh(){
-    const data=await ctx.api<Status>(endpoint('status'))
+    const [data,dnd]=await Promise.all([
+      ctx.api<Status>(endpoint('status')),
+      ctx.api<DndReply>(endpoint('dnd')).catch(()=>null),
+    ])
     if(!active)return
     const post=async(action:string,b:object)=>{await ctx.api(endpoint(action),b);await refresh()}
     const id=input(data.bot,tr('机器人 ID')),secret=input('',data.bot?tr('留空保留原密钥'):tr('机器人 Secret'))
@@ -90,12 +103,45 @@ export function mount(root:HTMLElement,_view:string,ctx:Context){
             ()=>post('config',{disabled:true})),undefined,'btn')]:[]))))
     bot.open=!data.bot&&!data.personal.id
     const wx=data.personal
+    const dndSection=dnd?(()=>{
+      const cfg=dnd.config
+      const enabled=input(); enabled.type='checkbox'; enabled.checked=Boolean(cfg.enabled)
+      const start=input(cfg.start||'22:00'); start.type='time'
+      const end=input(cfg.end||'08:00'); end.type='time'
+      const tz=input(formatDndZone(cfg),'Asia/Shanghai / UTC+8')
+      const digestMin=input(String(Math.round((cfg.digestWindowMs??0)/60000))); digestMin.type='number'; digestMin.min='0'; digestMin.max='1440'
+      const urgent=input(); urgent.type='checkbox'; urgent.checked=cfg.allowUrgent!==false
+      const pill=el('span','status-pill '+(dnd.quiet?'warn':cfg.enabled?'ok':''),dnd.quiet?tr('当前免打扰中'):cfg.enabled?tr('已启用'):tr('未启用'))
+      const saveBtn=act(tr('保存免打扰设置'),async()=>{
+        const mins=Math.max(0,Math.min(1440,Math.round(Number(digestMin.value||0))))
+        await ctx.api(endpoint('dnd'),{
+          enabled:enabled.checked,start:start.value,end:end.value,
+          tz:tz.value.trim()||'UTC',allowUrgent:urgent.checked,digestWindowMs:mins*60000,
+        })
+        ctx.notice(tr('已保存免打扰设置'))
+        await refresh()
+      },'btn primary')
+      const flushBtn=dnd.pending.length?act(tr('立即发送摘要'),async()=>{
+        const res=await ctx.api<{flushed:number}>(endpoint('dnd'),{action:'flush',force:true})
+        ctx.notice(tr('已发送 {0} 组摘要',res?.flushed??0))
+        await refresh()
+      }):null
+      return el('section','stack record',
+        row(el('h3','grow',tr('免打扰与摘要')),pill,
+          ...(dnd.pending.length?[el('small','muted',tr('待发摘要 {0} 组',dnd.pending.length))]:[]),
+          ...(flushBtn?[flushBtn]:[])),
+        el('label','row',enabled,tr('启用免打扰时段')),
+        row(field(tr('开始时间'),start),field(tr('结束时间'),end),field(tr('时区或 UTC 偏移'),tz),field(tr('摘要聚合窗口（分钟）'),digestMin)),
+        el('label','row',urgent,tr('允许紧急报警突破免打扰')),
+        row(saveBtn))
+    })():null
     page.replaceChildren(row(el('h2','grow',tr('外部连接')),act(tr('刷新'),refresh)),
       row(summary,...(data.bot?[act(tr('重新连接'),()=>post('reconnect',{}))]:[])),bot,
       el('section','stack record',row(el('h3','grow',tr('个人微信')),el('small','muted',wx.status==='ready'?tr('已连接'):stateLabel(wx.status)),
         act(wx.id?tr('重新扫码'):tr('连接微信'),connect),...(wx.id?[button(tr('断开'),()=>confirmModal(tr('断开'),
           tr('断开个人微信并清除本机登录？'),tr('断开'),()=>post('weixin/disconnect',{})),undefined,'btn')]:[])),
-        el('small','muted',tr('在微信私聊发送“我想换个项目”，回复序号选择话题。需要固定时发送“固定当前项目”。'))))
+        el('small','muted',tr('在微信私聊发送“我想换个项目”，回复序号选择话题。需要固定时发送“固定当前项目”。'))),
+      ...(dndSection?[dndSection]:[]))
     const choices=ctx.state.topics.filter(t=>!t.archived).map(t=>[t.id,topicName(t.id)] as [string,string])
     const create=async(b?:Binding)=>{
       const name=input('',tr('例如每日运行检查')),repo=input('',tr('组织名/仓库名'))

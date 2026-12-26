@@ -46,6 +46,16 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
   const post=(path:string,b:object)=>ctx.api('/api/wiki/'+path,{project,vault_id:selected,...b})
   const vault=()=>vaults.find(v=>v.id===selected)
   const grantOf=(v?:ExtendedVault)=>v?.grants?.[project]??{readPrefixes:v?.readPrefixes,writePrefixes:v?.writePrefixes,pinnedCommit:v?.pinnedCommit}
+  const isReadOnly=(v?:ExtendedVault)=>{
+    if(!v||!project)return false
+    const proj=ctx.state.projects.find(p=>p.id===project)
+    const g=v.grants?.[project]
+    const pg=proj?.parent?v.grants?.[proj.parent]:undefined
+    if(g?.pinnedCommit||pg?.pinnedCommit||v.pinnedCommit)return true
+    if(Array.isArray(g?.writePrefixes)&&!g.writePrefixes.length)return true
+    if(Array.isArray(pg?.writePrefixes)&&!pg.writePrefixes.length)return true
+    return false
+  }
   const showError=(error:unknown)=>ctx.notice(error instanceof Error?error.message:String(error))
   function action(text:string,fn:()=>Promise<void>){
     const save=button(text,async()=>{
@@ -130,7 +140,7 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
   }
   async function history(p?:Full) {
     const gen=epoch
-    const pinned=Boolean(grantOf(vault()).pinnedCommit)
+    const readOnly=isReadOnly(vault())
     try{
       const result=await get('history',p?{path:p.path}:{})
       if(gen!==epoch)return
@@ -138,18 +148,18 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
       if(result.dirty)list.append(el('p','warning',tr('主机有未提交的修改。以下仅显示已提交的历史。')))
       const dialog=modal(p?tr('页面历史'):tr('提交历史'),list)
       for(const r of result.commits as Revision[]) {
-        const row=el('div','row',icon(GitCommitHorizontal),el('div','grow',
+        const row=el('div','row wiki-history-row',icon(GitCommitHorizontal),el('div','grow wiki-history-info',
           el('b','',r.title),el('div','muted',fmtDate(r.time)+' · '+r.commit.slice(0,9))))
         if(p)row.append(button(tr('查看'),async()=>{
           try{
             const prev=await get('page',{cite:'wiki:'+selected+'/'+p.path+'@'+r.commit})
             if(gen!==epoch||!dialog.open)return
             const show=modal(tr('版本 {0}',r.commit.slice(0,9)),el('pre','',prev.content),
-              !pinned&&p.blob!==prev.blob&&button(tr('恢复为新提交'),()=>{show.close();dialog.close();edit(p,prev)},History,'btn'))
+              !readOnly&&p.blob!==prev.blob&&button(tr('恢复为新提交'),()=>{show.close();dialog.close();edit(p,prev)},History,'btn'))
             show.classList.add('wiki-modal')
           }catch(e){showError(e)}
         }))
-        if(!pinned)row.append(button(tr('回退此提交'),()=>confirmModal(tr('确认回退提交'),
+        if(!readOnly)row.append(button(tr('回退此提交'),()=>confirmModal(tr('确认回退提交'),
           tr('将基于 {0} 创建一条反向回退提交？',r.commit.slice(0,9)),tr('回退此提交'),async()=>{
             await post('revert',{commit:r.commit})
             dialog.close()
@@ -168,11 +178,11 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
     try{
       const p:Full=await get('page',{cite:'wiki:'+selected+'/'+path})
       if(detail!==seq)return
-      const pinned=Boolean(grantOf(vault()).pinnedCommit)
+      const readOnly=isReadOnly(vault())
       const title=el('div','row wiki-actions',el('small','grow',p.path+' · '+p.commit.slice(0,9)),
         tool(tr('复制引用'),Link2,()=>navigator.clipboard.writeText(p.cite).then(()=>ctx.notice(tr('已复制页面引用')),showError)),
         button(tr('历史'),()=>void history(p),History),
-        !pinned&&button(tr('编辑'),()=>edit(p),Pencil,'btn'))
+        !readOnly&&button(tr('编辑'),()=>edit(p),Pencil,'btn'))
       article.replaceChildren(title)
       if(p.status==='deprecated')article.append(el('div','warning',tr('此页已废弃')))
       if(p.raw_frontmatter)article.append(el('details','',el('summary','muted',tr('页面属性')),el('pre','',p.raw_frontmatter)))
@@ -198,11 +208,11 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
         row.append(el('b','clip',(p.status==='deprecated'?tr('已废弃 · '):'')+p.title),el('small','clip',p.summary||p.path))
         rows.append(row)
       }
-      const pinned=Boolean(grantOf(vault()).pinnedCommit)
+      const readOnly=isReadOnly(vault())
       if(pages.length)await show(pages.find(p=>p.path===focus)?.path??pages[0].path)
       else {
         article.append(el('p','muted',query.value?tr('未找到匹配的页面。'):tr('当前目录下还没有页面。')))
-        if(!query.value&&!pinned)article.append(button(tr('新建页面'),()=>edit(),Plus,'btn'))
+        if(!query.value&&!readOnly)article.append(button(tr('新建页面'),()=>edit(),Plus,'btn'))
       }
     }catch(e){if(current===epoch){hints.textContent=tr('读取失败');article.replaceChildren(el('p','error',e instanceof Error?e.message:String(e)))}}
   }
@@ -231,13 +241,13 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
       const links=projects.filter(p=>v?.projects.includes(p.id))
       if(global&&!links.some(p=>p.id===project))project=links[0]?.id??''
       const g=grantOf(v)
-      const pinned=Boolean(g.pinnedCommit)
+      const readOnly=isReadOnly(v)
       const chooser=select(vaults.map(v=>[v.id,v.name]),selected)
       chooser.setAttribute('aria-label',tr('选择知识库'))
       chooser.onchange=()=>{selected=chooser.value;focus='';query.value='';void reload()}
       const scope=select(links.map(p=>[p.id,p.name]),project)
       scope.setAttribute('aria-label',tr('以项目身份查看'))
-      scope.onchange=()=>{project=scope.value;focus='';query.value='';void load()}
+      scope.onchange=()=>{project=scope.value;focus='';query.value='';void reload()}
       actions.replaceChildren(icon(BookOpen,19),el('h2','grow',tr('Git 知识库')))
       metaBar.replaceChildren()
       if(v){
@@ -263,11 +273,12 @@ export function mount(root:HTMLElement,view:string,ctx:Context) {
             await reload()
           })))
         if(g.pinnedCommit)metaBar.append(el('span','status-pill warn',tr('只读固定版本 · {0}',g.pinnedCommit.slice(0,9))))
+        else if(readOnly)metaBar.append(el('span','status-pill',tr('只读权限')))
         if(g.readPrefixes?.length)metaBar.append(el('span','status-pill',tr('可读前缀 · {0}',g.readPrefixes.join(', '))))
         if(g.writePrefixes?.length)metaBar.append(el('span','status-pill',tr('可写前缀 · {0}',g.writePrefixes.join(', '))))
       }
       actions.append(button(tr('连接知识库'),()=>configure(),FolderGit2,v?'':'btn'))
-      if(v&&project&&!pinned)actions.append(button(tr('新建页面'),()=>edit(),Plus,'primary'))
+      if(v&&project&&!readOnly)actions.append(button(tr('新建页面'),()=>edit(),Plus,'primary'))
       stage.hidden=!v||!project
       page.querySelector('.wiki-empty')?.remove()
       if(!stage.hidden)return await load()

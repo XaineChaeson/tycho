@@ -19,7 +19,7 @@ type ProposalItem = {
 function stateLabel(key:string){
   const map:Record<string,string>={
     open:tr('未接手'),active:tr('进行中'),done:tr('已完成'),cancelled:tr('已取消'),paused:tr('已暂停'),
-    completed:tr('已完成'),failed:tr('失败'),unconfirmed:tr('未确认'),skipped:tr('已跳过'),
+    completed:tr('已完成'),delivered:tr('已投递'),failed:tr('失败'),unconfirmed:tr('未确认'),skipped:tr('已跳过'),
     pending:tr('排队中'),start:tr('执行中'),ack:tr('已收到'),queued:tr('已入队'),
     in_progress:tr('处理中'),
   }
@@ -177,17 +177,44 @@ export function mount(root:HTMLElement,view:string,ctx:Context):ModuleHandle{
       const zone=input(r?.tz||Intl.DateTimeFormat().resolvedOptions().timeZone)
       const missed=select([['once',tr('补执行一次')],['skip',tr('跳过')]],r?.missed)
       const one=field(tr('执行时间'),when),many=el('div','stack',field(tr('Cron 表达式'),cron),field(tr('时区'),zone))
+      const previewList=el('div','stack')
+      let previewRev=0,previewTimer=0
+      const loadPreview=async()=>{
+        clearTimeout(previewTimer)
+        const ticket=++previewRev
+        const isCron=repeat.value==='cron'
+        if(isCron&&!cron.value.trim()){previewList.replaceChildren(hint(tr('输入 Cron 表达式后可预览未来 3 次执行时间。')));return}
+        const ts=!isCron&&when.value?new Date(when.value).getTime():NaN
+        if(!isCron&&!Number.isFinite(ts)){previewList.replaceChildren(hint(tr('选择执行时间后可预览。')));return}
+        const payload=isCron
+          ? {kind:'cron',cron:cron.value.trim(),tz:zone.value.trim()||Intl.DateTimeFormat().resolvedOptions().timeZone,count:3}
+          : {kind:'once',next:ts,count:3}
+        try{
+          const res=await api<{runs:number[]}>('/api/schedule/preview',payload)
+          if(dead||ticket!==previewRev)return
+          const runs=res?.runs??[]
+          previewList.replaceChildren(...(runs.length?runs.map((t,i)=>el('small','',`${i+1}. ${fmtDate(t)}`)):[hint(tr('所选时间已过，不会触发执行。'))]))
+        }catch(e){
+          if(!dead&&ticket===previewRev)previewList.replaceChildren(el('small','error',e instanceof Error?e.message:String(e)))
+        }
+      }
+      const schedulePreview=()=>{clearTimeout(previewTimer);previewTimer=window.setTimeout(()=>{if(previewBox.isConnected)void loadPreview()},200)}
+      const previewBtn=button(tr('预览执行时间'),()=>void loadPreview(),undefined,'btn')
+      const previewBox=el('div','schedule-preview stack',bar(el('small','grow muted',tr('未来 3 次执行预览')),previewBtn),previewList)
       function update(){
         linked.hidden=mode.value==='independent'
         work.required=!linked.hidden
         const choices=works.filter(w=>w.project===project.value&&['open','active'].includes(w.state)&&(mode.value!=='conversation'||w.topic))
         work.replaceChildren(...choices.map(w=>new Option(w.name,w.id,false,r?.work===w.id)))
         one.hidden=repeat.value!=='once';many.hidden=!one.hidden
+        void loadPreview()
       }
       mode.onchange=project.onchange=repeat.onchange=update
+      when.onchange=when.oninput=()=>void loadPreview()
+      cron.oninput=zone.oninput=schedulePreview
       update()
       editor(r?tr('编辑定时'):tr('新建定时'),[field(tr('项目'),project),field(tr('名称'),name),field(tr('执行方式'),mode),linked,field(tr('消息'),text),field(tr('频率'),repeat),
-        one,many,field(tr('错过执行时间时'),missed)],()=>api('/api/schedule',{title:name.value,id:r?.id,project:project.value,work:work.value,mode:mode.value,
+        one,many,previewBox,field(tr('错过执行时间时'),missed)],()=>api('/api/schedule',{title:name.value,id:r?.id,project:project.value,work:work.value,mode:mode.value,
           next:one.hidden?undefined:when.value?new Date(when.value).getTime():undefined,tz:zone.value,cron:many.hidden?undefined:cron.value,missed:missed.value,text:text.value}))
     }
     const rows=rules.map(r=>{

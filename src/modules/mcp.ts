@@ -617,7 +617,7 @@ async function handleMcpRequest(req: Request, wikiEndpoint: boolean) {
     return reply({
       protocolVersion: params?.protocolVersion || '2025-06-18',
       capabilities: { tools: { listChanged: true }, resources: { listChanged: true } },
-      serverInfo: { name: wikiEndpoint ? 'tycho-wiki' : 'tycho', version: '3.0.0-dev' },
+      serverInfo: { name: wikiEndpoint ? 'tycho-wiki' : 'tycho', version: '3.0.0' },
     })
   }
   if (method === 'ping') return reply({})

@@ -50,6 +50,10 @@ type ActiveLink = {
 
 type Session = {
   native?: Native
+  driver?: string
+  cwd?: string
+  thread?: string
+  epoch: number
   abort: AbortController
   busy: boolean
   queue: boolean
@@ -197,12 +201,35 @@ export class AgentNode {
     )
   }
 
+  private getTopicBinding(topicId: string): { driver: string; cwd: string } | undefined {
+    const raw = this.store.getTopicThread(`${topicId}\0binding`)
+    if (!raw) return undefined
+    try {
+      const parsed = JSON.parse(raw) as { driver?: unknown; cwd?: unknown }
+      if (typeof parsed.driver === 'string' && typeof parsed.cwd === 'string') {
+        return { driver: parsed.driver, cwd: parsed.cwd }
+      }
+    } catch {
+      // ignore malformed binding metadata
+    }
+    return undefined
+  }
+
+  private putTopicBinding(topicId: string, driver: string, cwd: string): void {
+    this.store.putTopicThread(`${topicId}\0binding`, JSON.stringify({ driver, cwd }))
+  }
+
+  private clearTopicThread(topicId: string): void {
+    this.store.stmt('DELETE FROM topic_threads WHERE topic_id IN (?, ?)').run(topicId, `${topicId}\0binding`)
+  }
+
   private closeSession(topicId: string, session: Session): Promise<void> {
     if (this.sessions.get(topicId) === session) {
       this.sessions.delete(topicId)
     }
     const handle = session.native
     session.native = undefined
+    session.epoch++
     session.dead = false
     session.mcpRefreshNeeded = false
     session.unobserveAfterTurn = false
@@ -213,6 +240,7 @@ export class AgentNode {
   private resetNativeHandle(session: Session): Promise<void> {
     const handle = session.native
     session.native = undefined
+    session.epoch++
     session.dead = false
     session.mcpRefreshNeeded = false
     session.abort = new AbortController()
@@ -298,16 +326,18 @@ export class AgentNode {
         )
       }
       if (msg.type === 'job') {
-        const topicId = msg.job.topic.id
-        const prevGrant = this.grants.get(topicId)
-        if (msg.grant) this.grants.set(topicId, msg.grant)
-        else this.grants.delete(topicId)
-        if (prevGrant !== msg.grant) {
-          const existing = this.sessions.get(topicId)
-          if (existing?.native) {
-            existing.mcpRefreshNeeded = true
-            if (this.isSessionIdle(topicId, existing)) {
-              void this.resetNativeHandle(existing)
+        if (msg.job.command.op !== 'unobserve') {
+          const topicId = msg.job.topic.id
+          const prevGrant = this.grants.get(topicId)
+          if (msg.grant) this.grants.set(topicId, msg.grant)
+          else this.grants.delete(topicId)
+          if (prevGrant !== msg.grant) {
+            const existing = this.sessions.get(topicId)
+            if (existing?.native) {
+              existing.mcpRefreshNeeded = true
+              if (this.isSessionIdle(topicId, existing)) {
+                void this.resetNativeHandle(existing)
+              }
             }
           }
         }
@@ -536,11 +566,23 @@ export class AgentNode {
     try {
       if (command.op === 'unobserve') {
         this.store.removeActiveWork(job.id)
+        const storedBinding = this.getTopicBinding(topic.id)
+        const cachedThread = this.store.getTopicThread(topic.id)
+        const matchesBinding =
+          (!storedBinding || (storedBinding.driver === topic.driver && storedBinding.cwd === topic.cwd)) &&
+          (!topic.thread || !cachedThread || cachedThread === topic.thread)
+        if (matchesBinding) this.clearTopicThread(topic.id)
         if (session) {
-          if (this.isSessionIdle(topic.id, session)) {
-            await this.closeSession(topic.id, session)
-          } else {
-            session.unobserveAfterTurn = true
+          const matchesSession =
+            (!session.driver || session.driver === topic.driver) &&
+            (!session.cwd || session.cwd === topic.cwd) &&
+            (!topic.thread || !session.thread || session.thread === topic.thread)
+          if (matchesSession) {
+            if (this.isSessionIdle(topic.id, session)) {
+              await this.closeSession(topic.id, session)
+            } else {
+              session.unobserveAfterTurn = true
+            }
           }
         }
         return
@@ -590,6 +632,7 @@ export class AgentNode {
 
     const session = this.sessions.get(topicId)
     if (!session) return
+    if (event.thread) session.thread = event.thread
     session.lastUsed = Date.now()
 
     if (event.type === 'request' && event.request) session.pendingRequests.add(event.request)
@@ -685,6 +728,7 @@ export class AgentNode {
     if (session?.busy && !session.queue) return
     if (!session) {
       session = {
+        epoch: 0,
         starting: false,
         busy: false,
         queue: false,
@@ -713,6 +757,22 @@ export class AgentNode {
       const driver = this.config.drivers.find((item) => item.id === topic.driver)
       ensure(driver && this.config.folders.includes(topic.cwd), '目标机器上的工具或目录已改变')
 
+      const storedBinding = this.getTopicBinding(topicId)
+      const cachedThread = this.store.getTopicThread(topicId)
+      const driverOrCwdChanged =
+        (activeSession.driver !== undefined && activeSession.driver !== topic.driver) ||
+        (activeSession.cwd !== undefined && activeSession.cwd !== topic.cwd) ||
+        (storedBinding !== undefined && (storedBinding.driver !== topic.driver || storedBinding.cwd !== topic.cwd))
+      const threadChanged =
+        topic.thread !== undefined &&
+        ((activeSession.thread !== undefined && activeSession.thread !== topic.thread) ||
+          (cachedThread !== undefined && cachedThread !== topic.thread))
+      if (driverOrCwdChanged || threadChanged) {
+        if (activeSession.native) await this.resetNativeHandle(activeSession)
+        this.clearTopicThread(topicId)
+        activeSession.thread = undefined
+      }
+
       if (activeSession.dead && activeSession.native) {
         await this.resetNativeHandle(activeSession)
       } else if (
@@ -739,6 +799,18 @@ export class AgentNode {
               },
             ]
           : undefined
+        const effectiveThread = topic.thread ?? this.store.getTopicThread(topicId)
+        if (topic.thread) this.store.putTopicThread(topicId, topic.thread)
+        this.putTopicBinding(topicId, topic.driver, topic.cwd)
+        activeSession.driver = topic.driver
+        activeSession.cwd = topic.cwd
+        activeSession.thread = effectiveThread
+        const handleEpoch = ++activeSession.epoch
+        const handleEmit = (event: NativeEvent) => {
+          if (this.sessions.get(topicId) === activeSession && activeSession.epoch === handleEpoch) {
+            this.event(topicId, event)
+          }
+        }
         activeSession.native = await driver.open(
           {
             mcp,
@@ -746,11 +818,11 @@ export class AgentNode {
             args: driver.args,
             env: runtimeEnv(driver.env),
             cwd: topic.cwd,
-            thread: this.store.getTopicThread(topicId) ?? topic.thread,
+            thread: effectiveThread,
             settings: topic.settings,
             signal: activeSession.abort.signal,
           },
-          emit,
+          handleEmit,
         )
         activeSession.mcpRefreshNeeded = false
       }
