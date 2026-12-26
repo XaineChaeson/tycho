@@ -42,7 +42,43 @@ export function normalizePrefix(raw: string): string {
 
 export const matchesPrefix = (path: string, rawPrefix: string) => {
   const p = rawPrefix.replace(/\/+$/, '')
-  return Boolean(p) && (path === p || path.startsWith(p + '/'))
+  if (!p) return false
+  if (/\.md$/i.test(p)) return path === p
+  return path === p || path.startsWith(p + '/')
+}
+
+export const isOtherProjectRoom = (prefix: string, projectId: string) => {
+  const m = /^projects\/([^/]+)(?:\/|$)/i.exec(prefix)
+  return Boolean(m && m[1] !== projectId)
+}
+
+export function expandVaultPrefixes(raw: unknown, projectId: string): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) continue
+    const expanded = normalizePrefix(item.replaceAll('{project_slug}', projectId))
+    if (!isOtherProjectRoom(expanded, projectId)) out.push(expanded)
+  }
+  return [...new Set(out)]
+}
+
+export function allProjectsReadPrefixes(
+  defaultPathPrefixes: readonly string[],
+  projectId: string,
+  extraPrefixes: readonly string[] = [],
+): string[] | undefined {
+  const expandedDefaults = expandVaultPrefixes(defaultPathPrefixes, projectId)
+  if (!expandedDefaults.length) return undefined
+  return [
+    ...new Set([
+      'index.md',
+      'SCHEMA.md',
+      ...expandedDefaults,
+      `projects/${projectId}`,
+      ...expandVaultPrefixes(extraPrefixes, projectId),
+    ]),
+  ]
 }
 
 export function markdown(path: string) {
@@ -108,11 +144,12 @@ export type Page = ReturnType<typeof describe>
 export function visible(page: Page, v: Vault, projectOrPolicy: string | AccessPolicy) {
   const p = page.projects
   if (typeof projectOrPolicy === 'string') {
-    return allowed(v, projectOrPolicy, page.path) && (p == null || p === projectOrPolicy || (Array.isArray(p) && (!p.length || p.includes(projectOrPolicy))))
+    return allowed(v, projectOrPolicy, page.path) &&
+      (p == null || p === '*' || p === projectOrPolicy || (Array.isArray(p) && (!p.length || p.includes('*') || p.includes(projectOrPolicy))))
   }
   const rooms = projectOrPolicy.ownerProjects
   return canReadPath(v, projectOrPolicy, page.path) &&
-    (p == null || (typeof p === 'string' && rooms.includes(p)) || (Array.isArray(p) && (!p.length || p.some((id) => rooms.includes(String(id))))))
+    (p == null || p === '*' || (typeof p === 'string' && rooms.includes(p)) || (Array.isArray(p) && (!p.length || p.some((id) => id === '*' || rooms.includes(String(id))))))
 }
 
 export function summary(p: Page) {

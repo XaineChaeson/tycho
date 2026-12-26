@@ -1,4 +1,4 @@
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -112,6 +112,48 @@ function readPagedEntries(store: Store, topicId: string, after: number, before?:
   }))
 }
 
+function parseMigratedPort(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined
+}
+
+function parseMigratedPublicUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveHostConfig(config: Config, store: Store): Config {
+  const tunables = store.getMeta<Record<string, unknown>>('settings', 'tunables')
+  const httpMeta = store.getMeta<Record<string, unknown>>('settings', 'http')
+  const publicUrl =
+    config.publicUrl !== undefined
+      ? config.publicUrl
+      : parseMigratedPublicUrl(tunables?.['http.publicUrl'] ?? httpMeta?.publicUrl)
+  const reverseProxyPort =
+    config.reverseProxyPort !== undefined
+      ? config.reverseProxyPort
+      : parseMigratedPort(tunables?.['http.reverseProxyPort'] ?? httpMeta?.reverseProxyPort)
+  const trustProxy =
+    config.trustProxy !== undefined
+      ? config.trustProxy
+      : reverseProxyPort !== undefined
+        ? true
+        : undefined
+  return {
+    ...config,
+    ...(publicUrl !== undefined ? { publicUrl } : {}),
+    ...(reverseProxyPort !== undefined ? { reverseProxyPort } : {}),
+    ...(trustProxy !== undefined ? { trustProxy } : {}),
+  }
+}
+
 export class Host {
   config: Config
   store: Store
@@ -126,15 +168,20 @@ export class Host {
   private pulse: NodeJS.Timeout
 
   constructor(config: Config) {
-    this.config = config
-    this.auth = new AuthManager(config.secret, config.nodes, {
-      dataDir: config.data,
-      publicUrl: config.publicUrl,
-      trustProxy: config.trustProxy,
-      maxFailedAttempts: config.maxFailedAttempts,
-      rateWindowMs: config.rateWindowMs,
-    })
     this.store = new Store(join(config.data, 'host.db'))
+    try {
+      this.config = resolveHostConfig(config, this.store)
+      this.auth = new AuthManager(this.config.secret, this.config.nodes, {
+        dataDir: this.config.data,
+        publicUrl: this.config.publicUrl,
+        trustProxy: this.config.trustProxy,
+        maxFailedAttempts: this.config.maxFailedAttempts,
+        rateWindowMs: this.config.rateWindowMs,
+      })
+    } catch (err) {
+      this.store.close()
+      throw err
+    }
     this.hub = new Hub(this.store)
     this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
 
@@ -167,29 +214,22 @@ export class Host {
     const baseUrl = `http://${displayHost}:${addr.port}`
 
     if (this.config.reverseProxyPort !== undefined) {
-      const targetPort = addr.port
-      const proxy = createServer((req, res) => {
-        const headers: Record<string, string | string[] | undefined> = {
-          ...req.headers,
-          'x-forwarded-for': req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '127.0.0.1',
-          'x-forwarded-host': req.headers['x-forwarded-host'] ?? req.headers.host,
-          'x-forwarded-proto': req.headers['x-forwarded-proto'] ?? 'http',
-        }
-        const upstream = httpRequest(
-          { hostname: displayHost, port: targetPort, path: req.url, method: req.method, headers },
-          (upRes) => {
-            res.writeHead(upRes.statusCode ?? 502, upRes.headers)
-            upRes.pipe(res)
-          },
-        )
-        upstream.on('error', () => {
-          if (!res.headersSent) res.writeHead(502)
-          res.end()
-        })
-        req.pipe(upstream)
+      if (this.config.reverseProxyPort !== 0 && this.config.reverseProxyPort === addr.port) {
+        await new Promise<void>((resolve) => this.server.close(() => resolve()))
+        throw new Fault('反向代理入口端口不能与主监听端口相同', 400, 'INVALID_PROXY_PORT')
+      }
+      const proxy = createServer((req, res) => void this.http(req, res))
+      proxy.on('upgrade', (req, socket, head) => {
+        this.nodeLink.handleUpgrade(req, socket, head)
       })
-      proxy.listen(this.config.reverseProxyPort, '127.0.0.1')
-      await once(proxy, 'listening')
+      try {
+        proxy.listen(this.config.reverseProxyPort, '127.0.0.1')
+        await once(proxy, 'listening')
+      } catch (err) {
+        proxy.close(() => {})
+        await new Promise<void>((resolve) => this.server.close(() => resolve()))
+        throw err
+      }
       const pAddr = proxy.address()
       if (pAddr && typeof pAddr !== 'string') this.proxyUrl = `http://127.0.0.1:${pAddr.port}`
       this.proxyServer = proxy

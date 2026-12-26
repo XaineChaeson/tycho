@@ -90,6 +90,22 @@ export function sanitizeCardParams(input: unknown): Record<string, unknown> {
   return clean(input, 0) as Record<string, unknown>
 }
 
+export function scrubLegacyPayload(value: unknown, maxDepth = 16): unknown {
+  const clean = (val: unknown, depth: number): unknown => {
+    if (depth > maxDepth) return '[TRUNCATED]'
+    if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean') return val
+    if (typeof val === 'string') return scrubSecrets(val)
+    if (Array.isArray(val)) return val.map((item) => clean(item, depth + 1))
+    if (typeof val === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) if (!isSecretKey(k)) out[k] = clean(v, depth + 1)
+      return out
+    }
+    return undefined
+  }
+  return clean(value, 0)
+}
+
 export function assertNoSecrets(value: unknown): void {
   if (typeof value === 'string') {
     ensure(!containsSecretValue(value), '提案中禁止包含明文密钥或令牌，请改用安全操作卡（Action Card）', 400, 'SECRET_NOT_ALLOWED')

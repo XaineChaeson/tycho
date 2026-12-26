@@ -140,7 +140,7 @@ export function pipe(cfg: NativeConfig, args: string[], receive: (msg: Row) => v
 }
 
 export function menuOrder(options: Option[]): Option[] {
-  const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
   const index = (x: Option) => levels.indexOf(x.id.toLowerCase())
   return options.every((v) => index(v) >= 0) ? options.slice().sort((a, b) => index(a) - index(b)) : options
 }

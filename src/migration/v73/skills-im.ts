@@ -1,9 +1,10 @@
-import { sanitizeCardParams } from '../../modules/action-cards.ts'
+import { scrubLegacyPayload } from '../../modules/action-cards.ts'
 import { hash, MAX_GROUP_CONTEXT, type Binding, type GroupContextEntry, type ImChannel } from '../../modules/im/core.ts'
 import type { Grant as SkillGrant, Skill, Source as SkillSource } from '../../modules/skills/index.ts'
 import type { Row, V73Context } from '../legacy.ts'
 
 const EIGHT_CHAR_CODE_RE = /(?:^|[:/_\s-])([0-9A-Za-z]{8})$/
+const TERMINAL_PUSH_STATES = new Set(['sent', 'delivered', 'closed', 'done', 'dismissed', 'cancelled', 'expired', 'skipped'])
 
 function extractAlarmCode(pushRow: Row, payload: Row): string {
   const fromPayload = typeof payload.code === 'string' ? payload.code.trim() : ''
@@ -25,7 +26,7 @@ function mapInboundMode(handler: Row | null, pushFinal: boolean): 'notify' | 're
 export function migrateSkillsAndIm(ctx: V73Context) {
   const { store } = ctx
   let skillSources = 0, skillGrants = 0, imBindings = 0, imContextGroups = 0, frontDesks = 0
-  let pushes = 0, outboxFlagged = 0, inboundSources = 0, inboundKeys = 0, inboundFires = 0, scheduleFires = 0, triggerCursors = 0
+  let pushes = 0, noticeCollisions = 0, outboxFlagged = 0, inboundSources = 0, inboundKeys = 0, inboundFires = 0, scheduleFires = 0, triggerCursors = 0
 
   // 1. `skill_source` -> `skill_sources` (NEVER fetch remote during migration)
   const sourceCommits = new Map<string, string>()
@@ -51,16 +52,47 @@ export function migrateSkillsAndIm(ctx: V73Context) {
   }
 
   // 2. `setting['skill_registry']` -> `skill_grants` + quarantine preservation (UID-resolved)
+  const permanentMachines = store.listMachines()
+  const permanentUids = new Set(permanentMachines.map((m) => m.id))
+  const pairedPermanentUids = permanentMachines.filter((m) => Boolean(m.user || store.getMeta('pairedNodeUser', m.id))).map((m) => m.id)
+  const defaultPairedUids = pairedPermanentUids.length ? pairedPermanentUids : permanentMachines.map((m) => m.id)
+
   const registry = ctx.settingObject('skill_registry') ?? ctx.settingObject('skill_registry_v1')
   if (registry) {
     for (const [slug, rawEntry] of Object.entries(registry)) {
       if (!rawEntry || typeof rawEntry !== 'object') continue
       const entry = rawEntry as Row
       const rawMachines = Array.isArray(entry.machine_ids) ? entry.machine_ids : Array.isArray(entry.machines) ? entry.machines : []
-      const machines = [...new Set(rawMachines.map((id: unknown) => ctx.resolveMachineUid(String(id)) ?? String(id)).filter(Boolean))]
+      let machines = [...new Set(rawMachines.map((id: unknown) => ctx.resolveMachineUid(String(id)) ?? String(id)).filter(Boolean))]
       const sourceId = typeof entry.source_key === 'string' && entry.source_key ? entry.source_key : 'legacy-local'
       const quarantined = Boolean(entry.quarantined) || entry.enabled === false
       const revision = typeof entry.revision === 'string' && entry.revision ? entry.revision : sourceCommits.get(sourceId) || 'legacy'
+      if (!quarantined && !machines.length) {
+        const resolved = new Set<string>()
+        if (Array.isArray(entry.project_ids) && entry.project_ids.length > 0) {
+          for (const rawPid of entry.project_ids) {
+            const proj = store.getProject(String(rawPid))
+            if (!proj) continue
+            const rootPid = proj.parent ?? proj.id
+            const rootProj = rootPid === proj.id ? proj : store.getProject(rootPid)
+            const pnm = store.getMeta<Row>('projectNativeMachines', rootPid)
+            if (pnm?.inherited) {
+              for (const u of defaultPairedUids) resolved.add(u)
+            } else if (pnm && Array.isArray(pnm.machines)) {
+              for (const m of pnm.machines as Row[]) {
+                const u = typeof m?.machine_uid === 'string' ? m.machine_uid : ''
+                if (u && permanentUids.has(u)) resolved.add(u)
+              }
+            } else {
+              const explicit = (rootProj?.machines ?? []).filter((u) => permanentUids.has(u))
+              for (const u of explicit.length ? explicit : defaultPairedUids) resolved.add(u)
+            }
+          }
+        } else if (entry.machine_ids == null && entry.machines == null && entry.project_ids == null) {
+          for (const u of defaultPairedUids) resolved.add(u)
+        }
+        machines = [...resolved]
+      }
       store.putMeta('legacy-skill-registry', slug, {
         slug, source: sourceId, enabled: entry.enabled !== false, quarantined,
         loading: typeof entry.loading === 'string' ? entry.loading : 'on_demand',
@@ -113,18 +145,25 @@ export function migrateSkillsAndIm(ctx: V73Context) {
   }
 
   // 6. `push` -> `im_notices` + `im_ids` (8-char alarm feedback correlation IDs & project/topic mapping)
-  for (const row of ctx.sql('SELECT * FROM push ORDER BY rowid')) {
-    const id = String(row.id), payload = sanitizeCardParams(ctx.parseJson<Row>(row.payload_json, {}))
-    const code = extractAlarmCode(row, payload), projectId = row.project_id ? String(row.project_id) : ''
-    const topicId = (typeof payload.topic_id === 'string' && payload.topic_id) || ctx.topicForProject(projectId)
-    store.putImNotice({ code, topic: topicId, project: projectId, binding: bindingByProject.get(projectId) ?? 'legacy', id, at: ctx.parseTs(row.created_at), text: String(payload.text ?? payload.summary ?? row.kind ?? '') })
+  const noticeByCode = new Map<string, { at: number; id: string }>()
+  for (const row of ctx.sql('SELECT * FROM push ORDER BY created_at ASC, id ASC')) {
+    const id = String(row.id), payload = scrubLegacyPayload(ctx.parseJson<unknown>(row.payload_json, {}))
+    const payloadObj: Row = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Row) : {}
+    const code = extractAlarmCode(row, payloadObj), projectId = row.project_id ? String(row.project_id) : ''
+    const topicId = (typeof payloadObj.topic_id === 'string' && payloadObj.topic_id) || ctx.topicForProject(projectId)
+    const at = ctx.parseTs(row.created_at), prev = noticeByCode.get(code)
+    if (prev) noticeCollisions++
+    if (!prev || at > prev.at || (at === prev.at && id >= prev.id)) {
+      noticeByCode.set(code, { at, id })
+      store.putImNotice({ code, topic: topicId, project: projectId, binding: bindingByProject.get(projectId) ?? 'legacy', id, at, text: String(payloadObj.text ?? payloadObj.summary ?? row.kind ?? '') })
+    }
     store.putImAlertCode(id, code)
     store.putMeta('legacy-push', id, {
       id, key: String(row.key), code, level: String(row.level), kind: String(row.kind), projectId: projectId || null, topicId: topicId || null,
       state: String(row.state), reminded: Number(row.reminded ?? 0), recipientKey: row.recipient_key ? String(row.recipient_key) : null,
       eventType: row.event_type ? String(row.event_type) : null, eventKey: row.event_key ? String(row.event_key) : null, payload,
     }, projectId)
-    if (!['sent', 'done', 'delivered', 'dismissed'].includes(String(row.state))) ctx.recordGap('priorPushes', id)
+    if (!TERMINAL_PUSH_STATES.has(String(row.state))) ctx.recordGap('priorPushes', id)
     pushes++
   }
 
@@ -133,7 +172,7 @@ export function migrateSkillsAndIm(ctx: V73Context) {
     const id = String(row.id)
     store.putMeta('legacy-outbox', id, {
       id, channel: String(row.channel), kind: String(row.kind), state: String(row.state), tries: Number(row.tries ?? 0),
-      nextAt: String(row.next_at ?? ''), error: row.error ? String(row.error) : null, payload: sanitizeCardParams(ctx.parseJson<Row>(row.payload_json, {})),
+      nextAt: String(row.next_at ?? ''), error: row.error ? String(row.error) : null, payload: scrubLegacyPayload(ctx.parseJson<unknown>(row.payload_json, {})),
     })
     if (row.state !== 'sent' && row.state !== 'done') { ctx.recordGap('priorOutbox', id); outboxFlagged++ }
   }
@@ -198,5 +237,5 @@ export function migrateSkillsAndIm(ctx: V73Context) {
     triggerCursors++
   }
 
-  return { skillSources, skillGrants, imBindings, imContextGroups, frontDesks, pushes, outboxFlagged, inboundSources, inboundKeys, inboundFires, scheduleFires, triggerCursors }
+  return { skillSources, skillGrants, imBindings, imContextGroups, frontDesks, pushes, noticeCollisions, outboxFlagged, inboundSources, inboundKeys, inboundFires, scheduleFires, triggerCursors }
 }

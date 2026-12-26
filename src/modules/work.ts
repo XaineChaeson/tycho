@@ -613,7 +613,8 @@ function safeScheduledSettings(base: Record<string, string> | undefined, readOnl
     for (const [k, v] of Object.entries(base)) if (!FORBIDDEN_SCHEDULE_KEYS.has(k)) filtered[k] = v
   }
   filtered.schedule = 'true'
-  if (readOnly) Object.assign(filtered, { readOnly: 'true', permissions: 'read-only', mode: 'read-only' })
+  if (readOnly) filtered.readOnly = 'true'
+  else delete filtered.readOnly
   return filtered
 }
 

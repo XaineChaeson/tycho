@@ -102,8 +102,8 @@ export function normalizeAcpUsage(raw: unknown, fallbackDurationMs?: number): Us
 function select(items: Row[], group = ''): Option[] {
   return items.flatMap((v): Option[] => {
     if (Array.isArray(v.options)) return select(v.options, v.name ?? v.group)
-    const id = v.value ?? v.modeId ?? v.modelId
-    return typeof id === 'string' ? [{ id, label: (group ? `${group} / ` : '') + (v.name || id), description: v.description }] : []
+    const id = v.value ?? v.modeId ?? v.modelId ?? v.id
+    return typeof id === 'string' ? [{ id, label: (group ? `${group} / ` : '') + (v.name || v.label || id), description: v.description }] : []
   })
 }
 
@@ -157,6 +157,15 @@ function parseConfigOptions(list: Row[]): Control[] {
       source: 'session',
     }
   })
+}
+
+export function resolveAcpReadOnlyMode(options?: readonly Option[]): string | undefined {
+  if (!options?.length) return undefined
+  return (
+    options.find((o) => o.id === 'read-only')?.id ??
+    options.find((o) => o.id === 'plan')?.id ??
+    options.find((o) => o.id === 'default')?.id
+  )
 }
 
 export const acp: Open = async (cfg, emit) => {
@@ -372,10 +381,20 @@ export async function openACP(
   }
 
   async function configure(settings: Record<string, string>): Promise<void> {
-    const mode = launchMode(settings.mode)
+    const isReadOnly = settings.readOnly === 'true' || settings.readOnly === '1'
+    const effective: Record<string, string> = { ...settings }
+    delete effective.readOnly
+    delete effective.schedule
+    if (isReadOnly) delete effective.mode
+    const mode = isReadOnly ? undefined : launchMode(effective.mode)
     if (!child || mode !== processMode) await connect(mode)
+    if (isReadOnly || effective.mode === 'read-only') {
+      const resolved = resolveAcpReadOnlyMode(fields.get('mode')?.control.options)
+      if (resolved) effective.mode = resolved
+      else delete effective.mode
+    }
     for (const id of new Set(['model', 'effort', 'mode', ...fields.keys()])) {
-      const value = settings[id], f = fields.get(id)
+      const value = effective[id], f = fields.get(id)
       if (!value || value === f?.control.current || (id === 'mode' && mode)) continue
       if (!f || !f.control.options.some((x) => x.id === value)) throw Error(`当前原生会话不支持 ${id} = ${value}`)
       const data = f.api === 'config' ? { configId: f.id, value } : { [`${id}Id`]: value }
@@ -409,7 +428,8 @@ export async function openACP(
     if (!closed) publish()
   }
 
-  await connect(launchMode(cfg.settings?.mode))
+  const initReadOnly = cfg.settings?.readOnly === 'true' || cfg.settings?.readOnly === '1'
+  await connect(initReadOnly ? undefined : launchMode(cfg.settings?.mode))
   return {
     configure,
     resetLaunchMode,

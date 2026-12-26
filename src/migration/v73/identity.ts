@@ -1,6 +1,6 @@
-import { isSecretKey, scrubSecrets } from '../../modules/action-cards.ts'
+import { scrubLegacyPayload } from '../../modules/action-cards.ts'
 import type { LedgerAccount, Usage } from '../../modules/identity/groups.ts'
-import type { Row, V73Context } from '../legacy.ts'
+import { normalizeExecutorFields, normalizeLegacyDriver, type Row, type V73Context } from '../legacy.ts'
 
 export type LegacyAccountRecord = LedgerAccount & {
   kind: 'ledger-account'; executor: string; credentialAt?: string; needsCredential: boolean
@@ -12,18 +12,6 @@ export type LegacyUsageRow = {
   projectId: string | null; nodeId: string | null; driverId: string | null; model: string | null; modelBasis: string | null
   inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null
   listCostUsd: number | null; durationMs: number | null; droppedSource: string | null; droppedUnit: string | null
-}
-
-function scrubObject(value: unknown, depth = 0): unknown {
-  if (depth > 6 || value === null || value === undefined) return value
-  if (typeof value === 'string') return scrubSecrets(value)
-  if (typeof value === 'number' || typeof value === 'boolean') return value
-  if (Array.isArray(value)) return value.map((item) => scrubObject(item, depth + 1))
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) if (!isSecretKey(k)) out[k] = scrubObject(v, depth + 1)
-    return out
-  }
 }
 
 function parseTiers(raw: unknown): { tiers: LedgerAccount['tiers']; models: string[] } {
@@ -56,10 +44,10 @@ export function migrateIdentity(ctx: V73Context) {
   // 1. `account` -> `accounts` (via putImportedAccount + `kind: 'ledger-account'`, scrubbed provider; NEVER plaintext secrets)
   const accountDriverById = new Map<string, string>()
   for (const row of ctx.sql('SELECT * FROM account ORDER BY rowid')) {
-    const id = String(row.id), executor = String(row.executor)
+    const id = String(row.id), executor = normalizeLegacyDriver(row.executor)
     accountDriverById.set(id, executor)
     const rawProv = ctx.parseJson<Row | null>(row.provider_json, null)
-    const provider = rawProv && typeof rawProv === 'object' && !Array.isArray(rawProv) ? (scrubObject(rawProv) as Record<string, unknown>) : undefined
+    const provider = rawProv && typeof rawProv === 'object' && !Array.isArray(rawProv) ? (scrubLegacyPayload(rawProv) as Record<string, unknown>) : undefined
     const { tiers, models } = parseTiers(ctx.parseJson<unknown>(row.tiers_json, {}))
     const line = typeof provider?.id === 'string' ? provider.id : typeof provider?.line === 'string' ? provider.line : undefined
     const origin = [provider?.origin, provider?.base_url, provider?.baseUrl].find((v): v is string => typeof v === 'string')
@@ -81,7 +69,7 @@ export function migrateIdentity(ctx: V73Context) {
   // 2. `machine_login` & `machine_login_refusal`
   const machineLoginMap = new Map<string, { node: string; driver: string }>()
   for (const row of ctx.sql('SELECT * FROM machine_login ORDER BY rowid')) {
-    const id = String(row.id), machineUid = String(row.machine_uid || ctx.resolveMachineUid(row.machine_id) || ''), executor = String(row.executor)
+    const id = String(row.id), machineUid = String(row.machine_uid || ctx.resolveMachineUid(row.machine_id) || ''), executor = normalizeLegacyDriver(row.executor)
     machineLoginMap.set(id, { node: machineUid, driver: executor })
     const { tiers, models } = parseTiers(ctx.parseJson<unknown>(row.tiers_json, {}))
     store.putMeta('legacy-machine-login', id, {
@@ -94,7 +82,7 @@ export function migrateIdentity(ctx: V73Context) {
     machineLogins++
   }
   for (const row of ctx.sql('SELECT * FROM machine_login_refusal ORDER BY rowid')) {
-    const machineUid = String(row.machine_uid), executor = String(row.executor)
+    const machineUid = String(row.machine_uid), executor = normalizeLegacyDriver(row.executor)
     store.putMeta('machine-login-refusal', `${machineUid}:${executor}`, { machineUid, executor, createdAt: String(row.created_at ?? '') }, machineUid)
     refusals++
   }
@@ -103,11 +91,14 @@ export function migrateIdentity(ctx: V73Context) {
   for (const row of ctx.sql('SELECT * FROM login_state ORDER BY rowid')) {
     const id = String(row.id)
     const models = ctx.parseJson<unknown[]>(row.models_json, [])
+    const driver = machineLoginMap.get(id)?.driver ?? accountDriverById.get(id)
+    const rawIdentity = scrubLegacyPayload(ctx.parseJson<Row>(row.identity_json, {}))
+    const identity = (rawIdentity && typeof rawIdentity === 'object' && !Array.isArray(rawIdentity) ? normalizeExecutorFields(rawIdentity) : {}) as Record<string, unknown>
+    const rawUsage = scrubLegacyPayload(ctx.parseJson<Row>(row.usage_json, {}))
+    const usage = (rawUsage && typeof rawUsage === 'object' && !Array.isArray(rawUsage) ? rawUsage : {}) as Record<string, unknown>
     store.putMeta('legacy-login-state', id, {
-      id, stale: true, createdAt: String(row.created_at ?? ''),
-      identity: scrubObject(ctx.parseJson<Row>(row.identity_json, {})) as Record<string, unknown>,
-      usage: scrubObject(ctx.parseJson<Row>(row.usage_json, {})) as Record<string, unknown>,
-      models: Array.isArray(models) ? models.map(String) : [],
+      id, stale: true, createdAt: String(row.created_at ?? ''), ...(driver ? { driver } : {}),
+      identity, usage, models: Array.isArray(models) ? models.map(String) : [],
       ...(row.models_at ? { modelsAt: String(row.models_at) } : {}),
       ...(row.auth_failed_at ? { authFailedAt: String(row.auth_failed_at) } : {}),
     }, machineLoginMap.get(id)?.node ?? '')
@@ -120,7 +111,7 @@ export function migrateIdentity(ctx: V73Context) {
     const l = ctx.parseJson<Row>(c.launch_json, {})
     contextMeta.set(String(c.id), {
       node: String(c.host_machine_uid ?? ctx.resolveMachineUid(l.machine_id) ?? l.native_machine_uid ?? 'legacy'),
-      driver: String(l.executor ?? 'legacy'), project: ctx.projectScope(c) || 'legacy',
+      driver: normalizeLegacyDriver(l.executor) || 'legacy', project: ctx.projectScope(c) || 'legacy',
     })
   }
   const taskProject = new Map<string, string>()
@@ -129,7 +120,7 @@ export function migrateIdentity(ctx: V73Context) {
   for (const r of ctx.sql('SELECT id, task_id, executor, machine_id, state, exit_code FROM run')) {
     runMeta.set(String(r.id), {
       node: String(ctx.resolveMachineUid(r.machine_id) ?? r.machine_id ?? 'legacy'),
-      driver: String(r.executor ?? 'legacy'), project: taskProject.get(String(r.task_id)) ?? 'legacy',
+      driver: normalizeLegacyDriver(r.executor) || 'legacy', project: taskProject.get(String(r.task_id)) ?? 'legacy',
       failed: r.state === 'failed' || (r.exit_code != null && Number(r.exit_code) !== 0),
     })
   }

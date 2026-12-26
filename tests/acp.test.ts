@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { openACP } from '../src/drivers/acp.ts'
+import { openACP, resolveAcpReadOnlyMode } from '../src/drivers/acp.ts'
 import type { NativeEvent } from '../src/contracts/native.ts'
 
 const fake=String.raw`
@@ -59,4 +59,12 @@ test('ACP preserves native choices, orders effort, resumes original and expires 
   assert.equal(events.find(e=>e.type==='answer')?.text,'no/medium/turbo')
   assert.deepEqual(events.filter(e=>e.type==='end').map(e=>e.state),['completed','cancelled'])
   assert.deepEqual(events.filter(e=>e.type==='ack').map(e=>e.id),['qturbo','q'])
+
+  // Neutral readOnly schedule works cleanly even when ACP server exposes no mode control,
+  // and resolveAcpReadOnlyMode picks read-only -> plan -> default -> undefined cleanly.
+  assert.equal(resolveAcpReadOnlyMode([{id:'default',label:'D'},{id:'plan',label:'P'},{id:'accept-edits',label:'A'}]),'plan')
+  assert.equal(resolveAcpReadOnlyMode([{id:'default',label:'D'},{id:'accept-edits',label:'A'}]),'default')
+  assert.equal(resolveAcpReadOnlyMode([{id:'read-only',label:'R'},{id:'plan',label:'P'}]),'read-only')
+  assert.equal(resolveAcpReadOnlyMode([]),undefined)
+  await session.configure({readOnly:'true',schedule:'true',effort:'low'})
 })

@@ -83,9 +83,9 @@ export function timingSafeSecretEqual(candidate: string, expected: string): bool
   return timingSafeEqual(left, right)
 }
 
-function deriveScrypt(passphrase: string, salt: Buffer, N = 16384, r = 8, p = 1): Promise<Buffer> {
+function deriveScrypt(passphrase: string, salt: Buffer, N = 16384, r = 8, p = 1, keylen = 64): Promise<Buffer> {
   return new Promise((resolveBuf, reject) => {
-    scrypt(passphrase, salt, 64, { N, r, p }, (err, derived) => {
+    scrypt(passphrase, salt, keylen, { N, r, p }, (err, derived) => {
       if (err) reject(err)
       else resolveBuf(derived)
     })
@@ -282,8 +282,9 @@ export class AuthManager {
     try {
       const raw = JSON.parse(readFileSync(this.passphraseFilePath(), 'utf8')) as PassphraseFile
       if (raw.algo !== 'scrypt' || !raw.salt || !raw.hash) return false
-      const derived = await deriveScrypt(candidate, Buffer.from(raw.salt, 'hex'), raw.N || 16384, raw.r || 8, raw.p || 1)
       const expected = Buffer.from(raw.hash, 'hex')
+      if (expected.length !== 32 && expected.length !== 64) return false
+      const derived = await deriveScrypt(candidate, Buffer.from(raw.salt, 'hex'), raw.N || 16384, raw.r || 8, raw.p || 1, expected.length)
       return derived.length === expected.length && timingSafeEqual(derived, expected)
     } catch {
       return false

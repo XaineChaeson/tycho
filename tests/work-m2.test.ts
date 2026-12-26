@@ -140,7 +140,9 @@ test('work M2: cron/interval/once, nextRuns(3), preview route, expiresAt, missed
   fire(r.host.hub, ind.id, false, tFire)
   await until(() => settingsLog.length === 1)
   assert.equal(settingsLog[0]?.readOnly, 'true')
-  assert.equal(settingsLog[0]?.mode, 'read-only')
+  assert.equal(settingsLog[0]?.schedule, 'true')
+  assert.equal(settingsLog[0]?.mode, undefined)
+  assert.equal(settingsLog[0]?.permissions, undefined)
   assert.equal(settingsLog[0]?.confirmTurbo, undefined)
   assert.equal(settingsLog[0]?.model, 'gpt-5')
 

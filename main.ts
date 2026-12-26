@@ -1,10 +1,7 @@
-import { pathToFileURL } from 'node:url'
-import { createHost, run } from './src/cli/main.ts'
-import { ensure } from './src/contracts/errors.ts'
+import { createHost, isMainModule, run, runCli } from './src/cli/main.ts'
 
-export { createHost, run }
+export { createHost, run, runCli }
 
-if (pathToFileURL(process.argv[1] ?? '').href === import.meta.url) {
-  ensure(process.argv[3], '请提供独立配置路径')
-  await run(process.argv[2], process.argv[3])
+if (isMainModule(process.argv[1], import.meta.url)) {
+  await runCli(process.argv.slice(2))
 }

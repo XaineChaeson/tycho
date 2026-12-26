@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { Fault, ensure } from '../../contracts/errors.ts'
 import { snapshot } from '../../modules/wiki/git.ts'
 import type { WikiGrant } from '../../modules/wiki/index.ts'
-import { normalizePrefix, sha } from '../../modules/wiki/pages.ts'
+import { allProjectsReadPrefixes, expandVaultPrefixes, normalizePrefix, sha } from '../../modules/wiki/pages.ts'
 import { inside } from '../../util/path.ts'
 import type { Row, V73Context } from '../legacy.ts'
 
@@ -102,7 +102,7 @@ export async function migrateWiki(ctx: V73Context) {
 
   // Migrate sub-project (`project_lead`) wiki_prefixes -> `meta_kv('lead-meta', leadId)` (read by wiki/index.ts)
   for (const lead of ctx.sql('SELECT id, project_id, wiki_prefixes_json FROM project_lead ORDER BY rowid')) {
-    const prefixes = normalizePrefixesSafe(ctx.parseJson<unknown>(lead.wiki_prefixes_json, []))
+    const prefixes = expandVaultPrefixes(ctx.parseJson<unknown>(lead.wiki_prefixes_json, []), String(lead.project_id))
     if (prefixes.length) store.putMeta('lead-meta', String(lead.id), { wiki_prefixes: prefixes }, String(lead.project_id))
   }
 
@@ -179,12 +179,15 @@ export async function migrateWiki(ctx: V73Context) {
     const grantedProjects = vGrants.map((g) => String(g.project_id)).filter((pid) => ctx.validProjectIds.has(pid))
     const projects = row.default_access === 'all_projects' ? [...new Set([...topLevelActiveProjects, ...grantedProjects])] : [...new Set(grantedProjects)]
 
+    const defaultAccess = String(row.default_access ?? 'granted_only')
+    const defaultPathPrefixes = normalizePrefixesSafe(ctx.parseJson<unknown>(row.default_path_prefixes_json, []))
+
     store.write(() => {
       store.putVault({ id, name: String(row.name), branch, ...(remote ? { remote } : {}), projects })
       store.putMeta('wiki-vault-meta', id, {
         id, name: String(row.name), description: String(row.description ?? ''), branch, isDefault: Boolean(row.is_default),
-        defaultAccess: String(row.default_access ?? 'granted_only'),
-        defaultPathPrefixes: normalizePrefixesSafe(ctx.parseJson<unknown>(row.default_path_prefixes_json, [])),
+        defaultAccess,
+        defaultPathPrefixes,
         publishedCommit: verifiedTargetCommit || null,
         lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
         lastPushedCommit: row.last_pushed_commit ? String(row.last_pushed_commit) : null,
@@ -192,13 +195,35 @@ export async function migrateWiki(ctx: V73Context) {
         lastPatrolIssues: Number(row.last_patrol_issues ?? 0),
         lastPatrolSummary: row.last_patrol_summary ? String(row.last_patrol_summary) : null,
       }, id)
-      // `writePrefixes` is ALWAYS an explicit array (empty `[]` = strictly read-only, NEVER widened!)
+      // Align readPrefixes & writePrefixes with 2.9.44 semantics:
+      // - `all_projects` baseline includes `index.md`, `SCHEMA.md`, expanded `default_path_prefixes_json`, and own room,
+      //   unioned with grant `path_prefixes_json` and `write_path_prefixes_json` (never cross-project rooms).
+      // - Empty `write_path_prefixes_json` (`[]`) or `pinned_commit` stays strictly read-only (`[]`), NEVER widened;
+      //   non-empty write grants also preserve 2.9.44's own-room (`projects/<projectId>`) write right.
       for (const g of vGrants) {
         const projectId = String(g.project_id)
-        const readPrefixes = normalizePrefixesSafe(ctx.parseJson<unknown>(g.path_prefixes_json, []))
-        const writePrefixes = normalizePrefixesSafe(ctx.parseJson<unknown>(g.write_path_prefixes_json, []))
+        const rawRead = expandVaultPrefixes(ctx.parseJson<unknown>(g.path_prefixes_json, []), projectId)
+        const rawWrite = expandVaultPrefixes(ctx.parseJson<unknown>(g.write_path_prefixes_json, []), projectId)
         const pinnedCommit = g.pinned_commit ? String(g.pinned_commit).trim() : undefined
-        const grant: WikiGrant = { vaultId: id, projectId, ...(readPrefixes.length ? { readPrefixes } : {}), writePrefixes, ...(pinnedCommit ? { pinnedCommit } : {}) }
+        let readPrefixes: string[] | undefined
+        let unrestrictedRead: boolean | undefined
+        if (rawRead.length === 0) {
+          unrestrictedRead = true
+        } else if (defaultAccess === 'all_projects') {
+          readPrefixes = allProjectsReadPrefixes(defaultPathPrefixes, projectId, [...rawRead, ...rawWrite])
+          if (readPrefixes === undefined) unrestrictedRead = true
+        } else {
+          readPrefixes = [...new Set([`projects/${projectId}`, ...rawRead, ...rawWrite])]
+        }
+        const writePrefixes = pinnedCommit || rawWrite.length === 0 ? [] : [...new Set([`projects/${projectId}`, ...rawWrite])]
+        const grant: WikiGrant = {
+          vaultId: id,
+          projectId,
+          ...(readPrefixes?.length ? { readPrefixes } : {}),
+          ...(unrestrictedRead ? { unrestrictedRead: true } : {}),
+          writePrefixes,
+          ...(pinnedCommit ? { pinnedCommit } : {}),
+        }
         store.putMeta('wiki-grant', `${id}:${projectId}`, grant, id)
         grants++
       }

@@ -555,7 +555,7 @@ export const open: Open = async (cfg, emit) => {
 
   function direct(input: Input): boolean {
     if (input.files?.length) return true
-    const requested = turnOptions(input.settings ?? cfg.settings)
+    const requested = turnOptions(input.settings ?? cfg.settings, update)
     const observed = update?.actual ?? {}
     for (const [key, value] of Object.entries(requested)) {
       if (value == null || value === '') continue
@@ -643,7 +643,7 @@ export const open: Open = async (cfg, emit) => {
     const settings = input.settings ?? cfg.settings
     stream.trackPending(id, text)
     try {
-      const { turn } = await call('turn/start', { ...args, ...turnOptions(settings) })
+      const { turn } = await call('turn/start', { ...args, ...turnOptions(settings, update) })
       if (!turn?.id) throw Error('Codex 未返回回合编号')
       ack('accepted', turn.id)
       stream.start(turn.id, id)

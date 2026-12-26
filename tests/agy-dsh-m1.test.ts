@@ -247,7 +247,7 @@ rl.on('line', (line) => {
     configOptions[0].currentValue = p.value;
     send({ id, result: { configOptions } });
   } else if (method === 'session/prompt') {
-    send({ method: 'session/update', params: { sessionId: p.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turbo=' + hasTurbo } } } });
+    send({ method: 'session/update', params: { sessionId: p.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turbo=' + hasTurbo + ';mode=' + configOptions[0].currentValue } } } });
     send({ id, result: { stopReason: 'end_turn', _meta: { antigravity: { turnUsage: { inputTokens: 10, outputTokens: 5 } } } } });
   }
 });
@@ -306,28 +306,36 @@ rl.on('line', (line) => {
 
   // Inherited from cfg.settings (no input.settings) -> MUST run with turbo=false.
   await turboSession.send({ id: 'inherit-1', text: 'hi' })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-1')?.text, 'turbo=false')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-1')?.text, 'turbo=false;mode=default')
 
   // Inherited copy from topic.settings without confirmTurbo -> MUST run with turbo=false.
   await turboSession.send({ id: 'inherit-2', text: 'hi', settings: { mode: 'turbo' } })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-2')?.text, 'turbo=false')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'inherit-2')?.text, 'turbo=false;mode=default')
 
   // Schedule turn even WITH confirmTurbo -> MUST run with turbo=false!
   await turboSession.send({ id: 'timer:rule1:1234', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'timer:rule1:1234')?.text, 'turbo=false')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'timer:rule1:1234')?.text, 'turbo=false;mode=default')
+
+  // Neutral independent readOnly schedule -> maps cleanly to 'plan' and NEVER activates Turbo!
+  await turboSession.send({ id: 'ind-ro-1', text: 'hi', settings: { readOnly: 'true', schedule: 'true', mode: 'turbo', confirmTurbo: 'true' } })
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'ind-ro-1')?.text, 'turbo=false;mode=plan')
+
+  // Defensive raw mode: 'read-only' -> maps cleanly to 'plan' instead of throwing unsupported mode!
+  await turboSession.send({ id: 'ind-ro-2', text: 'hi', settings: { mode: 'read-only' } })
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'ind-ro-2')?.text, 'turbo=false;mode=plan')
 
   // Explicit per-turn owner opt-in -> runs with turbo=true!
   await turboSession.send({ id: 'owner-turbo', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'owner-turbo')?.text, 'turbo=true')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'owner-turbo')?.text, 'turbo=true;mode=default')
 
   // Immediately reset after Turbo turn -> next normal turn runs with turbo=false!
   await turboSession.send({ id: 'after-turbo', text: 'hi', settings: {} })
-  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'after-turbo')?.text, 'turbo=false')
+  assert.equal(turboEvents.find((e) => e.type === 'answer' && e.id === 'after-turbo')?.text, 'turbo=false;mode=default')
 
   // Retrying the same turn id even with confirmTurbo -> MUST run with turbo=false!
   await turboSession.send({ id: 'owner-turbo', text: 'hi', settings: { mode: 'turbo', confirmTurbo: 'true' } })
   const retryAnswers = turboEvents.filter((e) => e.type === 'answer' && e.id === 'owner-turbo').map((e) => e.text)
-  assert.deepEqual(retryAnswers, ['turbo=true', 'turbo=false'])
+  assert.deepEqual(retryAnswers, ['turbo=true;mode=default', 'turbo=false;mode=default'])
 
   // Direct unconfirmed Turbo opt-in when base did not set turbo -> throws confirmation error!
   const strictSession = await agy(
@@ -555,6 +563,15 @@ rl.on('line', (line) => {
 
   const afterResetControls = [...events].reverse().find((e) => e.type === 'controls')?.controls
   assert.equal(afterResetControls?.find((c) => c.id === 'mode')?.actual, 'workspace-write')
+
+  // 5b. Neutral independent readOnly schedule on DSH maps directly to 'read-only' even if mode='danger-full-access'
+  await session.send({ id: 'd3-ro', text: 'readonly schedule', settings: { readOnly: 'true', schedule: 'true', mode: 'danger-full-access' } })
+  const roCalls = (await (await import('node:fs/promises')).readFile(recordFile, 'utf8'))
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l))
+  assert.equal(roCalls.at(-1).mode, 'read-only')
+  assert.equal(roCalls.at(-1).approvalPolicy, 'ask')
 
   // 6. Headless approval request emits structured warning + respond() during headless throws structured error (not '申请已失效').
   let respondErr: any

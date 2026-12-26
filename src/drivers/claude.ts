@@ -486,7 +486,21 @@ export const open: Open = async (cfg: NativeConfig, emit) => {
     } catch (e) { await child.close(); throw e }
   }
 
-  async function connect(settings: Record<string, string>) {
+  function resolveClaudeSettings(raw: Record<string, string>): Record<string, string> {
+    const { readOnly, schedule: _schedule, ...rest } = raw
+    const isReadOnly = readOnly === 'true' || readOnly === '1'
+    if (isReadOnly || rest.mode === 'read-only') {
+      const resolved = modes.length
+        ? (modes.find((o) => o.id === 'plan')?.id ?? modes.find((o) => o.id === 'default')?.id)
+        : 'plan'
+      if (resolved) rest.mode = resolved
+      else delete rest.mode
+    }
+    return rest
+  }
+
+  async function connect(rawSettings: Record<string, string>) {
+    const settings = resolveClaudeSettings(rawSettings)
     const { mode: desired, model, effort } = settings, tag = JSON.stringify([desired, model, effort])
     if (rpc && !rpcExited && tag === launched) return
     if (desired && modes.length && !modes.some((o) => o.id === desired)) throw Error('Claude 不支持此权限模式')

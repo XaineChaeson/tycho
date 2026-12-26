@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { InstalledDriver, NativeEvent } from '../src/contracts/native.ts'
 import { codex, codexAdapter, normalizeCodexUsage, open } from '../src/drivers/codex.ts'
-import { requests } from '../src/drivers/codex-controls.ts'
+import { requests, resolveReadOnlyProfile, turnOptions } from '../src/drivers/codex-controls.ts'
 import { findRolloutTurnByClientId, listRolloutThreads, readRolloutPreview } from '../src/drivers/codex-rollout.ts'
 import { Rejected, connect, isActiveWriterError } from '../src/drivers/codex-rpc.ts'
 import { fixture } from './codex-provider.ts'
@@ -90,6 +90,27 @@ test('codexAdapter contract: signInArgs, sparse configureGateway, normalizeUsage
   await prompts.respond(events.at(-1)!.request!, 'accept')
   assert.equal(prompts.hasPending(), false)
   assert.equal(replies.length, 1)
+
+  // turnOptions & resolveReadOnlyProfile map neutral readOnly: 'true' & raw 'read-only' to Codex's exact advertised profile
+  assert.equal(resolveReadOnlyProfile([':workspace', ':read-only', ':danger-full-access']), ':read-only')
+  assert.equal(resolveReadOnlyProfile(['read-only', 'workspace']), 'read-only')
+  assert.equal(resolveReadOnlyProfile(['builtin:read_only']), 'builtin:read_only')
+  assert.equal(resolveReadOnlyProfile([]), undefined)
+  assert.deepEqual(
+    turnOptions({ readOnly: 'true', schedule: 'true', model: 'gpt-5.5', permissions: ':danger-full-access', approvalPolicy: 'never' }, {
+      profiles: [':read-only', ':workspace'],
+      approvalPolicies: ['untrusted', 'on-request', 'never'],
+    }),
+    { model: 'gpt-5.5', effort: undefined, permissions: ':read-only', approvalPolicy: 'on-request' },
+  )
+  assert.deepEqual(
+    turnOptions({ readOnly: 'true', schedule: 'true', model: 'gpt-5.5' }, { profiles: [], approvalPolicies: [] }),
+    { model: 'gpt-5.5', effort: undefined, permissions: undefined, approvalPolicy: undefined },
+  )
+  assert.deepEqual(
+    turnOptions({ permissions: 'read-only' }, { profiles: [':read-only', ':workspace'] }),
+    { model: undefined, effort: undefined, permissions: ':read-only', approvalPolicy: undefined },
+  )
 
   // Rollout JSONL reader parses synthetic rollout and reconciles clientId
   const root = await mkdtemp(join(tmpdir(), 'tycho-rollout-'))
@@ -278,6 +299,21 @@ test(
     })
     await waitFor(() => events.some((e) => e.type === 'end' && e.id === failedId))
     assert.equal(f.calls.length, 15)
+
+    // 7b. Independent scheduled task neutral { readOnly: 'true', schedule: 'true' } & raw { permissions: 'read-only' }
+    //     both map cleanly to Codex 0.179.0 built-in ':read-only' profile without config table errors!
+    const roScheduleId = randomUUID()
+    await app.send({ id: roScheduleId, text: 'independent-readonly-schedule', settings: { readOnly: 'true', schedule: 'true' } })
+    await waitFor(() => events.some((e) => e.type === 'end' && e.id === roScheduleId))
+    assert.equal(events.find((e) => e.type === 'end' && e.id === roScheduleId)?.state, 'completed')
+    const roControls = events.filter((e) => e.type === 'controls').at(-1)?.controls ?? []
+    assert.equal(roControls.find((c) => c.id === 'permissions')?.actual, ':read-only')
+
+    const rawRoId = randomUUID()
+    await app.send({ id: rawRoId, text: 'raw-readonly-compat', settings: { permissions: 'read-only' } })
+    await waitFor(() => events.some((e) => e.type === 'end' && e.id === rawRoId))
+    assert.equal(events.find((e) => e.type === 'end' && e.id === rawRoId)?.state, 'completed')
+    assert.equal(f.calls.length, 17)
 
     // 8. Failed send after handle close throws cleanly without sticking pending state
     await app.close()

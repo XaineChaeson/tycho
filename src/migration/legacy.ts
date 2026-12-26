@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { FileRef, Project, Topic } from '../contracts/api.ts'
@@ -8,6 +8,7 @@ import { canonicalDigest } from '../host/hub.ts'
 import type { Work } from '../modules/work.ts'
 import { Store } from '../store/store.ts'
 import { inside } from '../util/path.ts'
+import { renameWithRetry } from './delta.ts'
 import { migrateIdentity } from './v73/identity.ts'
 import { migrateSkillsAndIm } from './v73/skills-im.ts'
 import { migrateWiki, type WikiHeadWatermark } from './v73/wiki.ts'
@@ -42,8 +43,27 @@ export const DROPPED_LEGACY_TABLES = new Set([
 
 const COMPLETED_IN_STATES = new Set(['done', 'processed', 'completed'])
 const COMPLETED_OUT_STATES = new Set(['done', 'processed', 'sent', 'completed'])
+const TERMINAL_PLAN_STATES = new Set(['committed', 'cancelled', 'expired', 'aborted', 'failed', 'done', 'completed'])
 const parseTimestamp = (s: string | null | undefined): number => (s ? Date.parse(s) || 0 : 0)
 const projectScope = (r: Row): string => r.lead_id || r.project_id
+
+export const normalizeLegacyDriver = (raw: unknown): string => {
+  const s = typeof raw === 'string' ? raw.trim() : ''
+  return s.toLowerCase() === 'gemini' ? 'agy' : s
+}
+
+export function normalizeExecutorFields(value: unknown): unknown {
+  if (typeof value === 'string') return normalizeLegacyDriver(value)
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => (item && typeof item === 'object' ? normalizeExecutorFields(item) : item))
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if ((k === 'executor' || k === 'driver' || k === 'adapter') && typeof v === 'string') out[k] = normalizeLegacyDriver(v)
+    else if (v && typeof v === 'object') out[k] = normalizeExecutorFields(v)
+    else out[k] = v
+  }
+  return out
+}
 
 function parseJson<T = any>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback
@@ -67,7 +87,7 @@ function evaluateContext(row: Row, machineIdToUid: Map<string, string>): Evaluat
   const launch = parseJson<Row>(row.launch_json, {})
   const cwd = String(launch.router_cwd?.path ?? launch.code_dir ?? launch.cwd ?? '')
   const node = String(row.host_machine_uid ?? launch.native_machine_uid ?? '')
-  const driver = String(launch.executor ?? ''), ref = String(row.session_ref ?? '')
+  const driver = normalizeLegacyDriver(launch.executor), ref = String(row.session_ref ?? '')
   const trusted = Boolean(
     ref && cwd && node && driver && launch.machine_id && machineIdToUid.get(String(launch.machine_id)) === node &&
     launch.privilege_domain === 'trusted' && launch.execution_origin === 'owner' && launch.native_profile &&
@@ -105,16 +125,25 @@ function normalizeAttachments(raw: unknown, linkedFiles: Row[]): FileRef[] {
   return out
 }
 
-function auditLegacyDroppedTables(db: DatabaseSync, present: Set<string>, recordGap: (type: string, id: string) => void): void {
+function auditLegacyDroppedTables(db: DatabaseSync, present: Set<string>, now: number, recordGap: (type: string, id: string) => void): void {
   const checks: Array<[string, string, string, string]> = [
     ['router_call', 'SELECT id FROM router_call WHERE finished_at IS NULL ORDER BY rowid', 'id', 'unfinishedRouterCalls'],
     ['compute_operation', "SELECT id FROM compute_operation WHERE state IN ('queued', 'pending', 'unknown') ORDER BY rowid", 'id', 'activeComputeOperations'],
-    ['notification_batch', "SELECT batch_key FROM notification_batch WHERE status NOT IN ('sent', 'flushed', 'done', 'completed', 'cancelled') ORDER BY rowid", 'batch_key', 'openNotificationBatches'],
-    ['machine_replacement_plan', 'SELECT plan_id FROM machine_replacement_plan WHERE committed_at IS NULL ORDER BY rowid', 'plan_id', 'pendingReplacementPlans'],
+    ['notification_batch', "SELECT batch_key FROM notification_batch WHERE status NOT IN ('sent', 'flushed', 'delivered', 'closed', 'done', 'completed', 'expired', 'cancelled') ORDER BY rowid", 'batch_key', 'openNotificationBatches'],
   ]
   for (const [table, query, col, gap] of checks) {
     if (!present.has(table)) continue
     for (const r of db.prepare(query).all() as Row[]) recordGap(gap, String(r[col]))
+  }
+  if (present.has('machine_replacement_plan')) {
+    for (const r of db.prepare('SELECT plan_id, expires_at, decision_json FROM machine_replacement_plan WHERE committed_at IS NULL ORDER BY rowid').all() as Row[]) {
+      const exp = parseTimestamp(r.expires_at)
+      if (exp > 0 && exp <= now) continue
+      const dec = parseJson<Row>(r.decision_json, {})
+      const state = typeof dec.state === 'string' ? dec.state : typeof dec.status === 'string' ? dec.status : ''
+      if (TERMINAL_PLAN_STATES.has(state)) continue
+      recordGap('pendingReplacementPlans', String(r.plan_id))
+    }
   }
 }
 
@@ -156,7 +185,7 @@ export async function import44(source: string, dest: string, options: Import44Op
       else if (DROPPED_LEGACY_TABLES.has(table.name)) droppedLegacyTables.push(table.name)
       else { unaccountedTables.push(table.name); if (count > 0) recordGap('unaccountedTables', `${table.name}:${count}`) }
     }
-    auditLegacyDroppedTables(db, presentTables, recordGap)
+    auditLegacyDroppedTables(db, presentTables, now, recordGap)
 
     store = new Store(join(stage, 'host.db'))
     const s = store
@@ -296,9 +325,10 @@ export async function import44(source: string, dest: string, options: Import44Op
 
     const baselineEventSeq = s.maxEventSeq()
     const tableAccounting = { migrated: migratedTables.sort(), droppedLegacy: droppedLegacyTables.sort(), unaccounted: unaccountedTables.sort() }
+    const settingAccounting = (domainSummary.workState as Row | undefined)?.settingAccounting
     const result = {
       stats, gaps, topics: s.listTopics().length, projects: s.listProjects().length, work: s.listWork().length, entries: importedMessages,
-      tableAccounting, domains: domainSummary, wikiHeads: wikiRes.wikiHeads as Record<string, WikiHeadWatermark>, baselineEventSeq,
+      tableAccounting, settingAccounting, domains: domainSummary, wikiHeads: wikiRes.wikiHeads as Record<string, WikiHeadWatermark>, baselineEventSeq,
     }
     ensure(result.projects === stats.project + stats.project_lead && result.topics === stats.router_segment, '项目或话题数量不一致')
     ensure(result.entries + (gaps.messagesWithoutTopic?.length ?? 0) === stats.message, '消息数量不一致')
@@ -307,10 +337,10 @@ export async function import44(source: string, dest: string, options: Import44Op
     s.putMeta('migration', 'v73', {
       importedAt: now, importedAtIso: new Date(now).toISOString(), sourceSchema: 73, baselineEventSeq, baselineFilePaths,
       ...(Object.keys(wikiRes.wikiHeads).length ? { wikiHeads: wikiRes.wikiHeads } : {}),
-      stats, gaps, tableAccounting, domains: domainSummary, topics: result.topics, projects: result.projects, work: result.work, entries: result.entries,
+      stats, gaps, tableAccounting, settingAccounting, domains: domainSummary, topics: result.topics, projects: result.projects, work: result.work, entries: result.entries,
     })
     s.checkpoint(); store.close(); store = undefined
-    renameSync(stage, output); published = true
+    await renameWithRetry(stage, output); published = true
     return result
   } finally {
     store?.close(); db.close()

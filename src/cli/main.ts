@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Fault, ensure, required } from '../contracts/errors.ts'
 import { TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { getAdapter } from '../drivers/registry.ts'
@@ -49,7 +49,7 @@ export type StartedHost = { host: Host; url: string; lockDir: string; close: () 
 export type StartedNode = { node: AgentNode; lockDir: string; close: () => Promise<void> }
 
 const ALL_HARNESSES: McpHarness[] = ['codex', 'claude', 'agy', 'dsh', 'dsh-headless']
-const BOOL_FLAGS = new Set(['json', 'dry-run', 'storage', 'help', 'wiki', 'no-open', 'all', 'node', 'remember', 'force', 'h', 'v'])
+const BOOL_FLAGS = new Set(['json', 'dry-run', 'storage', 'help', 'wiki', 'no-open', 'all', 'node', 'remember', 'force', 'allow-restore-pending', 'h', 'v'])
 const HELP_TEXT = `Tycho CLI v${TYCHO_VERSION}
 Usage: tycho <command> [options]
 
@@ -67,6 +67,7 @@ Usage: tycho <command> [options]
   service <install|uninstall|start|stop|status> [--dry-run]
   update --from <path> [--app-root <dir>] | rollback [--app-root <dir>]
   import44 <src> <dest> [--files-root <dir>]      Import 2.9.44 v73 database & files
+  bind-legacy-secrets <legacyDir> <nativeDir>     Bind 2.9.44 0o600 secrets into 3.0 (zero-echo)
   export-delta <nativeDataDir> <destDir> [--since-seq <n>]  Export post-cutover delta bundle
   rollback-drill <legacyDir> <nativeDataDir> <outDir>       Run staged rollback drill (read-only)
   version | --help                                Print version or help`
@@ -183,7 +184,7 @@ export async function startHost(
   try {
     host = createHost(config)
     url = await host.listen()
-    await updateLock(lockDir, 'host', { port: Number(new URL(url).port) || config.port, url })
+    await updateLock(lockDir, 'host', { port: Number(new URL(url).port) || host.config.port, url })
   } catch (err) {
     await releaseLock(lockDir, 'host').catch(() => {})
     throw err
@@ -316,7 +317,9 @@ async function cmdOpen(dirArg: string | undefined, flags: Record<string, string 
     const store = new Store(dbPath)
     try {
       const minted = new AuthManager(secret, hostCfg.nodes ?? {}).createLoginToken(store, { remember, ttlMs, label: 'tycho open' })
-      const origin = (hostCfg.publicUrl || baseUrl || `http://127.0.0.1:${hostCfg.port ?? 38167}`).replace(/\/+$/, '')
+      const migratedPublicUrl = store.getMeta<Record<string, unknown>>('settings', 'tunables')?.['http.publicUrl']
+      const fallbackPublicUrl = typeof migratedPublicUrl === 'string' ? migratedPublicUrl.trim() : ''
+      const origin = (hostCfg.publicUrl || fallbackPublicUrl || baseUrl || `http://127.0.0.1:${hostCfg.port ?? 38167}`).replace(/\/+$/, '')
       result = { ...minted, url: `${origin}/login?token=${minted.token}` }
     } finally { store.close() }
   }
@@ -504,7 +507,14 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<unknown> {
   if (cmd === 'rollback') return emit(await rollbackRelease(resolve(strFlag(flags, 'app-root') ?? pos[0] ?? join(resolveBaseDir(strFlag(flags, 'dir')), 'app'))))
   if (cmd === 'import44') {
     const { import44 } = await import('../migration/legacy.ts'), filesRoot = strFlag(flags, 'files-root')
-    return emit(await import44(resolve(required(pos[0], '旧账本路径')), required(pos[1], '请提供新的目标目录'), filesRoot ? { filesRoot: resolve(filesRoot) } : {}))
+    return emit(await import44(resolve(required(pos[0], '旧账本路径')), required(pos[1], '请提供新的目标目录'), {
+      ...(filesRoot ? { filesRoot: resolve(filesRoot) } : {}),
+      ...(flags['allow-restore-pending'] ? { allowRestorePending: true } : {}),
+    }))
+  }
+  if (cmd === 'bind-legacy-secrets') {
+    const { bindLegacySecrets } = await import('./cutover-secrets.ts')
+    return emit(await bindLegacySecrets(resolve(required(pos[0] ?? strFlag(flags, 'legacy'), '旧版数据目录')), resolve(required(pos[1] ?? strFlag(flags, 'native'), '新版数据目录'))))
   }
   if (cmd === 'export-delta') {
     if (pos[0] === 'verify') return emit(await verifyDeltaBundle(resolve(required(pos[1] ?? strFlag(flags, 'from'), '增量包目录'))))
@@ -528,17 +538,29 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<unknown> {
   throw new Fault(`未知命令: ${cmd} (运行 tycho --help 查看用法)`, 400, 'UNKNOWN_COMMAND')
 }
 
-export async function run(action: string, path: string): Promise<void> {
-  const extra = process.argv[2] === action && process.argv[3] === path ? process.argv.slice(4) : []
-  if (action === 'import44') {
-    ensure(extra[0] ?? process.argv[4], '请提供新的目标目录')
-    await runCli(['import44', path, ...(extra.length ? extra : process.argv.slice(4))])
-    return
+export function isMainModule(entry: string | undefined, metaUrl: string): boolean {
+  if (!entry) return false
+  const resolved = resolve(entry)
+  if (pathToFileURL(resolved).href === metaUrl) return true
+  const metaPath = fileURLToPath(metaUrl)
+  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
+  if (same(resolved, metaPath)) return true
+  try {
+    return same(realpathSync(resolved), realpathSync(metaPath))
+  } catch {
+    return false
   }
-  if (['init', 'host', 'node'].includes(action)) { await runCli([action, path, ...extra]); return }
-  throw Error('用法：node main.ts init <目录> | host <配置> | node <配置>')
 }
 
-if (pathToFileURL(process.argv[1] ?? '').href === import.meta.url) {
+export async function run(action: string, path?: string, ...args: string[]): Promise<void> {
+  const extra = args.length
+    ? args
+    : process.argv[2] === action && (path === undefined || process.argv[3] === path)
+      ? process.argv.slice(path === undefined ? 3 : 4)
+      : []
+  await runCli([action, ...(path !== undefined ? [path] : []), ...extra])
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
   await runCli(process.argv.slice(2))
 }

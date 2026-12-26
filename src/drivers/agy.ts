@@ -104,9 +104,15 @@ export const agy: Open = async (cfg, emit) => {
 
   return {
     async send(input: Input) {
+      const rawSettings = input.settings ?? safeBaseSettings
+      const isReadOnly =
+        rawSettings.readOnly === 'true' ||
+        rawSettings.readOnly === '1' ||
+        safeBaseSettings.readOnly === 'true' ||
+        safeBaseSettings.readOnly === '1'
       const requestedTurbo = input.settings?.mode === 'turbo'
       let allowTurbo = false
-      if (requestedTurbo) {
+      if (requestedTurbo && !isReadOnly) {
         if (!supportsTurbo) throw Error('当前 Antigravity CLI 不支持 Turbo 模式')
         if (isAutomatedOrRetry(input, seenTurnIds)) allowTurbo = false
         else if (hasExplicitTurboConfirm(input.settings)) allowTurbo = true
@@ -116,8 +122,13 @@ export const agy: Open = async (cfg, emit) => {
       seenTurnIds.add(input.id)
       while (seenTurnIds.size > MAX_SEEN_TURN_IDS) seenTurnIds.delete(seenTurnIds.values().next().value!)
 
-      const cleanSettings = stripTurboSettings(input.settings ?? safeBaseSettings)
-      if (allowTurbo) cleanSettings.mode = 'turbo'
+      const cleanSettings = stripTurboSettings(rawSettings)
+      if (isReadOnly) {
+        cleanSettings.readOnly = 'true'
+        delete cleanSettings.mode
+      } else if (allowTurbo) {
+        cleanSettings.mode = 'turbo'
+      }
       try { await session.send({ ...input, settings: cleanSettings }) }
       finally { if (allowTurbo) await session.resetLaunchMode().catch(() => {}) }
     },
@@ -135,7 +146,13 @@ export const agyAdapter: HarnessAdapter = {
   parseStatus: parseAgyStatus,
   signInArgs(installed) {
     if (installed.loginArgs?.length) return installed.loginArgs
-    return installed.gateway ? undefined : ['login']
+    if (installed.gateway) return undefined
+    const env = installed.env
+    if (env?.TYCHO_HEADLESS === '1') return ['acp', '--login']
+    if (env?.TYCHO_HEADLESS === '0') return ['login']
+    const display = env && 'DISPLAY' in env ? env.DISPLAY : process.env.DISPLAY
+    const wayland = env && 'WAYLAND_DISPLAY' in env ? env.WAYLAND_DISPLAY : process.env.WAYLAND_DISPLAY
+    return process.platform === 'linux' && !display && !wayland ? ['acp', '--login'] : ['login']
   },
   configureGateway(installed, gateway: GatewaySpec): InstalledDriver {
     const origin = sanitizeGatewayUrl(gateway.origin)

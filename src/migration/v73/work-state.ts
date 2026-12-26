@@ -1,23 +1,45 @@
 import { Fault } from '../../contracts/errors.ts'
 import type { DesktopClientRecord } from '../../host/desktop-bridge.ts'
 import {
-  ACTION_CARD_SPECS, CARD_ACTION_ALIASES, sanitizeCardParams, scrubSecrets,
+  ACTION_CARD_SPECS, CARD_ACTION_ALIASES, scrubLegacyPayload, scrubSecrets,
   type ActionCard, type ActionCardKind, type ActionCardStatus,
 } from '../../modules/action-cards.ts'
 import type { DndConfig } from '../../modules/im/dnd.ts'
 import type { Note, Rule, RuleKind, Work } from '../../modules/work.ts'
-import type { Row, V73Context } from '../legacy.ts'
+import { normalizeExecutorFields, normalizeLegacyDriver, type Row, type V73Context } from '../legacy.ts'
 
 const TERMINAL_TASK_STATES = new Set(['done', 'completed', 'abandoned', 'cancelled'])
 const ACTIVE_OP_STATES = new Set(['running', 'pending', 'in_progress', 'open', 'queued', 'active'])
 const SAFE_TUNABLE_KEYS = [
-  'ui.locale', 'http.port', 'http.host',
-  'im.wecom.chat', 'im.wecom.notify', 'im.wecom.approveLogin',
+  'ui.locale', 'http.port', 'http.host', 'http.publicUrl', 'http.reverseProxyPort',
+  'im.wecom.chat', 'im.wecom.notify', 'im.wecom.approveLogin', 'wecom.owner', 'wecom.botId',
   'im.weixin.chat', 'im.weixin.notify', 'im.weixin.approveLogin',
   'push.quietHoursEnabled', 'push.quietHoursStart', 'push.quietHoursEnd',
   'push.quietHoursUtcOffsetMinutes', 'push.quietHoursTz', 'push.digestWindowMs',
-  'backup.enabled', 'backup.intervalHours', 'backup.retainCount',
+  'backup.enabled', 'backup.intervalHours', 'backup.retainCount', 'backup.dir',
+  'config.agentAutoApply',
 ] as const
+const EXTERNALLY_HANDLED_SETTINGS = new Set([
+  'schema_version', 'project_identities_v1', 'project_sidebar_groups_v1', 'skill_registry', 'skill_registry_v1', 'restore',
+])
+const EXTERNALLY_HANDLED_PREFIXES = [
+  'paired_node_user.', 'project_native_machines.', 'project_scheduler.', 'native_workspace.', 'work_title.',
+]
+const DROPPED_LEGACY_SETTINGS = new Set([
+  'console_sessions', 'pause.epoch', 'host_version_state', 'release_handled', 'executor_update_jobs_v1',
+  'wiki.patrol_last_attempt_at', 'consolidation.last_nightly_at', 'perf_lead_poll_since', 'perf_state_since',
+])
+const isEmptyFlight = (val: unknown): boolean =>
+  val === null || val === undefined || val === false ||
+  (typeof val === 'string' && !val.trim()) ||
+  (Array.isArray(val) && val.length === 0) ||
+  (typeof val === 'object' && !Array.isArray(val) && Object.keys(val as Row).length === 0)
+const settingPrefix = (key: string): string => {
+  const i = key.search(/[.:]/)
+  return i > 0 ? `${key.slice(0, i + 1)}*` : key
+}
+const asRecord = (val: unknown): Record<string, unknown> =>
+  val && typeof val === 'object' && !Array.isArray(val) ? { ...(val as Record<string, unknown>) } : {}
 const LEGACY_CARD_KIND_MAP: Record<string, ActionCardKind> = {
   account_credential_rotate: 'account_rotate_api_key', machine_executor_sign_in: 'oauth_login_codex',
   manage_console_sessions: 'passphrase_manage', pool_create_with_token: 'admit_device_or_machine',
@@ -128,7 +150,7 @@ export function migrateWorkAndState(ctx: V73Context) {
     store.putMeta('legacy-run', id, {
       id, taskId: String(row.task_id), taskRevision: Number(row.task_revision ?? 1),
       loginId: row.login_id ? String(row.login_id) : null, loginName: row.login_name ? String(row.login_name) : null,
-      executor: row.executor ? String(row.executor) : null, tier: row.tier ? String(row.tier) : null, roleName: row.role_name ? String(row.role_name) : null,
+      executor: row.executor ? normalizeLegacyDriver(row.executor) : null, tier: row.tier ? String(row.tier) : null, roleName: row.role_name ? String(row.role_name) : null,
       state: String(row.state), exitCode: row.exit_code == null ? null : Number(row.exit_code), exitKind: row.exit_kind ? String(row.exit_kind) : null,
       startedAt: row.started_at ? String(row.started_at) : null, endedAt: row.ended_at ? String(row.ended_at) : null,
       machineUid: ctx.resolveMachineUid(row.machine_id) ?? null, nodeId: row.node_id ? String(row.node_id) : null,
@@ -140,16 +162,17 @@ export function migrateWorkAndState(ctx: V73Context) {
   // 4. `approval` -> read-only archive + open review queue (`gaps.priorApprovals`, NEVER auto-execute)
   for (const row of ctx.sql('SELECT * FROM approval ORDER BY created_at, id')) {
     const id = String(row.id), project = ctx.projectScope(row) || '', state = String(row.state)
-    const questions = ctx.parseJson<unknown>(row.questions_json, [])
+    const questions = scrubLegacyPayload(ctx.parseJson<unknown>(row.questions_json, []))
+    const title = row.title ? scrubSecrets(String(row.title)) : null
     store.putMeta('legacy-approval', id, {
-      id, taskId: row.task_id ? String(row.task_id) : null, projectId: project || null, title: row.title ? String(row.title) : null,
+      id, taskId: row.task_id ? String(row.task_id) : null, projectId: project || null, title,
       runId: row.run_id ? String(row.run_id) : null, state, mode: String(row.mode ?? 'blocking'), questions,
-      answers: ctx.parseJson<unknown>(row.answers_json, null), answeredBy: row.answered_by ? String(row.answered_by) : null,
+      answers: scrubLegacyPayload(ctx.parseJson<unknown>(row.answers_json, null)), answeredBy: row.answered_by ? String(row.answered_by) : null,
       answeredVia: row.answered_via ? String(row.answered_via) : null, decidedAt: row.decided_at ? String(row.decided_at) : null,
       nextStep: row.next_step ? String(row.next_step) : null, readOnly: true,
     }, project)
     if (state === 'open' || state === 'pending') {
-      store.putMeta('review-queue', `approval:${id}`, { kind: 'legacy-approval', id, projectId: project || null, title: row.title ? String(row.title) : '旧版待审事项', questions, createdAt: ctx.parseTs(row.created_at), readOnly: true }, project)
+      store.putMeta('review-queue', `approval:${id}`, { kind: 'legacy-approval', id, projectId: project || null, title: title ?? '旧版待审事项', questions, createdAt: ctx.parseTs(row.created_at), readOnly: true }, project)
       ctx.recordGap('priorApprovals', id)
     }
     approvals++
@@ -162,12 +185,12 @@ export function migrateWorkAndState(ctx: V73Context) {
       id, project, actor: String(row.proposer), origin: String(row.origin), at: ctx.parseTs(row.created_at), state,
       action: String(row.action_id), reason: scrubSecrets(String(row.reason ?? '')),
       ...(row.idempotency_key ? { key: String(row.idempotency_key) } : {}),
-      params: sanitizeCardParams(ctx.parseJson<Row>(row.input_json, {})), base: String(row.config_version || 'v73'),
+      params: asRecord(scrubLegacyPayload(ctx.parseJson<unknown>(row.input_json, {}))), base: String(row.config_version || 'v73'),
     })
     store.putMeta('proposal-meta', id, {
       domain: String(row.domain), riskLevel: String(row.risk_level), delivery: String(row.delivery), scope: String(row.scope),
-      summary: scrubSecrets(String(row.summary ?? '')), before: sanitizeCardParams(ctx.parseJson<Row>(row.before_json, {})),
-      diff: ctx.parseJson<unknown[]>(row.diff_json, []), reversible: false, legacy: true, originalStatus: String(row.status),
+      summary: scrubSecrets(String(row.summary ?? '')), before: scrubLegacyPayload(ctx.parseJson<unknown>(row.before_json, {})),
+      diff: scrubLegacyPayload(ctx.parseJson<unknown>(row.diff_json, [])), reversible: false, legacy: true, originalStatus: String(row.status),
       ...(row.decided_at ? { decidedAt: ctx.parseTs(row.decided_at) } : {}), ...(row.decided_by ? { decidedBy: String(row.decided_by) } : {}),
     }, project)
     if (state === 'pending') ctx.recordGap('pendingProposals', id)
@@ -179,7 +202,7 @@ export function migrateWorkAndState(ctx: V73Context) {
     const id = String(row.id), rawStatus = String(row.status), wasOpen = rawStatus === 'open' || rawStatus === 'in_progress'
     const status: ActionCardStatus = wasOpen ? 'expired' : (rawStatus === 'completed' || rawStatus === 'cancelled' || rawStatus === 'expired' ? rawStatus : 'expired')
     const kind = mapActionCardKind(String(row.card_kind), row.action_id ? String(row.action_id) : null), spec = ACTION_CARD_SPECS[kind]
-    const project = ctx.projectScope(row) || undefined, params = sanitizeCardParams(ctx.parseJson<Row>(row.params_json, {}))
+    const project = ctx.projectScope(row) || undefined, params = asRecord(scrubLegacyPayload(ctx.parseJson<unknown>(row.params_json, {})))
     if (String(row.card_kind) !== kind) params.legacyCardKind = String(row.card_kind)
     const card: ActionCard = {
       id, kind, title: String(row.title || spec.title), page: spec.page, scope: row.scope === 'project' && project ? 'project' : 'global',
@@ -234,7 +257,9 @@ export function migrateWorkAndState(ctx: V73Context) {
     rules++
   }
 
-  // 9. ALL remaining 2.9.44 `setting` KV namespaces
+  // 9. ALL remaining 2.9.44 `setting` KV namespaces (0 silent drops)
+  let externalHandled = 0, unknownCount = 0
+  const droppedLegacySettings: string[] = [], unknownSettingPrefixes = new Set<string>()
   for (const { key, raw } of ctx.allSettings()) {
     const val = parseJsonFlexible(raw)
     if (key.startsWith('native_work.')) {
@@ -268,10 +293,32 @@ export function migrateWorkAndState(ctx: V73Context) {
       if (val && typeof val === 'object' ? !(val as Row).released && !(val as Row).released_at && (val as Row).active !== false : Boolean(val)) ctx.recordGap('activeNativeFences', id)
       settingsMigrated++
     } else if (key.startsWith('native_flight.')) {
-      const id = key.slice(14); store.putMeta('nativeFlight', id, val); ctx.recordGap('inFlightTurns', id); settingsMigrated++
+      const id = key.slice(14)
+      if (!isEmptyFlight(val)) { store.putMeta('nativeFlight', id, scrubLegacyPayload(val)); ctx.recordGap('inFlightTurns', id) }
+      settingsMigrated++
     } else if (key.startsWith('native_checkpoint.')) { store.putMeta('nativeCheckpoint', key.slice(18), val); settingsMigrated++ }
     else if (key.startsWith('native_workspace_latest.')) { store.putMeta('nativeWorkspaceLatest', key.slice(24), val); settingsMigrated++ }
     else if (key.startsWith('native_workspace_pending.')) { store.putMeta('nativeWorkspacePending', key.slice(25), val); settingsMigrated++ }
+    else if (key.startsWith('native_entry_grants.')) {
+      const pid = key.slice(20); store.putMeta('legacy-entry-grant', pid, scrubLegacyPayload(val), pid); settingsMigrated++
+    } else if (key.startsWith('node_grants.')) {
+      const pid = key.slice(12); store.putMeta('legacy-node-grant', pid, scrubLegacyPayload(val), pid); settingsMigrated++
+    } else if (key.startsWith('native_permission.')) {
+      const segId = key.slice(18); store.putMeta('topic-permission', segId, scrubLegacyPayload(val), store.getTopic(segId)?.project ?? ''); settingsMigrated++
+    } else if (key.startsWith('native_permission_report.')) {
+      const segId = key.slice(25); store.putMeta('topic-permission-report', segId, scrubLegacyPayload(val), store.getTopic(segId)?.project ?? ''); settingsMigrated++
+    } else if (key.startsWith('native_workspace_copy.')) {
+      const rest = key.slice(22), obj = val && typeof val === 'object' && !Array.isArray(val) ? (val as Row) : undefined
+      const scope = typeof obj?.project_id === 'string' ? obj.project_id : typeof obj?.project === 'string' ? obj.project : ''
+      store.putMeta('handoff-copy', rest, scrubLegacyPayload(val), scope); settingsMigrated++
+    } else if (key.startsWith('native_workspace_refresh.')) {
+      store.putMeta('workspace-refresh', key.slice(25), scrubLegacyPayload(val)); settingsMigrated++
+    } else if (key.startsWith('router.model:')) {
+      const pid = normalizeLegacyDriver(key.slice(13))
+      store.putMeta('router-model', pid, normalizeExecutorFields(scrubLegacyPayload(val)), ctx.validProjectIds.has(pid) ? pid : '')
+      settingsMigrated++
+    } else if (key === 'daily_brief') { store.putMeta('settings', 'daily_brief', scrubLegacyPayload(val)); settingsMigrated++ }
+    else if (key === 'dispatch_slots' || key === 'task_timeouts') { store.putMeta('legacy-runtime-setting', key, scrubLegacyPayload(val)); settingsMigrated++ }
     else if (key.startsWith('project_message:')) {
       const deliveryId = key.slice(16), msg = val && typeof val === 'object' ? (val as Row) : null
       store.putMeta('legacy-project-message', deliveryId, val)
@@ -283,10 +330,23 @@ export function migrateWorkAndState(ctx: V73Context) {
     } else if (key.startsWith('project_message_reply:')) { store.putMeta('legacy-project-message-reply', key.slice(22), val); settingsMigrated++ }
     else if (key === 'tunables' && val && typeof val === 'object' && !Array.isArray(val)) {
       const t = val as Row, safe: Record<string, unknown> = {}
-      for (const k of SAFE_TUNABLE_KEYS) if (t[k] !== undefined) safe[k] = t[k]
+      for (const k of SAFE_TUNABLE_KEYS) if (t[k] !== undefined) safe[k] = typeof t[k] === 'string' ? scrubSecrets(t[k]) : t[k]
       store.putMeta('settings', 'tunables', safe)
       if (typeof safe['ui.locale'] === 'string') store.putMeta('settings', 'locale', safe['ui.locale'])
-      if (safe['http.port'] !== undefined || safe['http.host'] !== undefined) store.putMeta('settings', 'http', { ...(safe['http.port'] !== undefined ? { port: safe['http.port'] } : {}), ...(safe['http.host'] !== undefined ? { host: safe['http.host'] } : {}) })
+      if (safe['http.port'] !== undefined || safe['http.host'] !== undefined || safe['http.publicUrl'] !== undefined || safe['http.reverseProxyPort'] !== undefined) {
+        store.putMeta('settings', 'http', {
+          ...(safe['http.port'] !== undefined ? { port: safe['http.port'] } : {}),
+          ...(safe['http.host'] !== undefined ? { host: safe['http.host'] } : {}),
+          ...(safe['http.publicUrl'] !== undefined ? { publicUrl: safe['http.publicUrl'] } : {}),
+          ...(safe['http.reverseProxyPort'] !== undefined ? { reverseProxyPort: safe['http.reverseProxyPort'] } : {}),
+        })
+      }
+      if (safe['wecom.owner'] !== undefined || safe['wecom.botId'] !== undefined) {
+        store.putMeta('settings', 'wecom', {
+          ...(typeof safe['wecom.owner'] === 'string' ? { owner: safe['wecom.owner'] } : {}),
+          ...(typeof safe['wecom.botId'] === 'string' ? { botId: safe['wecom.botId'] } : {}),
+        })
+      }
       for (const ch of ['wecom', 'weixin'] as const) {
         if (safe[`im.${ch}.chat`] !== undefined || safe[`im.${ch}.notify`] !== undefined || safe[`im.${ch}.approveLogin`] !== undefined) {
           store.putMeta('im-toggles', ch, { chat: safe[`im.${ch}.chat`] !== false, notify: safe[`im.${ch}.notify`] !== false, approveLogin: Boolean(safe[`im.${ch}.approveLogin`]) }, ch)
@@ -302,11 +362,12 @@ export function migrateWorkAndState(ctx: V73Context) {
         }
         store.putMeta('im-dnd', 'global', dnd)
       }
-      if (safe['backup.enabled'] !== undefined || safe['backup.intervalHours'] !== undefined || safe['backup.retainCount'] !== undefined) {
+      if (safe['backup.enabled'] !== undefined || safe['backup.intervalHours'] !== undefined || safe['backup.retainCount'] !== undefined || safe['backup.dir'] !== undefined) {
         store.putMeta('settings', 'backup', {
           ...(safe['backup.enabled'] !== undefined ? { enabled: Boolean(safe['backup.enabled']) } : {}),
           ...(safe['backup.intervalHours'] !== undefined ? { intervalHours: Number(safe['backup.intervalHours']) } : {}),
           ...(safe['backup.retainCount'] !== undefined ? { retainCount: Number(safe['backup.retainCount']) } : {}),
+          ...(typeof safe['backup.dir'] === 'string' ? { dir: safe['backup.dir'] } : {}),
         })
       }
       settingsMigrated++
@@ -316,7 +377,16 @@ export function migrateWorkAndState(ctx: V73Context) {
       if (val && (val === true || (typeof val === 'object' && (val as Row).paused !== false))) ctx.recordGap('pausedByUser', 'pause.user')
       settingsMigrated++
     } else if (key === 'host_machine_uid') { store.putMeta('settings', 'host-machine-uid', val); settingsMigrated++ }
+    else if (EXTERNALLY_HANDLED_SETTINGS.has(key) || EXTERNALLY_HANDLED_PREFIXES.some((p) => key.startsWith(p))) { externalHandled++ }
+    else if (DROPPED_LEGACY_SETTINGS.has(key)) { droppedLegacySettings.push(key) }
+    else { unknownSettingPrefixes.add(settingPrefix(key)); unknownCount++; ctx.recordGap('unknownSettings', key) }
   }
 
-  return { tasks, runs, inputs, approvals, proposals, actionCards, desktopClients, rules, settingsMigrated, projectMessages }
+  const settingAccounting = {
+    migrated: settingsMigrated + externalHandled,
+    droppedLegacy: droppedLegacySettings.sort(),
+    unknownPrefixes: [...unknownSettingPrefixes].sort(),
+    unknownCount,
+  }
+  return { tasks, runs, inputs, approvals, proposals, actionCards, desktopClients, rules, settingsMigrated, projectMessages, settingAccounting }
 }

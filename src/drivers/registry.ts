@@ -6,6 +6,9 @@ import { codexAdapter } from './codex.ts'
 import { dshAdapter } from './dsh.ts'
 
 let adapters: Map<string, HarnessAdapter> | undefined
+const ADAPTER_ALIASES: Record<string, string> = {
+  gemini: 'agy',
+}
 
 function store(): Map<string, HarnessAdapter> {
   if (!adapters) {
@@ -29,7 +32,9 @@ export function unregisterAdapter(id: string): boolean {
 }
 
 export function getAdapter(id: string | undefined): HarnessAdapter | undefined {
-  return id ? store().get(id) : undefined
+  if (!id) return undefined
+  const map = store()
+  return map.get(id) ?? (Object.hasOwn(ADAPTER_ALIASES, id) ? map.get(ADAPTER_ALIASES[id]!) : undefined)
 }
 
 export function listAdapters(): HarnessAdapter[] {

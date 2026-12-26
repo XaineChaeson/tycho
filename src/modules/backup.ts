@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Fault, ensure, uid } from '../contracts/errors.ts'
 import type { Route } from '../host/server.ts'
+import { renameWithRetry } from '../migration/delta.ts'
 import { HOST_SCHEMA_VERSION } from '../store/schema.ts'
 import { Store } from '../store/store.ts'
 import { inside } from '../util/path.ts'
@@ -42,7 +43,7 @@ const runGit = (cwd: string, args: string[]) => new Promise<string>((done, rejec
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')))
   execFile(
     'git',
-    ['-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', `core.hooksPath=${join(cwd, 'tycho-empty-hooks')}`, '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...args],
+    ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', `core.hooksPath=${join(cwd, 'tycho-empty-hooks')}`, '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...args],
     { cwd, encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' } },
     (err, stdout, stderr) => err ? reject(new Fault(`Git ${args[0]} 失败: ${(stderr || err.message).trim()}`, 409, 'GIT_COMMAND_FAILED')) : done(stdout.trimEnd()),
   )
@@ -112,7 +113,7 @@ async function ensureEmptyOrNew(targetDir: string, code: string, msg: string): P
 
 async function commitStage(stageDir: string, targetDir: string, existedEmpty: boolean): Promise<void> {
   if (existedEmpty) { ensure((await readdir(targetDir)).length === 0, '目标目录在提交前变为非空', 409, 'TARGET_DIR_NOT_EMPTY'); await rmdir(targetDir) }
-  await rename(stageDir, targetDir)
+  await renameWithRetry(stageDir, targetDir)
 }
 
 export async function createBackup(hostData: string, destDir: string, opts?: CreateBackupOptions): Promise<CreateBackupResult> {
@@ -272,7 +273,7 @@ export async function restoreBackup(backupDir: string, targetDataDir: string, _o
       await mkdir(join(stageDir, 'wiki'), { recursive: true, mode: 0o700 })
       for (const w of manifest.wikis) {
         const bundlePath = resolve(srcRoot, ...safeRelPosix(w.bundle).split('/')), repoDir = join(stageDir, 'wiki', w.id)
-        await runGit(stageDir, ['clone', '--no-hardlinks', '--no-recurse-submodules', '--template=', '--branch', w.branch, '--', bundlePath, repoDir])
+        await runGit(stageDir, ['clone', '-c', 'core.longpaths=true', '--no-hardlinks', '--no-recurse-submodules', '--template=', '--branch', w.branch, '--', bundlePath, repoDir])
         await runGit(repoDir, w.remote ? ['remote', 'set-url', 'origin', w.remote] : ['remote', 'remove', 'origin'])
         await runGit(repoDir, ['fsck', '--full'])
         if (w.head) ensure((await runGit(repoDir, ['rev-parse', '--verify', 'HEAD'])).trim() === w.head, `知识库 ${w.id} 恢复后 HEAD 不一致`, 500, 'WIKI_RESTORE_MISMATCH')

@@ -99,9 +99,12 @@ export const dsh: Open = async (initial, emit) => {
   return {
     async send(input) {
       if (handoff) throw Error('DSH 仍在工作')
-      const { mode: rawMode, resetPermission, ...settings } = input.settings ?? cfg.settings ?? {}
+      const { mode: rawMode, resetPermission, readOnly, schedule: _schedule, ...settings } = input.settings ?? cfg.settings ?? {}
+      const isReadOnly = readOnly === 'true' || readOnly === '1'
       let resolvedMode: string | undefined = rawMode
-      if (resetPermission === 'true' || resetPermission === '1' || (rawMode && SAFE_RESET_ALIASES.has(rawMode))) {
+      if (isReadOnly) {
+        resolvedMode = presets.find((p) => p.id === 'read-only')?.id ?? safeResetPreset(presets)
+      } else if (resetPermission === 'true' || resetPermission === '1' || (rawMode && SAFE_RESET_ALIASES.has(rawMode))) {
         resolvedMode = safeResetPreset(presets)
         if (!resolvedMode) throw Error('当前 DSH 未配置可重置的安全权限预设')
       }

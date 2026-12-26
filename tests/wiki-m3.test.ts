@@ -10,7 +10,7 @@ import { Fault } from '../src/contracts/errors.ts'
 import { Host } from '../src/host/server.ts'
 import { command, endpoint, isBareRepo, location } from '../src/modules/wiki/git.ts'
 import { ensureDefaultVault, lint, residentPages, route, tool } from '../src/modules/wiki/index.ts'
-import { sha } from '../src/modules/wiki/pages.ts'
+import { matchesPrefix, sha } from '../src/modules/wiki/pages.ts'
 
 async function setupHost(t: test.TestContext) {
   const data = await mkdtemp(join(tmpdir(), 'tycho-wiki-m3-')), secret = randomUUID()
@@ -68,13 +68,20 @@ test('Wiki M3: default vault, prefix ACL, subproject inheritance, pinned read-on
   const p2 = await savePage(projA, 'docs/guide.md', '# Guide V2\n', 'update guide v2', { base_blob: g1.blob })
   assert.notEqual(p2.commit, shaV1)
 
-  // Subproject inheritance & narrowing (never widened!)
+  // Subproject inheritance & narrowing (never widened!), including file-level .md prefixes & '*' wildcard pages
+  await api('wiki/grants', { vault_id: def.id, project: projA, writePrefixes: ['docs', `projects/${projA}`] })
+  await savePage(projA, `projects/${projA}/only-one.md`, '---\nprojects: ["*"]\n---\n# Wildcard Room Page\n', 'seed wildcard room page')
+  await savePage(projA, `projects/${projA}/other-room.md`, '# Other Room Page\n', 'seed other room page')
   await api('wiki/detach', { vault_id: def.id, project: childA })
-  host.store.putMeta('lead-meta', childA, { state: 'active', wiki_prefixes: ['docs/api', 'secret'] }, projA)
+  host.store.putMeta('lead-meta', childA, { state: 'active', wiki_prefixes: ['docs/api', `projects/${projA}/only-one.md`, 'secret'] }, projA)
   const childList = (await tool(host.hub, childA, 'list_wiki', { vault_id: def.id })) as any
-  assert.deepEqual(childList.pages.map((p: any) => p.path), ['docs/api/spec.md'])
+  assert.deepEqual(childList.pages.map((p: any) => p.path).sort(), ['docs/api/spec.md', `projects/${projA}/only-one.md`].sort())
+  assert.deepEqual(childList.vaults[0].write_path_prefixes.sort(), ['docs/api/', `projects/${projA}/only-one.md`].sort())
+  assert.equal(matchesPrefix('a.md/evil.md', 'a.md'), false)
+  assert.equal(matchesPrefix('a.md', 'a.md'), true)
   await tool(host.hub, childA, 'write_wiki', { vault_id: def.id, path: 'docs/api/new.md', content: '# Child', rationale: 'child write' })
   await assert.rejects(tool(host.hub, childA, 'write_wiki', { vault_id: def.id, path: 'docs/other.md', content: '# No', rationale: 'narrowed' }), (e: any) => e instanceof Fault && e.status === 403)
+  await assert.rejects(tool(host.hub, childA, 'write_wiki', { vault_id: def.id, path: `projects/${projA}/other-room.md`, content: '# No', rationale: 'narrowed file' }), (e: any) => e instanceof Fault && e.status === 403)
   await assert.rejects(tool(host.hub, childA, 'write_wiki', { vault_id: def.id, path: 'secret/widen.md', content: '# No', rationale: 'no widen' }), (e: any) => e instanceof Fault && e.status === 403)
 
   // pinnedCommit read-only mode: reads at shaV1, rejects writes with 403 VAULT_PINNED_READONLY

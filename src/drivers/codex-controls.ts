@@ -2,12 +2,42 @@ import type { Control, Emit, Option } from '../contracts/native.ts'
 import type { Client } from './codex-rpc.ts'
 import { menuOrder, prompts, type Row } from './stdio.ts'
 
-export function turnOptions({ model, effort, permissions, approvalPolicy }: Record<string, string> = {}) {
+export type CodexCapabilities = {
+  readonly profiles?: readonly string[]
+  readonly approvalPolicies?: readonly string[]
+}
+
+export function resolveReadOnlyProfile(profiles?: readonly string[]): string | undefined {
+  if (!profiles?.length) return undefined
+  return (
+    profiles.find((id) => id === ':read-only') ??
+    profiles.find((id) => id === 'read-only') ??
+    profiles.find((id) => /(?:^|:|[-_])read[-_]?only$/i.test(id))
+  )
+}
+
+export function turnOptions(settings: Record<string, string> = {}, caps?: CodexCapabilities) {
+  const { model, effort, readOnly } = settings
+  let permissions: string | undefined = settings.permissions
+  let approvalPolicy: string | undefined = settings.approvalPolicy
+  const profiles = caps?.profiles
+  const policies = caps?.approvalPolicies
+  const isReadOnly = readOnly === 'true' || readOnly === '1'
+  if (isReadOnly) {
+    permissions = resolveReadOnlyProfile(profiles)
+    if (approvalPolicy === 'never') {
+      approvalPolicy = policies?.includes('on-request') ? 'on-request' : undefined
+    }
+  } else if (permissions === 'read-only' && profiles?.length && !profiles.includes('read-only')) {
+    permissions = resolveReadOnlyProfile(profiles)
+  }
   return { model, effort, permissions, approvalPolicy }
 }
 
 export type CatalogUpdater = ((active: Row) => void) & {
   readonly actual: Readonly<Record<string, string | undefined>>
+  readonly profiles: readonly string[]
+  readonly approvalPolicies: readonly string[]
 }
 
 export async function catalog(client: Client, cwd: string, emit: Emit): Promise<CatalogUpdater> {
@@ -112,7 +142,13 @@ export async function catalog(client: Client, cwd: string, emit: Emit): Promise<
     emit({ type: 'controls', controls: controls.filter((c) => c.options.length) })
   }) as CatalogUpdater
 
-  Object.defineProperty(update, 'actual', { value: actual, enumerable: true })
+  const allowedProfiles = profiles.filter((p) => p.allowed === true && typeof p.id === 'string').map((p) => String(p.id))
+  const allowedApprovals = policy.filter((p: unknown): p is string => typeof p === 'string')
+  Object.defineProperties(update, {
+    actual: { value: actual, enumerable: true },
+    profiles: { value: Object.freeze(allowedProfiles), enumerable: true },
+    approvalPolicies: { value: Object.freeze(allowedApprovals), enumerable: true },
+  })
   return update
 }
 

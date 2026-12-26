@@ -20,6 +20,7 @@ import {
   verifyDeltaBundle,
 } from '../src/migration/delta.ts'
 import { import44 } from '../src/migration/legacy.ts'
+import { createBackup, restoreBackup } from '../src/modules/backup.ts'
 import { route as wikiRoute } from '../src/modules/wiki/index.ts'
 import { route as workRoute } from '../src/modules/work.ts'
 import { AgentNode } from '../src/node/node.ts'
@@ -34,7 +35,7 @@ const sha256Bytes = (buf: Buffer) => createHash('sha256').update(buf).digest('he
 
 function git(cwd: string, args: string[]): string {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')))
-  return execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', ...args], {
+  return execFileSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', ...args], {
     cwd,
     encoding: 'utf8',
     windowsHide: true,
@@ -355,3 +356,53 @@ test(
     assert.equal(finalThread.thread.turns.length, 3)
   },
 )
+
+test('Phase 6B Windows MAX_PATH regression: rollback-drill & restoreBackup handle >260-char wiki paths with core.longpaths=true', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tycho-longpath-drill-'))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 6 }))
+
+  const deepRel = [
+    'domains/cluster/playbooks',
+    'segment-alpha-long-directory-name-0123456789abcdef',
+    'segment-beta-long-directory-name-0123456789abcdef',
+    'segment-gamma-long-directory-name-0123456789abcdef',
+    'segment-delta-long-directory-name-0123456789abcdef',
+    'deep-wiki-runbook-verification-page-exceeding-windows-max-path-260-chars.md',
+  ].join('/')
+
+  const legacyDir = join(root, 'legacy')
+  const nativeDir = join(root, 'native')
+  const drillOut = join(root, 'drill-out')
+  const backupDir = join(root, 'backup-out')
+  const restoreOut = join(root, 'restore-out')
+  await mkdir(legacyDir, { recursive: true })
+  await writeFile(join(legacyDir, 'ledger.db'), 'legacy-longpath-sentinel', 'utf8')
+
+  const vaultId = '01M8HR0T0F9RX18HFTDEQE000C'
+  const nativeWiki = join(nativeDir, 'wiki', vaultId)
+  const head = await initSampleWikiRepo(nativeWiki, deepRel, '# Long Path Wiki Page\n')
+  assert.ok(join(nativeWiki, ...deepRel.split('/')).length > 260, 'test fixture path must exceed Windows MAX_PATH (260)')
+
+  const store = new Store(join(nativeDir, 'host.db'))
+  store.putProject({ id: 'p1', name: 'LongPath Proj', mcp: true, chat: true })
+  store.putVault({ id: vaultId, name: 'LongPath Wiki', branch: 'main', projects: ['p1'] })
+  store.putMeta('migration', 'v73', { importedAt: Date.now(), sourceSchema: 73, baselineEventSeq: 0, wikiHeads: {} })
+  store.close()
+
+  // 1. rollback-drill clones deep-path wiki bundle into staged-legacy/wikis/<vaultId> with core.longpaths=true
+  const drill = (await runCli(['rollback-drill', legacyDir, nativeDir, drillOut], { stdout: () => {} })) as any
+  assert.equal(drill.ok, true)
+  assert.equal(drill.applied.appliedWikis[0].mode, 'cloned')
+  assert.equal(drill.applied.appliedWikis[0].headCommit, head)
+  const clonedRepo = join(drillOut, 'staged-legacy', 'wikis', vaultId)
+  assert.equal(git(clonedRepo, ['config', '--get', 'core.longpaths']), 'true')
+  assert.equal(await readFile(join(clonedRepo, ...deepRel.split('/')), 'utf8'), '# Long Path Wiki Page\n')
+
+  // 2. createBackup + restoreBackup also restore >260-char wiki cleanly and persist core.longpaths=true
+  await createBackup(nativeDir, backupDir)
+  const restored = await restoreBackup(backupDir, restoreOut)
+  assert.equal(restored.ok, true)
+  const restoredRepo = join(restoreOut, 'wiki', vaultId)
+  assert.equal(git(restoredRepo, ['config', '--get', 'core.longpaths']), 'true')
+  assert.equal(await readFile(join(restoredRepo, ...deepRel.split('/')), 'utf8'), '# Long Path Wiki Page\n')
+})

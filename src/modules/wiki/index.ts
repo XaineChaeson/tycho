@@ -10,7 +10,7 @@ import {
   initialize, location, push, revertCommitFiles, save, snapshot, sync, verifyCommit, type Vault,
 } from './git.ts'
 import {
-  canReadPath, canWritePath, change, describe, lintPages, markdown, normalizePrefix,
+  allProjectsReadPrefixes, canReadPath, canWritePath, change, describe, lintPages, markdown, normalizePrefix,
   sha, summary, visible, type AccessPolicy, type LintIssue, type Page,
 } from './pages.ts'
 
@@ -18,7 +18,11 @@ export const DEFAULT_VAULT_ID = 'default'
 const GRANT_NS = 'wiki-grant'
 const PINNED_NS = 'wiki-pinned'
 
-export type WikiGrant = { vaultId: string; projectId: string; readPrefixes?: string[]; writePrefixes?: string[]; pinnedCommit?: string }
+export type WikiGrant = {
+  vaultId: string; projectId: string; readPrefixes?: string[]; unrestrictedRead?: boolean
+  writePrefixes?: string[]; pinnedCommit?: string
+}
+type VaultMeta = { defaultAccess?: string; defaultPathPrefixes?: string[] }
 export type LintReport = { vault_id: string; commit: string; scanned: number; ok: boolean; issues: LintIssue[] }
 export type ResidentPageReceipt = {
   vault_id: string; path: string; page_id: string; title: string; cite: string; commit: string; blob: string
@@ -79,9 +83,16 @@ function resolvePolicy(hub: Hub, vault: Vault, projectId: string): AccessPolicy 
       pinnedCommit: parentPolicy.pinnedCommit ?? grant?.pinnedCommit, parent: parentPolicy,
     }
   }
+  const vaultMeta = hub.store.getMeta<VaultMeta>('wiki-vault-meta', vault.id)
+  const readPrefixes =
+    grant?.readPrefixes !== undefined
+      ? grant.readPrefixes
+      : !grant?.unrestrictedRead && vaultMeta?.defaultAccess === 'all_projects' && Array.isArray(vaultMeta.defaultPathPrefixes)
+        ? allProjectsReadPrefixes(vaultMeta.defaultPathPrefixes, project.id)
+        : undefined
   return {
     project: project.id, ownerProjects: [project.id],
-    readPrefixes: grant?.readPrefixes, writePrefixes: grant?.writePrefixes, narrowPrefixes,
+    readPrefixes, writePrefixes: grant?.writePrefixes, narrowPrefixes,
     pinnedCommit: grant?.pinnedCommit,
   }
 }
@@ -123,11 +134,17 @@ function pageSet(vault: Vault, policy: AccessPolicy, snap: Awaited<ReturnType<ty
   })
 }
 
+const formatPrefix = (p: string) => (/\.md$/i.test(p) ? p : `${p}/`)
+const probePath = (p: string) => (/\.md$/i.test(p) ? p : `${p}/_probe.md`)
+
 function effectiveWritePrefixes(vault: Vault, policy: AccessPolicy): string[] {
   if (policy.pinnedCommit) return []
-  const base = policy.writePrefixes ?? policy.parent?.writePrefixes ?? [`projects/${policy.project}`, ...(vault.writePrefixes ?? [])]
-  const narrowed = policy.narrowPrefixes !== undefined ? policy.narrowPrefixes.filter((p) => canWritePath(vault, policy, `${p}/_probe.md`, false)) : base
-  return [...new Set(narrowed.map((p) => `${p}/`))]
+  const base =
+    policy.writePrefixes ??
+    policy.parent?.writePrefixes ??
+    [...policy.ownerProjects.map((id) => `projects/${id}`), ...(vault.writePrefixes ?? [])]
+  const candidates = policy.narrowPrefixes !== undefined ? policy.narrowPrefixes : base
+  return [...new Set(candidates.filter((p) => canWritePath(vault, policy, probePath(p), false)).map(formatPrefix))]
 }
 
 function vaultGrantsMap(store: Store, vaultId: string): Record<string, WikiGrant> {
@@ -163,8 +180,8 @@ export async function setGrant(
     const prev = getGrant(hub.store, vault.id, project.id)
     const next: WikiGrant = { ...prev, vaultId: vault.id, projectId: project.id }
     if (input.readPrefixes !== undefined) {
-      if (input.readPrefixes === null) delete next.readPrefixes
-      else next.readPrefixes = parsePrefixes(input.readPrefixes, '读取前缀')
+      if (input.readPrefixes === null) { delete next.readPrefixes; next.unrestrictedRead = true }
+      else { next.readPrefixes = parsePrefixes(input.readPrefixes, '读取前缀'); delete next.unrestrictedRead }
     }
     if (input.writePrefixes !== undefined) {
       if (input.writePrefixes === null) delete next.writePrefixes

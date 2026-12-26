@@ -366,6 +366,24 @@ test('updates mode and model dynamically without respawn, respawns for effort, a
   assert.equal(r3.mode, 'acceptEdits')
   assert.equal(r3.model, 'claude-opus-4-6')
   assert.equal(r3.resume, 'claude-sess-' + r1.pid)
+
+  // Turn 4: neutral independent schedule { readOnly: 'true', schedule: 'true' } maps to 'plan' (blocks bypassPermissions)
+  await session.send({
+    id: 'dyn-4',
+    text: 'info',
+    settings: { readOnly: 'true', schedule: 'true', mode: 'bypassPermissions', model: 'claude-opus-4-6', effort: 'high' },
+  })
+  const r4 = JSON.parse(events.find((e) => e.id === 'dyn-4' && e.type === 'answer')!.text!)
+  assert.equal(r4.mode, 'plan')
+
+  // Turn 5: defensive raw mode: 'read-only' maps cleanly to 'plan'
+  await session.send({
+    id: 'dyn-5',
+    text: 'info',
+    settings: { mode: 'read-only', model: 'claude-opus-4-6', effort: 'high' },
+  })
+  const r5 = JSON.parse(events.find((e) => e.id === 'dyn-5' && e.type === 'answer')!.text!)
+  assert.equal(r5.mode, 'plan')
 })
 
 test('falls back to clean respawn if live set_model/set_permission_mode is rejected', async (t) => {

@@ -162,6 +162,7 @@ function runGit(cwd: string, args: string[], allowFail = false): Promise<{ ok: b
     execFile(
       'git',
       [
+        '-c', 'core.longpaths=true',
         '-c', 'core.autocrlf=false',
         '-c', 'core.quotePath=false',
         '-c', `core.hooksPath=${join(cwd, 'tycho-empty-hooks')}`,
@@ -220,12 +221,34 @@ async function ensureEmptyOrNew(targetDir: string, code: string, msg: string): P
   return true
 }
 
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+export async function renameWithRetry(
+  src: string,
+  dest: string,
+  maxAttempts = 8,
+  renameImpl: (from: string, to: string) => Promise<void> = rename,
+): Promise<void> {
+  const attempts = Math.max(1, maxAttempts)
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await renameImpl(src, dest)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      if (!code || !RETRYABLE_RENAME_CODES.has(code) || i === attempts - 1) throw err
+      const delayMs = Math.min(500, 50 * 2 ** i)
+      await new Promise((r) => setTimeout(r, delayMs))
+    }
+  }
+}
+
 async function commitStage(stageDir: string, targetDir: string, existedEmpty: boolean): Promise<void> {
   if (existedEmpty) {
     ensure((await readdir(targetDir)).length === 0, '目标目录在提交前变为非空', 409, 'TARGET_DIR_NOT_EMPTY')
     await rmdir(targetDir)
   }
-  await rename(stageDir, targetDir)
+  await renameWithRetry(stageDir, targetDir)
 }
 
 function isGitRepoDir(dir: string): boolean {
@@ -664,7 +687,7 @@ async function applyWikiBundle(stagedRoot: string, bundlePath: string, entry: De
   if (!existingRepo) {
     const destRepo = join(stagedRoot, 'wikis', entry.id)
     await mkdir(dirname(destRepo), { recursive: true })
-    await runGit(dirname(destRepo), ['clone', '--quiet', resolve(bundlePath), destRepo])
+    await runGit(dirname(destRepo), ['clone', '-c', 'core.longpaths=true', '--quiet', resolve(bundlePath), destRepo])
     await runGit(destRepo, ['fsck', '--full'])
     return {
       id: entry.id,

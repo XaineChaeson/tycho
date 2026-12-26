@@ -47,7 +47,7 @@ export function command(cwd: string, args: string[], input?: string, env?: Env, 
   return new Promise<Buffer>((done, reject) => {
     const hooksPath = (args.includes('--bare') || isBareRepo(cwd)) ? join(cwd, 'tycho-empty-hooks') : join(cwd, '.git', 'tycho-empty-hooks')
     const git = execFile('git', [
-      '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=' + hooksPath,
+      '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'core.hooksPath=' + hooksPath,
       '-c', 'user.name=Tycho', '-c', 'user.email=tycho@localhost', '-c', 'commit.gpgSign=false',
       '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '--literal-pathspecs', ...args,
     ], {
@@ -104,7 +104,7 @@ export async function initialize(dir: string, remote?: string, ref?: string, all
   await mkdir(parent, { recursive: true, mode: 0o700 })
   ensure(!(await lstat(parent)).isSymbolicLink(), '知识库根目录不能是链接')
   await mkdir(dir, { mode: 0o700 })
-  if (remote) await git(dir, 'clone', '--no-hardlinks', '--no-recurse-submodules', '--template=', ...(ref ? ['--branch', ref] : []), '--', remote, '.')
+  if (remote) await git(dir, 'clone', '-c', 'core.longpaths=true', '--no-hardlinks', '--no-recurse-submodules', '--template=', ...(ref ? ['--branch', ref] : []), '--', remote, '.')
   else await git(dir, 'init', '-q', '--template=', '-b', branchName)
   if (!(await command(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'], undefined, undefined, true)).length) {
     await git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/' + branchName)
