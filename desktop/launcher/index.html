@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tycho Desktop</title>
+    <style>
+      :root {
+        --bg: #f5f7fb;
+        --card-bg: #ffffff;
+        --card-border: #dce2ed;
+        --card-shadow: 0 6px 20px rgba(26, 42, 77, 0.05);
+        --text: #162032;
+        --text-muted: #50607a;
+        --input-bg: #ffffff;
+        --input-border: #8290a6;
+        --primary: #284bd5;
+        --primary-hover: #203dac;
+        --primary-text: #ffffff;
+        --secondary-bg: #f1f5f9;
+        --secondary-hover: #e2e8f0;
+        --secondary-text: #334155;
+        --ok-bg: #e7f7ee;
+        --ok-text: #166534;
+        --danger: #a5212a;
+        --danger-bg: #fff0f0;
+        --kbd-bg: #f1f5f9;
+        --kbd-border: #cbd5e1;
+        --divider: #dce2ed;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #10141d;
+          --card-bg: #191f2c;
+          --card-border: #343e50;
+          --card-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+          --text: #eef2fc;
+          --text-muted: #b6c1d6;
+          --input-bg: #111722;
+          --input-border: #687995;
+          --primary: #acc2ff;
+          --primary-hover: #c5d5ff;
+          --primary-text: #102359;
+          --secondary-bg: #253045;
+          --secondary-hover: #303e55;
+          --secondary-text: #e2e8f0;
+          --ok-bg: #163327;
+          --ok-text: #86efac;
+          --danger: #ffb3b7;
+          --danger-bg: #45232d;
+          --kbd-bg: #253045;
+          --kbd-border: #46526b;
+          --divider: #343e50;
+        }
+      }
+
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: clamp(12px, 4vw, 24px);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .card {
+        width: 100%;
+        max-width: 468px;
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        box-shadow: var(--card-shadow);
+        padding: clamp(16px, 5vw, 28px);
+      }
+      input, button { font-family: inherit; line-height: inherit; }
+      button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .hidden { display: none !important; }
+      .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+      .brand-logo { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; flex: none; }
+      .brand-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+      .brand-subtitle { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); }
+      .field-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+      .input-row { display: flex; gap: 8px; }
+      .url-input {
+        flex: 1; min-width: 0; height: 44px; padding: 0 13px; font-size: 14px;
+        color: var(--text); background: var(--input-bg); border: 1px solid var(--input-border);
+        border-radius: 8px;
+      }
+      .url-input:focus { border-color: var(--primary); }
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer;
+        transition: background-color 0.15s ease, opacity 0.15s ease;
+      }
+      .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+      .btn-primary { min-height: 44px; padding: 0 18px; background: var(--primary); color: var(--primary-text); white-space: nowrap; }
+      .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+      .btn-secondary {
+        width: 100%; min-height: 40px; padding: 8px 12px; margin-top: 10px;
+        background: var(--secondary-bg); color: var(--secondary-text); font-size: 13px; font-weight: 500;
+        flex-wrap: wrap;
+      }
+      .btn-secondary:hover:not(:disabled) { background: var(--secondary-hover); }
+      .pill {
+        display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+        font-size: 11px; font-weight: 600; background: var(--secondary-bg); color: var(--text-muted);
+      }
+      .pill.ok { background: var(--ok-bg); color: var(--ok-text); }
+      .local-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        margin-top: 12px; font-size: 12px; color: var(--text-muted);
+      }
+      .error-box {
+        margin-top: 12px; padding: 9px 12px; border-radius: 9px;
+        background: var(--danger-bg); color: var(--danger); font-size: 13px;
+      }
+      .recent-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--divider); }
+      .recent-title { font-size: 12px; font-weight: 600; color: var(--text-muted); margin: 0 0 10px; }
+      .recent-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+      .recent-item { display: flex; align-items: center; gap: 6px; }
+      .recent-connect {
+        min-height: 40px; flex: 1; min-width: 0; display: flex; align-items: center;
+        justify-content: space-between; gap: 8px; padding: 8px 11px; border: 1px solid transparent;
+        border-radius: 9px; background: var(--secondary-bg); color: var(--text); font-size: 13px;
+        text-align: left; cursor: pointer;
+      }
+      .recent-connect:hover { background: var(--secondary-hover); border-color: var(--card-border); }
+      .recent-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .recent-remove {
+        width: 36px; height: 36px; flex-shrink: 0; border: none; border-radius: 8px;
+        background: transparent; color: var(--text-muted); font-size: 16px; cursor: pointer;
+      }
+      .recent-remove:hover { background: var(--danger-bg); color: var(--danger); }
+      .footer-hint {
+        margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--divider);
+        display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-muted);
+      }
+      kbd {
+        display: inline-block; padding: 1px 6px; font-family: ui-monospace, Menlo, Consolas, monospace;
+        font-size: 11px; font-weight: 600; color: var(--text); background: var(--kbd-bg);
+        border: 1px solid var(--kbd-border); border-radius: 5px;
+      }
+      .connecting-view { text-align: center; padding: 20px 8px 12px; }
+      .connecting-view .brand-logo { width: 56px; height: 56px; margin-bottom: 14px; }
+      .connecting-title { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
+      .connecting-url { margin: 0 0 18px; font-size: 13px; color: var(--text-muted); }
+      .spinner {
+        width: 24px; height: 24px; margin: 0 auto 16px; border: 2.5px solid var(--divider);
+        border-top-color: var(--primary); border-radius: 50%; animation: spin 0.75s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (max-width: 420px) { .input-row { flex-direction: column; } }
+      @media (prefers-reduced-motion: reduce) {
+        * { transition: none !important; animation: none !important; }
+        .spinner { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <section id="connecting-view" class="connecting-view hidden" aria-live="polite">
+        <img class="brand-logo" src="./logo.png" alt="" />
+        <div class="spinner" aria-hidden="true"></div>
+        <h1 class="connecting-title">正在连接 Tycho 3.0 服务器…</h1>
+        <p id="connecting-url" class="connecting-url"></p>
+        <button id="cancel-auto-btn" type="button" class="btn btn-secondary">切换服务器地址</button>
+      </section>
+
+      <section id="launcher-view" class="hidden">
+        <header class="brand">
+          <img class="brand-logo" src="./logo.png" alt="" />
+          <div>
+            <h1 class="brand-title">Tycho Desktop</h1>
+            <p class="brand-subtitle">连接 Tycho 3.0 控制台，自动启用 Ed25519 来源签名与原生提醒。</p>
+          </div>
+        </header>
+
+        <form id="connect-form" novalidate>
+          <label class="field-label" for="server-url">服务器地址</label>
+          <div class="input-row">
+            <input
+              id="server-url"
+              class="url-input"
+              type="url"
+              inputmode="url"
+              aria-describedby="error-box"
+              autocomplete="url"
+              spellcheck="false"
+              placeholder="https://tycho.example.com"
+              required
+            />
+            <button id="connect-btn" class="btn btn-primary" type="submit">连接</button>
+          </div>
+
+          <button id="local-btn" class="btn btn-secondary" type="button">
+            <span>连接本机 Host</span><span id="local-url-label">http://127.0.0.1:38167</span>
+          </button>
+
+          <div id="local-bar" class="local-bar hidden">
+            <span id="local-status-pill" class="pill">检测本机状态…</span>
+            <button id="start-local-btn" class="btn hidden" type="button" style="padding:4px 10px;font-size:12px;background:var(--secondary-bg);color:var(--text);">启动本机 Host</button>
+          </div>
+
+          <div id="error-box" class="error-box hidden" role="alert"></div>
+        </form>
+
+        <section id="recent-section" class="recent-section hidden">
+          <h2 class="recent-title">最近连接</h2>
+          <ul id="recent-list" class="recent-list"></ul>
+        </section>
+
+        <footer class="footer-hint">
+          <div><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> 显示或隐藏窗口</div>
+          <div>关闭窗口后 Tycho 会留在系统托盘，右键托盘可切换服务器或检查更新。</div>
+        </footer>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        let localUrl = "http://127.0.0.1:38167";
+        let currentConfig = { server_url: null, recent_urls: [] };
+        let autoCanceled = false;
+
+        const $ = (id) => document.getElementById(id);
+        const connectingView = $("connecting-view");
+        const connectingUrlEl = $("connecting-url");
+        const launcherView = $("launcher-view");
+        const serverUrlInput = $("server-url");
+        const connectBtn = $("connect-btn");
+        const localBtn = $("local-btn");
+        const localUrlLabel = $("local-url-label");
+        const localBar = $("local-bar");
+        const localStatusPill = $("local-status-pill");
+        const startLocalBtn = $("start-local-btn");
+        const errorBox = $("error-box");
+        const recentSection = $("recent-section");
+        const recentList = $("recent-list");
+
+        function invoke(cmd, args) {
+          const core = window.__TAURI__ && window.__TAURI__.core;
+          if (!core || typeof core.invoke !== "function") {
+            return Promise.reject(new Error("当前环境未检测到 Tauri 运行时"));
+          }
+          return core.invoke(cmd, args || {});
+        }
+
+        function showError(msg) {
+          errorBox.textContent = msg ? String(msg) : "";
+          errorBox.classList.toggle("hidden", !msg);
+        }
+
+        function setBusy(busy) {
+          connectBtn.disabled = busy;
+          localBtn.disabled = busy;
+          startLocalBtn.disabled = busy;
+          serverUrlInput.disabled = busy;
+          connectBtn.textContent = busy ? "连接中…" : "连接";
+        }
+
+        function renderRecentUrls(urls) {
+          recentList.innerHTML = "";
+          if (!Array.isArray(urls) || urls.length === 0) {
+            recentSection.classList.add("hidden");
+            return;
+          }
+          recentSection.classList.remove("hidden");
+          for (const url of urls) {
+            const li = document.createElement("li");
+            li.className = "recent-item";
+
+            const itemBtn = document.createElement("button");
+            itemBtn.type = "button";
+            itemBtn.className = "recent-connect";
+            itemBtn.title = url;
+            itemBtn.onclick = () => { serverUrlInput.value = url; connectTo(url); };
+
+            const span = document.createElement("span");
+            span.className = "recent-url";
+            span.textContent = url;
+            const arrow = document.createElement("span");
+            arrow.textContent = "→";
+            itemBtn.append(span, arrow);
+
+            const rmBtn = document.createElement("button");
+            rmBtn.type = "button";
+            rmBtn.className = "recent-remove";
+            rmBtn.title = "移除";
+            rmBtn.setAttribute("aria-label", `移除 ${url}`);
+            rmBtn.textContent = "×";
+            rmBtn.onclick = async () => {
+              try {
+                currentConfig = await invoke("remove_recent_url", { url });
+                renderRecentUrls(currentConfig.recent_urls);
+              } catch (err) {
+                showError(err && err.message ? err.message : String(err));
+              }
+            };
+            li.append(itemBtn, rmBtn);
+            recentList.appendChild(li);
+          }
+        }
+
+        async function refreshLocalRuntime() {
+          try {
+            const summary = await invoke("get_local_runtime_summary");
+            if (!summary) return;
+            localUrl = summary.hostUrl || localUrl;
+            localUrlLabel.textContent = localUrl;
+            localBar.classList.remove("hidden");
+            if (summary.hostReachable) {
+              localStatusPill.className = "pill ok";
+              localStatusPill.textContent = summary.nodeRunning
+                ? `本机 Host 与 Node 在线 (v${summary.hostVersion || "3.0.0"})`
+                : `本机 Host 在线 (v${summary.hostVersion || "3.0.0"})`;
+              startLocalBtn.classList.add("hidden");
+            } else {
+              localStatusPill.className = "pill";
+              localStatusPill.textContent = summary.hostConfigured ? "本机 Host 已配置但未启动" : "未检测到运行中的本机 Host";
+              startLocalBtn.classList.toggle("hidden", !(summary.hostConfigured && summary.cliAvailable));
+            }
+          } catch {}
+        }
+
+        function showLauncher(prefill) {
+          connectingView.classList.add("hidden");
+          launcherView.classList.remove("hidden");
+          if (prefill) serverUrlInput.value = prefill;
+          renderRecentUrls(currentConfig.recent_urls);
+          void refreshLocalRuntime();
+          requestAnimationFrame(() => { serverUrlInput.focus(); serverUrlInput.select(); });
+        }
+
+        async function connectTo(rawUrl) {
+          const trimmed = String(rawUrl || "").trim();
+          if (!trimmed) { showError("请输入有效的 Tycho 服务器地址"); serverUrlInput.focus(); return; }
+          showError("");
+          setBusy(true);
+          try {
+            currentConfig = await invoke("connect_server", { url: trimmed });
+          } catch (err) {
+            setBusy(false);
+            showLauncher(trimmed);
+            showError(err && err.message ? err.message : String(err));
+          }
+        }
+
+        $("connect-form").addEventListener("submit", (e) => { e.preventDefault(); connectTo(serverUrlInput.value); });
+        localBtn.addEventListener("click", () => { serverUrlInput.value = localUrl; connectTo(localUrl); });
+        startLocalBtn.addEventListener("click", async () => {
+          showError("");
+          setBusy(true);
+          try {
+            const res = await invoke("start_local_host");
+            if (res && res.hostUrl) localUrl = res.hostUrl;
+            await connectTo(localUrl);
+          } catch (err) {
+            setBusy(false);
+            showError(err && err.message ? err.message : String(err));
+          }
+        });
+        $("cancel-auto-btn").addEventListener("click", () => {
+          autoCanceled = true;
+          showLauncher(currentConfig.server_url || "");
+        });
+
+        async function init() {
+          const isSwitchMode = new URLSearchParams(window.location.search).get("switch") === "1";
+          try {
+            currentConfig = await invoke("get_config");
+          } catch (err) {
+            showLauncher("");
+            showError(err && err.message ? err.message : String(err));
+            return;
+          }
+          if (currentConfig.server_url && !isSwitchMode) {
+            connectingUrlEl.textContent = currentConfig.server_url;
+            connectingView.classList.remove("hidden");
+            try {
+              if (!autoCanceled) await invoke("connect_server", { url: currentConfig.server_url });
+            } catch (err) {
+              if (!autoCanceled) {
+                showLauncher(currentConfig.server_url);
+                showError(err && err.message ? err.message : String(err));
+              }
+            }
+          } else {
+            showLauncher(currentConfig.server_url || "");
+          }
+        }
+
+        init();
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "remote-bridge",
+  "description": "Guarded desktop bridge capabilities for the configured Tycho 3.0 Host origin (origin-verified in Rust)",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://*:*", "https://*:*", "http://*", "https://*"]
+  },
+  "permissions": [
+    "core:default",
+    "allow-desktop-bridge-info",
+    "allow-desktop-sign-origin",
+    "allow-desktop-mark-bound",
+    "allow-desktop-reset-identity",
+    "allow-desktop-notify",
+    "allow-desktop-set-badge",
+    "allow-desktop-node-status",
+    "allow-desktop-open-external",
+    "allow-desktop-check-update",
+    "allow-desktop-apply-update",
+    "allow-desktop-local-cli"
+  ]
+}
