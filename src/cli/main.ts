@@ -220,7 +220,17 @@ export async function startNode(
 
   let node: AgentNode
   try {
-    const folders = await Promise.all((raw.folders ?? []).map((p: string) => realpath(p)))
+    const resolvedFolders = await Promise.all(
+      (raw.folders ?? []).map(async (p: string) => {
+        try {
+          return await realpath(p)
+        } catch {
+          console.error(`[tycho:node] skipping missing registered folder: ${p}`)
+          return null
+        }
+      }),
+    )
+    const folders = [...new Set(resolvedFolders.filter((p): p is string => p !== null))]
     ensure(folders.length, '请先登记目录')
     const drivers = await prepareNodeDrivers(raw.drivers ?? [])
     node = new AgentNode({ ...(raw as any), folders, drivers }).start()

@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createHost } from '../src/cli/main.ts'
+import { createHost, startNode } from '../src/cli/main.ts'
 import { Fault } from '../src/contracts/errors.ts'
 import type { Open } from '../src/contracts/native.ts'
 import { sha256Hex } from '../src/host/auth.ts'
@@ -509,6 +509,28 @@ test('F-17: Directory browser stays resilient when one registered folder is miss
   // Missing target returns clean 404 Fault; unregistered outside dir returns 403 Fault
   await assert.rejects(inspector.run(cfg, 'directories', missingDir), (e: any) => e instanceof Fault && e.status === 404)
   await assert.rejects(inspector.run(cfg, 'directories', outsideDir), (e: any) => e instanceof Fault && e.status === 403)
+
+  // startNode() also skips missing registered folders instead of crashing daemon startup
+  const hostSecret = randomBytes(24).toString('hex')
+  const nodeSecret = randomBytes(24).toString('hex')
+  const tempHost = new Host({ data: join(dir, 'host-start'), secret: hostSecret, nodes: { 'n-resilient': nodeSecret } })
+  const tempUrl = await tempHost.listen()
+  const started = await startNode({
+    url: tempUrl,
+    id: 'n-resilient',
+    name: 'Resilient',
+    secret: nodeSecret,
+    data: join(dir, 'node-start'),
+    folders: [missingDir, validDir],
+    drivers: [],
+  })
+  try {
+    await until(() => tempHost.hub.live.has('n-resilient'))
+    assert.equal(started.node.config.folders.length, 1)
+  } finally {
+    await started.close()
+    await tempHost.close()
+  }
 })
 
 test('F-20: Handback honors explicit inPlace: false and leaves clean origin repo untouched', async (t) => {
