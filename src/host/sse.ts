@@ -57,6 +57,7 @@ function readBoundedReplay(hub: Hub, afterSeq: number): Change[] {
 
 export class SseBroker {
   readonly clients = new Map<ServerResponse, string>()
+  private readonly cleanups = new Map<ServerResponse, () => void>()
 
   stream(res: ServerResponse, sessionHash: string, afterSeq: number, hub: Hub): void {
     res.writeHead(200, {
@@ -66,6 +67,7 @@ export class SseBroker {
     res.write(': connected\n\n')
 
     const write = (item: Change): void => {
+      if (res.writableEnded || res.destroyed) return
       const eventId = item.type === 'entry' ? item.entry.seq : item.seq
       if (res.writableLength > MAX_BUFFER_BYTES) {
         res.destroy()
@@ -74,38 +76,47 @@ export class SseBroker {
       res.write(`id: ${eventId}\ndata: ${JSON.stringify(item)}\n\n`)
     }
 
-    this.clients.set(res, sessionHash)
-    res.on('close', () => {
+    const cleanup = () => {
       hub.listeners.delete(write)
       this.clients.delete(res)
-    })
+      this.cleanups.delete(res)
+    }
+
+    this.clients.set(res, sessionHash)
+    this.cleanups.set(res, cleanup)
+    res.on('close', cleanup)
 
     for (const item of readBoundedReplay(hub, afterSeq)) {
       write(item)
     }
-    hub.listeners.add(write)
+    if (!res.writableEnded && !res.destroyed) {
+      hub.listeners.add(write)
+    }
   }
 
   disconnectSession(sessionHash: string): void {
-    for (const [res, ownerHash] of this.clients) {
+    for (const [res, ownerHash] of [...this.clients]) {
       if (ownerHash === sessionHash) {
+        this.cleanups.get(res)?.()
         res.end()
       }
     }
   }
 
   heartbeat(isSignedIn: (sessionHash: string) => boolean): void {
-    for (const [res, sessionHash] of this.clients) {
+    for (const [res, sessionHash] of [...this.clients]) {
       if (isSignedIn(sessionHash)) {
         res.write(': ping\n\n')
       } else {
+        this.cleanups.get(res)?.()
         res.end()
       }
     }
   }
 
   closeAll(): void {
-    for (const res of this.clients.keys()) {
+    for (const res of [...this.clients.keys()]) {
+      this.cleanups.get(res)?.()
       res.end()
     }
   }

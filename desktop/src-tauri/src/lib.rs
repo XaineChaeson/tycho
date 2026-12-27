@@ -9,19 +9,21 @@ use identity::{
 };
 use local_runtime::{
     execute_tycho_cli, inspect_local_runtime, inspect_node_status, probe_host_health,
-    resolve_local_host_url, CliActionResult, DesktopNodeStatus, LocalRuntimeSummary, TychoCliAction,
+    probe_host_health_with_timeout, resolve_local_host_url, CliActionResult, DesktopNodeStatus,
+    LocalRuntimeSummary, TychoCliAction,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, State, Theme, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -56,8 +58,12 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
 
   let infoCache = null;
   let boundState = false;
+  let boundVerifiedThisPage = false;
   let revokedState = false;
   let bindInFlight = null;
+  let bindBlockedUntilAuth = false;
+  let bindBackoffUntil = 0;
+  let bindFailureCount = 0;
 
   const UNSIGNED_PATHS = new Set([
     '/api/login',
@@ -66,18 +72,52 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
     '/api/health',
     '/api/desktop/bind',
   ]);
+  const AUTH_CHANGE_PATHS = new Set(['/api/login', '/api/admissions/claim']);
+
+  const resetBindBackoff = () => {
+    bindBlockedUntilAuth = false;
+    bindBackoffUntil = 0;
+    bindFailureCount = 0;
+  };
+
+  const applyBindBackoff = () => {
+    bindFailureCount = Math.min(bindFailureCount + 1, 5);
+    const delayMs = Math.min(60000, 5000 * (1 << (bindFailureCount - 1)));
+    bindBackoffUntil = Date.now() + delayMs;
+  };
+
+  const markRevoked = (reason) => {
+    const wasRevoked = revokedState;
+    revokedState = true;
+    boundState = false;
+    boundVerifiedThisPage = false;
+    bindBackoffUntil = 0;
+    void invoke('desktop_mark_bound', { bound: false }).catch(() => {});
+    if (!wasRevoked) {
+      try {
+        window.dispatchEvent(new CustomEvent('tycho-desktop-revoked', {
+          detail: {
+            installId: bridge.installId || (infoCache && infoCache.installId) || '',
+            code: 'DESKTOP_CLIENT_REVOKED',
+            reason: reason ? String(reason) : '',
+          },
+        }));
+      } catch {}
+    }
+  };
 
   const loadInfo = async (force = false) => {
     if (!force && infoCache) return infoCache;
     infoCache = await invoke('desktop_bridge_info');
     if (infoCache) {
       bridge.installId = infoCache.installId || '';
-      boundState = Boolean(infoCache.bound);
+      if (!revokedState) boundState = Boolean(infoCache.bound);
     }
     return infoCache;
   };
 
-  const bindDesktop = async (opts = {}) => {
+  const bindDesktop = async (opts = {}, meta = {}) => {
+    if (!meta || !meta.auto) resetBindBackoff();
     const info = await loadInfo();
     if (!info || !info.installId || !info.publicKey) return null;
     const payload = {
@@ -89,21 +129,39 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       machineUid: info.machineUid,
       ...(opts.nodeId || info.nodeId ? { nodeId: opts.nodeId || info.nodeId } : {}),
     };
-    const res = await fetch('/api/desktop/bind', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Tycho': '1' },
-      body: JSON.stringify(payload),
-    });
-    if (res.status === 409) {
-      revokedState = true;
-      boundState = false;
-      void invoke('desktop_mark_bound', { bound: false }).catch(() => {});
+    let res;
+    try {
+      res = await fetch('/api/desktop/bind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tycho': '1' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      applyBindBackoff();
       return null;
     }
-    if (!res.ok) return null;
+    if (res.status === 409) {
+      const err = await res.json().catch(() => null);
+      if (!err || !err.code || err.code === 'DESKTOP_CLIENT_REVOKED') {
+        markRevoked(err && err.error);
+      } else {
+        applyBindBackoff();
+      }
+      return null;
+    }
+    if (res.status === 401) {
+      bindBlockedUntilAuth = true;
+      return null;
+    }
+    if (!res.ok) {
+      applyBindBackoff();
+      return null;
+    }
     const record = await res.json().catch(() => null);
     boundState = true;
+    boundVerifiedThisPage = true;
     revokedState = false;
+    resetBindBackoff();
     void invoke('desktop_mark_bound', {
       bound: true,
       nodeId: record && record.nodeId ? record.nodeId : null,
@@ -113,10 +171,12 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
   };
 
   const ensureBound = async () => {
-    if (boundState) return true;
     if (revokedState) return false;
+    if (boundState && boundVerifiedThisPage) return true;
+    if (bindBlockedUntilAuth) return false;
+    if (bindBackoffUntil && Date.now() < bindBackoffUntil) return false;
     if (!bindInFlight) {
-      bindInFlight = bindDesktop().finally(() => { bindInFlight = null; });
+      bindInFlight = bindDesktop({}, { auto: true }).finally(() => { bindInFlight = null; });
     }
     const rec = await bindInFlight;
     return Boolean(rec);
@@ -129,6 +189,19 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
 
     async originHeaders(method, path) {
       const cleanPath = String(path || '/').split('?')[0].split('#')[0];
+      if (AUTH_CHANGE_PATHS.has(cleanPath)) {
+        resetBindBackoff();
+        return {};
+      }
+      if (cleanPath === '/api/maintenance' && String(method || '').toUpperCase() === 'POST') {
+        bindBackoffUntil = 0;
+        bindFailureCount = 0;
+      }
+      if (cleanPath === '/api/logout') {
+        boundVerifiedThisPage = false;
+        bindBlockedUntilAuth = true;
+        return {};
+      }
       if (UNSIGNED_PATHS.has(cleanPath)) return {};
       if (!(await ensureBound())) return {};
       try {
@@ -161,6 +234,15 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       return invoke('desktop_set_badge', { count: n });
     },
 
+    setTheme(mode) {
+      const normalized = mode === 'light' || mode === 'dark' ? mode : 'auto';
+      return invoke('set_window_theme', { mode: normalized }).catch(() => {});
+    },
+
+    isRevoked() {
+      return Boolean(revokedState);
+    },
+
     nodeStatus() {
       return invoke('desktop_node_status');
     },
@@ -181,7 +263,9 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
       return invoke('desktop_apply_update');
     },
 
-    bindDesktop,
+    bindDesktop(opts = {}) {
+      return bindDesktop(opts, { auto: false });
+    },
 
     async pingDesktop() {
       const headers = Object.assign(
@@ -189,14 +273,11 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         await bridge.originHeaders('POST', '/api/desktop/ping'),
       );
       const res = await fetch('/api/desktop/ping', { method: 'POST', headers, body: '{}' });
-      if (res.status === 403) {
-        const err = await res.json().catch(() => null);
-        if (err && err.code === 'DESKTOP_CLIENT_REVOKED') {
-          revokedState = true;
-          boundState = false;
-        }
+      const data = await res.json().catch(() => null);
+      if (res.status === 403 && data && data.code === 'DESKTOP_CLIENT_REVOKED') {
+        markRevoked(data.error);
       }
-      return res.json().catch(() => null);
+      return data;
     },
 
     async verifyOrigin() {
@@ -205,7 +286,11 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         await bridge.originHeaders('POST', '/api/desktop/verify-origin'),
       );
       const res = await fetch('/api/desktop/verify-origin', { method: 'POST', headers, body: '{}' });
-      return res.json().catch(() => null);
+      const data = await res.json().catch(() => null);
+      if (res.status === 403 && data && data.code === 'DESKTOP_CLIENT_REVOKED') {
+        markRevoked(data.error);
+      }
+      return data;
     },
 
     async desktopStatus() {
@@ -224,7 +309,11 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         headers: { 'Content-Type': 'application/json', 'X-Tycho': '1' },
         body: JSON.stringify({ installId, ...(reason ? { reason } : {}) }),
       });
-      return res.json().catch(() => null);
+      const data = await res.json().catch(() => null);
+      if (res.ok && installId && installId === bridge.installId) {
+        markRevoked(reason);
+      }
+      return data;
     },
 
     async updateNodeBinding(opts = {}) {
@@ -239,13 +328,19 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
           ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
         }),
       });
-      return res.json().catch(() => null);
+      const data = await res.json().catch(() => null);
+      if (res.status === 409 && data && data.code === 'DESKTOP_CLIENT_REVOKED') {
+        markRevoked(data.error);
+      }
+      return data;
     },
 
     async resetIdentity() {
       infoCache = await invoke('desktop_reset_identity');
       boundState = false;
+      boundVerifiedThisPage = false;
       revokedState = false;
+      resetBindBackoff();
       if (infoCache) bridge.installId = infoCache.installId || '';
       return infoCache;
     },
@@ -261,7 +356,7 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
     if (!next || typeof next !== 'object') return;
     infoCache = next;
     bridge.installId = next.installId || bridge.installId;
-    if (typeof next.bound === 'boolean') boundState = next.bound;
+    if (!revokedState && typeof next.bound === 'boolean') boundState = next.bound;
   };
   void loadInfo().catch(() => {});
 
@@ -296,6 +391,82 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
     void bridge.openExternal(ext).catch(() => window.location.assign(ext));
   }, true);
 
+  const ensureUpdateBarStyle = () => {
+    if (document.getElementById('tycho-desktop-update-style')) return;
+    const style = document.createElement('style');
+    style.id = 'tycho-desktop-update-style';
+    style.textContent = `
+      #tycho-desktop-update-bar {
+        --tdu-bg: #ffffff; --tdu-fg: #141b29; --tdu-border: #d5dce6;
+        --tdu-accent: #2c4ece; --tdu-accent-hover: #2340b0; --tdu-on-accent: #ffffff;
+        --tdu-btn-bg: #ffffff; --tdu-btn-hover: #eaedf3; --tdu-focus: #2c4ece;
+        --tdu-shadow: 0 0 2px rgba(15, 23, 42, 0.10), 0 8px 20px rgba(15, 23, 42, 0.12);
+        --tdu-info-bg: #e8f1ff; --tdu-info-fg: #1b4699; --tdu-info-stroke: #b8d2fb;
+        --tdu-ok-bg: #e4f5ed; --tdu-ok-fg: #0f5c41; --tdu-ok-stroke: #a6dfc5;
+        --tdu-err-bg: #fde9ee; --tdu-err-fg: #a11535; --tdu-err-stroke: #f4b8c6;
+        position: fixed; bottom: 16px; left: 16px; right: auto; top: auto; z-index: 2147483647;
+        display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm, 8px);
+        padding: var(--space-md-nudge, 10px) var(--space-md, 12px);
+        max-width: min(440px, calc(100vw - 32px));
+        border-radius: var(--radius-xl, 12px);
+        border: 1px solid var(--stroke-default, var(--tdu-border));
+        background-color: var(--surface-overlay, var(--tdu-bg));
+        color: var(--ink-primary, var(--tdu-fg));
+        font-family: var(--font-sans, "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif);
+        font-size: var(--text-sm, 0.875rem); line-height: var(--leading-ui, 1.4286);
+        font-variant-numeric: tabular-nums; box-shadow: var(--shadow-md, var(--tdu-shadow));
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) #tycho-desktop-update-bar {
+          --tdu-bg: #242a38; --tdu-fg: #edf1f7; --tdu-border: #353e51;
+          --tdu-accent: #8ea8ff; --tdu-accent-hover: #a6bcff; --tdu-on-accent: #0d1733;
+          --tdu-btn-bg: #1c212d; --tdu-btn-hover: #2a3142; --tdu-focus: #8ea8ff;
+          --tdu-shadow: 0 0 2px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+          --tdu-info-bg: #1a2d4d; --tdu-info-fg: #9cc4ff; --tdu-info-stroke: #34568a;
+          --tdu-ok-bg: #14362a; --tdu-ok-fg: #7de0b7; --tdu-ok-stroke: #29634e;
+          --tdu-err-bg: #451c27; --tdu-err-fg: #ffa6ba; --tdu-err-stroke: #85384b;
+        }
+      }
+      :root[data-theme="dark"] #tycho-desktop-update-bar {
+        --tdu-bg: #242a38; --tdu-fg: #edf1f7; --tdu-border: #353e51;
+        --tdu-accent: #8ea8ff; --tdu-accent-hover: #a6bcff; --tdu-on-accent: #0d1733;
+        --tdu-btn-bg: #1c212d; --tdu-btn-hover: #2a3142; --tdu-focus: #8ea8ff;
+        --tdu-shadow: 0 0 2px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+        --tdu-info-bg: #1a2d4d; --tdu-info-fg: #9cc4ff; --tdu-info-stroke: #34568a;
+        --tdu-ok-bg: #14362a; --tdu-ok-fg: #7de0b7; --tdu-ok-stroke: #29634e;
+        --tdu-err-bg: #451c27; --tdu-err-fg: #ffa6ba; --tdu-err-stroke: #85384b;
+      }
+      #tycho-desktop-update-bar .tdu-badge {
+        display: inline-flex; align-items: center; padding: var(--space-2xs, 2px) var(--space-sm, 8px);
+        border-radius: var(--radius-sm, 4px); border: 1px solid var(--status-info-stroke, var(--tdu-info-stroke));
+        background-color: var(--status-info-bg, var(--tdu-info-bg)); color: var(--status-info-fg, var(--tdu-info-fg));
+        font-size: var(--text-xs, 0.75rem); font-weight: var(--weight-medium, 500); line-height: var(--leading-caption, 1.333); white-space: nowrap;
+      }
+      #tycho-desktop-update-bar[data-status="opened"] .tdu-badge {
+        border-color: var(--status-success-stroke, var(--tdu-ok-stroke));
+        background-color: var(--status-success-bg, var(--tdu-ok-bg)); color: var(--status-success-fg, var(--tdu-ok-fg));
+      }
+      #tycho-desktop-update-bar[data-status="error"] .tdu-badge {
+        border-color: var(--status-danger-stroke, var(--tdu-err-stroke));
+        background-color: var(--status-danger-bg, var(--tdu-err-bg)); color: var(--status-danger-fg, var(--tdu-err-fg));
+      }
+      #tycho-desktop-update-bar .tdu-text { flex: 1 1 180px; min-width: 0; font-size: var(--text-xs, 0.75rem); line-height: var(--leading-ui, 1.4286); }
+      #tycho-desktop-update-bar .tdu-actions { display: inline-flex; align-items: center; gap: var(--space-snug, 6px); }
+      #tycho-desktop-update-bar .tdu-btn {
+        cursor: pointer; min-height: var(--control-sm, 28px); padding: var(--space-xs, 4px) var(--space-md-nudge, 10px);
+        border-radius: var(--radius-md, 6px); font: inherit; font-size: var(--text-xs, 0.75rem); font-weight: var(--weight-medium, 500); white-space: nowrap;
+        transition: background-color var(--duration-fast, 140ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)), border-color var(--duration-fast, 140ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+      }
+      #tycho-desktop-update-bar .tdu-btn:focus-visible { outline: 2px solid var(--stroke-focus, var(--tdu-focus)); outline-offset: 2px; }
+      #tycho-desktop-update-bar .tdu-btn-primary { border: 1px solid var(--accent, var(--tdu-accent)); background-color: var(--accent, var(--tdu-accent)); color: var(--ink-on-accent, var(--tdu-on-accent)); }
+      #tycho-desktop-update-bar .tdu-btn-primary:hover { border-color: var(--accent-hover, var(--tdu-accent-hover)); background-color: var(--accent-hover, var(--tdu-accent-hover)); }
+      #tycho-desktop-update-bar .tdu-btn-secondary { border: 1px solid var(--stroke-default, var(--tdu-border)); background-color: var(--surface-card, var(--tdu-btn-bg)); color: var(--ink-primary, var(--tdu-fg)); }
+      #tycho-desktop-update-bar .tdu-btn-secondary:hover { background-color: var(--surface-hover, var(--tdu-btn-hover)); }
+      @media (forced-colors: active) { #tycho-desktop-update-bar { background-color: Canvas; color: CanvasText; border-color: ButtonBorder; box-shadow: none; } }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  };
+
   let dismissedVersion = null;
   window.__TYCHO_DESKTOP_SET_UPDATE__ = (state) => {
     window.__TYCHO_DESKTOP_UPDATE_STATE__ = state || null;
@@ -306,37 +477,55 @@ const DESKTOP_BRIDGE_SCRIPT_TEMPLATE: &str = r#"(() => {
         if (existing) existing.remove();
         return;
       }
+      ensureUpdateBarStyle();
       const bar = existing || document.createElement('div');
       bar.id = 'tycho-desktop-update-bar';
       bar.setAttribute('role', 'status');
-      bar.style.cssText = 'position:fixed;top:10px;right:14px;z-index:2147483647;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;border:1px solid rgba(59,130,246,0.35);background:rgba(15,23,42,0.95);color:#f8fafc;font:12.5px/1.4 system-ui,-apple-system,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.28);max-width:440px;';
+      bar.setAttribute('aria-live', 'polite');
+      bar.dataset.status = state.status || 'available';
       bar.textContent = '';
 
+      const badge = document.createElement('span');
+      badge.className = 'tdu-badge';
+      badge.textContent = state.status === 'installing'
+        ? '更新中'
+        : state.status === 'opened'
+          ? '已就绪'
+          : state.status === 'error'
+            ? '更新失败'
+            : '新版本';
+      bar.appendChild(badge);
+
       const text = document.createElement('span');
-      text.style.cssText = 'flex:1;min-width:0;';
+      text.className = 'tdu-text';
       text.textContent = state.status === 'installing'
         ? `正在下载并校验桌面端 v${state.version}…`
         : state.status === 'opened'
           ? '安装包已打开，请拖入应用完成安装'
           : state.status === 'error'
             ? `桌面端更新失败：${state.message || '请稍后重试'}`
-            : `发现 Tycho 桌面端更新（v${state.version}，当前 v${bridge.version}）`;
+            : `发现 Tycho 桌面端 v${state.version}（当前 v${bridge.version}）`;
       bar.appendChild(text);
 
       if (state.status === 'available' || state.status === 'error') {
+        const actions = document.createElement('span');
+        actions.className = 'tdu-actions';
+
         const btn = document.createElement('button');
         btn.type = 'button';
+        btn.className = 'tdu-btn tdu-btn-primary';
         btn.textContent = state.status === 'error' ? '重试更新' : '一键更新';
-        btn.style.cssText = 'cursor:pointer;border:none;border-radius:7px;padding:4px 10px;background:#2563eb;color:#fff;font-weight:600;font-size:12px;white-space:nowrap;';
         btn.onclick = () => { void bridge.applyUpdate(); };
-        bar.appendChild(btn);
+        actions.appendChild(btn);
 
         const close = document.createElement('button');
         close.type = 'button';
+        close.className = 'tdu-btn tdu-btn-secondary';
         close.textContent = '稍后';
-        close.style.cssText = 'cursor:pointer;border:1px solid rgba(148,163,184,0.35);border-radius:7px;padding:4px 8px;background:transparent;color:#cbd5e1;font-size:12px;white-space:nowrap;';
         close.onclick = () => { dismissedVersion = state.version; bar.remove(); };
-        bar.appendChild(close);
+        actions.appendChild(close);
+
+        bar.appendChild(actions);
       }
       if (!existing && document.body) document.body.appendChild(bar);
     };
@@ -415,6 +604,85 @@ impl UpdateSession {
     }
 }
 
+#[derive(Default)]
+pub struct ConnectCoordinator {
+    generation: AtomicU64,
+}
+
+impl ConnectCoordinator {
+    pub fn begin(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn cancel(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn is_current(&self, token: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == token
+    }
+}
+
+pub fn probe_server_for_connect<F>(
+    coordinator: &ConnectCoordinator,
+    token: u64,
+    probe: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    if !coordinator.is_current(token) {
+        return Err("已取消连接".to_string());
+    }
+    let result = probe();
+    if !coordinator.is_current(token) {
+        return Err("已取消连接".to_string());
+    }
+    result
+}
+
+pub fn parse_window_theme(mode: &str) -> Option<Theme> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+pub fn sanitize_notification(title: &str, body: Option<&str>) -> (String, Option<String>) {
+    let clean_title: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let clean_body: String = body
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(500)
+        .collect();
+    let t = clean_title.trim();
+    let final_title = if t.is_empty() {
+        "Tycho".to_string()
+    } else {
+        t.to_string()
+    };
+    let b = clean_body.trim();
+    let final_body = if b.is_empty() {
+        None
+    } else {
+        Some(b.to_string())
+    };
+    (final_title, final_body)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewWindowAction {
+    AllowPopup,
+    NavigateMain,
+    OpenExternal,
+}
+
 pub struct AppState {
     config: Mutex<DesktopConfig>,
     config_path: PathBuf,
@@ -423,6 +691,7 @@ pub struct AppState {
     badge_count: Mutex<u32>,
     launcher_base_url: Mutex<String>,
     updates: Mutex<UpdateSession>,
+    connect: Arc<ConnectCoordinator>,
     identity_cache: Mutex<Option<DesktopIdentity>>,
     config_error: Option<String>,
     update_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
@@ -446,6 +715,7 @@ impl AppState {
             badge_count: Mutex::new(0),
             launcher_base_url: Mutex::new(default_launcher_base_url().to_string()),
             updates: Mutex::new(updates),
+            connect: Arc::new(ConnectCoordinator::default()),
             identity_cache: Mutex::new(None),
             config_error,
             update_menu_item: Mutex::new(None),
@@ -603,6 +873,46 @@ pub fn is_allowed_in_app_url(target: &Url, configured_server_url: Option<&str>) 
     is_launcher_url(target) || is_configured_server_origin(target, configured_server_url)
 }
 
+pub fn is_same_origin_inline_file_url(target: &Url, configured_server_url: Option<&str>) -> bool {
+    if !is_configured_server_origin(target, configured_server_url) || target.path() != "/api/file" {
+        return false;
+    }
+    let mut has_id = false;
+    let mut is_inline = false;
+    for (k, v) in target.query_pairs() {
+        if k == "id" && !v.trim().is_empty() {
+            has_id = true;
+        } else if k == "inline" && v == "1" {
+            is_inline = true;
+        }
+    }
+    has_id && is_inline
+}
+
+pub fn is_same_origin_blob_url(target: &Url, configured_server_url: Option<&str>) -> bool {
+    if target.scheme() != "blob" {
+        return false;
+    }
+    Url::parse(target.path())
+        .ok()
+        .is_some_and(|inner| is_configured_server_origin(&inner, configured_server_url))
+}
+
+pub fn decide_new_window_action(
+    target: &Url,
+    configured_server_url: Option<&str>,
+) -> NewWindowAction {
+    if is_same_origin_inline_file_url(target, configured_server_url)
+        || is_same_origin_blob_url(target, configured_server_url)
+    {
+        NewWindowAction::AllowPopup
+    } else if is_allowed_in_app_url(target, configured_server_url) {
+        NewWindowAction::NavigateMain
+    } else {
+        NewWindowAction::OpenExternal
+    }
+}
+
 pub fn is_external_openable_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto")
 }
@@ -635,35 +945,9 @@ pub fn format_tray_tooltip(
     }
 }
 
-pub fn should_notify_for_title_change(prev_title: &str, next_title: &str) -> bool {
-    let next = next_title.trim();
-    if next.is_empty()
-        || next == prev_title.trim()
-        || matches!(next, "Tycho" | "Tycho Desktop" | "about:blank")
-    {
-        return false;
-    }
-    if next.starts_with('(')
-        || next.starts_with('[')
-        || next.starts_with('●')
-        || next.starts_with('🔔')
-    {
-        return true;
-    }
-    let lower = next.to_lowercase();
-    [
-        "等待审批",
-        "待审批",
-        "需要确认",
-        "任务失败",
-        "执行失败",
-        "已完成",
-        "approval",
-        "attention",
-        "failed",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+/// Title changes never fire OS notifications (explicit `desktop_notify` owns notifications).
+pub fn should_notify_for_title_change(_prev_title: &str, _next_title: &str) -> bool {
+    false
 }
 
 fn default_launcher_base_url() -> &'static str {
@@ -763,6 +1047,19 @@ fn ensure_configured_host_origin(
     Ok(server_origin_url(&url))
 }
 
+fn ensure_allowed_in_app_origin(
+    window: &WebviewWindow,
+    state: &AppState,
+) -> Result<(), String> {
+    let url = window.url().map_err(|_| "无法验证当前页面来源".to_string())?;
+    let server_url = state.current_config().server_url;
+    if is_allowed_in_app_url(&url, server_url.as_deref()) {
+        Ok(())
+    } else {
+        Err("拒绝未授权来源修改窗口主题".to_string())
+    }
+}
+
 #[tauri::command]
 fn get_config(window: WebviewWindow, state: State<'_, AppState>) -> Result<DesktopConfig, String> {
     ensure_launcher_origin(&window)?;
@@ -771,37 +1068,51 @@ fn get_config(window: WebviewWindow, state: State<'_, AppState>) -> Result<Deskt
 }
 
 #[tauri::command]
-fn get_local_runtime_summary(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<LocalRuntimeSummary, String> {
-    ensure_launcher_origin(&window)?;
-    Ok(inspect_local_runtime(&state.home_dir, CURRENT_VERSION))
-}
-
-#[tauri::command]
-fn start_local_host(
+async fn get_local_runtime_summary(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<LocalRuntimeSummary, String> {
     ensure_launcher_origin(&window)?;
     let home = state.home_dir.clone();
-    let summary = inspect_local_runtime(&home, CURRENT_VERSION);
-    if !summary.host_reachable {
-        let _ = execute_tycho_cli(&home, &TychoCliAction::HostStart)?;
-        let url = resolve_local_host_url(&home);
-        for _ in 0..25 {
-            if probe_host_health(&url, CURRENT_VERSION).is_ok_and(|h| h.ok) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-    Ok(inspect_local_runtime(&home, CURRENT_VERSION))
+    tauri::async_runtime::spawn_blocking(move || inspect_local_runtime(&home, CURRENT_VERSION))
+        .await
+        .map_err(|err| format!("检测本机运行状态失败: {err}"))
 }
 
 #[tauri::command]
-fn connect_server(
+async fn start_local_host(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<LocalRuntimeSummary, String> {
+    ensure_launcher_origin(&window)?;
+    let home = state.home_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let summary = inspect_local_runtime(&home, CURRENT_VERSION);
+        if !summary.host_reachable {
+            let _ = execute_tycho_cli(&home, &TychoCliAction::HostStart)?;
+            let url = resolve_local_host_url(&home);
+            for _ in 0..25 {
+                if probe_host_health(&url, CURRENT_VERSION).is_ok_and(|h| h.ok) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        Ok(inspect_local_runtime(&home, CURRENT_VERSION))
+    })
+    .await
+    .map_err(|err| format!("启动本机 Host 任务异常: {err}"))?
+}
+
+#[tauri::command]
+fn cancel_connect(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_launcher_origin(&window)?;
+    state.connect.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+async fn connect_server(
     url: String,
     window: WebviewWindow,
     app: AppHandle,
@@ -810,10 +1121,36 @@ fn connect_server(
     ensure_launcher_origin(&window)?;
     let (parsed, origin) = resolve_server_target(&url)?;
     state.check_config()?;
+    {
+        let session = state.updates.lock().map_err(|_| "更新状态暂不可读")?;
+        if session.installing {
+            return Err("正在安装桌面更新，完成后可切换服务器".into());
+        }
+    }
+
+    let token = state.connect.begin();
+    let coordinator = Arc::clone(&state.connect);
+    let probe_origin = origin.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_server_for_connect(&coordinator, token, || {
+            probe_host_health_with_timeout(&probe_origin, 3, CURRENT_VERSION).map(|_| ())
+        })
+    })
+    .await
+    .map_err(|err| format!("服务器健康检查任务异常: {err}"))??;
+
+    ensure_launcher_origin(&window)?;
+    if !state.connect.is_current(token) {
+        return Err("已取消连接".to_string());
+    }
+
     let updated = {
         let mut session = state.updates.lock().map_err(|_| "更新状态暂不可读")?;
         if session.installing {
             return Err("正在安装桌面更新，完成后可切换服务器".into());
+        }
+        if !state.connect.is_current(token) {
+            return Err("已取消连接".to_string());
         }
         let mut config = state.config.lock().map_err(|_| "配置暂不可读")?;
         let mut updated = config.clone();
@@ -836,6 +1173,18 @@ fn connect_server(
         .map_err(|err| format!("页面跳转失败: {err}"))?;
     trigger_check_update(&app, false);
     Ok(updated)
+}
+
+#[tauri::command]
+fn set_window_theme(
+    mode: String,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_allowed_in_app_origin(&window, &state)?;
+    window
+        .set_theme(parse_window_theme(&mode))
+        .map_err(|err| format!("切换窗口主题失败: {err}"))
 }
 
 #[tauri::command]
@@ -915,25 +1264,10 @@ fn desktop_notify(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _ = ensure_configured_host_origin(&window, &state)?;
-    let clean_title: String = title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect();
-    let clean_body: String = body
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
-        .take(500)
-        .collect();
-    let t = if clean_title.trim().is_empty() {
-        "Tycho"
-    } else {
-        clean_title.trim()
-    };
-    let mut builder = app.notification().builder().title(t);
-    if !clean_body.trim().is_empty() {
-        builder = builder.body(clean_body.trim());
+    let (clean_title, clean_body) = sanitize_notification(&title, body.as_deref());
+    let mut builder = app.notification().builder().title(&clean_title);
+    if let Some(b) = clean_body {
+        builder = builder.body(&b);
     }
     let _ = builder.show();
     Ok(())
@@ -1114,7 +1448,7 @@ fn trigger_check_update(app: &AppHandle, manual: bool) {
                     notify_user(
                         &handle,
                         &format!(
-                            "发现 Tycho 桌面端新版本 v{}，可在托盘菜单或右上角提示栏一键更新",
+                            "发现 Tycho 桌面端新版本 v{}，可在托盘菜单或左下角提示栏一键更新",
                             info.version
                         ),
                     );
@@ -1256,8 +1590,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "switch" => {
                 if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                    let base = app
-                        .state::<AppState>()
+                    let state = app.state::<AppState>();
+                    state.connect.cancel();
+                    let _ = window.set_theme(None);
+                    let base = state
                         .launcher_base_url
                         .lock()
                         .map(|s| s.clone())
@@ -1382,40 +1718,27 @@ fn setup_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(move |target_url, _features| {
             let server_url = new_win_app.state::<AppState>().current_config().server_url;
-            if is_allowed_in_app_url(&target_url, server_url.as_deref()) {
-                if let Some(window) = new_win_app.get_webview_window(MAIN_WINDOW_LABEL) {
-                    let _ = window.navigate(target_url);
+            match decide_new_window_action(&target_url, server_url.as_deref()) {
+                NewWindowAction::AllowPopup => NewWindowResponse::Allow,
+                NewWindowAction::NavigateMain => {
+                    if let Some(window) = new_win_app.get_webview_window(MAIN_WINDOW_LABEL) {
+                        let _ = window.navigate(target_url);
+                    }
+                    NewWindowResponse::Deny
                 }
-            } else {
-                open_external_url(&new_win_app, &target_url);
+                NewWindowAction::OpenExternal => {
+                    open_external_url(&new_win_app, &target_url);
+                    NewWindowResponse::Deny
+                }
             }
-            NewWindowResponse::Deny
         })
         .on_document_title_changed(move |window, next_title| {
             let trimmed = next_title.trim();
             let _ = window.set_title(if trimmed.is_empty() { "Tycho" } else { trimmed });
-            let prev_title = {
-                let state = title_app.state::<AppState>();
-                let Ok(mut guard) = state.last_title.lock() else {
-                    return;
-                };
-                let prev = guard.clone();
+            if let Ok(mut guard) = title_app.state::<AppState>().last_title.lock() {
                 *guard = trimmed.to_string();
-                prev
-            };
-            refresh_tray_tooltip(&title_app);
-
-            let is_visible = window.is_visible().unwrap_or(false);
-            let is_focused = window.is_focused().unwrap_or(false);
-            if (!is_visible || !is_focused) && should_notify_for_title_change(&prev_title, trimmed)
-            {
-                let _ = title_app
-                    .notification()
-                    .builder()
-                    .title("Tycho")
-                    .body(trimmed)
-                    .show();
             }
+            refresh_tray_tooltip(&title_app);
         });
 
     if let Some((width, height)) = saved_dims {
@@ -1475,7 +1798,9 @@ pub fn run() {
             get_local_runtime_summary,
             start_local_host,
             connect_server,
+            cancel_connect,
             remove_recent_url,
+            set_window_theme,
             desktop_bridge_info,
             desktop_sign_origin,
             desktop_mark_bound,
@@ -1590,8 +1915,29 @@ mod tests {
             format_tray_tooltip(Some("https://tycho.example.com"), Some("待审批"), 3),
             "(3) Tycho (tycho.example.com) — 待审批"
         );
-        assert!(should_notify_for_title_change("Tycho", "(1) Tycho"));
-        assert!(!should_notify_for_title_change("Tycho", "Tycho"));
+
+        // Title-change heuristic is removed: project names containing keywords/brackets must NOT spam OS notifications.
+        for title in [
+            "(1) Tycho",
+            "(测试) 项目 — Tycho",
+            "[测试] Demo — Tycho",
+            "已完成归档 — Tycho",
+            "failed-build — Tycho",
+            "attention-model — Tycho",
+            "Tycho",
+        ] {
+            assert!(
+                !should_notify_for_title_change("Tycho", title),
+                "title change must not trigger spurious notification: {title}"
+            );
+        }
+
+        // Explicit desktop_notify payload sanitization works cleanly.
+        assert_eq!(
+            sanitize_notification("  Tycho 通知\x07 ", Some("对话回合已完成\n详情")),
+            ("Tycho 通知".to_string(), Some("对话回合已完成\n详情".to_string()))
+        );
+        assert_eq!(sanitize_notification("   ", Some("   ")), ("Tycho".to_string(), None));
 
         let script = desktop_init_script();
         for symbol in [
@@ -1600,6 +1946,12 @@ mod tests {
             "signOrigin",
             "notify",
             "setBadge",
+            "setTheme",
+            "set_window_theme",
+            "isRevoked",
+            "tycho-desktop-revoked",
+            "bindBlockedUntilAuth",
+            "bindBackoffUntil",
             "nodeStatus",
             "openExternal",
             "checkUpdate",
@@ -1612,12 +1964,124 @@ mod tests {
             "/api/desktop/revoke",
             "/api/desktop/node",
             "desktop_sign_origin",
+            "bottom: 16px;",
+            "left: 16px;",
+            "prefers-color-scheme: dark",
+            "data-theme=\"dark\"",
             CURRENT_VERSION,
         ] {
             assert!(script.contains(symbol), "init script missing {symbol}");
         }
         assert!(!script.contains("private_seed"));
         assert!(!script.contains("install_secret"));
+        assert!(!script.contains("top:10px;right:14px"));
+        assert!(!script.contains("#2563eb"));
+    }
+
+    #[test]
+    fn window_theme_parsing_handles_light_dark_and_auto_fallbacks() {
+        assert_eq!(parse_window_theme("light"), Some(Theme::Light));
+        assert_eq!(parse_window_theme(" LIGHT "), Some(Theme::Light));
+        assert_eq!(parse_window_theme("dark"), Some(Theme::Dark));
+        assert_eq!(parse_window_theme("Dark"), Some(Theme::Dark));
+        assert_eq!(parse_window_theme("auto"), None);
+        assert_eq!(parse_window_theme("system"), None);
+        assert_eq!(parse_window_theme(""), None);
+        assert_eq!(parse_window_theme("unexpected"), None);
+    }
+
+    #[test]
+    fn pre_connect_probe_supports_cancellation_and_rejects_unreachable_host() {
+        let coord = ConnectCoordinator::default();
+        let t1 = coord.begin();
+        assert!(coord.is_current(t1));
+        assert!(probe_server_for_connect(&coord, t1, || Ok(())).is_ok());
+
+        // Cancelling before probe completes aborts connection even if probe returned Ok.
+        let t2 = coord.begin();
+        let res = probe_server_for_connect(&coord, t2, || {
+            coord.cancel();
+            Ok(())
+        });
+        assert_eq!(res.unwrap_err(), "已取消连接");
+
+        // Starting a newer connection supersedes older in-flight probe.
+        let t3 = coord.begin();
+        let _t4 = coord.begin();
+        assert!(!coord.is_current(t3));
+        assert_eq!(
+            probe_server_for_connect(&coord, t3, || Ok(())).unwrap_err(),
+            "已取消连接"
+        );
+
+        // Real TCP health probe succeeds on a healthy mock Host and fails cleanly on closed/bad Host.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let body = br#"{"ok":true,"version":"3.0.0","protocolVersion":3}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let origin = format!("http://127.0.0.1:{port}");
+        let t5 = coord.begin();
+        assert!(probe_server_for_connect(&coord, t5, || {
+            probe_host_health_with_timeout(&origin, 2, CURRENT_VERSION).map(|_| ())
+        })
+        .is_ok());
+        server.join().unwrap();
+
+        // Now port is closed: probe fails with actionable Chinese message.
+        let err = probe_host_health_with_timeout(&origin, 1, CURRENT_VERSION).unwrap_err();
+        assert!(err.contains(&origin), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn new_window_routing_allows_same_origin_inline_pdf_and_blocks_foreign_origins() {
+        let server = Some("https://tycho.example.com:8443");
+        assert_eq!(
+            decide_new_window_action(
+                &Url::parse("https://tycho.example.com:8443/api/file?id=f_123&inline=1").unwrap(),
+                server,
+            ),
+            NewWindowAction::AllowPopup
+        );
+        assert_eq!(
+            decide_new_window_action(
+                &Url::parse("blob:https://tycho.example.com:8443/550e8400-e29b-41d4-a716-446655440000")
+                    .unwrap(),
+                server,
+            ),
+            NewWindowAction::AllowPopup
+        );
+        assert_eq!(
+            decide_new_window_action(
+                &Url::parse("https://tycho.example.com:8443/api/file?id=f_123").unwrap(),
+                server,
+            ),
+            NewWindowAction::NavigateMain
+        );
+        assert_eq!(
+            decide_new_window_action(
+                &Url::parse("https://evil.example/api/file?id=f_123&inline=1").unwrap(),
+                server,
+            ),
+            NewWindowAction::OpenExternal
+        );
+        assert_eq!(
+            decide_new_window_action(
+                &Url::parse("blob:https://evil.example/550e8400").unwrap(),
+                server,
+            ),
+            NewWindowAction::OpenExternal
+        );
     }
 
     #[test]
@@ -1632,7 +2096,13 @@ mod tests {
         };
 
         // Launcher commands allowed ONLY on Origin::Local, never on remote origins
-        for cmd in ["get_config", "connect_server", "remove_recent_url", "start_local_host"] {
+        for cmd in [
+            "get_config",
+            "connect_server",
+            "cancel_connect",
+            "remove_recent_url",
+            "start_local_host",
+        ] {
             assert!(
                 auth.resolve_access(cmd, MAIN_WINDOW_LABEL, MAIN_WINDOW_LABEL, &tauri::ipc::Origin::Local)
                     .is_some(),
@@ -1647,6 +2117,7 @@ mod tests {
 
         // Guarded bridge commands allowed on both loopback HTTP and HTTPS Host origins
         for cmd in [
+            "set_window_theme",
             "desktop_bridge_info",
             "desktop_sign_origin",
             "desktop_notify",

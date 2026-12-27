@@ -67,7 +67,7 @@ test('browser: isolate projects, answer native questions, queue and fold on nati
   await click('连接')
   await wait('创建你的第一个项目')
   await click('新建项目')
-  await p.getByLabel('名称').fill('交接核对')
+  await p.getByLabel('名称',{exact:true}).fill('交接核对')
   await p.getByLabel('图标').fill('核')
   await click('创建')
   await wait('开始与「交接核对」对话')

@@ -67,7 +67,7 @@ export type Fire = { id: string; rule: string; project: string; at: number; topi
 export type WorkChange = {
   id?: string
   name?: string
-  topic?: string
+  topic?: string | null
   version?: number
   action: string
   text?: string
@@ -220,21 +220,27 @@ export function changeWork(hub: Hub, projectId: string, body: WorkChange, by: st
     const addNote = (kind: Note['kind'], text: string, ref?: string) => {
       work.notes.push({ id: uid(), kind, text, ref, by, at: now })
     }
-    const bindTopic = () => {
-      if (!body.topic) return
-      const topic = store.needTopic(body.topic)
+    const bindTopic = (topicId: string) => {
+      const topic = store.needTopic(topicId)
       ensure(topic.project === projectId && !topic.archived, '话题不属于此项目')
-      work.topic = body.topic
+      work.topic = topicId
     }
 
     switch (action) {
       case 'create':
-        bindTopic()
+        if (body.topic) bindTopic(required(body.topic, '话题'))
         applyWorkFields(work, body)
         addNote('request', required(body.text || body.name, '原始要求', 50_000))
         break
       case 'bind':
-        bindTopic()
+        if (body.topic === null || body.topic === '') {
+          work.topic = undefined
+        } else {
+          bindTopic(required(body.topic, '话题'))
+        }
+        break
+      case 'unbind':
+        work.topic = undefined
         break
       case 'claim':
         ensure(work.state === 'open' || work.holder === by, '当前无法接手', 409)
@@ -559,7 +565,8 @@ export function nextRuns(rule: Partial<Rule>, count = 3, after = Date.now()): nu
   const limit = Math.max(0, Math.min(Math.floor(Number(count) || 0), 50))
   if (limit === 0) return []
   const kind = inferRuleKind(rule)
-  const expiresAt = rule.expiresAt !== undefined && rule.expiresAt !== null ? Number(rule.expiresAt) : undefined
+  const rawExpires = rule.expiresAt as unknown
+  const expiresAt = rawExpires !== undefined && rawExpires !== null && rawExpires !== '' ? Number(rawExpires) : undefined
   if (expiresAt !== undefined) ensure(Number.isSafeInteger(expiresAt) && expiresAt > 0, '过期时间无效')
 
   const runs: number[] = []
@@ -657,16 +664,31 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
   const work = mode === 'independent' ? undefined : required(body.work ?? before?.work, '工作')
   const dest = resolveTarget(hub, { project, mode, work })
   const tz = validateZone(body.tz ?? body.zone ?? before?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
-  const hasScheduleInput =
-    body.kind !== undefined || body.cron !== undefined || body.everyMs !== undefined || body.runAt !== undefined ||
-    (body.next !== undefined && body.next !== before?.next)
-  const kind = inferRuleKind(
-    hasScheduleInput
-      ? { kind: body.kind, cron: body.cron, everyMs: body.everyMs ?? (body.kind === 'interval' ? before?.everyMs : undefined) }
-      : { kind: before?.kind, cron: before?.cron, everyMs: before?.everyMs },
-  )
+  let kind: RuleKind
+  if (body.kind !== undefined) {
+    ensure(body.kind === 'cron' || body.kind === 'interval' || body.kind === 'once', '定时频率类型无效')
+    kind = body.kind
+  } else {
+    const hasScheduleInput =
+      body.cron !== undefined ||
+      body.everyMs !== undefined ||
+      body.runAt !== undefined ||
+      body.nextRunAt !== undefined ||
+      (body.next !== undefined && body.next !== before?.next)
+    kind = inferRuleKind(
+      hasScheduleInput
+        ? { cron: body.cron ?? undefined, everyMs: body.everyMs ?? undefined }
+        : { kind: before?.kind, cron: before?.cron, everyMs: before?.everyMs },
+    )
+  }
 
-  const expiresAt = body.expiresAt !== undefined ? (body.expiresAt === null ? undefined : Number(body.expiresAt)) : before?.expiresAt
+  const rawExpires = body.expiresAt as unknown
+  const expiresAt =
+    rawExpires !== undefined
+      ? rawExpires === null || rawExpires === ''
+        ? undefined
+        : Number(rawExpires)
+      : before?.expiresAt
   if (expiresAt !== undefined) ensure(Number.isSafeInteger(expiresAt) && expiresAt > 0, '过期时间无效')
 
   const now = Date.now()
@@ -676,10 +698,11 @@ export function saveRule(hub: Hub, body: Partial<Rule>, opts?: { source?: RuleSo
   let next: number | null = null
 
   if (kind === 'cron') {
-    cron = required((body.cron ?? before?.cron)?.trim(), 'Cron 表达式', 200)
+    const rawCron = body.cron !== undefined ? (body.cron ?? '') : before?.cron
+    cron = required(rawCron?.trim(), 'Cron 表达式', 200)
     next = nextCronTime(cron, tz, now)
   } else if (kind === 'interval') {
-    everyMs = Number(body.everyMs ?? before?.everyMs)
+    everyMs = Number(body.everyMs !== undefined && body.everyMs !== null ? body.everyMs : before?.everyMs)
     next = nextIntervalTime(everyMs, body.runAt ?? body.nextRunAt ?? body.next, now)
   } else {
     const requested = Number(body.runAt ?? body.nextRunAt ?? body.next ?? before?.runAt ?? before?.next)

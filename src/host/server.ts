@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import type { Entry, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { NativeEvent } from '../contracts/native.ts'
 import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
 import { Store, type StoredFile } from '../store/store.ts'
+import { inside } from '../util/path.ts'
 import { AuthManager } from './auth.ts'
 import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
 import { Hub } from './hub.ts'
@@ -58,7 +59,9 @@ const STATIC_ASSETS: Record<string, string> = {
 const DEFAULT_ASSETS_DIR = join(import.meta.dirname, '..', '..', 'dist')
 
 const CSP_HEADER =
-  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
+
+const SAFE_INLINE_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 function detectFileMime(bytes: Buffer, declaredMime: string | undefined): string {
   const prefix = bytes.subarray(0, 16).toString('hex')
@@ -253,12 +256,31 @@ export class Host {
     this.store.close()
   }
 
-  private async serveFile(fileId: string, res: ServerResponse, topic?: Topic): Promise<void> {
+  private async serveFile(fileId: string, res: ServerResponse, topic?: Topic, inline = false): Promise<void> {
     const file = this.store.needFile(fileId)
     ensure(!topic || topic.project === file.project, '附件不属于当前项目', 403)
-    const bytes = await readFile(join(this.config.data, 'files', file.path))
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`)
-    res.setHeader('Content-Type', 'application/octet-stream')
+    const filesRoot = resolve(this.config.data, 'files')
+    const target = resolve(filesRoot, file.path)
+    ensure(target !== filesRoot && inside(filesRoot, target), '文件路径无效', 400, 'INVALID_FILE_PATH')
+    const bytes = await readFile(target)
+    const verifiedMime = inline ? detectFileMime(bytes, undefined) : 'application/octet-stream'
+    if (inline && SAFE_INLINE_MIMES.has(verifiedMime)) {
+      const asciiName = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_') || 'file'
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      )
+      res.setHeader('Content-Type', verifiedMime)
+      res.setHeader(
+        'Content-Security-Policy',
+        verifiedMime === 'application/pdf'
+          ? "script-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+          : "default-src 'none'; img-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+      )
+    } else {
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      res.setHeader('Content-Type', 'application/octet-stream')
+    }
     res.end(bytes)
   }
 
@@ -305,13 +327,14 @@ export class Host {
       const path = url.pathname
       const method = req.method || 'GET'
 
-      // Allow auth/login, admissions, and maintenance during draining/paused so admins are never locked out.
+      // Allow auth/login, admissions, desktop bind, and maintenance during draining/paused so admins & desktop bridge are never locked out.
       const maintenanceBypass =
         path === '/api/maintenance' ||
         path === '/api/logout' ||
         path === '/api/login' ||
         path === '/api/admissions' ||
         path === '/api/admissions/claim' ||
+        path === '/api/desktop/bind' ||
         path === '/link/send'
       if (method === 'POST' && !maintenanceBypass) {
         ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
@@ -471,6 +494,15 @@ export class Host {
         return json(res, { ok: true })
       }
 
+      if (isPost && path === '/api/revoke') {
+        const body = await this.parseJsonBody(req)
+        const id = required(body.id, '会话编号')
+        const cookie = this.auth.destroySession(store, id, req)
+        this.sse.disconnectSession(id)
+        if (id === login) res.setHeader('Set-Cookie', cookie)
+        return json(res, { ok: true })
+      }
+
       if (isPost && path === '/api/login/token') {
         const body = await this.parseJsonBody(req)
         const minted = this.auth.createLoginToken(store, {
@@ -527,8 +559,31 @@ export class Host {
       }
 
       if (!isPost && path === '/api/file') {
-        await this.serveFile(param('id'), res)
+        const inlineParam = url.searchParams.get('inline')
+        const inline = inlineParam === '1' || inlineParam === 'true'
+        await this.serveFile(param('id'), res, undefined, inline)
         return
+      }
+
+      if (isPost && path === '/api/file/delete') {
+        const body = await this.parseJsonBody(req)
+        const projectId = store.needProject(required(body.project, '项目')).id
+        const fileId = required(body.path ?? body.id, '文件标识', 256)
+        const filesRoot = resolve(config.data, 'files')
+        const removed = store.write(() => {
+          const existing = store.needFile(fileId)
+          ensure(existing.project === projectId, '文件不属于当前项目', 403, 'FILE_PROJECT_MISMATCH')
+          const candidate = resolve(filesRoot, existing.path)
+          ensure(candidate !== filesRoot && inside(filesRoot, candidate), '文件路径无效', 400, 'INVALID_FILE_PATH')
+          store.removeFile(existing.path)
+          hub.changed()
+          return { path: existing.path, candidate }
+        })
+        const info = await lstat(removed.candidate).catch(() => null)
+        if (info && !info.isDirectory()) {
+          await rm(removed.candidate, { force: true })
+        }
+        return json(res, { ok: true, path: removed.path })
       }
 
       const after = Number(req.headers['last-event-id'] || url.searchParams.get('after') || 0)

@@ -603,21 +603,29 @@ export class Store extends SqliteBase {
   searchEvents(term: string, limit = 100): Entry[] {
     const query = term.trim()
     if (!query) return []
-    const rows = (
-      query.length >= 3
-        ? this.stmt(`
-            SELECT e.seq, e.topic_id, e.time, e.data_json
-            FROM events_fts f
-            JOIN events e ON e.seq = f.rowid
-            WHERE events_fts MATCH ?
-            ORDER BY e.seq DESC LIMIT ?
-          `).all(`"${query.replaceAll('"', '""')}"`, limit)
-        : this.stmt(`
-            SELECT seq, topic_id, time, data_json FROM events
-            WHERE event_type IN ('user', 'answer') AND instr(lower(text_body), lower(?)) > 0
-            ORDER BY seq DESC LIMIT ?
-          `).all(query, limit)
-    ) as SqlRow[]
+    const tokens = [...new Set(query.split(/\s+/).filter(Boolean))].slice(0, 16)
+    if (!tokens.length) return []
+    const ftsTokens = tokens.filter((t) => [...t].length >= 3)
+    const shortTokens = tokens.filter((t) => [...t].length < 3)
+    let rows: SqlRow[]
+    if (ftsTokens.length) {
+      const matchExpr = ftsTokens.map((t) => `"${t.replaceAll('"', '""')}"`).join(' AND ')
+      const extraWhere = shortTokens.map(() => ' AND instr(lower(e.text_body), lower(?)) > 0').join('')
+      rows = this.stmt(`
+        SELECT e.seq, e.topic_id, e.time, e.data_json
+        FROM events_fts f
+        JOIN events e ON e.seq = f.rowid
+        WHERE events_fts MATCH ?${extraWhere}
+        ORDER BY e.seq DESC LIMIT ?
+      `).all(matchExpr, ...shortTokens, limit) as SqlRow[]
+    } else {
+      const filters = shortTokens.map(() => 'instr(lower(text_body), lower(?)) > 0').join(' AND ')
+      rows = this.stmt(`
+        SELECT seq, topic_id, time, data_json FROM events
+        WHERE event_type IN ('user', 'answer') AND text_body IS NOT NULL AND ${filters}
+        ORDER BY seq DESC LIMIT ?
+      `).all(...shortTokens, limit) as SqlRow[]
+    }
     return rows.map(mapEventEntry)
   }
 
@@ -780,6 +788,11 @@ export class Store extends SqliteBase {
         mime = excluded.mime
     `).run(file.path, file.project, file.name, file.size, file.mime ?? null)
     return file
+  }
+
+  removeFile(path: string): boolean {
+    const res = this.stmt('DELETE FROM files WHERE path = ?').run(path)
+    return Number(res.changes) > 0
   }
 
   listFiles(projectId?: string): StoredFile[] {

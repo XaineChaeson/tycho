@@ -103,8 +103,14 @@ export class Hub {
   }
 
   state(): State {
+    const pinnedRows = this.store
+      .stmt("SELECT key FROM meta_kv WHERE namespace = 'project-pinned' AND value_json = 'true'")
+      .all() as Array<{ key: string }>
+    const pinnedIds = new Set(pinnedRows.map((row) => String(row.key)))
     return {
-      projects: this.store.listProjects(),
+      projects: this.store.listProjects().map((project) =>
+        pinnedIds.has(project.id) ? { ...project, pinned: true } : project,
+      ),
       topics: this.store.listTopics().map((topic) =>
         topic.settings?.mode === 'turbo' ||
         Object.keys(topic.settings ?? {}).some((key) => EPHEMERAL_TURBO_KEYS.has(key))
@@ -189,10 +195,18 @@ export class Hub {
     }
     next.order = Number.isFinite(patch.order) ? patch.order : existing?.order
     next.archived = patch.archived === undefined ? existing?.archived : Boolean(patch.archived)
+    const existingPinned = existing ? Boolean(this.store.getMeta<boolean>('project-pinned', existing.id)) : false
+    const pinned = patch.pinned === undefined ? existingPinned : Boolean(patch.pinned)
+    if (pinned) next.pinned = true
+    else if (patch.pinned === false) next.pinned = false
     if (existing?.mcp && !next.mcp) {
       revokeProjectScopes(this.store, next.id)
     }
-    this.store.putProject(next)
+    this.store.write(() => {
+      this.store.putProject(next)
+      if (pinned) this.store.putMeta('project-pinned', next.id, true)
+      else if (patch.pinned === false) this.store.removeMeta('project-pinned', next.id)
+    })
     this.changed()
     return next
   }

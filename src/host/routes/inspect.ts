@@ -67,25 +67,9 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
     if (pathname === '/api/skills/sync') {
       const node = required(body.node, '机器')
       store.needMachine(node)
-      let bundles: SkillBundleItem[]
-      if (Array.isArray(body.bundles)) {
-        bundles = body.bundles as SkillBundleItem[]
-      } else {
-        const granted = skills.catalog(store, node)
-        bundles = await Promise.all(
-          granted.map(async (item) => {
-            const packed = (await skills.bundle(store, node, item.source, item.slug, item.revision)) as any
-            if (Array.isArray(packed.files)) {
-              const files: Record<string, string> = {}
-              for (const f of packed.files) {
-                files[f.name] = Buffer.from(f.data, 'base64').toString('utf8')
-              }
-              return { slug: packed.slug, revision: packed.revision, files }
-            }
-            return { slug: packed.slug, revision: packed.revision, files: packed.files as Record<string, string> }
-          }),
-        )
-      }
+      const bundles: SkillBundleItem[] = Array.isArray(body.bundles)
+        ? (body.bundles as SkillBundleItem[])
+        : await skills.bundle(store, node)
       const opts = {
         ...(Array.isArray(body.targetDirs) ? { targetDirs: body.targetDirs } : {}),
         ...(body.homeProjection === 'manage' || body.homeProjection === 'none'
@@ -95,15 +79,14 @@ export const route: Route = async ({ hub, login, store, body, method, url }) => 
       return hub.query(node, 'sync_skills', JSON.stringify({ bundles, opts }))
     }
     if (pathname === '/api/skills/rollback') {
+      if (body.scope === 'grant' || (body.source && !body.node)) {
+        return store.write(() => skills.rollbackSkillGrant(store, body.source, body.slug))
+      }
       const node = required(body.node, '机器')
       store.needMachine(node)
       const slug = required(body.slug, '技能标识')
       const opts = Array.isArray(body.targetDirs) ? { targetDirs: body.targetDirs } : undefined
       return hub.query(node, 'rollback_skill', JSON.stringify({ slug, opts }))
-    }
-    if (pathname === '/api/revoke') {
-      store.removeSession(body.id)
-      return { ok: true }
     }
     return
   }

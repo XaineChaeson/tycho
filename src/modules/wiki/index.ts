@@ -190,8 +190,9 @@ export async function setGrant(
       next.writePrefixes = []
     }
     if (input.pinnedCommit !== undefined) {
-      if (!input.pinnedCommit) delete next.pinnedCommit
-      else {
+      if (input.pinnedCommit === null || (typeof input.pinnedCommit === 'string' && !input.pinnedCommit.trim())) {
+        delete next.pinnedCommit
+      } else {
         await checkout(dir, vault)
         next.pinnedCommit = await verifyCommit(dir, required(input.pinnedCommit, '固定提交号', 128).trim())
       }
@@ -372,20 +373,23 @@ export const route: Route = async ({ hub, store, url, method, body }) => {
   }
   if (method === 'POST' && path === '/api/wiki/grants') {
     return setGrant(hub, {
-      vault_id: required(body.vault_id, '知识库编号'), project: required(body.project, '项目编号'),
-      readPrefixes: body.readPrefixes ?? body.read_prefixes, writePrefixes: body.writePrefixes ?? body.write_prefixes,
+      vault_id: required(body.vault_id, '知识库编号'),
+      project: required(body.project, '项目编号'),
+      readPrefixes: body.readPrefixes !== undefined ? body.readPrefixes : body.read_prefixes,
+      writePrefixes: body.writePrefixes !== undefined ? body.writePrefixes : body.write_prefixes,
       pinnedCommit: body.pinnedCommit !== undefined ? body.pinnedCommit : body.pinned_commit,
     })
   }
   if (method === 'POST' && path === '/api/wiki/detach') {
     const vault = oneVault(hub, undefined, required(body.vault_id, '知识库编号'))
     return exclusive(location(hub, vault.id), async () => store.write(() => {
-      if (body.project) {
-        const pid = required(body.project, '项目编号')
+      if (typeof body.project === 'string' && body.project.trim()) {
+        const pid = required(body.project, '项目编号').trim()
         store.removeMeta(GRANT_NS, grantKey(vault.id, pid))
         return { vault: store.putVault({ ...vault, projects: vault.projects.filter((id) => id !== pid) }), detached: pid }
       }
       store.stmt('DELETE FROM meta_kv WHERE namespace = ? AND scope = ?').run(GRANT_NS, vault.id)
+      store.removeMeta('wiki-vault-meta', vault.id)
       store.stmt('DELETE FROM wiki_vaults WHERE id = ?').run(vault.id)
       return { detached: vault.id }
     }))

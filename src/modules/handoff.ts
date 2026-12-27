@@ -139,7 +139,7 @@ export type PrepareInput = {
 export type CopyWorkspaceInput = PrepareInput & { files?: string[] }
 export type HandbackInput = {
   topic: string; files?: string[]; node?: string; cwd?: string; stagingCwd?: string
-  driver?: string; switchTopic?: boolean; useCheckpoint?: boolean; requireChat?: boolean
+  driver?: string; switchTopic?: boolean; useCheckpoint?: boolean; requireChat?: boolean; inPlace?: boolean
 }
 export type WorkspaceStatusView = WorkspaceStatus & {
   topic: string; node: string; cwd: string; online: boolean; busy: boolean
@@ -964,22 +964,27 @@ export class Handoff {
       })
 
       try {
-        const destProbe = (await this.hub.query(destNode, 'activity', JSON.stringify({ cwd: destCwd })).catch(() => null)) as ActivityResult | null
         let result: { path: string; id: string }
         let inPlace = false
-        if (destProbe) {
-          const canApply = destProbe.clean || destProbe.digest === newDigest || Boolean(prov?.snapshotHash && destProbe.digest === prov.snapshotHash)
-          if (canApply) {
-            const payload: PrepareSnapshot = { ...snapshot, inPlace: 'handback', baseDigest: prov?.snapshotHash }
-            result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: destCwd, snapshot: payload, id: snapshot.id }))
-            inPlace = true
-          } else if (stagingCwd) {
-            result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: stagingCwd, snapshot, id: snapshot.id }))
-          } else {
-            throw new Fault('原工作目录存在未提交的本地改动，拒绝覆盖，请先清理或指定暂存目录', 409, 'ORIGIN_DIRTY')
-          }
+        if (input.inPlace === false) {
+          const landing = stagingCwd ?? destCwd
+          result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: landing, snapshot, id: snapshot.id }))
         } else {
-          result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: destCwd, snapshot, id: snapshot.id }))
+          const destProbe = (await this.hub.query(destNode, 'activity', JSON.stringify({ cwd: destCwd })).catch(() => null)) as ActivityResult | null
+          if (destProbe) {
+            const canApply = destProbe.clean || destProbe.digest === newDigest || Boolean(prov?.snapshotHash && destProbe.digest === prov.snapshotHash)
+            if (canApply) {
+              const payload: PrepareSnapshot = { ...snapshot, inPlace: 'handback', baseDigest: prov?.snapshotHash }
+              result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: destCwd, snapshot: payload, id: snapshot.id }))
+              inPlace = true
+            } else if (stagingCwd) {
+              result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: stagingCwd, snapshot, id: snapshot.id }))
+            } else {
+              throw new Fault('原工作目录存在未提交的本地改动，拒绝覆盖，请先清理或指定暂存目录', 409, 'ORIGIN_DIRTY')
+            }
+          } else {
+            result = await this.hub.query(destNode, 'prepare', JSON.stringify({ cwd: stagingCwd ?? destCwd, snapshot, id: snapshot.id }))
+          }
         }
         ensure(result && result.id === snapshot.id && typeof result.path === 'string', '节点未确认相同副本', 409, 'TRANSFER_UNVERIFIED')
 
@@ -1006,7 +1011,7 @@ export class Handoff {
           }
 
           const nowMs = Date.now()
-          if (prov) {
+          if (prov && inPlace) {
             saveHandoffCopy(this.store, { ...prov, snapshotId: snapshot.id, snapshotHash: newDigest, updatedAt: nowMs }, sourceTopic.project)
           }
           saveTransferState(this.store, { ...baseRow, state: 'verified', target: returnedTopic.id }, {
@@ -1086,6 +1091,7 @@ export const route: Route = async (req) => {
       driver: body?.driver,
       switchTopic: Boolean(body?.switchTopic),
       useCheckpoint: body?.useCheckpoint,
+      inPlace: typeof body?.inPlace === 'boolean' ? body.inPlace : undefined,
     })
   }
 

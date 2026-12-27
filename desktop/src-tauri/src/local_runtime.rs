@@ -481,18 +481,47 @@ pub fn build_strict_client(timeout_secs: u64, app_version: &str) -> Result<Clien
         .map_err(|e| format!("创建网络客户端失败: {e}"))
 }
 
-pub fn probe_host_health(raw_origin: &str, app_version: &str) -> Result<HealthResponse, String> {
+pub fn probe_host_health_with_timeout(
+    raw_origin: &str,
+    timeout_secs: u64,
+    app_version: &str,
+) -> Result<HealthResponse, String> {
     let origin = canonical_origin(raw_origin)?;
-    let client = build_strict_client(2, app_version)?;
+    let client = build_strict_client(timeout_secs.max(1), app_version)?;
     let resp = client
         .get(format!("{origin}{EP_HEALTH}"))
         .send()
-        .map_err(|e| format!("无法连接主机健康检查: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("健康检查返回 HTTP {}", resp.status().as_u16()));
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!("连接 {origin} 超时，请确认 Tycho Host 已启动且网络可达")
+            } else if e.is_connect() {
+                format!("无法连接到 {origin}，请确认 Tycho Host 已启动或检查服务器地址")
+            } else {
+                format!("无法连接主机健康检查（{origin}）: {e}")
+            }
+        })?;
+    let status = resp.status().as_u16();
+    if matches!(status, 301 | 302 | 307 | 308) {
+        return Err(format!(
+            "服务器 {origin} 返回重定向（HTTP {status}），请直接填写最终的 https:// 地址"
+        ));
     }
-    resp.json::<HealthResponse>()
-        .map_err(|e| format!("解析健康检查响应失败: {e}"))
+    if !resp.status().is_success() {
+        return Err(format!(
+            "服务器 {origin} 健康检查返回 HTTP {status}，请确认该地址运行着 Tycho 3.0 Host"
+        ));
+    }
+    let health = resp
+        .json::<HealthResponse>()
+        .map_err(|_| format!("服务器 {origin} 返回的不是有效的 Tycho 健康检查响应"))?;
+    if !health.ok {
+        return Err(format!("服务器 {origin} 健康检查未就绪"));
+    }
+    Ok(health)
+}
+
+pub fn probe_host_health(raw_origin: &str, app_version: &str) -> Result<HealthResponse, String> {
+    probe_host_health_with_timeout(raw_origin, 2, app_version)
 }
 
 /// Calls a Tycho 3.0 `/api/desktop/*` endpoint with Ed25519 signed headers and optional session cookie.
@@ -819,5 +848,38 @@ mod tests {
         assert!(joined.contains(&format!("x-tycho-desktop-id: {}", identity.install_id)));
         assert!(joined.contains("x-tycho-desktop-ts: "));
         assert!(joined.contains("x-tycho-desktop-sig: "));
+    }
+
+    #[test]
+    fn probe_host_health_rejects_redirects_and_non_tycho_payloads() {
+        for (status_line, body, expected_substr) in [
+            ("HTTP/1.1 301 Moved Permanently\r\nLocation: https://example.com/\r\n", "", "重定向"),
+            ("HTTP/1.1 502 Bad Gateway\r\n", "bad gateway", "HTTP 502"),
+            ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", "<html>not tycho</html>", "不是有效的 Tycho"),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n", r#"{"ok":false}"#, "未就绪"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let status_s = status_line.to_string();
+            let body_s = body.to_string();
+            let server = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = std::io::Read::read(&mut stream, &mut buf);
+                    let resp = format!(
+                        "{status_s}Content-Length: {}\r\nConnection: close\r\n\r\n{body_s}",
+                        body_s.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+            let origin = format!("http://127.0.0.1:{port}");
+            let err = probe_host_health_with_timeout(&origin, 2, "3.0.0").unwrap_err();
+            server.join().unwrap();
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in error '{err}'"
+            );
+        }
     }
 }

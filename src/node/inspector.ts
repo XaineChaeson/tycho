@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { ensure, required, uid } from '../contracts/errors.ts'
+import { Fault, ensure, required, uid } from '../contracts/errors.ts'
 import type { InstalledDriver } from '../contracts/native.ts'
 import { getAdapter } from '../drivers/registry.ts'
 import { resolveSpawn } from '../drivers/stdio.ts'
@@ -116,9 +116,10 @@ export class Inspector {
 
     if (op === 'create_dir') {
       const payload = JSON.parse(arg) as { parent?: string; name?: string }
-      const parentRaw = payload.parent || cfg.folders[0]
-      const parentReal = await realpath(required(parentRaw, '父目录'))
       const roots = await resolveRegisteredRoots(cfg.folders)
+      ensure(roots.length > 0, '没有可用的已登记工作目录', 404)
+      const parentRaw = payload.parent || roots[0]
+      const parentReal = await realpath(required(parentRaw, '父目录'))
       ensure(roots.some((root) => inside(root, parentReal)), '只能在已登记目录内创建子目录', 403)
       const name = assertSafeDirName(payload.name ?? '')
       const target = join(parentReal, name)
@@ -160,10 +161,16 @@ export class Inspector {
     }
 
     if (op === 'directories') {
-      const targetPath = await realpath(arg || cfg.folders[0])
-      const roots = await Promise.all(cfg.folders.map((folder) => realpath(folder)))
+      const roots = await resolveRegisteredRoots(cfg.folders)
+      ensure(roots.length > 0, '没有可用的已登记工作目录', 404)
+      let targetPath: string
+      try {
+        targetPath = await realpath(arg || roots[0]!)
+      } catch {
+        throw new Fault('目标目录不存在或无法访问', 404, 'DIR_NOT_FOUND')
+      }
       const root = roots.find((candidate) => inside(candidate, targetPath))
-      ensure(root, '只能查看已登记工作目录')
+      ensure(root, '只能查看已登记工作目录', 403)
       const folders: string[] = []
       const files: Array<{ name: string; size: number }> = []
       for (const entry of (await readdir(targetPath, { withFileTypes: true })).slice(0, 2000)) {

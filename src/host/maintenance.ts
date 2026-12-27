@@ -47,6 +47,7 @@ function stopWatcher(hub: Hub): void {
 function promoteToPaused(hub: Hub, counts: BusyCounts): MaintenanceStatus {
   stopWatcher(hub)
   hub.maintenanceState = 'paused'
+  hub.changed()
   hub.store.checkpoint()
   return { state: 'paused', paused: true, ...counts }
 }
@@ -112,6 +113,7 @@ export function beginDrain(hub: Hub): MaintenanceStatus {
   if (result.idle) {
     return promoteToPaused(hub, result.counts)
   }
+  hub.changed()
   ensureDrainWatcher(hub)
   return { state: 'draining', paused: true, ...result.counts }
 }
@@ -130,6 +132,7 @@ export function drain(hub: Hub): MaintenanceStatus {
 export function resume(hub: Hub): { state: MaintenanceState; paused: boolean } {
   stopWatcher(hub)
   hub.maintenanceState = 'running'
+  hub.changed()
   return { state: 'running', paused: false }
 }
 

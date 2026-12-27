@@ -1,0 +1,139 @@
+/* Tycho 3.0 Design Tokens — Fluent 2 + Atlassian Status Lozenges + Astronomical Slate-Cobalt */
+:root {
+  color-scheme: light dark;
+
+  /* 1. Spacing (Fluent 2 strict 4px grid + optical micro-steps) */
+  --space-0: 0px; --space-2xs: 2px; --space-xs: 4px; --space-snug: 6px;
+  --space-sm: 8px; --space-md-nudge: 10px; --space-md: 12px; --space-lg: 16px;
+  --space-xl: 20px; --space-2xl: 24px; --space-3xl: 32px;
+
+  /* 2. Corner Radius (5 locked Fluent 2 steps + none & full) */
+  --radius-none: 0px; --radius-xs: 2px; --radius-sm: 4px; --radius-md: 6px;
+  --radius-lg: 8px; --radius-xl: 12px; --radius-full: 9999px;
+
+  /* 3. Typography (Native CJK+Latin sans, fixed rem ramp, 400/500/600 weights) */
+  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", Menlo, monospace;
+  --font-math: "Cambria Math", "STIX Two Math", "Times New Roman", serif;
+  --text-2xs: 0.6875rem; --text-xs: 0.75rem; --text-sm: 0.875rem; --text-read: 0.9375rem;
+  --text-base: 1rem; --text-lg: 1.25rem; --text-xl: 1.5rem;
+  --leading-tight: 1.25; --leading-caption: 1.333; --leading-subtitle: 1.375;
+  --leading-ui: 1.4286; --leading-title: 1.333; --leading-code: 1.55; --leading-read: 1.72;
+  --weight-regular: 400; --weight-medium: 500; --weight-semibold: 600;
+  --tracking-tight: -0.015em; --tracking-normal: 0em; --tracking-pin: 0.16em;
+  --measure-read: 72ch;
+
+  /* 4. Control Heights, Layout Dimensions & Z-Index */
+  --control-sm: 28px; --control-md: 32px; --control-lg: 36px; --control-touch: 44px;
+  --sidebar-width: 256px; --sidebar-width-compact: 224px; --topbar-height: 48px;
+  --content-max-chat: 920px; --content-max-module: 1040px; --content-max-wiki: 1200px;
+  --companion-width: clamp(340px, 34vw, 480px);
+  --z-base: 0; --z-sticky: 10; --z-drawer-backdrop: 20; --z-drawer: 30;
+  --z-popover: 40; --z-modal: 50; --z-toast: 60;
+
+  /* 5. Motion */
+  --duration-instant: 80ms; --duration-fast: 140ms; --duration-normal: 200ms; --duration-slow: 280ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1); --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.4, 0, 1, 1);
+
+  /* 6. Semantic Surfaces, Borders, Ink, Accent & Status Lozenges (OKLCH-verified Light & Dark) */
+  --surface-canvas: light-dark(#ffffff, #161a23);
+  --surface-rail: light-dark(#f5f7fa, #11141b);
+  --surface-subtle: light-dark(#eef1f6, #222836);
+  --surface-card: light-dark(#ffffff, #1c212d);
+  --surface-overlay: light-dark(#ffffff, #242a38);
+  --surface-input: light-dark(#ffffff, #141821);
+  --surface-hover: light-dark(#eaedf3, #2a3142);
+  --surface-active: light-dark(#dfe5ef, #323b4f);
+  --surface-selected: light-dark(#e8eeff, #212f54);
+  --surface-backdrop: light-dark(rgba(15, 22, 38, 0.42), rgba(4, 7, 14, 0.64));
+
+  --stroke-subtle: light-dark(#e4e8f0, #282f3f);
+  --stroke-default: light-dark(#d5dce6, #353e51);
+  --stroke-strong: light-dark(#8290a6, #697891);
+  --stroke-focus: light-dark(#2c4ece, #8ea8ff);
+  --stroke-top-highlight: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.09));
+
+  --ink-primary: light-dark(#141b29, #edf1f7);
+  --ink-secondary: light-dark(#47556e, #aab8cd);
+  --ink-tertiary: light-dark(#54637a, #97a6be);
+  --ink-disabled: light-dark(#8c98ab, #64728a);
+  --ink-on-accent: light-dark(#ffffff, #0d1733);
+
+  --accent: light-dark(#2c4ece, #8ea8ff);
+  --accent-hover: light-dark(#2340b0, #a6bcff);
+  --accent-active: light-dark(#1b3391, #7593fc);
+  --accent-soft: light-dark(#e8eeff, #212f54);
+  --accent-stroke: light-dark(#b3c4fa, #445d9e);
+
+  --status-neutral-bg: light-dark(#eef1f6, #252c3b);
+  --status-neutral-fg: light-dark(#39465c, #c9d4e5);
+  --status-neutral-stroke: light-dark(#d5dce6, #3c465c);
+  --status-info-bg: light-dark(#e8f1ff, #1a2d4d);
+  --status-info-fg: light-dark(#1b4699, #9cc4ff);
+  --status-info-stroke: light-dark(#b8d2fb, #34568a);
+  --status-success-bg: light-dark(#e4f5ed, #14362a);
+  --status-success-fg: light-dark(#0f5c41, #7de0b7);
+  --status-success-stroke: light-dark(#a6dfc5, #29634e);
+  --status-warning-bg: light-dark(#fdf1d6, #3d2c0e);
+  --status-warning-fg: light-dark(#784400, #f7c96e);
+  --status-warning-stroke: light-dark(#edd08c, #75561f);
+  --status-danger-bg: light-dark(#fde9ee, #451c27);
+  --status-danger-hover-bg: light-dark(#fad4de, #572331);
+  --status-danger-fg: light-dark(#a11535, #ffa6ba);
+  --status-danger-stroke: light-dark(#f4b8c6, #85384b);
+
+  --badge-0-bg: light-dark(#e3f3ff, #183657); --badge-0-fg: light-dark(#104e72, #bfe2ff); --badge-0-stroke: light-dark(#a6d4f2, #356597);
+  --badge-1-bg: light-dark(#e1f7ef, #163f35); --badge-1-fg: light-dark(#075948, #99f0d2); --badge-1-stroke: light-dark(#9cd8c6, #3f786a);
+  --badge-2-bg: light-dark(#ffe8ee, #4f2230); --badge-2-fg: light-dark(#961539, #ffb3ca); --badge-2-stroke: light-dark(#f2b8c7, #8f394e);
+  --badge-3-bg: light-dark(#fff2d6, #473411); --badge-3-fg: light-dark(#764900, #ffdf99); --badge-3-stroke: light-dark(#ebd08f, #87692a);
+  --badge-4-bg: light-dark(#eee7ff, #2f2452); --badge-4-fg: light-dark(#442899, #d6c7ff); --badge-4-stroke: light-dark(#cbbcf5, #5f4d99);
+  --badge-5-bg: light-dark(#e5f5df, #1c3e1f); --badge-5-fg: light-dark(#1c5b1f, #b5edb0); --badge-5-stroke: light-dark(#aedba2, #48804a);
+
+  --scrollbar-thumb: light-dark(#7e8ca3, #62718a);
+  --scrollbar-thumb-hover: light-dark(#62718a, #7d8da8);
+  --scrollbar-track: transparent;
+
+  /* 7. Elevation Shadows (Fluent 2 paired key + ambient) */
+  --shadow-none: none;
+  --shadow-sm: 0 0 1px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 0 2px rgba(15, 23, 42, 0.10), 0 8px 20px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 0 4px rgba(15, 23, 42, 0.12), 0 16px 40px rgba(15, 23, 42, 0.18);
+  --shadow-focus: 0 0 0 3px var(--accent-soft);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --shadow-sm: 0 0 1px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 0 2px rgba(15, 23, 42, 0.10), 0 8px 20px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 0 4px rgba(15, 23, 42, 0.12), 0 16px 40px rgba(15, 23, 42, 0.18);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --shadow-sm: 0 0 1px rgba(0, 0, 0, 0.45), 0 2px 4px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 0 2px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--stroke-top-highlight);
+  --shadow-lg: 0 0 4px rgba(0, 0, 0, 0.65), 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 var(--stroke-top-highlight);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --shadow-sm: 0 0 1px rgba(0, 0, 0, 0.45), 0 2px 4px rgba(0, 0, 0, 0.36);
+    --shadow-md: 0 0 2px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--stroke-top-highlight);
+    --shadow-lg: 0 0 4px rgba(0, 0, 0, 0.65), 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 var(--stroke-top-highlight);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration-instant: 0.01ms; --duration-fast: 0.01ms; --duration-normal: 0.01ms; --duration-slow: 0.01ms; }
+}
+
+@media (forced-colors: active) {
+  :root, :root[data-theme="light"], :root[data-theme="dark"] {
+    --surface-canvas: Canvas; --surface-rail: Canvas; --surface-subtle: Canvas; --surface-card: Canvas;
+    --surface-overlay: Canvas; --surface-input: Field; --surface-hover: Highlight; --surface-selected: Highlight;
+    --stroke-subtle: CanvasText; --stroke-default: ButtonBorder; --stroke-strong: CanvasText; --stroke-focus: Highlight;
+    --ink-primary: CanvasText; --ink-secondary: CanvasText; --ink-tertiary: CanvasText; --ink-disabled: GrayText;
+    --ink-on-accent: HighlightText; --accent: Highlight; --accent-hover: Highlight; --accent-active: Highlight; --accent-stroke: Highlight;
+    --shadow-sm: none; --shadow-md: none; --shadow-lg: none; --shadow-focus: none;
+  }
+}

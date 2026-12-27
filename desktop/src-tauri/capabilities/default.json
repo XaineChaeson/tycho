@@ -13,6 +13,8 @@
     "allow-get-local-runtime-summary",
     "allow-start-local-host",
     "allow-connect-server",
-    "allow-remove-recent-url"
+    "allow-cancel-connect",
+    "allow-remove-recent-url",
+    "allow-set-window-theme"
   ]
 }

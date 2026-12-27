@@ -1,9 +1,16 @@
-import {Keyboard,MonitorDown} from 'lucide'
-import {tr} from './i18n.ts'
-import {button,el,modal,notice,tool} from './ui.ts'
+import { Keyboard, MonitorDown } from 'lucide'
+import { tr } from './i18n.ts'
+import { button, el, isImeEvent, modal, notice, tool } from './ui.ts'
 
-interface Install extends Event {prompt():Promise<unknown>}
-type Actions={search():void,newChat():void,history():void,sidebar():void,upload():void,focus():void}
+interface Install extends Event { prompt(): Promise<unknown> }
+type Actions = {
+  search(): void
+  newChat(): void
+  history(): void
+  sidebar(): void
+  upload(): void
+  focus(): void
+}
 
 export type DesktopNodeStatus = {
   running: boolean
@@ -13,6 +20,8 @@ export type DesktopNodeStatus = {
   executionOptIn?: boolean
 }
 
+export type ThemeChoice = 'auto' | 'light' | 'dark'
+
 export type TychoDesktopGlobal = {
   installId?: string
   platform?: string
@@ -21,6 +30,9 @@ export type TychoDesktopGlobal = {
   signOrigin?: (input: { method: string; path: string; ts: number }) => Promise<Record<string, string> | string> | Record<string, string> | string
   notify?: (title: string, body?: string) => Promise<void> | void
   setBadge?: (count: number) => Promise<void> | void
+  setTheme?: (mode: ThemeChoice) => Promise<void> | void
+  isRevoked?: () => boolean
+  resetIdentity?: () => Promise<void> | void
   nodeStatus?: () => Promise<DesktopNodeStatus | null> | DesktopNodeStatus | null
   openExternal?: (url: string) => Promise<void> | void
 }
@@ -38,11 +50,31 @@ function pickDesktopHeaders(raw: Record<string, string> | undefined): Record<str
   return out
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes((target as HTMLInputElement).type))
+}
+
 export const desktopBridge = {
   isDesktop: () => Boolean(getShell()),
   info: () => {
     const s = getShell()
     return s ? { installId: s.installId, platform: s.platform, version: s.version } : null
+  },
+  isRevoked: () => {
+    try { return Boolean(getShell()?.isRevoked?.()) } catch { return false }
+  },
+  async resetIdentity(): Promise<boolean> {
+    const s = getShell()
+    if (!s?.resetIdentity) return false
+    await Promise.resolve(s.resetIdentity())
+    return true
+  },
+  setTheme(mode: ThemeChoice) {
+    const s = getShell()
+    if (s?.setTheme) void Promise.resolve(s.setTheme(mode)).catch(() => {})
   },
   async originHeaders(method: string, path: string): Promise<Record<string, string>> {
     const s = getShell()
@@ -84,85 +116,104 @@ export const desktopBridge = {
   },
 }
 
-export function desktop(active:()=>boolean,actions:Actions) {
-  const keys=[
-    ['k',tr('搜索'),actions.search],
-    ['o',tr('新建对话'),actions.newChat],
-    ['b',tr('收起侧栏'),actions.sidebar],
-    ['shift+h',tr('对话历史'),actions.history],
-    ['shift+u',tr('添加附件'),actions.upload],
-    ['shift+f',tr('聚焦输入框'),actions.focus],
-    ['/',tr('键盘快捷键'),show]
+export function desktop(active: () => boolean, actions: Actions) {
+  const keys = [
+    ['k', tr('搜索'), actions.search],
+    ['o', tr('新建对话'), actions.newChat],
+    ['b', tr('收起侧栏'), actions.sidebar],
+    ['shift+h', tr('对话历史'), actions.history],
+    ['shift+u', tr('添加附件'), actions.upload],
+    ['shift+f', tr('聚焦输入框'), actions.focus],
+    ['/', tr('键盘快捷键'), show],
   ] as const
-  let prompt:Install|undefined
-  const triggerInstall=async()=>{
-    if(!prompt)return
-    const pending=prompt
-    prompt=undefined
-    install.hidden=true
-    installChip.hidden=true
+  let prompt: Install | undefined
+  const triggerInstall = async () => {
+    if (!prompt) return
+    const pending = prompt
+    prompt = undefined
+    install.hidden = true
+    installChip.hidden = true
     await pending.prompt().catch(notice)
   }
-  const install=button(tr('安装 Tycho'),triggerInstall,MonitorDown,'btn')
-  const installChip=tool(tr('安装 Tycho'),MonitorDown,triggerInstall)
-  install.hidden=true
-  installChip.hidden=true
-  function show(){
-    const mod=/Mac/.test(navigator.platform)?'⌘':'Ctrl + '
-    const sendKey=matchMedia('(pointer:coarse)').matches?mod+'Enter':'Enter'
-    const row=(label:string,key:string)=>el('div','row',el('span','grow',label),el('kbd','',key))
-    const panel=modal(tr('键盘快捷键'),
-      ...keys.map(([key,label])=>row(label,mod+key.toUpperCase().replace('SHIFT+','Shift + '))),
-      row(tr('发送消息'),sendKey),row(tr('换行'),'Shift + Enter'),
-      el('small','muted',tr('将文件拖到对话，或直接粘贴到输入框。')),install)
-    panel.addEventListener('close',()=>install.remove(),{once:true})
+  const install = button(tr('安装 Tycho'), triggerInstall, MonitorDown, 'btn')
+  const installChip = tool(tr('安装 Tycho'), MonitorDown, triggerInstall)
+  install.hidden = true
+  installChip.hidden = true
+  function show() {
+    const mod = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl + '
+    const sendKey = matchMedia('(pointer:coarse)').matches ? mod + 'Enter' : 'Enter'
+    const row = (label: string, key: string) => el('div', 'row shortcut-row', el('span', 'grow', label), el('kbd', '', key))
+    const panel = modal(
+      tr('键盘快捷键'),
+      ...keys.map(([key, label]) => row(label, mod + key.toUpperCase().replace('SHIFT+', 'Shift + '))),
+      row(tr('发送消息'), sendKey),
+      row(tr('换行'), 'Shift + Enter'),
+      el('small', 'muted', tr('将文件拖到对话，或直接粘贴到输入框。')),
+      install,
+    )
+    panel.addEventListener('close', () => install.remove(), { once: true })
   }
-  window.addEventListener('keydown',e=>{
-    if(!active()||e.isComposing||e.repeat||e.altKey||e.defaultPrevented||!(e.ctrlKey||e.metaKey))return
-    if(document.querySelector('dialog[open],.popup:popover-open'))return
-    const chord=(e.shiftKey?'shift+':'')+e.key.toLowerCase()
-    const binding=keys.find(([key])=>key===chord)
-    if(binding){e.preventDefault();binding[2]()}
+  window.addEventListener('keydown', e => {
+    if (!active() || isImeEvent(e) || e.repeat || e.altKey || e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return
+    if (document.querySelector('dialog[open],.popup:popover-open')) return
+    const chord = (e.shiftKey ? 'shift+' : '') + e.key.toLowerCase()
+    if (chord === 'b' && isEditableTarget(e.target)) return
+    const binding = keys.find(([key]) => key === chord)
+    if (binding) {
+      e.preventDefault()
+      binding[2]()
+    }
   })
-  window.addEventListener('beforeinstallprompt',e=>{
+  window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault()
-    prompt=e as Install
-    install.hidden=false
-    installChip.hidden=false
+    prompt = e as Install
+    install.hidden = false
+    installChip.hidden = false
   })
-  window.addEventListener('appinstalled',()=>{prompt=undefined;install.hidden=true;installChip.hidden=true})
-  for(const type of ['dragover','drop'] as const)window.addEventListener(type,e=>{
-    if(e.dataTransfer?.types.includes('Files'))e.preventDefault()
-  })
-  if(window.isSecureContext&&'serviceWorker' in navigator&&!desktopBridge.isDesktop())
-    navigator.serviceWorker.register('/sw.js',{type:'module',updateViaCache:'none'}).catch(()=>{})
-  return {shortcuts:tool(tr('键盘快捷键'),Keyboard,show),install:installChip}
+  window.addEventListener('appinstalled', () => { prompt = undefined; install.hidden = true; installChip.hidden = true })
+  for (const type of ['dragover', 'drop'] as const) {
+    window.addEventListener(type, e => {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
+    })
+  }
+  if (window.isSecureContext && 'serviceWorker' in navigator && !desktopBridge.isDesktop()) {
+    navigator.serviceWorker.register('/sw.js', { type: 'module', updateViaCache: 'none' }).catch(() => {})
+  }
+  return { shortcuts: tool(tr('键盘快捷键'), Keyboard, show), install: installChip }
 }
 
-export function attachFiles(root:HTMLElement,editor:HTMLTextAreaElement,composer:HTMLElement,upload:(files:File[])=>void){
-  editor.onpaste=e=>{
-    if(editor.readOnly||!e.clipboardData)return
-    const {files,items}=e.clipboardData
-    const batch=files.length?[...files]:[...items].flatMap(item=>item.getAsFile()??[])
-    if(batch.length){e.preventDefault();upload(batch)}
-  }
-  root.ondragover=e=>{
-    if(!editor.readOnly&&e.dataTransfer?.types.includes('Files')){
+export function attachFiles(
+  root: HTMLElement,
+  editor: HTMLTextAreaElement,
+  composer: HTMLElement,
+  upload: (files: File[]) => void,
+) {
+  editor.onpaste = e => {
+    if (editor.readOnly || !e.clipboardData) return
+    const { files, items } = e.clipboardData
+    const batch = files.length ? [...files] : [...items].flatMap(item => item.getAsFile() ?? [])
+    if (batch.length) {
       e.preventDefault()
-      e.dataTransfer.dropEffect='copy'
+      upload(batch)
+    }
+  }
+  root.ondragover = e => {
+    if (!editor.readOnly && e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
       composer.classList.add('dragging')
     }
   }
-  root.ondragleave=e=>{
-    if(!root.contains(e.relatedTarget as Node|null))composer.classList.remove('dragging')
+  root.ondragleave = e => {
+    if (!root.contains(e.relatedTarget as Node | null)) composer.classList.remove('dragging')
   }
-  root.ondrop=e=>{
+  root.ondrop = e => {
     composer.classList.remove('dragging')
-    if(!editor.readOnly&&e.dataTransfer?.files.length){
+    if (!editor.readOnly && e.dataTransfer?.files.length) {
       e.preventDefault()
       upload([...e.dataTransfer.files])
       editor.focus()
     }
   }
-  return ()=>{root.ondrop=root.ondragover=root.ondragleave=null}
+  return () => { root.ondrop = root.ondragover = root.ondragleave = null }
 }

@@ -9,6 +9,7 @@
   },
   "permissions": [
     "core:default",
+    "allow-set-window-theme",
     "allow-desktop-bridge-info",
     "allow-desktop-sign-origin",
     "allow-desktop-mark-bound",

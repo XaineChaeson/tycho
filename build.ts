@@ -13,13 +13,14 @@ export async function buildWeb(dir: string = DEFAULT_OUT_DIR): Promise<void> {
     entryPoints: {
       app: join(WEB_DIR, 'main.ts'),
       sw: join(WEB_DIR, 'sw.ts'),
+      style: join(WEB_DIR, 'style.css'),
     },
     bundle: true,
     format: 'esm',
     target: 'es2022',
     outdir: dir,
   })
-  for (const name of ['index.html', 'style.css', 'favicon.svg', 'manifest.webmanifest']) {
+  for (const name of ['index.html', 'tokens.css', 'favicon.svg', 'manifest.webmanifest']) {
     await copyFile(join(WEB_DIR, name), join(dir, name))
   }
   for (const size of [192, 512]) {
