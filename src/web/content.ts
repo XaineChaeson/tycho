@@ -1,0 +1,353 @@
+import {tr} from './i18n.ts'
+import {Check, ChevronLeft, ChevronRight, Copy, Download, FileText, Maximize2, Minimize2} from 'lucide'
+import { marked } from 'marked'
+import DOMPurify from 'dompurify'
+import type {FileRef} from '../contracts/api.ts'
+import {button,el,icon,modal,notice,tool} from './ui.ts'
+
+export const fileUrl=(f:FileRef)=>'/api/file?id='+encodeURIComponent(f.path)
+export function documentLink(f:FileRef,gallery?:FileRef[],index?:number) {
+  const b=button(f.name,()=>preview(f,gallery,index),FileText,'attachment')
+  b.replaceChildren(icon(FileText),el('span','clip',f.name))
+  b.title=tr('预览 ')+f.name
+  return b
+}
+export function copyButton(text:()=>string) {
+  return tool(tr('复制'),Copy,async e=>{
+    const btn=e.currentTarget as HTMLElement
+    try {
+      await navigator.clipboard.writeText(text())
+      btn.replaceChildren(icon(Check))
+      setTimeout(()=>btn.replaceChildren(icon(Copy)),1500)
+    } catch { notice(tr('未能复制，请选中文字后复制。')) }
+  })
+}
+
+type MathToken={block:boolean,tex:string}
+const MATH_SYMS:Record<string,string>={
+  alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ε',varepsilon:'ε',zeta:'ζ',eta:'η',theta:'θ',lambda:'λ',
+  mu:'μ',nu:'ν',xi:'ξ',pi:'π',rho:'ρ',sigma:'σ',tau:'τ',phi:'φ',varphi:'φ',chi:'χ',psi:'ψ',omega:'ω',
+  Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Pi:'Π',Sigma:'Σ',Phi:'Φ',Psi:'Ψ',Omega:'Ω',
+  sum:'∑',prod:'∏',int:'∫',infty:'∞',pm:'±',mp:'∓',times:'×',cdot:'·',div:'÷',
+  le:'≤',leq:'≤',ge:'≥',geq:'≥',ne:'≠',neq:'≠',approx:'≈',equiv:'≡',sim:'∼',
+  to:'→',rightarrow:'→',leftarrow:'←',leftrightarrow:'↔',Rightarrow:'⇒',Leftarrow:'⇐',Leftrightarrow:'⇔',
+  in:'∈',notin:'∉',subset:'⊂',subseteq:'⊆',cup:'∪',cap:'∩',forall:'∀',exists:'∃',partial:'∂',nabla:'∇',
+  ldots:'…',cdots:'⋯',quad:' ',qquad:'  ',',':' ',';':' '
+}
+function extractMath(src:string) {
+  const nonce=Math.random().toString(36).slice(2,10)
+  const tokens:MathToken[]=[]
+  const rx=/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)|(`+)(?:(?!\3)[\s\S])+?\3|\\\$|\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![0-9$])/g
+  const masked=src.replace(rx,(m,_l,_f,_ic,blk,inl)=>{
+    if(blk!==undefined){
+      const id=tokens.push({block:true,tex:blk.trim()})-1
+      return `\n\n@@TM${nonce}_${id}@@\n\n`
+    }
+    if(inl!==undefined){
+      const id=tokens.push({block:false,tex:inl.trim()})-1
+      return `@@TM${nonce}_${id}@@`
+    }
+    return m
+  })
+  return {masked,nonce,tokens}
+}
+function readGroup(s:string,i:number):[string,number] {
+  while(i<s.length&&s[i]===' ')i++
+  if(s[i]==='{'){
+    let depth=1,j=i+1
+    while(j<s.length&&depth>0){if(s[j]==='{')depth++;else if(s[j]==='}')depth--;j++}
+    return [s.slice(i+1,Math.max(i+1,j-1)),j]
+  }
+  if(s[i]==='\\'){
+    const m=s.slice(i+1).match(/^[a-zA-Z]+|./)
+    const end=i+1+(m?m[0].length:0)
+    return [s.slice(i,end),end]
+  }
+  return [s[i]||'',i+1]
+}
+function appendMath(out:HTMLElement,tex:string) {
+  let i=0
+  const pushText=(t:string)=>{if(t)out.append(document.createTextNode(t))}
+  while(i<tex.length){
+    const ch=tex[i]
+    if(ch==='^'||ch==='_'){
+      const [arg,next]=readGroup(tex,i+1)
+      const node=el(ch==='^'?'sup':'sub')
+      appendMath(node,arg)
+      out.append(node)
+      i=next;continue
+    }
+    if(ch==='\\'){
+      const m=tex.slice(i+1).match(/^[a-zA-Z]+|./)
+      const cmd=m?m[0]:''
+      i+=1+cmd.length
+      if(cmd==='frac'||cmd==='dfrac'||cmd==='tfrac'){
+        const [num,i1]=readGroup(tex,i),[den,i2]=readGroup(tex,i1)
+        const nEl=el('span','math-num'),dEl=el('span','math-den')
+        appendMath(nEl,num);appendMath(dEl,den)
+        out.append(el('span','math-frac',nEl,dEl))
+        i=i2
+      } else if(cmd==='sqrt'){
+        const [rad,next]=readGroup(tex,i)
+        const inner=el('span','math-rad')
+        appendMath(inner,rad)
+        out.append(el('span','math-sqrt','√',inner))
+        i=next
+      } else if(cmd==='text'||cmd==='mathrm'||cmd==='mathbf'){
+        const [txt,next]=readGroup(tex,i)
+        out.append(el('span',cmd==='mathbf'?'math-bf':'math-rm',txt))
+        i=next
+      } else if(cmd==='left'||cmd==='right'){
+        continue
+      } else if(Object.hasOwn(MATH_SYMS,cmd)){
+        pushText(MATH_SYMS[cmd])
+      } else pushText(cmd)
+      continue
+    }
+    if(ch==='{'||ch==='}'){i++;continue}
+    pushText(ch);i++
+  }
+}
+function renderMathNode(token:MathToken) {
+  const node=el(token.block?'div':'span',token.block?'math-block':'math-inline')
+  node.setAttribute('role','math')
+  node.setAttribute('aria-label',token.tex)
+  node.title=token.tex
+  appendMath(node,token.tex)
+  return node
+}
+
+export function parseMermaidFlowchart(source:string) {
+  const edges:{a:string,b:string,label:string}[]=[]
+  const labels=new Map<string,string>()
+  const parseNode=(raw:string)=>{
+    const m=raw.trim().match(/^([A-Za-z0-9_-]+)(?:\[\s*"?([^"\]]+)"?\s*]|\(\s*"?([^")]+)"?\s*\)|\{\s*"?([^"}]+)"?\s*\})?$/)
+    if(!m)return null
+    const id=m[1],lbl=(m[2]||m[3]||m[4]||labels.get(id)||id).trim()
+    labels.set(id,lbl)
+    return id
+  }
+  const statements:string[]=[]
+  for(const rawLine of source.split(/\r?\n/)){
+    const trimmed=rawLine.trim()
+    if(!trimmed||trimmed.startsWith('%%'))continue
+    let buf='',inQuote=false
+    for(const ch of trimmed){
+      if(ch==='"')inQuote=!inQuote
+      if(ch===';'&&!inQuote){statements.push(buf.trim());buf=''}
+      else buf+=ch
+    }
+    if(buf.trim())statements.push(buf.trim())
+  }
+  for(const raw of statements){
+    const line=raw.replace(/^(?:graph|flowchart)\s+(?:TB|TD|BT|RL|LR)\b\s*/i,'').trim()
+    if(!line||/^(%%|graph\b|flowchart\b|subgraph\b|end\b|classDef\b|style\b|direction\b)/i.test(line))continue
+    const m=line.match(/^(.+?)\s*(?:-->|==>|-.->|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/)
+    if(!m)continue
+    const a=parseNode(m[1]),b=parseNode(m[3])
+    if(a&&b)edges.push({a,b,label:(m[2]||'').trim()})
+  }
+  return {edges,labels}
+}
+
+function renderMermaidSvg(source:string):SVGSVGElement|null {
+  const {edges,labels}=parseMermaidFlowchart(source)
+  const ids=[...labels.keys()]
+  if(!edges.length||ids.length>14)return null
+  const ns='http://www.w3.org/2000/svg'
+  const mk=(tag:string,attrs:Record<string,string|number>)=>{
+    const n=document.createElementNS(ns,tag)
+    for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v))
+    return n
+  }
+  const colW=168,rowH=64,boxW=136,boxH=34,cols=Math.min(3,Math.max(2,Math.ceil(Math.sqrt(ids.length))))
+  const rows=Math.ceil(ids.length/cols)
+  const w=cols*colW+24,h=rows*rowH+24
+  const svg=mk('svg',{class:'mermaid-svg',viewBox:`0 0 ${w} ${h}`,role:'img','aria-label':tr('Mermaid 图表')}) as SVGSVGElement
+  const pos=new Map<string,{x:number,y:number}>()
+  ids.forEach((id,idx)=>pos.set(id,{x:16+(idx%cols)*colW,y:16+Math.floor(idx/cols)*rowH}))
+  for(const e of edges){
+    const p1=pos.get(e.a)!,p2=pos.get(e.b)!
+    const x1=p1.x+boxW/2,y1=p1.y+boxH/2,x2=p2.x+boxW/2,y2=p2.y+boxH/2
+    svg.append(mk('line',{x1,y1,x2,y2,class:'mermaid-edge'}))
+    if(e.label){
+      const t=mk('text',{x:(x1+x2)/2,y:(y1+y2)/2-4,'text-anchor':'middle',class:'mermaid-edge-label'})
+      t.textContent=e.label.slice(0,22)
+      svg.append(t)
+    }
+  }
+  for(const id of ids){
+    const p=pos.get(id)!
+    svg.append(mk('rect',{x:p.x,y:p.y,width:boxW,height:boxH,rx:8,class:'mermaid-node'}))
+    const t=mk('text',{x:p.x+boxW/2,y:p.y+boxH/2+4,'text-anchor':'middle',class:'mermaid-node-label'})
+    const lbl=labels.get(id)!
+    t.textContent=lbl.length>18?lbl.slice(0,17)+'…':lbl
+    svg.append(t)
+  }
+  return svg
+}
+
+function renderMermaidCard(source:string) {
+  const card=el('div','mermaid-card')
+  let expanded=false
+  const toggle=button(tr('展开'),()=>{
+    expanded=!expanded
+    card.classList.toggle('expanded',expanded)
+    toggle.replaceChildren(icon(expanded?Minimize2:Maximize2,14),expanded?tr('收起'):tr('展开'))
+  },Maximize2,'btn mermaid-toggle')
+  const head=el('div','row mermaid-head',el('span','mermaid-badge','Mermaid'),el('span','grow'),toggle,copyButton(()=>source))
+  const svg=renderMermaidSvg(source)
+  const code=el('pre','mermaid-src',el('code','',source))
+  card.append(head,svg||'',code)
+  return card
+}
+
+export function markdown(host:HTMLElement,text:string) {
+  const {masked,nonce,tokens}=extractMath(text)
+  const fragment=DOMPurify.sanitize(marked.parse(masked,{async:false}),{
+    RETURN_DOM_FRAGMENT:true,
+    ALLOWED_TAGS:['p','br','hr','strong','em','del','ul','ol','li','h1','h2','h3','h4','h5','h6','table','thead','tbody','tr','th','td','blockquote','code','pre','a','sub','sup','kbd'],
+    ALLOWED_ATTR:['href','title','start','align','class'],ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false
+  })
+  if(!fragment){host.textContent=text;return}
+  for(const node of fragment.querySelectorAll('[class]')) {
+    if(node.tagName!=='CODE'||!/^language-[\w-]+$/.test(node.className))node.removeAttribute('class')
+  }
+  for(const a of fragment.querySelectorAll('a')) {
+    if(!/^(https?:\/\/|mailto:)/i.test(a.getAttribute('href')||'')){a.removeAttribute('href');continue}
+    a.rel='noopener noreferrer'
+    a.target='_blank'
+  }
+  for(const pre of [...fragment.querySelectorAll('pre')]) {
+    const code=pre.querySelector('code.language-mermaid')
+    if(code){
+      pre.replaceWith(renderMermaidCard(code.textContent||''))
+      continue
+    }
+    const copy=copyButton(()=>pre.textContent||'')
+    copy.classList.add('code-copy')
+    pre.prepend(copy)
+  }
+  for(const table of fragment.querySelectorAll('table')) {
+    const wrap=el('div','table-wrap')
+    table.replaceWith(wrap)
+    wrap.append(table)
+  }
+  if(tokens.length){
+    const tokenRx=new RegExp(`@@TM${nonce}_(\\d+)@@`,'g')
+    const walker=document.createTreeWalker(fragment,NodeFilter.SHOW_TEXT)
+    const nodes:Text[]=[]
+    for(let n=walker.nextNode();n;n=walker.nextNode()){
+      const parent=n.parentElement
+      if(parent&&parent.closest('pre,code,.mermaid-card'))continue
+      if(n.textContent&&n.textContent.includes(`@@TM${nonce}_`))nodes.push(n as Text)
+    }
+    for(const tn of nodes){
+      const raw=tn.textContent||''
+      const out=document.createDocumentFragment()
+      let last=0
+      for(const m of raw.matchAll(tokenRx)){
+        const pos=m.index??0
+        if(pos>last)out.append(document.createTextNode(raw.slice(last,pos)))
+        const tok=tokens[Number(m[1])]
+        if(tok)out.append(renderMathNode(tok))
+        last=pos+m[0].length
+      }
+      if(last<raw.length)out.append(document.createTextNode(raw.slice(last)))
+      tn.replaceWith(out)
+    }
+  }
+  host.replaceChildren(fragment)
+}
+
+export function download(f:FileRef) {
+  const a=el('a','btn row',icon(Download),tr('下载'))
+  a.href=fileUrl(f)
+  a.download=f.name
+  return a
+}
+export async function preview(f:FileRef,gallery?:FileRef[],startIndex?:number) {
+  const list=gallery?.length?gallery:[f]
+  let idx=startIndex!=null&&startIndex>=0&&startIndex<list.length?startIndex:Math.max(0,list.findIndex(x=>x.path===f.path))
+  let currentUri='',currentText='',abort:AbortController|undefined
+  const area=el('div','preview',tr('正在读取…'))
+  const counter=el('small','muted')
+  const prevBtn=tool(tr('上一个附件'),ChevronLeft,()=>void show(idx-1))
+  const nextBtn=tool(tr('下一个附件'),ChevronRight,()=>void show(idx+1))
+  const copyBtn=button(tr('复制内容'),async()=>{
+    try{await navigator.clipboard.writeText(currentText);notice(tr('已复制内容'))}
+    catch{notice(tr('未能复制，请选中文字后复制。'))}
+  },Copy,'btn')
+  copyBtn.hidden=true
+  const openPdf=el('a','link',tr('在浏览器中预览 PDF'))
+  openPdf.target='_blank';openPdf.rel='noopener noreferrer';openPdf.hidden=true
+  const dlSlot=el('span')
+  const footer=el('div','row lightbox-bar',prevBtn,counter,nextBtn,el('span','grow'),openPdf,copyBtn,dlSlot)
+  const d=modal(list[idx].name,area,footer)
+  d.classList.add('file-window')
+  const titleEl=d.querySelector<HTMLElement>('.heading h2')!
+  const revoke=()=>{if(currentUri){URL.revokeObjectURL(currentUri);currentUri=''}}
+  d.addEventListener('close',()=>{abort?.abort();revoke()})
+  d.addEventListener('keydown',e=>{
+    if(list.length<=1)return
+    if(e.key==='ArrowLeft'){e.preventDefault();void show(idx-1)}
+    else if(e.key==='ArrowRight'){e.preventDefault();void show(idx+1)}
+  })
+  async function show(target:number) {
+    idx=(target+list.length)%list.length
+    const item=list[idx]
+    abort?.abort()
+    revoke()
+    currentText=''
+    copyBtn.hidden=true
+    openPdf.hidden=true
+    titleEl.textContent=item.name
+    d.setAttribute('aria-label',item.name)
+    prevBtn.hidden=nextBtn.hidden=counter.hidden=list.length<=1
+    if(list.length>1)counter.textContent=`${idx+1} / ${list.length}`
+    dlSlot.replaceChildren(download(item))
+    area.className='preview'
+    area.replaceChildren(tr('正在读取…'))
+    const ctrl=abort=new AbortController()
+    try{
+      const res=await fetch(fileUrl(item),{signal:ctrl.signal})
+      if(!res.ok)throw new Error(tr('无法读取此文件'))
+      const blob=await res.blob()
+      if(ctrl.signal.aborted||!d.open)return
+      const ext=item.name.split('.').pop()?.toLowerCase()||''
+      const types:Record<string,string>={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',pdf:'application/pdf'}
+      if(Object.hasOwn(types,ext)){
+        const uri=currentUri=URL.createObjectURL(blob.slice(0,blob.size,types[ext]))
+        if(ext==='pdf') {
+          const frame=el('iframe','preview-pdf')
+          frame.setAttribute('sandbox','')
+          frame.title=item.name
+          frame.src=uri
+          openPdf.href=uri
+          openPdf.hidden=false
+          area.replaceChildren(frame)
+        }else{
+          const img=el('img')
+          img.alt=item.name
+          img.src=uri
+          area.replaceChildren(img)
+        }
+        return
+      }
+      const text=await blob.slice(0,512*1024).text()
+      if(ctrl.signal.aborted||!d.open)return
+      if(text.includes('\0')){area.textContent=tr('请下载后使用本地应用查看。');return}
+      currentText=text
+      copyBtn.hidden=false
+      area.classList.add('markdown')
+      if(['md','markdown'].includes(ext))markdown(area,text)
+      else {
+        let source=text
+        if(ext==='json'){try{source=JSON.stringify(JSON.parse(text),null,2)}catch{}}
+        area.replaceChildren(el('pre','',source))
+      }
+      if(blob.size>512*1024)area.prepend(el('small','warning',tr('仅显示前 512 KB，可下载完整文件。')))
+    }catch(e){if(!ctrl.signal.aborted)area.textContent=(e as Error).message}
+  }
+  await show(idx)
+}

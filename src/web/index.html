@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>tycho</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181b22">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="gate">
+    <form id="login" class="form" hidden>
+      <div class="row"><span class="brand"></span><b class="wordmark">tycho</b></div>
+      <h1></h1>
+      <label class="field"><span id="login-key-label"></span><input name="password" type="password" autocomplete="current-password" required autofocus></label>
+      <p id="login-error" role="alert" hidden></p>
+      <button class="btn primary"></button>
+    </form>
+    <div id="boot" role="status"><span class="brand"></span><span id="boot-text"></span></div>
+  </div>
+  <div id="shell" hidden>
+    <div id="shade"></div>
+    <aside id="sidebar">
+      <div id="mast" class="row"><span class="brand"></span><b class="wordmark grow">tycho</b></div>
+      <nav id="global"></nav>
+      <div id="project-title" class="row"><b class="grow"></b></div>
+      <nav id="projects"></nav>
+      <footer>
+        <nav id="tools"></nav>
+        <div id="prefs" class="row"></div>
+        <div id="connection" class="row"></div>
+      </footer>
+    </aside>
+    <main>
+      <header id="top"></header>
+      <section id="view"></section>
+    </main>
+  </div>
+  <div id="notices" aria-live="polite" aria-atomic="true"></div>
+  <noscript>JavaScript is required / 请启用 JavaScript 以使用 Tycho。</noscript>
+</body>
+</html>

@@ -1,3 +1,0 @@
-- id: sandbox-policy
-  config:
-    mode: read-only

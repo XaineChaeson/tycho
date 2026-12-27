@@ -1,89 +1,60 @@
-// What this file guards: the directory-skill model (docs/design/knowledge-and-skills.md §3, §4.1).
-// Scope failures must not stall the task or expose a skill on the wrong machine.
-import './guard.ts';
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import type { TestContext } from 'node:test';
-import { claudeAdapter } from '../adapters/claude.ts';
-import type { Account } from '../runner/snapshot.ts';
-import { createDispatcher } from '../service/dispatcher.ts';
-import type { RunRow } from '../service/ledger.ts';
-import {
-  claudeTier, DISPATCH_TUNED, fixture, holdMachine, memoryLogins, readOnlyEverywhere, testMachine, tuned, USER,
-  writeSkill,
-} from './helpers.ts';
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {command} from '../src/modules/wiki/git.ts'
+import {Store} from '../src/store/store.ts'
+import {bundle,catalog,selectSkills,update,type Source} from '../src/modules/skills/index.ts'
 
-const ACCOUNT: Account = { id: 't1', name: 't1', executor: 'claude', tiers: { standard: claudeTier('/tiers/execute.json') } };
-
-function setup(t: TestContext) {
-  const f = fixture(t);
-  const launched: RunRow[] = [];
-  const dispatcher = createDispatcher({ ...DISPATCH_TUNED,
-    runTimeoutMs: tuned('run.timeoutMs'),
-    ledger: f.ledger,
-    runner: {
-      findMachine: async (_login, machines) => machines[0],
-      lostCandidates: () => [],
-      presume: async () => 'unknown',
-      sweep: async () => {},
-      launch: async (run) => { launched.push(run); },
-      watch: async (_run, watching = {}) => {
-        await new Promise<void>((resolve) => {
-          if (watching.signal?.aborted) resolve();
-          watching.signal?.addEventListener('abort', () => resolve());
-        });
-      },
-    },
-    logins: memoryLogins({ t1: ACCOUNT }, f.ledger),
-    ...readOnlyEverywhere({ get: (id) => f.ledger.getMachine(id), list: () => f.ledger.listMachines() }),
-    executors: { claude: claudeAdapter },
-    intervalMs: 10,
-    watchIntervalMs: 7,
-    log: () => {},
-  });
-  t.after(() => dispatcher.stop());
-  const queue = () => {
-    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' }, USER);
-    f.ledger.queueTask(task.id, USER);
-    return f.task(task.id);
-  };
-  return { f, dispatcher, launched, queue };
-}
-
-test('a skill scoped to one machine does not restrict task placement is placed on a machine that may', async (t) => {
-  const { f, dispatcher, launched, queue } = setup(t);
-  writeSkill(f, 'deploy', { name: '部署' });
-  holdMachine(f.ledger, testMachine('h2', 'h2.local'), USER);
-  // h1 can run the task, while the skill stays restricted to h2.
-  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['h2'] }, USER);
-  queue();
-  await dispatcher.tick();
-  assert.equal(launched.length, 1);
-  assert.equal(launched[0]!.machine_id, 'h1');
-  assert.deepEqual(JSON.parse(f.run(launched[0]!.id).snapshot_json).round_skills.files, []);
-});
-
-test('a Task after the only machine bound to a skill leaves is not left stalled in the queue', async (t) => {
-  const { f, dispatcher, queue } = setup(t);
-  writeSkill(f, 'deploy', { name: '部署' });
-  holdMachine(f.ledger, testMachine('h2', 'h2.local'), USER);
-  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['h2'] }, USER);
-  const task = queue();
-  // The one machine that may run it is gone and the binding failed closed: the Task still moves,
-  // with a reason of its own, rather than waiting forever for a machine that cannot come back.
-  f.ledger.deleteMachine('h2', USER);
-  assert.deepEqual(f.ledger.skillRegistry()['deploy'], { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null }, '机器没了就停用，不扩成所有机器');
-  await dispatcher.tick();
-  assert.notEqual(f.task(task.id).state, 'queued', '不许永远排队');
-});
-
-test('a disabled skill is left out of a new round', async (t) => {
-  const { f, dispatcher, launched, queue } = setup(t);
-  writeSkill(f, 'deploy', { name: '部署', body: 'PRIVATE_DEPLOY_BODY' });
-  queue();
-  f.ledger.putSkillBinding('deploy', { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
-  await dispatcher.tick();
-  const snapshot = JSON.parse(f.run(launched[0]!.id).snapshot_json);
-  assert.doesNotMatch(snapshot.brief, /PRIVATE_DEPLOY_BODY/);
-  assert.deepEqual(snapshot.round_skills.files, []);
-});
+test('personal skill scope follows committed trees and explicitly granted machines only',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'tycho-skills-'))
+  const store=new Store(join(dir,'test.db'))
+  t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true,maxRetries:3})})
+  const upstream=join(dir,'upstream')
+  const git=(...args:string[])=>command(upstream,args)
+  const publish=async()=>{await git('add','--','personal');await git('commit','-qm','selection')}
+  const skill=join(upstream,'personal','guide')
+  const original='---\nname: 指南\ndescription: 说明\n---\n第一版\n'
+  await mkdir(skill,{recursive:true})
+  await git('init','--template=','-b','main')
+  await writeFile(join(skill,'SKILL.md'),original)
+  await writeFile(join(skill,'asset.bin'),Buffer.from([0,8,255,3]))
+  await writeFile(join(upstream,'SKILL.md'),'out of scope')
+  await git('add','SKILL.md')
+  await publish()
+  await writeFile(join(skill,'SKILL.md'),'unpublished')
+  await writeFile(join(skill,'private.txt'),'not tracked')
+  const registration={action:'register',name:'personal',remote:upstream,subpath:'personal'}
+  await assert.rejects(update(store,{...registration,subpath:'../outside'}))
+  const one=await update(store,registration) as Source
+  assert.equal(one.skills.length,1)
+  assert.equal(one.skills[0].name,'指南')
+  const revision=one.skills[0].revision
+  const grant={source:one.id,slug:'guide',revision,machines:['A']}
+  for(const m of ['A','B'])store.putMachine({id:m,name:'same name'})
+  const deliver=(node:string)=>bundle(store,node,one.id,grant.slug,revision)
+  await assert.rejects(deliver('A'))
+  selectSkills(store,grant)
+  assert.deepEqual(catalog(store,'B'),[])
+  assert.equal(catalog(store,'A').length,1)
+  await assert.rejects(deliver('B'))
+  const pkg=await deliver('A')
+  assert.deepEqual(pkg.files.map(f=>f.name),['SKILL.md','asset.bin'])
+  assert.equal(Buffer.from(pkg.files[0].data,'base64').toString(),original)
+  assert.deepEqual(Buffer.from(pkg.files[1].data,'base64'),Buffer.from([0,8,255,3]))
+  const two=await update(store,registration) as Source
+  assert.throws(()=>selectSkills(store,{...grant,source:two.id}))
+  await writeFile(join(skill,'SKILL.md'),original+'第二版')
+  await publish()
+  assert.deepEqual(await deliver('A'),pkg)
+  const next=await update(store,{id:one.id,action:'refresh',commit:one.commit}) as Source
+  assert.notEqual(next.commit,one.commit)
+  await assert.rejects(deliver('A'))
+  assert.throws(()=>selectSkills(store,grant))
+  await assert.rejects(update(store,{id:one.id,action:'remove',commit:one.commit}))
+  selectSkills(store,{...grant,revision:next.skills[0].revision})
+  await update(store,{id:one.id,action:'remove',commit:next.commit})
+  assert.deepEqual(catalog(store,'A'),[])
+  await git('rev-parse','--verify','HEAD')
+})

@@ -1,8 +1,0 @@
-{
-  "loggedIn": true,
-  "authMethod": "oauth_token",
-  "apiProvider": "firstParty",
-  "analyticsDisabled": false,
-  "projectsDirectory": "C:\\Users\\owner\\.claude\\projects",
-  "configDirectory": "C:\\Users\\owner\\.claude"
-}

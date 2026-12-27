@@ -1,18 +1,14 @@
 {
   "compilerOptions": {
-    "target": "es2024",
-    "module": "nodenext",
-    "moduleResolution": "nodenext",
-    "lib": ["es2024"],
-    "types": ["node"],
+    "target": "ES2024",
+    "module": "NodeNext",
     "strict": true,
-    "resolveJsonModule": true,
-    "noEmit": true,
     "allowImportingTsExtensions": true,
-    "rewriteRelativeImportExtensions": false,
-    "erasableSyntaxOnly": true,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "verbatimModuleSyntax": true
   },
-  "include": ["service", "shared", "adapters", "runner", "node", "channels", "cli", "scripts", "tests/**/*.ts"]
+  "exclude": ["node_modules", "dist"]
 }

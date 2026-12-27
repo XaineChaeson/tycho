@@ -1,5 +1,0 @@
-- id: agent-default-model
-  config:
-    provider: tycho
-    model: fake-model
-    reasoningEffort: high

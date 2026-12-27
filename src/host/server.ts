@@ -1,0 +1,622 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { once } from 'node:events'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import type { Entry, Topic } from '../contracts/api.ts'
+import { Fault, ensure, required, uid } from '../contracts/errors.ts'
+import type { NativeEvent } from '../contracts/native.ts'
+import { MAX_UPLOAD, sizeLimit, TYCHO_PROTOCOL_VERSION, TYCHO_VERSION } from '../contracts/protocol.ts'
+import { Store, type StoredFile } from '../store/store.ts'
+import { AuthManager } from './auth.ts'
+import { desktopBridgeRoute, verifyDesktopRequestHeaders } from './desktop-bridge.ts'
+import { Hub } from './hub.ts'
+import { NodeLinkServer, type NodeVersionMeta } from './node-link.ts'
+import { SseBroker } from './sse.ts'
+
+export type Request = {
+  url: URL
+  method: string
+  req: IncomingMessage
+  res: ServerResponse
+  body: any
+  hub: Hub
+  store: Store
+  login: string
+  data: string
+}
+
+export type Route = (req: Request) => unknown
+
+export type Config = {
+  data: string
+  secret: string
+  nodes: Record<string, string>
+  host?: string
+  port?: number
+  publicUrl?: string
+  trustProxy?: boolean
+  reverseProxyPort?: number
+  maxFailedAttempts?: number
+  rateWindowMs?: number
+  assets?: string
+  routes?: Route[]
+  publicRoute?: Route
+}
+
+const STATIC_ASSETS: Record<string, string> = {
+  'index.html': 'text/html',
+  'app.js': 'text/javascript',
+  'style.css': 'text/css',
+  'app.css': 'text/css',
+  'favicon.svg': 'image/svg+xml',
+  'manifest.webmanifest': 'application/manifest+json',
+  'sw.js': 'text/javascript',
+  'icon-192.png': 'image/png',
+  'icon-512.png': 'image/png',
+}
+
+const DEFAULT_ASSETS_DIR = join(import.meta.dirname, '..', '..', 'dist')
+
+const CSP_HEADER =
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
+
+function detectFileMime(bytes: Buffer, declaredMime: string | undefined): string {
+  const prefix = bytes.subarray(0, 16).toString('hex')
+  if (prefix.startsWith('89504e470d0a1a0a')) return 'image/png'
+  if (prefix.startsWith('ffd8ff')) return 'image/jpeg'
+  if (/^474946383[79]61/.test(prefix)) return 'image/gif'
+  if (/^52494646.{8}57454250/.test(prefix)) return 'image/webp'
+  if (prefix.startsWith('255044462d')) return 'application/pdf'
+  if (declaredMime && ['application/json', 'text/csv', 'text/markdown', 'text/plain'].includes(declaredMime)) {
+    return declaredMime
+  }
+  return 'application/octet-stream'
+}
+
+export async function content(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const parts: Buffer[] = []
+  let length = 0
+  for await (const chunk of req) {
+    length += chunk.length
+    ensure(length <= limit, '内容超出大小限制', 413, 'PAYLOAD_TOO_LARGE')
+    parts.push(chunk)
+  }
+  return Buffer.concat(parts)
+}
+
+export function json(res: ServerResponse, body: unknown): void {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.end(JSON.stringify(body))
+}
+
+function readPagedEntries(store: Store, topicId: string, after: number, before?: number, limit?: number): Entry[] {
+  const conditions = ['topic_id = ?', 'data_json IS NOT NULL', 'seq > ?']
+  const params: Array<string | number> = [topicId, after]
+  if (before !== undefined) {
+    conditions.push('seq < ?')
+    params.push(before)
+  }
+  const sql = `SELECT seq, topic_id, time, data_json FROM events WHERE ${conditions.join(' AND ')} ORDER BY seq DESC LIMIT ?`
+  params.push(limit ?? 200)
+  const rows = store.stmt(sql).all(...params) as Array<{
+    seq: number
+    topic_id: string
+    time: number
+    data_json: string
+  }>
+  return rows.reverse().map((row) => ({
+    ...(JSON.parse(row.data_json) as NativeEvent),
+    seq: Number(row.seq),
+    time: Number(row.time),
+    topic: String(row.topic_id),
+  }))
+}
+
+function parseMigratedPort(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined
+}
+
+function parseMigratedPublicUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveHostConfig(config: Config, store: Store): Config {
+  const tunables = store.getMeta<Record<string, unknown>>('settings', 'tunables')
+  const httpMeta = store.getMeta<Record<string, unknown>>('settings', 'http')
+  const publicUrl =
+    config.publicUrl !== undefined
+      ? config.publicUrl
+      : parseMigratedPublicUrl(tunables?.['http.publicUrl'] ?? httpMeta?.publicUrl)
+  const reverseProxyPort =
+    config.reverseProxyPort !== undefined
+      ? config.reverseProxyPort
+      : parseMigratedPort(tunables?.['http.reverseProxyPort'] ?? httpMeta?.reverseProxyPort)
+  const trustProxy =
+    config.trustProxy !== undefined
+      ? config.trustProxy
+      : reverseProxyPort !== undefined
+        ? true
+        : undefined
+  return {
+    ...config,
+    ...(publicUrl !== undefined ? { publicUrl } : {}),
+    ...(reverseProxyPort !== undefined ? { reverseProxyPort } : {}),
+    ...(trustProxy !== undefined ? { trustProxy } : {}),
+  }
+}
+
+export class Host {
+  config: Config
+  store: Store
+  hub: Hub
+  auth: AuthManager
+  sse = new SseBroker()
+  nodeLink: NodeLinkServer
+  server = createServer((req, res) => void this.http(req, res))
+  proxyServer?: Server
+  proxyUrl?: string
+  onClose: Array<() => void> = []
+  private pulse: NodeJS.Timeout
+
+  constructor(config: Config) {
+    this.store = new Store(join(config.data, 'host.db'))
+    try {
+      this.config = resolveHostConfig(config, this.store)
+      this.auth = new AuthManager(this.config.secret, this.config.nodes, {
+        dataDir: this.config.data,
+        publicUrl: this.config.publicUrl,
+        trustProxy: this.config.trustProxy,
+        maxFailedAttempts: this.config.maxFailedAttempts,
+        rateWindowMs: this.config.rateWindowMs,
+      })
+    } catch (err) {
+      this.store.close()
+      throw err
+    }
+    this.hub = new Hub(this.store)
+    this.nodeLink = new NodeLinkServer(this.auth, this.store, this.hub)
+
+    this.server.on('upgrade', (req, socket, head) => {
+      this.nodeLink.handleUpgrade(req, socket, head)
+    })
+
+    this.pulse = setInterval(() => {
+      this.sse.heartbeat((sessionHash) => this.auth.isSignedIn(this.store, sessionHash))
+      this.nodeLink.pingAll()
+    }, 15_000)
+    this.pulse.unref()
+  }
+
+  get sockets() {
+    return this.nodeLink.sockets
+  }
+
+  get clients() {
+    return this.sse.clients
+  }
+
+  async listen(): Promise<string> {
+    const bindHost = this.config.host?.trim() || '127.0.0.1'
+    this.server.listen(this.config.port ?? 0, bindHost)
+    await once(this.server, 'listening')
+    const addr = this.server.address()
+    ensure(addr && typeof addr !== 'string', '本地监听失败')
+    const displayHost = bindHost === '0.0.0.0' || bindHost === '::' ? '127.0.0.1' : bindHost
+    const baseUrl = `http://${displayHost}:${addr.port}`
+
+    if (this.config.reverseProxyPort !== undefined) {
+      if (this.config.reverseProxyPort !== 0 && this.config.reverseProxyPort === addr.port) {
+        await new Promise<void>((resolve) => this.server.close(() => resolve()))
+        throw new Fault('反向代理入口端口不能与主监听端口相同', 400, 'INVALID_PROXY_PORT')
+      }
+      const proxy = createServer((req, res) => void this.http(req, res))
+      proxy.on('upgrade', (req, socket, head) => {
+        this.nodeLink.handleUpgrade(req, socket, head)
+      })
+      try {
+        proxy.listen(this.config.reverseProxyPort, '127.0.0.1')
+        await once(proxy, 'listening')
+      } catch (err) {
+        proxy.close(() => {})
+        await new Promise<void>((resolve) => this.server.close(() => resolve()))
+        throw err
+      }
+      const pAddr = proxy.address()
+      if (pAddr && typeof pAddr !== 'string') this.proxyUrl = `http://127.0.0.1:${pAddr.port}`
+      this.proxyServer = proxy
+    }
+
+    return baseUrl
+  }
+
+  async close(): Promise<void> {
+    for (const fn of this.onClose.splice(0)) {
+      fn()
+    }
+    clearInterval(this.pulse)
+    this.sse.closeAll()
+    this.nodeLink.closeAll()
+    if (this.proxyServer) {
+      await new Promise<void>((resolve) => this.proxyServer!.close(() => resolve()))
+      this.proxyServer = undefined
+    }
+    await new Promise<void>((resolve) => this.server.close(() => resolve()))
+    this.store.close()
+  }
+
+  private async serveFile(fileId: string, res: ServerResponse, topic?: Topic): Promise<void> {
+    const file = this.store.needFile(fileId)
+    ensure(!topic || topic.project === file.project, '附件不属于当前项目', 403)
+    const bytes = await readFile(join(this.config.data, 'files', file.path))
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+    res.setHeader('Content-Type', 'application/octet-stream')
+    res.end(bytes)
+  }
+
+  private async parseJsonBody(req: IncomingMessage): Promise<any> {
+    const bytes = await content(req, 2 * 1024 * 1024)
+    try {
+      const value = JSON.parse(bytes.toString() || '{}')
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return value
+      }
+    } catch {
+      // handled below
+    }
+    throw new Fault('请求格式不正确', 400, 'INVALID_JSON')
+  }
+
+  private enrichedState() {
+    const state = this.hub.state()
+    return {
+      ...state,
+      nodes: state.nodes.map((node) => {
+        const meta = this.store.getMeta<NodeVersionMeta>('node-version', node.id)
+        return meta
+          ? {
+              ...node,
+              version: meta.version,
+              protocolVersion: meta.protocolVersion,
+              versionMismatch: meta.versionMismatch,
+            }
+          : node
+      }),
+    }
+  }
+
+  private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const { config, hub, store } = this
+    let writing = false
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', CSP_HEADER)
+
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const path = url.pathname
+      const method = req.method || 'GET'
+
+      // Allow auth/login, admissions, and maintenance during draining/paused so admins are never locked out.
+      const maintenanceBypass =
+        path === '/api/maintenance' ||
+        path === '/api/logout' ||
+        path === '/api/login' ||
+        path === '/api/admissions' ||
+        path === '/api/admissions/claim' ||
+        path === '/link/send'
+      if (method === 'POST' && !maintenanceBypass) {
+        ensure(!hub.paused, '系统正在维护', 503, 'MAINTENANCE_PAUSED')
+        writing = true
+        hub.activeWrites++
+      }
+
+      const param = (key: string) => required(url.searchParams.get(key), key)
+      const assetName = path === '/' ? 'index.html' : path.slice(1)
+      if (method === 'GET' && Object.hasOwn(STATIC_ASSETS, assetName)) {
+        const bytes = await readFile(join(config.assets ?? DEFAULT_ASSETS_DIR, assetName))
+        res.setHeader('Content-Type', `${STATIC_ASSETS[assetName]}; charset=utf-8`)
+        res.end(bytes)
+        return
+      }
+
+      if (method === 'GET' && path === '/api/health') {
+        return json(res, {
+          ok: true,
+          version: TYCHO_VERSION,
+          protocolVersion: TYCHO_PROTOCOL_VERSION,
+          maintenance: hub.maintenanceState,
+          nodes: hub.live.size,
+        })
+      }
+
+      // One-time login link redirect (GET /login?token=...) for `tycho open` / WeCom `登录`
+      if (method === 'GET' && path === '/login') {
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`login:${ip}`)
+        try {
+          const redeemed = this.auth.redeemLoginToken(store, url.searchParams.get('token'))
+          this.auth.clearFailures(`login:${ip}`)
+          const session = this.auth.createSession(store, req.headers['user-agent'], {
+            remember: redeemed.remember,
+            req,
+            ip,
+          })
+          res.setHeader('Set-Cookie', session.cookie)
+          res.writeHead(302, { Location: '/' }).end()
+          return
+        } catch (err) {
+          this.auth.recordFailure(`login:${ip}`)
+          throw err
+        }
+      }
+
+      const login = this.auth.parseSessionHash(req)
+      const request: Request = {
+        url,
+        req,
+        res,
+        method,
+        body: undefined,
+        hub,
+        store,
+        login,
+        data: config.data,
+      }
+
+      if (config.publicRoute) {
+        const result = await config.publicRoute(request)
+        if (res.headersSent) return
+        if (result !== undefined) return json(res, result)
+      }
+
+      if (path === '/link' && method === 'GET') {
+        res.statusCode = 426
+        res.setHeader('Upgrade', 'websocket')
+        return json(res, { error: '需要 WebSocket 升级，或改用 /link/stream', code: 'UPGRADE_REQUIRED' })
+      }
+      if (path === '/link/stream' && method === 'GET') {
+        this.nodeLink.handleHttpStream(req, res)
+        return
+      }
+      if (path === '/link/send' && method === 'POST') {
+        const bytes = await content(req, sizeLimit)
+        this.nodeLink.handleHttpSend(req, res, bytes)
+        return
+      }
+
+      if (path === '/node/file' && method === 'GET') {
+        const topic = store.needTopic(param('topic'))
+        ensure(this.auth.identifyNode(req, store) === topic.node, '没有该话题的附件访问权', 403)
+        await this.serveFile(param('id'), res, topic)
+        return
+      }
+
+      // Public 6-digit admission creation & claim (origin-checked, rate-limited; usable by browser & CLI)
+      if (method === 'POST' && (path === '/api/admissions' || path === '/api/admissions/claim')) {
+        this.auth.verifyOrigin(req)
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`admit:${ip}`)
+        const body = await this.parseJsonBody(req)
+        if (path === '/api/admissions') {
+          this.auth.recordFailure(`admit:${ip}`)
+          const created = this.auth.createAdmission(store, {
+            kind: body.kind,
+            device: body.device ?? req.headers['user-agent'],
+            ip,
+            nodeId: body.nodeId,
+            nodeName: body.nodeName,
+            remember: body.remember,
+          })
+          hub.changed()
+          return json(res, { id: created.id, code: created.code, kind: created.kind, expiresAt: created.expiresAt })
+        }
+        try {
+          const claimed = this.auth.claimAdmission(store, { id: body.id, code: body.code, req })
+          if (claimed.state === 'claimed' && claimed.kind === 'browser') {
+            this.auth.clearFailures(`admit:${ip}`)
+            res.setHeader('Set-Cookie', claimed.cookie)
+            return json(res, { ok: true, state: 'claimed', kind: 'browser', expiresAt: claimed.expiresAt, remember: claimed.remember })
+          }
+          if (claimed.state === 'claimed') this.auth.clearFailures(`admit:${ip}`)
+          return json(res, claimed)
+        } catch (err) {
+          this.auth.recordFailure(`admit:${ip}`)
+          throw err
+        }
+      }
+
+      ensure(method === 'GET' || (method === 'POST' && req.headers['x-tycho'] === '1'), '请求来源无效', 403)
+      this.auth.verifyOrigin(req)
+
+      const isPost = method === 'POST'
+      if (isPost && path === '/api/login') {
+        const ip = this.auth.clientIp(req)
+        this.auth.checkRateLimit(`login:${ip}`)
+        const body = await this.parseJsonBody(req)
+        try {
+          let remember = Boolean(body.remember)
+          if (typeof body.token === 'string' && body.token) {
+            const redeemed = this.auth.redeemLoginToken(store, body.token)
+            remember = body.remember !== undefined ? Boolean(body.remember) : redeemed.remember
+          } else if (typeof body.passphrase === 'string' && body.passphrase) {
+            ensure(await this.auth.verifyPassphrase(body.passphrase), '口令不正确', 401, 'INVALID_CREDENTIALS')
+          } else {
+            this.auth.verifyConsoleSecret(body.secret)
+          }
+          this.auth.clearFailures(`login:${ip}`)
+          const session = this.auth.createSession(store, req.headers['user-agent'], { remember, req, ip })
+          res.setHeader('Set-Cookie', session.cookie)
+          return json(res, { ok: true, expiresAt: session.expiresAt, remember: session.remember })
+        } catch (err) {
+          this.auth.recordFailure(`login:${ip}`)
+          throw err
+        }
+      }
+
+      ensure(this.auth.isSignedIn(store, login), '请连接控制台', 401, 'UNAUTHENTICATED')
+
+      if (isPost && path === '/api/logout') {
+        const cookie = this.auth.destroySession(store, login, req)
+        this.sse.disconnectSession(login)
+        res.setHeader('Set-Cookie', cookie)
+        return json(res, { ok: true })
+      }
+
+      if (isPost && path === '/api/login/token') {
+        const body = await this.parseJsonBody(req)
+        const minted = this.auth.createLoginToken(store, {
+          ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+          remember: Boolean(body.remember),
+          label: typeof body.label === 'string' ? body.label : undefined,
+        })
+        const base = config.publicUrl?.replace(/\/+$/, '') || `http://${req.headers.host || '127.0.0.1'}`
+        return json(res, { ...minted, url: `${base}/login?token=${minted.token}` })
+      }
+
+      if (path === '/api/auth/passphrase') {
+        if (!isPost) return json(res, this.auth.getPassphraseStatus())
+        const body = await this.parseJsonBody(req)
+        if (body.clear === true) return json(res, await this.auth.clearPassphrase())
+        return json(res, await this.auth.setPassphrase(body.passphrase))
+      }
+
+      if (path === '/api/auth/sessions' && !isPost) {
+        return json(res, { sessions: this.auth.listSessions(store, login) })
+      }
+
+      if (path === '/api/admissions' && !isPost) {
+        return json(res, { items: this.auth.listAdmissions(store) })
+      }
+
+      if (isPost && path === '/api/admissions/decide') {
+        const body = await this.parseJsonBody(req)
+        const decided = this.auth.decideAdmission(store, {
+          id: body.id,
+          code: body.code,
+          decision: body.decision,
+          remember: body.remember,
+          nodeId: body.nodeId,
+        })
+        hub.changed()
+        return json(res, decided)
+      }
+
+      if (isPost && path === '/api/upload') {
+        const projectId = store.needProject(param('project')).id
+        const bytes = await content(req, MAX_UPLOAD)
+        const folder = join(config.data, 'files')
+        await mkdir(folder, { recursive: true, mode: 0o700 })
+        const file: StoredFile = {
+          path: uid(),
+          project: projectId,
+          name: basename(param('name')).slice(0, 210),
+          size: bytes.length,
+          mime: detectFileMime(bytes, req.headers['content-type']),
+        }
+        await writeFile(join(folder, file.path), bytes, { mode: 0o600, flag: 'wx' })
+        return json(res, store.putFile(file))
+      }
+
+      if (!isPost && path === '/api/file') {
+        await this.serveFile(param('id'), res)
+        return
+      }
+
+      const after = Number(req.headers['last-event-id'] || url.searchParams.get('after') || 0)
+      if (!isPost && path === '/api/stream') {
+        this.sse.stream(res, login, after, hub)
+        return
+      }
+      if (!isPost && path === '/api/state') {
+        return json(res, this.enrichedState())
+      }
+      if (!isPost && path === '/api/entries') {
+        const topicId = param('topic')
+        const beforeRaw = url.searchParams.get('before')
+        const limitRaw = url.searchParams.get('limit')
+        if (beforeRaw !== null || limitRaw !== null) {
+          const before = beforeRaw !== null ? Number(beforeRaw) : undefined
+          const limit = limitRaw !== null ? Number(limitRaw) : undefined
+          if (before !== undefined) ensure(Number.isSafeInteger(before) && before > 0, 'before 参数无效')
+          if (limit !== undefined) ensure(Number.isSafeInteger(limit) && limit > 0, 'limit 参数无效')
+          const clamped = limit !== undefined ? Math.min(limit, 1000) : 200
+          return json(res, readPagedEntries(store, topicId, after, before, clamped))
+        }
+        return json(
+          res,
+          hub.read(after, topicId).flatMap((item) => (item.type === 'entry' ? [item.entry] : [])),
+        )
+      }
+
+      if (isPost) {
+        const body = (request.body = await this.parseJsonBody(req))
+        if (path === '/api/project') return json(res, store.write(() => hub.project(body)))
+        if (path === '/api/topic') return json(res, store.write(() => hub.topic(body)))
+        if (path === '/api/observe') return json(res, { observing: hub.observe(required(body.topic)) })
+        if (path === '/api/send') {
+          const desktopOrigin = verifyDesktopRequestHeaders(store, req, path)
+          const sent = hub.send(body)
+          return json(
+            res,
+            desktopOrigin
+              ? {
+                  ...sent,
+                  desktopOrigin: {
+                    installId: desktopOrigin.installId,
+                    name: desktopOrigin.name,
+                    machineUid: desktopOrigin.machineUid,
+                    thisMachine: true,
+                  },
+                }
+              : sent,
+          )
+        }
+        if (path === '/api/respond') {
+          await hub.answer(required(body.topic), required(body.request), body.choice, body.value)
+          return json(res, { ok: true })
+        }
+        if (path === '/api/cancel') {
+          store.write(() => {
+            const topic = store.needTopic(required(body.topic))
+            ensure(hub.live.has(topic.node), '执行节点离线，无法取消', 409)
+            hub.command(topic, { op: 'cancel' })
+          })
+          return json(res, { ok: true })
+        }
+      }
+
+      const desktopReply = await desktopBridgeRoute(request)
+      if (res.headersSent) return
+      if (desktopReply !== undefined) return json(res, desktopReply)
+
+      for (const route of config.routes ?? []) {
+        const reply = await route(request)
+        if (res.headersSent) return
+        if (reply !== undefined) return json(res, reply)
+      }
+
+      throw new Fault('找不到此功能', 404, 'NOT_FOUND')
+    } catch (err) {
+      if (res.headersSent) {
+        res.end()
+        return
+      }
+      res.statusCode = err instanceof Fault ? err.status : 500
+      json(res, {
+        error: err instanceof Fault ? err.message : '请求处理失败',
+        ...(err instanceof Fault && err.code ? { code: err.code } : {}),
+      })
+    } finally {
+      if (writing) hub.activeWrites--
+    }
+  }
+}

@@ -1,12 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for Tycho desktop launcher and shell",
+  "description": "Local launcher capabilities for Tycho 3.0 desktop shell",
   "windows": ["main"],
+  "local": true,
   "permissions": [
     "core:default",
     "notification:default",
     "opener:default",
-    "global-shortcut:default"
+    "global-shortcut:default",
+    "allow-get-config",
+    "allow-get-local-runtime-summary",
+    "allow-start-local-host",
+    "allow-connect-server",
+    "allow-remove-recent-url"
   ]
 }

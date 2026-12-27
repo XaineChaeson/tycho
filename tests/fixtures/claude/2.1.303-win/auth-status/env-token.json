@@ -1,8 +1,0 @@
-{
-  "loggedIn": true,
-  "authMethod": "oauth_token",
-  "apiProvider": "firstParty",
-  "analyticsDisabled": false,
-  "projectsDirectory": "C:\\Users\\owner\\AppData\\Local\\Temp\\cc-isolated\\projects",
-  "configDirectory": "C:\\Users\\owner\\AppData\\Local\\Temp\\cc-isolated"
-}

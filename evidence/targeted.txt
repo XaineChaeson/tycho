@@ -1,0 +1,18 @@
+✔ native turn → browser stream, same-directory parallel submission and continuation (609.9824ms)
+✔ approval choices and questionnaire replies stay bound to the native request (1.0628ms)
+✔ real app-server: resume, observe, enqueue into the original writer, confirm once, and resume after release (2554.6914ms)
+✔ idle writer → explicit native start → no implicit override → resume after release (2098.3001ms)
+✔ browser: isolate projects, answer native questions, queue and fold on native end (32568.896ms)
+✔ desktop: installable asset set, file gestures, shortcuts, re-observe and no cached work offline (18728.229ms)
+✔ HTTP → machine → native, independent conversations, reconnect-safe deliveries (1162.3156ms)
+✔ Only current verified profiles merge. Labels are never proof of identity (36.8396ms)
+✔ Central preferences follow a verified profile, retain explicit location and count terminal usage once (3.3791ms)
+✔ external stdio calls scoped work tools and revocation takes effect (1122.5112ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 33579.8629

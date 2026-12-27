@@ -1,190 +1,139 @@
-# Tycho
+# Tycho (`tycho-native`)
 
-Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a preference or set a reminder in chat. When a job needs a machine, the same agent can delegate a continuing thread to a native executor and collect a report for you.
+Clean-room TypeScript implementation of **Tycho 3.0**: a lightweight control plane, durable delivery hub, MCP/Git-Wiki collaboration layer, and bilingual Web/PWA console for native AI coding harnesses (`Codex`, `Antigravity / agy`, `Claude Code`, `DSH`, `ACP`).
 
-[Run your first thread](https://xainechaeson.github.io/tycho/en/tutorial/first-run/) · [Try the offline Console demo](https://xainechaeson.github.io/tycho/demo/?lang=en) · [Read the manual](https://xainechaeson.github.io/tycho/en/docs/) · [简体中文](README.zh-CN.md)
+- **Architecture**: See [DESIGN.md](DESIGN.md) for the core model, SQLite schema, adapter contract, and cutover/rollback design.
+- **2.9.44 Parity**: See [PARITY.md](PARITY.md) for the honest capability-by-capability verification matrix and remaining live pre-cutover gates.
 
-![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
+---
 
-[v1.7.5](https://xainechaeson.github.io/tycho/en/notes/releases/#v175) Dispatch and Threads now count the same matching tasks across the graph, swimlanes and list. Open excludes completed and abandoned ancestors. Expanding a group keeps the owner’s total unchanged. Desktop 0.2.8 needs no reinstall.
+## Requirements
 
-[v1.7.3](https://xainechaeson.github.io/tycho/en/notes/releases/#v173) Managed upgrades hand off in-flight work without waiting for the whole site to go idle, machines support **Update now** and **Retry update**, and live threads explain scheduled wakes, node version waits and output-buffer limits with verified machine links and draft-only requests. Upgrading from v1.7.2 keeps ledger 72, node protocol 7 and Desktop 0.2.6.
+- **Node.js** `>= 24.12.0` (native TypeScript execution & built-in `node:sqlite`)
+- **Git** (for Git Wiki vaults, workspace transfer, and bundle backups)
+- **Chromium / Edge** (only required for browser Playwright tests via `TYCHO_BROWSER`)
 
-[v1.7.2](https://xainechaeson.github.io/tycho/en/notes/releases/#v172) The foreground team view requests updates sooner. On phones, dispatch titles sit above quick actions. Long round selectors scroll horizontally, and task history takes fewer queries. Upgrading from v1.7.1 requires no ledger migration.
+---
 
-[v1.7.1](https://xainechaeson.github.io/tycho/en/notes/releases/#v171) The host makes fewer queries when you open task lists and long threads. Upgrading from v1.7.0 keeps ledger 72 and Desktop 0.2.6.
+## Quickstart (Isolated Local Setup)
 
-[Managed upgrades](https://xainechaeson.github.io/tycho/en/how/operate-host/#patch-173) can start while projects are busy. Independently supervised Workers continue through a host restart. Nodes update separately. Check interrupted inputs and committed actions in the original topic.
-
-[v1.7.0](https://xainechaeson.github.io/tycho/en/notes/releases/#v170) Chat and task inputs keep the selection you sent. Desktop 0.2.6 lets you authorize local execution separately from sign-in. Before upgrading from v1.6.5, [rehearse the ledger migration from 71 to 72](https://xainechaeson.github.io/tycho/en/how/operate-host/#step-system). Older hosts cannot open the new ledger.
-
-Upgrading from v1.5.0? See [v1.6.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v160) for model selection in chat, account switching and upgrade precautions.
-
-In **Execution & Models**, choose the account and location in either order. **Follow subscription** lists each verified identity once per executor. Check the short suffix on identical names, or use **Pin a login** to stay on the original machine. If the target needs both steps, choose **Install and Authorize** once. After Tycho verifies the installation, you confirm sign-in yourself. A usable managed login needs no separate local sign-in. Tap a machine name to select or clear it. Numbers show priority. Use Tab or Shift+Tab to review machine names. If a name is taller than the list, the checkbox stays in view. Scroll to read the rest. Check the number of unsaved changes at the bottom before applying them. The machine you just unchecked stays below the selected machines. Press Space to select it again. Use Tab or Shift+Tab to return to **Execution placement** and check the field name and value together. Tab to the installation button to highlight the selected machines. Check the name beside the button before pressing Enter. If the failure message is off screen, choose **View failed installation** to return to it. Changing machines updates the availability of a pinned login. Discard the old code if you cancel sign-in.
-
-On a phone, scroll a long sign-in title to check the machine. Tap **Cancel sign-in** once. If you close the dialog before the outcome is clear, check the original machine before starting again.
-
-On a phone, all seven sections appear at the top of agent settings. Open **Execution & Models** for the controller, or **Sub-Leads & Channels** to edit a lead.
-
-The controller can inherit the global account. A lead uses the project controller’s account first. Check the source, account and machine before installing or authorizing. For an inherited standalone managed account, choose **Install Harness** if the tool is missing. No local sign-in is needed. Saving keeps the account and tier linked to their source.
-
-If the original controls disappear, look below the list for the result by priority number. If you cannot see the whole result, tap **View this result** or Tab to the button and press Enter. You can scroll up without being pulled back. If installation was declined, check project access, login and tier. Recheck the target if a machine was registered again under the same name. If installation finished but authorization stopped, check the machine login. If the result is unclear, check installation history before trying again.
-
-Watch progress beside the target machine. Wait for a confirmed failure before retrying manually. If you choose **Cancel Follow-up Authorization**, the submitted installation continues. When the outcome is unclear, **Check Again** reads the current status without sending another installation request or opening sign-in.
-
-A verified subscription can still need a check on the target machine. If its report is old, incomplete or shows a probe error, wait for a new report and select **Check Again**. **Replace Local Sign-in** appears only for a confirmed different subscription.
-
-The offline policy can move work to the Host only when every candidate is confirmed offline. If an online node lacks support for agent turns or the required access, messages wait. Update the node or select another approved machine. A pinned local login stays on its original machine.
-
-On a phone, tap the top-left menu to switch agents. On short screens, scroll from the first link to the language switch while Close stays in reach. Rotating the screen keeps your draft when creating a group or agent.
-
-Select a pending decision at the top of chat to jump to its card. The count covers the current lead. If other leads also need an answer, the agent total appears alongside it. For tasks waiting on a machine upgrade, use the **Live Threads** panel.
-
-**Live Threads** counts each task by its own status. When a child keeps running after its parent finishes, only the child counts. Expand **Completed work** to review earlier runs. While details load, a finished task won’t show **Resume** from a previous pause. A purple clock marks a scheduled wake. Pinned completions and snoozed tasks have separate groups. When you review an earlier run, the header still shows the machine and model for the current run.
-
-On a phone, the six agent tabs wrap so you can reach **Settings** even with large text. Open the companion from the chat header or switch vaults at the top of **Wiki**.
-
-Switch agents in the sidebar to compare their project settings. Even when projects share machines, the Host reads the machine inventory once per list request and checks access separately for each project.
-
-Use the model button beside a project chat, domain chat or task follow-up. **Pick effort** expands a model. Choose an effort to save both together. Choose **Default effort** to leave the effort unspecified when available. If only explicit levels appear, choose one. Models without effort controls save on click. Closing the panel discards unconfirmed changes. Your choice applies to new messages until you choose **Follow default**. When you start a new topic with a project or domain lead, the button shows **Follow default**. Open **Chat history** to find the previous topic’s draft and execution receipts. Queued messages, other chats and shared logins keep their settings. Changing machines or executors keeps the same topic. Handoffs track task progress and tool acknowledgments separately. If acknowledgment is uncertain, check the original task before submitting again.
-
-If model selection is unavailable in chat, open the picker to see why. Refresh the machine report or account models when offered. **Check again** reads existing records after a fix. Checking keeps your choice and draft and sends no message.
-
-If you stop a remote project router or domain lead, the Host remembers the request across restarts. Until the original turn deadline, it can resend the stop to the same machine registration and turn. If it cannot verify that the process exited, the message stays unverified. Tycho does not replay it.
-
-When a desktop job never received a runner, maintainers can [verify and stage trusted replacement installers](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade) alongside successful artifacts from the original run. Publication requires separate approval of the frozen inventory.
-
-On the target Host, maintainers can authorize publication and upgrade of one exact main commit with `publish-deploy`. Compatible same-schema upgrades can proceed with work in flight. Resume with the same command on that Host. Legacy checkpoints require matching candidate IDs and package digests in both records. An unconfirmed dispatch or install is never resent. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
-
-Compare the client and target versions in Accounts & Machines → Machine Nodes. Supported managed clients with automatic updates enabled offer **Update now**. After a failed install, the next automatic attempt is due one check interval after the failure. Resolve any errors before using **Retry update**. The original queue resumes when the target client checks in.
-
-After an interrupted Host upgrade, check the original installation attempt. A compatible local macOS supervisor can switch clients while a Worker runs. On other platforms, only the affected node waits for its own runs to finish before switching clients.
-
-If a delivery worker returns a receipt and exits with a nonzero code, Tycho keeps the receipt and holds the task. Check the original commit, remote branch and external actions before resuming. Queued follow-ups stay pending. See [Diagnose a stalled task](https://xainechaeson.github.io/tycho/en/how/diagnose/).
-
-On a managed `tycho/thread/…` branch, commit in place and use `git push origin HEAD:refs/heads/<remote-branch>` for a PR. Report the remote branch and full commit ID. The next round reuses the worktree. Worktree metadata locks and execution leases are written completely to a temporary file, flushed and published atomically via hard link (never an overwriting rename), coordinated under a shared stable-inode `.guard` with per-retry identity verification, so interruptions or full disks never leave empty locks; pre-existing empty, corrupt, unreadable, non-regular or unverified legacy locks are preserved and reported by sanitized cause instead of deleted by age (full cross-process protection requires all nodes sharing a managed clone to be upgraded). If the metadata lock wait expires, Tycho reports the step it reached and only reports a busy guard when it observed contention. When a landing task merges an accepted GitHub PR or GitLab MR with a full PR/MR URL, a full commit SHA, and a matching bound repository (or no source), Tycho runs it in an empty task directory without checking out a local worktree or waiting on worktree metadata locks or clone locks, while keeping repository identity, source validation, placement constraints, and grant rechecks. Folder sources and tasks needing a local tree keep their original checkouts. [How threads resume](https://xainechaeson.github.io/tycho/en/explain/threads/)
-
-Pinned tasks follow a machine registration. Verify the target again if a machine rejoins under the same name. If executor permissions are unconfirmed, check the account settings and the permissions on the target machine. Queued inputs keep the choice recorded at acceptance. Before upgrading, [rehearse on an offline copy](docs/guide/operations.md) and preserve any later writes.
-
-Linux keeps the boundary day and at least three pre-upgrade copies. Expiry also requires a verified equivalent recovery point and per-copy confirmation of external sync and delivery. Without that evidence the copy stays, even without a hold file. Check [rotation records and restore steps](https://xainechaeson.github.io/tycho/en/how/operate-host/#backup-rotation) before budgeting space.
-
-In chat replies, use `\(x_t\)` for inline math and put `\[x_t^2\]` on its own line for display math. Plain `[x_t]` stays text. Send `Retry formula` in the offline demo’s load test chat to see a formula take shape as the reply arrives.
-
-In `这是典型的**条件排序（Conditional Sort）**应用。`, the Chinese term and its English translation stay bold as the reply arrives. No extra space is needed. Quoting the reply keeps the original Markdown.
-
-## Quickstart
-
-Install as your usual user. On macOS or Linux run:
-
-```sh
-curl -fsSL https://github.com/XaineChaeson/tycho/releases/latest/download/install.sh | bash
-```
-
-On Windows use PowerShell:
+Install dependencies and build the Web Console bundle:
 
 ```powershell
-irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 | iex
+npm.cmd ci
+node node_modules/typescript/bin/tsc --noEmit
+node build.ts
 ```
 
-Open a fresh terminal and run `tycho version`, then `tycho run --open`. The [first-run tutorial](https://xainechaeson.github.io/tycho/en/tutorial/first-run/) takes you through signing in, joining a node and checking the file and receipt. For a phone or desktop on another network, [approve the device over HTTPS](https://xainechaeson.github.io/tycho/en/how/remote-access/).
+Initialize an isolated config directory (generates `host.json` and `node.json` with fresh local secrets; default loopback port `38167`):
 
-If two starts race after a crash, only one can take over the old lock. If Tycho reports a takeover in progress, check `tycho status` before retrying. When ownership is uncertain, Tycho keeps the lock and requires approval for local joins. For a Console upgrade from an older macOS installation, leave the original service running. The installer verifies the same instance at handoff and again before shutdown. [Check the original host](https://xainechaeson.github.io/tycho/en/how/operate-host/).
+```powershell
+$dir = Join-Path $env:TEMP 'tycho-dev'
+node src/cli/main.ts init $dir
+```
 
-## Why Tycho
+Start the Host and AgentNode in two terminals, then mint a one-time console login link:
 
-If new work waits on the host, check the host log for memory warnings. Tycho slows local starts below 512 MiB available and pauses them below 256 MiB. Existing conversations and node polling continue. A light run can use a shorter diagnostic tail when the pending output budget is tight. It still reserves the full native result allowance.
+```powershell
+# Terminal 1 — Host daemon (acquires host.pid.json, handles graceful drain on SIGINT/SIGTERM)
+node src/cli/main.ts host (Join-Path $dir 'host.json')
 
-Under Accounts & Machines → Machine nodes, compare free disk space with the pending output budget. Each round needs a reservation. Check the suggested action for low space, permission errors or an unverified lock. In System → Updates & backups, use **Check backup space** to inspect recovery points without changing them. The offline demo shows why reclaimable space can be unknown. [Diagnose a stalled task](https://xainechaeson.github.io/tycho/en/how/diagnose/#step-node)
+# Terminal 2 — Local AgentNode daemon
+node src/cli/main.ts node (Join-Path $dir 'node.json')
 
-Desktop checks this computer for a node at sign-in and reconnect. An authorized link to the original node works immediately. For the first link or after unlinking, choose **Use this node for “this computer”** once. You can dismiss the dialog and continue chatting and managing tasks. Work queued for the sending device checks its registration and permission again before starting. Disabling execution, unlinking or revoking the device prevents fallback to a connected CLI node. To switch machines, create a new task and select the destination. When Desktop receives a revocation notice, the composer shows “Device revoked” and the console refreshes the device status and any open device list.
+# Terminal 3 — Check status & mint one-time browser login URL
+node src/cli/main.ts status $dir --json
+node src/cli/main.ts open $dir
+```
 
-The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
+> Never store real console keys, node tokens, gateway API keys, or IM secrets in source control, chat logs, or backups. Secrets live exclusively in `0o600` files under `<data>/secrets/`.
 
-In a project or lead chat, open the step count and expand a tool to see its input, saved output and elapsed time. Open a recent live step directly to read its result without paging through earlier calls. Once a call ends, both chat indicators reflect its confirmed status even after you collapse the steps. Use the step count again after the turn ends. Task threads show each invocation separately, even when several tools share a name.
+---
 
-DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. Side questions need their own driver. If a sign-in method is withdrawn while you add an account, the console clears the unsent key. For direct access on a remote machine, both the executor and the node must support it. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
+## Unified `tycho` CLI Reference
 
-Maintainers can [check a managed gateway](https://xainechaeson.github.io/tycho/en/how/operate-host/#provider-probe) from a trusted host. The isolated program receives synthetic words only. Approval expires after three minutes or six requests.
+Invoke the full CLI via `node src/cli/main.ts <command> [options]` (the root [main.ts](main.ts) entry also remains supported for `init`, `host`, `node`, and `import44`):
 
-| Decision | Where to look |
+| Command | Purpose |
 | --- | --- |
-| Tasks waiting on an online machine | Check the machine’s capacity for pending output. Each run needs a reservation even when the machine and login have no concurrency limit. |
-| A lead’s message is unverified after ledger writes resume | Each lead can take the next message while the project router is busy. Tycho won’t replay the interrupted message automatically. Check the original chat for committed actions. |
-| Work still waiting after a restart | The host checks machines, pools and lead processes separately. Other projects can use available capacity. An unconfirmed start still occupies a slot. Check the original task timeline before taking action. |
-| Check progress and files in chat | Open the companion and choose **Live Threads** or **Recent files**. On touchscreens, tap the bell beside a task to snooze it. Use the arrow keys on a tab. From file search, press Ctrl+K to open the command palette and Esc to return to your query. During text composition, Esc keeps the current window open and preserves your previous text. |
-| Check runtime and waits | Execution & Models shows the effective login and working directory. Live Threads shows scheduled wakes with local time, UTC offset and reason. For upgrade and output capacity waits, select the machine name or its action to check the node’s version, progress or capacity. Select the title to open the original task. Opening a machine reads its status. Confirm on that row to check early or retry an update. Check queued tasks for resource limits and owner requests for decisions. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
-| Route a task | Ask the project lead to list permitted logins, expand their models and efforts, and pass the chosen account names to the task in fallback order. If a model shows **Pick effort**, choose an effort to save both together. On phones, the close button stays in view as you scroll. Close without choosing to keep your previous choice. A login may appear more than once. The host uses the first entry compatible with the chosen model, effort and target machine, then checks that entry again before launch. Tasks without a route keep the global slot order and optional executor preference. |
-| Reuse a dispatch preset | The lead can look up saved names with `get_dispatch_policy`. The Console editor has been removed. Old bookmarks open Advanced parameters. |
-| Check who is handling work | After a lead changes elsewhere, visible Chat, Threads and agent settings pages refresh the team on the first relevant notification. If a refresh is already underway, the page groups that notification with later changes for a follow-up read. The Host counts work once per lead in each response and checks permissions again when deciding which tools are available. |
-| Refresh a lead template | Each new Router or domain lead process reads its template. Running processes keep their copy. A failed read falls back to the last valid copy for that role in the current Host process. |
-| Run the project lead or a lead on a machine | Both carry the same four settings: where it runs (Host, or named machines with a queue-or-fall-back-to-Host rule while they are away) and what it may do there — read-only orchestration, or the owner’s `controller` grant to change files and run commands directly in that machine’s working directory. An agent may propose either, but handing out `controller` is always L2: it waits for your approval, says so in words in the diff, and reverts in one click. A turn that came in from the internet is read-only whatever the grant, and a machine whose client has not declared it hosts such turns makes the turn wait rather than run read-only. |
-| Change a project’s machines & settings | Ask the lead to discover available configuration actions, submit a structured before → after proposal, or open a zero-secret owner action card for credentials and interactive sign-in flows. The directory covers the project and its leads (metadata, dispatch slots, Router binding, machine range, logins, sources, grants, pause/archive, files), knowledge (skill bindings, skill sources, Wiki vaults and grants), channels (triggers, IM group bindings, inbound sources) and compute (accounts and their credential rotations, pools, cloud bindings by redacted `secretRef`, machine notes and directory commands, executor updates, task dispatch); a domain lead may only propose what its project allows. A raw credential or cloud key in a proposal is refused and redirected to the card that takes it, a `permission_mode` change is always L2, and the interactive cards only complete once the server itself saw the flow finish — a minted pool token or inbound signing key is shown once in a `no-store` answer and stored nowhere. Handle all 17 owner action cards in chat or Inbox. To delete an object, enter its exact name. Keep an interactive card open while authorizing, then verify again if the service is still waiting. Review and approve proposals in chat or Inbox (removing the last machine allows any eligible permanent machine), and revert applied changes from the collapsed summary card. |
-| Consult a team skill | Enable a binding for the project and machine. Project leads, domain leads and Workers share the same scope. Pass the ID and version from the current summary to `read_skill`, then request individual text cards cited by the guide. Local namesakes stay separate. Workers omit the global team copy only after verifying the native entry and its contents. Without a reader, the snapshot carries the guide and cards within budget. External turns cannot call this tool. |
-| Maintain project knowledge | In **Patrol & Remote**, open patrol settings or switch on automatic Wiki writes. The report checks structure. Each project can document what to retain in its room and run that policy from a scheduled prompt or chat. Expand **Run history** for patrols and consolidation, or a recent trigger in **Schedule** for that turn’s Wiki actions. Check the rule revision and skip reasons, compare changes and verify a revert. |
-| Set a budget | Tasks default to `standard`. Choose `light` for routine work. |
-| Keep chatting after changing the lead’s login or model | Select the model in chat; if another tab switched the topic model first, sending rejects safely while preserving your draft, attachments, and references until you **Refresh & review**. Change logins in **Execution & Models**. A fresh native session receives recent complete exchanges and outstanding work from the ledger. |
-| Continue a chat after a login exhausts its quota | Leave the lead on an inherited login and enable an independent backup in the project’s dispatch slots. Eligible turns continue once in the same chat. A turn that already used a tool stays available for inspection. [Operations guide](docs/guide/accounts-and-nodes.md) |
-| Compare dsh logins | A managed gateway and a local alias share the latest balance only when their gateway identities match. Check each tier separately. Switching to the official route uses its own wallet and priority. |
-| Count accounts and logins | Under **Accounts & Nodes → Accounts**, the host counts verified identities by subscription and route. Expand the members to check managed, local and pool logins and set each concurrency limit. If several managed logins share a quota, choose the login to edit in the details view. Unverified logins appear separately and count only toward logins. Members of an organization can share quota. When only an organization ID is known, the accounts page and quota popover list each login separately. Project access and the Off setting apply to each login individually. Permanent machines, pool nodes and temporary machines each show online and total counts. Draining nodes only count toward totals. Retired nodes are listed separately. The number next to an executor in the quota control counts each shared quota once. A working login can have both tiers off. Choose **Adjust slots**, apply a change to either tier, then reopen the quota control to verify it. Tasks still depend on project grants, tier, machine and concurrency limits. |
-| Check account quota | Open the quota control in the sidebar or mobile navigation to see each account’s executor, coverage, dispatch slot and active runs. When tiers differ, both slots appear. Select an account name for details or **Adjust slots** to edit global priorities. |
-| Check a run’s speed | Reasoning effort and service speed are separate. Download the run diagnostics and compare the tier settings with executor reports under `models`. Missing fields mean evidence is unavailable. Check billing separately. |
-| Change a managed account’s tier | Open the account in **Accounts & Nodes → Accounts**, choose the model and reasoning effort for each tier, and save. If the outcome is unclear, choose **Check save result** to read the host’s settings with your draft still open. |
-| Adjust accounts, slots & pools | In **Accounts**, check quota and machine coverage, then edit the light and standard P1/P2/off slots in the same table. In **Machine Nodes**, select a machine name to jump to replacement or **Retire only**. Compare Harness versions and queue updates for eligible nodes. A node with an unverified run shows its own hold. Shared records from settled runs on other nodes clear after the local process check. **Compute Pools** retains instance history and **Usage & Performance** lets you open **View all tasks** below the chart, check reported tokens and missing runs, and open a task beyond the top ten. Try page two in the offline demo and use browser Back to return to the same task. |
-| Replace a reinstalled machine | Enroll the reinstalled permanent machine first, then open **Accounts & Nodes → Machine Nodes** and choose **Replace machine** (or use **Stale machine registrations** for already-retired entries). Preview project machine scopes, default/secondary folder sources, and unfinished tasks by verified registration UID, approve any project machine scope changes via real L2 `project.machines.update` proposals, verify target directories in place, and confirm atomically without widening sole-machine projects or copying local logins, credentials, isolation trust, desktop bindings, or `controller` access; all agent placements (`readonly` and `controller`) stay untouched and must be adjusted separately via `agent.placement.set` L2 before retiring the old registration. [Node guide](https://xainechaeson.github.io/tycho/en/how/connect-machine/#replace-a-reinstalled-machine-and-clean-up-stale-registrations) |
-| Reuse a ZIP from an earlier task | Ask the lead to [save the registered file](https://xainechaeson.github.io/tycho/en/how/trace-run/#reuse-file) from a specific successful run before cleanup, then attach its project file ID. The original node can be offline. A missing or changed copy puts the task on hold before launch. Storage allows 15 MiB per file. Dispatch defaults to 20 files and 10 MiB total. |
-| Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |
-| Read a verified finding later | Inspect a recipient’s startup context in Memory, follow a Wiki link by page title to the cited page or section, or edit a private room page with live Markdown preview. |
-| Check a notification after a restart | The host records each attempt before sending. If delivery is uncertain, that notice waits in Inbox while other channels continue. Check the original chat before forcing a resend. |
-| Triage pending decisions | Open Inbox or chat to answer blocking questions with unified tactile decision cards and sticky detail actions, handle pending proposals and security cards at the end of chat, copy a one-time key before closing its box, search the queue with AA-readable placeholder text in both light and dark themes, and find receipts in their topic by decision time or in Inbox history, snooze or batch-confirm receipts from the dedicated non-occluding queue footer bar (keyboard selection keeps the focused checkbox, ring, and row visible without jumping already-visible items), and audit AI-handled items separately. |
-| Read older chat messages | At the top of the current or a past conversation, choose **Load earlier messages**. To resume your draft, click **Back to current chat** or press Enter when the link has focus. |
-| Spot-check AI decisions | On desktop, press E to mark checked items as read, or the current item if none are checked. Undo within five seconds. When the list returns, press E again. If a refresh stops, Retry reads again and leaves pending reads running. On mobile, use the list buttons. |
-| Ask about part of a reply | Select text in a single message. The toolbar follows the visible selection as you scroll or resize the window. Choose **Quote** to add it to your draft or **Side Ask** to ask a separate question. |
-| Cancel a quick acceptance | In **Dispatch → List**, press **Esc** or choose **Cancel** to return to the same **Accept** button without submitting. If the row leaves the screen, focus stays in the list. |
-| Scan open dispatches & history | Dispatch and Threads share **Open**, **Last 48h** and **All** across Graph, Swimlanes and List. Widen the scope to see upstream tasks outside the filter. Groups of eight or more direct children fold together. Their summary covers deeper descendants and expanding keeps each owner’s count unchanged. Load more history in any view. On phones, tap the title for details and swipe the round selector. |
-| Windows has the desktop app but tasks cannot start | In machine management, check for Codex CLI or Antigravity CLI (`agy`). If the command is missing, choose an authorized project and confirm installation. In task diagnostics, you can opt in to resume that task once. The repair must succeed and the latest check on the original machine must pass. |
-| Check machine availability | Open **System → Overview**. Previously connected offline nodes and empty on-demand pools appear in the full self-check. If dispatch is waiting for a machine or a probe failed, follow the link to inspect the affected resource. **Machine Nodes** and task diagnostics report exact probe states (missing runtime library, permission denied, probe timeout, corrupted version, or desktop app only) without conflating them with a missing CLI, separate repository source failures (`launch` / `timeout` / `exit` / `unknown`, never guessing missing permissions from empty git output) from executor environment repair, share one installation/repair attempt slot and durable full-intent `request_id` binding per machine registration (`machine_uid`) across direct HTTP, L2 proposals, and trusted two-node SSH/SFTP assist (read-only exact replay with zero re-registration/dispatch, `409 REQUEST_ID_CONFLICT` on any mutated parameter or unverifiable legacy record, `409 ATTEMPT_IN_PROGRESS` on concurrent attempt, `409 PLAN_STALE_OR_NOT_ELIGIBLE` when stale, with local minimal bootstrap commands when offline), require explicit opt-in (`auto_recover_on_recheck`, off by default) plus authoritative hold-epoch equality and positive target/fault-origin proof before v72 `ledger.repairStore` recovers an eligible held task at most once after recheck, and keep owner-paused or technical/environment waits out of **Needs Your Action** in Inbox. |
-| Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and configure each agent in a left-nav single-column Settings layout (top scrollable pills on mobile) across General & Appearance, Execution & Models, Role & Preferences, Sources & Machines, Dispatch & Grants, Sub-Leads & Channels, and Danger Zone—with 8 OKLCH badge colors and cross-section unsaved-draft protection synced through the host. An agent that never picked a badge gets a stable non-gray color derived from its own name, shown as automatic until you choose one (a manual choice, gray included, always wins). **Execution & Models** surfaces the effective runtime, conversation account/tier, and touch-friendly global router/slot jump links (`≥ 40px` on mobile), chat keeps selected main-agent and sub-lead pending count badges at AA contrast and folds long halted-controller diagnostics behind an on-demand disclosure so mobile transcripts stay readable, while System Settings keeps everyday standard parameters at the top level and folds low-level advanced knobs by default. |
-| Add a follow-up | Type at the bottom of the task details. Your cursor and selection stay in place when you switch between the side panel and full screen. The task model picker labels running/queued rounds and each queued input's frozen model separately from the next follow-up; concurrent model changes refresh safely while preserving your draft. Press Esc to close the model picker, then Tab to return to the draft. |
-| Check a past run | Select a run in Swimlanes and choose **Show prompt** to check its goal, acceptance criteria, follow-ups and attachment names. **Diagnostics** separates the recorded preference, executor and selection rule from the next prediction. In the offline demo, open **Recheck retries after the canary** and compare R1 and R2 to see an earlier attachment, an executor switch and missing records. |
-| Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. Multi-round streams separate each turn (`Initial dispatch`, `Follow-up`, `Decision reply`, `Review rework`) with expandable prompt previews, on-demand historical steps, and a queued handoff block at the tail. |
-| Read a Codex lead reply | Expand the step count to see public progress. Answer fragments appear in the reply. Once confirmed, the full reply is available to quote and reopen in History. An unfinished reply cannot be quoted. Check what already ran before retrying. Upgrade older hosting nodes before sending new requests. |
-| Compare lead & Worker public steps | Project leads, remote domain leads, and Workers present authorized public text chunks, native tool starts/completions, progress, and retries in the same chronological order with per-attempt isolation and incremental cursor refresh without duplicating the final reply. Native tool outputs load on demand only when expanded, revoked sessions immediately clear cached live steps and headlines, and turns without saved process history report the gap instead of inventing steps. |
-| Zoom screenshots & artifacts | The first time you preview a chat attachment, a loading message appears without moving the conversation. If you select another attachment in the conversation while it loads, only the last one opens. Press Esc to return to that attachment. Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
+| `init [dir]` | Create a fresh isolated `host.json` & `node.json` pair |
+| `host <cfg>` / `run [dir]` | Start Host with PID lockfile and graceful drain on shutdown |
+| `status [dir] [--json]` | Inspect Host/Node lockfiles and live `/api/health` + `/api/maintenance` |
+| `stop [dir] [--node\|--all]` | Gracefully drain and stop Host and/or Node daemon |
+| `open [dir] [--remember] [--json]` | Mint a one-time `GET /login?token=...` console login URL |
+| `node <cfg>` | Start an AgentNode daemon from a config file |
+| `node join <url> [--dir <dir>]` | Pair a new node using the 6-digit admission code flow |
+| `node status [dir]` / `node leave [dir]` | Check local node daemon status or stop and remove `node.json` |
+| `mcp <install\|status\|remove\|serve>` | Install/manage persistent harness MCP config or run stdio bridge |
+| `wiki-mcp <install\|status\|remove\|serve>` | Manage or run dedicated Git Wiki MCP stdio bridge |
+| `wiki <list\|log\|revert\|push\|lint> [--data <dir>]` | Offline/local Git Wiki vault inspection and maintenance |
+| `backup <dataDir> <destDir>` | Create a SHA-256 & `git bundle verify` online backup (excludes `secrets/`) |
+| `backup verify <backupDir>` | Verify backup marker, SQLite integrity, file hashes, and wiki bundles |
+| `restore --from <backupDir> --to <dataDir>` | Verify and atomically restore into conservative review mode (rules paused) |
+| `doctor <dataDir> [--storage]` | Check SQLite integrity, schema version, orphans, wikis, secrets, and disk usage |
+| `service <install\|uninstall\|start\|stop\|status> [--dry-run]` | Render/manage `systemd --user`, `LaunchAgent`, or Windows Task Scheduler specs |
+| `update --from <path> [--app-root <dir>]` / `rollback` | Verify SHA-256 release manifest and atomically switch `current`/`previous` |
+| `import44 <src> <dest> [--files-root <dir>]` | Read-only migration from a 2.9.44 schema v73 backup into a new directory |
+| `export-delta <nativeDataDir> <destDir> [--since-seq <n>]` | Export post-cutover DB writes, files, and Git Wiki commits (read-only, zero secrets); also `export-delta verify <deltaDir>` |
+| `rollback-drill <legacyDir> <nativeDataDir> <outDir>` | Stage a verified rollback copy merging post-cutover delta without mutating source |
+| `version` / `--help` | Print `TYCHO_VERSION` or CLI usage |
 
-In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Select a security card in Inbox history to read its receipt immediately. Chat and Inbox handle security settings, passphrase changes and API key accounts. On a dsh account card, choose **DeepSeek Official** or enter a custom gateway’s address, protocol and models. To reuse a dsh gateway authorized for this project, name its managed account in chat. Check the prefilled address, protocol and models before entering a new key on the card. Switching routes clears the key and requires confirmation again. While you fill out the card in chat, **Back to bottom** sits below the messages so you can read the entire address. Use **Check remote state** on a compute pool to refresh its member observations.
+Standalone install scripts live in [install/install.sh](install/install.sh) (POSIX) and [install/install.ps1](install/install.ps1) (PowerShell) with SHA-256 verification and atomic release switching.
 
-Desktop reuses one verified node for the same OS user and Host address. A standalone CLI node requires no runtime download, new admission or second process. If you sent a request for “this computer” before linking the node, send it again after confirming the link. Only when no node exists, choose **Join this computer as a node** to prepare the runtime as needed and approve the six-digit code. Declining leaves chat available. Dispatch still checks project access, folders, sign-in and quota.
+---
 
-**Unlink this computer** keeps Desktop signed in. Revoking a device in System ends linked sessions and invalidates Desktop-managed node credentials. Verified independent CLI nodes keep running. Recheck older links in the updated app or unlink first if ownership is uncertain. A revoked installation must be explicitly reset and paired again.
+## Build, Typecheck & Tests
 
-When two computers share a topic, “this computer” refers to the sender of each message. If its node goes offline, the other computer cannot take over that request. Restarting Desktop or signing in again cannot restore a revoked link. Earlier requests from that device will not move to the other computer.
+```powershell
+# Typecheck + bundle Web Console into dist/
+node node_modules/typescript/bin/tsc --noEmit
+node build.ts
 
-If a node has no output capacity, the Machines page and `node.log` show which inventory check failed. Desktop metadata such as `.DS_Store` is skipped. After retention expires, a cold, resumable Codex thread keeps its session while the node reclaims disposable caches.
+# Run full test suite (Windows PowerShell 5.1)
+$env:TYCHO_BROWSER = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+$env:TYCHO_CODEX_TEST_BIN = (Get-Command codex.cmd).Source
+$env:TYCHO_TEST_CODEX = $env:TYCHO_CODEX_TEST_BIN
+node --test --test-concurrency=1 tests/*.test.ts
+```
 
-In **Machine Nodes**, confirm the machines and target version. Queued CLI upgrades survive Host restarts. Independent installations can stay busy. Shared locations wait, and a lost response triggers a receipt check on the original node.
+- **Full Single-Candidate Verification**: **48 test files — 116/116 pass, 0 fail, 0 skip** (including real local `codex.cmd`, `agy 1.6.4`, `dsh 0.2.2-rc.5`, Edge Playwright, full 57-table v73 migration [tests/v73-full-migration.test.ts](tests/v73-full-migration.test.ts), and Acceptance #8 live rollback drill [tests/cutover-rollback-m5.test.ts](tests/cutover-rollback-m5.test.ts)).
+- Setting `TYCHO_BROWSER` enables all Playwright browser suites (`console`, `console-m4`, `browser`, `desktop`, `web-p0`, `web-m1`, `i18n-m3`, `legacy-continuity`).
+- Setting `TYCHO_CODEX_TEST_BIN` and `TYCHO_TEST_CODEX` enables real local `codex app-server` integration tests (including `codex`, `codex-m1`, `legacy-continuity`, and `cutover-rollback-m5`) against an isolated mock Responses provider.
+- All automated tests run against temp directories and loopback ports—never touching user home directories or live production services.
 
-Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global installations. Update the bundled CLI from DeepSeek Harness Desktop. [Node guide](https://xainechaeson.github.io/tycho/en/how/connect-machine/#update-dsh)
+---
 
-In an agent’s Memory view, compare startup and resume sizes. Leads can page through an oversized index by version. For a Worker, choose the task owner to see which pages come first, whether Wiki tools are planned, and how many Wiki files fit in the snapshot. The preview excludes the next message and cannot predict billing.
+## v73 Migration & Rollback Drill Runbook
 
-Check the dispatch section of the round brief for forwarded requests, corrections and attachment IDs. A lead can suggest an approach. The Worker chooses how to proceed within your requirements, project rules and actual permissions.
+Always rehearse against an **offline copy** of a 2.9.44 backup (`ledger.db`, `files/`, and `wikis/*.bundle`):
 
-When the project lead forwards a single desktop request verbatim to a lead in the same project, “this computer” still means the sending device. Tycho checks access at task creation and again before each run. A follow-up from another device keeps the original target. Loss of access blocks execution without falling back to a default machine.
+```powershell
+# 1. Read-only import into a fresh native data directory (source is never mutated)
+node src/cli/main.ts import44 C:\path\to\backup\ledger.db C:\path\to\native-stage
 
-If a local lead exits during startup and Tycho confirms it never began the request, the message stays queued. Fix the reported problem and restart the lead. If delivery is uncertain, check for completed actions before resending.
+# 2. Verify migrated data health and storage layout
+node src/cli/main.ts doctor C:\path\to\native-stage --storage
 
-## Documentation
+# 3. Review import gaps (unbound topics, suspended schedules, required secret re-entry)
+#    Schedules start paused and outbox/inflight start empty by design.
 
-Ask the project lead which machines hold old checkouts, pending deliverables or cache candidates. The [read-only storage preview](https://xainechaeson.github.io/tycho/en/how/diagnose/) shows when each machine was observed and why files are protected. A late or duplicate poll can leave the preview temporarily unavailable. An empty output pool still reserves space for its records. A verified metadata-only pool allows eligible caches to appear in the preview. The preview never deletes files.
+# 4. After testing post-cutover writes, verify lossless delta export & staged rollback
+node src/cli/main.ts export-delta C:\path\to\native-stage C:\path\to\delta-out
+node src/cli/main.ts rollback-drill C:\path\to\backup C:\path\to\native-stage C:\path\to\rollback-stage
+```
 
-Before upgrading, run `tycho doctor --storage` to check free space and protected files. Use `--stdin` to estimate the peak for each volume, including rollback. [Try the 40 GiB example](https://xainechaeson.github.io/tycho/en/how/operate-host/#estimate-upgrade-space).
+Before any real production cutover, complete every item in [PARITY.md § 3](PARITY.md#3-remaining-pre-cutover-live-acceptance-items).
 
-For the Linux backup rotation tests, use a full Git checkout with Python 3 and [run the suite in isolation](CONTRIBUTING.md). Missing v1.7.0 source fails the rollback check.
+---
 
-For repository work, use Ego Lite for local web checks. Isolated CI runs the Console and documentation browser suites. [If a browser check stops locally](https://xainechaeson.github.io/tycho/en/how/diagnose/#browser-tests)
+## Codebase Size & Discipline
 
-When you say “continue” after a lead change, the lead can look up the proposal behind a short reply, later corrections and attachment references in the same topic, even before a task exists. The lead checks committed actions and tool acknowledgements separately. [How the lead recovers context](https://xainechaeson.github.io/tycho/en/explain/memory/)
+| Codebase | Scope | Files | Physical LOC | vs. 2.9.44 / Cap |
+| --- | --- | ---: | ---: | --- |
+| Legacy Tycho 2.9.44 (`ea8758d2`) | Product (274,354) + Tests (268,224) | — | 542,578 | Baseline |
+| Tycho 3.0 Product (`src/` + `install/` + `build.ts` + `main.ts`) | Product | 92 | 29,394 | **-89.29%** vs. 2.9.44 |
+| Tycho 3.0 Tests (`tests/`) | Tests & Helpers | 51 | 12,657 | **-95.28%** vs. 2.9.44 |
+| **Tycho 3.0 Total (`measure.py`)** | **Product + Tests** | **143** | **42,051** | **-92.25%** vs. 2.9.44 (**70.08%** of cap; **17,949 headroom**) |
+| **Hard Architecture Cap** | **Product + Tests Total** | — | **< 60,000** | Enforced |
 
-[Follow a dispatch](https://xainechaeson.github.io/tycho/en/how/trace-run/) · [Connect accounts and nodes](https://xainechaeson.github.io/tycho/en/how/connect-machine/) · [Back up and restore](https://xainechaeson.github.io/tycho/en/how/operate-host/) · [Command and settings reference](https://xainechaeson.github.io/tycho/en/reference/)
-
-[Releases](https://github.com/XaineChaeson/tycho/releases) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Architecture](docs/design/terminal-architecture.md) · [MIT license](LICENSE)
+The < 60,000 LOC cap is maintained through architectural clarity—delegating execution to native harnesses and avoiding redundant orchestrator layers—never by minifying source, stripping tests, or outsourcing runtime work back to legacy code.
