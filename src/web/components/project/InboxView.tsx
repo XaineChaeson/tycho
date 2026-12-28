@@ -15,7 +15,35 @@ type ActionCard = { id: string; kind: string; title: string; page: string; proje
 type Handoff = { id: string; project: string; title: string; summary: string; from: string; state: string; createdAt: number }
 type Mail = { id?: string; from: string; to: string; at: number; text: string; deliveryId?: string; seal?: string }
 type DriverUpdate = { driver: string; adapter: string; method: string; before: string; target?: string }
-type Op = { id: string; project: string; origin: { actor: string; topic?: string }; action: { machine_id: string; name?: string; user?: string; platform?: string; cwd?: string; update?: DriverUpdate; automatic?: boolean; command?: string; argv?: string[]; stdin?: string }; state: string; at: number; decided?: number; result?: { update_state?: 'waiting_idle' | 'updating' | 'succeeded' | 'failed'; exit_code?: number; stdout?: string; stderr?: string } }
+type OpResult = {
+  update_state?: 'waiting_idle' | 'updating' | 'succeeded' | 'failed'
+  after_version?: string
+  error?: string
+  exit_code?: number
+  stdout?: string
+  stderr?: string
+}
+type Op = {
+  id: string
+  project: string
+  origin: { actor: string; topic?: string }
+  action: {
+    machine_id: string
+    name?: string
+    user?: string
+    platform?: string
+    cwd?: string
+    update?: DriverUpdate
+    automatic?: boolean
+    command?: string
+    argv?: string[]
+    stdin?: string
+  }
+  state: string
+  at: number
+  decided?: number
+  result?: OpResult
+}
 
 const opTone = (s: string, exp: boolean): StatusTone => s === 'pending' ? (exp ? 'neutral' : 'warning') : s === 'running' ? 'info' : s === 'completed' ? 'success' : s === 'failed' || s === 'rejected' ? 'danger' : s === 'unknown' ? 'warning' : 'neutral'
 
@@ -116,17 +144,36 @@ export function InboxView() {
               <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-ui font-medium text-content"><span>{[pName(op.project), target, update && tr('升级 {0}', update.driver)].filter(Boolean).join(' · ')}</span><Lozenge tone={opTone(op.state, exp)}>{label}</Lozenge></summary>
               <div className="mt-3 hidden flex-col gap-2.5 group-open/operation:flex">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-content-secondary tabular"><span>{`${pName(op.project)} · ${from}`}</span><IdChip id={op.action.machine_id} prefix={tr('机器标识')} />{op.action.cwd && <code className="font-code text-content">{op.action.cwd}</code>}<IdChip id={op.id} prefix={tr('操作编号')} /><span>{fmtDate(op.at)}</span></div>
-                {update ? <div className="flex flex-col gap-1 rounded-control bg-panel p-3 text-ui">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-code">{update.driver === update.adapter ? update.driver : update.driver + " (" + update.adapter + ")"} · {update.before} → {tr('最新版本')}</span>
-                    <Lozenge tone="neutral">{update.method}</Lozenge>
-                    {update.target && <span className="text-caption text-content-secondary">{tr('上游参考 {0}', update.target)}</span>}
-                    {op.action.automatic && <Lozenge tone="info">{tr('空闲窗口自动升级')}</Lozenge>}
+                {update ? (
+                  <div className="flex flex-col gap-1.5 rounded-control border border-border-subtle bg-panel p-3 text-ui">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-code">
+                        {update.driver === update.adapter ? update.driver : `${update.driver} (${update.adapter})`} · {update.before} → {op.result?.after_version ?? tr('最新版本')}
+                      </span>
+                      <Lozenge tone="neutral">{update.method}</Lozenge>
+                      {update.target && <span className="text-caption text-content-secondary">{tr('上游参考 {0}', update.target)}</span>}
+                      {op.action.automatic && <Lozenge tone="info">{tr('空闲窗口自动升级')}</Lozenge>}
+                      {op.result?.after_version && progress === 'succeeded' && (
+                        <Lozenge tone="success">{tr('当前版本 {0}', op.result.after_version)}</Lozenge>
+                      )}
+                    </div>
+                    {op.state === 'pending' && (
+                      <p className="m-0 text-caption text-content-secondary">
+                        {update.method === 'npm'
+                          ? tr('本次授权包括安装和版本复检。权限不足时会尝试安装到用户目录。')
+                          : tr('本次授权仅包括该工具的升级和版本复检。')}
+                      </p>
+                    )}
+                    {(progress === 'failed' || op.state === 'failed') && (
+                      <Callout tone="danger" className="text-caption">
+                        <span>{op.result?.error || tr('升级未完成，请前往机器设置查看详细日志。')}</span>
+                        <Button size="sm" onClick={() => navigateSettings('nodes')}>{tr('前往设置')}</Button>
+                      </Callout>
+                    )}
                   </div>
-                  {op.state === 'pending' && <p className="m-0 text-caption text-content-secondary">{update.method === 'npm'
-                    ? tr('本次授权包括安装和版本复检。权限不足时会尝试安装到用户目录。')
-                    : tr('本次授权仅包括该工具的升级和版本复检。')}</p>}
-                </div> : <pre className={CODE_BLOCK_CLS}>{op.action.argv ? JSON.stringify(op.action.argv, null, 2) : (op.action.command ?? '')}</pre>}
+                ) : (
+                  <pre className={CODE_BLOCK_CLS}>{op.action.argv ? JSON.stringify(op.action.argv, null, 2) : (op.action.command ?? '')}</pre>
+                )}
                 {op.action.stdin !== undefined && <pre className={CODE_BLOCK_CLS}>{JSON.stringify(op.action.stdin)}</pre>}
                 <div className="flex flex-wrap items-center gap-2">
                   {op.state === 'pending' && <><Button size="sm" variant="danger" onClick={() => void run(() => api('/api/operations', { id: op.id, decision: 'reject' }))}>{tr('拒绝')}</Button>

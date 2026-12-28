@@ -7,40 +7,95 @@ import type { Hub } from './hub.ts'
 
 export type DriverUpdateJobState = 'waiting_idle' | 'updating' | 'succeeded' | 'failed'
 
-type Target = { node: string; driver: string }
+type Target = {
+  node: string
+  driver: string
+}
+
 type Upstream = Record<string, UpstreamEntry>
+
 export type DriverUpdateJob = Target & {
-  id: string; attemptId: string; operationId?: string
-  adapter: string; state: DriverUpdateJobState
-  beforeVersion?: string; targetVersion?: string; afterVersion?: string
-  planKey?: string; method?: string
-  startedAt: number; updatedAt: number; finishedAt?: number
-  error?: string; outputTail?: string
+  id: string
+  attemptId: string
+  operationId?: string
+  adapter: string
+  state: DriverUpdateJobState
+  beforeVersion?: string
+  targetVersion?: string
+  afterVersion?: string
+  planKey?: string
+  method?: string
+  startedAt: number
+  updatedAt: number
+  finishedAt?: number
+  error?: string
+  outputTail?: string
 }
-export type UpstreamEntry = { package?: string; version?: string; checkedAt?: number; error?: string }
+
+export type UpstreamEntry = {
+  package?: string
+  version?: string
+  checkedAt?: number
+  error?: string
+}
+
 export type AdapterMatrixSummary = {
-  adapter: string; label: string; referenceVersion?: string; source: 'npm' | 'fleet' | 'none'
-  outdatedCount: number; outdatedTargets: Target[]
+  adapter: string
+  label: string
+  referenceVersion?: string
+  source: 'npm' | 'fleet' | 'none'
+  outdatedCount: number
+  outdatedTargets: Target[]
 }
+
 export type MatrixDriverCell = {
-  driverId: string; adapter: string; label: string
-  installed: boolean; available: boolean; version?: string; referenceVersion?: string
-  behind: boolean; canUpgrade: boolean; updatePlan?: DriverUpdatePlan; job?: DriverUpdateJob
+  driverId: string
+  adapter: string
+  label: string
+  installed: boolean
+  available: boolean
+  version?: string
+  referenceVersion?: string
+  behind: boolean
+  canUpgrade: boolean
+  updatePlan?: DriverUpdatePlan
+  job?: DriverUpdateJob
 }
+
 export type MatrixRow = {
-  nodeId: string; nodeName: string; online: boolean; platform: string; version?: string
+  nodeId: string
+  nodeName: string
+  online: boolean
+  platform: string
+  version?: string
   drivers: Record<string, MatrixDriverCell>
 }
+
 export type DriverUpdatePolicy = {
-  enabled: boolean; windowStart: string; windowEnd: string; tz: string; adapters: string[]; updatedAt?: number
+  enabled: boolean
+  windowStart: string
+  windowEnd: string
+  tz: string
+  adapters: string[]
+  updatedAt?: number
 }
+
 export type DriverUpdatesSnapshot = {
-  upstream: Upstream; adapters: AdapterMatrixSummary[]; matrix: MatrixRow[]
-  jobs: DriverUpdateJob[]; policy: DriverUpdatePolicy
+  upstream: Upstream
+  adapters: AdapterMatrixSummary[]
+  matrix: MatrixRow[]
+  jobs: DriverUpdateJob[]
+  policy: DriverUpdatePolicy
 }
+
 export type DriverUpdateManagerOptions = {
-  fetchImpl?: typeof fetch; upstreamTtlMs?: number; upstreamTimeoutMs?: number
-  idlePollMs?: number; statusPollMs?: number; policyCheckMs?: number; enablePolicyTimer?: boolean
+  fetchImpl?: typeof fetch
+  upstreamTtlMs?: number
+  upstreamTimeoutMs?: number
+  idlePollMs?: number
+  statusPollMs?: number
+  policyCheckMs?: number
+  enablePolicyTimer?: boolean
 }
 
 const KNOWN_ADAPTERS: ReadonlyArray<{ id: string; label: string; npmPackage?: string }> = [
@@ -263,18 +318,36 @@ export class DriverUpdateManager {
   private persistJobs(changed?: DriverUpdateJob): void {
     if (this.closed) return
     const store = this.hub.store
-    const kept = this.listJobs().filter((job, i) => {
-      if (i < MAX_STORED_JOBS || job.state === 'waiting_idle' || job.state === 'updating') return true
+    const kept = this.listJobs().filter((job, index) => {
+      if (index < MAX_STORED_JOBS || job.state === 'waiting_idle' || job.state === 'updating') {
+        return true
+      }
       this.jobs.delete(job.id)
       return false
     })
-    store.write(() => {
-      store.putMeta(JOBS_NS, 'recent', kept)
-      const op = changed?.operationId && store.getOperation<Operation>(changed.operationId)
-      if (!op || !changed) return
-      const state = changed.state === 'succeeded' ? 'completed' : changed.state === 'failed' ? 'failed' : 'running'
-      store.putOperation({ ...op, decided: op.decided ?? Date.now(), state, result: { state, update_state: changed.state, after_version: changed.afterVersion } })
-    })
+    try {
+      store.write(() => {
+        store.putMeta(JOBS_NS, 'recent', kept)
+        if (!changed?.operationId) return
+        const op = store.getOperation<Operation>(changed.operationId)
+        if (!op) return
+        const state =
+          changed.state === 'succeeded' ? 'completed' : changed.state === 'failed' ? 'failed' : 'running'
+        store.putOperation({
+          ...op,
+          decided: op.decided ?? Date.now(),
+          state,
+          result: {
+            state,
+            update_state: changed.state,
+            ...(changed.afterVersion ? { after_version: changed.afterVersion } : {}),
+            ...(changed.state === 'failed' && changed.error ? { error: changed.error } : {}),
+          },
+        })
+      })
+    } catch {
+      /* store closing */
+    }
   }
 
   listJobs(): DriverUpdateJob[] {
@@ -282,28 +355,46 @@ export class DriverUpdateManager {
   }
 
   private cachedUpstream(): Upstream {
-    return this.upstreamCache ??= this.hub.store.getMeta<Upstream>(UPSTREAM_NS, 'default') ?? {}
+    if (!this.upstreamCache) {
+      this.upstreamCache = this.hub.store.getMeta<Upstream>(UPSTREAM_NS, 'default') ?? {}
+    }
+    return this.upstreamCache
   }
 
   async getUpstream(forceRefresh = false): Promise<Upstream> {
-    const now = Date.now(), next = { ...this.cachedUpstream() }
-    if (!forceRefresh && KNOWN_ADAPTERS.every(a => !a.npmPackage || now - (next[a.id]?.checkedAt ?? 0) < this.upstreamTtlMs)) return next
+    const now = Date.now()
+    const next: Upstream = { ...this.cachedUpstream() }
+    const allFresh = KNOWN_ADAPTERS.every(
+      (adapter) => !adapter.npmPackage || now - (next[adapter.id]?.checkedAt ?? 0) < this.upstreamTtlMs,
+    )
+    if (!forceRefresh && allFresh) return next
     await Promise.all(
       KNOWN_ADAPTERS.map(async (adapter) => {
-        if (!adapter.npmPackage) { next[adapter.id] = { checkedAt: now }; return }
+        if (!adapter.npmPackage) {
+          next[adapter.id] = { checkedAt: now }
+          return
+        }
         const prev = next[adapter.id]
         if (!forceRefresh && prev?.checkedAt && now - prev.checkedAt < this.upstreamTtlMs) return
         try {
-          const res = await this.fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(adapter.npmPackage)}/latest`, {
-            headers: { accept: 'application/json' },
-            signal: AbortSignal.timeout(this.upstreamTimeoutMs),
-          })
+          const res = await this.fetchImpl(
+            `https://registry.npmjs.org/${encodeURIComponent(adapter.npmPackage)}/latest`,
+            {
+              headers: { accept: 'application/json' },
+              signal: AbortSignal.timeout(this.upstreamTimeoutMs),
+            },
+          )
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const { version } = (await res.json()) as { version?: unknown }
           ensure(typeof version === 'string' && parseSemver(version), '上游没有返回有效版本')
           next[adapter.id] = { package: adapter.npmPackage, version: version.trim(), checkedAt: now }
         } catch (err) {
-          next[adapter.id] = { package: adapter.npmPackage, version: prev?.version, checkedAt: now, error: err instanceof Error ? err.message : String(err) }
+          next[adapter.id] = {
+            package: adapter.npmPackage,
+            version: prev?.version,
+            checkedAt: now,
+            error: err instanceof Error ? err.message : String(err),
+          }
         }
       }),
     )
@@ -318,34 +409,61 @@ export class DriverUpdateManager {
     return this.cachedUpstream()[adapter]?.version
   }
 
-  canAutoUpdate(node: string, update: { driver: string; adapter: string; before: string; target?: string }): boolean {
-    const policy = this.getPolicy(), { adapter, before, target, driver } = update
+  canAutoUpdate(
+    node: string,
+    update: { driver: string; adapter: string; before: string; target?: string },
+  ): boolean {
+    const policy = this.getPolicy()
+    const { adapter, before, target, driver } = update
     const entry = this.cachedUpstream()[adapter]
-    return isInPolicyWindow(policy) && policy.adapters.includes(adapter) && isVersionBehind(before, target) &&
-      this.hub.store.needMachine(node).drivers.find(d => provider(d) === adapter)?.id === driver &&
-      !entry?.error && !!entry?.checkedAt && Date.now() - entry.checkedAt < this.upstreamTtlMs && !this.coolingDown(node, driver, before, Date.now())
+    const now = Date.now()
+    const primaryDriver = this.hub.store.needMachine(node).drivers.find((d) => provider(d) === adapter)
+    const upstreamFresh = Boolean(!entry?.error && entry?.checkedAt && now - entry.checkedAt < this.upstreamTtlMs)
+    return (
+      isInPolicyWindow(policy, now) &&
+      policy.adapters.includes(adapter) &&
+      isVersionBehind(before, target) &&
+      primaryDriver?.id === driver &&
+      upstreamFresh &&
+      !this.coolingDown(node, driver, before, now)
+    )
   }
 
-  private coolingDown(node: string, driver: string, version: string | undefined, now: number) {
+  private coolingDown(node: string, driver: string, version: string | undefined, now: number): boolean {
     const prev = this.latestJobFor(node, driver)
-    return prev?.state === 'failed' && prev.beforeVersion === version && now - (prev.finishedAt ?? prev.updatedAt) < POLICY_FAILURE_COOLDOWN_MS
+    return (
+      prev?.state === 'failed' &&
+      prev.beforeVersion === version &&
+      now - (prev.finishedAt ?? prev.updatedAt) < POLICY_FAILURE_COOLDOWN_MS
+    )
   }
 
   latestJobFor(nodeId: string, driverId: string): DriverUpdateJob | undefined {
     let best: DriverUpdateJob | undefined
     for (const job of this.jobs.values()) {
-      if (job.node === nodeId && job.driver === driverId && (!best || job.startedAt > best.startedAt)) best = job
+      if (job.node === nodeId && job.driver === driverId && (!best || job.startedAt > best.startedAt)) {
+        best = job
+      }
     }
     return best
   }
 
-  private reference(adapter: string, nodes: Machine[], upstream: Upstream): Pick<AdapterMatrixSummary, 'source' | 'referenceVersion'> {
+  private reference(
+    adapter: string,
+    nodes: Machine[],
+    upstream: Upstream,
+  ): Pick<AdapterMatrixSummary, 'source' | 'referenceVersion'> {
     const npm = upstream[adapter]?.version
     let fleet: string | undefined
-    for (const node of nodes) for (const drv of node.drivers) {
-      if (provider(drv) === adapter && compareSemver(drv.version, fleet) > 0) fleet = drv.version
+    for (const node of nodes) {
+      for (const drv of node.drivers) {
+        if (provider(drv) === adapter && compareSemver(drv.version, fleet) > 0) {
+          fleet = drv.version
+        }
+      }
     }
-    if (npm && (!fleet || (KNOWN_ADAPTERS.some(a => a.id === adapter && a.npmPackage) && compareSemver(npm, fleet) >= 0))) {
+    const hasNpmPackage = KNOWN_ADAPTERS.some((a) => a.id === adapter && a.npmPackage)
+    if (npm && (!fleet || (hasNpmPackage && compareSemver(npm, fleet) >= 0))) {
       return { source: 'npm', referenceVersion: npm }
     }
     return fleet ? { source: 'fleet', referenceVersion: fleet } : { source: 'none' }
@@ -355,25 +473,53 @@ export class DriverUpdateManager {
     const upstream = await this.getUpstream(Boolean(opts.refreshUpstream))
     const nodes = this.hub.state().nodes
     const adapters: AdapterMatrixSummary[] = KNOWN_ADAPTERS.map(({ id, label }) => ({
-      adapter: id, label, ...this.reference(id, nodes, upstream), outdatedCount: 0, outdatedTargets: [],
+      adapter: id,
+      label,
+      ...this.reference(id, nodes, upstream),
+      outdatedCount: 0,
+      outdatedTargets: [],
     }))
-    const matrix = nodes.map(node => {
+    const matrix: MatrixRow[] = nodes.map((node) => {
       const drivers: Record<string, MatrixDriverCell> = {}
       for (const summary of adapters) {
         const { adapter, referenceVersion } = summary
-        const drv = node.drivers.find(d => provider(d) === adapter)
+        const drv = node.drivers.find((d) => provider(d) === adapter)
         const behind = isVersionBehind(drv?.version, referenceVersion)
         const canUpgrade = Boolean(drv && node.online && (drv.updatePlan?.supported ?? true))
         drivers[adapter] = {
-          driverId: drv?.id ?? adapter, adapter, label: drv?.label ?? summary.label, behind, canUpgrade,
-          installed: Boolean(drv && (drv.available !== false || drv.version)), available: Boolean(drv?.available),
-          version: drv?.version, referenceVersion, updatePlan: drv?.updatePlan, job: drv && this.latestJobFor(node.id, drv.id),
+          driverId: drv?.id ?? adapter,
+          adapter,
+          label: drv?.label ?? summary.label,
+          installed: Boolean(drv && (drv.available !== false || drv.version)),
+          available: Boolean(drv?.available),
+          version: drv?.version,
+          referenceVersion,
+          behind,
+          canUpgrade,
+          ...(drv?.updatePlan ? { updatePlan: drv.updatePlan } : {}),
+          ...(drv ? { job: this.latestJobFor(node.id, drv.id) } : {}),
         }
-        if (behind && canUpgrade && drv) summary.outdatedCount = summary.outdatedTargets.push({ node: node.id, driver: drv.id })
+        if (behind && canUpgrade && drv) {
+          summary.outdatedTargets.push({ node: node.id, driver: drv.id })
+          summary.outdatedCount = summary.outdatedTargets.length
+        }
       }
-      return { nodeId: node.id, nodeName: node.name, online: node.online, platform: node.platform, version: node.version, drivers }
+      return {
+        nodeId: node.id,
+        nodeName: node.name,
+        online: node.online,
+        platform: node.platform,
+        version: node.version,
+        drivers,
+      }
     })
-    return { upstream, adapters, matrix, jobs: this.listJobs().slice(0, MAX_STORED_JOBS), policy: this.getPolicy() }
+    return {
+      upstream,
+      adapters,
+      matrix,
+      jobs: this.listJobs().slice(0, MAX_STORED_JOBS),
+      policy: this.getPolicy(),
+    }
   }
 
   async checkUpdates(opts: { reprobe?: boolean } = {}): Promise<DriverUpdatesSnapshot & { reprobedNodes: string[] }> {
@@ -405,11 +551,16 @@ export class DriverUpdateManager {
 
   private applyReceipt(job: DriverUpdateJob, receipt: DriverUpdateAttemptReceipt & { busy?: boolean }): boolean {
     const now = Date.now()
-    if (job.operationId && (receipt.attemptId !== job.attemptId || receipt.driver !== job.driver ||
-      receipt.planKey !== job.planKey || receipt.method !== job.method)) {
+    const receiptMismatch =
+      receipt.attemptId !== job.attemptId ||
+      receipt.driver !== job.driver ||
+      receipt.planKey !== job.planKey ||
+      receipt.method !== job.method
+    if (job.operationId && receiptMismatch) {
       job.state = 'failed'
       job.error = '升级回执与授权方案不匹配'
-      job.finishedAt = job.updatedAt = now
+      job.updatedAt = now
+      job.finishedAt = now
       return true
     }
     job.updatedAt = now
@@ -429,8 +580,11 @@ export class DriverUpdateManager {
       if (receipt.status === 'succeeded') {
         const afterVersion = receipt.afterVersion ?? job.afterVersion
         job.afterVersion = afterVersion
-        const verificationError = verifyActiveUpgrade(job, receipt, afterVersion) ??
-          (job.operationId && (!parseSemver(afterVersion) || isVersionBehind(afterVersion, job.targetVersion)) ? '复检未确认目标版本生效' : undefined)
+        const targetUnconfirmed =
+          job.operationId && (!parseSemver(afterVersion) || isVersionBehind(afterVersion, job.targetVersion))
+        const verificationError =
+          verifyActiveUpgrade(job, receipt, afterVersion) ??
+          (targetUnconfirmed ? '复检未确认目标版本生效' : undefined)
         if (verificationError) {
           job.state = 'failed'
           job.error = verificationError
@@ -460,17 +614,30 @@ export class DriverUpdateManager {
       if (job.operationId) {
         const op = this.hub.store.needOperation<Operation>(job.operationId)
         const { machine_id, update } = checkUpdate(this.hub, this, op)
-        ensure(op.state === 'running' && machine_id === job.node && update.driver === job.driver && update.key === job.planKey, '升级申请已变化。', 409)
+        ensure(
+          op.state === 'running' &&
+            machine_id === job.node &&
+            update.driver === job.driver &&
+            update.key === job.planKey,
+          '升级申请已变化。',
+          409,
+        )
         // If Host exits after sending, recover by receipt ID alone.
         job.state = 'updating'
         this.persistJobs(job)
       }
       const { attemptId, driver, planKey, beforeVersion } = job
-      const receipt: DriverUpdateAttemptReceipt = await this.hub.query(job.node, 'driver_update_run', JSON.stringify({ attemptId, driver, planKey, beforeVersion }))
+      const receipt = (await this.hub.query(
+        job.node,
+        'driver_update_run',
+        JSON.stringify({ attemptId, driver, planKey, beforeVersion }),
+      )) as DriverUpdateAttemptReceipt & { busy?: boolean }
       const done = this.applyReceipt(job, receipt)
       this.persistJobs(job)
       this.hub.changed()
-      if (!done) this.scheduleJobPoll(job.id, job.state === 'waiting_idle' ? this.idlePollMs : this.statusPollMs)
+      if (!done) {
+        this.scheduleJobPoll(job.id, job.state === 'waiting_idle' ? this.idlePollMs : this.statusPollMs)
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (job.operationId && /离线|未响应|断开/.test(message)) {
@@ -484,9 +651,11 @@ export class DriverUpdateManager {
         this.persistJobs(job)
         this.scheduleJobPoll(job.id, this.idlePollMs)
       } else {
+        const now = Date.now()
         job.state = 'failed'
         job.error = message
-        job.updatedAt = job.finishedAt = Date.now()
+        job.updatedAt = now
+        job.finishedAt = now
         this.persistJobs(job)
         this.hub.changed()
       }
@@ -533,7 +702,8 @@ export class DriverUpdateManager {
   async runUpdates(targets: Target[], operationId?: string): Promise<DriverUpdateJob[]> {
     ensure(Array.isArray(targets) && targets.length > 0 && targets.length <= 64, '请选择要升级的目标机器和工具', 400)
     ensure(!this.closed && (!operationId || targets.length === 1), '升级任务无效。', 409)
-    const started: DriverUpdateJob[] = [], created: DriverUpdateJob[] = []
+    const started: DriverUpdateJob[] = []
+    const created: DriverUpdateJob[] = []
     const seen = new Set<string>()
     for (const target of targets) {
       const nodeId = required(target?.node, '机器')
@@ -550,15 +720,30 @@ export class DriverUpdateManager {
         (j) => j.node === nodeId && j.driver === driverId && (j.state === 'waiting_idle' || j.state === 'updating'),
       )
       ensure(!operationId || !existingActive, '该工具已经有升级任务。', 409)
-      if (existingActive) { started.push(existingActive); continue }
+      if (existingActive) {
+        started.push(existingActive)
+        continue
+      }
 
       const now = Date.now()
       const adapterId = provider(drv)
-      const targetVersion = operationId ? this.cachedVersion(adapterId) : this.reference(adapterId, this.hub.store.listMachines(), this.cachedUpstream()).referenceVersion
+      const targetVersion = operationId
+        ? this.cachedVersion(adapterId)
+        : this.reference(adapterId, this.hub.store.listMachines(), this.cachedUpstream()).referenceVersion
       const job: DriverUpdateJob = {
-        id: uid(), attemptId: uid(), operationId, node: nodeId, driver: driverId, adapter: adapterId,
-        state: 'waiting_idle', startedAt: now, updatedAt: now, beforeVersion: drv.version, targetVersion,
-        planKey: drv.updatePlan?.key, method: drv.updatePlan?.method,
+        id: uid(),
+        attemptId: uid(),
+        ...(operationId ? { operationId } : {}),
+        node: nodeId,
+        driver: driverId,
+        adapter: adapterId,
+        state: 'waiting_idle',
+        beforeVersion: drv.version,
+        ...(targetVersion ? { targetVersion } : {}),
+        planKey: drv.updatePlan?.key,
+        method: drv.updatePlan?.method,
+        startedAt: now,
+        updatedAt: now,
       }
       created.push(job)
       started.push(job)
@@ -566,7 +751,7 @@ export class DriverUpdateManager {
 
     for (const job of created) this.jobs.set(job.id, job)
     this.persistJobs(operationId ? created[0] : undefined)
-    await Promise.all(created.map(job => this.dispatchRun(job)))
+    await Promise.all(created.map((job) => this.dispatchRun(job)))
     return started.map((j) => ({ ...j }))
   }
 
@@ -580,8 +765,9 @@ export class DriverUpdateManager {
     for (const adapter of snap.adapters) {
       if (!allowed.has(adapter.adapter)) continue
       for (const target of adapter.outdatedTargets) {
-        const cell = snap.matrix.find(r => r.nodeId === target.node)?.drivers[adapter.adapter]
-        if (cell?.updatePlan?.method === 'custom-override' || this.coolingDown(target.node, target.driver, cell?.version, nowMs)) continue
+        const cell = snap.matrix.find((r) => r.nodeId === target.node)?.drivers[adapter.adapter]
+        if (cell?.updatePlan?.method === 'custom-override') continue
+        if (this.coolingDown(target.node, target.driver, cell?.version, nowMs)) continue
         targets.push(target)
       }
     }
