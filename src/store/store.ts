@@ -482,7 +482,8 @@ export class Store extends SqliteBase {
     return u
   }
 
-  needOperation<T>(id: string): T { return this.needRow(this.selectOne('operations', 'id', id, (r) => mapOperation<T>(r))) }
+  getOperation<T>(id: string): T | undefined { return this.selectOne('operations', 'id', id, (r) => mapOperation<T>(r)) }
+  needOperation<T>(id: string): T { return this.needRow(this.getOperation<T>(id)) }
   listOperations<T>(projectId?: string): T[] { return this.selectList('operations', (r) => mapOperation<T>(r), 'project_id', projectId) }
   listRecentOperations<T>(limit = 100): T[] { return (this.stmt("SELECT * FROM operations ORDER BY (state = 'pending') DESC, rowid DESC LIMIT ?").all(limit) as SqlRow[]).map((r) => mapOperation<T>(r)) }
   countRunningOperations(): number { return Number((this.stmt("SELECT COUNT(*) AS n FROM operations WHERE state = 'running'").get() as SqlRow).n) }

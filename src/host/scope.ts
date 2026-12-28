@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
+import type { Topic } from '../contracts/api.ts'
+import type { Fire, Rule } from '../modules/work.ts'
 import type { ScopeRecord, Store } from '../store/store.ts'
 
 export function hashScopeToken(secret: string): string {
@@ -47,12 +49,21 @@ export function hasScopeHash(store: Store, tokenHash: string): boolean {
   return store.getScope(tokenHash) !== undefined
 }
 
+export function isTopicReadOnly(store: Store, topic: Topic | undefined, actor: string): boolean {
+  if (actor.startsWith('readonly:') || actor.startsWith('independent:')) return true
+  if (!topic) return false
+  if (topic.settings?.readOnly === 'true' || topic.settings?.mode === 'independent') return true
+  const fire = store.listFires<Fire>(topic.project).find((f) => f.topic === topic.id)
+  return fire ? store.getRule<Rule>(fire.rule)?.mode === 'independent' : false
+}
+
 export function hasMatchingOriginScope(
   store: Store,
   projectId: string,
-  origin: { actor: string; node?: string; topic?: string },
+  origin: { actor: string; node?: string; topic?: string; multiProject?: boolean; grant?: string },
 ): boolean {
-  return store.listScopesByProject(projectId).some((scope) => {
+  return store.listScopesByProject(origin.multiProject ? '*' : projectId).some((scope) => {
+    if (origin.grant && hashScopeToken(scope.tokenHash) !== origin.grant) return false
     const scopeActor = scope.actor ?? `topic:${scope.topicId}`
     return scope.topicId === origin.topic && scope.nodeId === origin.node && scopeActor === origin.actor
   })

@@ -82,6 +82,21 @@ Standalone install scripts live in [install/install.sh](install/install.sh) (POS
 
 ---
 
+## Driver maintenance over MCP
+
+Use `get_driver_status` with an optional `machine_id` to read the Host's last snapshot for paired machines in the project. The response includes online status, driver IDs, versions and recent upgrade states. A missing `target_version` means there is no cached upstream reference. This call never starts a process or refreshes a registry. It is available to read-only project connections. Wiki connections have no driver tools. A node connection can select an eligible project with `project_id`.
+
+For a writable connection, call `request_driver_update` once per machine and driver. Use a stable `request_id` for retries.
+
+```json
+{"machine_id":"build-worker","driver_id":"codex","request_id":"upgrade-build-worker-01"}
+```
+
+- A pending request appears in **Inbox → Cross-machine operations**. One approval covers the displayed built-in updater, any supported fallback to the user directory and verification. The updater follows its latest release channel. A displayed upstream version is a reference. If the recorded plan, version or identity changes, submit a new request.
+- An automatic request needs an explicit machine entry in the project or its parent, a matching enabled idle-window policy, a fresh upstream version ahead of the installed one and no active failure cooldown. An empty adapter list authorizes no tools. Custom updater scripts require manual review.
+- Read the receipt with `get_driver_status` and the same `request_id`. Reusing the ID returns the existing request, including a rejection. Pending approvals expire after 15 minutes. Revoking the grant blocks subsequent dispatches, including retries after a busy response. It cannot undo an installation already started.
+- `exec_node` still requires individual approval. Neither driver tool accepts shell arguments or permission changes. MCP read-only hints help clients distinguish queries from mutations. Client-side approval settings still apply.
+
 ## Build, Typecheck & Tests
 
 ```powershell

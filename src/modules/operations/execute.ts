@@ -188,7 +188,7 @@ export function controlOp(
   return { id, controlled: true, state: 'cancelling', signal: active.signal }
 }
 
-export const digest = (input: Action): string =>
+export const digest = (input: object): string =>
   createHash('sha256').update(JSON.stringify(input)).digest('hex')
 
 export function validate(input: Action): void {
