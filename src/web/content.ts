@@ -381,7 +381,9 @@ export function markdown(host: HTMLElement, text: string, opts?: MarkdownOptions
   for (const pre of [...fragment.querySelectorAll('pre')]) {
     const code = pre.querySelector('code.language-mermaid')
     if (code) { pre.replaceWith(renderMermaidCard(code.textContent || '')); continue }
-    pre.prepend(makeCopyBtn(() => pre.querySelector('code')?.textContent ?? pre.textContent ?? '', 'code-copy'))
+    const wrap = el('div', 'code-block')
+    pre.replaceWith(wrap)
+    wrap.append(pre, makeCopyBtn(() => pre.querySelector('code')?.textContent ?? pre.textContent ?? '', 'code-copy'))
   }
   for (const table of fragment.querySelectorAll('table')) { const wrap = el('div', 'table-wrap'); table.replaceWith(wrap); wrap.append(table) }
   if (tokens.length) {

@@ -90,15 +90,29 @@
   .markdown ul, .markdown ol { margin: var(--space-xs) 0 var(--space-sm); padding-inline-start: var(--space-2xl); }
   .markdown blockquote { margin: var(--space-sm) 0; padding: var(--space-xs) var(--space-md); border-inline-start: 2px solid var(--stroke-strong); color: var(--ink-secondary); }
   .markdown pre {
-    position: relative; max-width: 100%; margin: var(--space-sm) 0; padding: var(--space-md) 3.5rem var(--space-md) var(--space-md); overflow: auto;
+    max-width: 100%; margin: var(--space-sm) 0; padding: var(--space-md); overflow: auto;
     border: 1px solid var(--stroke-subtle); border-radius: var(--radius-lg); background-color: var(--surface-rail);
     font-size: 0.8125rem; line-height: var(--leading-code);
   }
   .markdown pre code { background: none; padding: 0; }
-  .code-copy { position: absolute; top: var(--space-sm); right: var(--space-sm); display: inline-flex; align-items: center; justify-content: center; min-height: var(--control-sm); min-width: var(--control-sm); border-radius: var(--radius-md); border: 1px solid var(--stroke-default); background-color: var(--surface-card); color: var(--ink-secondary); cursor: pointer; }
+  .markdown .code-block {
+    position: relative; max-width: 100%; margin: var(--space-sm) 0; padding-inline-end: 3rem; overflow: hidden;
+    border: 1px solid var(--stroke-subtle); border-radius: var(--radius-lg); background-color: var(--surface-rail);
+  }
+  .markdown .code-block > pre {
+    margin: 0; padding: var(--space-md) var(--space-sm) var(--space-md) var(--space-md);
+    border: 0; border-radius: 0; background: transparent;
+  }
+  .code-copy {
+    position: absolute; inset-block-start: var(--space-sm); inset-inline-end: var(--space-sm); z-index: 1;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: var(--control-sm); min-width: var(--control-sm);
+    border-radius: var(--radius-md); border: 1px solid var(--stroke-default);
+    background-color: var(--surface-card); color: var(--ink-secondary); cursor: pointer;
+  }
   .code-copy:hover { background-color: var(--surface-hover); color: var(--ink-primary); }
   @media (pointer: coarse) {
-    .markdown pre { padding-inline-end: 4rem; }
+    .markdown .code-block { padding-inline-end: 4rem; }
     .code-copy { min-height: var(--control-touch); min-width: var(--control-touch); }
   }
   .markdown :not(pre) > code { padding: 0.1em 0.35em; border-radius: var(--radius-sm); background-color: var(--surface-subtle); font-size: 0.85em; }

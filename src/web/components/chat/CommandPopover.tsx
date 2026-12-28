@@ -15,12 +15,62 @@ export function textContainsToken(text: string, trigger: '/' | '$', name: string
   return (trigger === '$' ? new RegExp(`(?:^|\\s)\\$${escaped}(?=\\s|$)`) : new RegExp(`(?:^|\\s)/${escaped}(?=\\s|$)`)).test(text)
 }
 
+const HOME_SKILL_RE = /^(?:~|(?:[a-zA-Z]:)?\/(?:Users|home)\/[^/]+|\/root)\/\.(?:agents|codex|claude|gemini)\//i
+const LOCAL_AGENTS_RE = /(?:^|\/)\.agents\/skills(?:\/|$)/i
+const LOCAL_CODEX_RE = /(?:^|\/)\.codex\/skills(?:\/|$)/i
+
+function skillPriority(cmd: NativeCommand): number {
+  const scope = (cmd.scope || '').trim().toLowerCase()
+  const path = typeof cmd.meta?.path === 'string' ? cmd.meta.path.replaceAll('\\', '/').trim() : ''
+  const isHome = HOME_SKILL_RE.test(path)
+  const isRepoScope = scope === 'repo' || scope === 'project'
+  const isAgentsDir = LOCAL_AGENTS_RE.test(path)
+  const isCodexDir = LOCAL_CODEX_RE.test(path)
+  const isLocalDir = !isHome && (isAgentsDir || isCodexDir)
+
+  if (isRepoScope && isAgentsDir) return 0
+  if (isRepoScope && isCodexDir) return 1
+  if (isRepoScope) return 2
+  if (isLocalDir && isAgentsDir) return 3
+  if (isLocalDir && isCodexDir) return 4
+  if (isHome && isAgentsDir) return 5
+  if (isHome && isCodexDir) return 6
+  if (scope === 'user' || scope === 'personal') return 7
+  if (scope === 'plugin') return 8
+  if (scope === 'system') return 9
+  return 10
+}
+
+export function dedupeNativeCommands(commands: ReadonlyArray<NativeCommand>): NativeCommand[] {
+  const out: NativeCommand[] = []
+  const skillSlots = new Map<string, { index: number; priority: number }>()
+  for (const cmd of commands) {
+    if (cmd.kind !== 'skill') {
+      out.push(cmd)
+      continue
+    }
+    const desc = (cmd.description ?? '').trim().replace(/\s+/g, ' ')
+    const key = `${cmd.trigger}\0${cmd.name}\0${desc}`
+    const priority = skillPriority(cmd)
+    const existing = skillSlots.get(key)
+    if (!existing) {
+      skillSlots.set(key, { index: out.length, priority })
+      out.push(cmd)
+    } else if (priority < existing.priority) {
+      out[existing.index] = cmd
+      existing.priority = priority
+    }
+  }
+  return out
+}
+
 export function buildPassthroughMeta(
   rawText: string,
   commands: ReadonlyArray<NativeCommand>,
   attachedSkills: ReadonlyArray<AttachedSkill>,
   selectedCommand: NativeCommand | null,
 ): { command?: CommandInvocation; skills?: SkillRef[] } {
+  const deduped = dedupeNativeCommands(commands)
   let command: CommandInvocation | undefined
   const skillMap = new Map<string, SkillRef>()
   for (const s of attachedSkills) {
@@ -33,7 +83,7 @@ export function buildPassthroughMeta(
     const args = (leadMatch[2] ?? '').trim()
     const matched = selectedCommand?.trigger === '/' && selectedCommand.name === name
       ? selectedCommand
-      : commands.find((c) => c.trigger === '/' && c.name === name)
+      : deduped.find((c) => c.trigger === '/' && c.name === name)
     if (matched) {
       if (matched.kind === 'command') {
         command = { id: matched.id, name: matched.name, ...(args ? { args } : {}), ...(matched.meta ? { meta: matched.meta } : {}) }
@@ -44,7 +94,7 @@ export function buildPassthroughMeta(
     }
   }
 
-  const dollarSkills = commands.filter((c) => c.trigger === '$' && c.kind === 'skill')
+  const dollarSkills = deduped.filter((c) => c.trigger === '$' && c.kind === 'skill')
   if (dollarSkills.length) {
     for (const m of rawText.matchAll(/(?:^|\s)\$([^\s$]+)/g)) {
       const name = m[1]!
@@ -98,7 +148,7 @@ export function filterNativeCommands(
   query: string,
 ): NativeCommand[] {
   const q = query.trim().toLowerCase()
-  const scoped = commands.filter((c) => c.trigger === trigger)
+  const scoped = dedupeNativeCommands(commands).filter((c) => c.trigger === trigger)
   if (!q) {
     return [...scoped].sort((a, b) => (a.kind !== b.kind ? (a.kind === 'command' ? -1 : 1) : a.name.localeCompare(b.name)))
   }
