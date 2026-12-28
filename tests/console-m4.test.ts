@@ -248,6 +248,22 @@ test('console-m4 browser: lightbox, XSS-safe math/mermaid, sidebar, companion, d
   await page.getByRole('button', { name: '关闭分屏', exact: true }).click()
   assert.equal(await page.getByRole('button', { name: '关闭分屏', exact: true }).count(), 0)
 
+  // 5b. Command Palette Ctrl+K Escape dismiss (non-empty query & empty query) + composer placeholder sync on project switch
+  await page.keyboard.press('Control+k')
+  const palette = page.getByRole('dialog', { name: '搜索' })
+  await palette.waitFor()
+  await page.keyboard.type('用量')
+  await palette.getByText('用量', { exact: true }).first().waitFor()
+  await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Control+k')
+  await palette.waitFor()
+  await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'hidden' })
+  await page.locator('#sidebar').getByRole('button', { name: 'Beta', exact: true }).click()
+  await page.getByRole('heading', { name: '开始与「Beta」对话' }).waitFor()
+  assert.equal(await page.getByRole('textbox', { name: '消息' }).getAttribute('placeholder'), '发消息给「Beta」')
+
   // 6. Dedicated Settings Shell: Security (6-digit admission, bound desktop revoke, passphrase) & Maintenance (Backup & Doctor)
   await page.locator('#sidebar').getByRole('button', { name: /^设置/ }).click()
   await page.getByRole('button', { name: '安全', exact: true }).click()

@@ -132,7 +132,7 @@ function WorkspaceApp() {
               </div>
             ) : route.tab === 'chat' ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
-                <ChatView project={activeProject} topic={activeTopic} />
+                <ChatView key={activeProject.id} project={activeProject} topic={activeTopic} />
                 {companionOpen && (
                   <CompanionPane tab={companionTab} onTabChange={(t) => { setCompanionTab(t); try { localStorage.setItem('tycho.companion.tab', t) } catch {} }} onClose={toggleCompanion}>
                     {companionTab === 'work' && <WorkView project={activeProject} compact />}

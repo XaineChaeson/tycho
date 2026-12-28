@@ -24,7 +24,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
   const { state, streamOnline } = useSession()
   const draftKey = `tycho.draft.${project.id}.${topic?.id || 'new'}`
 
-  const [text, setText] = useState(''), [files, setFiles] = useState<FileRef[]>([]), [uploading, setUploading] = useState(0)
+  const [text, setText] = useState(() => readDraft(draftKey).text), [files, setFiles] = useState<FileRef[]>(() => readDraft(draftKey).files), [uploading, setUploading] = useState(0)
   const [dragging, setDragging] = useState(false), [sending, setSending] = useState(false), [stopping, setStopping] = useState(false), [busyTurn, setBusyTurn] = useState(false)
   const [entries, setEntries] = useState<Entry[]>([]), [hasMore, setHasMore] = useState(false), [loadingEarlier, setLoadingEarlier] = useState(false)
   const [liveControls, setLiveControls] = useState<Control[]>([]), [probedMap, setProbedMap] = useState<Record<string, Control[]>>({})
@@ -240,7 +240,7 @@ export function ChatView({ project, topic }: { project: Project; topic?: Topic }
                 {uploading > 0 && <small className="text-caption text-content-secondary">{tr('正在上传…')}</small>}
               </div>
             )}
-            <textarea ref={editorRef} rows={1} maxLength={500_000} value={text} readOnly={sending} aria-label={tr('消息')} placeholder={tr('发消息给「{0}」', project.name)} onChange={(e) => setText(e.target.value)}
+            <textarea key={`${project.id}:${project.name}`} ref={editorRef} rows={1} maxLength={500_000} value={text} readOnly={sending} aria-label={tr('消息')} placeholder={tr('发消息给「{0}」', project.name)} onChange={(e) => setText(e.target.value)}
               onPaste={(e) => { if (sending || !e.clipboardData) return; const l = e.clipboardData.files.length ? [...e.clipboardData.files] : [...e.clipboardData.items].flatMap((it) => it.getAsFile() ?? []); if (l.length) { e.preventDefault(); void uploadBatch(l) } }}
               onKeyDown={(e) => { if (e.key === 'Enter' && !isImeEvent(e) && !e.shiftKey && !e.altKey && (e.metaKey || e.ctrlKey || !(typeof matchMedia === 'function' && matchMedia('(pointer:coarse)').matches))) { e.preventDefault(); void sendMessage() } }}
               className="w-full resize-none border-0 bg-transparent px-1.5 py-1 text-prose leading-[var(--leading-read)] text-content outline-none placeholder:text-content-secondary" />

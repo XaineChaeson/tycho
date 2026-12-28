@@ -1,7 +1,7 @@
 import { Autocomplete, Dialog as BaseDialog } from '@base-ui/react'
 import { Folder, MessageSquare, Search, Settings, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { api } from '../../lib/api.ts'
+import { api, isImeEvent } from '../../lib/api.ts'
 import { useLocale, useTheme } from '../../lib/i18n-react.ts'
 import { navigateProject, navigateSettings, type SettingsSection } from '../../lib/router.ts'
 import { useSession } from '../../lib/store.ts'
@@ -57,12 +57,12 @@ export function CommandPalette({ open, onOpenChange, activeProjectId, onOpenShor
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="fixed inset-0 z-[var(--z-modal)] bg-backdrop" />
-        <BaseDialog.Popup aria-modal="true" className="fixed left-1/2 top-[12vh] z-[var(--z-modal)] w-[min(94vw,560px)] -translate-x-1/2 overflow-hidden rounded-panel border border-border bg-panel text-content shadow-modal outline-none">
+        <BaseDialog.Popup aria-modal="true" onKeyDownCapture={(e) => { if (e.key === 'Escape' && !isImeEvent(e)) { e.preventDefault(); e.stopPropagation(); onOpenChange(false) } }} className="fixed left-1/2 top-[12vh] z-[var(--z-modal)] w-[min(94vw,560px)] -translate-x-1/2 overflow-hidden rounded-panel border border-border bg-panel text-content shadow-modal outline-none">
           <BaseDialog.Title className="sr-only">{tr('搜索')}</BaseDialog.Title>
-          <Autocomplete.Root open items={filtered} value={query} onValueChange={setQuery} itemToStringValue={(it) => it.label} filter={null}>
+          <Autocomplete.Root inline open items={filtered} value={query} onValueChange={setQuery} itemToStringValue={(it) => it.label} filter={null}>
             <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2.5 focus-within:border-accent focus-within:shadow-ring">
               <Search className="h-4 w-4 shrink-0 text-content-tertiary" aria-hidden="true" />
-              <Autocomplete.Input autoFocus={!isCoarse} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onOpenChange(false) } }} placeholder={tr('搜索项目、对话、设置或消息…')} aria-label={tr('搜索项目、对话、设置或消息…')} className="w-full border-0 bg-transparent text-ui text-content outline-none placeholder:text-content-secondary" />
+              <Autocomplete.Input autoFocus={!isCoarse} placeholder={tr('搜索项目、对话、设置或消息…')} aria-label={tr('搜索项目、对话、设置或消息…')} className="w-full border-0 bg-transparent text-ui text-content outline-none placeholder:text-content-secondary" />
             </div>
             <Autocomplete.List className="max-h-[min(60dvh,420px)] overflow-y-auto overscroll-contain p-1.5">
               {filtered.length === 0 ? <div className="py-8 text-center text-caption text-content-secondary">{tr('没有匹配结果')}</div>
