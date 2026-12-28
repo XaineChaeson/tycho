@@ -4,9 +4,9 @@ import { extname, join } from 'node:path'
 
 const ROOT_DIR = join(import.meta.dirname, '..')
 
-// Baseline at b4014bc9: 58,651 total = 48,874 nonWeb + 9,777 web
-export const LOC_BASELINE = { commit: 'b4014bc9', web: 9777, nonWeb: 48874, total: 58651 } as const
-export const LOC_GATES = { webWarn: 7500, webMax: 7800, nonWebDeltaMax: 1800, totalMax: 58500 } as const
+// Baseline at 8020d693 (Phase 12): 57,602 total = 50,515 nonWeb + 7,087 web
+export const LOC_BASELINE = { commit: '8020d693', web: 7087, nonWeb: 50515, total: 57602 } as const
+export const LOC_GATES = { webWarn: 7500, webMax: 7800, nonWebDeltaMax: 1200, totalMax: 58500 } as const
 
 const AUTHORED_EXTS = new Set([
   '.ts', '.tsx', '.rs', '.css', '.html', '.sh', '.ps1', '.mjs', '.cjs',
