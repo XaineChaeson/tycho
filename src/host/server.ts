@@ -22,6 +22,7 @@ export type Request = {
   res: ServerResponse
   body: any
   hub: Hub
+  driverUpdates: DriverUpdateManager
   store: Store
   login: string
   data: string
@@ -529,6 +530,7 @@ export class Host {
         res,
         method,
         body: undefined,
+        driverUpdates: this.driverUpdates,
         hub,
         store,
         login,

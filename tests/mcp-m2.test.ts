@@ -6,7 +6,9 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { rig } from './rig.ts'
+import { DriverUpdateManager } from '../src/host/driver-updates.ts'
+import * as ops from '../src/modules/operations/index.ts'
+import { rig, until } from './rig.ts'
 import { ensureTopicGrant } from '../src/host/scope.ts'
 import * as mcp from '../src/modules/mcp.ts'
 import { runStdioBridge } from '../src/modules/mcp-client.ts'
@@ -35,6 +37,171 @@ async function callTool(base: string, token: string, name: string, args: Record<
   if (body.error || body.result?.isError) throw new Error(body.error?.message ?? body.result?.content?.[0]?.text ?? 'mcp error')
   return JSON.parse(body.result.content[0].text)
 }
+
+test('scoped MCP driver snapshots, single approval, scheduled policy and revalidation on idle retry', async (t) => {
+  const r = await rig([], undefined, { routes: [mcp.route, ops.route], publicRoute: mcp.publicRoute })
+  const { host, api, base } = r
+  const { hub, store } = host
+  host.driverUpdates.close()
+  const replaceManager = (idlePollMs: number) => {
+    host.driverUpdates = new DriverUpdateManager(hub, { idlePollMs, enablePolicyTimer: false })
+    return host.driverUpdates
+  }
+  const manager = replaceManager(60_000)
+  t.after(() => r.close())
+
+  const plan = { method: 'npm', key: 'npm-key', supported: true }
+  const driver = {
+    id: 'cli',
+    label: 'CLI',
+    adapter: 'codex',
+    version: '0.169.0',
+    account: 'private',
+    updatePlan: plan,
+  }
+  const peer = {
+    id: 'worker',
+    online: true,
+    name: 'Worker',
+    user: 'private',
+    platform: 'linux',
+    folders: ['/private'],
+    drivers: [driver],
+  }
+
+  const runs: any[] = []
+  let busy = false
+  hub.connect(peer, {
+    close() {},
+    deliver(packet) {
+      if (packet.type !== 'inspect') return
+      const arg = JSON.parse(packet.arg)
+      runs.push({ op: packet.op, ...arg })
+      hub.probe.get(packet.id)?.resolve({
+        ...arg,
+        method: 'npm',
+        status: busy ? 'busy' : 'succeeded',
+        afterVersion: '0.180.0',
+        outputTail: 'private',
+      })
+    },
+  })
+  ops.recordPairedNodeUser(store, peer)
+  store.putMeta('driver-updates-upstream', 'default', {
+    codex: { version: '0.180.0', checkedAt: Date.now() },
+  })
+
+  const parent = await api('project', { name: 'Parent', machines: ['local', peer.id] })
+  const project = (await api('project', { name: 'Child', mcp: true, parent: parent.id })).id
+  const grant = async (mode = 'project') => (await api('mcp', { project, mode })).secret
+  const token = await grant()
+  const readonlyToken = await grant('readonly')
+  const nodeToken = (await api('mcp', { node: 'local' })).secret
+
+  const statusTool = 'get_driver_status'
+  const upgradeTool = 'request_driver_update'
+  const machineId = peer.id
+  const baseArgs = { machine_id: machineId, driver_id: driver.id, request_id: 'one' }
+  const requestUpgrade = (requestId: string) =>
+    callTool(base, token, upgradeTool, { ...baseArgs, request_id: requestId })
+  const decide = (id: string, decision = 'approve') => api('operations', { id, decision })
+
+  // 1. MCP readOnlyHint annotations & scope restrictions
+  const tools = (await rpc(base, token, { id: 1, method: 'tools/list' })).body.result.tools
+  const readHint = (name: string) => tools.find((item: any) => item.name === name).annotations.readOnlyHint
+  assert.ok(readHint(statusTool))
+  assert.ok(readHint('list_machines'))
+  assert.ok(!readHint('exec_node'))
+  assert.ok(!readHint('control_node'))
+  assert.ok(!readHint(upgradeTool))
+
+  const roSnapshot = await callTool(base, readonlyToken, statusTool, { machine_id: machineId })
+  assert.deepEqual(roSnapshot[0].drivers, [
+    { driver_id: 'cli', version: '0.169.0', target_version: '0.180.0' },
+  ])
+  await assert.rejects(callTool(base, readonlyToken, upgradeTool, baseArgs))
+  await assert.rejects(callTool(base, await grant('wiki'), statusTool))
+  await assert.rejects(callTool(base, token, upgradeTool, { ...baseArgs, automatic: true }))
+  await assert.rejects(callTool(base, token, upgradeTool, { ...baseArgs, command: 'no' }))
+  await assert.rejects(callTool(base, nodeToken, upgradeTool, { ...baseArgs, project_id: parent.id }))
+
+  // 2. Idempotent pending request, atomic single approval, and stripped receipt output
+  const first = await requestUpgrade('one')
+  assert.equal(first.state, 'pending')
+  assert.equal((await requestUpgrade('one')).operation_id, first.operation_id)
+  await assert.rejects(callTool(base, token, upgradeTool, { ...baseArgs, driver_id: 'other' }))
+  await assert.rejects(callTool(base, await grant(), statusTool, { request_id: 'one' }))
+  assert.equal(runs.length, 0)
+
+  const outcomes = await Promise.allSettled([decide(first.operation_id), decide(first.operation_id)])
+  assert.equal(outcomes.filter((item) => item.status === 'fulfilled').length, 1)
+  assert.equal((await requestUpgrade('one')).update_state, 'succeeded')
+  assert.equal((await requestUpgrade('one')).after_version, '0.180.0')
+  const receipt = await callTool(base, token, statusTool, { request_id: 'one' })
+  assert.doesNotMatch(JSON.stringify(receipt), /private|outputTail|npm-key/)
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].op, 'driver_update_run')
+
+  // 3. Identity fingerprint & plan key drift must invalidate pending approvals
+  const changed = await requestUpgrade('identity')
+  store.putMachine({ ...peer, user: 'another' })
+  await assert.rejects(decide(changed.operation_id))
+  await assert.rejects(callTool(base, readonlyToken, statusTool, { machine_id: machineId }))
+  store.putMachine(peer)
+
+  const stale = await requestUpgrade('stale')
+  plan.key = 'changed'
+  store.putMachine(peer)
+  await assert.rejects(decide(stale.operation_id))
+  await decide(stale.operation_id, 'reject')
+  assert.equal((await requestUpgrade('stale')).state, 'rejected')
+
+  // 4. Policy window auto-update rules (empty adapters = none, custom-override blocked, built-in allowed)
+  manager.setPolicy({ enabled: true, adapters: [], windowStart: '00:00', windowEnd: '00:00' })
+  assert.equal((await requestUpgrade('empty')).state, 'pending')
+  manager.setPolicy({ adapters: ['codex'] })
+  plan.method = 'custom-override'
+  store.putMachine(peer)
+  await assert.rejects(requestUpgrade('custom'))
+  plan.method = 'npm'
+  store.putMachine(peer)
+  assert.equal((await requestUpgrade('automatic')).state, 'completed')
+
+  // exec_node remains under individual approval even when auto-update policy is active
+  const command = await callTool(base, token, 'exec_node', {
+    machine_id: machineId,
+    request_id: 'cmd',
+    cwd: '/private',
+    command: 'codex --version',
+  })
+  assert.equal(command.state, 'pending')
+
+  // 5. Revoking a grant blocks subsequent waiting_idle retries across Host restart & triggers cooldown
+  busy = true
+  const queued = await callTool(base, nodeToken, upgradeTool, { ...baseArgs, project_id: project })
+  assert.equal(queued.update_state, 'waiting_idle')
+  await assert.rejects(api('operation/control', { id: queued.operation_id, action: 'cancel' }))
+  await api('mcp', { node: 'local', revoke: true })
+  manager.close()
+
+  const resumed = replaceManager(15)
+  await until(() => store.needOperation<ops.Operation>(queued.operation_id).state === 'failed')
+  const failedQueued = store.needOperation<ops.Operation>(queued.operation_id)
+  assert.ok(failedQueued.result?.error, 'owner Inbox operation should retain failure summary')
+  assert.equal(runs.length, 3)
+  assert.equal((await requestUpgrade('cooldown')).state, 'pending')
+
+  // 6. A manual grant may wait, but changing its project scope must stop the retry
+  const retry = await requestUpgrade('retry')
+  assert.equal((await decide(retry.operation_id)).result.update_state, 'waiting_idle')
+  resumed.close()
+  await api('project', { id: parent.id, machines: ['local'] })
+  replaceManager(15)
+  await until(() => store.needOperation<ops.Operation>(retry.operation_id).state === 'failed')
+  assert.equal(runs.length, 4)
+  await assert.rejects(callTool(base, readonlyToken, statusTool, { machine_id: machineId }))
+  await assert.rejects(requestUpgrade('removed'))
+})
 
 const stubDriver = { id: 'echo', label: 'Echo', command: process.execPath, open: () => { throw new Error('unused') } }
 

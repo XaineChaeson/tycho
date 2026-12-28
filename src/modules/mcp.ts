@@ -1,6 +1,6 @@
 import type { Project, Topic } from '../contracts/api.ts'
 import { Fault, ensure, required, uid } from '../contracts/errors.ts'
-import { hashScopeToken, mintProjectScope, revokeProjectScopes, verifyBearerScope } from '../host/scope.ts'
+import { hashScopeToken, isTopicReadOnly, mintProjectScope, revokeProjectScopes, verifyBearerScope } from '../host/scope.ts'
 import { content, type Request, type Route } from '../host/server.ts'
 import * as operations from './operations/index.ts'
 import * as proposals from './proposals.ts'
@@ -14,8 +14,6 @@ import {
   listMail as workListMail,
   replyMail as workReplyMail,
   sendMail as workSendMail,
-  type Fire,
-  type Rule,
   type Work,
 } from './work.ts'
 
@@ -117,17 +115,9 @@ const WORK_ACTIONS: Record<string, string> = {
 function projectAllowedOnNode(req: Request, project: Project, nodeId: string | undefined, wikiOnly: boolean): boolean {
   if (project.archived || (!wikiOnly && !project.mcp)) return false
   const parent = project.parent ? req.store.getProject(project.parent) : undefined
-  if (parent?.archived) return false
+  if (project.parent && (!parent || parent.archived)) return false
   if (!nodeId) return true
   return [project, parent].every((p) => !p || !p.machines?.length || p.machines.includes(nodeId))
-}
-
-function isTopicReadOnly(req: Request, topic: Topic | undefined, actor: string): boolean {
-  if (actor.startsWith('readonly:') || actor.startsWith('independent:')) return true
-  if (!topic) return false
-  if (topic.settings?.readOnly === 'true' || topic.settings?.mode === 'independent') return true
-  const fire = req.store.listFires<Fire>(topic.project).find((f) => f.topic === topic.id)
-  return fire ? req.store.getRule<Rule>(fire.rule)?.mode === 'independent' : false
 }
 
 function resolveScope(req: Request, wikiEndpoint: boolean): McpScope {
@@ -135,50 +125,39 @@ function resolveScope(req: Request, wikiEndpoint: boolean): McpScope {
   ensure(token, '未登记的项目连接', 401)
   const actor = token.actor ?? `topic:${token.topicId}`
   const wikiOnly = wikiEndpoint || actor.startsWith('wiki:')
+  const nodeId = token.nodeId
+  const multiProject = token.projectId === '*'
+  const topic = !multiProject && token.topicId ? req.store.needTopic(token.topicId) : undefined
+  const baseScope = {
+    actor,
+    nodeId,
+    topic,
+    wikiOnly,
+    multiProject,
+    key: token.tokenHash,
+    readOnly: isTopicReadOnly(req.store, topic, actor),
+  }
 
-  if (token.projectId === '*') {
-    const nodeId = token.nodeId
+  if (multiProject) {
     if (nodeId) req.store.needMachine(nodeId)
     const eligible = req.store.listProjects().filter((p) => projectAllowedOnNode(req, p, nodeId, wikiOnly))
     const headerProject = String(req.req.headers['x-tycho-project'] ?? '').trim()
     const explicit = headerProject ? eligible.find((p) => p.id === headerProject) : undefined
     if (headerProject) ensure(explicit, '项目不在当前节点授权范围内', 403)
     return {
+      ...baseScope,
       project: explicit ?? (eligible.length === 1 ? eligible[0] : undefined),
       projects: eligible,
-      nodeId,
-      key: token.tokenHash,
-      actor,
-      readOnly: actor.startsWith('readonly:') || actor.startsWith('independent:'),
-      wikiOnly,
-      multiProject: true,
     }
   }
 
-  const topic = token.topicId ? req.store.needTopic(token.topicId) : undefined
   const project = req.store.needProject(required(topic?.project ?? token.projectId))
-  const parent = project.parent ? req.store.needProject(project.parent) : undefined
   ensure(
-    (wikiOnly || project.mcp) &&
-      !project.archived &&
-      !parent?.archived &&
-      (!topic || (!topic.archived && topic.node === token.nodeId)),
+    projectAllowedOnNode(req, project, nodeId, wikiOnly) && (!topic || (!topic.archived && topic.node === nodeId)),
     '项目已停止共享',
     403,
   )
-  // Pausing project chat must NEVER block MCP/Core access.
-  if (token.nodeId) req.hub.allowed(project, token.nodeId, { requireChat: false })
-  return {
-    project,
-    projects: [project],
-    topic,
-    nodeId: token.nodeId,
-    key: token.tokenHash,
-    actor,
-    readOnly: isTopicReadOnly(req, topic, actor),
-    wikiOnly,
-    multiProject: false,
-  }
+  return { ...baseScope, project, projects: [project] }
 }
 
 function resolveProjectForCall(req: Request, scope: McpScope, args: Record<string, any>): Project {
@@ -216,13 +195,9 @@ function hasWikiAccess(req: Request, scope: McpScope): boolean {
 
 function hasCrossMachineAccess(req: Request, scope: McpScope): boolean {
   if (scope.multiProject) return false
-  const machines = req.store.listMachines()
-  return scope.projects.some((project) => {
-    const parent = project.parent ? req.store.getProject(project.parent) : undefined
-    const allowed = (nodeId: string) =>
-      [project, parent].every((p) => !p || (!p.archived && (!p.machines?.length || p.machines.includes(nodeId))))
-    return machines.some((m) => allowed(m.id) && m.id !== scope.nodeId)
-  })
+  return req.store
+    .listMachines()
+    .some((m) => m.id !== scope.nodeId && scope.projects.some((p) => projectAllowedOnNode(req, p, m.id, false)))
 }
 
 // --- Built-in Tool Providers ---
@@ -425,16 +400,50 @@ const wikiToolProvider: ToolProvider = {
 const operationsToolProvider: ToolProvider = {
   id: 'builtin:operations',
   tools({ req, scope }) {
-    if (scope.wikiOnly || scope.readOnly || !hasCrossMachineAccess(req, scope)) return []
-    return operations.tools.map((t) => ({ ...t, readonly: t.name !== 'exec_node', category: 'ops' as const }))
+    if (scope.wikiOnly || !scope.projects.length) return []
+    const p = scope.multiProject ? { project_id: str } : {}
+    const list: McpToolDef[] = [
+      def(
+        'get_driver_status',
+        '查看项目内机器在线状态、工具版本与最近升级状态。传 request_id 可查询本人升级回执。只读缓存。',
+        { ...p, machine_id: str, request_id: str },
+        [],
+        'ops',
+        true,
+      ),
+    ]
+    if (!scope.readOnly) {
+      list.push(
+        def(
+          'request_driver_update',
+          '申请按现有方案升级一台机器的指定工具。符合自动升级策略时直接执行，否则由主人一次确认。重试请复用 request_id。',
+          { ...p, machine_id: str, driver_id: str, request_id: str },
+          ['machine_id', 'driver_id', 'request_id'],
+          'ops',
+        ),
+      )
+      if (hasCrossMachineAccess(req, scope)) list.push(...operations.tools)
+    }
+    return list
   },
   call({ req, scope }, name, args) {
     const project = resolveProjectForCall(req, scope, args)
-    return operations.tool(req.hub, project.id, name, stripProjectSelector(args), {
-      actor: scope.actor,
-      node: scope.topic?.node ?? scope.nodeId,
-      topic: scope.topic?.id,
-    })
+    if (args.project_id !== undefined) ensure(args.project_id === project.id, '请核对目标项目。', 403)
+    const isDriverTool = name === 'request_driver_update' || name === 'get_driver_status'
+    return operations.tool(
+      req.hub,
+      project.id,
+      name,
+      stripProjectSelector(args),
+      {
+        actor: scope.actor,
+        node: scope.nodeId,
+        topic: scope.topic?.id,
+        ...(scope.multiProject ? { multiProject: true } : {}),
+        ...(isDriverTool ? { grant: hashScopeToken(scope.key) } : {}),
+      },
+      req.driverUpdates,
+    )
   },
 }
 
@@ -626,7 +635,14 @@ async function handleMcpRequest(req: Request, wikiEndpoint: boolean) {
     return
   }
   if (method === 'tools/list') {
-    return reply({ tools: listToolsForScope(ctx).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) })
+    return reply({
+      tools: listToolsForScope(ctx).map(({ name, description, inputSchema, readonly, category }) => ({
+        name,
+        description,
+        inputSchema,
+        ...(category === 'ops' ? { annotations: { readOnlyHint: Boolean(readonly) } } : {}),
+      })),
+    })
   }
   if (method === 'resources/list') {
     return reply({ resources: await listResourcesForScope(ctx) })
